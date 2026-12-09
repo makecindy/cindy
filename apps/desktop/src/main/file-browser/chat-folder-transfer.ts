@@ -23,10 +23,6 @@ export interface FolderUploadDeps {
   discard(filePath: string): Promise<void>;
 }
 
-/**
- * Prepare an ordinary draft attachment. Upload happens through the existing
- * message attachment pipeline, once the destination task is known.
- */
 export async function uploadChatFolder(
   args: ChatFolderUploadArgs,
   deps: FolderUploadDeps,
@@ -95,7 +91,6 @@ export async function uploadChatFolder(
   }
 }
 
-/** The extracted tree belongs to the same task attachment as its archive. */
 export async function extractChatFolder(archive: string): Promise<string> {
   const destination = `${archive}.contents`;
   await fs.mkdir(destination);

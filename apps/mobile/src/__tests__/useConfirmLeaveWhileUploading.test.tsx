@@ -39,9 +39,6 @@ function mount(active: boolean) {
   return { enabled, leave, choose, action, waitForLeaveDecision, dismiss: () => h.alert.mock.calls.at(-1)![3].onDismiss() };
 }
 
-// Unit, PR #11841 split (send handoff navigation): both native Back and in-place
-// navigation can arrive before the durable handoff finishes. The upload-dialog
-// tests do not exercise either ordering.
 it('replays the first departure once and drops a stale departure after a scope change', () => {
   let nav!: ReturnType<typeof useSessionSendNavigation>;
   function Session({ scope }: { scope: string }) {
@@ -70,7 +67,6 @@ it('replays the first departure once and drops a stale departure after a scope c
   expect(drawer).not.toHaveBeenCalled();
   expect(nav.deferSendNavigation(drawer)).toBe(false);
 
-  // When a send aborts to show an error or model sheet, release the guard without leaving.
   act(() => { finish = nav.beginSendHandoff(); });
   expect(nav.deferSendNavigation(drawer)).toBe(true);
   act(() => { expect(finish(false)).toBe(false); });
@@ -88,7 +84,6 @@ describe('useConfirmLeaveWhileUploading', () => {
     await expect(mount(true).waitForLeaveDecision()).resolves.toBe(false);
   });
 
-  // The native alert stays open after an upload settles, so the send must wait for the choice.
   it('holds the send until the open dialog is answered', async () => {
     const stay = mount(true);
     stay.leave();
@@ -110,8 +105,6 @@ describe('useConfirmLeaveWhileUploading', () => {
     await expect(discard.waitForLeaveDecision()).resolves.toBe(true);
   });
 
-  // Regression: dispatch alone left the upload guard enabled, so another remove
-  // event reopened the alert. Unit tier: mount the real hook with pending uploads.
   it('disables the guard before replaying a confirmed departure with uploads still pending', async () => {
     const harness = mount(true);
     h.dispatch.mockImplementationOnce(() => {

@@ -1,6 +1,3 @@
-/** Unit: real Main metadata admission used by UI, worker/scheduled reads and regional routes.
- * Bug: cloud/signaling failures erased verified directories; stale data must never become a grant.
- * Minimal input: successful catalog, transient failure, then denial/account change. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { PROVIDER_GROUP_IPC } from '../../../shared/providerGroup.js';
@@ -22,9 +19,6 @@ import {
 const identity = vi.hoisted(() => ({ owner: 'owner-a:1', endpoint: 'https://a.invalid', pending: false }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => identity.owner, isAppSessionBoundaryPending: () => identity.pending }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => identity.endpoint }));
-// Load only the real SDK submodules this Main metadata chain uses. The SDK root
-// index also assembles client/routedClient/direct/remoteDesktop runtime that these
-// tests never execute; this facade keeps reader/error/constants real.
 vi.mock('@cindy/device-link', async () => {
   const [metadata, group, remoteAgent, protocol, shareCatalog] = await Promise.all([
     import('../../../../../../packages/device-link/src/metadataContinuity.js'),
@@ -64,12 +58,8 @@ const catalog = () => Promise.resolve({ ok: true as const, result: {
 const oldHostCatalog = () => Promise.resolve({ ok: true as const, result: { providers: [{ id: 'a' }] } });
 const emptyCatalog = () => Promise.resolve({ ok: true as const, result: { providers: [], providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
 const hexTarget = (label: string): string => createHash('sha256').update(label).digest('hex');
-// Catalog reads inside the shared fresh window reuse the last snapshot without reaching the host.
-// Tests that need the host to answer again (refresh, failure, denial) step past that window first.
 const pastFreshWindow = () => vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
 
-// Unit regression: successful replies invalidated by a source push must recover
-// without a renderer subscription. Existing tests only covered rejecting the old reply.
 describe('source refresh during metadata admission', () => {
   const push = (): Envelope => ({ v: 1, kind: 'push', src: 'A', payload: { channel: 'maker:provider:changed' } });
   it.each(['maker:provider:list', 'maker:get-capabilities'])('rereads %s once after a source change', async (channel) => {
@@ -110,9 +100,6 @@ describe('source refresh during metadata admission', () => {
   });
 });
 
-// Gap (2026-11-23 field report): the picker, groups, bots and the received-share poll each had their own
-// TTL, so one share host was read again by every consumer and the answers drifted apart.
-// Minimal input: four catalog reads of one target inside the fresh window, then a source push.
 describe('shared catalog fresh window', () => {
   it('serves every consumer of one catalog from one physical read until the window ends or the source changes', async () => {
     const request = vi.fn(catalog);
@@ -183,8 +170,6 @@ describe('Main provider metadata continuity', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  // The reader already tests one late-denied entry. Main must invalidate sibling
-  // metadata and captured routing scopes after its 2s fallback has returned.
   it.each(['envelope', 'rejection', 'http403'])('retires the whole current target after a late %s denial without retiring another target', async form => {
     const notified = vi.fn(); const off = onProviderMetadataDenied(notified);
     try {
@@ -268,8 +253,6 @@ describe('Main provider metadata continuity', () => {
     await expect(pending).rejects.toThrow('scope changed');
   });
 
-  // Main integration: a late denial must retire the shared directory incarnation,
-  // including a newer pending refresh that inherited the pre-denial snapshot.
   it('does not resurrect an older directory fallback from a concurrent refresh after a late 403', async () => {
     await read('N', 'maker:provider:list', [], catalog);
     await readProviderDirectoryContinuity(async () => ({ devices: ['old'] }));
@@ -294,9 +277,6 @@ describe('Main provider metadata continuity', () => {
     expect(await read('N', 'maker:provider:list', [], async () => { throw failure(); })).toMatchObject({ ok: true });
   });
 
-  // Integration: a full bounded registry must not erase an unrelated verified
-  // provider, and a brand-new target must still reach the live authority. Only
-  // the continuity cache is unavailable at capacity; the read itself is not.
   it('serves a live read without a continuity stamp when a brand-new target crosses the registry capacity', async () => {
     await read('neighbour', 'maker:provider:list', [], catalog);
     const current = captureProviderMetadataContinuityScope('neighbour');
@@ -305,16 +285,12 @@ describe('Main provider metadata continuity', () => {
       invalidate(`capacity-target-${i}`);
     }
     invalidate('brand-new-target');
-    // This fixture is an old host: no stamp, so capacity live fallback must
-    // pass it through raw instead of minting a continuity stamp.
     const request = vi.fn(oldHostCatalog);
     const result = await read('brand-new-target', 'maker:provider:list', [], request);
     expect(request).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ ok: true, result: { providers: [{ id: 'a' }] } });
     expect((result as { result?: Record<string, unknown> }).result).not.toHaveProperty('providerContinuity');
-    // Routing captures stay fail-closed: capacity does not mint a new route scope.
     expect(captureProviderMetadataContinuityScope('brand-new-target')()).toBe(false);
-    // The live fallback still honors the caller's current permission fence.
     const deniedRequest = vi.fn(catalog);
     await expect(read('another-new-target', 'maker:provider:list', [], deniedRequest, () => false))
       .rejects.toThrow('Metadata scope changed');
@@ -431,8 +407,6 @@ describe('Main provider metadata continuity', () => {
    } finally { off(); }
  });
 
-  // Field logs (2026-11): an older target refusing one read as unsupported fenced the
-  // target's other in-flight catalog reads, which all failed with "Metadata scope changed".
   it.each([
     ['envelope', { ok: false as const, error: { code: 'CHANNEL_NOT_ALLOWED' as const, message: "channel 'maker:agent:status' not allowed remotely" } }],
     ['ipc', { ok: false as const, error: { code: 'IPC_ERROR' as const, message: '[INVALID_PARAMS] Invalid account command' } }],
@@ -569,21 +543,15 @@ describe('Main provider metadata continuity', () => {
       await read('M', 'maker:provider:list', [], async () => denial);
       await read('M', 'maker:provider:list', [], async () => denial);
       expect(notified).toHaveBeenCalledTimes(1);
-      // The provider-share refusal path invalidates the target again; that must
-      // not re-arm the notification for the same resource.
       invalidate('M', { keepDenialNotifications: true });
       await read('M', 'maker:provider:list', [], async () => denial);
       expect(notified).toHaveBeenCalledTimes(1);
-      // A non-visible different-resource success is not proof that this one
-      // recovered; a visible provider/group result is covered separately.
       await read('M', 'maker:get-capabilities', [], async () => ({ ok: true as const, result: {} }));
       await read('M', 'maker:provider:list', [], async () => denial);
       expect(notified).toHaveBeenCalledTimes(1);
-      // An explicit permission transition re-arms the episode.
       invalidate('M');
       await read('M', 'maker:provider:list', [], async () => denial);
       expect(notified).toHaveBeenCalledTimes(2);
-      // A fresh success on this exact resource re-arms the next denial.
       await read('M', 'maker:provider:list', [], catalog);
       await pastFreshWindow();
       await read('M', 'maker:provider:list', [], async () => denial);
@@ -600,15 +568,12 @@ describe('Main provider metadata continuity', () => {
       const denial = { ok: false as const, error: { code: 'ACCESS_REVOKED' as const, message: 'revoked' } };
       await read('M', 'maker:provider:list', [], async () => denial);
       expect(notified).toHaveBeenCalledTimes(1);
-      // A host can answer with a bounded stale snapshot. It is a cache success,
-      // not proof that the same resource is readable again.
       await read('M', 'maker:provider:list', [], async () => ({ ok: true as const, result: {
         providers: [{ id: 'a' }], providerContinuity: { stale: true, remainingMs: 60_000 },
       } }));
       await pastFreshWindow();
       await read('M', 'maker:provider:list', [], async () => denial);
       expect(notified).toHaveBeenCalledTimes(1);
-      // A genuinely fresh response re-arms the next denial.
       await read('M', 'maker:provider:list', [], catalog);
       await pastFreshWindow();
       await read('M', 'maker:provider:list', [], async () => denial);
@@ -628,8 +593,6 @@ describe('Main provider metadata continuity', () => {
     try {
       const denial = { ok: false as const, error: { code: 'ACCESS_REVOKED' as const, message: 'revoked' } };
       const liveExtra = hexTarget('live-extra');
-      // Sequential live-only reads, max concurrency 1. The live-only episode
-      // ring is bounded independently from the registered target registry.
       for (let i = 0; i < 1280; i++) {
         await read(hexTarget('live-denied-' + i), 'maker:provider:list', [], async () => denial);
       }
@@ -642,8 +605,6 @@ describe('Main provider metadata continuity', () => {
       expect(notified.filter(target => target === b)).toHaveLength(1);
       expect(await read(cId, 'maker:provider:list', [], async () => { throw failure(); }))
         .toMatchObject({ ok: true });
-      // A new live-only target still gets its first-denial notification even
-      // after the live ring is full; the oldest inactive episode is retired.
       await read(liveExtra, 'maker:provider:list', [], async () => denial);
       expect(notified.filter(target => target === liveExtra)).toHaveLength(1);
       await read(liveExtra, 'maker:provider:list', [], async () => denial);
@@ -666,14 +627,11 @@ describe('Main provider metadata continuity', () => {
       await read(targetId, 'maker:get-capabilities', ['codex'], async () => denial);
       const afterFirst = notifications.filter(target => target === targetId).length;
       expect(afterFirst).toBe(65);
-      // A non-visible provider-list success must not re-arm the overflowed
-      // capabilities denial; empty provider rows are the control.
       for (let i = 0; i < 4; i++) {
         await read(targetId, 'maker:provider:list', [], emptyCatalog);
         await read(targetId, 'maker:get-capabilities', ['codex'], async () => denial);
       }
       expect(notifications.filter(target => target === targetId)).toHaveLength(afterFirst);
-      // Only a fresh success on the same resource re-arms exactly one denial.
       await read(targetId, 'maker:get-capabilities', ['codex'], catalog);
       await pastFreshWindow();
       await read(targetId, 'maker:get-capabilities', ['codex'], async () => denial);
@@ -765,8 +723,6 @@ describe('Main provider metadata continuity', () => {
       expect(notified.filter(target => target === 'healthy-b')).toHaveLength(1);
       expect(await read('healthy-c', 'maker:provider:list', [], async () => { throw failure(); }))
         .toMatchObject({ ok: true });
-      // The same bounded registry must also isolate a live-only overflow
-      // target: filling the target registry must not let flood-a suppress it.
       await fillCapacity();
       await read('live-healthy-b', 'maker:provider:list', [], async () => denial);
       expect(notified.filter(target => target === 'live-healthy-b')).toHaveLength(1);
@@ -825,10 +781,8 @@ describe('Main provider metadata continuity', () => {
     await read('M', 'maker:provider:list', [], catalog);
     await expect(read('M', PROVIDER_GROUP_REMOTE_CHANNEL,
       [{ action: 'view', providerId: 'openai' }], async () => notReady)).resolves.toBe(notReady);
-    // A startup not-ready answer must not retire an unrelated provider catalog.
     expect(await read('M', 'maker:provider:list', [], async () => { throw failure(); }))
       .toMatchObject({ ok: true, result: { providers: [{ id: 'a' }] } });
-    // With a cached view it is a bounded stale fallback, not an authoritative clear.
     await read('M', PROVIDER_GROUP_REMOTE_CHANNEL,
       [{ action: 'view', providerId: 'openai' }], async () => ({ ok: true, result: groupView }));
     expect(await read('M', PROVIDER_GROUP_REMOTE_CHANNEL,
@@ -888,9 +842,6 @@ describe('Main provider metadata continuity', () => {
       .rejects.toMatchObject({ statusCode: 403 });
     await expect(readProviderDirectoryContinuity(async () => { throw { statusCode: 503 }; })).rejects.toMatchObject({ statusCode: 503 });
   });
-  // Actual Main index.ts registers handleProviderMetadataSourcePush on client.onFrame.
-  // This test supplies a fake frame transport, but uses the real production push
-  // handler and the real Main metadata reader; no direct invalidate call.
   it('retires only the agent-status target on a real agents-changed push and keeps a healthy neighbour', async () => {
     const handlers: Array<(env: Envelope) => void> = [];
     const handledResults: boolean[] = [];
@@ -958,8 +909,6 @@ describe('Main provider metadata continuity', () => {
   });
 });
 
-// Unit: controller Main continuity for routed controlled-host reads (`maker:model-catalog:read`).
-// Bug: routed shared-model reads bypassed the 15s fresh window and continuity reader completely.
 describe('controlled routed catalog continuity', () => {
   const routedRead = (agentDeviceId: string, channel = 'maker:provider:list', args: unknown[] = []) => [
     { op: 'read', agentDeviceId, channel, args },
@@ -973,7 +922,6 @@ describe('controlled routed catalog continuity', () => {
     await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), routedRequest);
     expect(routedRequest).toHaveBeenCalledTimes(1);
 
-    // Controlled catalog push from B invalidates B's routed reads without retiring B's direct catalog.
     expect(handleProviderMetadataSourcePush({
       v: 1, kind: 'push', src: 'B', payload: { channel: CONTROLLED_MODEL_CATALOG_CHANGED },
     })).toBe(true);
@@ -982,7 +930,6 @@ describe('controlled routed catalog continuity', () => {
     await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), routedRequest);
     expect(routedRequest).toHaveBeenCalledTimes(2);
 
-    // Direct source push from the underlying share peer also invalidates the routed copy.
     expect(handleProviderMetadataSourcePush({
       v: 1, kind: 'push', src: providerShareHostPeer('a', 'owner-host'),
       payload: { channel: 'maker:provider:changed' },
@@ -1007,7 +954,6 @@ describe('controlled routed catalog continuity', () => {
       expect(await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), async () => denied)).toBe(denied);
       expect(notified).toHaveBeenCalledExactlyOnceWith(modelCatalogKey('share:a', 'B'));
 
-      // share:a is retired; host B direct catalog and sibling share:b keep their continuity fallback.
       await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), async () => { throw failure(); }))
         .rejects.toThrow('NOT_CONNECTED');
       expect(await read('B', 'maker:provider:list', [], async () => { throw failure(); }))
@@ -1015,7 +961,6 @@ describe('controlled routed catalog continuity', () => {
       expect(await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), async () => { throw failure(); }))
         .toMatchObject({ ok: true, result: { providerContinuity: { stale: true } } });
 
-      // Explicit invalidation of host B (link close / revoke) retires B and every routed entry through B.
       invalidate('B');
       await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), async () => { throw failure(); }))
         .rejects.toThrow('NOT_CONNECTED');
@@ -1061,6 +1006,15 @@ describe('controlled routed catalog continuity', () => {
       await read('B', item.channel, item.args, request);
       expect(request, item.label).toHaveBeenCalledTimes(2);
     }
+  });
+
+  it('does not return a cached owner catalog for an explicit routed live share read', async () => {
+    const args = routedRead('share:a', 'maker:provider:list', [{ liveShareCatalog: true }]);
+    const request = vi.fn(catalog);
+    await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, args, request);
+    request.mockRejectedValueOnce(failure());
+    await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, args, request)).rejects.toThrow('NOT_CONNECTED');
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('retries a routed read once when controlled catalog changes arrive mid-flight', async () => {

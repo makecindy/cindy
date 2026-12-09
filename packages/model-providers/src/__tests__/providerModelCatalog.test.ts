@@ -11,6 +11,17 @@ import { BUNDLED_CATALOG } from '../builtin.js';
 import { modelProtocolComparison } from '../modelProtocol.js';
 
 describe("standard provider catalog", () => {
+  it('hides retired MiMo China API candidates while preserving exact metadata lookup', () => {
+    const upstream = 'https://api.xiaomimimo.com/v1';
+    const candidates = providerModelsForRoute(upstream, 'openai-chat');
+    expect(candidates.map(row => row.id)).not.toContain('mimo-v2.5');
+    expect(candidates.map(row => row.id)).not.toContain('mimo-v2.5-pro');
+    expect(providerModelRecord('mimo-v2.5', upstream, 'openai-chat')).toMatchObject({
+      contextWindow: 1_048_576,
+      execution: { pi: { compat: { requiresReasoningContentOnAssistantMessages: true } } },
+    });
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('routes newly discovered Copilot Responses models in %s', agent => {
     const baseUrl = 'https://api.individual.githubcopilot.com';
     const ids = ['gpt-6.2-sol', 'future-with-override', 'undeclared', 'claude-fable-5'];
@@ -29,7 +40,6 @@ describe("standard provider catalog", () => {
       .toBeUndefined();
   });
 
-  // #14313, unit: Responses-only coverage misses both single-endpoint declarations.
   it.each(['claude-code', 'codex', 'pi'] as const)('routes newly refreshed Copilot models by their sole endpoint in %s', agent => {
     const baseUrl = 'https://api.business.githubcopilot.com';
     const data = [
@@ -56,7 +66,6 @@ describe("standard provider catalog", () => {
     expect(withdrawn[0].discoveredMetadata?.nativeApi).toBeNull();
   });
 
-  // #14313, unit: direct account addresses must retain both destination and exact model metadata.
   it.each([
     ['business', ''], ['enterprise', ''], ['business', '/v1'], ['enterprise', '/v1/'], ['individual', '/v1'],
     ['', ''], ['', '/v1'], ['BUSINESS', ''], ['Enterprise', ':443/v1/'],
@@ -76,9 +85,6 @@ describe("standard provider catalog", () => {
     expect(providerModelsForRoute(root + '.example.org' + path)).toEqual([]);
   });
 
-  // #10269, unit: discovery supplies only Carbon's ID on a Messages connection.
-  // The Astra regression covers a different API; this must select Chat without
-  // turning defaults into user overrides or changing the other models' routes.
   it.each(['claude-code', 'codex', 'pi'] as const)('routes ID-only Copilot Carbon through Chat in %s', agent => {
     const baseUrl = 'https://api.individual.githubcopilot.com';
     const models = ['gemini-4-carbon', 'gemini-4-argon', 'gpt-6-astra', 'claude-fable-5'].map(id => ({ id, name: id }));
@@ -115,8 +121,6 @@ describe("standard provider catalog", () => {
     }
   });
 
-  // #9863, unit: an ID-only Copilot discovery previously selected Chat in all three
-  // engines. The mixed OpenCode cases do not cover this supplier's source record.
   it.each(['claude-code', 'codex', 'pi'] as const)('routes Copilot Astra through Responses in %s', agent => {
     const baseUrl = 'https://api.individual.githubcopilot.com';
     const models = ['gpt-6-astra', 'gpt-5.5', 'kimi-k3'].map(id => ({ id, name: id }));
@@ -260,7 +264,6 @@ describe("standard provider catalog", () => {
   });
 });
 
-// Unknown vendor price units must not be interpreted as OpenRouter's USD/token.
 it("does not assume pricing units on another compatible endpoint", async () => {
   const { parseModelsListResponse } = await import("../modelDiscovery.js");
   const payload = { data: [{ id: "unknown", pricing: { prompt: "2" } }] };
@@ -285,9 +288,6 @@ it('keeps generated defaults consistent with Cindy model preferences', async () 
   const { PROVIDER_MODEL_CATALOG } = await import('../providerModelCatalog.js');
   const { defaultEffortForCapabilities } = await import('../effortResolution.js');
   for (const model of Object.values(PROVIDER_MODEL_CATALOG.providers).flat()) {
-    // A transport-only record makes no reasoning/default declaration. Keep that
-    // distinct from an explicitly empty capability (whose default is null).
-    // Explicit official defaults: K2.8 max and Grok 4.7 high.
     const expected = model.reasoning === undefined ? undefined
       : model.id === 'kimi-for-coding' && model.upstream === 'https://api.kimi.com/coding'
       ? 'max' : model.id === 'grok-4.7' && model.upstream === 'https://api.x.ai/v1'
@@ -296,7 +296,6 @@ it('keeps generated defaults consistent with Cindy model preferences', async () 
   }
 });
 
-// Regression: a mixed OpenCode connection defaults to Chat, while Astra uses Responses.
 it.each([
   ['https://opencode.ai/zen/v1', 'gpt-6-astra', 'openai-responses', true],
   ['https://opencode.ai/zen/v1', 'gemini-3.8-flash', 'google-generative-ai', true],

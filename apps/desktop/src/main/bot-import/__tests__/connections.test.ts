@@ -49,9 +49,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   expect(payload(first).reads).toBe(1);
   expect(payload(first).isolated).toBe(true);
   expect(payload(second).reads).toBe(2);
-  // A failed request discards the cached subprocess and leaves no fixture running.
   await expect(withImportedConnection(connection, {}, () => {}, () => { throw new Error('fixture disconnect'); }, scope)).rejects.toThrow('CONNECTION_FAILED');
-  // Takeover probes have cancellation but deliberately no persistent cache key.
   const controller = new AbortController();
   let probePid = 0;
   await expect(withImportedConnection(connection, {}, () => {}, async client => {
@@ -99,8 +97,6 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       tools: await listImportedTools(client),
       result: await client.callTool({ name: 'read_data', arguments: {} }),
     }));
-    // Keep assertions outside the connection's foreign-error mask. Windows cwd
-    // may retain an 8.3 path; compare both physical directories through realpath.
     expect(observed.tools[0]?.name).toBe('read_data');
     const payload = JSON.parse((observed.result.content as Array<{ text: string }>)[0]!.text);
     expect({ ...payload, cwd: await fs.realpath(payload.cwd) }).toEqual({ cwd: await fs.realpath(expected), data: path.basename(expected), authenticated: true });
@@ -141,7 +137,6 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     const first = await read(old, assertOwner); const healthy = await read(other, () => {});
     expect(first.authenticated).toBe(true);
     current = false;
-    // No second call is made on the old connection: the idle fence itself closes it.
     await vi.waitFor(() => expect(() => process.kill(first.pid, 0)).toThrow(), { timeout: 5000, interval: 50 });
     expect(await read(other, () => {})).toMatchObject({ pid: healthy.pid, reads: 2 });
     const replacement = await read(old, () => {});
@@ -181,8 +176,6 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   const failures = [latch<void>(), latch<void>()];
   const payload = (value: unknown) => JSON.parse((value as { content: Array<{ text: string }> }).content[0]!.text) as { pid: number; authenticated: boolean };
   const initial = warm ? payload(await withImportedConnection(server, environment, () => {}, client => client.callTool({ name: 'identity', arguments: {} }), { identity, signal: new AbortController().signal })) : undefined;
-  // Start both before either initialize response: an initializing cache slot must
-  // already be reserved, just like an established connection with an active call.
   const calls = controllers.map((controller, index) => withImportedConnection(server, environment, () => {}, async client => {
     const info = payload(await client.callTool({ name: 'identity', arguments: {} }));
     const held = client.callTool({ name: 'hold', arguments: {} });
@@ -203,7 +196,6 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     expect(result.status).toBe('fulfilled');
     if (result.status !== 'fulfilled') throw result.reason;
     expect(payload(result.value)).toMatchObject({ pid: active[healthy]!.pid, authenticated: true });
-    // The temporary parallel transport is closed even after success.
     expect(() => process.kill(active[1]!.pid, 0)).toThrow();
     const next = payload(await withImportedConnection(server, environment, () => {}, client => client.callTool({ name: 'identity', arguments: {} }), { identity, signal: new AbortController().signal }));
     if (failing === 1) expect(next.pid).toBe(active[0]!.pid);

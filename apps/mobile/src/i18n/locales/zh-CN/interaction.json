@@ -63,7 +63,13 @@
       "auto": "操作由 AI 模型审批，可能需要额外等待；必要时由你确认。",
       "bypass": "常规操作直接允许，可访问工作区外文件和联网执行命令。",
       "plan": "只分析和规划，不修改文件。"
-    }
+    },
+    "trustShareTitle": "信任 {{name}}",
+    "trustShareTitleWithProvider": "信任 {{name}}（{{provider}}）",
+    "trustShareScope": "对任务所在电脑的这个分享生效，后续不再弹窗。",
+    "trustShareAction": "信任并允许",
+    "trustShareConfirm": "再点一次确认信任并允许",
+    "trustShareAccessibility": "信任 {{name}} 的这个分享并允许本次操作"
   },
   "planMode": {
     "label": "计划模式",
@@ -402,14 +408,14 @@
     "codeField": "验证码",
     "filledHint": "已有内容；留空则保持不变。",
     "record": {
-      "doneOn_one": "主人在 {{device}} 完成了 {{count}} 步输入",
-      "doneOn_other": "主人在 {{device}} 完成了 {{count}} 步输入",
-      "doneHost_one": "主人在宿主电脑上完成了 {{count}} 步输入",
-      "doneHost_other": "主人在宿主电脑上完成了 {{count}} 步输入",
-      "donePhone_one": "主人在手机上完成了 {{count}} 步输入",
-      "donePhone_other": "主人在手机上完成了 {{count}} 步输入",
-      "doneElsewhere_one": "主人在另一台设备上完成了 {{count}} 步输入",
-      "doneElsewhere_other": "主人在另一台设备上完成了 {{count}} 步输入",
+      "doneOn_one": "已在 {{device}} 完成 {{count}} 步输入",
+      "doneOn_other": "已在 {{device}} 完成 {{count}} 步输入",
+      "doneHost_one": "已在宿主电脑上完成 {{count}} 步输入",
+      "doneHost_other": "已在宿主电脑上完成 {{count}} 步输入",
+      "donePhone_one": "已在手机上完成 {{count}} 步输入",
+      "donePhone_other": "已在手机上完成 {{count}} 步输入",
+      "doneElsewhere_one": "已在另一台设备上完成 {{count}} 步输入",
+      "doneElsewhere_other": "已在另一台设备上完成 {{count}} 步输入",
       "done": "代输入已完成",
       "nothingToFill": "无需输入，已交还给 Agent",
       "cancelled": "代输入已取消",

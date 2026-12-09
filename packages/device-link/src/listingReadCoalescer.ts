@@ -26,15 +26,10 @@ interface ListingWaiter {
   settled: boolean;
   enqueuedAt: number;
   timeoutMs: number;
-  /** Immutable caller deadline from initial `run()` invocation (`enqueuedAt + timeoutMs`). */
   callDeadlineAt: number;
-  /** Active wire deadline on the currently dispatched flight (`dispatchAt + budget`). */
   activeDeadlineAt: number;
-  /** True once this waiter waited behind an earlier flight (follow-up or post-timeout continuation). */
   waitedBehindPriorFlight: boolean;
-  /** True if attached while `flight.dispatched` was already true. */
   joinedAfterDispatch: boolean;
-  /** True once at least one flight carrying this waiter has been dispatched. */
   everDispatched: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   preSend?: () => void;
@@ -47,7 +42,6 @@ interface ListingWaiter {
 export interface ListingUnderlyingControls {
   cancel(): void;
   isInFlight(): boolean;
-  /** Equal or longer waiters can use the transport’s own streaming timeout. */
   sharesProgressTimeout?: boolean;
 }
 
@@ -89,18 +83,11 @@ function cloneInvokeResult(result: InvokeResultPayload): InvokeResultPayload {
     try {
       return globalThis.structuredClone(result);
     } catch {
-      // Fall back to JSON round-trip below if a host value is not structured-cloneable.
     }
   }
   return JSON.parse(JSON.stringify(result)) as InvokeResultPayload;
 }
 
-/**
- * Clones per-waiter failure instances so caller-side tracking (e.g. WeakSet
- * breaker markers) remains isolated per invocation while preserving the exact
- * transport error class and `inFlight` state (`DeviceLinkUnsentInvokeError` iff
- * the underlying sender yielded before writing any wire fragment).
- */
 function cloneFlightFailureForWaiter(error: unknown): unknown {
   if (error instanceof DeviceLinkUnsentInvokeError) {
     return new DeviceLinkUnsentInvokeError();
@@ -141,32 +128,10 @@ export interface ListingCoalesceExecutionContext {
   payload: InvokePayload;
   timeoutMs: number;
   canRerouteBeforeWrite?: () => boolean;
-  recheckBeforeRetry(): void;
+  recheckBeforeRetry(options?: { preSendOnly?: boolean }): void;
   setUnderlyingControls(controls: ListingUnderlyingControls): void;
 }
 
-/**
- * Controller-side single-flight coalescer for idempotent listing, capability
- * and catalog reads (`local-db:sessions:list`, `maker:get-capabilities`,
- * `maker:provider:list`, `maker:schedule:list-sidebar-index-runs`).
- *
- * - Isolation: keyed by `(scopeKey, dst, rerouteMode, catalogEpoch, normalizedArgsKey, priority)`.
- *   When a peer pushes any channel in `CATALOG_SOURCE_PUSH_CHANNELS` (`maker:provider:changed`,
- *   `maker:agents:changed`, `maker:model-catalog:changed`, `provider-group:changed`) while a
- *   catalog/capability flight is in progress, `onSourcePush` advances `catalogEpoch`
- *   so new post-change reads start a fresh flight instead of joining the pre-change read.
- * - Pre-send reroute & error isolation: only the underlying sender emits
- *   `DeviceLinkUnsentInvokeError` (`inFlight: false`) when zero wire fragments were written.
- *   Reroute-capable callers are partitioned from direct callers and each waiter receives a
- *   cloned error instance preserving `DeviceLinkUnsentInvokeError` vs plain `DeviceLinkError`
- *   and `inFlight`, so unsent flights switch cleanly to a live standby session while
- *   no-standby backpressure and already-sent (`inFlight: true`) failures never replay sent work.
- * - Per-caller exact budgets: every caller keeps its own `callDeadlineAt = enqueuedAt + timeoutMs`
- *   with no join-gap heuristics, no clock-equality checks, and no minimum floor that could
- *   extend a caller past its deadline. When an earlier shorter-budget flight times out, any
- *   co-waiting caller whose `activeDeadlineAt` exceeded that flight's wire deadline continues
- *   in `followUp` with its exact remaining budget (`callDeadlineAt - now`).
- */
 export class RemoteListingReadCoalescer {
   private readonly slots = new Map<string, ListingSlot>();
   private readonly peerCatalogEpochs = new Map<string, number>();
@@ -187,7 +152,6 @@ export class RemoteListingReadCoalescer {
     ) => Promise<InvokeResultPayload>,
     runWire: (ctx: ListingCoalesceExecutionContext) => Promise<InvokeResultPayload>,
   ): Promise<InvokeResultPayload> | null {
-    // A caller with its own write receipt needs its own request (a joined read would not report its write).
     if (options?.noResultCache || options?.onRequestWritten || priority === 'interactive' || isScopedPeer(dst)) return null;
     const normalized = normalizeRemoteListingArgsKey(payload.channel, payload.args, {
       allowedChannels: CONTROLLER_COALESCIBLE_LISTING_CHANNELS,
@@ -209,8 +173,6 @@ export class RemoteListingReadCoalescer {
 
     if (existingSlot && !existingSlot.active.settled) {
       if (!existingSlot.active.dispatched) {
-        // The scheduler cannot extend a queued job's admission deadline.
-        // Give this caller its own queue entry if it can wait longer.
         if (this.now() + admissionBudgetMs(effectiveTimeoutMs) > existingSlot.active.admissionDeadlineAt) {
           return null;
         }
@@ -374,8 +336,8 @@ export class RemoteListingReadCoalescer {
         payload: ensureFreshSessionListPayload(flight.basePayload, flight.requireFresh),
         timeoutMs: initialWireTimeoutMs,
         canRerouteBeforeWrite: reroute,
-        recheckBeforeRetry: () => {
-          const surviving = this.recheckWaitersForRetry(flight);
+        recheckBeforeRetry: (options) => {
+          const surviving = this.recheckWaitersForRetry(flight, options?.preSendOnly !== true);
           if (surviving.length === 0) throw new ListingFlightAllCancelledError();
         },
         setUnderlyingControls: (controls) => {
@@ -408,8 +370,6 @@ export class RemoteListingReadCoalescer {
             if (waiter.settled) continue;
             this.clearWaiterTimer(waiter);
             const remainingMs = waiter.callDeadlineAt - settledAt;
-            // Admission failure is final for this flight. An immediate retry would
-            // keep the microtask queue busy while the transport is trying to drain.
             const outlivedFlightBudget = isTimeout
               && wireDeadlineAt !== null && waiter.activeDeadlineAt > wireDeadlineAt && remainingMs > 0;
             if (outlivedFlightBudget) {
@@ -613,13 +573,13 @@ export class RemoteListingReadCoalescer {
     return active;
   }
 
-  private recheckWaitersForRetry(flight: ListingFlight): ListingWaiter[] {
+  private recheckWaitersForRetry(flight: ListingFlight, checkBeforeDispatch: boolean): ListingWaiter[] {
     const active: ListingWaiter[] = [];
     for (const waiter of flight.waiters) {
       if (waiter.settled) continue;
       try {
         waiter.preSend?.();
-        waiter.beforeDispatch?.();
+        if (checkBeforeDispatch) waiter.beforeDispatch?.();
         active.push(waiter);
       } catch (err) {
         this.clearWaiterTimer(waiter);

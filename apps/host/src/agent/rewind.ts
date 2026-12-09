@@ -2,11 +2,13 @@ import { eq } from 'drizzle-orm';
 import type { AgentKind, CreateSessionOptions, Maker, Session as MakerSession } from '@cindy/maker-core';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, type DataOwnerBroadcastScope } from '../../../desktop/src/main/device-link/broadcast-tap.js';
+import { hasPendingMessageRewind } from '../../../desktop/src/main/localDb/agentHandoffPendingQueries.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { listVisibleSubagentObservationIdentities, type VisibleSubagentObservationIdentity } from '../../../desktop/src/main/localDb/subagentRuns.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
 import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { createRewindOrchestrator, type RewindCommitOptions } from '../../../desktop/src/main/maker-orchestration/rewindCore.js';
 import { advanceSessionRewindGeneration, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -35,6 +37,8 @@ function wrapErr(err: unknown): never {
 export interface HostRewindStartPorts {
   buildCreateOptsWithStderr(opts: CreateSessionOptions): CreateSessionOptions;
   checkWorkDirExists(sessionId: string, workingDir: string, agentKind: AgentKind, remoteHostId?: string): Promise<boolean>;
+  synthesizeOrcaVendorOptionsFromDb(sessionId: string, opts: CreateSessionOptions): Promise<unknown>;
+  ensureRemoteReadyForSessionStart(input: { createOpts: CreateSessionOptions }): Promise<void>;
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
   readSessionWritableDirsFromDb(sessionId: string): Promise<string[]>;
   bootstrapSession(
@@ -60,7 +64,7 @@ export interface HostRewindPorts {
   drainSessionPersistence(sessionId: string): Promise<void>;
   setLastAssistantTranscriptUuid(sessionId: string, uuid: string | undefined): void;
   startPorts(): HostRewindStartPorts;
-  withSessionInputStoppedForRewind<T>(sessionId: string, action: () => Promise<T>): Promise<T>;
+  withSessionInputStoppedForRewind<T>(sessionId: string, action: () => Promise<T>, assertWriteAllowed: () => void): Promise<T>;
   profileHoldReason(): string | null;
   profileHoldGeneration?(): number;
   clearPendingHandoff(sessionId: string): void;
@@ -89,7 +93,7 @@ export function createHostRewind(ports: HostRewindPorts) {
 
   const orchestrator = createRewindOrchestrator({
     getMaker: requireMaker,
-    withRehydrateCloseSuppressed: (_sessionId, fn) => fn(),
+    withRehydrateCloseSuppressed,
     resolveHandoffWindow: (sessionId, route) => ports.resolveHandoffWindow(sessionId, route),
     listMessagesForAgentHandoff: (...args) => listMessagesForAgentHandoff(...args),
     setLastAssistantTranscriptUuid: (sessionId, uuid) => ports.setLastAssistantTranscriptUuid(sessionId, uuid),
@@ -98,14 +102,10 @@ export function createHostRewind(ports: HostRewindPorts) {
         ports.publish({ type: 'message_deleted', ...payload });
       }
     },
-    broadcastSessionPatched: (sessionId, patch, ownerScope) => {
-      if (isDataOwnerBroadcastScopeCurrent(ownerScope)) {
-        ports.publish({ type: 'session_changed', sessionId, patch });
-      }
-    },
   });
 
   const actionRuntime = createSessionActionRuntime({
+    hasPendingMessageRewind,
     getLive: sessionId => ports.getMaker()?.getSession(sessionId),
     ownerGeneration: () => getActiveAppSession().generation,
     load: async sessionId => {
@@ -134,23 +134,29 @@ export function createHostRewind(ports: HostRewindPorts) {
         permissionMode: (row.permissionMode ?? 'ask') as CreateSessionOptions['permissionMode'],
         planMode: row.planModeEnabled === true,
         title: row.title ?? undefined,
+        remoteHostId: row.remoteHostId ?? undefined,
+        agentDeviceId: row.agentDeviceId ?? undefined,
+        orcaRole: row.orcaRole as CreateSessionOptions['orcaRole'],
       });
-      const ready = await start.checkWorkDirExists(sessionId, createOpts.workingDir, agentKind);
+      const ready = await start.checkWorkDirExists(sessionId, createOpts.workingDir, agentKind, createOpts.remoteHostId);
       assertResumeAllowed();
       if (!ready) throwIpcError('NOT_FOUND', 'Task working directory is unavailable');
+      await start.synthesizeOrcaVendorOptionsFromDb(sessionId, createOpts);
+      assertResumeAllowed();
       const extraDirs = await start.readSessionExtraDirsFromDb(sessionId);
       assertResumeAllowed();
       if (extraDirs.length > 0) Object.assign(createOpts, directoryGrantsForRuntime(extraDirs));
       const writableDirs = await start.readSessionWritableDirsFromDb(sessionId);
       assertResumeAllowed();
       if (writableDirs.length > 0) createOpts.writableDirs = writableDirs;
-      const { session } = await start.bootstrapSession(createOpts, assertResumeAllowed, true);
+      await start.ensureRemoteReadyForSessionStart({ createOpts });
       assertResumeAllowed();
+      const { session } = await start.bootstrapSession(createOpts, assertResumeAllowed, true);
       return session;
     },
-    close: async (_sessionId, live) => {
+    close: (sessionId, live) => withRehydrateCloseSuppressed(sessionId, async () => {
       await ports.getMaker()?.closeSessionIfCurrent(live, 'runtime-refresh');
-    },
+    }),
     holdsPendingRewind: live => live.agentKind === 'claude-code',
   });
 
@@ -161,7 +167,7 @@ export function createHostRewind(ports: HostRewindPorts) {
       try {
         opts.assertWriteAllowed?.();
         await assertTaskActionCurrent(sessionId, clientId);
-        await actionRuntime(sessionId, 'rewind');
+        await actionRuntime(sessionId, 'rewind', opts.assertWriteAllowed);
         opts.assertWriteAllowed?.();
         await assertTaskActionCurrent(sessionId, clientId);
         const result = await orchestrator.commitRewindAtMessage(sessionId, clientId, opts);
@@ -187,19 +193,23 @@ export function createHostRewind(ports: HostRewindPorts) {
   };
 
   return {
-    async preview(sessionId: unknown, clientId: unknown) {
+    async preview(sessionId: unknown, clientId: unknown, assertAccess?: () => void) {
       const sid = requireString(sessionId, 'sessionId');
       const cid = requireString(clientId, 'clientId');
       const ownerScope = captureDataOwnerBroadcastScope();
       const holdGeneration = ports.profileHoldGeneration?.();
+      const assertPreviewAllowed = () => {
+        assertAccess?.();
+        assertOwner(ownerScope);
+        assertNotHeld(holdGeneration);
+      };
       try {
         return await withSendToSessionLock(sid, async () => {
           try {
-            assertOwner(ownerScope);
-            if (!ports.getMaker()?.getSession(sid)) assertNotHeld(holdGeneration);
-            await actionRuntime(sid, 'rewind');
-            assertOwner(ownerScope);
-            return await orchestrator.previewRewindAtMessage(sid, cid);
+            await actionRuntime(sid, 'rewind', assertPreviewAllowed);
+            const result = await orchestrator.previewRewindAtMessage(sid, cid);
+            assertPreviewAllowed();
+            return result;
           } finally {
             await actionRuntime.release(sid);
           }
@@ -210,7 +220,7 @@ export function createHostRewind(ports: HostRewindPorts) {
       }
     },
 
-    async commit(sessionId: unknown, clientId: unknown, opts?: unknown) {
+    async commit(sessionId: unknown, clientId: unknown, opts?: unknown, assertAccess?: () => void) {
       const holdGeneration = ports.profileHoldGeneration?.();
       assertNotHeld(holdGeneration);
       const ownerScope = captureDataOwnerBroadcastScope();
@@ -223,6 +233,7 @@ export function createHostRewind(ports: HostRewindPorts) {
       const confirmedBatchClientIds = opts && typeof opts === 'object'
         ? (opts as { confirmedBatchClientIds?: unknown }).confirmedBatchClientIds : undefined;
       const assertWriteAllowed = () => {
+        assertAccess?.();
         assertNotHeld(holdGeneration);
         assertOwner(ownerScope);
       };
@@ -243,7 +254,7 @@ export function createHostRewind(ports: HostRewindPorts) {
         assertWriteAllowed();
         await assertTaskActionCurrent();
         const result = stopIfRunning
-          ? await ports.withSessionInputStoppedForRewind(sid, () => commitAfterStopping(sid, cid, commitOpts))
+          ? await ports.withSessionInputStoppedForRewind(sid, () => commitAfterStopping(sid, cid, commitOpts), assertWriteAllowed)
           : await commitAfterPersistBarrier(sid, cid, commitOpts);
         visibleSubagentIdentitiesAfterCommit = await listVisibleSubagentObservationIdentities(sid);
         fenceCommitted = true;

@@ -1,8 +1,3 @@
-/**
- * RenameSessionsConfirmBridge 单测 —— broadcast payload 形状、resolve 命中/未命中、
- * 非法 decision 兜底、超时、按会话清理。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MAKER_PUSH } from '../../maker-ipc/channels';

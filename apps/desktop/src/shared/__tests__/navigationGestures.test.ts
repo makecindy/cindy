@@ -55,8 +55,12 @@ describe('createHorizontalSwipeGesture', () => {
     });
 
     gesture.onWheel(wheel(-24));
-    gesture.onWheel(wheel(-32));
-    gesture.onWheel(wheel(-36)); // total = 92 >= 84 -> ready=true, waits for finger finish
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-26));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
     expect(progressEvents.at(-1)).toEqual({
       direction: 'back',
       progress: 1,
@@ -64,25 +68,27 @@ describe('createHorizontalSwipeGesture', () => {
     });
     expect(onTrigger).not.toHaveBeenCalled();
 
-    // Fingers lift -> momentum decelerates over 3 frames -> commits right away without waiting 500ms.
-    gesture.onWheel(wheel(-26));
-    gesture.onWheel(wheel(-18));
-    gesture.onWheel(wheel(-11));
+    gesture.onWheel(wheel(-20));
+    gesture.onWheel(wheel(-14));
+    gesture.onWheel(wheel(-9));
     expect(onTrigger).toHaveBeenCalledExactlyOnceWith('back');
     expect(onEnd).toHaveBeenCalledTimes(1);
 
-    // Remaining momentum tail must not trigger a second navigation.
     gesture.onWheel(wheel(-8));
     gesture.onWheel(wheel(-5));
     gesture.onWheel(wheel(-2));
     gesture.onScrollEnd('end');
     expect(onTrigger).toHaveBeenCalledTimes(1);
 
-    // After cooldown, a fresh forward swipe commits cleanly on scroll-end.
     vi.advanceTimersByTime(250);
     gesture.onScrollBegin();
-    gesture.onWheel(wheel(45));
-    gesture.onWheel(wheel(45));
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
     gesture.onScrollEnd('end');
     expect(onTrigger).toHaveBeenNthCalledWith(2, 'forward');
 
@@ -103,9 +109,13 @@ describe('createHorizontalSwipeGesture', () => {
     });
 
     gesture.onScrollBegin();
-    gesture.onWheel(wheel(-32));
-    gesture.onWheel(wheel(-32));
-    gesture.onWheel(wheel(-32)); // total = 96 >= 84 -> ready=true
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
     expect(progressEvents.at(-1)?.ready).toBe(true);
 
     gesture.onWheel(wheel(-24));
@@ -115,8 +125,7 @@ describe('createHorizontalSwipeGesture', () => {
     expect(onTrigger).not.toHaveBeenCalled();
     expect(onEnd).not.toHaveBeenCalled();
 
-    // Pull fingers back before releasing -> unarms.
-    gesture.onWheel(wheel(40));
+    gesture.onWheel(wheel(48));
     expect(progressEvents.at(-1)?.ready).toBe(false);
 
     gesture.onScrollEnd('end');
@@ -138,25 +147,28 @@ describe('createHorizontalSwipeGesture', () => {
       onTrigger,
     });
 
-    // Sub-threshold hold: icon stays visible for 5 full seconds until fingers actually lift.
     gesture.onScrollBegin(true);
     gesture.onWheel(wheel(-25));
-    gesture.onWheel(wheel(-20)); // total = 45 < 84
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-20));
     expect(progressEvents.at(-1)?.ready).toBe(false);
 
     vi.advanceTimersByTime(5000);
     expect(onEnd).not.toHaveBeenCalled();
     expect(onTrigger).not.toHaveBeenCalled();
 
-    // Lifting fingers without reaching threshold immediately retracts without navigating.
     gesture.onScrollEnd('end', true);
     expect(onEnd).toHaveBeenCalledTimes(1);
     expect(onTrigger).not.toHaveBeenCalled();
 
-    // Past-threshold hold: icon highlights and stays pinned until lift, then navigates once and ignores momentum.
     gesture.onScrollBegin(true);
-    gesture.onWheel(wheel(-45));
-    gesture.onWheel(wheel(-50)); // total = 95 >= 84 -> ready=true
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
     expect(progressEvents.at(-1)?.ready).toBe(true);
 
     vi.advanceTimersByTime(3000);
@@ -166,16 +178,19 @@ describe('createHorizontalSwipeGesture', () => {
     expect(onTrigger).toHaveBeenCalledExactlyOnceWith('back');
     expect(onEnd).toHaveBeenCalledTimes(2);
 
-    // Momentum wheels while fingers are off must be ignored completely.
     gesture.onScrollEnd('fling', true);
     gesture.onWheel(wheel(-50));
     gesture.onWheel(wheel(-50));
     expect(onTrigger).toHaveBeenCalledTimes(1);
 
-    // Next finger touch immediately unlocks momentum for consecutive swipes.
     gesture.onScrollBegin(true);
-    gesture.onWheel(wheel(50));
-    gesture.onWheel(wheel(50));
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(28));
     gesture.onScrollEnd('end', true);
     expect(onTrigger).toHaveBeenNthCalledWith(2, 'forward');
 
@@ -194,9 +209,13 @@ describe('createHorizontalSwipeGesture', () => {
       onTrigger,
     });
 
-    gesture.onWheel(wheel(-30));
-    gesture.onWheel(wheel(-30));
-    gesture.onWheel(wheel(-30)); // total = 90 >= 84
+    gesture.onWheel(wheel(-26));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-26));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-26));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-26));
     expect(onTrigger).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(95);
@@ -218,7 +237,7 @@ describe('createHorizontalSwipeGesture', () => {
     });
 
     gesture.onScrollBegin();
-    gesture.onWheel(wheel(-4, 20)); // vertical dominant -> locked-scroll
+    gesture.onWheel(wheel(-4, 20));
     gesture.onWheel(wheel(-50, 0));
     gesture.onWheel(wheel(-50, 0));
     gesture.onWheel(wheel(-50, 0));
@@ -254,12 +273,141 @@ describe('createHorizontalSwipeGesture', () => {
     expect(onProgress).not.toHaveBeenCalled();
     expect(onTrigger).not.toHaveBeenCalled();
 
-    if (exact) gesture.onMomentumEnd();
-    else gesture.onScrollEnd('cancel');
-    gesture.onWheel(wheel(-50));
-    gesture.onWheel(wheel(-50));
+    if (exact) {
+      gesture.onMomentumEnd();
+      gesture.onScrollBegin(true);
+    } else {
+      gesture.onScrollEnd('cancel');
+    }
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
     gesture.onScrollEnd('end', exact);
     expect(onTrigger).toHaveBeenCalledExactlyOnceWith('back');
+    gesture.dispose();
+  });
+
+  it('ignores stray wheel events outside an active native scroll cycle once exact lifecycle is active', () => {
+    const onProgress = vi.fn();
+    const onTrigger = vi.fn();
+
+    const gesture = createHorizontalSwipeGesture({
+      canNavigate: () => true,
+      isBlockedTarget: () => false,
+      onProgress,
+      onEnd: vi.fn(),
+      onTrigger,
+    });
+
+    gesture.onScrollEnd('cancel', true);
+    for (let i = 0; i < 6; i += 1) {
+      gesture.onWheel(wheel(-32));
+      vi.advanceTimersByTime(16);
+    }
+    vi.advanceTimersByTime(200);
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    gesture.onScrollBegin(true);
+    gesture.onWheel(wheel(-32));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-32));
+    gesture.onScrollEnd('cancel', true);
+    for (let i = 0; i < 6; i += 1) {
+      gesture.onWheel(wheel(-32));
+      vi.advanceTimersByTime(16);
+    }
+    vi.advanceTimersByTime(200);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    gesture.dispose();
+  });
+
+  it('rejects brief horizontal bursts with too few samples or too short duration', () => {
+    const progressEvents: SwipeIndicatorState[] = [];
+    const onTrigger = vi.fn();
+
+    const gesture = createHorizontalSwipeGesture({
+      canNavigate: () => true,
+      isBlockedTarget: () => false,
+      onProgress: (state) => progressEvents.push(state),
+      onEnd: vi.fn(),
+      onTrigger,
+    });
+
+    gesture.onScrollBegin(true);
+    gesture.onWheel(wheel(-60));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-60));
+    gesture.onScrollEnd('end', true);
+    expect(progressEvents.at(-1)?.ready).toBe(false);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    gesture.onScrollBegin(true);
+    gesture.onWheel(wheel(-30));
+    vi.advanceTimersByTime(8);
+    gesture.onWheel(wheel(-30));
+    vi.advanceTimersByTime(8);
+    gesture.onWheel(wheel(-30));
+    vi.advanceTimersByTime(8);
+    gesture.onWheel(wheel(-30));
+    gesture.onScrollEnd('end', true);
+    expect(progressEvents.at(-1)?.ready).toBe(false);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    gesture.dispose();
+  });
+
+  it('cancels in-progress swipe and suppresses trailing wheel bursts on interrupt', () => {
+    const onEnd = vi.fn();
+    const onTrigger = vi.fn();
+
+    const gesture = createHorizontalSwipeGesture({
+      canNavigate: () => true,
+      isBlockedTarget: () => false,
+      onProgress: vi.fn(),
+      onEnd,
+      onTrigger,
+    });
+
+    gesture.onScrollBegin(true);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+    vi.advanceTimersByTime(16);
+    gesture.onWheel(wheel(-28));
+
+    gesture.interrupt();
+    expect(onEnd).toHaveBeenCalledTimes(1);
+
+    gesture.onWheel(wheel(-32));
+    gesture.onScrollEnd('end', true);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(60);
+    gesture.onScrollBegin(true);
+    for (let i = 0; i < 4; i += 1) {
+      gesture.onWheel(wheel(-30));
+      vi.advanceTimersByTime(16);
+    }
+    gesture.onScrollEnd('end', true);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(250);
+    gesture.onScrollBegin(true);
+    for (let i = 0; i < 4; i += 1) {
+      gesture.onWheel(wheel(-30));
+      vi.advanceTimersByTime(16);
+    }
+    gesture.onScrollEnd('end', true);
+    expect(onTrigger).toHaveBeenCalledExactlyOnceWith('back');
+
     gesture.dispose();
   });
 
@@ -276,26 +424,22 @@ describe('createHorizontalSwipeGesture', () => {
       onTrigger,
     });
 
-    // Single notched mouse wheel jump (+/-120) -> ignored.
     gesture.onWheel(wheel(-120, 0));
     vi.advanceTimersByTime(200);
     expect(onTrigger).not.toHaveBeenCalled();
 
-    // Non-pixel deltaMode (line scroll) -> ignored.
     gesture.onWheel(wheel(-40, 0, { deltaMode: 1 }));
     gesture.onWheel(wheel(-40, 0, { deltaMode: 1 }));
     gesture.onWheel(wheel(-40, 0, { deltaMode: 1 }));
     vi.advanceTimersByTime(200);
     expect(onTrigger).not.toHaveBeenCalled();
 
-    // Shift+wheel horizontal scroll -> ignored.
     gesture.onWheel(wheel(-40, 0, { shiftKey: true }));
     gesture.onWheel(wheel(-40, 0, { shiftKey: true }));
     gesture.onWheel(wheel(-40, 0, { shiftKey: true }));
     vi.advanceTimersByTime(200);
     expect(onTrigger).not.toHaveBeenCalled();
 
-    // At stack boundary (canBack=false) -> neither indicator nor trigger fires.
     gesture.onScrollBegin();
     gesture.onWheel(wheel(-40));
     gesture.onWheel(wheel(-40));
@@ -399,6 +543,7 @@ describe('navigationGestures payload parsers', () => {
       type: 'scroll-end',
       reason: 'fling',
     });
+    expect(parseGuestScrollLifecycleEvent({ type: 'interrupt' })).toEqual({ type: 'interrupt' });
     expect(parseGuestScrollLifecycleEvent({ type: 'scroll-end', reason: 'bogus' })).toBeNull();
     expect(
       parseGuestBrowserSwipeMessage({ type: 'progress', direction: 'forward', progress: 1.5, ready: true }),

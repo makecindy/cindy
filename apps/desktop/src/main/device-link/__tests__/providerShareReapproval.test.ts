@@ -45,8 +45,6 @@ afterEach(async () => {
   fs.rmSync(scope.root, { recursive: true, force: true });
 });
 
-// Integration: real handshake, durable approval fence and dispatch cleanup;
-// only authority/transport and the deletion acknowledgement are fake.
 function scenario(joinedAt: number | null = 2) {
   let epoch = 1;
   let approved = false;
@@ -62,8 +60,6 @@ function scenario(joinedAt: number | null = 2) {
     guestAccess: () => approved || scope.oldLease ? access : null,
     hasShares: () => false,
     ensureKnown: () => {
-      // Like ensureProviderSharePeerKnown, failed standby preparation may fall
-      // back to cached access for legacy O-issued grants.
       const work = reconcileStandbyGuest(peer, joinedAt).then(() => { approved = joinedAt !== null; });
       prepared.push(work);
       return work.catch(() => {});
@@ -75,8 +71,6 @@ function scenario(joinedAt: number | null = 2) {
   const open = (request = 'new-approval') => __testing.handleLinkOpen(client, peer, request, payload as never);
   const openForCleanup = async (request?: string) => {
     open(request);
-    // Wait for the cleanup callback after the fence reaches disk. If preparation
-    // finishes first, surface a store error or a missing cleanup immediately.
     await Promise.race([cleanupStarted.promise, prepared[0]]);
     expect(purge).toHaveBeenCalledTimes(1);
     const [match, strict] = purge.mock.calls[0];

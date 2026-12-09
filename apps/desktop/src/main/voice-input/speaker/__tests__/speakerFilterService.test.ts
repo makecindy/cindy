@@ -120,7 +120,6 @@ describe('speaker filter service', () => {
   it.runIf(getSpeakerFilterService().supported)('returns a gate once every condition holds', () => {
     installModels();
     enroll();
-    // The worker is started lazily; warming it fails harmlessly in tests.
     expect(getSpeakerFilterService().createGate(on)).toBeInstanceOf(SpeakerGate);
   });
 
@@ -154,7 +153,6 @@ describe('parseEnrollmentClips', () => {
     expect(parseEnrollmentClips({ clips: [clip(320), clip(320), 'nope'] })).toBeNull();
     expect(parseEnrollmentClips({ clips: [clip(320), clip(320), clip(0)] })).toBeNull();
     expect(parseEnrollmentClips({ clips: [clip(320), clip(320), clip(321)] })).toBeNull();
-    // Longer than the 30-second limit.
     expect(parseEnrollmentClips({ clips: [clip(320), clip(320), clip(30 * 16_000 * 2 + 2)] })).toBeNull();
   });
 

@@ -7,8 +7,6 @@ import { expect, it, vi } from 'vitest';
 import { createIMessageMcpServer } from '../imessageMcpServer';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 
-// Tier 1: real MCP calls must obey active-turn identity and guest file boundaries.
-// The transport tests cannot observe these host-only authorization decisions.
 it('rejects stale scopes, cross-chat guest sends and files outside the guest working directory', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-imessage-tools-'));
   const work = path.join(root, 'work'); await fs.mkdir(work);
@@ -35,10 +33,8 @@ it('rejects stale scopes, cross-chat guest sends and files outside the guest wor
     expect(im.sendFile).not.toHaveBeenCalled();
     expect((await client.callTool({ name: 'send_file', arguments: { path: inside } })).isError).not.toBe(true);
     expect(im.sendFile).toHaveBeenCalledWith('current', await fs.realpath(inside), undefined);
-    // Originals land in the task directory, from the current chat only.
     expect((await client.callTool({ name: 'fetch_attachment', arguments: { message_id: 'm1', attachment_guid: 'a1' } })).isError).not.toBe(true);
     expect(im.fetchAttachment).toHaveBeenCalledWith('current', 'm1', 'a1', path.join(await fs.realpath(work), 'imessage-attachments'));
-    // Review (#12146): an output directory that links out of the task directory is refused.
     await fs.rm(path.join(work, 'imessage-attachments'), { recursive: true });
     await fs.mkdir(path.join(root, 'elsewhere'));
     await fs.symlink(path.join(root, 'elsewhere'), path.join(work, 'imessage-attachments'), 'junction');
@@ -52,9 +48,6 @@ it('rejects stale scopes, cross-chat guest sends and files outside the guest wor
   } finally { release(); await client.close(); await server.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
 
-// Regression (owner 2026-11-22): the owner typed in a teammate's iMessage private-chat lane in Cindy
-// and every send returned NO_ACTIVE_IMESSAGE_SCOPE, so the finished sample never reached the phone.
-// Without an inbound turn the host may supply the lane's own chat; an inbound turn still wins.
 it('falls back to the lane scope only when no inbound turn is active', async () => {
   const im = { sendText: vi.fn(async () => ({ messageId: 'sent' })), sendFile: vi.fn(async () => ({ ok: true as const, messageId: 'file' })),
     readHistory: vi.fn(async () => []), listChats: () => [{ guid: 'lane' }, { guid: 'inbound' }],
@@ -73,7 +66,6 @@ it('falls back to the lane scope only when no inbound turn is active', async () 
     lane = { channel: 'imessage', im, botId: 'b', laneUserId: 'lane', chatId: 'lane', chatKind: 'direct', requesterIsOwner: true, companion: true };
     expect((await client.callTool({ name: 'send_text', arguments: { text: 'sample ready' } })).isError).not.toBe(true);
     expect(im.sendText).toHaveBeenLastCalledWith('lane', 'sample ready');
-    // A lane scope whose turn has changed sends nothing.
     lane = { ...lane, assertCurrent: () => { throw new Error('IMESSAGE_LANE_TURN_CHANGED'); } };
     expect((await client.callTool({ name: 'send_text', arguments: { text: 'stale' } })).isError).toBe(true);
     expect(im.sendText).not.toHaveBeenCalledWith('lane', 'stale');

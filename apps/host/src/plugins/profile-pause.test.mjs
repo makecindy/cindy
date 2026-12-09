@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import syncFs from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -12,6 +13,7 @@ import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPu
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
+import { pluginInstanceRegistryPath } from '../../../desktop/src/main/cindy-brain/pluginInstanceRegistry.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.ts';
@@ -23,6 +25,7 @@ import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts'
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createHostToolService } from '../agent/host-tools.ts';
+import { makerScheduleIpcBindings } from '../ipc-bindings/maker-schedule.ts';
 import { createHostConfirmations } from '../host-confirmations.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostProfileCoexistenceMonitor } from '../agent/profile-coexistence.ts';
@@ -42,11 +45,6 @@ const held = { ok: false, errorCode: 'PRECONDITION_FAILED', message: holdMessage
 const executablePath = testChromiumExecutable();
 const realPage = { skip: !executablePath && chromiumUnavailable, timeout: 20_000 };
 
-// §3.2 integration. Use the installed-plugin Host assembly, the production
-// gateway and genuine approval files. The earlier gateway-only tests cannot
-// catch a changed owner/active target, restart, config route, or accepted
-// upload. The first three cases substitute the browser API, no Chromium process.
-// The last five require a dedicated headless Chromium and a temporary profile.
 const logic = `
   cindy.onHostMessage(async message => {
     if (message.type === 'event') {
@@ -91,7 +89,7 @@ const nodeWorker = String.raw`
   });
 `;
 
-async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, onCleaned } = {}) {
+async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, ghostId = 'pause-fixture', onCleaned } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-pause-'));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -115,7 +113,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
   cleanup.after(() => manager.disposeNotificationIndex());
   const zip = new JSZip();
   zip.file('ghost.json', JSON.stringify({
-    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'pause-fixture',
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: ghostId,
     name: 'Pause fixture', kind: 'chip', version: '1.0.0', entry: 'main.js',
     settingsHtml: 'panel.html', ...(resident ? { launch: 'resident' } : {}),
     subscribe: { hooks: ['will-tool-call', 'did-tool-result'], topics: ['session'] },
@@ -136,8 +134,6 @@ async function fixture(t, { executable, resident = true, node = false, services 
   const id = installedGhostStoragePart(installed.ghost);
   let retiredPlugin;
   if (retainedBuiltin) {
-    // Persist the same transaction a desktop commits before writing its built-in
-    // tombstone. The Host manager opens this real receipt without a tombstone writer.
     const manifest = JSON.parse(await zip.file('ghost.json').async('string'));
     zip.file('ghost.json', JSON.stringify({ ...manifest, id: 'retired-builtin' }));
     const retiredArchive = path.join(profile, 'retired.cindy');
@@ -149,8 +145,6 @@ async function fixture(t, { executable, resident = true, node = false, services 
     await receipts.writePendingMutation(installedGhostPhysicalRelId(ghost), { kind: 'uninstall', builtinTombstone: true });
   }
   if (restartWithJournal) {
-    // The account cleanup port was unavailable before shutdown. Recreate the
-    // real manager from disk while the profile is still owned by the desktop.
     const removal = await manager.uninstall(installedGhostPhysicalRelId(installed.ghost));
     assert.equal(removal.rejection?.code, 'io');
   }
@@ -342,8 +336,6 @@ function interruptibleUpload(t) {
 
 const externalUpload = { request: { type: 'fetch-request', url: 'https://example.invalid/upload', method: 'POST', body: 'synthetic' } };
 
-// Same monitor as main.ts. Supply scan results and the completion of the input
-// rebuild, while the installed plugin, its cleanup and both gates stay real.
 function profileMonitor(t, f, beforeInputRelease = () => {}) {
   let desktops = [];
   let inputHeld = false;
@@ -416,7 +408,6 @@ test('Host retries a failed pause cleanup and publishes one current list and sta
   assert.equal(blocked.errorCode, 'PRECONDITION_FAILED');
   assert.equal(blocked.reason, 'HOST_PROFILE_RELEASE_FAILED');
   assert.doesNotMatch(blocked.message, /fixture|HOST_PROFILE_IN_USE_BY_DESKTOP/);
-  // During restore, reconciliation may await inventory before publishing its final state.
   const inventory = Promise.withResolvers();
   const proceed = Promise.withResolvers();
   const list = f.manager.listAsync.bind(f.manager);
@@ -470,7 +461,7 @@ test('a completed external write is still uncertain when pause interrupts its to
   const replied = new Promise(resolve => { observed = resolve; });
   installBrowserSubstitute(t, { beforeToolAnswer: async result => {
     observed(result);
-    await new Promise(() => {}); // the plugin did not deliver its tool result
+    await new Promise(() => {});
   } });
   const send = t.mock.fn(async () => new Response('accepted'));
   t.mock.method(hostOutbound, 'guardedOutboundFetch', send);
@@ -520,11 +511,6 @@ test('stopping a still-loading logic page rejects its startup waiter', async t =
   assert.equal(runtime.stateOf(f.id), 'off');
 });
 
-// §3.2 integration with a substituted browser. The real Host runtime must
-// shut down after a lost binding reply, after preserving both Page and Context
-// during the normal grace period. The newPage regression does not cover either.
-// Start this on-demand plugin through the tool gateway: reconcile also acquires
-// an unrelated OAuth lock (a cold Windows CIM probe can consume the test budget).
 test('plugin runtime closes the browser even when a logic-page binding never settles', { timeout: 5_000 }, async t => {
   const installing = Promise.withResolvers();
   const cleanupBinding = Promise.withResolvers();
@@ -533,7 +519,6 @@ test('plugin runtime closes the browser even when a logic-page binding never set
     return cleanupBinding.promise;
   } });
   const f = await fixture(t, { resident: false });
-  // Capture the startup deadline too, so stop clears it on the same clock.
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const call = f.call();
   const page = await installing.promise;
@@ -599,8 +584,6 @@ test('resident logic and Node resume in the old partition without a replacement 
   f.hold();
   assert.equal(f.runtime.node.stateOf(f.id), 'off');
   assert.deepEqual(await f.call({ node: true }), held);
-  // Integration: suspend the final inventory read until any already-started resident has loaded.
-  // A running resident must be able to load its own entry without a tool call restarting it.
   const spawn = GhostRuntime.prototype.spawn;
   let loading;
   t.mock.method(GhostRuntime.prototype, 'spawn', function (...args) {
@@ -674,8 +657,6 @@ test('an open settings page cannot wake a plugin or change KV during the hold', 
   const wake = await panel.evaluate(async () => { const response = await fetch('/wake'); return { status: response.status, json: await response.json() }; });
   assert.deepEqual(wake, { status: 409, json: held });
 
-  // Stop while the resumed resident is registering its binding. The actual
-  // Playwright binding reply creates a child Disposable on the logic page.
   const bindingStarted = Promise.withResolvers();
   const finishBinding = Promise.withResolvers();
   const context = panel.context();
@@ -718,8 +699,6 @@ test('real observer delivery resumes on the next event without replaying a held 
   const panel = await f.runtime.openPage(f.id, 'panel.html');
   const installed = f.runtime.getGhost(f.id);
   await f.runtime.reconcile();
-  // Queue before the first logic page is ready, then enter the hold in the
-  // same turn. The next event should flush this one, but no held event.
   f.gateway.publishIndexed([installed], 'session', 'did-session-switched', { sessionId: 'before' });
   f.hold();
   f.gateway.publishIndexed([installed], 'session', 'did-session-switched', { sessionId: 'held' });
@@ -768,8 +747,6 @@ test('an interrupted external upload is not resent and committed staging remains
   assert.equal(transport.count(), 1);
 });
 
-// Integration: an actual uninstall can leave a quarantined package and a durable
-// journal while the profile is held. Recover with the authorized cleanup port.
 test('resume finishes the held uninstall journal and releases its quarantine', realPage, async t => {
   const started = Promise.withResolvers();
   const finish = Promise.withResolvers();
@@ -783,7 +760,6 @@ test('resume finishes the held uninstall journal and releases its quarantine', r
   assert.deepEqual(f.cleaned, []);
   f.desktopExited();
   const resuming = f.runtime.resumeAfterDesktop();
-  // A failed retry can settle without ever reaching the source cleanup port.
   await Promise.race([started.promise, resuming]);
   assert.deepEqual(f.cleaned, [f.id]);
   try {
@@ -797,7 +773,6 @@ test('resume finishes the held uninstall journal and releases its quarantine', r
   assert.ok('ghost' in await f.manager.install(f.archive, { namespace: null, uiCapabilityApproved: true }));
 });
 
-// Integration tier. A stopped resident must not be relaunched by reconciliation.
 test('resume keeps a disabled resident and its Node worker off', realPage, async t => {
   const f = await fixture(t, { executable: executablePath, node: true });
   const result = await f.manager.setEnabled(installedGhostPhysicalRelId(f.installed), false);
@@ -810,8 +785,6 @@ test('resume keeps a disabled resident and its Node worker off', realPage, async
   assert.equal(f.manager.findInstalledInstance(f.id)?.enabled, false);
 });
 
-// Integration: losing the owner while the real uninstall is finishing keeps the
-// account error at the recovery boundary. External mutations cannot use that owner.
 test('journal recovery preserves an actual owner change', realPage, async t => {
   let leaveBoundary;
   const f = await fixture(t, {
@@ -826,8 +799,6 @@ test('journal recovery preserves an actual owner change', realPage, async t => {
   } finally { leaveBoundary?.(); }
 });
 
-// Integration: a durable built-in uninstall journal cannot be completed by the
-// Host. The missing port quarantines one plugin while another resident runs.
 test('a retained built-in uninstall leaves other approved residents available', realPage, async t => {
   const f = await fixture(t, { executable: executablePath, node: true, retainedBuiltin: true });
   const quarantined = installedGhostStoragePart(f.retiredPlugin);
@@ -851,8 +822,6 @@ test('a retained built-in uninstall leaves other approved residents available', 
   assert.notEqual(denied.errorCode, 'PRECONDITION_FAILED');
 });
 
-// Integration: revoke the real installation receipt while the desktop owns the
-// profile. A previously approved resident must not start on the old approval.
 test('a resident whose approval was revoked during the hold stays off', realPage, async t => {
   const f = await fixture(t, { executable: executablePath, node: true });
   await f.runtime.reconcile();
@@ -870,13 +839,6 @@ test('a resident whose approval was revoked during the hold stays off', realPage
   assert.equal((await f.call()).ok, false);
 });
 
-// ── 预审返修 #2/#3/#10 的生产入口回归 ───────────────────────────────────
-// 全部走 createHostPluginRuntime 的真实装配（真实 manager、临时 profile、
-// 真实持久化文件），只把浏览器换成替身，不启动 Chromium、不碰真实钥匙串。
-
-// Integration (#2): reload 在 spawn 之后必须复核 owner/hold，并按真实运行态结算。
-// 旧实现只查 owner，然后把 spawn 当时的 state 原样返回——hold 在启动期间到达时
-// 会回报 running，而沙箱其实已被暂停。
 test('reload refuses when a hold lands during startup instead of reporting a stale running state', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false });
@@ -886,7 +848,6 @@ test('reload refuses when a hold lands during startup instead of reporting a sta
   const realSpawn = GhostRuntime.prototype.spawn;
   t.mock.method(GhostRuntime.prototype, 'spawn', async function (ghost) {
     const result = await realSpawn.call(this, ghost);
-    // The desktop takes the profile after the sandbox started but before reload settles.
     f.hold();
     return result;
   });
@@ -912,8 +873,6 @@ test('recommendations cannot write during either a profile lease hold or a runti
   assert.equal(f.pushes.filter(push => push.channel === 'ghosts:recommendations-changed').length, 1);
 });
 
-// Integration (#3): 卸载已提交后若 profile 被桌面接管，派生视图清理必须按原账号
-// 暂停并在同一账号 resume 后继续；旧实现直接 return，重启前那条清理就丢了。
 for (const leaseOnly of [false, true]) test(
   `uninstall defers post-commit cleanup during a ${leaseOnly ? 'lease-only hold' : 'runtime hold'} and finishes after resume`, async t => {
   installBrowserSubstitute(t);
@@ -923,8 +882,6 @@ for (const leaseOnly of [false, true]) test(
   markGhostUnread(f.id, 'summary', 1);
   assert.equal(loadGhostRecentIds().includes(f.id), true);
 
-  // The uninstall path also settles plugin task ownership; a minimal drizzle stub
-  // keeps this test inside the real runtime without a database.
   const db = { drizzle: {
     select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
     update: () => ({ set: () => ({ where: async () => undefined }) }),
@@ -932,8 +889,6 @@ for (const leaseOnly of [false, true]) test(
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
   t.after(() => clearCurrentDbClient(db));
 
-  // The uninstall commits inside runExclusiveMutation; hold right after it returns,
-  // i.e. after the package row is gone but before the derived-view cleanup.
   const realRunExclusive = f.manager.runExclusiveMutation.bind(f.manager);
   t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
     const result = await realRunExclusive(...args);
@@ -944,7 +899,6 @@ for (const leaseOnly of [false, true]) test(
   f.pushes.length = 0;
   await f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
 
-  // Committed, but nothing was written under the hold.
   assert.equal(f.manager.findInstalledInstance(f.id) ?? null, null);
   assert.equal(loadGhostRecentIds().includes(f.id), true);
   assert.equal(readGhostUnread(f.id)?.at, 1);
@@ -961,14 +915,11 @@ for (const leaseOnly of [false, true]) test(
     push.payload.ghostId === f.id && push.payload.unread === false));
 });
 
-// Integration (#10): 启用插件时重发历史 badge 前要看当前权威声明。清单已不带
-// badge 的插件不得把旧账本里的点重新点亮，且应顺手清掉失效记录。
 test('enabling a plugin replays only badges its current manifest still declares', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false });
   await f.runtime.reconcile();
   await f.runtime.setEnabled(f.id, false);
-  // Seed a stale unread record right before enabling (e.g. written before badge was revoked).
   markGhostUnread(f.id, 'summary', 1);
   f.pushes.length = 0;
   await f.runtime.setEnabled(f.id, true);
@@ -1016,8 +967,6 @@ test('enabling a plugin that still declares badge replays the retained unread st
     push.payload.ghostId === f.id && push.payload.unread === true));
 });
 
-// Integration (P1-3): same-account hold->resume must invalidate an in-flight reload
-// instead of letting it borrow a fresh post-resume runtime under the same key.
 test('same-account hold->resume invalidates an in-flight reload', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false });
@@ -1038,16 +987,12 @@ test('same-account hold->resume invalidates an in-flight reload', async t => {
   await spawnEntered.promise;
   f.hold();
   assert.equal(await f.runtime.resumeAfterDesktop(), true);
-  // Start a fresh runtime under the same key in the new delivery generation.
   assert.deepEqual(await f.runtime.reload(f.id), { state: 'running' });
   finishStaleSpawn.resolve();
   const reloadRefusal = await reloading.then(() => null, (error) => error);
   assert.equal(reloadRefusal?.code, 'PRECONDITION_FAILED');
 });
 
-// Integration (P1-4): uninstall library-orphan must never synthesize an empty vault
-// on absent libraries or write while held, and must only settle once an existing
-// vault's meta.json is actually marked after resume.
 test('uninstall library-orphan skips empty vaults and defers existing vault marking across hold', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false });
@@ -1060,14 +1005,12 @@ test('uninstall library-orphan skips empty vaults and defers existing vault mark
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
   t.after(() => clearCurrentDbClient(db));
 
-  // Existing library with real meta.json: hold lands during readFile inside markExistingOrphaned.
   const libRoot = f.root('libraries', f.id);
   const metaPath = path.join(libRoot, '.cindy-library', 'meta.json');
   const seedVault = new LibraryVault({ rootDir: () => libRoot, ghostId: f.id });
   await seedVault.open();
   const beforeMeta = await fs.readFile(metaPath, 'utf8');
 
-  // markExistingOrphaned 经 O_NOFOLLOW 句柄只读校验 meta.json，在打开句柄后置 hold。
   const realOpen = fs.open;
   let tripped = false;
   const openMock = t.mock.method(fs, 'open', async (...args) => {
@@ -1088,7 +1031,6 @@ test('uninstall library-orphan skips empty vaults and defers existing vault mark
   assert.equal(await fs.readFile(metaPath, 'utf8'), beforeMeta, 'held uninstall must not rewrite meta.json');
 
   assert.equal(await f.runtime.resumeAfterDesktop(), true);
-  // 代次隔离状态布局：meta.json 一字不动，orphaned 落在本代次的 orphan-<hash>.json。
   assert.equal(await fs.readFile(metaPath, 'utf8'), beforeMeta, 'orphan marker must not overwrite meta.json');
   const markerPath = libraryOrphanStateFile(
     path.join(libRoot, '.cindy-library'), f.id, JSON.parse(beforeMeta).createdAt,
@@ -1174,16 +1116,11 @@ for (const { recovering, leaseStaysHeld } of [
   assert.deepEqual(cleanupPushes(), ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge']);
 });
 
-// Integration (P1-5): if the same plugin is reinstalled while deferred uninstall cleanup
-// is mid-flight during resume, remaining derived-view steps must abort without wiping
-// the freshly reinstalled plugin's recent usage, recommendations, unread or library.
 test('deferred uninstall cleanup aborts immediately when the same plugin is reinstalled mid-flush', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false, badge: true });
   await f.runtime.reconcile();
 
-  // Pause flush inside real ledger.removeRefs (db.delete(...).where(...).run()),
-  // reinstall the same plugin and seed fresh derived state before letting it settle.
   const ledgerEntered = Promise.withResolvers();
   const releaseLedger = Promise.withResolvers();
   let stallDelete = false;
@@ -1201,7 +1138,6 @@ test('deferred uninstall cleanup aborts immediately when the same plugin is rein
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
   t.after(() => clearCurrentDbClient(db));
 
-  // Defer the entire post-uninstall cleanup by holding right after commit.
   const realRunExclusive = f.manager.runExclusiveMutation.bind(f.manager);
   const runExclusiveMock = t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
     const result = await realRunExclusive(...args);
@@ -1236,12 +1172,9 @@ test('deferred uninstall cleanup aborts immediately when the same plugin is rein
   assert.equal(freshMeta.orphaned, undefined, 'fresh library must not be marked orphaned');
 });
 
-// Integration (P2): authoritative reconcile sweeps persisted unread for plugins without
-// badge declaration, preserves disabled badge-declaring plugins, and never writes while held.
 test('reconcile sweeps persisted unread for plugins without badge while preserving disabled badge plugins', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false, badge: true });
-  // Install a second plugin without badge declaration into the same owner.
   const zip = new JSZip();
   zip.file('ghost.json', JSON.stringify({
     schemaVersion: 3, minCindyVersion: '0.1.61', id: 'no-badge-plugin',
@@ -1255,7 +1188,6 @@ test('reconcile sweeps persisted unread for plugins without badge while preservi
   const noBadgeId = installedGhostStoragePart(installedNoBadge.ghost);
 
   await f.runtime.reconcile();
-  // Disable the badge-declaring plugin: its unread must remain persisted across reconcile.
   await f.runtime.setEnabled(f.id, false);
   markGhostUnread(f.id, 'disabled-but-badged', 10);
   markGhostUnread(noBadgeId, 'revoked-badge', 20);
@@ -1267,7 +1199,6 @@ test('reconcile sweeps persisted unread for plugins without badge while preservi
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
     push.payload.ghostId === noBadgeId && push.payload.unread === false));
 
-  // While held, reconcile must perform zero unread writes; resume sweeps authoritatively.
   f.hold();
   markGhostUnread(noBadgeId, 'held-stale', 30);
   await f.runtime.reconcile();
@@ -1277,10 +1208,6 @@ test('reconcile sweeps persisted unread for plugins without badge while preservi
   assert.equal(readGhostUnread(f.id)?.at, 10, 'disabled badge plugin unread remains intact after resume');
 });
 
-// Integration (复审 P2-B): 旧卸载在 hold 前已提交、清理卡在 ledger.removeRefs 上；本轮恢复解除
-// hold 后它才继续并把剩余步骤登记成待办。旧实现在排空空的待办表之后才放行它，于是本轮
-// resumeAfterDesktop 返回 true 但派生视图仍是脏的，要等第二次 hold→resume。这里让旧的卸载链
-// 恰在恢复收尾时才继续，断言本轮就清净。
 test('resume finishes post-uninstall cleanup registered by an in-flight uninstall during the same resume', async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false, badge: true });
@@ -1303,16 +1230,11 @@ test('resume finishes post-uninstall cleanup registered by an in-flight uninstal
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
   t.after(() => clearCurrentDbClient(db));
 
-  // Old uninstall commits, then its post-commit cleanup blocks on the deposit ledger.
   const uninstalling = f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
   await ledgerEntered.promise;
 
-  // The desktop takes the profile while that cleanup is still mid-flight.
   f.hold();
 
-  // Let the old uninstall continue only once resume is in its tail: the pre-fix code has already
-  // drained the (empty) deferred map and sits on its final listAsync. The fixed code waits for the
-  // in-flight installation chain before flushing, so a bounded event-loop drain releases it there.
   let resumeStarted = false;
   let listCalls = 0;
   let released = false;
@@ -1324,8 +1246,6 @@ test('resume finishes post-uninstall cleanup registered by an in-flight uninstal
     }
     return false;
   };
-  // 旧实现会走到 flush 之后的最后一次 listAsync；修复后 resume 先等在途卸载链，永远不会到这里。
-  // 后者用有界的事件循环轮次放行（不是 sleep）：在途卸载要等 ledger 释放才会登记晚到待办。
   const releaseWhenResumeParks = () => {
     void (async () => {
       for (let turn = 0; turn < 200 && !released; turn += 1) {
@@ -1341,7 +1261,6 @@ test('resume finishes post-uninstall cleanup registered by an in-flight uninstal
     if (resumeStarted) {
       listCalls += 1;
       if (listCalls >= 2) {
-        // 把 resume 卡在它的最后一次 listAsync 里，直到旧卸载登记待办：这正是旧实现漏掉的窗口。
         release();
         await deferredLogged();
       } else {
@@ -1366,4 +1285,191 @@ test('resume finishes post-uninstall cleanup registered by an in-flight uninstal
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:recent-usage-changed'));
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
     push.payload.ghostId === f.id && push.payload.unread === false));
+});
+
+test('review schedule ghost status during desktop hold', async t => {
+  const f = await fixture(t, { resident: false });
+  assert.ok(f.manager.ensureNamespaceMigrationCensus());
+  await f.runtime.reconcile();
+  const view = () => f.runtime.readScheduleGhosts()?.find(g => g.id === f.installed.manifest.id)?.enabled;
+  assert.equal(view(), true);
+  f.desktopEntered();
+  f.hold();
+  assert.deepEqual(await f.manager.setEnabled(installedGhostPhysicalRelId(f.installed), false), { ok: true });
+  assert.equal(f.manager.listReadOnly().find(g => g.manifest.id === f.installed.manifest.id)?.enabled, false);
+  await f.runtime.reconcile();
+  const reads = async () => {
+    for (const method of ['list', 'listAsync', 'listReadOnly']) {
+      t.mock.method(f.manager, method, () => assert.fail('reading schedule status must not scan'));
+    }
+    try { assert.equal(view(), false); }
+    finally { t.mock.restoreAll(); }
+  };
+  await reads();
+  f.desktopExited();
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  await reads();
+});
+
+async function scheduleGhostFixture(t) {
+  const f = await fixture(t, { resident: false, ghostId: 'xd-feishu' });
+  await f.runtime.reconcile();
+  assert.ok(f.manager.ensureNamespaceMigrationCensus());
+  f.desktopEntered();
+  f.hold();
+  const invoke = makerScheduleIpcBindings({
+    assertWritable: () => assert.fail('status must be read-only'),
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+    getScheduleOperations: () => null,
+    getScheduleGhosts: () => f.runtime,
+  })['maker:schedule:script-capability-status'];
+  const statuses = () => invoke([], {
+    owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
+  }).statuses;
+  const initial = statuses();
+  assert.equal(initial.length, 7);
+  assert.deepEqual(initial.find(status => status.capability === 'feishu.read'), { capability: 'feishu.read', state: 'ok' });
+  assert.deepEqual(initial.find(status => status.capability === 'jira.read'),
+    { capability: 'jira.read', state: 'ghost-missing', ghostName: 'xd-atlassian' });
+  const registry = pluginInstanceRegistryPath(f.manager.approvalStateRoot());
+  for (const method of ['list', 'listAsync', 'listReadOnly', 'ensureNamespaceMigrationCensus']) {
+    t.mock.method(f.manager, method, () => assert.fail('status must not scan or rebuild the registry'));
+  }
+  const segments = installedGhostPhysicalRelId(f.installed).split('/');
+  const receipt = path.join(path.dirname(registry), ...segments.slice(0, -1), `${segments.at(-1)}.json`);
+  const marker = path.join(f.installed.dir, '.disabled');
+  return { ...f, registry, receipt, marker, statuses };
+}
+
+for (const schemaVersion of [1, 2]) {
+  test(`schedule Ghost status is empty for an empty v${schemaVersion} registry before census`, async t => {
+    const f = await scheduleGhostFixture(t);
+    const data = JSON.stringify({ schemaVersion, instances: {}, ...(schemaVersion === 2 ? { census: null } : {}) });
+    const versionPath = schemaVersion === 1
+      ? path.join(path.dirname(f.registry), 'plugin-instances.v1.json') : f.registry;
+    await fs.rm(f.registry);
+    await fs.writeFile(versionPath, data);
+    assert.deepEqual(f.statuses(), []);
+    assert.equal(await fs.readFile(versionPath, 'utf8'), data);
+  });
+}
+
+test('schedule Ghost status is empty if the registry file is missing', async t => {
+  const f = await scheduleGhostFixture(t);
+  await fs.rm(f.registry);
+  assert.deepEqual(f.statuses(), []);
+  await assert.rejects(fs.stat(f.registry), { code: 'ENOENT' });
+});
+
+test('schedule Ghost status is empty if the disabled marker point read fails with EIO', async t => {
+  const f = await scheduleGhostFixture(t);
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === f.marker) {
+      hit = true;
+      throw Object.assign(new Error('injected marker read failure'), { code: 'EIO' });
+    }
+    return lstat(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+test('schedule Ghost status is empty if the owner generation changes during a point read', async t => {
+  const f = await scheduleGhostFixture(t);
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === f.marker && !hit) {
+      hit = true;
+      commitVolatileAppSession('local', null, true);
+    }
+    return lstat(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+test('schedule Ghost status is empty if the install receipt point read fails with EIO', async t => {
+  const f = await scheduleGhostFixture(t);
+  assert.ok((await fs.stat(f.receipt)).isFile());
+  const open = syncFs.openSync;
+  let hit = false;
+  t.mock.method(syncFs, 'openSync', (name, ...args) => {
+    if (name === f.receipt) {
+      hit = true;
+      throw Object.assign(new Error('injected receipt read failure'), { code: 'EIO' });
+    }
+    return open(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+const snapshotFileChanges = {
+  'move away': file => syncFs.renameSync(file, file + '.moved'),
+  'replace inode': file => syncFs.renameSync(file + '.replacement', file),
+  'delete': file => syncFs.unlinkSync(file),
+  'rewrite in place': file => syncFs.appendFileSync(file, ' '),
+  'create': (file, bytes) => syncFs.writeFileSync(file, bytes, { flag: 'wx' }),
+};
+
+for (const target of ['registry', 'receipt', 'marker']) {
+  for (const [change, mutate] of Object.entries(snapshotFileChanges)) {
+    test(`schedule Ghost status is empty if ${target} changes after observation (${change})`, async t => {
+      const f = await scheduleGhostFixture(t);
+      const file = f[target];
+      const creating = change === 'create';
+      if (target === 'marker' && !creating) await fs.writeFile(file, '');
+      const bytes = target === 'marker' ? Buffer.alloc(0) : await fs.readFile(file);
+      if (creating && target !== 'marker') await fs.unlink(file);
+      if (change === 'replace inode') await fs.copyFile(file, file + '.replacement');
+
+      let hit = false;
+      const inject = () => {
+        assert.equal(hit, false);
+        mutate(file, bytes);
+        hit = true;
+      };
+      for (const method of ['lstatSync', 'openSync']) {
+        const original = syncFs[method];
+        t.mock.method(syncFs, method, (name, ...args) => {
+          if (!hit && !creating && target !== 'marker' && method === 'lstatSync' && name === f.marker) inject();
+          let result;
+          try {
+            result = original(name, ...args);
+          } catch (error) {
+            if (!hit && creating && name === file && error.code === 'ENOENT') inject();
+            throw error;
+          }
+          if (!hit && !creating && target === 'marker' && method === 'lstatSync' && name === file) inject();
+          return result;
+        });
+      }
+
+      const statuses = f.statuses();
+      assert.equal(hit, true);
+      assert.deepEqual(statuses, []);
+    });
+  }
+}
+
+test('schedule Ghost status is empty if a pending mutation journal appears after observation', async t => {
+  const f = await scheduleGhostFixture(t);
+  const receipts = new GhostInstallReceiptStore(() => path.dirname(f.registry));
+  const journal = receipts.pendingMutationPath(installedGhostPhysicalRelId(f.installed));
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === f.marker && !hit) {
+      syncFs.writeFileSync(journal, '{}', { flag: 'wx' });
+      hit = true;
+    }
+    return lstat(name, ...args);
+  });
+  const statuses = f.statuses();
+  assert.equal(hit, true);
+  assert.deepEqual(statuses, []);
 });

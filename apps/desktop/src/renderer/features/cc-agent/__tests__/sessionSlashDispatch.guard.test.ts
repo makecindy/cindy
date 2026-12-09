@@ -5,11 +5,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import * as slash from '../../../lib/slashCommands';
 import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../../lib/queueComposerEdit';
 
-// #11112: execute the actual send/dispatch closures, not copies of their logic.
-// Guard tier: this cross-hook startup race cannot be reproduced by testing the
-// reconciler alone (which already supports preparation). The large view closes
-// over navigation, stores and IPC; isolate those ports instead of booting the app.
-// Minimum failure: cold /demo, discovered with no runtime alias, normal or steer.
 const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
   new URL('../CCAgentSessionView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
@@ -44,7 +39,6 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     extraDirs: ['/reference', 'cindy-library:/library'], writableDirs: ['/output'] };
   const environment: Record<string, any> = {
     ...slash, toast: { error: vi.fn() }, extractIpcError: () => null, session, sessionId: session.id, remoteDeviceId, catalogDeviceId: remoteDeviceId,
-    // Built-in tasks only here; plugin-engine tasks skip the vendor sign-in gate.
     pluginEngineTask: false,
     pluginEngineSwitchIntent: null,
     effectiveManagedBinding: null, usageSwitchPending: false, allowManagedSourceSwitch: false,
@@ -94,7 +88,6 @@ it.each(['queue', 'steer'])('waits beyond the retry budget before sending a cold
   expect(h.create.mock.calls[0][1]).toMatchObject({
     purpose: 'pi-skill-dispatch', model: 'chosen-model', workingDir: '/project',
   });
-  // Host restores grants from its DB; never forward the private Library slot.
   expect(h.create.mock.calls[0][1].extraDirs).toBeUndefined();
   expect(h.create.mock.calls[0][1].writableDirs).toBeUndefined();
 });
@@ -126,7 +119,6 @@ it.each(['failed', 'unknown'])('reconciles a transient %s catalog until the alia
     return load(...args);
   };
   const sent = h.handleSend('/demo', 'chosen-model', 'medium', 'ask');
-  // Keep the first reload unavailable even though preparation can now complete.
   await vi.waitFor(() => expect(h.create).toHaveBeenCalledOnce());
   h.release();
   await sent;
@@ -225,6 +217,7 @@ it('waits for a cold skill before saving a queue edit and rebases its metadata',
     queueComposerEditSavingRef: { current: false }, queueComposerEditCleanupRef: { current: null },
     rebaseQueueComposerEditContentAfterSlashCommandRewrite, updateQueueItemContent: update,
     clearComposerDraftAndNotify: vi.fn(), isCurrentQueueComposerEdit: () => false,
+    hasComposerVoiceDictation: () => false,
   });
   const submission = h.bind('submitQueueComposerEdit')('queued', {
     text: '/demo hello', pastedTextRanges: [{ start: 6, end: 11 }], agentReferences: [], slashCommandRanges: [],

@@ -104,9 +104,7 @@ describe('combining with the personal version on GitHub', () => {
     );
     expect(result).toMatchObject({ status: 'conflict', remote: { base: remote.base } });
     expect(result?.sessionId).toBeUndefined();
-    // Like a manual official update, no resolver is created without the user's decision.
     expect(h.deps.session).not.toHaveBeenCalled();
-    // A retained candidate blocks other source operations until it is resolved or cancelled.
     await expect(h.controller.combine(remote)).rejects.toMatchObject({ code: 'busy' });
     await expect(h.controller.update()).resolves.toMatchObject({ status: 'conflict' });
     const resolved = await h.controller.resolve(undefined, result!.id);
@@ -172,7 +170,6 @@ describe('combining with the personal version on GitHub', () => {
     });
     const started = await h.controller.combine(remote, { agentKind: 'codex' }, true);
     expect(started).toMatchObject({ status: 'resolving', sessionId: 'merge-session', taskOwned: true });
-    // A cancel without a resolver decision is refused; Abandon stops the resolver first.
     await expect(h.controller.cancel(started!.id)).rejects.toMatchObject({ code: 'busy' });
     await expect(h.controller.abandon(started!.id)).resolves.toMatchObject({
       status: 'cancelled',
@@ -200,7 +197,6 @@ describe('combining with the personal version on GitHub', () => {
     adopt({ ...started!, status: 'merged', commit: 'c'.repeat(40), tree: 'f'.repeat(40) });
     await finishing;
 
-    // Created while signed out: no owner can stop its resolver; nothing is persisted.
     const ownerless = harness({
       state: { ...candidate, status: 'failed', error: 'cancelFailed', cancellationRequested: true },
     });
@@ -243,7 +239,6 @@ describe('combining with the personal version on GitHub', () => {
         '/user-data',
       ),
     ).toThrow();
-    // A combine always names the GitHub side; without it the state is not trusted.
     expect(() =>
       parseSavedUpstreamMerge(
         JSON.stringify({ ...saved, state: { ...saved.state, remote: undefined } }),
@@ -473,7 +468,6 @@ describe('upstream merge lifecycle', () => {
       const stopping = h.controller.interrupt('resolver');
       expect(canApply()).toBe(false);
       expect(h.controller.isApplying('resolver')).toBe(true);
-      // The Stop survives a restart even while the in-flight check is settling.
       expect(h.saved()?.state).toMatchObject({ status: 'failed', error: 'interrupted' });
       const restored = harness(h.saved());
       await restored.controller.finish('resolver');
@@ -861,7 +855,6 @@ describe('upstream merge lifecycle', () => {
       expect(h.deps.apply).not.toHaveBeenCalled();
       expect(h.deps.cleanup).not.toHaveBeenCalled();
       if (reason === 'abort') {
-        // Completing the independent resolution task cannot resurrect the cancelled wait.
         await h.controller.finish('task');
         expect(h.saved()?.state.status).toBe('merged');
       }
@@ -1213,7 +1206,6 @@ describe('upstream merge lifecycle', () => {
     );
     expect(h.saved()?.state).toMatchObject({ status: 'resolving', missing, reminded: true });
 
-    // The reminded turn still loses it: the user decides between using it and Abandon.
     h.controller.prepareTurn('task')();
     await h.controller.finish('task');
     expect(h.deps.remind).toHaveBeenCalledOnce();
@@ -1281,7 +1273,6 @@ describe('upstream merge lifecycle', () => {
       sessionId: 'new-task',
     });
     expect(h.deps.apply).not.toHaveBeenCalled();
-    // The same candidate: nothing was prepared again.
     expect(h.deps.prepare).not.toHaveBeenCalled();
   });
   it('Sync finishes an Abandon that could not finish before anything else', async () => {
@@ -1331,7 +1322,6 @@ describe('upstream merge lifecycle', () => {
     h.controller.prepareTurn('task')();
     await h.controller.finish('task');
     expect(h.saved()?.state).toMatchObject({ status: 'conflict', needsInput: true });
-    // The user's answer is the next turn.
     h.controller.prepareTurn('task')();
     expect(h.saved()?.state.status).toBe('resolving');
     expect(h.saved()?.state.needsInput).toBeUndefined();

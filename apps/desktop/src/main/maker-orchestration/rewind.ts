@@ -1,6 +1,5 @@
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { listMessagesForAgentHandoff } from '../localDb/ipc/messages.js';
-import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { getMaker, withRehydrateCloseSuppressed } from '../maker-host/index.js';
 import { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { setLastAssistantTranscriptUuid } from '../messagePersistBroadcaster.desktop.js';
@@ -22,8 +21,6 @@ const desktopRewind = createRewindOrchestrator({
   setLastAssistantTranscriptUuid: (sessionId, uuid) => setLastAssistantTranscriptUuid(sessionId, uuid),
   broadcastMessagesDeleted: (payload, ownerScope) =>
     tapWindowBroadcast('local-db:messages:deleted', payload, ownerScope.ownerStamp),
-  broadcastSessionPatched: (sessionId, patch, ownerScope) =>
-    broadcastSessionPatched(sessionId, patch, ownerScope),
 });
 
 export const previewRewindAtMessage = desktopRewind.previewRewindAtMessage;

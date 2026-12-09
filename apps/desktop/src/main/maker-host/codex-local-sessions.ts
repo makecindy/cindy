@@ -1,4 +1,3 @@
-/** Desktop compatibility entry; Node Host imports the common factory. */
 import { desktopCodexLocalSessions } from './codexLocalSessions.desktop.js';
 import type { SqlRow, CodexThreadSummary, CodexThreadStateDump, ImportSharedCodexThreadParams, ImportSharedCodexThreadResult, CodexHistoryOversizedClass, CodexSessionIndexEntry } from './codexLocalSessionsCore.js';
 export type { SqlScalar, SqlRow, CodexThreadSummary, CodexThreadStateDump, ImportSharedCodexThreadParams, ImportSharedCodexThreadResult, CodexHistoryOversizedClass } from './codexLocalSessionsCore.js';

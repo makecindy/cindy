@@ -1,0 +1,774 @@
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+import type { GhostReadmeContent } from '@cindy/plugin-protocol';
+import type { HostIpcFocusRequest, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type {
+  GhostControlPointCandidate,
+  GhostControlPointId,
+  GhostControlPointInfo,
+  GhostEventSourceCandidate,
+  GhostPickerModel,
+  GhostSetupStatus,
+  InstalledGhost,
+} from '../../../desktop/src/shared/ghost.js';
+import { isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
+import { modernLocaleOf, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
+import {
+  projectGhostComposerEntries,
+  type GhostComposerEntry,
+} from '../../../desktop/src/shared/ghostComposer.js';
+import type { HomePluginRecommendationsSnapshot } from '../../../desktop/src/shared/homePluginRecommendations.js';
+import {
+  installedGhostStoragePart,
+  isGhostInstanceId,
+} from '../../../desktop/src/shared/pluginIdentity.js';
+import {
+  listBuiltinSeedIds,
+  listEnterpriseSeedIds,
+  listRestorableBuiltinGhosts,
+  type ProvisionIdentity,
+  type RestorableBuiltinGhost,
+} from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.js';
+import { parseCardHeightReport } from '../../../desktop/src/main/cindy-brain/cardService.js';
+import {
+  isPluginTaskAgentDeviceId,
+  isUnchangedSavedRemotePluginTaskRoute,
+} from '../../../desktop/src/shared/pluginTasks.js';
+import { prepareGhostCardHeightUpdate } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import {
+  isPluginFileOpenerEnabled,
+  setPluginFileOpenerEnabled,
+} from '../../../desktop/src/main/cindy-brain/fileOpenerPrefs.js';
+import { readGhostReadmeFromDir } from '../../../desktop/src/main/cindy-brain/ghostReadme.js';
+import {
+  loadGhostRecentIds,
+  markGhostRecentlyUsed,
+} from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
+import { buildGhostRecommendationSnapshot } from '../../../desktop/src/main/cindy-brain/ghostRecommendationSnapshot.js';
+import {
+  consumeGhostRecommendationPriority,
+  readGhostRecommendationEntries,
+} from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
+import {
+  getGhostControlPointInfo,
+  listGhostControlPointCandidates,
+  listGhostEventSourceCandidates,
+  listGhostPickerModels,
+  listGhostUiPrompts,
+  type GhostUiPromptSummary,
+} from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.js';
+import { handleGhostSetupStatusRequest } from '../../../desktop/src/main/cindy-brain/ghostSetupStatus.js';
+import { projectVisibleGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadProjection.js';
+import {
+  clearGhostUnread,
+  loadGhostUnread,
+  type GhostUnreadEntry,
+} from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.js';
+import {
+  isGhostDisabledForWorkdir,
+  listDisabledGhostIdsForWorkdir,
+  normalizeWorkdirKey,
+  readAllDisabledGhostIdsByWorkdir,
+  setGhostDisabledForWorkdir,
+} from '../../../desktop/src/main/cindy-brain/ghostWorkdirPrefs.js';
+import {
+  readAllPluginTaskConfigsStrict,
+  readPluginTaskConfig,
+  setPluginTaskConfigValidator,
+  validatePluginTaskConfig,
+  writePluginTaskConfig,
+  type PluginTaskConfig,
+} from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
+import {
+  readDeclinedPluginUiPrompts,
+} from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.js';
+import {
+  createGhostPrimarySessionFocusTracker,
+  resolveGhostPrimarySessionId,
+} from '../../../desktop/src/main/cindy-brain/subscriptionGateway.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { getTeamByWorkerSession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
+import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { createLogger, type Logger } from '../../../desktop/src/main/logger.js';
+import { pluginEventSourceStatus } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { createHostPluginRuntime } from './runtime.js';
+
+type PluginRuntime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
+
+export interface GhostMirrorsSnapshot {
+  recommendations: HomePluginRecommendationsSnapshot;
+  recentUsage: { ids: string[] };
+  unread: { entries: GhostUnreadEntry[] };
+  builtinStatus: {
+    builtinIds: string[];
+    enterpriseIds: string[];
+    restorable: RestorableBuiltinGhost[];
+  };
+  workdirPrefs: {
+    disabledByWorkdir: Record<string, string[]>;
+  };
+  errandPrefs: {
+    byGhostId: Record<string, PluginTaskConfig>;
+    auxiliaryModelLabel: string | null;
+    ready: boolean;
+  };
+}
+
+export interface HostGhostsIpcServiceDeps {
+  getPlugins(): PluginRuntime | null;
+  getOwnerId(): string | null;
+  getProvisionIdentity(): ProvisionIdentity | null;
+  getBuiltinGhostsDir(): string;
+  getAuxiliaryModelLabel(): string | null;
+  assertWritable(): void;
+  isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
+  isOwnerBoundaryPending(): boolean;
+  validateTaskConfig(config: PluginTaskConfig, previous?: PluginTaskConfig): Promise<void>;
+  publishPush(channel: string, payload: unknown, owner: HostIpcOwnerStamp): void;
+  log?: Logger;
+}
+
+export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
+  const log = deps.log ?? createLogger('host-ghosts-ipc');
+  const publishPush: HostGhostsIpcServiceDeps['publishPush'] = (channel, payload, owner) => {
+    if (deps.isOwnerCurrent(owner) && !deps.isOwnerBoundaryPending()) deps.publishPush(channel, payload, owner);
+  };
+
+  setPluginTaskConfigValidator((config, previous) => deps.validateTaskConfig(config, previous));
+
+  type WindowFocus = {
+    runtime: PluginRuntime;
+    current(): boolean;
+    tracker: ReturnType<typeof createGhostPrimarySessionFocusTracker>;
+    generation: number;
+    prepared?: { ticket: string; sessionId: string | null; commit(signal: AbortSignal): Promise<boolean> };
+  };
+  const focus = new Map<string, WindowFocus>();
+  const legacyFocus = new Map<string, WindowFocus>();
+  const clearedFocusGenerations = new Map<string, number>();
+
+  function focusGeneration(document: string): number {
+    return focus.get(document)?.generation ?? clearedFocusGenerations.get(document) ?? 0;
+  }
+
+  function clearDocumentFocus(document: string, generation: number): void {
+    if (generation <= focusGeneration(document)) return;
+    focus.delete(document);
+    clearedFocusGenerations.set(document, generation);
+  }
+
+  function resetFocusTracker(): void {
+    focus.clear();
+    legacyFocus.clear();
+    clearedFocusGenerations.clear();
+  }
+
+  function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp, document: string,
+    trackers: Map<string, WindowFocus>): WindowFocus {
+    const existing = trackers.get(document);
+    if (existing?.runtime === runtime && existing.current()) return existing;
+    const assertRunEpoch = runtime.captureManagementMutation();
+    const database = getCurrentDbClientSnapshot();
+    const current = (): boolean => {
+      if (trackers.get(document)?.current !== current || getCurrentDbClientSnapshot() !== database
+        || !database || database.userId !== owner.dataOwnerId) return false;
+      try {
+        assertMutationStillValid(runtime, owner);
+        assertRunEpoch();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const tracker = createGhostPrimarySessionFocusTracker(
+      (sessionId, isLatest) => current() && isLatest()
+        ? resolveGhostPrimarySessionId(
+          sessionId,
+          id => current() && isLatest() ? getSessionRowSnapshot(id) : Promise.resolve(null),
+          async workerId => current() && isLatest() ? (await getTeamByWorkerSession(workerId))?.leadSessionId ?? null : null,
+        )
+        : Promise.resolve(null),
+      async (sessionId, claim, releaseRaw, isLatest) => {
+        const mayDeliver = () => current() && isLatest();
+        if (!mayDeliver()) return;
+        let publish;
+        try {
+          publish = await runtime.taskPlugins.getGhostSubscriptionGateway().preparePublish('session');
+        } catch {
+          if (mayDeliver()) releaseRaw(true);
+          return;
+        }
+        if (!mayDeliver()) return;
+        if (!publish) {
+          await claim();
+          return;
+        }
+        const info = await runtime.taskPlugins.isGhostEligibleSession(sessionId, 'session-switch');
+        if (!mayDeliver()) return;
+        if (info.outcome !== 'eligible') {
+          if (info.outcome === 'retry') releaseRaw();
+          return;
+        }
+        await claim(() => {
+          if (!mayDeliver()) return false;
+          publish('did-session-switched', { sessionId, ...(info.workdir !== undefined && { workdir: info.workdir }) });
+          return true;
+        });
+      },
+    );
+    const state = { runtime, current, tracker, generation: existing?.generation ?? 0 };
+    if (trackers === legacyFocus) {
+      trackers.delete(document);
+      if (trackers.size >= 128) trackers.delete(trackers.keys().next().value!);
+    }
+    trackers.set(document, state);
+    return state;
+  }
+
+  function requireRuntime(): PluginRuntime {
+    const runtime = deps.getPlugins();
+    if (!runtime || !runtime.current()) {
+      throwIpcError('PRECONDITION_FAILED', 'Plugin runtime is not ready');
+    }
+    return runtime;
+  }
+
+  function readSavedPluginTaskConfig(storagePart: string): PluginTaskConfig | null {
+    try {
+      return readPluginTaskConfig(storagePart, { allowMigrate: false });
+    } catch {
+      return null;
+    }
+  }
+
+  function builtinSeedRootDirs(): string[] {
+    const base = deps.getBuiltinGhostsDir();
+    return [path.join(base, 'official'), path.join(base, 'xd')];
+  }
+
+  function uiLocaleOf(runtime: PluginRuntime): string {
+    const appCtx = runtime.appContext();
+    const ctx = appCtx.ok ? (appCtx.context as { uiLocale?: string; locale?: string }) : undefined;
+    return ctx?.uiLocale ?? ctx?.locale ?? 'en';
+  }
+
+  function buildRecommendationsSnapshot(runtime: PluginRuntime): HomePluginRecommendationsSnapshot {
+    try {
+      return buildGhostRecommendationSnapshot(
+        deps.getOwnerId(),
+        runtime.availableGhostsReadOnly(),
+        readGhostRecommendationEntries(),
+        loadGhostRecentIds(),
+      );
+    } catch {
+      log.warn('ghost recommendation snapshot unavailable');
+      return { ownerId: null, sources: [], recentIds: [], newlyInstalledId: null };
+    }
+  }
+
+  function readVisibleUnread(runtime: PluginRuntime): GhostUnreadEntry[] {
+    try {
+      return projectVisibleGhostUnread(loadGhostUnread(), runtime.availableGhostsReadOnly());
+    } catch (error) {
+      log.warn('ghost unread read failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return [];
+    }
+  }
+
+  function readMirrorsSnapshot(): GhostMirrorsSnapshot {
+    const runtime = deps.getPlugins();
+    if (!runtime || !runtime.current()) {
+      return {
+        recommendations: { ownerId: null, sources: [], recentIds: [], newlyInstalledId: null },
+        recentUsage: { ids: [] },
+        unread: { entries: [] },
+        builtinStatus: { builtinIds: [], enterpriseIds: [], restorable: [] },
+        workdirPrefs: { disabledByWorkdir: {} },
+        errandPrefs: { byGhostId: {}, auxiliaryModelLabel: deps.getAuxiliaryModelLabel(), ready: false },
+      };
+    }
+
+    let recentIds: string[] = [];
+    try {
+      recentIds = loadGhostRecentIds();
+    } catch (error) {
+      log.warn('ghost recent usage read failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    let builtinStatus: GhostMirrorsSnapshot['builtinStatus'] = {
+      builtinIds: [],
+      enterpriseIds: [],
+      restorable: [],
+    };
+    try {
+      const seedRootDirs = builtinSeedRootDirs();
+      builtinStatus = {
+        builtinIds: listBuiltinSeedIds(seedRootDirs).filter((id) => runtime.isAvailableForSessionReadOnly(id)),
+        enterpriseIds: listEnterpriseSeedIds(seedRootDirs, log).filter((id) => runtime.isAvailableForSessionReadOnly(id)),
+        restorable: listRestorableBuiltinGhosts({
+          seedRootDirs,
+          repoRootDir: runtime.root('cindy-brain'),
+          identity: deps.getProvisionIdentity(),
+          log,
+        }).filter((ghost) => runtime.isAvailableForSessionReadOnly(ghost.id)),
+      };
+    } catch (error) {
+      log.warn('ghost builtin status read failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    let disabledByWorkdir: Record<string, string[]> = {};
+    try {
+      disabledByWorkdir = readAllDisabledGhostIdsByWorkdir();
+    } catch (error) {
+      log.warn('ghost workdir prefs read failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    let errandPrefs: GhostMirrorsSnapshot['errandPrefs'] = {
+      byGhostId: {},
+      auxiliaryModelLabel: deps.getAuxiliaryModelLabel(),
+      ready: false,
+    };
+    try {
+      errandPrefs = {
+        byGhostId: readAllPluginTaskConfigsStrict(),
+        auxiliaryModelLabel: deps.getAuxiliaryModelLabel(),
+        ready: true,
+      };
+    } catch (error) {
+      log.warn('ghost errand prefs read failed; snapshot stays non-authoritative', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    return {
+      recommendations: buildRecommendationsSnapshot(runtime),
+      recentUsage: { ids: recentIds },
+      unread: { entries: readVisibleUnread(runtime) },
+      builtinStatus,
+      workdirPrefs: { disabledByWorkdir },
+      errandPrefs,
+    };
+  }
+
+  function listComposerGhosts(workingDir?: unknown): GhostComposerEntry[] {
+    if (
+      workingDir !== undefined &&
+      (typeof workingDir !== 'string' || workingDir.length > 32_768 || workingDir.includes('\0'))
+    ) {
+      throwIpcError('INVALID_PARAMS', 'Invalid working directory');
+    }
+    const runtime = requireRuntime();
+    const disabled =
+      typeof workingDir === 'string' && workingDir.trim().length > 0
+        ? listDisabledGhostIdsForWorkdir(workingDir)
+        : [];
+    return projectGhostComposerEntries(runtime.availableGhostsReadOnly(), disabled);
+  }
+
+  function assertMutationStillValid(runtime: PluginRuntime, owner: HostIpcOwnerStamp): void {
+    deps.assertWritable();
+    if (!deps.isOwnerCurrent(owner) || deps.isOwnerBoundaryPending() || !runtime.current()) {
+      throwIpcError('OWNER_CHANGED', 'Active account changed');
+    }
+    runtime.assertPluginAvailable();
+  }
+
+  return {
+    readMirrorsSnapshot,
+    listComposerGhosts,
+    onOwnerChanged: resetFocusTracker,
+    dispose() {
+      resetFocusTracker();
+      setPluginTaskConfigValidator(async () => {
+        throw new Error('模型服务尚未就绪，请稍后重试');
+      });
+    },
+
+    async activateBrowser(id: string, owner: HostIpcOwnerStamp, signal?: AbortSignal): Promise<{ ok: boolean }> {
+      if (!isGhostInstanceId(id)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
+      }
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      signal?.throwIfAborted();
+      const assertRunEpoch = runtime.captureManagementMutation();
+      const assertAdmission = () => {
+        assertMutationStillValid(runtime, owner);
+        assertRunEpoch();
+        signal?.throwIfAborted();
+      };
+      assertAdmission();
+      if (!runtime.isAvailableForSession(id)) {
+        throwIpcError('NOT_FOUND', `意识 ${id} 未安装`);
+      }
+      const ok = await runtime.browserExtensions.activate(id, assertAdmission);
+      assertAdmission();
+      return { ok };
+    },
+
+    reportCardHeight(
+      callId: string,
+      height: number,
+      owner: HostIpcOwnerStamp,
+      signal?: AbortSignal,
+    ): { ok: true } {
+      const parsed = parseCardHeightReport(callId, height);
+      if (!parsed.ok) {
+        throwIpcError('INVALID_PARAMS', parsed.error);
+      }
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      const assertRunEpoch = runtime.captureManagementMutation();
+      const database = getCurrentDbClientSnapshot();
+      if (!database) return { ok: true };
+      const update = prepareGhostCardHeightUpdate(parsed.callId, parsed.height, database.client.drizzle);
+      signal?.throwIfAborted();
+      assertMutationStillValid(runtime, owner);
+      assertRunEpoch();
+      if (database !== getCurrentDbClientSnapshot() || database.userId !== owner.dataOwnerId) {
+        throwIpcError('PRECONDITION_FAILED', 'Plugin card database changed');
+      }
+      try {
+        update.run();
+      } catch (err) {
+        log.warn('ghosts:card:report-height failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return { ok: true };
+    },
+
+    clearUnread(id: string, seenAt: number | undefined, owner: HostIpcOwnerStamp): { ok: true } {
+      if (!isGhostInstanceId(id)) {
+        throwIpcError('INVALID_PARAMS', 'id must be a valid Ghost id');
+      }
+      if (seenAt !== undefined && (!Number.isFinite(seenAt))) {
+        throwIpcError('INVALID_PARAMS', 'seenAt must be a finite number when provided');
+      }
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      try {
+        if (clearGhostUnread(id, seenAt) !== null) {
+          publishPush('ghosts:badge', { ghostId: id, unread: false }, owner);
+        }
+      } catch (error) {
+        log.warn('ghost unread clear failed', {
+          ghostId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return { ok: true };
+    },
+
+    listControlPointCandidates(point: string, locale?: SupportedLocale): GhostControlPointCandidate[] {
+      if (!isGhostControlPointId(point)) {
+        throwIpcError('INVALID_PARAMS', 'unknown control point');
+      }
+      const runtime = requireRuntime();
+      return listGhostControlPointCandidates(runtime.availableGhostsReadOnly({ locale }), point);
+    },
+
+    getControlPoints(id: string): GhostControlPointInfo[] {
+      const runtime = requireRuntime();
+      const roster = runtime.manager.listReadOnly();
+      if (!runtime.isAvailableForSessionReadOnly(id, roster)) {
+        throwIpcError('NOT_FOUND', `意识 ${id} 未安装`);
+      }
+      return getGhostControlPointInfo(runtime.availableGhostsReadOnly({ roster }), id).filter((point) => point.declared);
+    },
+
+    async setErrandPrefs(
+      ghostId: string,
+      config: PluginTaskConfig | null,
+      owner: HostIpcOwnerStamp,
+      signal?: AbortSignal,
+    ): Promise<{ config: PluginTaskConfig }> {
+      const runtime = requireRuntime();
+      signal?.throwIfAborted();
+      assertMutationStillValid(runtime, owner);
+      const assertRunEpoch = runtime.captureManagementMutation();
+      const expectedOwner = runtime.captureMutationOwner();
+      const target = runtime.getGhostReadOnly(ghostId);
+      if (!target) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
+      const storagePart = installedGhostStoragePart(target);
+      const previous = isPluginTaskAgentDeviceId(config?.agentDeviceId)
+        ? readSavedPluginTaskConfig(storagePart) : null;
+      const retainsSavedRemoteRoute = isUnchangedSavedRemotePluginTaskRoute(previous, config);
+      try {
+        await validatePluginTaskConfig(config, previous);
+      } catch (error) {
+        signal?.throwIfAborted();
+        throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : '任务配置不可用');
+      }
+      assertMutationStillValid(runtime, owner);
+      assertRunEpoch();
+      signal?.throwIfAborted();
+      const release = runtime.acquireMutationLease(expectedOwner);
+      try {
+        assertMutationStillValid(runtime, owner);
+        assertRunEpoch();
+        const ghost = runtime.getGhostReadOnly(ghostId);
+        if (!ghost || installedGhostStoragePart(ghost) !== storagePart) {
+          throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
+        }
+        if (retainsSavedRemoteRoute && !isUnchangedSavedRemotePluginTaskRoute(previous, readSavedPluginTaskConfig(storagePart))) {
+          throwIpcError('PRECONDITION_FAILED', '已保存的运行位置或模型已变化，请刷新后重试');
+        }
+        signal?.throwIfAborted();
+        const written = writePluginTaskConfig(storagePart, config);
+        publishPush('ghosts:errand-prefs-changed', {
+          ghostId: storagePart,
+          config: written,
+          auxiliaryModelLabel: deps.getAuxiliaryModelLabel(),
+        }, owner);
+        return { config: written };
+      } finally {
+        release();
+      }
+    },
+
+    listEventSources(locale?: SupportedLocale): GhostEventSourceCandidate[] {
+      const runtime = requireRuntime();
+      return listGhostEventSourceCandidates(
+        runtime.availableGhostsReadOnly({ locale }),
+        (plugin) => pluginEventSourceStatus(plugin).state,
+      );
+    },
+
+    getFileOpener(ghostId: string): { declared: boolean; enabled: boolean } {
+      const runtime = requireRuntime();
+      const ghost = runtime.getGhostReadOnly(ghostId);
+      if (!ghost?.approvedFileOpenerExtensions?.length) {
+        return { declared: false, enabled: false };
+      }
+      return { declared: true, enabled: isPluginFileOpenerEnabled(installedGhostStoragePart(ghost)) };
+    },
+
+    setFileOpener(
+      ghostId: string,
+      enabled: boolean,
+      owner: HostIpcOwnerStamp,
+    ): { declared: boolean; enabled: boolean } {
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      const expectedOwner = runtime.captureMutationOwner();
+      const release = runtime.acquireMutationLease(expectedOwner);
+      try {
+        assertMutationStillValid(runtime, owner);
+        const ghost = runtime.getGhost(ghostId);
+        if (!ghost?.approvedFileOpenerExtensions?.length) {
+          throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
+        }
+        setPluginFileOpenerEnabled(installedGhostStoragePart(ghost), enabled);
+        return { declared: true, enabled };
+      } finally {
+        release();
+      }
+    },
+
+    markUsed(id: string, owner: HostIpcOwnerStamp): { ids: string[] } {
+      if (!isGhostInstanceId(id)) {
+        throwIpcError('INVALID_PARAMS', 'id must be a valid Ghost id');
+      }
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      if (!runtime.getGhost(id)) {
+        throwIpcError('NOT_FOUND', `意识 ${id} 未安装`);
+      }
+      try {
+        consumeGhostRecommendationPriority(id);
+      } catch {
+        log.warn('ghost recommendation priority cleanup unavailable', { id });
+      }
+      try {
+        const ids = markGhostRecentlyUsed(id);
+        publishPush('ghosts:recent-usage-changed', { ids }, owner);
+        publishPush('ghosts:recommendations-changed', buildRecommendationsSnapshot(runtime), owner);
+        return { ids };
+      } catch (error) {
+        log.warn('ghost recent usage write failed', {
+          id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { ids: [] };
+      }
+    },
+
+    listPickerModels(locale?: SupportedLocale): GhostPickerModel[] {
+      const runtime = requireRuntime();
+      const resourceLocale = locale ? modernLocaleOf(locale) : undefined;
+      return listGhostPickerModels(
+        runtime.availableGhostsReadOnly({ locale: resourceLocale }),
+        runtime.readPublishedModels,
+        resourceLocale ?? uiLocaleOf(runtime),
+      );
+    },
+
+    async readReadme(
+      id: string,
+      locale: string | null | undefined,
+    ): Promise<GhostReadmeContent | null> {
+      if (!isGhostInstanceId(id)) {
+        throwIpcError('INVALID_PARAMS', '非法插件 id');
+      }
+      const runtime = requireRuntime();
+      const ghost = runtime.getGhostReadOnly(id);
+      if (!ghost?.manifest.readme) return null;
+      const effectiveLocale =
+        typeof locale === 'string' && locale.length > 0 && locale.length <= 32
+          ? locale
+          : uiLocaleOf(runtime);
+      return readGhostReadmeFromDir(ghost.dir, ghost.manifest, effectiveLocale);
+    },
+
+    async reload(id: string, owner: HostIpcOwnerStamp): Promise<{ state: string }> {
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      const result = await runtime.reload(id);
+      if (!deps.isOwnerCurrent(owner) || !runtime.current()) {
+        throwIpcError('OWNER_CHANGED', 'Active account changed');
+      }
+      return result;
+    },
+
+    async noteSessionFocused(sessionId: string | null | undefined, owner: HostIpcOwnerStamp, signal: AbortSignal,
+      document = '', request?: HostIpcFocusRequest): Promise<string | undefined> {
+      if (request && !request.ticket && sessionId === null) {
+        signal.throwIfAborted();
+        if (!deps.isOwnerCurrent(owner) || deps.isOwnerBoundaryPending()) {
+          throwIpcError('OWNER_CHANGED', 'Active account changed');
+        }
+        clearDocumentFocus(document, request.generation);
+        return;
+      }
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      const normalized =
+        typeof sessionId === 'string' && sessionId.trim().length > 0 && sessionId.trim().length <= 128
+          ? sessionId.trim()
+          : null;
+      signal.throwIfAborted();
+      if (request?.ticket) {
+        const state = focus.get(document);
+        const prepared = state?.prepared;
+        if (!state?.current() || request.generation !== state.generation || prepared?.ticket !== request.ticket
+          || prepared.sessionId !== normalized) return;
+        state.prepared = undefined;
+        await prepared.commit(signal);
+        return;
+      }
+      if (request) {
+        if (normalized === null) {
+          clearDocumentFocus(document, request.generation);
+          return;
+        }
+        if (request.generation <= focusGeneration(document)) return;
+      }
+      const state = ensureFocusTracker(runtime, owner, document, request ? focus : legacyFocus);
+      const generation = state.generation = request?.generation ?? state.generation + 1;
+      if (request) clearedFocusGenerations.delete(document);
+      state.prepared = undefined;
+      let ticket: string | undefined;
+      await state.tracker.note(normalized, signal, request && (commit => {
+        if (!state.current() || state.generation !== generation) return;
+        ticket = randomUUID();
+        state.prepared = { ticket, sessionId: normalized, commit };
+      }));
+      return ticket;
+    },
+
+    getSetupStatus(id: string, locale?: SupportedLocale): GhostSetupStatus {
+      const runtime = requireRuntime();
+      let ghost: InstalledGhost | null = null;
+      const roster = runtime.readOnlyRoster(locale);
+      const oauth = runtime.authorization.oauthReadOnly(roster);
+      return handleGhostSetupStatusRequest({
+        id,
+        getRuntimeManifest: (ghostId) => {
+          ghost = roster.lookup(ghostId);
+          return ghost?.manifest ?? null;
+        },
+        probesFor: (runtimeManifest) => {
+          const ghostId = ghost ? installedGhostStoragePart(ghost) : runtimeManifest.id;
+          let kvSnapshot: Record<string, unknown> | null = null;
+          return {
+            secretSaved: (key) => runtime.secret.ghostSecretSaved(ghostId, key),
+            oauthStatus: (key) => {
+              const decl = runtimeManifest.network?.secrets?.find((s) => s.key === key)?.oauth;
+              const accounts = oauth.listAccounts(ghostId, key);
+              return {
+                clientConfigured: oauth.clientConfigured(ghostId, key, decl),
+                connected: accounts.filter((a) => a.status === 'connected').length,
+                expired: accounts.filter((a) => a.status === 'expired').length,
+              };
+            },
+            connectionCount: (key) => runtime.authorization.connections.count(ghostId, key),
+            kvValue: (key) => {
+              if (kvSnapshot === null) kvSnapshot = runtime.kv.readStrict(ghostId);
+              return kvSnapshot[key];
+            },
+          };
+        },
+      });
+    },
+
+    listUiPrompts(locale?: SupportedLocale): GhostUiPromptSummary[] {
+      const runtime = requireRuntime();
+      const declined = readDeclinedPluginUiPrompts();
+      return listGhostUiPrompts(runtime.availableGhostsReadOnly({ locale }), (id, version) => declined[id] === version);
+    },
+
+    getWorkdirPrefs(workdir: string): { disabled: string[]; workdirKey: string } {
+      requireRuntime();
+      return {
+        disabled: listDisabledGhostIdsForWorkdir(workdir),
+        workdirKey: normalizeWorkdirKey(workdir),
+      };
+    },
+
+    setWorkdirPrefs(
+      workdir: string,
+      ghostId: string,
+      disabled: boolean,
+      owner: HostIpcOwnerStamp,
+    ): { disabled: string[] } {
+      const runtime = requireRuntime();
+      assertMutationStillValid(runtime, owner);
+      const target = runtime.getGhost(ghostId);
+      const storedId = target ? installedGhostStoragePart(target) : ghostId;
+      const wasDisabled = isGhostDisabledForWorkdir(storedId, workdir);
+      const next = setGhostDisabledForWorkdir(workdir, storedId, disabled);
+      if (wasDisabled !== disabled) {
+        runtime.authorization.changes.emit(storedId, { source: 'workdir_policy' });
+        publishPush('ghosts:workdir-prefs-changed', {
+          workdirKey: normalizeWorkdirKey(workdir),
+          disabled: next,
+        }, owner);
+      }
+      return { disabled: next };
+    },
+  };
+}
+
+export function assertGhostComposerOwner(
+  requested: { ownerId?: unknown; ownerGeneration?: unknown } | undefined,
+  current: HostIpcOwnerStamp,
+): void {
+  if (!requested || typeof requested.ownerId !== 'string'
+    || typeof requested.ownerGeneration !== 'number' || !Number.isFinite(requested.ownerGeneration)
+    || requested.ownerId !== current.dataOwnerId || requested.ownerGeneration !== current.ownerGeneration) {
+    throwIpcError('OWNER_CHANGED', 'Active account changed');
+  }
+}
+
+export type HostGhostsIpcService = ReturnType<typeof createHostGhostsIpcService>;

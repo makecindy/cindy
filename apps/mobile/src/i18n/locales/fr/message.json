@@ -502,7 +502,12 @@
     "learnBusyBody": "Une tâche d'apprentissage est déjà en cours. Réessayez une fois qu'elle sera terminée.",
     "learnFailedBody": "Échec du lancement : {{detail}}",
     "unknownError": "Erreur inconnue",
-    "goalNetworkResumed": "Réseau rétabli — reprise de l’objectif"
+    "goalNetworkResumed": "Réseau rétabli — reprise de l’objectif",
+    "taskMove": {
+      "moved": "Déplacée de {{from}} vers {{to}}",
+      "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
+      "anotherComputer": "un autre ordinateur"
+    }
   },
   "queuePresentation": {
     "panel": {
@@ -596,7 +601,12 @@
   "learning": {
     "memory": "Mémorisé : {{title}}",
     "skillCreated": "Skill créée : {{title}}",
-    "skillUpdated": "Skill mise à jour : {{title}}"
+    "skillUpdated": "Skill mise à jour : {{title}}",
+    "memoryReads_one": "{{count}} mémoire lue",
+    "memoryReads_other": "{{count}} mémoires lues",
+    "memoryReads_many": "{{count}} mémoires lues",
+    "memoryScopeUser": "À votre sujet",
+    "memoryScopeProject": "Projet"
   },
   "richAnswer": {
     "send": "Envoyer le message",
@@ -802,6 +812,14 @@
     "untitled": "Tâche sans titre",
     "startedOne": "Lancée",
     "handedToOne": "Confiée à",
+    "orcaHandedTo": "Confié à",
+    "orcaSeparator": ", ",
+    "orcaAnd": " et ",
+    "orcaUnnamed_one": "{{count}} Worker sans nom",
+    "orcaUnnamed_many": "{{count}} Workers sans nom",
+    "orcaUnnamed_other": "{{count}} Workers sans nom",
+    "orcaMore": "{{count}} Workers au total",
+    "orcaCollapse": "Afficher moins",
     "status": {
       "running": "En cours d'exécution",
       "needsAction": "Attend votre action",

@@ -61,8 +61,12 @@ const projects = ['cindy', 'design-system'].map((name) => ({
   missing: false,
 }));
 
+const buddies = [
+  { id: 'buddy-planner', name: '日程助手', description: '', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet', status: 'active' },
+  { id: 'buddy-writer', name: '写作伙伴', description: '', avatar: 'cindy://avatar/preset/dash', avatarColor: 'teal', status: 'active' },
+];
+
 let submitted: CreateWorkerForm | null = null;
-// 远程任务场景：任务在另一台电脑上，角色清单与记忆由那台电脑给出，改动也发给它。
 const remoteRoleCalls: Array<{ channel: string; args: unknown[] }> = [];
 const remoteRoles = {
   roles: [
@@ -82,12 +86,10 @@ function Fixture({ scenario }: { scenario: string }) {
   const remote = scenario === 'remote' || scenario === 'permission-remote-window-unavailable';
   return (
     <>
-    {/* 只为验证「再次打开回到上次的角色」存在,截图时隐藏。 */}
     <button type="button" data-ui-page-control onClick={() => setOpen(true)}>
       Reopen
     </button>
     <CreateWorkerPopover
-      // 新建任务的草稿还没有任务 id:不提供项目选择,也不预填检查类的首条任务。
       leadSessionId={scenario === 'draft' ? undefined : 'fixture-lead'}
       {...(remote ? { deviceId: 'studio' } : {})}
       open={open}
@@ -180,7 +182,6 @@ void mountPage({
         onPeerLinkReset: subscription('peerReset'),
         onStatusChanged: subscription('status'),
         onPresenceChanged: subscription('presence'),
-        // 只有远程任务场景会经这里读那台电脑的数据。
         invoke: async (_device: string, channel: string, args: unknown[] = []) => {
           if (remoteWindowUnavailable && channel === 'maker:worker-permission-preference') {
             if (args.length) throw new Error('[PRECONDITION_FAILED] worker-prefs-window-unavailable');
@@ -199,6 +200,7 @@ void mountPage({
         },
       },
       localDb: {
+        ...(ctx.case === 'buddies' ? { bots: { list: async () => buddies } } : {}),
         orcaWorkflows: {
           listExecutionDevices: async () => ({
             devices:

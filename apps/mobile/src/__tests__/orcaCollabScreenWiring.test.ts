@@ -12,15 +12,12 @@ describe('mobile Orca collaboration wiring', () => {
     expect(source).toContain('testID="session.contextSheetCollabRow"');
     expect(source).toContain('onPress={() => void collab.submitEnable()}');
     expect(source).toContain('onPress={() => void collab.submitCreate()}');
-    // 点 Worker 直接进入;长按才弹管理操作。
     expect(source).toContain('onWorkerLongPress={collab.showWorkerActions}');
     expect(source).toContain('onWorkerPress={collab.openWorker}');
     expect(read('src/session/ContextSheetCollabView.tsx')).toContain('onLongPress={onWorkerLongPress && (() => onWorkerLongPress(worker))}');
-    // 「焦点」只是电脑端协同面板的展开状态,手机上不展示:协同面板既不读 focused 字段,也不引用焦点文案。
     const collabView = read('src/session/ContextSheetCollabView.tsx');
     expect(collabView).not.toMatch(/\.focused\b/);
     expect(collabView).not.toContain('session.collab.focused');
-    // 运行设备不可达时状态未知:行内写「无法连接」,右侧不再同时显示「空闲」(仅保留管理按钮)。
     expect(collabView).toContain("const showStatusWord = !unreachable && worker.status !== 'idle';");
   });
 
@@ -55,14 +52,10 @@ describe('mobile Orca collaboration wiring', () => {
     const source = read('app/sessions/[sessionId].tsx');
     expect(source).toContain('testID="session.collabBar"');
     expect(source).toContain('collab.openLead();');
-    // 断线期间首次查询失败时,重连后补查 Worker 所属 Lead 与团队。
     expect(source).toContain("prefsScope: outboxOwner.accountKey || null,\n    connectionEpoch,");
     expect(source).toContain('takeOrcaStartFailure(sessionId)');
     expect(source).toContain('return subscribeOrcaStartFailure((failedSessionId) => {');
   });
-
-  // Header visibility and Worker archive-confirm ordering are exercised through
-  // production components in sideChatsSheet.test.tsx / SessionMenuRenameEntry.test.tsx.
 
   it('keeps Worker lifecycle on the Orca path instead of the generic task menu', () => {
     const source = read('src/session/SessionMenuSheet.tsx');
@@ -74,18 +67,12 @@ describe('mobile Orca collaboration wiring', () => {
     const source = read('app/sessions/new.tsx');
     expect(source).toContain('buildDraftWorkerInitialTask(collabDraft.initialTask, effectiveDraft.firstMessage)');
     expect(source).toContain('buildDraftWorkerInitialTask(collabDraft.initialTask, input.objective)');
-    // 目标路径:协同在 goal.set 之前开启,首轮目标 Lead 才有协同工具。
     expect(source.indexOf('await enableOrcaTeam(maker, result.sessionId'))
       .toBeLessThan(source.indexOf('await maker.goal.set({ sessionId: result.sessionId'));
     expect(source).toContain('setCollabDraft(null);');
-    // 目标路径:getSession 失败走兜底时也保留 Lead 身份。
     expect(source).toContain("if (collabEnabled && session.orcaRole !== 'lead') session = { ...session, orcaRole: 'lead' };");
     expect(source).toContain('prefsScope: outboxOwner.accountKey || null,');
-    // create-failed「返回编辑」带回协同草稿;目标比对防止恢复时被「换目标即清」误清。
     expect(source).toContain('if (collabDraftTargetRef.current !== collabTargetKey) setCollabDraft(null);');
-    // The stashed-draft hook owns the restoration condition after extraction.
-    // Keep the cross-entry handoff guarded; hook behavior is mounted in
-    // newSessionWorkspaceEffects.test.tsx.
     expect(source).toContain('useNewSessionStashedDraft({');
     expect(source).toContain('onRestoreCollab:');
   });

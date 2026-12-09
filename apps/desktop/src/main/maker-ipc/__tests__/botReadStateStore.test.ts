@@ -1,10 +1,3 @@
-/**
- * The host read ledger merges reports from this computer's windows, the phone and other Macs.
- * The persisted layer is the zero-Electron core shared with cindy-host; these tests use a real
- * temporary directory, so they also pin the on-disk file name and JSON shape the desktop has
- * always written (electron-store: bot-read-state.json, tab-indented, {positions, acknowledgedPositions}).
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,7 +36,6 @@ it('only moves positions forward and lets a seed fill only a missing position', 
   expect(applyBotReadPositions(current, { 'bot-1': 150, 'group:g': 300, 'bot-2': 50 }, 'mark')).toEqual({
     next: { 'bot-1': 200, 'group:g': 300, 'bot-2': 50 }, changed: ['group:g', 'bot-2'],
   });
-  // A phone that just met bot-1 seeds "now"; the computer's older read position stays.
   expect(applyBotReadPositions(current, { 'bot-1': 900, 'thread:s': 400 }, 'seed')).toEqual({
     next: { 'bot-1': 200, 'group:g': 100, 'thread:s': 400 }, changed: ['thread:s'],
   });
@@ -64,7 +56,6 @@ it('prunes deleted companions and local groups only when that kind is listed, ne
 });
 
 it('reads the original electron-store file and never promotes a new seed to an acknowledgement', () => {
-  // Byte-for-byte what conf wrote for the original scalar ledger: tabs, no acknowledgements.
   fs.writeFileSync(file(), JSON.stringify({ positions: { legacy: 90 } }, null, '\t'));
   const changed = vi.fn();
   const off = onBotReadStateChanged(changed);
@@ -79,10 +70,9 @@ it('reads the original electron-store file and never promotes a new seed to an a
       positions: { legacy: 90, fresh: 200 },
       acknowledgedPositions: { legacy: 90 },
     });
-    // A real read below an automatic seed remains a distinct user intention.
     markBotReadPositions({ fresh: 150 });
     expect(loadAcknowledgedBotReadState()).toEqual({ legacy: 90, fresh: 150 });
-    expect(loadBotReadState().fresh).toBe(200); // upstream scalar contract retained
+    expect(loadBotReadState().fresh).toBe(200);
     expect(changed).toHaveBeenCalledTimes(2);
   } finally { off(); }
 });
@@ -97,7 +87,6 @@ it('applies one { mark, seed, prune } report and leaves a failed write and its l
       seed: { 'bot-b': 10 },
       prune: { botIds: ['bot-a', 'bot-b'], groupIds: [] },
     });
-    // Pruned keys are changes too: they invalidate the removed group's controller row.
     expect(keys.sort()).toEqual(['bot-a', 'bot-b', 'group:g']);
     expect(loadBotReadState()).toEqual({ 'bot-a': 120, 'bot-b': 10 });
     expect(fs.readdirSync(config.dir)).toEqual(['bot-read-state.json']);
@@ -127,6 +116,18 @@ it('writes one atomic rename for a mark+seed+prune report', () => {
   } finally {
     rename.mockRestore();
   }
+});
+
+it('retains an older viewed failure across ordinary position eviction and reload', () => {
+  const newer = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => ['bot-' + i, 1000 + i]));
+  const key = 'thread:failure.group.run.1';
+  const otherFailures = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => ['thread:failure.another.run' + i + '.1', 5000 + i]));
+  markBotReadPositions({ ...newer, ...otherFailures });
+  expect(markBotReadPositions({ [key]: 10 })).toContain(key);
+  markBotReadPositions({ 'bot-last': 9999 });
+  expect(loadBotReadState()['bot-1']).toBeUndefined();
+  expect(loadAcknowledgedBotReadState()[key]).toBe(10);
+  expect(loadAcknowledgedBotReadState()['thread:failure.group.run.2']).toBeUndefined();
 });
 
 it('leaves the same inode and no broadcast when an older seed is trimmed by the 2,000-entry bound', () => {

@@ -5,33 +5,36 @@ import { getActiveAppSession } from '../../appSessionState';
 import { createNativeHistoryTransfer, transferNativeHistory, type NativeHistoryEndpoint } from '../nativeHistoryTransfer';
 import { nativeHistoryStorage } from '../nativeHistoryStorage';
 import { remoteAgentInvoker, RemoteAgentRunClient } from './runClient';
-import type { DeviceAgentServiceDeps } from './service';
+import type { remoteBackgroundInvoke } from '../../device-link/index';
 import { isRetryableLinkError } from './poller';
 import { readNativeHistoryBackupEndpoint } from './nativeHistoryBackup';
 
-export function createNativeHistoryRelocator(userDataDir: string, invoke: DeviceAgentServiceDeps['remoteInvoke']) {
+export function createNativeHistoryRelocator(userDataDir: string, invoke: typeof remoteBackgroundInvoke) {
   const local = createNativeHistoryTransfer(path.join(userDataDir, 'native-history-transfers'), nativeHistoryStorage(userDataDir));
   return async (input: {
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
+    onProgress?: () => void;
   }): Promise<string | null> => {
-    // Sharing relays have different ownership and storage. They retain the existing handoff fallback.
     if ([input.fromDevice, input.toDevice].some(device =>
       isProviderShareAgentDeviceId(device) || isProviderSharePeer(device))) return null;
     const owner = getActiveAppSession();
-    const assertCurrent = () => {
-      input.assertCurrent();
+    const assertOwner = () => {
       if (getActiveAppSession().generation !== owner.generation) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
     };
+    const assertCurrent = () => { assertOwner(); input.assertCurrent(); };
     const endpoint = async (device: string | null): Promise<NativeHistoryEndpoint | null> => {
-      if (!device) return command => local(`${owner.generation}:${input.sessionId}`, command, input.workingDir, assertCurrent);
-      const remote = remoteAgentInvoker(device, invoke);
+      if (!device) return command => local(`${owner.generation}:${input.sessionId}`, command, input.workingDir,
+        command.action === 'release' ? assertOwner : assertCurrent, undefined, assertOwner);
+      const guarded = (preSend: () => void) => remoteAgentInvoker(device,
+        (id, channel, args) => invoke(id, channel, args, { preSend }));
+      const remote = guarded(assertCurrent);
+      const release = guarded(assertOwner);
       const caps = await RemoteAgentRunClient.caps(remote);
       assertCurrent();
       if (!caps.nativeHistoryTransfer) return null;
-      return command => remote([{ op: 'native-history', sessionId: input.sessionId, command }]);
+      return command => (command.action === 'release' ? release : remote)([{ op: 'native-history', sessionId: input.sessionId, command }]);
     };
-    // Verify the destination before creating a potentially large source snapshot.
     const target = await endpoint(input.toDevice);
     if (!target) return null;
     let unavailableSource = false;
@@ -41,8 +44,6 @@ export function createNativeHistoryRelocator(userDataDir: string, invoke: Device
         throw error;
       });
       if (!source) return null;
-      // Only a failure of the source can select the backup. A disconnected
-      // destination or failed native restore must use the existing fallback.
       const live: NativeHistoryEndpoint = async command => {
         try { return await source(command); }
         catch (error) {
@@ -50,7 +51,7 @@ export function createNativeHistoryRelocator(userDataDir: string, invoke: Device
           throw error;
         }
       };
-      return await transferNativeHistory(live, target, input.kind, input.nativeId, assertCurrent);
+      return await transferNativeHistory(live, target, input.kind, input.nativeId, assertCurrent, input.onProgress);
     } catch (error) {
       assertCurrent();
       if (input.kind !== 'pi' || !input.fromDevice || !unavailableSource) throw error;
@@ -61,7 +62,7 @@ export function createNativeHistoryRelocator(userDataDir: string, invoke: Device
         const result = await target(command);
         if (command.action === 'restore') await backup.validate();
         return result;
-      }, input.kind, input.nativeId, assertCurrent);
+      }, input.kind, input.nativeId, assertCurrent, input.onProgress);
     }
   };
 }

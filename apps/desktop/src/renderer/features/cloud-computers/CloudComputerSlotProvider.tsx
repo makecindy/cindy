@@ -1,16 +1,3 @@
-/**
- * CloudComputerSlotProvider —— 将「云主机」(Cloud Computer) 作为「我的设备」置顶卡片渲染。
- * ---------------------------------------------------------------------------
- * 仅作用于云主机（Capabilities 3 & 4）：
- *  - 卡片顶部「云主机」徽章 + 规格/地区/状态副文案 + 「⋯」菜单（开机/关机/重启/重新连接/详情/续费与账单/更换配置/重装系统/删除云主机）
- *  - 卡片中部内联状态条（已关机一键开机 / 电源过渡中 / 疑似登录失效一键重连 / 重连等待中 / 上次操作失败）
- *  - 卡片底部包月续费条 + 展开详情（仅系统、配置、SSH —— 不展示预装软件清单）
- *  - 尚未进入 Device Link 目录的云主机（开通中 / 已关机 / 待注册）以独立卡片形式展示
- *
- * 与既有「云端 Cindy (CIS)」槽位通过 `mergeCloudSlots` 组合：云主机排在上方，老的 CIS
- * 实例继续按原逻辑保留在下方直到自然下线。
- */
-
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -204,6 +191,7 @@ export function mergeCloudSlots(
     remoteDesktopReady: (deviceId) => pick(deviceId)?.remoteDesktopReady(deviceId) ?? true,
     remoteActionsReady: (deviceId) => pick(deviceId)?.remoteActionsReady?.(deviceId) ?? true,
     hideUniversalActions: (deviceId) => pick(deviceId)?.hideUniversalActions?.(deviceId) ?? false,
+    hostUpdateComputerId: (deviceId) => pick(deviceId)?.hostUpdateComputerId?.(deviceId) ?? null,
     status: (deviceId) => primary.status(deviceId) ?? secondary.status(deviceId),
     titleBadge: (deviceId) => primary.titleBadge?.(deviceId) ?? secondary.titleBadge?.(deviceId) ?? null,
     subtitleMeta: (deviceId) => primary.subtitleMeta?.(deviceId) ?? secondary.subtitleMeta?.(deviceId) ?? null,
@@ -291,8 +279,14 @@ export function CloudComputerSlotProvider({
         toast.success(t(`cloudComputer.power.requested.${action}`));
       } else if (result.code === 'STATE_CHANGED') {
         toast.error(t('cloudComputer.power.stateChanged'));
+      } else if (result.code === 'RESULT_UNKNOWN') {
+        toast.error(t('cloudComputer.operationResultUnknown'));
       } else if (result.code === 'PERMISSION_DENIED') {
         toast.error(t('cloudComputer.power.permissionDenied'));
+      } else if (result.code === 'ACCOUNT_REAUTH_REQUIRED') {
+        toast.error(t('logic.confirm.sessionExpiredDescription'));
+      } else if (result.code === 'PRECONDITION_FAILED') {
+        toast.error(t('ipcError.PRECONDITION_FAILED'));
       } else {
         toast.error(t('cloudComputer.power.failed'));
       }
@@ -342,10 +336,6 @@ export function CloudComputerSlotProvider({
     [language, t],
   );
 
-  // The instance's actions as menu rows: the device cards put them in their shared 「⋯」 menu
-  // (MyDevicesCloudSlot.menuItems); renderMenu below keeps its own trigger for the other surfaces.
-  // 展开 / 收起详情 only acts on details that are already open, so a card's menu leaves it out
-  // (a click on the card opens them); null when nothing is left to offer.
   const renderMenuItems = useCallback(
     (machine: CloudComputerMachine, displayName: string, place: DeviceMenuPlace = 'details') => {
       const key = machineKey(machine);
@@ -753,6 +743,10 @@ export function CloudComputerSlotProvider({
         if (!machine) return true;
         const pending = cloud.pendingPower[machine.computerId ?? machine.id];
         return effectivePowerState(machine, pending) === 'running' && !isCloudComputerTransitioning(machine);
+      },
+      hostUpdateComputerId: (deviceId) => {
+        const machine = byDeviceId.get(deviceId);
+        return machine?.runtime === 'host' ? (machine.computerId ?? machine.id) : null;
       },
       titleBadge: (deviceId) =>
         byDeviceId.has(deviceId) ? (

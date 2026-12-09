@@ -1,10 +1,3 @@
-/**
- * Desktop wiring for plugin-provided ACP engines (docs/plans/acp-plugin-bridge.md).
- *
- * Delegates platform-neutral AcpAgent assembly to acpHostCore.ts and binds
- * Desktop's Electron-backed Pi MCP bridge environment (`getPiExtraSpawnConfig`).
- */
-
 import type { AcpAgent, AcpAgentDeps } from '@cindy/maker-core';
 import { getPiExtraSpawnConfig } from '../mcp-integrations/piEnvironment.desktop.js';
 import {
@@ -40,6 +33,7 @@ export function buildAcpAgent(opts: BuildAcpAgentOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
+    supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
   });
 }
@@ -55,6 +49,7 @@ export function installPluginEngines(opts: InstallPluginEnginesOpts): () => void
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
+    supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
   });
 }

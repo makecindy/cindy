@@ -33,12 +33,10 @@ export interface AboutMeField {
   readOnly?: boolean;
   onChange: (next: string) => void;
   onBlur: () => void;
-  /** IME composition handlers of the settings autosave. */
   composition?: { onCompositionStart: () => void; onCompositionEnd: () => void };
 }
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
-/** The teammate's computer serves the memory; the pages never assume it is this one. */
 function useMemoryApi() {
   const target = useBotSettingsTarget();
   return useCallback(() => target.memory, [target]);
@@ -75,10 +73,6 @@ function useDateLabels() {
   }, [i18n?.language, t]);
 }
 
-/**
- * 伙伴设置里的「记忆」页:列表(分组 / 搜索)→ 详情 → 编辑。
- * 返回与离开由上层设置页的返回键驱动:`backRef` 先在页内回退,`leaveRef` 保证离开前落盘。
- */
 export function BotMemorySettings({
   botId,
   botName,
@@ -92,7 +86,6 @@ export function BotMemorySettings({
   botName: string;
   memoryEnabled: boolean;
   onMemoryEnabledChange: (enabled: boolean) => void;
-  /** What the teammate knows about its owner (`userContextSource`): saved with the rest of the settings. */
   aboutMe: AboutMeField;
   backRef: MutableRefObject<(() => Promise<boolean>) | null>;
   leaveRef: MutableRefObject<(() => Promise<boolean>) | null>;
@@ -103,7 +96,6 @@ export function BotMemorySettings({
   const editorRef = useRef<{ flush: () => Promise<boolean> } | null>(null);
 
   const openDetail = useCallback((filename: string) => setView({ kind: 'detail', filename }), []);
-  // Stable: the detail view reloads whenever these identities change.
   const showList = useCallback(() => setView({ kind: 'list' }), []);
 
   useEffect(() => {
@@ -478,8 +470,6 @@ function MemoryEditor({
   const [state, setState] = useState<SaveState>('idle');
   const [latest, setLatest] = useState<BotMemoryDetail | null>(null);
   const saved = useRef(initial);
-  // `draft` is what saving may send; `shown` also holds uncommitted IME text,
-  // which joins the draft only once composition ends.
   const draft = useRef({ title: initial.title, body: initial.body });
   const shown = useRef(draft.current);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -491,7 +481,6 @@ function MemoryEditor({
   const titleMissing = !title.trim();
   const bodyMissing = !body.trim();
   const invalid = titleMissing || bodyMissing || bodyTooLong(body);
-  // 与主进程保存时的规范化一致,避免只差空白的标题永远算作未保存。
   const isDirty = () =>
     normalizeTitle(draft.current.title) !== saved.current.title ||
     draft.current.body.trim() !== saved.current.body;
@@ -511,7 +500,6 @@ function MemoryEditor({
     const run = (async () => {
       setState('saving');
       try {
-        // Edits made while a save is in flight must also reach disk before leaving.
         while (isDirty()) {
           if (!isValid()) {
             setState('idle');
@@ -553,7 +541,6 @@ function MemoryEditor({
     }
   }, [botId, onSaved]);
 
-  // 离开编辑:能保存就保存;保存不了(冲突、超限、写入失败)时由用户决定放弃还是留下。
   const settle = useCallback(async (): Promise<boolean> => {
     if (await save()) return true;
     return confirm({
@@ -592,7 +579,6 @@ function MemoryEditor({
     },
   };
 
-  // 冲突时最新内容可能没读到;两个选择都先确保拿到它,读不到就留在原处。
   const resolveLatest = async () => {
     const next =
       latest ??
@@ -619,7 +605,6 @@ function MemoryEditor({
     const next = await resolveLatest();
     if (!next) return;
     blocked.current = false;
-    // 用户看过最新内容后仍选择自己的版本:以最新版本为比对基准重新保存。
     saved.current = next;
     setLatest(null);
     await save();

@@ -18,39 +18,6 @@ import {
   type ManagedLinkStatus,
 } from './managed-dir-links.js';
 
-/**
- * 把用户在本机 codex CLI(~/.codex)安装的插件桥接进 xdt-maker 的隔离 CODEX_HOME。
- *
- * 背景:xdt-maker 给 codex 用独立的 CODEX_HOME(userData/codex-home)隔离 auth /
- * sessions,副作用是用户用独立 codex CLI 装的插件在 xdt-maker 内全部不可见。
- * codex 加载一个本地安装的插件需要且仅需要两件事(0.142.5 实测,两者缺一不可):
- *   1. `<CODEX_HOME>/plugins/cache/<marketplace>/<plugin>/<version>/` 的插件内容;
- *   2. `<CODEX_HOME>/config.toml` 里的 `[plugins."<plugin>@<marketplace>"]` 条目
- *      (enabled 布尔;`[marketplaces.*]` 注册只影响安装 / 更新,不影响加载)。
- * 因此桥接分两步:
- *   - 缓存:对 ~/.codex/plugins/cache 下每个 marketplace 目录建受管链接
- *     (Windows junction / POSIX dir symlink)。隔离 home 里已被 codex 自建的
- *     真实目录(如 remote 插件的 openai-curated-remote)是预期 conflict,跳过
- *     不告警 —— 那类插件由 codex 的 remote-install 机制在隔离 home 内自愈。
- *     capability routing 若收紧某个插件能力,则只在隔离 home 内为该
- *     marketplace 建 overlay:目标插件复制后可把 Skill 写成
- *     allow_implicit_invocation=false,也可把 MCP server 改成 Cindy-only
- *     runtime id 以保留来源归属;同 marketplace 其他插件仍链接原缓存。
- *     用户 ~/.codex 下的插件文件始终不改。overlay 无法可靠生成时调用方
- *     fail closed,不退回未经收紧的下游能力继续启动会话。
- *   - config:把 ~/.codex/config.toml 的 [plugins] 条目**只增不改**地追加进隔离
- *     config.toml(原子写:临时文件 + rename)。已存在的条目一律不动 —— 用户在
- *     xdt-maker 侧的启用 / 禁用选择优先,与 auth reconcile 的"各管各"哲学一致。
- *     只同步 marketplace 缓存目录真实存在的条目,避免制造指向空缓存的孤儿条目。
- *
- * 并发说明:codex app-server 自己也会重写 config.toml(trust 条目等),且可能在
- * 本模块运行期间落盘(ensureGlobalCodexAssets 会在 app-server 已运行时被 IPC 路径
- * 再次触发)。写入走"tmp + rename 前重读比对 + 有界重试"(见
- * writeFileAtomicIfUnchanged):发现文件在本轮 merge 依据的快照之后被别人改过就
- * 丢弃重来,绝不覆盖 codex 的更新;反方向(codex 整写覆盖本轮追加)则靠下次
- * session start 重跑本函数自愈(幂等)。
- */
-
 export interface CodexGlobalPluginsMarketplaceResult {
   name: string;
   source: string;
@@ -64,14 +31,7 @@ export interface CodexGlobalPluginsPrepareResult {
   cacheDir: string;
   changed: boolean;
   marketplaces: CodexGlobalPluginsMarketplaceResult[];
-  /** 本轮新追加进隔离 config.toml 的插件 key(`name@marketplace`)。 */
   addedPluginEntries: string[];
-  /**
-   * 已启用或启用状态无法可靠确认、且 Cindy 无法在隔离 home 中可靠收紧的下游能力。
-   *
-   * 调用方必须把非空结果当成 session 启动失败，不能静默退回用户原始
-   * marketplace 链接，否则 explicit-only Skill 会重新变成隐式可调用。
-   */
   routingFailures: string[];
   warnings: string[];
 }
@@ -108,7 +68,6 @@ interface ManagedOverlayMarker {
   schemaVersion: 1;
   source: string;
   sourceSnapshot: string;
-  /** Digest of routing-critical files in the isolated, derived overlay. */
   overlaySnapshot?: string;
   skills: Array<{ pluginKey: string; skillName: string }>;
   mcpServers?: Array<{
@@ -206,7 +165,6 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-/** 列出 source cache 下的 marketplace 目录名(跳过 `.` 开头的 staging / 内部目录)。 */
 async function listSourceMarketplaces(sourceCacheDir: string): Promise<string[]> {
   let entries: string[];
   try {
@@ -390,11 +348,6 @@ async function routingArtifactDigest(
   }
 }
 
-/**
- * Snapshot only files that decide whether routed Skills and MCP servers stay
- * constrained. This keeps the reuse check cheap while still detecting a
- * deleted/rewritten policy, manifest pointer, or MCP configuration.
- */
 async function mcpRoutingArtifactDigests(
   marketplaceDir: string,
   pluginVersionDir: string,
@@ -498,9 +451,6 @@ async function applyExplicitOnlySkillPolicy(
     for (const overlay of overlays) {
       const skillDir = path.join(pluginDir, version, 'skills', overlay.skillName);
       if (!(await isDirectory(skillDir))) {
-        // Plugin caches retain old versions. A version that predates this
-        // Skill exposes nothing to constrain, so only mutate versions that
-        // actually contain the routed capability.
         continue;
       }
       const agentDir = path.join(skillDir, 'agents');
@@ -550,8 +500,6 @@ function renameMcpServerKey(
     );
   }
   if (!(source in servers)) {
-    // As with Skills, cached plugin versions can predate this MCP server. No
-    // source entry means this version does not expose the target capability.
     return;
   }
   const config = servers[source];
@@ -560,10 +508,6 @@ function renameMcpServerKey(
       `cannot isolate Codex MCP server ${overlay.pluginKey}/${source}: expected an object in ${sourceLabel}`,
     );
   }
-  // The host guard only runs when Codex emits an MCP approval request. A
-  // plugin-provided auto/approve policy could otherwise skip that request
-  // entirely, so the isolated copy must force every declared tool back through
-  // the host-visible prompt path.
   config['default_tools_approval_mode'] = 'prompt';
   const tools = config['tools'];
   if (tools !== undefined) {
@@ -754,7 +698,6 @@ async function ensureOverlayMarketplace(
         return 'kept';
       }
     } catch {
-      // A broken derived overlay is rebuilt from the already-snapshotted source.
     }
   }
 
@@ -802,10 +745,6 @@ async function ensureOverlayMarketplace(
         }
         continue;
       }
-      // The protected plugin is copied so Cindy can edit only its isolated
-      // metadata. Reject symlinks first: following one could copy unrelated
-      // user files into the overlay, while preserving one could make our
-      // metadata write escape the staging directory.
       await assertOverlaySourceHasNoSymlinks(sourcePlugin);
       await fsp.cp(sourcePlugin, stagedPlugin, {
         recursive: true,
@@ -873,12 +812,6 @@ async function ensureOverlayMarketplace(
   }
 }
 
-/**
- * 清理悬空的受管内容:
- * - 隔离 cache 里指向已消失 source marketplace 的 symlink;
- * - source 已消失、且带本模块 marker 的 capability-routing overlay。
- * codex 自建或用户手工布置的真实目录永不触碰。
- */
 async function cleanupStaleLinks(cacheDir: string, liveNames: Set<string>): Promise<boolean> {
   let entries: string[];
   try {
@@ -900,8 +833,6 @@ async function cleanupStaleLinks(cacheDir: string, liveNames: Set<string>): Prom
         return false;
       }
       if (stat.isSymbolicLink()) {
-        // 只清悬空链接(target 已不存在)。指向仍存在目标的 symlink 可能是用户手工
-        // 布置的,保守保留。
         if ((await realPathOrNull(entryPath)) === null) {
           return removeManagedLink(entryPath);
         }
@@ -938,10 +869,6 @@ async function collectCapabilityRoutingFailures(
       overlays.map((overlay) => [overlay.pluginKey, overlay.pluginName] as const),
     );
     for (const [pluginKey, pluginName] of protectedPlugins) {
-      // A cache directory alone does not make a plugin active. A readable
-      // isolated config is authoritative because syncPluginEntries preserves
-      // `enabled = false`. If config or inventory cannot be read, absence is
-      // no longer proof of safety: an unenforced overlay must fail closed.
       if (
         enablement.status === 'known' &&
         !enablement.enabledPluginKeys.has(pluginKey)
@@ -968,17 +895,12 @@ async function collectCapabilityRoutingFailures(
   return failures;
 }
 
-/** 从 `name@marketplace` key 提取 marketplace 段;无 `@` 返回 null。 */
 function marketplaceOfPluginKey(key: string): string | null {
   const at = key.lastIndexOf('@');
   if (at <= 0 || at === key.length - 1) return null;
   return key.slice(at + 1);
 }
 
-/**
- * 读 TOML 文件顶层 `plugins` table;文件缺失返回 {},解析失败抛出(由调用方
- * 决定告警语义 —— source 坏 / dest 坏的处理不同)。
- */
 async function readPluginsTable(file: string): Promise<{
   text: string;
   plugins: Record<string, unknown>;
@@ -1024,34 +946,17 @@ async function readEnabledPluginKeys(
   };
 }
 
-/**
- * 条件原子写:仅当 file 当前内容仍等于 expectedText(本轮 merge 所依据的快照)
- * 时才 rename 覆盖,否则丢弃 tmp 返回 false —— 由调用方拿新内容重算重试。
- * rename 只防半截文件,防不了丢失更新(codex app-server 随时可能整写 config.toml
- * 落 trust 条目);这里在 rename 前重读比对,把竞态窗口从"parse + stringify +
- * 写盘"压缩到"校验读 → rename"的亚毫秒级。文件缺失视作内容 ''(与
- * readPluginsTable 的 ENOENT 语义对齐)。
- */
 export async function writeFileAtomicIfUnchanged(
   file: string,
   content: string,
   expectedText: string,
 ): Promise<boolean> {
-  // 保留原文件权限:rename 会让 config.toml 继承 tmp 的 mode,若原文件被收紧过
-  // (如 0600,内含 MCP env secrets),默认 umask 落出的 0644 会把它放宽。原文件
-  // 不存在时用保守的 0600。writeFile 的 mode 受 umask 影响,故再显式 chmod 一次
-  // (chmod 不受 umask 影响;Windows 上近似 no-op,无副作用)。
   let mode = 0o600;
   try {
     mode = (await fsp.stat(file)).mode & 0o777;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
-  // Concurrent callers in the same process can reach this function during the
-  // same millisecond. A pid/timestamp name lets them share and delete one
-  // temporary file, which makes the winner's rename fail with ENOENT on
-  // Windows. Keep every attempt on its own path so the compare-and-rename
-  // protocol remains race-safe.
   const tmp = `${file}.xdt-plugins-sync.tmp-${process.pid}-${randomUUID()}`;
   await fsp.writeFile(tmp, content, { encoding: 'utf8', mode });
   try {
@@ -1082,18 +987,6 @@ export async function writeFileAtomicIfUnchanged(
   }
 }
 
-/**
- * 把 source config 里、且 marketplace 缓存真实存在、且 dest 尚无同 key 的
- * [plugins] 条目追加到 dest config 末尾。返回追加的 key 列表。
- *
- * 已知取舍(有意为之):用户在独立 CLI 卸载插件后,这里追加过的条目会成为
- * 孤儿(有条目、无缓存)留在隔离 config.toml 里 —— codex 对这种状态的行为
- * 是"该插件不加载",无报错无副作用(0.142.5 用 debug prompt-input 实测)。
- * 不做自动清理,因为无法区分条目是本模块追加的还是用户 / codex 自己写的
- * (bundled / remote 插件的条目本来就没有对应 plugins/cache 目录,按"无缓存
- * 即清"会误删);要区分就得引入 marker 记账 + 整文件重写 codex 自有的
- * config.toml,风险大于孤儿条目的惰性存在。
- */
 async function syncPluginEntries(
   paths: ReturnType<typeof codexGlobalPluginsPaths>,
   sourceMarketplaces: Set<string>,
@@ -1118,15 +1011,12 @@ async function syncPluginEntries(
   }
   if (Object.keys(candidates).length === 0) return [];
 
-  // 有界重试:每轮基于最新 dest 快照 merge;写前校验发现并发写入者(多半是
-  // codex app-server 落 trust 条目)就拿新内容重来,绝不覆盖别人的更新。
   const MAX_APPEND_ATTEMPTS = 3;
   for (let attempt = 0; attempt < MAX_APPEND_ATTEMPTS; attempt++) {
     let dest: Awaited<ReturnType<typeof readPluginsTable>>;
     try {
       dest = await readPluginsTable(paths.configFile);
     } catch (err) {
-      // dest config 解析失败时绝不追加 —— 文件可能是半截 / 损坏,盲写只会更糟。
       warnings.push(
         `cannot parse isolated codex config ${paths.configFile}, skip plugin entry sync: ${(err as Error).message}`,
       );
@@ -1165,7 +1055,6 @@ async function syncPluginEntries(
       return [];
     }
   }
-  // 连续撞上并发写入 —— 放弃本轮,下次 session start 重跑本函数自愈,不告警刷屏。
   return [];
 }
 

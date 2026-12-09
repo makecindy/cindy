@@ -47,7 +47,6 @@ export async function executeCodexFileRewindPlanWithThreadRollback<T>(
   return enqueueGitRepoWrite(plan.repoRoot, async () => {
     const { assertWriteAllowed } = hooks;
     assertWriteAllowed?.();
-    // Check each Git invocation, including recovery commands issued from catch paths.
     const guardedDeps = assertWriteAllowed ? {
       ...deps,
       gitExec: async (args: readonly string[], cwd?: string) => {

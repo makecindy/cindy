@@ -1,9 +1,3 @@
-/**
- * Unit, #13056. Verify the real Desktop adapter does not run a command before
- * opt-in and that one CLI receipt supplies concurrent surfaces, with explicit
- * disconnect and owner changes invalidating its cache. Parser tests cannot
- * detect CLI process, owner-lifecycle or cache regressions.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 
@@ -70,11 +64,6 @@ describe('Desktop Bailian CLI authorization', () => {
     expect(mocks.run).toHaveBeenCalledTimes(2);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：Desktop adapter disconnect/read → retained quota result remains stale and retryable.
-  // - Bug 依据：PR #14976 当前 review #4775002909。
-  // - 现有覆盖缺口：只有成功删除的断开路径。
-  // - 最小失败输入与 tier：首个 rm 失败、同会话第二次 disconnect；unit。
   it('retains a failed disconnect for retry and keeps the stale snapshot actionable', async () => {
     const adapter = createBailianPersonalUsageAdapter(() => 'a');
     await adapter.connect('a');
@@ -89,11 +78,6 @@ describe('Desktop Bailian CLI authorization', () => {
     expect(mocks.remove).toHaveBeenCalledTimes(2);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：Desktop adapter factory → central quit disposer removes its isolated OAuth profile.
-  // - Bug 依据：PR #14976 当前 review #4775002895。
-  // - 现有覆盖缺口：仅覆盖 adapter 的显式 disconnect。
-  // - 最小失败输入与 tier：active connected session + lifecycle quit；unit。
   it('registers graceful shutdown cleanup with the central lifecycle', async () => {
     const adapter = createBailianPersonalUsageAdapter(() => 'a');
     await adapter.connect('a');
@@ -104,11 +88,6 @@ describe('Desktop Bailian CLI authorization', () => {
     await expect(adapter.read('a', false)).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：Desktop adapter factory sweeps only this Cindy instance's abandoned temp profiles at startup.
-  // - Bug 依据：PR #14976 当前 review #4775002895。
-  // - 现有覆盖缺口：abandoned-session sweep previously ran only on Connect.
-  // - 最小失败输入与 tier：matching profile directory whose PID no longer exists；unit。
   it('sweeps abandoned Bailian profiles at startup', async () => {
     const instanceTag = createHash('sha256').update('/test/user-data').digest('hex').slice(0, 16);
     const abandoned = `cindy-bailian-${instanceTag}-999999-abcdef`;
@@ -122,11 +101,6 @@ describe('Desktop Bailian CLI authorization', () => {
     killSpy.mockRestore();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：启动和连接时继续清扫剩余旧授权目录，且可启动新授权。
-  // - Bug 依据：PR #14976 复审发现一个锁定目录中断整轮清扫并阻止连接。
-  // - 现有覆盖缺口：只有单个可正常删除的旧目录。
-  // - 最小失败输入与 tier：两个已退出进程的目录，第一个持续删除失败；unit。
   it('continues cleanup and can connect when one abandoned profile is locked', async () => {
     const tag = createHash('sha256').update('/test/user-data').digest('hex').slice(0, 16);
     const locked = `cindy-bailian-${tag}-999998-abcdef`;

@@ -3,11 +3,14 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCu
   type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { patchBotGroupMessageAttachments, type BotGroupChangedPayload, type BotGroupDetail } from '../../../shared/botGroupChat';
 
+const CACHE_MISS_TTL_MS = 5_000;
+
 type Entry = {
   groupId: string;
   group?: BotGroupDetail;
   latestRead?: symbol;
   pending?: Promise<BotGroupDetail | undefined>;
+  cacheMissAt?: number;
 };
 const entries = new Map<string, Entry>();
 let stopOwner: (() => void) | undefined;
@@ -29,10 +32,68 @@ export function forgetBotGroupDetail(groupId: string) {
   }
 }
 
+export function patchBotGroupDetailRead(
+  groupId: string,
+  patch: {
+    readSeq?: string;
+    clearedThreadRootId?: string;
+  },
+): () => void {
+  const owner = getDataOwnerGeneration();
+  const restore: Array<() => void> = [];
+  const ownerPrefix = JSON.stringify([owner.dataOwnerId, owner.generation]).slice(0, -1) + ',';
+  for (const [key, entry] of entries) {
+    if (!key.startsWith(ownerPrefix)) continue;
+    if (entry.groupId !== groupId && entry.group?.id !== groupId) continue;
+    const group = entry.group;
+    if (!group) continue;
+    let next = group;
+    if (patch.readSeq && /^\d+$/.test(patch.readSeq)) {
+      const prevSeq = group.readSequence && /^\d+$/.test(group.readSequence) ? group.readSequence : '0';
+      if (BigInt(patch.readSeq) > BigInt(prevSeq)) {
+        next = { ...next, readSequence: patch.readSeq };
+      }
+    }
+    if (patch.clearedThreadRootId) {
+      const rootId = patch.clearedThreadRootId;
+      if (next.threads?.some(thread => thread.rootId === rootId && (thread.unread.count > 0 || thread.unread.mentioned))) {
+        next = {
+          ...next,
+          threads: next.threads.map(thread =>
+            thread.rootId === rootId
+              ? { ...thread, unread: { count: 0, mentioned: false } }
+              : thread,
+          ),
+        };
+      }
+      if (next.messages.some(message => message.id === rootId && message.threadUnread && (message.threadUnread.count > 0 || message.threadUnread.mentioned))) {
+        next = {
+          ...next,
+          messages: next.messages.map(message =>
+            message.id === rootId && message.threadUnread
+              ? { ...message, threadUnread: { count: 0, mentioned: false } }
+              : message,
+          ),
+        };
+      }
+    }
+    if (next !== group) {
+      entry.group = next;
+      restore.push(() => {
+        if (entries.get(key) === entry && entry.group === next) entry.group = group;
+      });
+    }
+  }
+  return () => {
+    if (isDataOwnerGenerationCurrent(owner)) for (const rollback of restore) rollback();
+  };
+}
+
 function applyChange(payload: BotGroupChangedPayload) {
   for (const [key, entry] of entries) {
     const group = entry.group;
     if (payload.groupId && entry.groupId !== payload.groupId && group?.id !== payload.groupId) continue;
+    entry.cacheMissAt = undefined;
     if (payload.change === 'deleted' || payload.listState?.hidden || (payload.historyRevision && group?.historyRevision !== payload.historyRevision)) {
       entries.delete(key);
     } else if (payload.change === 'attachments' && group && payload.attachments) {
@@ -50,7 +111,6 @@ function applyChange(payload: BotGroupChangedPayload) {
       const ceiling = group.pageNewestSequence ?? group.messages.at(-1)?.sequence ?? 0;
       const messages = mergeBotGroupMessages(group.messages, delta);
       const added = messages.filter(item => item.sequence > ceiling);
-      // An isolated delta proves no coverage of the gap before it. Reopen from main in that case.
       if (added.some((item, index) => item.sequence !== ceiling + index + 1)) {
         entries.delete(key);
       } else {
@@ -60,8 +120,6 @@ function applyChange(payload: BotGroupChangedPayload) {
           pageNewestSequence: added.at(-1)?.sequence ?? group.pageNewestSequence };
       }
     } else {
-      // An unversioned notification may represent removal or a narrower history.
-      // Discard in-flight previews as well, including in windows with no mounted group.
       entries.delete(key);
     }
   }
@@ -73,7 +131,6 @@ function entryFor(owner: DataOwnerGeneration, groupId: string, direct: boolean) 
   entries.delete(key);
   entries.set(key, entry);
   if (entries.size > 24) entries.delete(entries.keys().next().value!);
-  // Keep observing revocations after leaving the room, including in secondary windows.
   stopOwner ??= subscribeDataOwnerGeneration(clearBotGroupDetails);
   stopListening ??= window.electronAPI?.maker?.onBotGroupChanged?.((payload, stamp) => {
     if (isDataOwnerPushCurrent(stamp)) applyChange(payload);
@@ -91,7 +148,6 @@ export function cachedBotGroupDetail(groupId: string, direct: boolean) {
   return entry.group;
 }
 
-/** The returned writer belongs to this read. Revocation/eviction invalidates its entry identity. */
 export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: string, direct: boolean) {
   const entry = entryFor(owner, groupId, direct);
   const key = cacheKey(owner, groupId, direct);
@@ -104,22 +160,32 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
         entries.delete(otherKey);
       }
     }
-    // A resolved alias cannot safely match a canonical room revocation before its first reply.
-    if (group.id === groupId) entry.group = group;
+    if (group.id === groupId) {
+      entry.group = group;
+      entry.cacheMissAt = undefined;
+    }
   };
 }
 
 export function preloadBotGroupDetail(groupId: string, direct: boolean): Promise<BotGroupDetail | undefined> {
+  const api = window.electronAPI?.maker;
+  if (!api?.getBotGroup) return Promise.resolve(undefined);
   const owner = getDataOwnerGeneration();
   const key = cacheKey(owner, groupId, direct);
   const entry = entryFor(owner, groupId, direct);
   if (entry.group) return Promise.resolve(entry.group);
   if (entry.pending) return entry.pending;
-  const api = window.electronAPI?.maker;
-  if (!api?.getBotGroup) return Promise.resolve(undefined);
+  if (entry.cacheMissAt !== undefined && Date.now() - entry.cacheMissAt < CACHE_MISS_TTL_MS) {
+    return Promise.resolve(undefined);
+  }
   entry.pending = api.getBotGroup(groupId, { cacheOnly: true, ...(direct ? { conversationKind: 'direct' } : {}) })
     .then(result => {
-      if (!result.ok || !isDataOwnerGenerationCurrent(owner) || entries.get(key) !== entry) return undefined;
+      if (!isDataOwnerGenerationCurrent(owner) || entries.get(key) !== entry) return undefined;
+      if (!result.ok) {
+        entry.cacheMissAt = Date.now();
+        return undefined;
+      }
+      entry.cacheMissAt = undefined;
       if (!owner.dataOwnerId || result.group.id !== groupId) return result.group;
       return entry.group ??= result.group;
     }).catch(() => undefined).finally(() => { entry.pending = undefined; });

@@ -101,6 +101,8 @@ async function fixture(t, overrides = {}) {
   const defaultStartPorts = {
     buildCreateOptsWithStderr: opts => ({ ...opts }),
     checkWorkDirExists: async (id, dir, kind) => { workDirChecks.push({ id, dir, kind }); return true; },
+    synthesizeOrcaVendorOptionsFromDb: async () => {},
+    ensureRemoteReadyForSessionStart: async () => {},
     readSessionExtraDirsFromDb: async () => overrides.extraDirs ?? [],
     readSessionWritableDirsFromDb: async () => overrides.writableDirs ?? [],
     bootstrapSession: async (opts, assertAccess, nativeHistoryResume) => {
@@ -126,7 +128,8 @@ async function fixture(t, overrides = {}) {
     drainSessionPersistence: id => queue.drainSessionPersistence(id),
     setLastAssistantTranscriptUuid: (id, uuid) => { lastAssistantUuids.push([id, uuid]); queue.setLastAssistantTranscriptUuid(id, uuid); },
     startPorts: () => ({ ...defaultStartPorts, ...(overrides.startPorts ?? {}) }),
-    withSessionInputStoppedForRewind: (id, action) => queue.withSessionInputStoppedForRewind(id, action),
+    withSessionInputStoppedForRewind: (id, action, assertAccess) =>
+      queue.withSessionInputStoppedForRewind(id, action, undefined, assertAccess),
     profileHoldReason: () => held,
     profileHoldGeneration: () => holdGeneration,
     clearPendingHandoff: id => { clearedHandoffs.push(id); },
@@ -191,7 +194,6 @@ test('Host rewind through real inputQueue commits tail soft-delete and broadcast
   assert.deepEqual(f.clearedHandoffs, ['s1']);
   assert.deepEqual(f.recoveredImages, ['s1']);
   assert.ok(f.events.some(e => e.type === 'message_deleted' && e.sessionId === 's1' && e.clientId === 'u2'));
-  assert.ok(f.events.some(e => e.type === 'session_changed' && e.sessionId === 's1' && e.patch?.lastUserTurnFromAutomation === false));
   assert.ok(f.events.some(e => e.type === 'subagent_runs_changed' && e.sessionId === 's1'));
 
   const rows = await f.database.drizzle.select().from(messages).where(eq(messages.sessionId, 's1'));
@@ -326,7 +328,6 @@ test('Rewind refuses when failed history writes exist, when profile hold arrives
   await assert.rejects(blocked, /desktop owns profile/);
 });
 
-// Real entry createHostRewind.{preview,commit}; verifies Host forwards confirmedBatchClientIds to rewindCore for queued batch turns; minimal failing input: omitting confirmedBatchClientIds; tier: unit.
 test('Host rewind previews queued batch members and requires confirmedBatchClientIds on commit', async t => {
   const f = await fixture(t);
   await f.seed('s-batch', [['u1', 'uu1', 'a1', 'aa1']]);
@@ -360,4 +361,44 @@ test('Host rewind previews queued batch members and requires confirmedBatchClien
   assert.notEqual(byClient.get('b1').rewindAt, null);
   assert.notEqual(byClient.get('b2').rewindAt, null);
   assert.notEqual(byClient.get('ab').rewindAt, null);
+});
+
+
+test('Host can edit across an engine switch without restoring files', async t => {
+  const f = await fixture(t);
+  const live = await f.seed('switch', [['u1', 'uu1', 'a1', 'aa1'], ['u2', 'uu2', 'a2', 'aa2']]);
+  live.commitRewindFiles = async () => assert.fail('Cross-engine rewind must rebuild native context');
+  await f.database.drizzle.insert(messages).values({
+    id: 'switch-marker', clientId: 'switch-marker', sessionId: 'switch', role: 'agent_switch',
+    content: JSON.stringify({ fromAgentKind: 'codex', toAgentKind: 'cc' }), agentKind: 'cc', createdAt: 3000,
+  });
+
+  const preview = await f.rewind.preview('switch', 'u2');
+  assert.equal(preview.canRewind, true);
+  assert.equal(preview.conversationOnly, true);
+  await f.rewind.commit('switch', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+  assert.equal(f.liveSessions.has('switch'), false);
+  const [session] = await f.database.drizzle.select().from(sessions).where(eq(sessions.id, 'switch'));
+  assert.equal(session.sdkSessionId, null);
+  const rows = await f.database.drizzle.select().from(messages).where(eq(messages.sessionId, 'switch'));
+  const byClient = new Map(rows.map(row => [row.clientId, row]));
+  assert.equal(byClient.get('u1').rewindAt, null);
+  assert.notEqual(byClient.get('u2').rewindAt, null);
+});
+
+test('Host rechecks controller access before the native rewind side effect', async t => {
+  const f = await fixture(t);
+  const live = await f.seed('revoked', [['u1', 'uu1', 'a1', 'aa1'], ['u2', 'uu2', 'a2', 'aa2']]);
+  let authorized = true;
+  live.isTurnRunning = () => {
+    authorized = false;
+    return false;
+  };
+  live.commitRewindFiles = async () => assert.fail('Revoked controllers must not rewind files');
+  await assert.rejects(f.rewind.commit('revoked', 'u2', undefined, () => {
+    if (!authorized) throw Object.assign(new Error('Controller access revoked'), { code: 'PERMISSION_DENIED' });
+  }), { code: 'PERMISSION_DENIED' });
+  const rows = await f.database.drizzle.select().from(messages).where(eq(messages.sessionId, 'revoked'));
+  assert.ok(rows.every(row => row.rewindAt === null));
 });

@@ -13,7 +13,6 @@ import { appearanceSettings } from './AppearanceSection.settings-search';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 
 function ChatLayoutPreview({ width }: { width: number }) {
-  // Scale a wide chat pane so the setting remains demonstrable in a small window.
   const paneWidth = 1600;
   const { messageWidth, inputWidth } = getChatColumnWidths(paneWidth, STANDARD_CHAT_MESSAGE_WIDTH, width);
   return (
@@ -50,7 +49,6 @@ export function ChatLayoutSettings() {
   const hintId = `${contentWidth.targetId}-hint`;
   const displayWidth = `${width}%`;
 
-  // Slider restores the initial drag value on cancel. Use the latest saved value afterward.
   const cancelPreview = useCallback(() => queueMicrotask(() => preview(null)), [preview]);
   useEffect(() => {
     window.addEventListener('blur', cancelPreview);

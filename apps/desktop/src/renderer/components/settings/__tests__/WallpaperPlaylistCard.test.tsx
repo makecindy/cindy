@@ -8,8 +8,6 @@ import { WallpaperPlaylistCard } from '../WallpaperPlaylistCard';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-// #15799: an appearance notification storm previously started one read per event.
-// Through the mounted settings card, hold the first read and invalidate repeatedly. Tier: unit.
 it('coalesces playlist changes and exposes the three shared choice controls', async () => {
   const state = { ...EMPTY_PLAYLIST, entries: [{ key: 'dune-dawn', name: '' }] };
   let invalidate!: () => void;
@@ -34,7 +32,6 @@ it('coalesces playlist changes and exposes the three shared choice controls', as
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
-// #15799: conditional settings need a mounted destination even before the first import. Tier: unit.
 it.each(['empty', 'manual', 'interval'] as const)('provides search destinations in %s mode', async mode => {
   const state: WallpaperPlaylist = {
     ...EMPTY_PLAYLIST, trigger: mode === 'interval' ? mode : 'manual',
@@ -58,7 +55,6 @@ it.each(['empty', 'manual', 'interval'] as const)('provides search destinations 
   }
 });
 
-// An import publishes before recycling finishes. Another window may stop playback in between.
 it('keeps the stopped snapshot when an older import reply arrives after its refresh', async () => {
   const playing = { ...EMPTY_PLAYLIST, entries: [{ key: 'dune-dawn', name: '' }], current: 'dune-dawn' };
   let saved: WallpaperPlaylist = playing;

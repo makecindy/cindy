@@ -7,7 +7,6 @@ import type { PluginMarketLedger, PluginMarketInstallationRecord } from '../plug
 import type { GhostManager } from './GhostManager.js';
 import { fingerprintDirContent, type BuiltinStoreInstallFact } from './builtinGhostProvisioner.js';
 
-/** Resolve provenance for the physical directory selected by the provisioner, never by bare name. */
 export async function builtinSeedStoreInstall(
   id: string,
   installedDir: string,
@@ -28,10 +27,6 @@ export async function builtinSeedStoreInstall(
   } else if (!instance && receipt && hasDeliveryNamespace(receipt)) {
     namespace = receipt.namespace;
   } else {
-    // Pre-receipt seeds used this provisioning pass to obtain their first
-    // receipt. Missing namespace alone must not deadlock that recovery. Only
-    // exact current seed bytes with no retained market identity may proceed;
-    // a name, a tombstone, or a newly backfilled directory is not provenance.
     const legacyIdentity = !instance || (instance.namespaceState === 'pending' &&
       instance.pluginId === null && (instance.source === 'legacy' ||
         (instance.source === 'manual' && deps.manager.approvedInstallEvidence(relId)?.legacyMigrated === true)));
@@ -45,9 +40,6 @@ export async function builtinSeedStoreInstall(
         if (!seed.hasNonRegularEntry && !installed.hasNonRegularEntry && seed.hash === installed.hash) return null;
       }
     }
-    // Missing market records cannot establish root identity. Leave old pending
-    // installations to the namespace migration instead of replacing their bytes
-    // or publishing a root receipt (including audience/orphan reclamation).
     throw new Error('Builtin installation namespace awaits trusted evidence');
   }
   const lookup = deps.ledger.lookupInstallationForAuthorization({ ghostId: id, namespace });
@@ -66,8 +58,6 @@ export async function builtinSeedStoreInstall(
   const evidence = deps.manager.approvedInstallEvidence(relId);
   return {
     version: record.version,
-    // Bundled publication creates a root receipt. It must never replace an
-    // organization/local instance, even if a later bundle has a higher version.
     preserveInstance: namespace !== null,
     ownsInstalledBytes: snapshot.ok &&
       verifyInstalledMarketManifest(record, installedMarketManifestIdentity(snapshot.snapshot)) &&
@@ -75,7 +65,6 @@ export async function builtinSeedStoreInstall(
   };
 }
 
-/** Retained market identity selects an update target, but never restores authorization. */
 export function isRetainedSeedMarketTarget(
   ghost: InstalledGhost,
   record: PluginMarketInstallationRecord,
