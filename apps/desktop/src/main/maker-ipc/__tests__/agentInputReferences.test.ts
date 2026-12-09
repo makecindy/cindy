@@ -230,9 +230,9 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
     const text = `@${href}`;
     const input = queued();
     input.text = text;
-    input.persistedContent = JSON.stringify({ text, agentReferences: [{
-      kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
-    }] });
+    const reference = { kind: 'bot' as const, start: 1, end: text.length, href, botId: 'bot-b', name: '小柴' };
+    input.agentReferences = [reference];
+    input.persistedContent = JSON.stringify({ text, agentReferences: [reference] });
 
     const hydrated = await hydrateQueuedAgentReferences(input, { callerSessionId: 'source-session' });
     const projected = projectAgentFacingText({ text, agentReferences: hydrated.agentReferences });
@@ -254,14 +254,16 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
     const text = `@${href}`;
     const input = queued();
     input.text = text;
-    input.persistedContent = JSON.stringify({ text, agentReferences: [{
-      kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
+    const reference = {
+      kind: 'bot' as const, start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
       // Renderer/persisted route metadata is untrusted; Host replaces it before dispatch.
       hostSnapshot: {
         availability: 'ready', activity: 'idle', activeDelegations: 0,
-        contactRoute: 'bot-direct-message', mainSessionId: 'forged-private-route',
+        contactRoute: 'bot-direct-message' as const, mainSessionId: 'forged-private-route',
       },
-    }] });
+    };
+    input.agentReferences = [reference];
+    input.persistedContent = JSON.stringify({ text, agentReferences: [reference] });
     let ensureCalls = 0;
 
     const hydrated = await hydrateQueuedAgentReferences(input, {
@@ -298,9 +300,9 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
     const text = `@${href}`;
     const input = queued();
     input.text = text;
-    input.persistedContent = JSON.stringify({ text, agentReferences: [{
-      kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
-    }] });
+    const reference = { kind: 'bot' as const, start: 1, end: text.length, href, botId: 'bot-b', name: '小柴' };
+    input.agentReferences = [reference];
+    input.persistedContent = JSON.stringify({ text, agentReferences: [reference] });
     const ensureCanonicalSession = vi.fn(async (botId: string) => {
       expect(botId).toBe('bot-b');
       rawDb.prepare(`DELETE FROM bot_session_links WHERE session_id = 'deleted-main'`).run();
@@ -336,9 +338,9 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
     const text = `@${href}`;
     const input = queued();
     input.text = text;
-    input.persistedContent = JSON.stringify({ text, agentReferences: [{
-      kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
-    }] });
+    const reference = { kind: 'bot' as const, start: 1, end: text.length, href, botId: 'bot-b', name: '小柴' };
+    input.agentReferences = [reference];
+    input.persistedContent = JSON.stringify({ text, agentReferences: [reference] });
 
     const hydrated = await hydrateQueuedAgentReferences(input, {
       callerSessionId: 'source-session',
