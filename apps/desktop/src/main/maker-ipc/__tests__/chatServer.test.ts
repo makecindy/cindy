@@ -2965,17 +2965,22 @@ describe('Chat Server result delivery and refresh', () => {
         expect.objectContaining({ revision: 2, allowsTaskReturn: true })]);
     });
 
-  it.each([['succeeded', false], ['succeeded', true], ['cancelled', false]] as const)(
-    'recovers a public child and its queued result after recreating the service (%s, direct receipt=%s)', async (parentStatus, directReceipt) => {
+  it.each([['succeeded', false, false], ['succeeded', false, true], ['succeeded', true, false], ['cancelled', false, false]] as const)(
+    'recovers a public child after service recreation (%s, direct receipt=%s, in thread=%s)', async (parentStatus, directReceipt, inThread) => {
       const replyId = '70000000-0000-4000-8000-000000000064';
+      const rootId = inThread ? '70000000-0000-4000-8000-000000000065' : null;
       const actor = { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 };
       const members = [actor, { id: selfId, kind: 'human', name: 'Owner', state: 'joined', ownerActorId: selfId }];
-      const parent = { ...execution, requester_id: selfId, access_mode: 'owner' };
+      const parent = { ...execution, context_seq: '100', requester_id: selfId, access_mode: 'owner' };
       const posts: Array<{ operationId: string; content: unknown[] }> = [];
       let status = 'running';
       const view = { taskId: 'child', deviceId: null, title: 'Draft', requesterName: 'Owner', botName: 'Bot', state: 'running' as const };
       const block = groupChatContract.buildBotGroupLiveTaskCard(view,
         { task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } });
+      const reply = { id: replyId, seq: '101', revision: 1, authorId: botId, content: [block] };
+      const newer = Array.from({ length: 25 }, (_, i) => ({ id: `newer-${i}`, seq: String(i + 102), authorId: selfId, content: [] }));
+      const older = Array.from({ length: 14 }, (_, i) => ({ ...reply, id: `old-${i}`, seq: String(i + 87) }));
+      const lookups: Array<{ before: string | null; root: string | null }> = [];
       deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Draft', state: 'running' as const }));
       fixture.handle.mockImplementation((route, method, body) => {
         if (route === '/executions/claim') {
@@ -2984,12 +2989,21 @@ describe('Chat Server result delivery and refresh', () => {
           return { body: { execution: next } };
         }
         if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+        if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: {
+          id: execution.source_message_id, seq: '100', authorId: selfId, author: { kind: 'human', name: 'Owner' },
+          threadRootId: rootId, origin: 'user', content: [{ type: 'text', text: 'Draft' }],
+        } };
         if (route.endsWith('/members')) return { body: members };
         if (route.endsWith('/executions')) return { body: [{ ...parent, status, ...(directReceipt ? { result_message_id: replyId } : {}) }] };
         if (directReceipt && route.endsWith(`/messages/${replyId}`))
-          return { body: { id: replyId, revision: 1, authorId: botId, content: [block] } };
-        if (route.includes('/messages?')) return { body: status === 'succeeded' && !directReceipt
-          ? [{ id: replyId, revision: 1, authorId: botId, content: [block] }] : [] };
+          return { body: reply };
+        if (route.includes('/messages?')) {
+          if (status !== 'succeeded' || directReceipt) return { body: [] };
+          const query = new URLSearchParams(route.split('?')[1]);
+          const before = query.get('before');
+          lookups.push({ before, root: query.get('threadRootId') });
+          return { body: before === '107' ? [...older, reply, ...newer.slice(0, 5)] : newer.slice(-20) };
+        }
         if (route === `/conversations/${roomId}/messages` && method === 'POST') {
           posts.push(body);
           return { body: { id: replyId, revision: 1 } };
@@ -3016,6 +3030,8 @@ describe('Chat Server result delivery and refresh', () => {
       expect(posts.map(post => post.operationId.split(':')[0])).toEqual(
         parentStatus === 'succeeded' ? ['task-reply'] : ['failed-execution-tasks', 'task-reply']);
       expect(posts.at(-1)?.content).toEqual([{ type: 'text', text: 'Draft ready' }]);
+      if (parentStatus === 'succeeded' && !directReceipt)
+        expect(lookups).toEqual([{ before: null, root: rootId }, { before: '107', root: rootId }]);
     });
 
   it('attaches multiple tasks, allows NO_REPLY with public tasks, hides silent tasks from public blocks, and avoids duplicating resumed cards', async () => {

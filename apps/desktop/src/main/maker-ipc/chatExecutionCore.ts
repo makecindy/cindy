@@ -449,7 +449,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     };
     const { taskId, deviceId, title, requesterName, botName, threadRootId: replyThread } = nextEntry;
     taskCards.trackPending(taskId, run.sessionId, deviceId, task.resumed ? null : returnTarget, {
-      ...returnTarget, executionId: execution.id, epoch: execution.epoch, threadRootId: replyThread,
+      ...returnTarget, executionId: execution.id, epoch: execution.epoch, contextSeq: execution.context_seq, threadRootId: replyThread,
       taskId, deviceId, title, requesterName, botName, state: 'running',
     });
     if (existing) {

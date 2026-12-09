@@ -82,7 +82,7 @@ const pendingTaskCards = z.record(z.string(), z.object({
   target: privateTaskReturns.valueType.shape.target.nullable(),
   reply: liveTaskCard.pick({ taskId: true, title: true, deviceId: true, requesterName: true, botName: true, state: true,
     roomId: true, botId: true, requesterId: true, threadRootId: true }).extend({
-    executionId: z.string(), epoch: z.number().int(),
+    executionId: z.string(), epoch: z.number().int(), contextSeq: z.string().regex(/^\d+$/).optional(),
   }).optional(),
   turns: z.array(z.tuple([pendingTaskTerminal, z.boolean()])),
   answers: z.array(pendingTaskTerminal),

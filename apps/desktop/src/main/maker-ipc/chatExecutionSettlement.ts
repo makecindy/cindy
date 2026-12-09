@@ -69,6 +69,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     executionId: string,
     threadRootId: string | null,
     taskIds: ReadonlySet<string>,
+    contextSeq: string | undefined,
     receiptMessageId?: string,
   ): Promise<{ messageId: string; revision: number } | null> {
     const matchesTasks = (message: Message) => message && !message.deleted && message.authorId === botId
@@ -81,14 +82,30 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
       });
       if (message?.id === receiptMessageId && matchesTasks(message)) return parseSettledMessage(message, 'message');
     }
-    const query = threadRootId ? `threadRootId=${encodeURIComponent(threadRootId)}&limit=20` : 'limit=20';
-    const messages = await api<Message[]>(`/conversations/${roomId}/messages?${query}`);
-    if (!Array.isArray(messages)) return null;
-    const candidates = messages.filter(matchesTasks);
-    const matched = candidates.find(message => message.content.some(block =>
-      readBotGroupProcessCard(block)?.executionId === executionId)) ?? candidates.at(-1);
-    if (!matched) return null;
-    return parseSettledMessage(matched, 'message');
+    const sequence = (value: string | undefined) => value && /^\d{1,30}$/.test(value) ? BigInt(value) : 0n;
+    const floor = sequence(contextSeq);
+    const limit = 20;
+    const query = new URLSearchParams({ limit: String(limit), ...(threadRootId ? { threadRootId } : {}) });
+    let before: bigint | undefined;
+    let fallback: { message: Message; seq: bigint } | undefined;
+    while (current()) {
+      const messages = await api<Message[]>(`/conversations/${roomId}/messages?${query}`);
+      if (!current() || !Array.isArray(messages)) return null;
+      let oldest = before;
+      for (const message of messages) {
+        const seq = sequence(message?.seq);
+        if (!seq || (before !== undefined && seq >= before)) continue;
+        if (oldest === undefined || seq < oldest) oldest = seq;
+        if (seq <= floor || !matchesTasks(message)) continue;
+        if (message.content.some(block => readBotGroupProcessCard(block)?.executionId === executionId))
+          return parseSettledMessage(message, 'message');
+        if (!fallback || seq < fallback.seq) fallback = { message, seq };
+      }
+      if (messages.length < limit || oldest === undefined || oldest === before || oldest <= floor + 1n) break;
+      before = oldest;
+      query.set('before', String(before));
+    }
+    return fallback && current() ? parseSettledMessage(fallback.message, 'message') : null;
   }
 
   function stopRunSession(run: Running, explicit = false): Promise<void> {
@@ -225,7 +242,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     const { conversation_id: roomId, bot_id: botId, id: executionId, epoch } = run.execution;
     const message = tasks.message ?? (completeReceipt
       ? parseSettledMessage(completeReceipt.response, 'execution')
-        ?? await findSettledMessage(roomId, botId, executionId, threadRootId, new Set(views.map(view => view.taskId)))
+        ?? await findSettledMessage(roomId, botId, executionId, threadRootId, new Set(views.map(view => view.taskId)), run.execution.context_seq)
       : await postTaskCards(roomId, botId, executionId, epoch, threadRootId, views));
     if (message) tasks.message = message;
     if (!message || !current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
@@ -271,7 +288,8 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               ({ taskId, deviceId, title, requesterName, botName, state }));
             const taskIds = new Set(views.map(view => view.taskId));
             const receiptMessageId = row.epoch === epoch ? parseSettledMessage(row, 'execution')?.messageId : undefined;
-            let message = await findSettledMessage(roomId, botId, executionId, threadRootId, taskIds, receiptMessageId);
+            const contextSeq = reply.contextSeq ?? (row.epoch === epoch ? row.context_seq : undefined);
+            let message = await findSettledMessage(roomId, botId, executionId, threadRootId, taskIds, contextSeq, receiptMessageId);
             if (!current() || running.has(executionId)) continue;
             if (!message && (row.epoch > epoch || row.status !== 'succeeded'))
               message = await postTaskCards(roomId, botId, executionId, epoch, threadRootId, views);
