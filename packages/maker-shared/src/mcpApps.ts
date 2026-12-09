@@ -1,4 +1,23 @@
 export const MCP_APPS_INVOKE = 'maker:mcp-apps:v1';
+export const MCP_APP_VIEW_PACKAGE_CAPABILITY = 'view-package-v1';
+export const MCP_APP_VIEW_PACKAGE_BLOCK_BYTES = 64 * 1024;
+export const MCP_APP_VIEW_PACKAGE_MAX_BYTES = 4 * 1024 * 1024;
+
+export interface McpAppViewPackage {
+  format: 'tar+gzip';
+  ticket: string;
+  entry: string;
+  size: number;
+  sha256: string;
+  installSha256: string;
+}
+
+export function isMcpAppPackageInvoke(channel: string | undefined, args?: readonly unknown[]): boolean {
+  const operation = args?.[1];
+  return channel === MCP_APPS_INVOKE && !!operation && typeof operation === 'object' &&
+    'op' in operation && (operation.op === 'package-read' || operation.op === 'package-ready');
+}
+
 export const MCP_APP_CINDY_LINKS = 'cindy/open-link';
 export const MCP_APP_COMPOSER_ATTACHMENT_EVENT = 'maker:mcp-apps:composer-attachment';
 export type McpAppComposerAttachment = {
@@ -140,6 +159,7 @@ export { McpAppSdkCache, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
 
 export interface McpAppDocument {
   readyWhen?: 'document-load';
+  viewPackage?: McpAppViewPackage;
   sdkRef?: string;
   sdk?: { source: string; addons?: {
     'cindy/view-state'?: { source: string; reactSource: string };
