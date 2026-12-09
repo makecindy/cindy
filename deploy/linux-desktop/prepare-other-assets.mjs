@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { extractArchive, flattenExtractedDir, ensurePiThemeAssets } from '/workspace/source/tools/pi/update.mjs';
+import { extractArchive, prepareExtractedPiDist } from '/workspace/source/tools/pi/update.mjs';
 import { writeDirDistManifest, verifyDirDistManifest } from '/workspace/source/tools/shared/dir-dist-manifest.mjs';
 const sha=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 const piPin=JSON.parse(fs.readFileSync('/workspace/source/tools/pi/latest.json','utf8'));
@@ -11,7 +11,7 @@ const rg='/workspace/ripgrep-linux-x64.tar.gz', rd='1c9297be4a084eea7ecaedf93eb0
 if(sha(pi)!==pd||sha(rg)!==rd)throw Error('asset digest mismatch');
 const dir='/workspace/source/apps/pi-bin/linux-x64';
 if(fs.existsSync(dir))throw Error('Pi destination already exists');
-fs.mkdirSync(dir,{recursive:true});await extractArchive(pi,dir);flattenExtractedDir(dir,'pi');ensurePiThemeAssets(dir);
+fs.mkdirSync(dir,{recursive:true});await extractArchive(pi,dir);prepareExtractedPiDist(dir,'pi');
 fs.writeFileSync(dir+'/pi.sha256.bin',sha(dir+'/pi')+'\n');fs.writeFileSync(dir+'/.asset-digest.bin',pd+'\n');fs.writeFileSync(dir+'/.version',piVersion+'\n');fs.chmodSync(dir+'/pi',0o755);writeDirDistManifest(dir);if(!verifyDirDistManifest(dir))throw Error('Pi manifest');
 const rdir='/workspace/source/apps/ripgrep-bin/linux-x64';fs.mkdirSync(rdir,{recursive:true});
 execFileSync('tar',['--no-same-owner','-xzf',rg,'-C',rdir,'--strip-components=1','ripgrep-15.1.0-x86_64-unknown-linux-musl/rg']);
