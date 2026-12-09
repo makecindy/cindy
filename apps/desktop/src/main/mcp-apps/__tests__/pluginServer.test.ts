@@ -100,7 +100,7 @@ describe('plugin virtual App server', () => {
       plugin: { instance: grant.instance, revision: grant.revision, domains: ['https://api.example.com'],
         directory: '/installed/fixture', title: 'Named', trust: 'unverified', packageSha256: 'fixture',
         createTransport: () => { throw new Error('Use the fixture connection'); },
-        browserFeatures: () => undefined,
+        browserFeatures: uri => sessionId && uri === 'ui://planner' ? ['worker', 'wasm'] : undefined,
         assetPage: () => sessionId === 'task' ? { file: 'ui/planner.html', assetRoot: 'ui' } : undefined,
         assertCurrent() {} } };
     const authorizeTool = vi.fn(async () => { throw new Error('Agent approval must not run'); });
@@ -125,12 +125,23 @@ describe('plugin virtual App server', () => {
       await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
         params: { protocolVersion: '2026-01-26', appInfo: { name: 'Named', version: '1' }, appCapabilities: {} } });
       const initial = await host.poll(caller, sessionId, document.viewId, 0);
-      const initialized = initial.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
-      const capabilities = initialized && 'result' in initialized ? initialized.result.hostCapabilities : undefined;
-      expect(capabilities).toBeDefined();
-      expect(capabilities).toEqual(sessionId === 'task'
-        ? expect.objectContaining({ experimental: expect.objectContaining({ 'cindy/package-assets': { version: 1 } }) })
-        : expect.not.objectContaining({ experimental: expect.objectContaining({ 'cindy/package-assets': expect.anything() }) }));
+      const response = initial.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
+      const advertised = response && 'result' in response ? response.result.hostCapabilities : undefined;
+      expect(advertised).toBeDefined();
+      if (sessionId === 'task') {
+        expect(advertised).toMatchObject({ experimental: {
+          'cindy/package-assets': { version: 1 },
+          'cindy/browser-features': { version: 1, worker: true, wasm: true },
+        } });
+        expect(document.csp).toContain('worker-src blob:');
+        expect(document.csp).toContain("'wasm-unsafe-eval'");
+      } else {
+        expect(advertised).not.toHaveProperty(['experimental', 'cindy/package-assets']);
+        expect(advertised).not.toHaveProperty(['experimental', 'cindy/browser-features']);
+        expect(document.csp).toContain("worker-src 'none'");
+        expect(document.csp).not.toContain("'wasm-unsafe-eval'");
+      }
+      expect(document.csp).not.toContain("'unsafe-eval'");
       await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
       await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 2, method: 'tools/call',
         params: { name: 'save', arguments: { value: 'saved' } } });

@@ -16,6 +16,7 @@ export type IncludeFileStatus =
 
 export interface CopyWorktreeIncludeOptions {
   overwriteExisting?: boolean;
+  assertWriteAllowed?: () => void;
 }
 
 export interface IncludeFileResult {
@@ -279,6 +280,7 @@ async function copyMatchedFiles(
       continue;
     }
 
+    options.assertWriteAllowed?.();
     try {
       if (options.overwriteExisting === false) {
         try {

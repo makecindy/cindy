@@ -5014,6 +5014,47 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('create-project-from-task:create', input),
   },
 
+  composerDraft: {
+    get: (sessionKey: string): Promise<import('@cindy/device-link').ComposerDraftGetResult> =>
+      ipcRenderer.invoke('maker:composer-draft:get', sessionKey),
+    list: (): Promise<import('@cindy/device-link').ComposerDraftListResult> =>
+      ipcRenderer.invoke('maker:composer-draft:list'),
+    mutate: (
+      mutation: import('@cindy/device-link').ComposerDraftMutation,
+    ): Promise<import('@cindy/device-link').ComposerDraftMutateResult> =>
+      ipcRenderer.invoke('maker:composer-draft:mutate', mutation),
+    onChanged: (
+      callback: (
+        event: import('@cindy/device-link').ComposerDraftChangedEvent,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ): (() => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: import('@cindy/device-link').ComposerDraftChangedEvent,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => callback(payload, ownerStamp);
+      ipcRenderer.on('maker:composer-draft:changed', handler);
+      return () => ipcRenderer.removeListener('maker:composer-draft:changed', handler);
+    },
+  },
+
+  remoteOutbox: {
+    list: (): Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord[]> =>
+      ipcRenderer.invoke('desktop:remote-outbox:list'),
+    upsert: (
+      record: import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord,
+    ): Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord> =>
+      ipcRenderer.invoke('desktop:remote-outbox:upsert', record),
+    remove: (params: {
+      sessionId: string;
+      clientId: string;
+      kind?: 'message' | 'creation';
+    }): Promise<boolean> => ipcRenderer.invoke('desktop:remote-outbox:remove', params),
+    removeSession: (sessionId: string): Promise<number> =>
+      ipcRenderer.invoke('desktop:remote-outbox:remove-session', sessionId),
+  },
+
   cindyMediaStorage: {
     reportDraftUrls: (urls: string[]): void => {
       ipcRenderer.send('cindy-media:report-draft-urls', urls);
@@ -7942,23 +7983,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:set-writable-dirs', sessionId, dirs),
 
     memoryGet: (
-      agentKind: 'claude-code' | 'codex' | 'pi',
+      agentKind: 'claude-code' | 'codex',
     ): Promise<{
       enabled: boolean;
       source: 'agent-default' | 'host-runtime' | 'user-config';
       stats?: { entryCount?: number; sizeBytes?: number; storagePath?: string };
     }> => ipcRenderer.invoke('maker:memory:get', agentKind),
     memorySet: (
-      agentKind: 'claude-code' | 'codex' | 'pi',
+      agentKind: 'claude-code' | 'codex',
       enabled: boolean,
     ): Promise<{
       effective: 'immediate' | 'next-session';
       isCustomized: boolean;
       customizedKeys: string[];
-      defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
+      defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
     }> => ipcRenderer.invoke('maker:memory:set', agentKind, enabled),
     memoryReset: (
-      agentKind: 'claude-code' | 'codex' | 'pi',
+      agentKind: 'claude-code' | 'codex',
     ): Promise<{
       removedEntries?: number;
       removedBytes?: number;
@@ -7970,18 +8011,30 @@ contextBridge.exposeInMainWorld('electronAPI', {
       effective: 'next-session';
       isCustomized: boolean;
       customizedKeys: string[];
-      defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
+      defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
       codexRestartDeferred: boolean;
     }> => ipcRenderer.invoke('maker:maker-memory:set-enabled', enabled),
 
     makerMemoryReset: (): Promise<{ removedCount: number }> =>
       ipcRenderer.invoke('maker:maker-memory:reset'),
 
+    memoryEntries: {
+      scopes: (task?: unknown): Promise<unknown> =>
+        ipcRenderer.invoke('maker:memory-entries:scopes', task),
+      list: (scopeKey: string, query?: string): Promise<unknown> =>
+        ipcRenderer.invoke('maker:memory-entries:list', scopeKey, query),
+      read: (scopeKey: string, filename: string): Promise<unknown> =>
+        ipcRenderer.invoke('maker:memory-entries:read', scopeKey, filename),
+      update: (body: unknown): Promise<unknown> =>
+        ipcRenderer.invoke('maker:memory-entries:update', body),
+      delete: (body: unknown): Promise<void> =>
+        ipcRenderer.invoke('maker:memory-entries:delete', body),
+    },
+
     memoryGetSettings: (): Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
-      pi: boolean;
       legacyMigrationPending?: boolean;
     }> => ipcRenderer.invoke('maker:memory:get-settings'),
     memoryGetSettingsState: (): Promise<{
@@ -7989,10 +8042,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
-      pi: boolean;
       isCustomized: boolean;
       customizedKeys: string[];
-      defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
+      defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
     }> => ipcRenderer.invoke('maker:memory:get-settings-state'),
     memoryPreserveLegacyMakerDisabled: (
       legacyRendererValue: boolean | null,
@@ -8001,17 +8053,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
-      pi: boolean;
     }> => ipcRenderer.invoke('maker:memory:preserve-legacy-maker-disabled', legacyRendererValue,
       ...(expectedOwnerId === undefined ? [] : [expectedOwnerId])),
     memoryResetSettings: (): Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
-      pi: boolean;
       isCustomized: boolean;
       customizedKeys: string[];
-      defaults: { maker: boolean; claudeCode: boolean; codex: boolean; pi: boolean };
+      defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
       codexRestartDeferred: boolean;
     }> => ipcRenderer.invoke('maker:memory:reset-settings'),
     memoryTidyStatus: (): Promise<{

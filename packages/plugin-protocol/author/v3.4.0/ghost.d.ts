@@ -337,7 +337,7 @@ export type GhostHarnessText = {
 
 export type GhostHarnessHostModelRouting = {
   /** Wire protocols the harness accepts on CINDY_HOST_MODEL_PROXY_URL. */
-  protocols: Array<"openai-responses" | "openai-chat" | "anthropic-messages" | "google-generative-ai">;
+  protocols: Array<"openai-responses" | "openai-chat" | "anthropic-messages">;
   /** Optional provider family allowlist (e.g. `['xai']`). Absent = any Cindy provider whose model
    * speaks one of `protocols`. */
   providers?: Array<string>;
@@ -618,6 +618,8 @@ export type GhostUiResource = {
     frameDomains?: Array<string>;
     baseUriDomains?: Array<string>;
   };
+  /** Local Desktop execution features enabled for this resource. */
+  browserFeatures?: Array<"worker" | "wasm">;
   prefersBorder?: false | true;
   /** Only the Host button; does not limit App requestDisplayMode. */
   hostFullscreenButton?: false | true;

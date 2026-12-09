@@ -890,6 +890,7 @@ export class AcpSession {
   private sendChain: Promise<void> = Promise.resolve();
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
+  private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
   private configOptions: AcpConfigOption[];
   private reportedContextWindow: number | undefined;
@@ -1214,7 +1215,8 @@ export class AcpSession {
     const gate = this.turnGate(opts);
     const turn = this.turn;
     if (this.ended || this.closing) throw new Error('ACP session is closed');
-    if (!turn || turn.cancelTimer || turn.verification || turn.compaction) throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    if (!turn || turn.cancelTimer || turn.verification || turn.compaction
+      || this.waitingForInteractionAnswer > 0) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (gate && !turn.gate && !this.reviewMode) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (this.reviewMode) {
       await assertReviewMessageContentPaths(message.content, this.cwd, this.reviewReadGrants);
@@ -1222,7 +1224,9 @@ export class AcpSession {
     const prompt = await this.toPrompt(message);
     if (prompt.length === 0) throw new Error('Cannot send an empty message');
     if (this.ended || this.closing || this.connection.closed) throw new Error('ACP session is closed');
-    if (this.turn !== turn || turn.cancelTimer || turn.verification) throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    if (this.turn !== turn || turn.cancelTimer || turn.verification || this.waitingForInteractionAnswer > 0) {
+      throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    }
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
@@ -1270,8 +1274,13 @@ export class AcpSession {
         this.logger?.warn('acp: agent advertised steering but does not handle it; later messages wait for the next turn');
         this.steeringOffered = false;
         this.refreshCapabilities();
+        throw error;
       }
-      throw error;
+      rollbackSteerIntent();
+      this.logger?.warn('acp: agent refused the steered message; it stays undelivered and waits for the next turn', {
+        code: error.code,
+      });
+      throw new Error(`${NO_ACTIVE_TURN_TO_STEER}: ${error.message}`);
     }
     switch (result.outcome) {
       case 'injected':
@@ -1883,11 +1892,21 @@ export class AcpSession {
       if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
         return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };
       }
-      return { outcome: await this.decidePermission(params, signal) };
+      this.waitingForInteractionAnswer += 1;
+      try {
+        return { outcome: await this.decidePermission(params, signal) };
+      } finally {
+        this.waitingForInteractionAnswer -= 1;
+      }
     }
     if (!this.hostToolsOnly && method === ACP_ELICITATION_CREATE_METHOD
       && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
-      return this.handleElicitation(params, signal);
+      this.waitingForInteractionAnswer += 1;
+      try {
+        return await this.handleElicitation(params, signal);
+      } finally {
+        this.waitingForInteractionAnswer -= 1;
+      }
     }
     throw methodNotFound(method);
   }
@@ -2931,10 +2950,10 @@ export class AcpSession {
     const input = toolCall.rawInput;
     const hasInputRecord = input !== null && typeof input === 'object' && !Array.isArray(input);
     const requestInput = hasInputRecord ? input as AcpRecord : input === undefined ? {} : { value: input };
+    const canonicalMcpToolName = mcpTarget ? `mcp__${mcpTarget.serverName}__${mcpTarget.toolName}` : undefined;
     const policyToolName = toolCall.kind && Object.hasOwn(ACP_KIND_POLICY_NAMES, toolCall.kind)
       ? ACP_KIND_POLICY_NAMES[toolCall.kind]
       : undefined;
-    const toolName = (gate?.policy ? policyToolName : undefined) ?? acpToolDisplayName(toolCall);
     if (gate?.policy && toolCall.kind === 'execute'
       && (typeof requestInput.command !== 'string' || requestInput.command.trim() === '')) {
       this.reportPermissionDenial({
@@ -2947,15 +2966,34 @@ export class AcpSession {
     }
     const canRunRoutine = gate?.policy?.origin.kind !== 'im'
       || toolCall.kind === 'read' || toolCall.kind === 'search';
-    const turnPolicyForcePrompt = Boolean(
-      gate?.policy && (
-        (policyToolName && this.policyForcesConfirmation(gate.policy, policyToolName, requestInput))
-        || (toolCall.name && toolCall.name !== policyToolName
-          && this.policyForcesConfirmation(gate.policy, toolCall.name, requestInput))
-        || (!policyToolName && !toolCall.name
-          && this.policyForcesConfirmation(gate.policy, acpToolDisplayName(toolCall), requestInput))
-      ),
-    );
+    let policyMatchedToolName: string | undefined;
+    if (gate?.policy) {
+      const candidates: string[] = [];
+      const addCandidate = (candidate: string | undefined): void => {
+        if (candidate && !candidates.includes(candidate)) candidates.push(candidate);
+      };
+      addCandidate(canonicalMcpToolName);
+      if (toolCall.kind === 'execute') {
+        addCandidate(policyToolName);
+        addCandidate(toolCall.name);
+      } else {
+        addCandidate(toolCall.name);
+        addCandidate(policyToolName);
+      }
+      if (candidates.length === 0) {
+        addCandidate(acpToolDisplayName(toolCall));
+      }
+      for (const candidate of candidates) {
+        if (this.policyForcesConfirmation(gate.policy, candidate, requestInput)) {
+          policyMatchedToolName = candidate;
+          break;
+        }
+      }
+    }
+    const turnPolicyForcePrompt = policyMatchedToolName !== undefined;
+    const toolName = canonicalMcpToolName
+      ?? (gate?.policy ? (policyMatchedToolName ?? policyToolName) : undefined)
+      ?? acpToolDisplayName(toolCall);
     if (gate?.policy && canRunRoutine && policyToolName && hasInputRecord && requestGate.routine === true
       && !turnPolicyForcePrompt) {
       let writeOutsideAllowedDirs = false;

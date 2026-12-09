@@ -27,6 +27,8 @@ import { createTelegramGuestTurnPermissionPolicy } from '../../telegram/permissi
 import { createDingTalkTurnPermissionPolicy } from '../../dingtalk/permissionPolicy';
 import { createFeishuGroupTurnPermissionPolicy } from '../../feishu/permissionPolicy';
 import { createWechatTurnPermissionPolicy } from '../../wechat/permissionPolicy';
+import { withGuestMemoryConfirmation } from '../channelToolPolicy';
+import { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } from '../channelSessionLanes';
 import { enqueueAskCardPatch } from '../askCardPatchQueue';
 import { createSerializedConnectionLifecycle } from '../../connectionLifecycle';
 
@@ -1847,10 +1849,14 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         turnPermissionPolicy: policy,
       });
       expect(h.session.send).toHaveBeenCalledTimes(1);
-      expect(h.session.send).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ turnPermissionPolicy: policy }),
-      );
+      const sent = h.send.mock.calls[0]?.[1]?.turnPermissionPolicy;
+      expect(sent).toMatchObject({
+        origin: policy.origin,
+        autoReviewContext: policy.autoReviewContext,
+        confirmationSurface: policy.confirmationSurface,
+      });
+      expect(sent?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} })).toBe(true);
+      expect(sent?.forceConfirmToolCall('Read', {})).toBe(false);
 
       await localRunner.runAgentTurn({
         botContextId: 'cli_test_bot',
@@ -1907,7 +1913,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         } else {
           expect(result.kind).toBe('accepted');
           expect(runtime.mode).toBe('auto');
-          expect(h.send.mock.calls[0]?.[1]?.turnPermissionPolicy).toBe(policy);
+          const sentPolicy = h.send.mock.calls[0]?.[1]?.turnPermissionPolicy;
+          expect(sentPolicy).toEqual({ ...policy, forceConfirmToolCall: expect.any(Function) });
+          expect(sentPolicy?.forceConfirmToolCall('Read', {})).toBe(true);
           expect(h.releaseTurnLease).not.toHaveBeenCalled();
           if (ending === 'user-change') runtime = { mode: 'ask', generation: runtime.generation + 1 };
           if (ending === 'dispose') localRunner.disposeAllSessions();
@@ -1924,12 +1932,12 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   );
 
   it.each([
-    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false)],
-    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false)],
-    ['dingtalk-owner', () => createDingTalkTurnPermissionPolicy('owner', true)],
-    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false)],
-    ['wechat', () => createWechatTurnPermissionPolicy('unknown')],
-  ] as const)('retains the %s policy and keeps the real Session occupied through Auto restoration', async (_channel, makePolicy) => {
+    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false), true],
+    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false), true],
+    ['dingtalk-owner', () => createDingTalkTurnPermissionPolicy('owner', true), false],
+    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false), true],
+    ['wechat', () => createWechatTurnPermissionPolicy('unknown'), false],
+  ] as const)('retains the %s policy and keeps the real Session occupied through Auto restoration', async (_channel, makePolicy, memoryNeedsOwner) => {
     const terminal = deferred<void>();
     const ended = deferred<void>();
     const restoreStarted = deferred<void>();
@@ -1980,7 +1988,13 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       });
       expect(result.kind).toBe('accepted');
       expect(handle.send).toHaveBeenCalledOnce();
-      expect(handle.validateSendOptions).toHaveBeenCalledWith(expect.objectContaining({ turnPermissionPolicy: policy }));
+      expect(handle.validateSendOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ turnPermissionPolicy: withGuestMemoryConfirmation(policy) }),
+      );
+      const sentPolicy = vi.mocked(handle.validateSendOptions!).mock.calls[0]![0]!.turnPermissionPolicy!;
+      expect(sentPolicy.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} }))
+        .toBe(memoryNeedsOwner);
+      if (!memoryNeedsOwner) expect(sentPolicy).toBe(policy);
       expect(mode).toBe('auto');
       terminal.resolve();
       await restoreStarted.promise;
@@ -2140,6 +2154,104 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect.objectContaining({ title: expect.any(String) }),
       { deliverToOwnerDm: true },
     );
+  });
+
+  it.each([
+    { label: 'a task that started with the account memory index', startedWithIndex: true, restarted: true },
+    { label: 'a task that started without it', startedWithIndex: false, restarted: false },
+  ])('restarts $label before a shared-conversation turn is sent', async ({ startedWithIndex, restarted }) => {
+    const order: string[] = [];
+    const oldSession = createSessionHarness(async () => {
+      order.push('send-old');
+      return { accepted: true };
+    });
+    const rebuilt = createSessionHarness(async () => {
+      order.push('send-rebuilt');
+      return { accepted: true };
+    });
+    let live: Session | undefined = oldSession.session;
+    const maker = {
+      createSession: vi.fn(async () => {
+        if (live) return live;
+        order.push('recreate');
+        live = rebuilt.session;
+        return rebuilt.session;
+      }),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+      closeSessionIfCurrent: vi.fn(async (session: Session, reason: string) => {
+        order.push(`close:${reason}`);
+        live = undefined;
+        emitMakerEvent({ type: 'session:closed', sessionId: 'feishu-session', session, reason: 'runtime-refresh' });
+        return 'closed' as const;
+      }),
+      getSession: vi.fn(() => live),
+      on: vi.fn((listener: (event: MakerEvent) => void) => {
+        makerEventListeners.push(listener);
+        return () => {
+          makerEventListeners = makerEventListeners.filter((candidate) => candidate !== listener);
+        };
+      }),
+    };
+    mocks.getMaker.mockReturnValue(maker);
+    forgetNotedChannelSessionsForTest();
+    await noteSessionStartAccountIndex('feishu-session', startedWithIndex);
+    const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      acquirePendingAgentSwitch: vi.fn(async () => vi.fn()),
+    });
+
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_user',
+        userMessageId: `msg-shared-${startedWithIndex}`,
+        text: 'what do you know about the owner?',
+        attachments: [],
+        channelNoteSource: { chatKind: 'group' },
+      });
+
+      if (restarted) {
+        expect(maker.closeSessionIfCurrent).toHaveBeenCalledWith(oldSession.session, 'runtime-refresh');
+        expect(order).toEqual(['close:runtime-refresh', 'recreate', 'send-rebuilt']);
+      } else {
+        expect(maker.closeSessionIfCurrent).not.toHaveBeenCalled();
+        expect(order).toEqual(['send-old']);
+      }
+    } finally {
+      localRunner.disposeAllSessions();
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it('refuses to send a shared channel turn when a running session carrying the account index cannot be recycled', async () => {
+    const oldSession = createSessionHarness(async () => ({ accepted: true }));
+    const maker = {
+      createSession: vi.fn(async () => oldSession.session),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+      closeSessionIfCurrent: vi.fn(async () => { throw new Error('close failed'); }),
+      getSession: vi.fn(() => oldSession.session),
+      on: vi.fn(() => () => {}),
+    };
+    mocks.getMaker.mockReturnValue(maker);
+    forgetNotedChannelSessionsForTest();
+    await noteSessionStartAccountIndex('feishu-session', true);
+    const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      acquirePendingAgentSwitch: vi.fn(async () => vi.fn()),
+    });
+
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_user',
+        userMessageId: 'msg-shared-close-failed',
+        text: 'what do you know about the owner?',
+        attachments: [],
+        channelNoteSource: { chatKind: 'group' },
+      });
+      expect(oldSession.session.send).not.toHaveBeenCalled();
+    } finally {
+      localRunner.disposeAllSessions();
+      forgetNotedChannelSessionsForTest();
+    }
   });
 
   it('does not suppress a requested close during no-op switch acquisition', async () => {

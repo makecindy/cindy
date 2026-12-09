@@ -1406,9 +1406,6 @@
               },
               {
                 "const": "anthropic-messages"
-              },
-              {
-                "const": "google-generative-ai"
               }
             ]
           }
@@ -2247,6 +2244,21 @@
               }
             }
           }
+        },
+        "browserFeatures": {
+          "description": "Local Desktop execution features enabled for this resource.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "worker"
+              },
+              {
+                "const": "wasm"
+              }
+            ]
+          },
+          "uniqueItems": true
         },
         "prefersBorder": {
           "anyOf": [

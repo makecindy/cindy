@@ -5933,59 +5933,66 @@
     "memory": {
       "migrationPending": "记忆设置等待迁移。",
       "title": "记忆",
-      "description": "提供按工作区区分的记忆。修改设置后通常需要新建 Agent 会话才会生效；如果记忆出现异常，可以点击「重置」或将其关闭。",
+      "description": "让 Agent 长期记住关于你和项目的事。记忆只存在这台电脑上，更改开关后在下次 Agent 会话生效。",
+      "entries": {
+        "open": "查看记忆",
+        "title": "已存的记忆",
+        "description": "「关于你」的记忆在每个项目里都生效，项目的记忆只在那个仓库或文件夹里生效。修改和删除在下次 Agent 会话生效。",
+        "disabledNotice": "Cindy 记忆已关闭，不会读取或保存记忆。已存的记忆仍可查看、修改和删除。",
+        "scope": "选择要查看的记忆",
+        "userScope": "关于你",
+        "userScopeNote": "在每个项目里都生效",
+        "deleteConfirm": "Cindy 之后不会再参考「{{title}}」。",
+        "changed": "Cindy 刚更新了这条记忆"
+      },
       "maker": {
         "label": "Cindy",
-        "description": "记忆按 Agent 入口管理，而不是按具体模型管理；同一工作目录下，Claude Code 和 Codex 入口的任务可以共享记忆。",
+        "description": "Claude Code、Codex 和 Pi 共用。一份关于你，每个项目另有一份",
         "toggleAria": "切换 Cindy 记忆",
-        "resetAria": "重置 Cindy 记忆",
+        "resetAria": "清空 Cindy 记忆",
         "resetConfirm": {
-          "title": "重置 Cindy 记忆？",
-          "description": "将永久删除所有项目下的 Cindy 记忆（存放在 user-data 目录下，不在你的代码仓库里）。此操作不可撤销。",
-          "confirm": "重置",
+          "title": "清空 Cindy 记忆？",
+          "description": "将永久删除「关于你」的记忆和所有项目的记忆，无法恢复。伙伴的记忆和项目里的文件不受影响。",
+          "confirm": "清空记忆",
           "cancel": "取消"
         },
         "toast": {
-          "enabled": "Cindy 记忆已启用",
-          "disabled": "Cindy 记忆已禁用",
-          "deferredSuffix": " — 运行中的 Codex 任务将在当前执行结束后应用",
-          "toggleFailed": "切换 Cindy 记忆失败",
-          "resetSuccess_one": "Cindy 记忆已重置 — 已移除 {{count}} 个工作目录",
-          "resetSuccess_other": "Cindy 记忆已重置 — 已移除 {{count}} 个工作目录",
-          "resetFailed": "重置 Cindy 记忆失败"
+          "enabled": "Cindy 记忆已开启",
+          "disabled": "Cindy 记忆已关闭",
+          "deferredSuffix": "，运行中的 Codex 任务在本轮结束后生效",
+          "toggleFailed": "未能更改 Cindy 记忆开关",
+          "resetSuccess_one": "已清空 Cindy 记忆",
+          "resetSuccess_other": "已清空 Cindy 记忆",
+          "resetFailed": "未能清空 Cindy 记忆"
         }
       },
       "agents": {
         "claude-code": {
           "label": "Claude Code",
-          "description": "通过 Claude Code 入口使用的所有模型会共享同一份记忆。"
+          "description": "Cindy 记忆关闭时，Claude Code 使用它自带的记忆"
         },
         "codex": {
           "label": "Codex",
-          "description": "通过 Codex 入口使用的所有模型会共享同一份记忆。"
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "将长任务的压缩摘要保存到 Cindy 记忆，供后续 Pi 任务继续使用。"
+          "description": "Cindy 记忆关闭时，Codex 使用它自带的记忆"
         }
       },
       "agent": {
         "toggleAria": "切换 {{label}} 记忆",
-        "resetAria": "重置 {{label}} 记忆",
+        "resetAria": "清空 {{label}} 记忆",
         "toast": {
-          "enabled": "{{label}} 记忆已启用",
-          "disabled": "{{label}} 记忆已禁用",
-          "takesEffectSuffix": " — 下次 Agent 会话生效",
-          "toggleFailed": "更新记忆设置失败",
-          "resetSuccess_one": "{{label}} 记忆已重置 — 已移除 {{count}} 条",
-          "resetSuccess_other": "{{label}} 记忆已重置 — 已移除 {{count}} 条",
-          "resetSuccessGeneric": "{{label}} 记忆已重置",
-          "resetFailed": "重置记忆失败"
+          "enabled": "{{label}} 记忆已开启",
+          "disabled": "{{label}} 记忆已关闭",
+          "takesEffectSuffix": "，下次 Agent 会话生效",
+          "toggleFailed": "未能更改记忆开关",
+          "resetSuccess_one": "已清空 {{label}} 记忆，共 {{count}} 条",
+          "resetSuccess_other": "已清空 {{label}} 记忆，共 {{count}} 条",
+          "resetSuccessGeneric": "已清空 {{label}} 记忆",
+          "resetFailed": "未能清空记忆"
         },
         "resetConfirm": {
-          "title": "重置 {{label}} 记忆？",
-          "description": "将永久删除 {{label}} 在所有项目中累积的全部记忆。此操作不可撤销。",
-          "confirm": "重置",
+          "title": "清空 {{label}} 记忆？",
+          "description": "将永久删除 {{label}} 自带的全部记忆，无法恢复。在 Cindy 之外使用 {{label}} 时存下的记忆也可能一并删除。",
+          "confirm": "清空记忆",
           "cancel": "取消"
         }
       },
@@ -8998,6 +9005,10 @@
         "globalOccupied": "已被其他应用占用，请换一个组合键"
       },
       "items": {
+        "away-guard": {
+          "label": "打开隐私屏",
+          "description": "3 秒后遮住屏幕，让工作在离开后继续。本机输入会触发系统锁屏。需要 macOS 14 或更高版本。"
+        },
         "region-screenshot": {
           "label": "截图",
           "description": "在任意应用中截图，可以标注、贴到屏幕，或交给 {{appName}} 处理"
@@ -10234,6 +10245,11 @@
         "mcpUi": "可在对话中显示交互页面",
         "mcpUiDomains": "页面可连接域名：{{domains}}",
         "mcpAppOnly": "仅页面可用",
+        "pageBrowserFeatureSummary": "部分页面会使用：{{features}}",
+        "pageBrowserFeatureDetail": "这些功能能让页面算得更快。插件能读取哪些文件、能访问哪些网站，仍由原有权限决定。",
+        "pageBrowserFeatures": "{{page}}：{{features}}",
+        "pageWorker": "后台线程",
+        "pageWasm": "WASM",
         "uiPageAccess": "页面：{{pages}}；域名：{{domains}}；页面可调用的工具：{{tools}}",
         "uiHost": "在 Cindy 中提供界面和宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
@@ -13987,7 +14003,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连接你的 Cindy 后才能让 Cindy 替你干活（你的电脑上现在没有在线的 Cindy）。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请先选择本群的执行电脑，选好后会继续这条请求。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群选的执行电脑已离线。"
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群选的执行电脑已离线。",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。"
         }
       },
       "settings": {
@@ -14814,7 +14831,9 @@
     "learning": {
       "memory": "已记住：{{title}}",
       "skillCreated": "已建立技能：{{title}}",
-      "skillUpdated": "已更新技能：{{title}}"
+      "skillUpdated": "已更新技能：{{title}}",
+      "memoryReads_other": "读取了 {{count}} 条记忆",
+      "memoryScopeProject": "项目"
     },
     "cloud": {
       "homeLabel": "主力电脑",
@@ -21316,6 +21335,9 @@
       "manualTrigger": "手动触发",
       "deferredBanner": "{{reason}}；自 {{since}} 起已顺延 {{count}} 次",
       "recentRuns": "最近运行 · {{count}}",
+      "runsBreakdown": "执行 {{executed}} 次 · 跳过 {{skipped}} 次",
+      "totalTokensSummary": "累计 Token {{tokens}}",
+      "highRoundsNotice": "高频运行（{{count}} 轮）",
       "noRunsHeading": "暂无运行记录",
       "noRunsHint": "点击「立即运行」，或等待下次定时触发。",
       "runsLoadFailed": "加载失败：{{error}}",
@@ -25674,10 +25696,10 @@
     "sharedTaskReadOnly": "此卡片仅任务发起人可操作。",
     "retry": "重新加载",
     "loadFailed": "应用加载失败。请检查连接后重新加载。",
-    "updateRequired": "这台电脑暂不支持 MCP Apps，请更新电脑上的 Cindy 后再试。",
-    "appName": "MCP App",
+    "updateRequired": "这台电脑暂不支持交互视图，请更新电脑上的 Cindy 后再试。",
+    "appName": "交互视图",
     "cardTitle": "{{title}}",
-    "messageSource": "由 $t(mcpApps.appName)「{{name}}」发送",
+    "messageSource": "由$t(mcpApps.appName)「{{name}}」发送",
     "serverId": "MCP 服务器 ID：{{id}}",
     "exitFullscreen": "退出全屏",
     "pluginTrust": {
