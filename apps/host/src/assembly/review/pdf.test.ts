@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { once } from 'node:events';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -150,4 +152,149 @@ test('queue timeout and shutdown release waiters before reading their snapshots'
     await Promise.all([first, cancelled, stopped]);
     await assert.rejects(run(async () => assert.fail('started after shutdown'), 500, limits), /abort/i);
   } finally { resolve(Buffer.from('ok')); await pool.dispose(); }
+});
+
+test('supervisor loss reaps the blocked parser and its directory before the next snapshot', async () => {
+  const entry = path.join(sessionDir, 'loss-supervisor.mjs');
+  const trigger = path.join(sessionDir, 'stop-supervisor');
+  await build({ entryPoints: [path.join(import.meta.dirname, 'pdf-supervisor.ts')], outfile: entry,
+    bundle: true, format: 'esm', platform: 'node', banner: { js: `
+      import { existsSync, unlinkSync } from 'node:fs';
+      if (!process.argv.includes('--parser')) setInterval(() => {
+        if (existsSync(${JSON.stringify(trigger)})) {
+          unlinkSync(${JSON.stringify(trigger)});
+          process.kill(process.pid, 'SIGKILL');
+        }
+      }, 15).unref();
+    ` } });
+  const pool = createHostReviewPdf(pathToFileURL(entry));
+  const run = pool.extractor(new AbortController().signal);
+  try {
+    const first = assert.rejects(run(async () => Buffer.from('lost'), 500, limits));
+    const lost = await observation('lost');
+    const second = run(async () => {
+      const alive = (() => { try { process.kill(lost.pid, 0); return true; } catch { return false; } })();
+      const directory = await access(lost.cwd).then(() => true, () => false);
+      assert.deepEqual({ alive, directory }, { alive: false, directory: false });
+      return Buffer.from('ok');
+    }, 500, limits);
+    await writeFile(trigger, '');
+    await Promise.all([first, second]);
+  } finally { await pool.dispose(); }
+});
+
+test('cancel releases a hung snapshot and shutdown discards a late read', async () => {
+  const pool = createHostReviewPdf(pathToFileURL(supervisor));
+  const first = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<Uint8Array>();
+  let readSignal: AbortSignal | undefined;
+  const reading = assert.rejects(pool.extractor(first.signal)(async (signal?: AbortSignal) => {
+    readSignal = signal;
+    entered.resolve();
+    return late.promise;
+  }, 500, limits), /abort|cancel/i);
+  try {
+    await entered.promise;
+    const nextEntered = Promise.withResolvers<void>();
+    const stopRead = assert.rejects(pool.extractor(new AbortController().signal)(async () => {
+      nextEntered.resolve();
+      return late.promise;
+    }, 500, limits), /abort|cancel/i);
+    first.abort();
+    const guard = AbortSignal.timeout(1500);
+    await Promise.race([nextEntered.promise, once(guard, 'abort').then(() => assert.fail('waiter still blocked by read'))]);
+    assert.equal(readSignal?.aborted, true);
+    await Promise.race([Promise.all([reading, stopRead, pool.dispose()]),
+      once(guard, 'abort').then(() => assert.fail('shutdown still blocked by read'))]);
+  } finally {
+    late.resolve(Buffer.from('stale'));
+    await pool.dispose();
+  }
+  await assert.rejects(access(path.join(jobs, 'stale.json')), { code: 'ENOENT' });
+});
+
+test('initial cleanup retries in the same service after the temp root is repaired', async () => {
+  const temp = await mkdtemp(path.join(sessionDir, 'repair-'));
+  const root = path.join(temp, path.basename(jobs));
+  const pool = createHostReviewPdf(pathToFileURL(supervisor));
+  const run = pool.extractor(new AbortController().signal);
+  Object.assign(process.env, { TMPDIR: temp, TEMP: temp, TMP: temp });
+  try {
+    await writeFile(root, 'fixture');
+    await assert.rejects(run(async () => assert.fail('read before cleanup'), 500, limits), { code: 'EEXIST' });
+    await rm(root);
+    assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok']);
+  } finally {
+    Object.assign(process.env, { TMPDIR: sessionDir, TEMP: sessionDir, TMP: sessionDir });
+    await pool.dispose();
+  }
+});
+
+test('failed job directory removal blocks snapshot delivery until the directory can be reclaimed', async t => {
+  const entry = path.join(sessionDir, 'cleanup-supervisor.mjs');
+  await build({ entryPoints: [path.join(import.meta.dirname, 'pdf-supervisor.ts')], outfile: entry,
+    bundle: true, format: 'esm', platform: 'node', banner: { js: `
+      import { promises as fixtureFs } from 'node:fs';
+      import { syncBuiltinESMExports as syncFixture } from 'node:module';
+      fixtureFs.rm = async () => { throw new Error('fixture removal denied'); };
+      syncFixture();
+    ` } });
+  const original = fs.rm.bind(fs);
+  const fail = t.mock.method(fs, 'rm', async (...args: Parameters<typeof fs.rm>) => {
+    if (String(args[0]).startsWith(path.join(jobs, 'job-'))) throw new Error('fixture removal denied');
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  const pool = createHostReviewPdf(pathToFileURL(entry));
+  const run = pool.extractor(new AbortController().signal);
+  try {
+    await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), /removal denied|cleanup failed/);
+    const seen = await observation('ok');
+    let read = false;
+    await assert.rejects(run(async () => { read = true; return Buffer.from('ok'); }, 500, limits));
+    assert.equal(read, false);
+    fail.mock.restore();
+    syncBuiltinESMExports();
+    await assert.rejects(run(async () => {
+      await assert.rejects(access(seen.cwd), { code: 'ENOENT' });
+      read = true;
+      return Buffer.from('ok');
+    }, 500, limits), /cleanup failed/);
+    assert.equal(read, true);
+  } finally {
+    fail.mock.restore();
+    syncBuiltinESMExports();
+    await pool.dispose();
+  }
+});
+
+test('Host shutdown has a deadline even if a filesystem operation never settles', async t => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = fs.readdir.bind(fs);
+  const pending = t.mock.method(fs, 'readdir', async (...args: Parameters<typeof fs.readdir>) => {
+    if (args[0] === jobs) {
+      entered.resolve();
+      await release.promise;
+    }
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  const pool = createHostReviewPdf(pathToFileURL(supervisor));
+  const first = assert.rejects(pool.extractor(new AbortController().signal)(
+    async () => assert.fail('read after shutdown'), 500, limits), /abort/i);
+  try {
+    await entered.promise;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const closed = pool.dispose();
+    t.mock.timers.tick(6_000);
+    await Promise.race([closed, new Promise<void>((_, reject) => setImmediate(() => reject(new Error('unbounded shutdown'))))]);
+  } finally {
+    t.mock.timers.reset();
+    release.resolve();
+    pending.mock.restore();
+    syncBuiltinESMExports();
+    await first;
+  }
 });

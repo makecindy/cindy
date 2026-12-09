@@ -598,7 +598,7 @@ async function loadReviewEvidence(
     category?: ReviewAttachmentInput['category'];
     mimeType?: string;
     filePath?: string;
-    data?: Uint8Array;
+    inlineBase64?: string;
   }): Promise<void> => {
     const artifactKind = classifyReviewArtifact(params);
     if (artifactKind === 'pdf') {
@@ -740,7 +740,7 @@ async function loadReviewEvidence(
             label: attachmentLabel,
             category: attachment.category,
             mimeType: attachment.mimeType,
-            data: Buffer.from(attachment.base64, 'base64'),
+            inlineBase64: attachment.base64,
           });
         }
       }

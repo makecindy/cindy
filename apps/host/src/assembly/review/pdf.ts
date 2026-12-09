@@ -1,42 +1,49 @@
 import { fork } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { isReviewPdfTextProcessResult, type ReviewPdfTextProcessResult } from '../../../../desktop/src/main/reviewer/reviewPdfProcessProtocol.js';
 import type { ReviewPdfTextExtractor } from '../../../../desktop/src/main/reviewer/reviewArtifactContent.js';
-import { collectRetiredPdfWorkspaces, pdfEnvironment } from './pdf-workspace.js';
+import { collectRetiredPdfWorkspaces, createPdfWorkspace, pdfEnvironment } from './pdf-workspace.js';
 
-function runJob(entry: URL, signal: AbortSignal, data: Uint8Array, maxChars: number, maxPages: number, timeoutMs: number, assertCurrent?: () => void) {
+type Workspace = Awaited<ReturnType<typeof createPdfWorkspace>>;
+
+function runJob(workspace: Workspace, entry: URL, signal: AbortSignal, data: Uint8Array, maxChars: number, maxPages: number, timeoutMs: number, assertCurrent?: () => void) {
   signal.throwIfAborted();
   const deadline = Date.now() + Math.min(5_000, timeoutMs);
-  const child = fork(entry, [String(deadline)], {
+  const child = fork(entry, [String(deadline), workspace.cwd, JSON.stringify(workspace.owner)], {
     cwd: os.tmpdir(), env: pdfEnvironment(os.tmpdir()), execArgv: ['--max-old-space-size=128', '--max-semi-space-size=8'],
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced',
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced',
   });
+  child.stderr!.resume();
   return new Promise<ReviewPdfTextProcessResult>((resolve, reject) => {
     const id = randomUUID();
     let sent = false;
     let result: ReviewPdfTextProcessResult | undefined;
     let failure: Error | undefined;
+    let killTimer: NodeJS.Timeout | undefined;
     const cancel = (reason: Error) => {
       failure ??= reason;
       if (child.connected) child.disconnect();
+      killTimer ??= setTimeout(() => child.kill('SIGKILL'), 1_000);
     };
     const abort = () => cancel(new Error('PDF extraction cancelled'));
     const timer = setTimeout(() => cancel(new Error('PDF extraction timed out')), Math.max(1, deadline - Date.now()));
-    let exited = false;
-    let disconnected = false;
-    let exitCode: number | null = null;
+    child.once('error', cancel);
+    let exitCode: number | null | undefined;
+    let ipcClosed = false;
+    let parserClosed = false;
     const settle = () => {
-      if (!exited || !disconnected) return;
+      if (exitCode === undefined || !ipcClosed || !parserClosed) return;
       clearTimeout(timer);
+      clearTimeout(killTimer);
       signal.removeEventListener('abort', abort);
       if (failure || exitCode !== 0 || !result) reject(failure ?? new Error('PDF extraction failed'));
       else resolve(result);
     };
-    child.once('error', cancel);
-    child.once('exit', code => { exited = true; exitCode = code; settle(); });
-    child.once('disconnect', () => { disconnected = true; settle(); });
-    child.once('close', code => { exited = true; disconnected = true; exitCode = code; settle(); });
+    child.once('exit', code => { exitCode = code; settle(); });
+    child.once('disconnect', () => { ipcClosed = true; settle(); });
+    child.stderr!.once('close', () => { parserClosed = true; settle(); });
+    child.once('close', code => { exitCode = code; ipcClosed = true; settle(); });
     child.on('message', message => {
       if (failure || !message || typeof message !== 'object') return;
       if ('ready' in message && message.ready === true) {
@@ -64,7 +71,14 @@ export function createHostReviewPdf(supervisor = new URL(import.meta.url.endsWit
   const lifetime = new AbortController();
   let active: Promise<unknown> | undefined;
   let queued = false;
-  let cleanup: Promise<void> | undefined;
+  let collected = false;
+  let workspace: Workspace | undefined;
+
+  async function releaseWorkspace() {
+    if (!workspace) return;
+    await workspace.remove();
+    workspace = undefined;
+  }
 
   function extractor(signal: AbortSignal, assertCurrent?: () => void): ReviewPdfTextExtractor {
     return async (readSnapshot, maxChars, options) => {
@@ -94,19 +108,47 @@ export function createHostReviewPdf(supervisor = new URL(import.meta.url.endsWit
       }
       current.throwIfAborted();
       const operation = (async () => {
-        await (cleanup ??= collectRetiredPdfWorkspaces());
+        if (!collected) {
+          await collectRetiredPdfWorkspaces();
+          collected = true;
+        }
+        await releaseWorkspace();
         current.throwIfAborted();
-        const data = await readSnapshot();
+        const data = await new Promise<Uint8Array>((resolve, reject) => {
+          const cancelRead = () => reject(current.reason);
+          current.addEventListener('abort', cancelRead, { once: true });
+          Promise.resolve().then(() => {
+            current.throwIfAborted();
+            return readSnapshot(current);
+          }).then(resolve, reject).finally(() => current.removeEventListener('abort', cancelRead));
+        });
+        current.throwIfAborted();
         if (!data.byteLength || data.byteLength > Math.min(20 * 1024 * 1024, options.maxInputBytes)) {
           throw new Error('PDF snapshot exceeds extraction limits');
         }
-        return runJob(supervisor, current, data, maxChars, options.maxPages, options.timeoutMs, assertCurrent);
+        workspace = await createPdfWorkspace();
+        try {
+          return await runJob(workspace, supervisor, current, data, maxChars, options.maxPages, options.timeoutMs, assertCurrent);
+        } finally {
+          await releaseWorkspace();
+        }
       })();
       active = operation;
       try { return await operation; } finally { if (active === operation) active = undefined; }
     };
   }
-  return { extractor, async dispose() { lifetime.abort(); await active?.catch(() => {}); } };
+  async function dispose() {
+    lifetime.abort();
+    if (!active) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 6_000); });
+      await Promise.race([active.catch(() => {}), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { extractor, dispose };
 }
 
 export const hostReviewPdf = createHostReviewPdf();

@@ -77,9 +77,9 @@ export function createHostReviewEvidence(deps: GitReviewReadDeps) {
         readSubmoduleIdentity: (root, paths, limits) => identity(root, () => readReviewSubmoduleIdentity(root, paths, limits, authorizeRepository)),
         listTurnChangeSets(id) { checkSession(id); return listTurnChangeSets(id, readDb); },
         getTurnChangeSets(id, ids) { checkSession(id); return getTurnChangeSets(id, ids, readDb); },
-        extractPdfText: (read, maxChars, options) => hostReviewPdf.extractor(ctx.signal, admission.assertCurrent)(async () => {
+        extractPdfText: (read, maxChars, options) => hostReviewPdf.extractor(ctx.signal, admission.assertCurrent)(async signal => {
           admission.assertCurrent();
-          const snapshot = await read();
+          const snapshot = await read(signal);
           admission.assertCurrent();
           return snapshot;
         }, maxChars, options),

@@ -31,8 +31,12 @@ export async function createPdfWorkspace() {
     await rmdir(cwd).catch(() => {});
     throw error;
   }
+  return pdfWorkspace(cwd, owner);
+}
+
+export function pdfWorkspace(cwd: string, owner: { pid: number; dev: string; ino: string }) {
   return {
-    cwd,
+    cwd, owner,
     remove: () => removePdfWorkspace(cwd, owner),
     recordWorker: (workerPid: number) => writeFile(path.join(cwd, ownerName),
       JSON.stringify({ ...owner, workerPid }), { mode: 0o600 }),
@@ -40,7 +44,11 @@ export async function createPdfWorkspace() {
 }
 
 async function removePdfWorkspace(cwd: string, identity: { dev: string; ino: string }) {
-  const st = await lstat(cwd, { bigint: true });
+  const st = await lstat(cwd, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!st) return;
   if (!st.isDirectory() || String(st.dev) !== identity.dev || String(st.ino) !== identity.ino) {
     throw new Error('PDF workspace identity changed');
   }

@@ -27,6 +27,9 @@ import { createGitReadAdmission, type GitReadAdmission } from '../agent/git-read
 import { createReadOnlyReviewBackend } from '../agent/git-review-backend.ts';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.ts';
 import { hostBlobStore } from '../media-store.ts';
+import { reviewPdfFixture } from '../../scripts/host-package-pdf.ts';
+import { hostReviewPdf } from '../assembly/review/pdf.ts';
+import { authorizeReviewExplicitArtifacts } from '../../../desktop/src/main/reviewer/reviewArtifactAuthorization.ts';
 import { createHostReviewEvidence } from '../assembly/review/evidence.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
@@ -487,4 +490,43 @@ test('local review evidence binds conversation, workspace and media reads to the
       await evidence.readReviewContextFingerprint('session-a');
     }), /OWNER_CHANGED/);
   } finally { restore?.(); }
+});
+
+test('a saturated PDF queue keeps an authorized inline attachment encoded until admission', async t => {
+  const f = await fixture(t);
+  f.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run('session-a');
+  f.db.exec('CREATE TABLE messages (' + Object.values(getTableColumns(messages))
+    .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
+  const reader = createHostReviewEvidence({ isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false,
+    getWorktree: () => ({ getForSession: async () => null }) });
+  const ctx = { caller: 'local' as const, signal: new AbortController().signal, owner: f.owner() };
+  const base64 = Buffer.from(reviewPdfFixture()).toString('base64');
+  const attachments = [{ name: 'inline.pdf', category: 'pdf' as const, base64 }];
+  const grant = await authorizeReviewExplicitArtifacts({ workingDir: f.repo, attachments,
+    resolvePath: async () => null, confirm: async () => true });
+  const load = () => reader.withEvidence(ctx, 'session-a', evidence => evidence.loadReviewEvidence({
+    sourceSessionId: 'session-a', workingDir: f.repo, attachments, explicitArtifactGrant: grant,
+  }));
+  const decode = t.mock.method(Buffer, 'from');
+  const decoded = () => decode.mock.calls.filter(call => call.arguments[0] === base64).length;
+  const stop = new AbortController();
+  const run = hostReviewPdf.extractor(stop.signal);
+  const limits = { maxInputBytes: 1024, maxPages: 1, timeoutMs: 5000 };
+  const entered = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<Uint8Array>();
+  const active = assert.rejects(run(() => { entered.resolve(); return late.promise; }, 500, limits), /abort/i);
+  await entered.promise;
+  const queued = assert.rejects(run(async () => assert.fail('cancelled waiter read its snapshot'), 500, limits), /cancel/i);
+  try {
+    const busy = await load();
+    assert.ok(busy.artifactWarnings.some(warning => warning.message.includes('busy')));
+    assert.equal(decoded(), 0);
+  } finally {
+    stop.abort();
+    late.resolve(reviewPdfFixture());
+    await Promise.all([active, queued]);
+  }
+  const accepted = await load();
+  assert.equal(decoded(), 1);
+  assert.ok(accepted.artifactExcerpts.some(excerpt => excerpt.content.includes('Host PDF package')));
 });
