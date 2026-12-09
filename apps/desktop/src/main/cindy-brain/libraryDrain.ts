@@ -61,7 +61,7 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
       checkAvailable(op);
       const ids = [...new Set(op.ids)];
       const generation = op.generation;
-      const barriers = ids.map(id => held.get(id)?.barrier);
+      const inheritedClose = Promise.all(ids.map(id => held.get(id)?.barrier)).then(() => {});
       const token: NonNullable<ReturnType<typeof held.get>> = { generation, retired: false };
       for (const id of ids) held.set(id, token);
       let closing: Promise<void> | undefined;
@@ -77,13 +77,13 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
           if (closing && closingSignal?.aborted) await untilAbort(closing.catch(() => {}),signal);
           closing ??= (async () => {
             closingSignal = signal;
-            await Promise.all(barriers);
+            await inheritedClose;
             assertHeld();
             for (const id of ids) windows?.invalidateInstallation(id);
             for (const id of ids) {
               await Promise.allSettled(pending.get(id) ?? []);
               assertHeld();
-              await slot.closeForMaintenance(id,signal);
+              await slot.closeForMaintenance(id, signal, assertHeld);
             }
           })().catch(error => { closing = undefined; throw error; });
           await untilAbort(closing, signal);
@@ -92,7 +92,7 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
         },
         retire() {
           token.retired = true;
-          token.barrier = closing?.catch(() => {});
+          token.barrier = closing?.catch(() => {}) ?? inheritedClose;
         },
         assertDrained() {
           assertHeld();

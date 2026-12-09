@@ -15,7 +15,7 @@ import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
-import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { resolveBetterSqliteNativeBinding } from '../../../desktop/src/main/localDb/betterSqliteFactory.ts';
 import { createGhostExecutionPipe } from '../../../desktop/src/main/cindy-brain/executionPipe.ts';
 import { LibraryBindingStore } from '../../../desktop/src/main/cindy-brain/libraryBinding.ts';
@@ -551,10 +551,11 @@ test('the serving slot checks the library epoch and owner before any native effe
   assert.deepEqual(f.state.revealed, []);
 });
 
-async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias' | 'sibling' | 'parent-step') {
+async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias' | 'sibling' | 'parent-step',
+  recoverServingInstallation = false) {
   const fixture = await installation(t);
   const writer = { ownerId: 'owner', generation: 7, contentRoot: fixture.root };
-  const from = 'previous-painter';
+  const from = recoverServingInstallation ? fixture.id : 'previous-painter';
   const to = 'new-painter';
   const paths = {
     bindingFile: path.join(fixture.root, 'old-bindings.json'),
@@ -614,7 +615,8 @@ async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias'
     getFile: () => paths.bindingFile, getManagedRoots: () => [], getDefaultRoot: paths.defaultRoot,
   }) };
   const deps = { ...paths, operations, writer, currentWriter: () => writer,
-    records: () => [from,to,fixture.id].map(id => ({ instanceKey: id, contentRelId: id })),
+    records: () => [...new Set([from,to,fixture.id])].map(id => ({ instanceKey: id,
+      contentRelId: id === fixture.id ? installedGhostPhysicalRelId(fixture.deps.getGhost(id)!) : id })),
     desktop: createLibraryDrainEndpoint(slot, generation => generation === writer.generation),
     host: createLibraryDrainEndpoint(slot, generation => generation === writer.generation),
     readIdentity: readLibraryDirectoryIdentity };
@@ -884,4 +886,89 @@ test('restart retires committed evidence left after journal removal without repe
   using expired = open();
   assert.equal(expired.getOutcome(original.id,request),'unknown');
   assert.throws(() => expired.accept(original.id,request),/invalid/);
+});
+
+test('generation nine waits for the original close when generation eight retires before drain', async t => {
+  const { deps,from,fixture,source,target } = await recoveryFixture(t,undefined,true);
+  const entered = deferred();
+  const release = deferred();
+  let creates = 0;
+  let closes = 0;
+  class PausedVault extends LibraryVault {
+    override async invalidateStrict() {
+      if (++closes === 1) { entered.resolve(); await release.promise; }
+      return super.invalidateStrict();
+    }
+  }
+  const host = createLibraryDrainEndpoint({ ...fixture.deps,createVault(d) { creates++; return new PausedVault(d); } },
+    g => g === deps.writer.generation);
+  const ports = { ...deps,host };
+  const open = () => host.library(from,{ op:'open' });
+  assert.ok((await open()).ok);
+  assert.equal(creates,1);
+  const view = await discoverLibraryRecovery(ports);
+  const begin = () => beginLibraryRecovery(ports,view)!;
+  const accepted = t.mock.method(deps.operations,'acceptRecovery');
+  const published = t.mock.method(deps.operations,'publish');
+  const abort = new AbortController();
+  const old = begin().finish(abort.signal);
+  await entered.promise;
+  deps.writer.generation = 8;
+  abort.abort();
+  await assert.rejects(old);
+  const middle = begin();
+  deps.writer.generation = 9;
+  await assert.rejects(middle.finish());
+  const latest = begin();
+  const result = latest.finish();
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (closes > 1) await result;
+    assert.equal(accepted.mock.callCount(),0);
+    assert.equal(published.mock.callCount(),0);
+    assert.deepEqual(await discoverLibraryRecovery(ports),view);
+    assert.equal(fs.existsSync(target),false);
+    assert.deepEqual(fs.readFileSync(path.join(source,'art.bin')),content);
+    assert.equal((await open()).ok,false);
+  } finally {
+    release.resolve();
+    await result;
+  }
+  assert.equal(await latest.finish(),await result);
+  assert.equal(accepted.mock.callCount(),1);
+  assert.equal(published.mock.callCount(),1);
+  assert.deepEqual(fs.readFileSync(path.join(target,'art.bin')),content);
+  assert.ok((await open()).ok);
+  assert.ok((await open()).ok);
+  assert.equal(creates,2);
+});
+
+test('late maintenance close leaves a replacement vault registered for the same installation', async t => {
+  const f = await installation(t);
+  const entered = deferred();
+  const finish = deferred();
+  let creates = 0;
+  class PausedVault extends LibraryVault {
+    override async invalidateStrict() {
+      entered.resolve();
+      await finish.promise;
+      return super.invalidateStrict();
+    }
+  }
+  const slot = new GhostLibrarySlot({ ...f.deps,createVault(d) { creates++; return new PausedVault(d); } });
+  t.after(() => slot.disposeAll());
+  const open = () => slot.handleLibraryRequest(f.id,{ op:'open' });
+  assert.ok((await open()).ok);
+  const closing = slot.closeForMaintenance(f.id);
+  await entered.promise;
+  try {
+    await slot.disposeGhost(f.id);
+    assert.ok((await open()).ok);
+    assert.equal(creates,2);
+  } finally {
+    finish.resolve();
+    await closing.catch(() => {});
+  }
+  assert.ok((await open()).ok);
+  assert.equal(creates,2);
 });

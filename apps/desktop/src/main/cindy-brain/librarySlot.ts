@@ -726,7 +726,9 @@ export class GhostLibrarySlot {
     }
   }
 
-  private async syncAgentReadonlyExtraDir(ghostId: string, root: string | null): Promise<void> {
+  private async syncAgentReadonlyExtraDir(
+    ghostId: string, root: string | null, expectedGrant?: { ghostId: string; root: string },
+  ): Promise<void> {
     if (!this.deps.syncAgentReadonlyExtraDir) {
       if (root === null) this.clearExtraDirGrant(ghostId);
       else this.rememberExtraDirGrant(ghostId, root);
@@ -735,7 +737,7 @@ export class GhostLibrarySlot {
     try {
       const granted = await this.deps.syncAgentReadonlyExtraDir(ghostId, root);
       if (root === null) {
-        if (granted === 'superseded') return;
+        if (granted === 'superseded' || (expectedGrant && this.extraDirGrant !== expectedGrant)) return;
         this.clearExtraDirGrant(ghostId);
         return;
       }
@@ -753,7 +755,7 @@ export class GhostLibrarySlot {
       }
       this.rememberExtraDirGrant(ghostId, root);
     } catch (error) {
-      this.clearExtraDirGrant(ghostId);
+      if (!expectedGrant || this.extraDirGrant === expectedGrant) this.clearExtraDirGrant(ghostId);
       this.deps.log?.warn('library extraDirs sync failed', {
         ghostId,
         error: error instanceof Error ? error.message : String(error),
@@ -1006,10 +1008,18 @@ export class GhostLibrarySlot {
     }
   }
 
-  private async closeSessionStrict(id: string, session: GhostLibrarySession, signal?: AbortSignal) {
+  private async closeSessionStrict(id: string, session: GhostLibrarySession, signal?: AbortSignal, assertCurrent?: () => void) {
+    const assertSession = () => {
+      assertCurrent?.();
+      if (this.sessions.get(id) !== session) throw new Error('Library session changed during close');
+    };
     await session.sql.disposeStrict(signal);
     await session.vault.invalidateStrict();
-    if (this.extraDirGrant?.ghostId === id) await this.syncAgentReadonlyExtraDir(id, null);
+    assertSession();
+    if (this.extraDirGrant?.ghostId === id) {
+      await this.syncAgentReadonlyExtraDir(id, null, this.extraDirGrant);
+      assertSession();
+    }
     if (this.extraDirOpenerGhostId === id) this.extraDirOpenerGhostId = null;
     for (const [stream, epoch] of this.writeEpochByStream) {
       if (epoch.ghostId === id) this.writeEpochByStream.delete(stream);
@@ -1017,15 +1027,24 @@ export class GhostLibrarySlot {
     this.sessions.delete(id);
   }
 
-  async closeForMaintenance(id: string, signal?: AbortSignal) {
+  async closeForMaintenance(id: string, signal?: AbortSignal, assertHeld?: () => void) {
+    const generation = this.relocationGenerations.get(id) ?? 0;
+    const assertCurrent = () => {
+      assertHeld?.();
+      if ((this.relocationGenerations.get(id) ?? 0) !== generation) throw new Error('Library generation changed during close');
+    };
+    const stores = [...this.stagingStores].filter(([key]) => key.split('\0')[1] === id);
     await this.sessionTeardowns.get(id);
+    assertCurrent();
     const session = this.sessions.get(id);
-    if (session) await this.closeSessionStrict(id, session, signal);
-    for (const [key, store] of this.stagingStores) {
-      if (key.split('\0')[1] !== id) continue;
+    if (session) await this.closeSessionStrict(id, session, signal, assertCurrent);
+    for (const [key, store] of stores) {
+      assertCurrent();
       await store.disposeStrict();
-      this.stagingStores.delete(key);
+      assertCurrent();
+      if (this.stagingStores.get(key) === store) this.stagingStores.delete(key);
     }
+    assertCurrent();
     this.advanceRelocationGeneration(id);
   }
 
