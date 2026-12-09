@@ -47,6 +47,10 @@ vi.mock('../privacyInput', () => ({
     lockOnExit: () => {},
   }),
 }));
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  release: () => '24.0.0',
+}));
 vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
 vi.mock('../ownerPrompt', () => ({
   watchEmbeddedOwnerPrompt: (onAnswer: (answer: string) => void) => {
