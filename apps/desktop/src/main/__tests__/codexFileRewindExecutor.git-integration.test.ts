@@ -543,6 +543,30 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await fs.readFile(path.join(repoPath, '.gitattributes'), 'utf8')).toBe('*.dat -filter\n');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('rejects changes to a tracked config include even when it defines no filters', async () => {
+    await writeFile('config/entry.gitconfig', '[include]\n\tpath = preferences.gitconfig\n');
+    await commitFile('config/preferences.gitconfig', '[test]\n\tvalue = before\n', 'seed preferences');
+    const currentHead = await commitFile('config/preferences.gitconfig', '', 'clear preferences');
+    await gitExec(['config', '--local', '--add', 'include.path', '../config/entry.gitconfig'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const gitExecBeforeMutation = vi.fn(async (...args: Parameters<typeof isolatedGitExec>) => {
+      if (args[0][0] === 'update-ref' || args[0][0] === 'revert') throw new Error('unexpected Git mutation');
+      return isolatedGitExec(...args);
+    });
+
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await plan(currentHead), 'sess-1', { commitThreadRollback }, { gitExec: gitExecBeforeMutation },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('config/preferences.gitconfig') });
+
+    expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('update-ref');
+    expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('revert');
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await head()).toBe(currentHead);
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it.each(['current', 'revert'] as const)(
     'stops before mutation when the %s side can relocate a path and filters are configured',
     async (side) => {

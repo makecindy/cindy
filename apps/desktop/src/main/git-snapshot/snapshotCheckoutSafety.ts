@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { GitExecError, type GitExecOpts, type GitExecResult } from '../worktree/gitExec';
 import { chunkPathspecArgs, withSnapshotTreeIndex } from './gitSnapshotService';
 import { readConfiguredFilterDrivers } from './isolatedGitExec';
@@ -25,6 +27,88 @@ function checkoutFenceError(filePath: string, reason: string): Error {
   return new Error(
     `文件回退已中止:${filePath} 未通过安全围栏(${reason})，为避免对话与文件不一致，本次未修改任何文件，请先处理该路径后重试`,
   );
+}
+
+function isSameOrDescendant(parent: string, child: string): boolean {
+  const fold = (value: string) => process.platform === 'linux' ? value : value.toLowerCase();
+  const relative = path.relative(fold(parent), fold(child));
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function splitIncludePath(filePath: string): { root: string; parts: string[] } {
+  const root = path.parse(filePath).root;
+  const separators = process.platform === 'win32' ? /[\\/]/ : /\//;
+  return { root, parts: filePath.slice(root.length).split(separators).filter(Boolean) };
+}
+
+async function findAffectedConfigPath(
+  includePath: string,
+  repoRoot: string,
+  paths: readonly string[],
+): Promise<string | undefined> {
+  const affected = paths.map((filePath) => ({ filePath, absolute: path.resolve(repoRoot, filePath) }));
+  let { root: current, parts } = splitIncludePath(includePath);
+  let links = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const segment = parts[i];
+    if (segment === '.') continue;
+    if (segment === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, segment);
+    const changed = affected.find(({ absolute }) => isSameOrDescendant(absolute, next));
+    if (changed) return changed.filePath;
+    const stat = await fs.lstat(next).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+      throw error;
+    });
+    if (stat?.isSymbolicLink()) {
+      if (++links > 40) throw new Error('无法确认 Git 配置包含文件的真实路径');
+      const target = splitIncludePath(await fs.readlink(next));
+      if (target.root) current = target.root;
+      parts = [...target.parts, ...parts.slice(i + 1)];
+      i = -1;
+    } else {
+      current = next;
+    }
+  }
+  return affected.find(({ absolute }) => isSameOrDescendant(current, absolute))?.filePath;
+}
+
+async function assertStableConfigIncludes(
+  repoRoot: string,
+  paths: readonly string[],
+  gitExec: SnapshotCheckoutGitExec,
+  mayRelocatePaths: boolean,
+): Promise<void> {
+  let stdout: string;
+  try {
+    ({ stdout } = await gitExec([
+      'config', '--includes', '--null', '--show-origin', '--type=path', '--get-regexp', '^include(if\\..*)?\\.path$',
+    ], repoRoot));
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.stderr && !error.stdout) return;
+    throw error;
+  }
+  if (!stdout) return;
+  if (mayRelocatePaths) {
+    throw new Error('Codex 文件 rewind 无法确认目录重命名后的 Git 配置包含路径，已在写入前中止');
+  }
+  const fields = stdout.split('\0');
+  if (fields.pop() !== '' || fields.length % 2 !== 0) throw new Error('无法确认 Git 配置包含路径');
+  const realRoot = await fs.realpath(repoRoot);
+  for (let i = 0; i < fields.length; i += 2) {
+    const [origin, entry] = [fields[i], fields[i + 1]];
+    const match = /^include(?:if\.[^\r\n]*)?\.path\n([^\r\n�]+)$/.exec(entry);
+    if (!match) throw new Error('无法确认 Git 配置包含路径');
+    const include = match[1];
+    if (!path.isAbsolute(include) && !origin.startsWith('file:')) throw new Error('无法确认 Git 配置包含来源');
+    const includePath = path.isAbsolute(include) ? include : `${path.dirname(origin.slice(5))}${path.sep}${include}`;
+    const absoluteInclude = path.isAbsolute(includePath) ? includePath : `${repoRoot}${path.sep}${includePath}`;
+    const changed = await findAffectedConfigPath(absoluteInclude, realRoot, paths);
+    if (changed) throw checkoutFenceError(changed, '本次操作会改变 Git 配置包含文件');
+  }
 }
 
 async function assertNoActiveFilterAttributes(
@@ -98,6 +182,7 @@ export async function assertSafeMaterializedCheckout(
   targets: readonly SnapshotCheckoutCommitTarget[],
   gitExec: SnapshotCheckoutGitExec,
   configuredFilters?: ReadonlySet<string>,
+  mayRelocatePaths = false,
 ): Promise<void> {
   const byCommit = new Map<string, Set<string>>();
   const allPaths = new Set<string>();
@@ -115,6 +200,7 @@ export async function assertSafeMaterializedCheckout(
   }
   if (allPaths.size === 0) return;
 
+  await assertStableConfigIncludes(repoRoot, [...allPaths], gitExec, mayRelocatePaths);
   const activeFilters = configuredFilters ?? await readConfiguredFilterDrivers(repoRoot);
   if (activeFilters.size > 0) {
     const filterPaths = [...allPaths];
@@ -122,6 +208,10 @@ export async function assertSafeMaterializedCheckout(
     for (const commit of byCommit.keys()) {
       await withSnapshotTreeIndex(repoRoot, commit, (extraEnv) =>
         assertNoActiveFilterAttributes(repoRoot, filterPaths, activeFilters, gitExec, extraEnv));
+    }
+    const attributesFile = filterPaths.find((filePath) => path.posix.basename(filePath).toLowerCase() === '.gitattributes');
+    if (attributesFile) {
+      throw checkoutFenceError(attributesFile, '本次操作会改变活动 Git 过滤器的属性规则，无法确认恢复与补偿安全');
     }
   }
 

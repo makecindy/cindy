@@ -237,6 +237,7 @@ async function assertSafeRevertCommits(
   const allAffected = new Set<string>();
   const priorTopologyPaths = new Set<string>();
   let activeFilters: ReadonlySet<string> | undefined;
+  let mayRelocatePaths = false;
   try {
     for (const commit of commitsNewestFirst) {
       const historical = await readRevertTreeChanges(repoRoot, ['-m', '--first-parent', '--root', commit], deps);
@@ -247,10 +248,11 @@ async function assertSafeRevertCommits(
         await readRevertTreeChanges(repoRoot, ['--diff-filter=AD', commit, currentHead], deps);
       const currentAdds = [...current.added, ...priorTopologyPaths];
       const currentRemoves = [...current.removed, ...priorTopologyPaths];
-      if (activeFilters.size > 0 && (
+      mayRelocatePaths ||= (
         mayRelocateAddedPath(revert.added, currentRemoves, currentAdds)
         || mayRelocateAddedPath(currentAdds, revert.removed, revert.added)
-      )) {
+      );
+      if (activeFilters.size > 0 && mayRelocatePaths) {
         throw new Error('Codex 文件 rewind 无法确认目录重命名后的 Git 过滤路径，已在写入前中止');
       }
       const affected = new Set(historical.paths);
@@ -264,7 +266,7 @@ async function assertSafeRevertCommits(
     }
     if (allAffected.size === 0) return;
     targets.push({ commit: currentHead, paths: [...allAffected] });
-    await assertSafeMaterializedCheckout(repoRoot, targets, deps.gitExec, activeFilters);
+    await assertSafeMaterializedCheckout(repoRoot, targets, deps.gitExec, activeFilters, mayRelocatePaths);
   } catch (err) {
     throw toRewindGitFailed(err);
   }
