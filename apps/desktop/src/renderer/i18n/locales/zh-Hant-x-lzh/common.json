@@ -26972,6 +26972,7 @@
       "invalidKey": "密鑰已失效",
       "temporarilyUnavailable": "暫不可用",
       "billingRecovery": "餘資不足，驗連通乃復",
+      "quotaResetOn": "額盡，{{time}} 復",
       "quotaResetTime": "額盡，{{time}} 復",
       "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
@@ -27060,7 +27061,9 @@
         "paygNote": "按量計費，無訂閱之餘",
         "unreadable": "餘額不可讀",
         "off": "未用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 無限"
       },
       "recentTitle": "近日所擇",
       "recentEmpty": "尚無差事用過路。",

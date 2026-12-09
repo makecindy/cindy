@@ -27128,6 +27128,7 @@
       "invalidKey": "Ungültiger API-Schlüssel",
       "temporarilyUnavailable": "Vorübergehend nicht verfügbar",
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
+      "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
@@ -27216,7 +27217,9 @@
         "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
         "unreadable": "Kontingent nicht lesbar",
         "off": "Nicht in Verwendung",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",

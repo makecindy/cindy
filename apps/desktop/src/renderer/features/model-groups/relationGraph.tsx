@@ -17,6 +17,7 @@ import {
 import { capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
+import { creditsBackupOf, type CreditsBackup } from './creditsBackup';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
@@ -106,6 +107,7 @@ export interface MapNode {
   resetSoon?: ResetSoonAccount[];
   scopedResetSoon?: ResetSoonAccount[];
   sameAs?: string;
+  credits?: CreditsBackup | null;
 }
 export type ResetSoonAccount = UsageCardExpiring;
 export interface StandaloneProvider {
@@ -669,6 +671,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel, matchOptions)],
         usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }, matchOptions),
         ...resetSoonOf(account, label, scopedModel, matchOptions),
+        ...(where ? {} : { credits: creditsBackupOf(account) }),
         icon: providerIcon(providerId, where?.iconDataUrl),
         ...(where ? openProvider({ providerId, agentDeviceId: where.agentDeviceId }, providerLabel) : openAccounts(providerId, providerLabel)),
       };
@@ -751,6 +754,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: groupName, label, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, label),
+            credits: creditsBackupOf(only),
             icon: (member.kind === 'local' ? providerIcon(member.providerId) : null) ?? providerIcon(groupId), ...openAccounts(groupId, groupName),
           };
         }, member.paused);
@@ -787,6 +791,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: name, label: only.identity || where, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, only?.identity || where),
+            credits: creditsBackupOf(only),
             icon: <Monitor size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />, ...openAccounts(providerId, name),
           }), off);
           landed = { drawn: true, read: node.left != null };
@@ -1192,6 +1197,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         : [];
       node.usageCard = scopedAccountCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale, model }, matchOptions);
       Object.assign(node, resetSoonOf(only, only.identity || providerLabel, model, matchOptions));
+      node.credits = creditsBackupOf(only);
     }
     for (const node of [...sources.values(), ...members.values()]) {
       const candidate = node.candidate;
