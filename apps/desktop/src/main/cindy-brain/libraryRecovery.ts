@@ -132,6 +132,31 @@ function sourceIdentity(old: Pending['libraryIdentity'], witness?: SourceEvidenc
 }
 
 type Rename = { from: string; to: string; identity: Identity };
+type StagingRename = Rename & { parked: string; inventory: string; detached: boolean };
+
+async function stagingInventory(root: string, check: () => void, detached = false) {
+  const digest = createHash('sha256');
+  const visit = async (relative: string) => {
+    const file = path.join(root,relative);
+    const stat = await fs.promises.lstat(file,{ bigint: true });
+    check();
+    requireEvidence(stat.isDirectory() || stat.isFile());
+    if (relative === path.join('.cindy-library','tmp')) {
+      if (!stat.isDirectory() || detached && (await fs.promises.readdir(file)).length) {
+        throw new Error('staging temporary directory is not empty or cannot be verified');
+      }
+      return;
+    }
+    digest.update(JSON.stringify([relative,String(stat.dev),String(stat.ino),String(stat.birthtimeNs),
+      stat.isDirectory() ? null : [String(stat.size),String(stat.mtimeNs)]]));
+    if (stat.isDirectory()) {
+      for (const name of (await fs.promises.readdir(file)).sort()) await visit(path.join(relative,name));
+    }
+  };
+  await visit('');
+  check();
+  return digest.digest('hex');
+}
 
 async function planMoves(read: typeof readLibraryDirectoryIdentity, from: string, to: string, trash: string,
   source: Identity | null, occupied: Identity | null): Promise<Rename[]> {
@@ -270,6 +295,8 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   if (p && j) requireEvidence(j.oldLocation === 'custom' && p.fromGhostId === from && p.toGhostId === to);
   const moves: Rename[] = [];
   const stagingTmp: LibraryStagingTmpPlan[] = [];
+  const stagingMoves: StagingRename[] = [];
+  let stagingWorkspace: string | null = null;
   let library = deps.defaultRoot(to);
   let beforeCommit = false;
   if (p) {
@@ -309,48 +336,77 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
       const stagingTrash = trash + '-staging';
       const sourceIdentity = exact(witnessed.staging);
       const displacedIdentity = exact(target.newStaging);
-      const stagingMoves = await planMoves(read,oldStaging,newStaging,stagingTrash,sourceIdentity,displacedIdentity);
-      if (sourceIdentity) {
-        const source = stagingMoves.some(move => move.from === oldStaging) ? oldStaging : newStaging;
-        const tmp = await assertLibraryStagingRelocatable(source,from,to,ownerScopeKey,check);
-        if (tmp) stagingTmp.push(tmp);
-        requireEvidence(equal(await read(source),sourceIdentity));
+      const parent = await fs.promises.realpath(deps.writer.contentRoot);
+      const workspace = path.join(parent,'.library-recovery-stage-' + hash(anchor));
+      const workspaceIdentity = await readLibraryDirectoryIdentity(workspace);
+      requireEvidence(!workspaceIdentity || previous);
+      const markers = workspaceIdentity ? await fs.promises.readdir(workspace) : [];
+      const [old,next,saved] = await Promise.all([read(oldStaging),read(newStaging),read(stagingTrash)]);
+      requireEvidence(!sourceIdentity || !equal(sourceIdentity,displacedIdentity));
+      requireEvidence(!saved || equal(saved,displacedIdentity));
+      requireEvidence(sourceIdentity || !old);
+      const planStaging = async (side: string, original: string, destination: string, owner: string,
+        identity: Identity | null, atOriginal: Identity | null, atDestination: Identity | null) => {
+        const parked = path.join(workspace,side);
+        const parkedIdentity = workspaceIdentity ? await readLibraryDirectoryIdentity(parked) : null;
+        const stamps = markers.filter(name => name.startsWith(side + '-'));
+        requireEvidence(stamps.length <= 1);
+        if (!identity || equal(atDestination,identity)) {
+          requireEvidence(!parkedIdentity);
+          if (identity) await assertLibraryStagingRelocatable(destination,owner,to,ownerScopeKey,check);
+          return;
+        }
+        requireEvidence(parkedIdentity ? equal(parkedIdentity,identity) && stamps.length === 1 : equal(atOriginal,identity));
+        const input = parkedIdentity ? parked : original;
+        const stamp = side + '-' + await stagingInventory(input,check,!!parkedIdentity);
+        if (!parkedIdentity) {
+          const tmp = await assertLibraryStagingRelocatable(input,owner,to,ownerScopeKey,check);
+          if (tmp) stagingTmp.push(tmp);
+          await assertLibraryMetaOwner(input,owner);
+          requireEvidence(equal(await read(input),identity));
+        }
+        requireEvidence(!stamps.length || stamps[0] === stamp);
+        stagingMoves.push({ from: original,to: destination,identity,parked,inventory: stamp,detached: !!parkedIdentity });
+      };
+      await planStaging('displaced',newStaging,stagingTrash,to,displacedIdentity,next,saved);
+      await planStaging('source',oldStaging,newStaging,from,sourceIdentity,old,next);
+      if (next && !equal(next,sourceIdentity) && !equal(next,displacedIdentity)) {
+        requireEvidence(!sourceIdentity && displacedIdentity && previous);
       }
-      if (displacedIdentity) {
-        const displaced = stagingMoves.some(move => move.from === newStaging) ? newStaging : stagingTrash;
-        const tmp = await assertLibraryStagingRelocatable(displaced,to,to,ownerScopeKey,check);
-        if (tmp) stagingTmp.push(tmp);
-        requireEvidence(equal(await read(displaced),displacedIdentity));
+      if (stagingMoves.length) {
+        const parentIdentity = await readLibraryDirectoryIdentity(parent);
+        requireEvidence(parentIdentity && stagingMoves.every(move => move.identity.dev === parentIdentity.dev));
+        stagingWorkspace = workspace;
       }
-      moves.push(...stagingMoves);
     }
   }
-  const movedPaths = moves.flatMap(move => [move.from,move.to]);
+  const movedPaths = [...moves,...stagingMoves].flatMap(move => [move.from,move.to]);
   let quarantine: string | null = null;
   if (stagingTmp.some(tmp => tmp.streams.length)) {
     const parent = await fs.promises.realpath(deps.writer.contentRoot);
     const identity = await readLibraryDirectoryIdentity(parent);
     requireEvidence(identity && stagingTmp.every(tmp => !tmp.streams.length || tmp.identity.dev === identity.dev));
     quarantine = path.join(parent,'.library-recovery-streams-' + randomUUID());
-    for (const protectedPath of [library,deps.trashRoot,path.dirname(deps.stagingRoot(from)),
-      path.dirname(deps.stagingRoot(to)),...movedPaths]) {
-      const reference = await pathFootprint(protectedPath);
-      requireEvidence(!contains(reference.canonical,quarantine));
-    }
   }
-  await protectOtherLibraries(deps,view,quarantine ? [...movedPaths,quarantine] : movedPaths);
+  const privatePaths = [quarantine,stagingWorkspace].filter((entry): entry is string => entry !== null);
+  if (privatePaths.length) for (const protectedPath of [library,deps.trashRoot,path.dirname(deps.stagingRoot(from)),
+    path.dirname(deps.stagingRoot(to)),...movedPaths]) {
+    const reference = await pathFootprint(protectedPath);
+    requireEvidence(privatePaths.every(entry => !contains(reference.canonical,entry)));
+  }
+  await protectOtherLibraries(deps,view,[...movedPaths,...privatePaths]);
   for (const move of moves) {
     const displaced = j && (move.from === deps.defaultRoot(to) || move.from === deps.stagingRoot(to));
     await assertLibraryMetaOwner(move.from,displaced ? to : from);
   }
-  for (const destination of [library,...(j ? [deps.stagingRoot(to)] : [])]) {
-    if (!moves.some(move => move.from === destination || move.to === destination) && await read(destination)) {
+  for (const destination of [library,...(witnessed?.staging ? [deps.stagingRoot(to)] : [])]) {
+    if (![...moves,...stagingMoves].some(move => move.from === destination || move.to === destination) && await read(destination)) {
       await assertLibraryMetaOwner(destination,to,from);
     }
   }
   check();
   const op = deps.operations.acceptRecovery(anchor,request,durableScope,p ? JSON.stringify(p) : null,witnessed?.operationId);
-  if (op.committed) requireEvidence(!moves.length && !beforeCommit);
+  if (op.committed) requireEvidence(!moves.length && !stagingMoves.length && !beforeCommit);
   if (quarantine) {
     check();
     await fs.promises.mkdir(quarantine,{ mode: 0o700 });
@@ -358,6 +414,36 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   }
   for (const tmp of stagingTmp) await detachLibraryStagingTmp(tmp,quarantine,check);
   if (!op.committed) {
+    if (stagingWorkspace) {
+      check();
+      if (!await readLibraryDirectoryIdentity(stagingWorkspace)) {
+        check();
+        await fs.promises.mkdir(stagingWorkspace,{ mode: 0o700 });
+      }
+      await syncDirectory(path.dirname(stagingWorkspace));
+      for (const move of stagingMoves) {
+        if (move.detached) continue;
+        check();
+        await fs.promises.mkdir(path.join(stagingWorkspace,move.inventory),{ recursive: true,mode: 0o700 });
+        await syncDirectory(stagingWorkspace);
+        requireEvidence(equal(await read(move.from),move.identity) && !await readLibraryDirectoryIdentity(move.parked));
+        check();
+        await fs.promises.rename(move.from,move.parked);
+        await syncDirectory(stagingWorkspace);
+        await syncDirectory(path.dirname(move.from));
+      }
+      for (const move of stagingMoves) {
+        const stamp = path.basename(move.parked) + '-' + await stagingInventory(move.parked,check,true);
+        requireEvidence(stamp === move.inventory && !await read(move.to));
+        const tmp = path.join(move.parked,'.cindy-library','tmp');
+        check();
+        if (await fs.promises.rmdir(tmp).then(() => true,(error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return false;
+          throw error;
+        })) await syncDirectory(path.dirname(tmp));
+      }
+    }
+    moves.push(...stagingMoves.map(move => ({ ...move,from: move.parked })));
     for (const move of moves) {
       check();
       await fs.promises.mkdir(path.dirname(move.to),{ recursive: true });
@@ -380,7 +466,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
     if (j) {
       check();
       await relocateLibraryMetaOwner(library,from,to,check);
-      await relocateLibraryStagingOwner(deps.stagingRoot(to),from,to,ownerScopeKey,check);
+      if (witnessed?.staging) await relocateLibraryStagingOwner(deps.stagingRoot(to),from,to,ownerScopeKey,check);
     }
     check();
     const result = { status: 'committed' as const, generation: deps.writer.generation,

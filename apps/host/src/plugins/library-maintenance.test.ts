@@ -1174,8 +1174,9 @@ test('recovery refuses blob-only staging without changing the profile', async t 
 });
 
 for (const mode of ['local','cloud'] as const) {
-  for (const side of ['source','displaced'] as const) {
-    test('recovery isolates late writes to staging streams: ' + mode + ' ' + side, async t => {
+  for (const [side,interleaving] of (['source','displaced'] as const).flatMap(side =>
+    (['handle','reopen','before-detach'] as const).map(interleaving => [side,interleaving] as const))) {
+    test('recovery isolates late writes to staging streams: ' + mode + ' ' + side + ' ' + interleaving, async t => {
       const { deps, fixture, source, from, to } = await recoveryFixture(t);
       const scope = mode + ':owner:7';
       deps.captureOwnerScope = () => scope;
@@ -1234,6 +1235,60 @@ for (const mode of ['local','cloud'] as const) {
       assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
 
       fs.truncateSync(stream,0);
+      if (interleaving !== 'handle') {
+        const originalRename = fs.promises.rename;
+        const destination = side === 'source' ? deps.stagingRoot(to) : path.join(deps.trashRoot,'replaced-staging');
+        let parked: string | undefined;
+        let lateName: string | undefined;
+        const reopen = async () => {
+          const late = new LibraryStagingStore({ rootDir: staging, ghostId, ownerScopeKey: scope,
+            captureOwnerScope: () => scope, getDiskFreeBytes: async () => 1024 ** 4 });
+          const upload = await late.begin({ ghostId, taskId: 'late', sourceRevision: 'rev-1', totalBytes: content.length,
+            sha256: createHash('sha256').update(content).digest('hex'), mime: 'image/png', recovery: {} });
+          assert.ok(upload.ok,JSON.stringify(upload));
+          assert.ok((await late.chunk({ ghostId, stagingId: upload.stagingId, seq: 1,
+            content: content.toString('base64'), encoding: 'base64' })).ok);
+          lateName = fs.readdirSync(tmp).find(name => name.endsWith('.stream'));
+          assert.ok(lateName);
+        };
+        const rename = t.mock.method(fs.promises,'rename',async (...args: Parameters<typeof originalRename>) => {
+          if (args[0] !== staging || lateName) return originalRename(...args);
+          assert.equal(fs.existsSync(tmp),false);
+          if (interleaving === 'before-detach') {
+            fs.mkdirSync(tmp);
+            lateName = path.basename(stream);
+            fs.writeFileSync(path.join(tmp,lateName),content);
+          } else if (args[1] === destination) await reopen();
+          await originalRename(...args);
+          parked = String(args[1]);
+          if (!lateName) await reopen();
+        });
+        const finish = () => beginLibraryRecovery(deps,view)!.finish();
+        try {
+          if (interleaving === 'reopen') {
+            assert.equal(await finish(),operationId);
+            const publishedTmp = path.join(destination,'.cindy-library','tmp');
+            assert.deepEqual(fs.existsSync(publishedTmp) ? fs.readdirSync(publishedTmp) : [],[],
+              'late path writes must not be published');
+            assert.deepEqual(fs.readFileSync(path.join(tmp,lateName!)),content);
+          } else {
+            await assert.rejects(finish(),/staging temporary directory is not empty/);
+            assert.equal(fs.existsSync(destination),false);
+            assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
+            assert.ok(fs.existsSync(deps.reattachFile));
+            const blocked = path.join(parked!,'.cindy-library','tmp',lateName!);
+            assert.deepEqual(fs.readFileSync(blocked),content);
+            await assert.rejects(finish(),/staging temporary directory is not empty/);
+            fs.renameSync(blocked,path.join(fixture.root,'preserved-stream'));
+            const extra = path.join(parked!,'unexpected.bin');
+            fs.writeFileSync(extra,content);
+            await assert.rejects(finish(),/recovery evidence/);
+            fs.renameSync(extra,path.join(fixture.root,'preserved-extra'));
+            assert.equal(await finish(),operationId);
+          }
+        } finally { rename.mock.restore(); }
+        return;
+      }
       const oldTmp = identify(tmp);
       const oldStream = identify(stream);
       const child = spawn(process.execPath,['-e',
