@@ -270,6 +270,7 @@ function mergedRouteDetail(route: ModelGroupSourceRoute, config: ModelGroupsConf
     id: route.id,
     name: route.name,
     auto: route.auto === true,
+    ...(route.customName ? { customName: true } : {}),
     ...(route.hidden ? { hidden: true } : {}),
     strategy: route.strategy,
     autoSwitch: modelGroupAutoSwitchOn(route),
@@ -287,6 +288,7 @@ function mergedRouteSummary(route: ModelGroupSourceRoute, config: ModelGroupsCon
     id: route.id,
     name: route.name,
     auto: route.auto === true,
+    ...(route.customName ? { customName: true } : {}),
     ...(route.hidden ? { hidden: true } : {}),
     strategy: route.strategy,
     autoSwitch: modelGroupAutoSwitchOn(route),
@@ -494,12 +496,18 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
     const exceptions = change.exceptions !== undefined ? resolveExceptions(change.exceptions, current.id, modelRouteIdsOf(config)) : undefined;
     let next: ModelGroupsConfig;
     if (current.auto) {
-      if (change.name !== undefined) throw new RouteEditError('NOT_EDITABLE', '自动合成的合并路由不能改名。');
       const stillHidden = change.hidden ?? current.hidden === true;
       if (stillHidden && (change.strategy !== undefined || change.autoSwitch !== undefined || change.sources !== undefined || change.exceptions !== undefined)) {
         throw new RouteEditError('ROUTE_HIDDEN', '这条自动合成的路由已隐藏；要修改选法、成员或例外，请同时传 hidden=false 重新显示。');
       }
       next = { ...persisted };
+      if (change.name !== undefined) {
+        const rest = Object.fromEntries(Object.entries(config.autoName ?? {}).filter(([id]) => id !== current.id));
+        if (change.name !== null && Object.keys(rest).length >= MODEL_GROUP_HIDDEN_AUTO_LIMIT) {
+          throw new RouteEditError('LIMIT_REACHED', `最多给 ${MODEL_GROUP_HIDDEN_AUTO_LIMIT} 条自动合成的路由改名。`);
+        }
+        next.autoName = change.name === null ? rest : { ...rest, [current.id]: change.name };
+      }
       if (change.hidden !== undefined) {
         const rest = (config.hiddenAuto ?? []).filter((id) => id !== current.id);
         if (change.hidden && rest.length >= MODEL_GROUP_HIDDEN_AUTO_LIMIT) {
@@ -521,6 +529,7 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
       }
     } else {
       if (change.hidden !== undefined) throw new RouteEditError('NOT_EDITABLE', '只有自动合成的路由可以隐藏；自建的合并路由不需要时请用 deleteMerged 删除。');
+      if (change.name === null) throw new RouteEditError('INVALID_INPUT', '自建的合并路由必须保留名称。');
       let route: ModelGroupSourceRoute = { ...(persisted.sourceRoutes ?? []).find((item) => item.id === current.id) ?? current };
       if (change.name !== undefined) route.name = change.name;
       if (change.strategy !== undefined) route.strategy = change.strategy;

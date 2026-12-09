@@ -191,6 +191,29 @@ describe('plugin engine account pool', () => {
     expect(h.login).not.toHaveBeenCalled();
   });
 
+  it('refreshes only the selected account quota from local settings', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const quota = (remainingPercent: number) => ({
+      updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent }],
+    });
+    h.usage.set(A, quota(73));
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    h.usage.set(B, quota(64));
+    const request = { action: 'read', providerId: PROVIDER, refreshUsageAccountId: B };
+    expect(() => parseSubscriptionAccountCommand(request, false)).toThrow();
+    const read = vi.spyOn(h.usage, 'get');
+    const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    status.mockClear();
+    try {
+      const view = await runPluginEngineAccountCommand(parseSubscriptionAccountCommand(request, true));
+      expect(read.mock.calls).toEqual([[B]]);
+      expect(status).not.toHaveBeenCalled();
+      expect([A, B].map(id => view.accounts.find(row => row.id === id)?.usage?.plugin?.windows?.[0]?.remainingPercent)).toEqual([73, 64]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('shares a pending account probe between concurrent retries', async () => {
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
@@ -976,6 +999,17 @@ describe('plugin engine account pool', () => {
     expect([A, B]).toContain(lease!.accountId);
     lease!.release();
     expect((await acquirePluginEngineAccount(PROVIDER, 'deepseek-reasoner', ['task:t2']))!.accountId).toBe(B);
+  });
+
+  it('reports a confirmed start rejection before starting the native plugin when every ready account excludes the model', async () => {
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['other'] });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['another'] });
+    const start = vi.fn();
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({ providerId: PROVIDER, sessionId: 'model-unavailable', model: 'missing', workingDir: '/w' }))
+      .rejects.toMatchObject({ name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE', message: 'No subscription account is available' });
+    expect(start).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:model-unavailable')).toBeUndefined();
   });
 
   it('keeps the original login taking tasks when the plugin cannot report it', async () => {

@@ -423,6 +423,13 @@ export function invalidateRunningSessionScheduleEntries(
   return next ?? current;
 }
 
+export function scheduleIndexSessionIdsForDevice(
+  sessions: readonly { id: string; deviceLinkDeviceId?: string | null }[],
+  deviceId: string,
+): string[] {
+  return sessions.filter(session => session.deviceLinkDeviceId === deviceId).map(session => session.id);
+}
+
 export function replaceSessionScheduleIndexEntries(
   current: Map<string, RemoteSessionScheduleInfo>,
   sessionIds: Iterable<string>,

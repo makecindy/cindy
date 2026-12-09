@@ -917,6 +917,76 @@ it('labels an available copy without automatically selecting it', async () => {
   expect(onSelect).toHaveBeenCalledOnce();
   expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'account' }), { deviceId: studioCatalog.deviceId });
 });
+it('omits sourceUnavailableReason when the task computer only has an unconfigured builtin slot', async () => {
+  const unconfiguredBuiltin = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    connected: false,
+    agents: ['claude-code'],
+    auth: { method: 'oauth' },
+    models: {},
+    subscriptionAccount: { source: 'unknown' },
+  };
+  const remoteAnthropic = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    source: 'builtin',
+    connected: true,
+    agents: ['claude-code'],
+    auth: { method: 'oauth' },
+    models: {},
+    subscriptionAccountKeys: ['studio-claude'],
+  };
+  const remoteCatalog = {
+    deviceId: 'device-studio-mac',
+    name: 'Studio Mac',
+    status: 'ready',
+    providers: [remoteAnthropic],
+  };
+  const remoteAnthropicId = 'remote:["device-studio-mac","anthropic"]';
+  test.entriesFor = (providers: any[]) =>
+    providers.filter((provider: any) => provider.connected).map((provider: any) => ({
+      ...test.entries[0],
+      providerId: provider.id,
+      modelId: provider.id === 'anthropic' ? 'claude-sonnet' : 'model',
+      displayName: provider.id === 'anthropic' ? 'Claude Sonnet' : 'Model',
+    }));
+
+  await mount(undefined, {
+    providers: [
+      { id: 'account', name: 'Provider', models: {}, connected: true },
+      unconfiguredBuiltin,
+    ],
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      remote: { catalogs: [remoteCatalog], selectedDeviceId: null, hostDeviceName: 'Home Mac' },
+    },
+  });
+  const remoteRow = test.view.groups.find((group: any) => group.key === remoteAnthropicId)?.rows[0];
+  expect(remoteRow).toBeDefined();
+  expect(remoteRow.sourceUnavailableReason).toBeUndefined();
+  expect(test.view.filters.find((filter: any) => filter.id === remoteAnthropicId)?.sourceUnavailableReason).toBeUndefined();
+
+  await mount(undefined, {
+    providers: [
+      { id: 'account', name: 'Provider', models: {}, connected: true },
+      { ...unconfiguredBuiltin, removed: false },
+    ],
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      remote: { catalogs: [remoteCatalog], selectedDeviceId: null, hostDeviceName: 'Home Mac' },
+    },
+  });
+  const retainedRow = test.view.groups.find((group: any) => group.key === remoteAnthropicId)?.rows[0];
+  expect(retainedRow?.sourceUnavailableReason).toBe('Anthropic on Home Mac is unavailable');
+});
 it.each([false, true])('uses the running provider to explain a third computer’s row (connected: %s)', async connected => {
   const otherDeviceId = 'office';
   const other = { ...studioCatalog, deviceId: otherDeviceId, name: 'Office PC' };

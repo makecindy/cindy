@@ -293,7 +293,20 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.dismissError(body.sessionId, body.clientId) };
     }
     if (url.pathname === '/api/messages/create') {
-        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), body.message ?? {}) };
+        const message = { ...(body.message ?? {}) };
+        let agentMeta = message.agentMeta;
+        if (typeof agentMeta === 'string') {
+            try {
+                agentMeta = JSON.parse(agentMeta);
+            } catch {
+                agentMeta = null;
+            }
+        }
+        if (agentMeta && typeof agentMeta === 'object' && !Array.isArray(agentMeta)) {
+            message.agentMeta = { ...agentMeta };
+            delete message.agentMeta.botOpening;
+        }
+        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), message) };
     }
     if (url.pathname === '/api/messages/list') {
         return { status: 200, body: await (deps.messagesList ? deps.messagesList(String(body.sessionId ?? ''), Number(body.limit ?? 200), body.before ?? null) : deps.history(String(body.sessionId ?? ''), Number(body.limit ?? 200))) };
@@ -356,7 +369,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.agentAuthState(body.agentKind) };
     }
     if (url.pathname === '/api/agents/status') {
-        return { status: 200, body: await deps.agentStatus(body.agentKind) };
+        return { status: 200, body: await deps.agentStatus(body.agentKind, body.binaryOnly === true) };
     }
     const authChannel = {
       '/api/agents/login': 'maker:auth:trigger-login',
@@ -458,7 +471,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/steer') {
-        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {});
+        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {}, undefined, body.options);
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {

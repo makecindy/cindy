@@ -31,7 +31,7 @@ import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
 import { createMakerLogger } from './logger-adapter.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
-import { hostCredentialEndpointAllowed, invocationModelRecord, probePiProvider, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
+import { bedrockFailureDiagnostic, hostCredentialEndpointAllowed, invocationModelRecord, probePiProvider, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress, buildRouteDecision, providerRoutingForModel } from './provider-route.js';
 
 import type { ProviderConnectionTestInput, ProviderConnectionTestResult } from '../../shared/providerConnectionTest.js';
@@ -450,12 +450,17 @@ async function runProviderProbeUnlogged(
           result.model ? { model: result.model } : {});
       }
       if (result.stopReason !== 'error' && result.stopReason !== 'aborted') return { ok: true, latencyMs: Date.now() - start };
-      const detail = result.errorMessage ?? 'Native provider probe failed';
-      const statusMatch = detail.match(/(?:status|code)["\s:]+(4\d\d|5\d\d)\b|^(4\d\d|5\d\d)(?:\s|:)/);
-      const status = statusMatch ? Number(statusMatch[1] ?? statusMatch[2]) : undefined;
-      const cls = classifyProviderError({ status, bodyText: detail,
+      const diagnostic = api === 'bedrock-converse-stream' ? bedrockFailureDiagnostic(result) : undefined;
+      const detail = diagnostic
+        ? [diagnostic.status !== undefined && `HTTP ${diagnostic.status}`, diagnostic.detail].filter(Boolean).join('; ')
+        : result.errorMessage ?? 'Native provider probe failed';
+      const statusMatch = result.errorMessage?.match(/(?:status|code)["\s:]+(4\d\d|5\d\d)\b|^(4\d\d|5\d\d)(?:\s|:)/);
+      const status = diagnostic?.status ?? (statusMatch ? Number(statusMatch[1] ?? statusMatch[2]) : undefined);
+      const cls = classifyProviderError({ status, bodyText: result.errorMessage ?? detail,
         networkErrorCode: result.stopReason === 'aborted' ? 'AbortError' : networkCode });
-      return { ok: false, code: cls.code, status, latencyMs: Date.now() - start, detail: cls.detail };
+      const safeDetail = api === 'bedrock-converse-stream' && !networkCode && result.stopReason !== 'aborted'
+        ? (diagnostic ? detail : 'Native provider probe failed') : cls.detail;
+      return { ok: false, code: cls.code, status, latencyMs: Date.now() - start, detail: safeDetail };
     } catch (err) {
       const cls = classifyProviderError({ networkErrorCode: networkCode ?? providerNetworkErrorCode(err) });
       return { ok: false, code: cls.code, latencyMs: Date.now() - start, detail: cls.detail };

@@ -258,6 +258,10 @@ export function createTurnExecutor(deps) {
     history.flushAssistantBlock(sessionId, agentMeta);
     const consumed = history.consumeLastAssistantPersistId(sessionId);
     if (usageSlot) usageSlot.consumed = consumed;
+    if (event.turnScope !== 'background') {
+      const boundSession = bindings.get(sessionId)?.session;
+      if (boundSession) deps.memoryReceipts?.sealTurn(boundSession, event, consumed);
+    }
     history.flushOrphanToolResults(sessionId, agentMeta);
     sealLastReply(sessionId, history, event.type !== 'done', event);
     history.preserveTurnPersistStateForBackground(sessionId);
@@ -284,6 +288,7 @@ export function createTurnExecutor(deps) {
     history.flushAssistantBlock(sessionId);
     const consumed = history.consumeLastAssistantPersistId(sessionId);
     if (usageSlot) usageSlot.consumed = consumed;
+    if (turn.session) deps.memoryReceipts?.sealTurn(turn.session, event, consumed);
     history.flushOrphanToolResults(sessionId, event?.agentMeta ?? null);
     sealLastReply(sessionId, history, Boolean(error), event);
     if (error && !recoveryOwnsError) {
@@ -300,7 +305,9 @@ export function createTurnExecutor(deps) {
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
-    if (error) history.persistCodexPlanOnTerminalError(sessionId);
+    if (turn.dbKind === 'acp') {
+      if (event) history.persistAcpPlanTerminal(sessionId, event);
+    } else if (error) history.persistCodexPlanOnTerminalError(sessionId);
     else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
@@ -617,6 +624,7 @@ export function createTurnExecutor(deps) {
         }
         if (event.type === 'status' && event.data?.isRunning === true
           && !(event.source === 'codex' && event.data?.manualCompact === true)) {
+          deps.memoryReceipts?.observeTurn(session, event.sessionTurnGeneration, history);
           deps.turnNotificationRegistry?.bindProjectKey?.(
             sessionId,
             sessionHostProjectKey({
@@ -658,6 +666,7 @@ export function createTurnExecutor(deps) {
           rawTurn && rawTurn.status !== 'completed' ? 'partial' : 'complete');
       }
       if (turn.changeRecordStarted && isTerminalTurnErrorEvent(event)) void finalizeTurnChangeSet(sessionId, null, 'partial');
+      deps.memoryReceipts?.observeEvent(session, event, history);
       const stream = history.event(session, event);
       const steps = autoResumeStepDeps();
       if (steps) noteAutoResumeProgress(steps, session, event);
@@ -854,18 +863,39 @@ export function createTurnExecutor(deps) {
     return rows;
   }
 
-  async function closeRuntime(id, onlyIfCurrent = false) {
-    const maker = deps.getMaker();
-    const session = maker.getSession(id);
-    const turn = turns.get(id);
+  function releaseRuntimeBinding(id) {
     deps.interactions?.detach(id);
     releaseBinding(id);
     bindings.get(id)?.unsubscribe();
     bindings.delete(id);
     wireNotes.reset(id);
+  }
+
+  async function closeRuntime(id, onlyIfCurrent = false) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    const turn = turns.get(id);
+    releaseRuntimeBinding(id);
     if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
+  }
+
+  async function refreshRuntimeIfIdle(id) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    if (!session) return true;
+    if (session.hasStartedClosing() || (deps.interactions?.pending(id)?.length ?? 0) > 0) return false;
+    const turn = turns.get(id);
+    const closing = maker.closeSessionIfCurrent(session, 'runtime-refresh', { onlyIfIdle: true });
+    if (!session.hasStartedClosing()) {
+      await closing;
+      return false;
+    }
+    releaseRuntimeBinding(id);
+    await closing;
+    confirmLearnDrain(turn, session, histories.get(id), 'closed');
+    return true;
   }
 
   function bindTurnSession(id, session) {
@@ -1051,7 +1081,9 @@ export function createTurnExecutor(deps) {
       assertLocalProvider(id, turn.createOpts);
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
-    peekPendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.peek(id) : undefined,
+    peekPendingHandoff: deps.pendingHandoff
+      ? (id, retryClientId) => deps.pendingHandoff.peek(id, retryClientId)
+      : undefined,
     consumePendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.consume(id) : undefined,
     isClearBoundaryCurrent: deps.isClearBoundaryCurrent,
     rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
@@ -1081,7 +1113,10 @@ export function createTurnExecutor(deps) {
     peekPlanReconcileNote: async id => {
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
-      if (snapshot.state === 'sealed') return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+      if (snapshot.state === 'sealed') {
+        return snapshot.plan.every(item => item.status === 'completed')
+          ? { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId } : null;
+      }
       const openSteps = snapshot.plan.filter(item => item.status !== 'completed').map(item => item.step);
       if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
       return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
@@ -1306,6 +1341,7 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
     closeRuntime: id => closeRuntime(id),
+    refreshRuntimeIfIdle,
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,
     async beforeDispatchUserTurn(id, item, signal, prepareSnapshot) {

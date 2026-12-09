@@ -736,12 +736,21 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   );
 
   const activeFilter = searching ? "all" : p.filter;
-  const railPosition = useNativeState<string | null>(activeFilter);
+  const sources = useMemo(() => groupSourceFilters(p.filters), [p.filters]);
+  const visibleSourceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of [...sources.pinned, ...sources.routes, ...sources.local]) ids.add(item.id);
+    for (const device of sources.devices) {
+      for (const item of device.filters) ids.add(item.id);
+    }
+    return ids;
+  }, [sources]);
+  const resolvedRailFilter = visibleSourceIds.has(activeFilter) ? activeFilter : null;
+  const railPosition = useNativeState<string | null>(resolvedRailFilter);
   useEffect(() => {
     if (!p.visible) return;
-    if (railPosition.get() !== activeFilter) railPosition.set(activeFilter);
-  }, [p.visible, activeFilter, railPosition]);
-  const sources = useMemo(() => groupSourceFilters(p.filters), [p.filters]);
+    if (railPosition.get() !== resolvedRailFilter) railPosition.set(resolvedRailFilter);
+  }, [p.visible, resolvedRailFilter, railPosition]);
   const sourceIcon = (item: SourceFilter, ink: string) =>
     item.id === "all" ? (
       <Glyph icon={LayoutGrid} size={iconSize.lg} color={ink} />
@@ -752,7 +761,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         <ProviderSourceMark filter={item} color={ink} />
       </InlineMark>
     );
-  const sourceTile = (item: SourceFilter) => {
+  const sourceTile = (item: SourceFilter, sourceLabel?: string) => {
     const selected = activeFilter === item.id;
     const remaining = item.quota?.remaining;
     return (
@@ -774,7 +783,20 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           accessibilityAddTraits(selected ? ["isSelected"] : []),
         ]}
       >
-        <HStack modifiers={[frame({ width: SOURCE_TILE, height: SOURCE_TILE }), contentShape(shapes.rectangle())]}>
+        <HStack spacing={0} modifiers={[frame({ minWidth: SOURCE_TILE }), frame({ height: SOURCE_TILE }), contentShape(shapes.rectangle())]}>
+          {sourceLabel ? (
+            <Text
+              modifiers={[
+                font({ textStyle: "caption2" }),
+                foregroundStyle(colors.textTertiary),
+                lineLimit(1),
+                frame({ maxWidth: 88 }),
+                padding({ trailing: 4 }),
+              ]}
+            >
+              {sourceLabel}
+            </Text>
+          ) : null}
           <ZStack
             alignment="bottom"
             modifiers={[
@@ -810,22 +832,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       modifiers={[scrollPosition(railPosition, { anchor: "center" })]}
     >
       <HStack spacing={2} modifiers={[padding({ horizontal: 14 }), frame({ height: SOURCE_TILE }), scrollTargetLayout()]}>
-        {[...sources.pinned, ...sources.routes, ...sources.local].map(sourceTile)}
+        {[...sources.pinned, ...sources.routes, ...sources.local].map((item) => sourceTile(item))}
         {sources.devices.map((device) => (
           <Fragment key={device.deviceId}>
             <Divider modifiers={[frame({ height: 20 }), padding({ horizontal: 8 })]} />
-            <Text
-              modifiers={[
-                font({ textStyle: "caption2" }),
-                foregroundStyle(colors.textTertiary),
-                lineLimit(1),
-                frame({ maxWidth: 88 }),
-                padding({ trailing: 4 }),
-              ]}
-            >
-              {device.name}
-            </Text>
-            {device.filters.map(sourceTile)}
+            {device.filters.map((item, index) => sourceTile(item, index === 0 ? device.name : undefined))}
           </Fragment>
         ))}
       </HStack>
@@ -1667,8 +1678,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       before += 1;
       for (const group of p.otherModels.groups) found ??= visit(group.key, group.rows);
     }
-    return !navigated && found && before >= 4 ? found : undefined;
-  }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.otherModels?.groups, p.pluginEngines?.groups]);
+    return !navigated && p.visible && !searching && !p.queryPending && found && before >= 4 ? found : undefined;
+  }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.otherModels?.groups, p.pluginEngines?.groups, p.queryPending, p.visible, searching]);
   const canObserveScrollPhase =
     typeof onScrollPhaseChange === "function" &&
     Platform.OS === "ios" &&
@@ -1752,7 +1763,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         active: rootActive,
         header: listHeader,
         content: listContent,
-        initialScrollTargetId,
+        initialScrollTargetId: formResetEpoch === 0 ? initialScrollTargetId : undefined,
         scrollResetKey: formResetEpoch > 0 ? `form-${formResetEpoch}` : undefined,
         scrollModifiers,
       }}

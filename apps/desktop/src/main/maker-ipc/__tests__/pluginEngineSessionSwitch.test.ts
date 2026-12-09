@@ -130,16 +130,19 @@ describe('handoff budget when switching engines', () => {
   }
 
   it.each([
-    { name: 'reported million-token window', target: 'acp', windows: [1_000_000], min: 90_000, cap: 100_000 },
+    { name: 'reported million-token window', target: 'acp', windows: [1_000_000], min: 20_000, cap: 32_000 },
     { name: 'latest valid report and next input reserve', target: 'acp',
       windows: [1_000_000, 100_000, 4_000_001], nextInputChars: 40_000, min: 20_000, cap: 25_000 },
-    { name: 'unchanged built-in path', target: 'codex',
-      windows: [1_000_000], nextInputChars: 40_000, min: 26_000, cap: 30_000 },
+    { name: 'built-in path also reserves next input budget', target: 'codex',
+      windows: [1_000_000], nextInputChars: 40_000, min: 20_000, cap: 25_000 },
   ] satisfies Array<{ name: string; target: 'acp' | 'codex'; windows: number[];
     nextInputChars?: number; min: number; cap: number }>)('uses the expected budget: $name', async (example) => {
     const text = await switchWithHistory(example.target, example);
     expect(estimateHandoffTokens(text)).toBeGreaterThan(example.min);
     expect(estimateHandoffTokens(text)).toBeLessThanOrEqual(example.cap);
+    if (example.target === 'acp') {
+      expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(ACP_HANDOFF_MAX_UTF8_BYTES);
+    }
   });
 
   it.each([
@@ -152,10 +155,11 @@ describe('handoff budget when switching engines', () => {
     { name: 'another provider', windows: [1_000_000], observedProvider: 'acp-plugin:fixture:other' },
     { name: 'remote target', windows: [1_000_000], agentDeviceId: 'fixture-remote' },
     { name: 'shared target', windows: [1_000_000], agentDeviceId: 'share:fixture' },
-  ])('keeps the 16,000-character fallback: $name', async (example) => {
+  ])('keeps the 16,000-token unknown-window fallback: $name', async (example) => {
     const text = await switchWithHistory('acp', example);
-    expect(text.length).toBeGreaterThan(12_000);
-    expect(text.length).toBeLessThanOrEqual(16_000);
+    expect(estimateHandoffTokens(text)).toBeGreaterThan(12_000);
+    expect(estimateHandoffTokens(text)).toBeLessThanOrEqual(16_000);
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(ACP_HANDOFF_MAX_UTF8_BYTES);
   });
 
   it('caps Antigravity agy handoffs to ACP_HANDOFF_MAX_UTF8_BYTES even with a 1M token window', async () => {
@@ -346,7 +350,7 @@ describe('switching a task onto a plugin engine', () => {
       agentKind: 'acp', model: 'deepseek-v4', providerId: ENGINE, sdkSessionId: null,
       effort: 'high', fastMode: false, permissionMode: 'default',
     });
-    expect(deps.findParkedEngineSession).not.toHaveBeenCalled();
+    expect(deps.findParkedEngineSession).toHaveBeenCalledWith('s1', 'acp', null, ENGINE);
     expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
     expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
       fromAgentKind: 'cc', toAgentKind: 'acp', toProviderId: ENGINE, toEngineName: 'DeepSeek Harness',
@@ -1078,5 +1082,199 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     });
     expect(restoreNoop).toMatchObject({ switched: false });
     expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  });
+});
+
+describe('parked session reuse for resumable ACP plugin engines', () => {
+  const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+
+  it('records fromNativeResumeSupported from local live ACP session and omits it for remote ACP', async () => {
+    const localLeave = makeDeps(
+      makeRow({ agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon', sdkSessionId: 'agy-1', agentDeviceId: null }),
+      {
+        getLiveSession: vi.fn(() => ({
+          isTurnRunning: () => false,
+          canResumeAfterClose: () => true,
+          getUsageSnapshot: () => ({ contextTokens: 35_000, contextWindow: 1_000_000 }),
+        })),
+      },
+    );
+    await performSessionAgentSwitch(localLeave.deps, {
+      sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', applyNow: true,
+    });
+    expect(localLeave.deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      fromAgentKind: 'acp',
+      fromProviderId: AGY,
+      fromSdkSessionId: 'agy-1',
+      fromContextTokens: 35_000,
+      fromNativeResumeSupported: true,
+    }));
+
+    const remoteLeave = makeDeps(
+      makeRow({ agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon', sdkSessionId: 'agy-remote', agentDeviceId: 'studio' }),
+      {
+        getLiveSession: vi.fn(() => ({
+          isTurnRunning: () => false,
+          canResumeAfterClose: () => false,
+        })),
+        assertAgentDeviceRouteUsable: vi.fn(async () => 200_000),
+      },
+    );
+    await performSessionAgentSwitch(remoteLeave.deps, {
+      sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', agentDeviceId: 'studio', applyNow: true,
+    });
+    const remoteBoundary = vi.mocked(remoteLeave.deps.insertBoundaryMessage).mock.calls[0]?.[1];
+    expect(remoteBoundary?.fromNativeResumeSupported).toBeUndefined();
+  });
+
+  it('resumes a parked resumable ACP session with a delta handoff and eager bootstrap', async () => {
+    const { deps } = makeDeps(
+      makeRow({ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', sdkSessionId: 'codex-1' }),
+      {
+        listMessagesForHandoff: vi.fn(async () => [
+          { role: 'user', content: 'old prompt before leaving agy', createdAt: 100, rowid: 1 },
+          { role: 'assistant', content: 'old agy reply', createdAt: 110, rowid: 2 },
+          { role: 'user', content: 'new delta prompt on codex', createdAt: 200, rowid: 3 },
+          { role: 'assistant', content: 'codex delta reply', createdAt: 210, rowid: 4 },
+        ]),
+        findParkedEngineSession: vi.fn(async () => ({
+          sdkSessionId: 'agy-parked-1',
+          watermarkCreatedAt: 150,
+          watermarkRowid: 2,
+          parkedContextTokens: 40_000,
+          parkedProviderId: AGY,
+          parkedNativeResumeSupported: true,
+        })),
+        resolveLocalPluginHandoffWindow: () => 1_000_000,
+        resolveLocalPluginResumeSupport: () => true,
+        admitPluginEngineTarget: (target) => ({
+          model: target.model, effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+        }),
+      },
+    );
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'acp', model: 'gemini-4-neon', providerId: AGY, applyNow: true, skipBootstrap: true,
+    });
+
+    expect(deps.findParkedEngineSession).toHaveBeenCalledWith('s1', 'acp', null, AGY);
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon', sdkSessionId: 'agy-parked-1',
+    }));
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      fromAgentKind: 'codex', toAgentKind: 'acp', toProviderId: AGY, resumed: true,
+      consumed: false,
+      parkedReplayWatermark: { sdkSessionId: 'agy-parked-1', createdAt: 150, rowid: 2, contextTokens: 40_000 },
+    }));
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]?.[1] ?? '';
+    expect(handoff).toContain('mode="delta"');
+    expect(handoff).toContain('new delta prompt on codex');
+    expect(handoff).not.toContain('old prompt before leaving agy');
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledWith('s1');
+  });
+
+  it('skips ACP parked resume when the harness is known non-resumable, overfull, or a shared provider', async () => {
+    const unsupported = makeDeps(makeRow({ agentKind: 'codex' }), {
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'dsh-old', watermarkCreatedAt: 1, watermarkRowid: 1, parkedProviderId: ENGINE,
+      })),
+      resolveLocalPluginResumeSupport: () => false,
+    });
+    await performSessionAgentSwitch(unsupported.deps, {
+      sessionId: 's1', targetAgentKind: 'acp', model: 'deepseek-v4', providerId: ENGINE, applyNow: true,
+    });
+    expect(unsupported.deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      sdkSessionId: null,
+    }));
+    expect(unsupported.deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      resumed: false,
+    }));
+    expect(unsupported.deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+
+    const overfull = makeDeps(makeRow({ agentKind: 'codex' }), {
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'agy-full',
+        watermarkCreatedAt: 1,
+        watermarkRowid: 1,
+        parkedContextTokens: 690_000,
+        parkedProviderId: AGY,
+        parkedNativeResumeSupported: true,
+      })),
+      resolveLocalPluginHandoffWindow: () => 1_000_000,
+      resolveLocalPluginResumeSupport: () => true,
+      admitPluginEngineTarget: (target) => ({
+        model: target.model, effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+      }),
+    });
+    await performSessionAgentSwitch(overfull.deps, {
+      sessionId: 's1', targetAgentKind: 'acp', model: 'gemini-4-neon', providerId: AGY, applyNow: true,
+    });
+    expect(overfull.deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      sdkSessionId: null,
+    }));
+    expect(overfull.deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      resumed: false, parkedDowngradedToFresh: true,
+    }));
+    expect(overfull.deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+
+    const shared = makeDeps(makeRow({ agentKind: 'codex', agentDeviceId: 'share:s1' }), {
+      admitRemotePluginEngineTarget: vi.fn(async () => ({
+        model: 'gemini-4-neon', effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+      })),
+    });
+    await performSessionAgentSwitch(shared.deps, {
+      sessionId: 's1', targetAgentKind: 'acp', model: 'gemini-4-neon', providerId: AGY, agentDeviceId: 'share:s1', applyNow: true,
+    });
+    expect(shared.deps.findParkedEngineSession).not.toHaveBeenCalled();
+  });
+
+  it('atomically falls back to fresh full handoff without double-spawning when parked ACP resume fails', async () => {
+    const { deps } = makeDeps(
+      makeRow({ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', sdkSessionId: 'codex-1' }),
+      {
+        listMessagesForHandoff: vi.fn(async () => [
+          { role: 'user', content: 'earlier prompt on agy', createdAt: 100, rowid: 1 },
+          { role: 'assistant', content: 'earlier agy answer', createdAt: 110, rowid: 2 },
+          { role: 'user', content: 'later prompt on codex', createdAt: 200, rowid: 3 },
+        ]),
+        findParkedEngineSession: vi.fn(async () => ({
+          sdkSessionId: 'agy-expired',
+          watermarkCreatedAt: 150,
+          watermarkRowid: 2,
+          parkedContextTokens: 20_000,
+          parkedProviderId: AGY,
+          parkedNativeResumeSupported: true,
+        })),
+        resolveLocalPluginHandoffWindow: () => 1_000_000,
+        resolveLocalPluginResumeSupport: () => true,
+        admitPluginEngineTarget: (target) => ({
+          model: target.model, effort: 'high', permissionMode: 'default', engineName: 'Antigravity',
+        }),
+        bootstrapSwitchedSession: vi.fn(async () => {
+          throw new Error('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] expired');
+        }),
+      },
+    );
+
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'acp', model: 'gemini-4-neon', providerId: AGY, applyNow: true,
+    });
+
+    expect(result).toMatchObject({ switched: true, agentKind: 'acp', engineReady: true });
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+    expect(deps.applyResumeFallbackAtomically).toHaveBeenCalledWith(
+      's1',
+      'boundary-1',
+      expect.objectContaining({
+        resumed: false,
+        parkedReplayWatermark: undefined,
+        handoff: expect.stringContaining('earlier prompt on agy'),
+      }),
+    );
+    const finalHandoff = vi.mocked(deps.setPendingHandoff).mock.calls.at(-1)?.[1] ?? '';
+    expect(finalHandoff).toContain('mode="full"');
+    expect(finalHandoff).toContain('earlier prompt on agy');
+    expect(finalHandoff).toContain('later prompt on codex');
   });
 });

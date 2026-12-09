@@ -196,6 +196,7 @@ function MarkdownHarness({ pinContentWidth = false, androidTableSelection = fals
   // The paragraph and code inputs here use the native path. The table document
   // and its mount/selection lifecycle have dedicated component tests.
   const tableCandidate = false;
+  const tableSurface = undefined;
   const mountTableDocument = false;
   const showTableDocument = false;
   const linkActivation = null;
@@ -220,6 +221,7 @@ function BubbleHarness({ body, kind = 'user', automationOrigin: origin }) {
   const hasPluginInvocations = false;
   const userBubbleColors = undefined;
   const wallpaper = 'none';
+  const wallpaperActive = false;
   const actions = {};
   const colors = {};
   const presentation = {};

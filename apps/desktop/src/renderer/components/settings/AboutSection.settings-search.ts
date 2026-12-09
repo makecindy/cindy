@@ -100,6 +100,16 @@ export const aboutSettings = defineSettings({
     titleKey: 'settings.about.logUpload.uploadLabel',
     sectionKey: 'settings.tabs.about',
   },
+  officialGroup: {
+    id: 'settings.about.social.officialGroupLabel',
+    fallbackTargetId: 'settings-panel-about',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-officialGroup',
+    titleKey: 'settings.about.social.officialGroupLabel',
+    descriptionKey: 'settings.about.social.officialGroupDescription',
+    aliases: ['官方群', '反馈群', '交流群', '社区', 'community', 'feedback group'],
+    sectionKey: 'settings.tabs.about',
+  },
 });
 
 export default {

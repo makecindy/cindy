@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import {
+  readBoundedFileNoFollow,
+  readBoundedFileNoFollowSync,
+  readBoundedFileNoFollowSyncWithStat,
+} from '../utils/readBoundedFile.js';
 import { isValidPluginNamespace, isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 
@@ -319,8 +323,8 @@ export class GhostInstallReceiptStore {
     return fs.realpathSync(this.rootDir());
   }
 
-  read(id: string): GhostInstallReceiptReadResult {
-    const result = this.readForRecovery(id);
+  read(id: string, observeFile?: (file: string, stat: fs.BigIntStats) => void): GhostInstallReceiptReadResult {
+    const result = this.readForRecovery(id, observeFile);
     if (result.state === 'approved') return result;
     if (result.state === 'missing') return { state: 'legacy-unapproved' };
     return { state: 'invalid', reason: result.reason };
@@ -381,7 +385,10 @@ export class GhostInstallReceiptStore {
     }
   }
 
-  readForRecovery(id: string): GhostInstallReceiptRecoveryReadResult {
+  readForRecovery(
+    id: string,
+    observeFile?: (file: string, stat: fs.BigIntStats) => void,
+  ): GhostInstallReceiptRecoveryReadResult {
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
     let cacheKey: string | undefined;
@@ -393,11 +400,12 @@ export class GhostInstallReceiptStore {
       }
       const realRoot = fs.realpathSync(root);
       cacheKey = `${realRoot}\0${id}`;
-      const bytes = readBoundedFileNoFollowSync(receiptPath, MAX_RECEIPT_BYTES, {
+      const read = readBoundedFileNoFollowSyncWithStat(receiptPath, MAX_RECEIPT_BYTES, {
         containWithin: realRoot,
         ...(useScratch ? { acquireBuffer: acquireSyncReceiptScratchBuffer } : {}),
       });
-      return this.parseReceiptBytes(id, bytes, cacheKey);
+      if (read) observeFile?.(receiptPath, read.stat);
+      return this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
     } catch (error) {
       if (cacheKey) evictParsedReceipt(cacheKey);
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -792,7 +800,7 @@ export class GhostInstallReceiptStore {
     }
   }
 
-  private pendingMutationPath(id: string): string {
+  pendingMutationPath(id: string): string {
     const identity = parsePluginInstallRelId(id);
     if (!identity) throw new Error('invalid ghost id for pending mutation path');
     return path.join(

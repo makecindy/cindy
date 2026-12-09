@@ -37,9 +37,25 @@ export interface CompanionFailoverSnapshot {
   shadowed: boolean;
 }
 
+const STARTUP_RESUMABLE_BOT_ROLES = new Set([
+  'canonical',
+  'delegation',
+  'routine',
+  'channel',
+  'thread',
+]);
+
 export function isActiveCompanionFailoverSession(companion: CompanionFailoverSnapshot | null): boolean {
   return !!companion && (companion.role === 'canonical' || companion.role === 'thread')
     && companion.profileStatus === 'active' && companion.hiddenAt === null && !companion.shadowed;
+}
+
+export function isStartupResumableBotSession(companion: CompanionFailoverSnapshot | null): boolean {
+  if (!companion) return false;
+  if (!STARTUP_RESUMABLE_BOT_ROLES.has(companion.role)) return false;
+  if (companion.profileStatus !== 'active' || companion.hiddenAt !== null) return false;
+  if ((companion.role === 'canonical' || companion.role === 'routine') && companion.shadowed) return false;
+  return true;
 }
 
 export function createAutomaticContinueEligibility(deps: {

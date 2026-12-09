@@ -45,6 +45,7 @@ interface GroupData {
   workNoStart?: boolean;
   bodyAnswer?: boolean;
   remoteLimits?: boolean;
+  modelFailures?: boolean;
   name: string;
   members: Array<{ botId: string; name: string }>;
   messages: number;
@@ -381,6 +382,18 @@ void mountPage({
     const data = ctx.data as unknown as GroupData;
     if (data.reactionRecents) setDataOwnerGeneration('fixture-account');
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
+    if (data.modelFailures) {
+      Object.assign(group, {
+        serverBacked: true,
+        messages: [
+          message({ id: 'ask', sequence: 1, isSelf: true, content: '@Cindy', createdAt: T0 }),
+          message({ id: 'legacy', sequence: 2, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '',
+            runtimeFailureCode: 'MODEL_UNAVAILABLE', noticeCode: 'member-failed', createdAt: T0 + MINUTE }),
+        ],
+        executionFailures: data.members.map(({ botId, name }) => ({ executionId: botId, epoch: 1, sourceMessageId: 'ask',
+          botId, botName: name, code: 'MODEL_UNAVAILABLE', planId: null, updatedAt: T0 + MINUTE })),
+      });
+    }
     if (data.threadWork) {
       group.round = { status: 'running', canContinue: false, speakers: [
         { botId: 'a', executionId: 'thread-a', sourceMessageId: 'reply-a', threadRootId: 'a1', timelineAt: T0 + 3.5 * MINUTE, sessionId: null, activity: 'reply', executionStatus: 'needs_input' },

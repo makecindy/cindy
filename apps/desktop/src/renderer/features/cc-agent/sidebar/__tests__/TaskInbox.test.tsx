@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import type { SchedulerEvent } from '@cindy/maker-scheduler';
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }),
@@ -662,6 +663,34 @@ describe('clearing Pending', () => {
     expect(view.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
     expect(document.querySelector('[data-confetti-burst]')).toBeNull();
   });
+});
+
+it.each([
+  { type: 'read', scheduleId: 'daily' },
+  { type: 'all-read' },
+] as const)('clears the visible automation alert after $type without remounting', async (event) => {
+  let readAt: number | undefined;
+  const listSidebarIndexRuns = vi.fn(async () => ({
+    runs: [{
+      runId: 'last-failure', scheduleId: 'daily', scheduleName: 'Daily digest',
+      scheduleStatus: 'active', status: 'failed', firedAt: 100, readAt,
+    }],
+  }));
+  const onEvent = vi.fn((_listener: (event: SchedulerEvent) => void) => () => {});
+  vi.stubGlobal('electronAPI', { maker: { schedule: { listSidebarIndexRuns, onEvent } } });
+  try {
+    const { result } = renderHook(() => useEnvironmentHealthAlerts({ enabled: true, localSessions: [] }));
+    await waitFor(() => expect(result.current.alerts.map((alert) => alert.fingerprint))
+      .toContain('automation-stalled:daily:last-failure'));
+
+    readAt = 120;
+    await act(async () => { onEvent.mock.calls[0]![0](event); });
+
+    expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2);
+    expect(result.current.alerts).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('dismisses the automation alert box after clicking View and skips restarts, overloads, and superseded auto-resume failures', async () => {
