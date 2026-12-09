@@ -88,6 +88,9 @@ class FakeServer {
       this.upgrades += 1;
       if (this.rejectUpgrades > 0 || req.headers.authorization !== `Bearer ${this.validToken}`) {
         this.rejectUpgrades = Math.max(this.rejectUpgrades - 1, 0);
+        socket.once('error', (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ECONNRESET') throw error;
+        });
         socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         return;
       }

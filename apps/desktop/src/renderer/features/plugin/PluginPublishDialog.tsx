@@ -12,7 +12,7 @@ import type {
 import type { PersonalPluginSummary } from '../../../shared/pluginAuthor';
 import type { GhostPluginListItem } from './lib/ghostPluginViewModel';
 import { teamLocalBlocker } from './team/teamPluginModel';
-import { contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
+import { contributionBlockerText, contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
 import { GhostPluginIcon } from './GhostPluginIcon';
 import { PluginDetailRecordRow } from './PluginDetailRecord';
 
@@ -86,7 +86,7 @@ export function PluginPublishDialog({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const pickerReadKey = JSON.stringify([ownerKey, installedRevision, submissionRevision]);
+  const pickerReadKey = JSON.stringify([ownerKey, installedRevision, submissionRevision, pickerRefresh]);
   const pickerRead = pickerPlugins?.key === pickerReadKey ? pickerPlugins : null;
   const pickerReady = !reader.list || Boolean(pickerRead && !pickerRead.failure);
   const pickerItem = localPlugins.find(item => item.id === pickerSelection);
@@ -107,7 +107,7 @@ export function PluginPublishDialog({
   const selectedVersionRead = versionRead?.key === versionReadKey ? versionRead : null;
   const selectedPickerUnavailable = initialUnavailable ?? (selectedVersionRead?.used ? `${copy}.errors.VERSION_ALREADY_SUBMITTED` : null);
   const versionReady = !reader.releases || !selectedPlugin || Boolean(selectedVersionRead && !selectedVersionRead.used && !selectedVersionRead.failure);
-  const pickerKey = JSON.stringify([pickerReadKey, location.key, pickerSelection, pickerItem?.version, pickerRefresh]);
+  const pickerKey = JSON.stringify([pickerReadKey, location.key, pickerSelection, pickerItem?.version]);
   const pickerContextKey = JSON.stringify([pickerKey, open]);
   const pickerContext = useRef({ key: pickerContextKey, token: {}, open });
   if (pickerContext.current.key !== pickerContextKey)
@@ -115,7 +115,11 @@ export function PluginPublishDialog({
   const currentPickerDraft = useContributionPreview(pickerKey,
     publicTarget && pickerReady && versionReady && !selectedPickerUnavailable ? pickerItem?.id : undefined,
     publicTarget ? pickerItem?.version : undefined, onPrepare ?? reader.prepare, reader.discard);
-  const pickerBlocker = currentPickerDraft?.prepared?.preflight?.blockers[0];
+  const preflight = currentPickerDraft?.prepared?.preflight;
+  const pickerBlocker = preflight?.blockers[0];
+  const pickerBlocked = Boolean(pickerBlocker) || preflight?.actions.canSubmit === false;
+  const pickerFailure = pickerRead?.failure ?? selectedVersionRead?.failure ?? currentPickerDraft?.error;
+  const publicReady = pickerReady && !selectedPickerUnavailable && !pickerBlocked && preflight?.actions.canSubmit === true;
 
   useEffect(() => {
     let disposed = false;
@@ -217,7 +221,7 @@ export function PluginPublishDialog({
   }) => (
     <button type="button" key={local.id}
       className="flex w-full min-w-0 items-start gap-3 rounded-lg p-2 text-left transition-colors duration-[var(--motion-fast)] aria-pressed:bg-[var(--surface-chip)] enabled:aria-[pressed=false]:hover:bg-[var(--surface-hover-soft)] enabled:active:bg-[var(--surface-chip)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:opacity-60"
-      aria-label={`${local.name} · ${local.version} · ${local.id}`}
+      aria-label={`${local.name} · ${local.version} · ${(publicTarget && local.ghostId) || local.id}`}
       aria-describedby={options.unavailable ? `${pickerStatusId}-${local.id}` : undefined}
       aria-pressed={options.selected}
       disabled={options.disabled}
@@ -226,7 +230,7 @@ export function PluginPublishDialog({
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <span className={`block text-14 font-medium leading-[1.4286] ${options.unavailable ? 'text-[var(--confirm-desc)]' : 'text-[var(--confirm-title)]'}`}>{local.name}</span>
         <span className="mt-1 block text-12 leading-[1.3333] text-[var(--confirm-desc)]">
-          <span className="tabular-nums">{local.version}</span> · <code>{local.id}</code>
+          <span className="tabular-nums">{local.version}</span> · <code>{(publicTarget && local.ghostId) || local.id}</code>
         </span>
         {options.unavailable ? <span id={`${pickerStatusId}-${local.id}`} className="mt-1 block text-13 leading-[1.5385] text-[var(--confirm-desc)]">{t(options.unavailable, options.unavailableValues)}</span> : null}
       </span>
@@ -251,11 +255,11 @@ export function PluginPublishDialog({
             if (!pickerContext.current.open) onClosed();
           }}
           onInteractOutside={event => event.preventDefault()}
-          className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[70vh] w-[calc(100vw-32px)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col p-6">
+          className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[86dvh] w-[calc(100vw-32px)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col p-6">
           <Dialog.Title className="shrink-0 text-18 font-medium text-[var(--confirm-title)]">
             {t(`${copy}.publishPlugin`)}
           </Dialog.Title>
-          <Dialog.Description className={team ? 'sr-only' : 'mt-2 shrink-0 text-13 leading-[1.5385] text-[var(--confirm-desc)]'}>
+          <Dialog.Description className={!publicTarget ? 'sr-only' : 'mt-2 shrink-0 text-13 leading-[1.5385] text-[var(--confirm-desc)]'}>
             {sourceDevice ? <span className="block font-medium">{t('settings.ghosts.remote.managingTarget', { device: sourceDevice })}</span> : null}
             {t(`${copy}.chooseLocal`)}
           </Dialog.Description>
@@ -329,16 +333,16 @@ export function PluginPublishDialog({
             <p role="alert" className="mb-3 shrink-0 text-13 leading-[1.5385] text-[var(--confirm-desc)]">{t(`${copy}.teamStartFailed`)}</p>
           ) : null}
           {publicTarget && localPlugins.length > 0 && !pickerReady && !pickerRead ? <p role="status" className="mb-3 shrink-0 text-13 leading-[1.5385] text-[var(--confirm-desc)]">{t(`${copy}.loading`)}</p> : null}
-          {!publicTarget ? null : pickerRead?.failure || selectedVersionRead?.failure || currentPickerDraft?.error ? (
+          {!publicTarget ? null : pickerFailure ? (
             <p role="alert" className="mb-3 shrink-0 text-13 leading-[1.5385] text-[var(--confirm-desc)]">
-              {t((pickerRead?.failure ?? selectedVersionRead?.failure ?? currentPickerDraft?.error)!, { defaultValue: t(`${copy}.loadFailed`) })}
+              {t(pickerFailure, { defaultValue: t(`${copy}.loadFailed`) })}
             </p>
-          ) : pickerBlocker || selectedPickerUnavailable ? (
+          ) : pickerBlocked || selectedPickerUnavailable ? (
             <p role="status" className="mb-3 shrink-0 text-13 leading-[1.5385] text-[var(--confirm-title)]">
-              {selectedPickerUnavailable ? t(selectedPickerUnavailable) : t(`${copy}.errors.${pickerBlocker?.code}`, { defaultValue: t(`${copy}.errors.PRECONDITION_FAILED`) })}
+              {selectedPickerUnavailable ? t(selectedPickerUnavailable) : contributionBlockerText(t, pickerBlocker?.code)}
             </p>
           ) : null}
-          {publicTarget && currentPickerDraft?.prepared ? (
+          {publicTarget && publicReady ? (
             <p className="shrink-0 border-t border-[var(--border-default)] py-3 text-13 leading-normal text-[var(--confirm-desc)]">
               {t(`${copy}.confirmPublic`)}
             </p>
@@ -347,11 +351,16 @@ export function PluginPublishDialog({
             <Dialog.Close asChild>
               <Button variant="secondary" palette="confirmation" size="lg">{t(team ? 'settings.ghosts.publish.cancel' : 'settings.ghosts.detail.closeDialog')}</Button>
             </Dialog.Close>
+            {publicTarget && (pickerFailure || pickerBlocked || selectedPickerUnavailable) ? (
+              <Button variant="secondary" palette="confirmation" size="lg"
+                disabled={!open || submitBusy || !navigator.onLine}
+                onClick={() => setPickerRefresh(value => value + 1)}>{t(`${copy}.refreshSummary`)}</Button>
+            ) : null}
             {target === 'team' ? (
               <Button variant="primary" palette="confirmation" size="lg" loading={teamStarting}
                 disabled={!open || !teamItem || teamStarting || !navigator.onLine} onClick={startTeam}>{t(`${copy}.next`)}</Button>
             ) : null}
-            {publicTarget && pickerReady && !selectedPickerUnavailable && !pickerBlocker && pickerItem && currentPickerDraft?.prepared?.preflight?.actions.canSubmit ? (
+            {publicTarget && publicReady && pickerItem && currentPickerDraft?.prepared ? (
               <Button variant="primary" palette="confirmation" size="lg" loading={submitBusy} disabled={!open || submitBusy || !navigator.onLine}
                 onClick={() => {
                   const prepared = currentPickerDraft.prepared!;

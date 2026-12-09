@@ -229,3 +229,28 @@ test('a goal pause failure still aborts the turn and then fails the reply, as De
   assert.equal(live.aborted, 1);
   assert.equal(getManualInterrupt('worker')?.reason, 'abort_session');
 });
+
+test('when both the abort and the goal pause fail, the reply carries the abort error, as Desktop main does', async t => {
+  const h = await harness(t, async () => { throw new Error('goal pause persistence failed'); });
+  const live = await h.startWorker('worker');
+  const stop = live.abort;
+  live.abort = async () => { live.aborted += 1; throw new Error('runtime abort failed'); };
+  const reply = await h.abort(['worker']);
+  assert.equal(reply.ok, false, JSON.stringify(reply));
+  assert.match(reply.error.message, /runtime abort failed/);
+  assert.equal(live.aborted, 1);
+  assert.deepEqual(h.goalStops, ['worker']);
+  live.abort = stop;
+  live.emit({ type: 'done' });
+  await until(() => !h.queue.isTurnRunning('worker'));
+});
+
+test('an abort while Desktop holds the profile leaves the goal untouched', async t => {
+  const h = await harness(t);
+  const live = await h.startWorker('worker');
+  h.queue.holdForDesktop('desktop owns the profile');
+  const reply = await h.abort(['worker']);
+  assert.deepEqual(reply, { ok: true, result: undefined });
+  assert.equal(live.aborted, 1);
+  assert.deepEqual(h.goalStops, []);
+});

@@ -793,6 +793,7 @@
     "taskAlreadyCreated": "Diese Aufgabe existiert bereits auf dem Computer. Ihre gespeicherten Nachrichten werden dort fortgesetzt."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Wähle ein Modell mit bekannter Kontextgröße oder lege das Kontextfenster auf dem Aufgabencomputer fest und wähle das Modell erneut. Sende dann deine Nachricht noch einmal.",
     "REMOTE_AGENT_GROUP_FULL": "Alle Konten bzw. Computer, die diese Aufgabe ausführen können, haben ihr Parallelitätslimit erreicht. Warte, bis eine laufende Aufgabe endet, oder erhöhe das Limit in den Anbietereinstellungen.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Alle Konten bzw. Computer, die diese Aufgabe ausführen können, haben ihr Parallelitätslimit erreicht. Warte, bis eine laufende Aufgabe endet, oder erhöhe das Limit in den Anbietereinstellungen.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Bei dieser SSH-Aufgabe lässt sich der Harness nicht wechseln. Wähle ein Modell im aktuellen Harness oder erstelle eine neue SSH-Aufgabe mit dem benötigten Harness.",
@@ -1033,6 +1034,8 @@
     "restore": "Standardwerte wiederherstellen"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Zu {{label}} wechseln und fortfahren",
+    "pluginSwitchUnavailable": "Dieser Computer ist nicht mehr verfügbar. Versuche es erneut.",
     "title": "Auf {{label}} fortsetzen?",
     "body": "Um das Kontingent aller Konten gleichmäßig zu nutzen, sende diese Nachricht über {{label}} ({{quota}}). Der Kontext aus diesem Chat wird übernommen. Ältere Nachrichten können verdichtet werden. Der vollständige Chatverlauf bleibt verfügbar.",
     "quota": "{{left}} % übrig",

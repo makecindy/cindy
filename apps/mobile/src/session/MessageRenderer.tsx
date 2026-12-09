@@ -19,7 +19,7 @@ import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
-import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
@@ -30,6 +30,7 @@ import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
 import { CompanionLearningFooter } from './CompanionLearningFooter';
+import { MemoryReadsFooter } from './MemoryReadsFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import {
   CompanionStartedTasks,
@@ -525,6 +526,7 @@ const MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD = 5;
 const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 
 export const MessageHeavyContentVisibilityContext = createContext(true);
+const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
 
@@ -3773,9 +3775,11 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
+    <GeneratedImagesShownOutsideContext.Provider value>
     <TableDocumentRow rowKey={item.key}>
       <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
+    </GeneratedImagesShownOutsideContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>
@@ -4805,9 +4809,12 @@ function MessageBubble({
         <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
       </View>
       ) : null}
-      {actions.companion && item.message.kind === 'assistant' && item.message.body.trim() ? (
+      {item.message.kind === 'assistant' && item.message.body.trim() ? (
         <CompanionLearningFooter receipts={item.message.source.agentMeta?.botLearning}
-          onOpenSettings={actions.onOpenCompanionSettings} />
+          onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined} />
+      ) : null}
+      {item.message.kind === 'assistant' && item.message.body.trim() ? (
+        <MemoryReadsFooter reads={item.message.source.agentMeta?.memoryReads} />
       ) : null}
       {actions.companion && item.message.kind === 'assistant' && item.message.turnCompleted === true
         && item.message.body.trim() ? readBotTaskResults(item.message.source.agentMeta?.botTaskResults).map(
@@ -5140,7 +5147,11 @@ function ToolActionRow({
     : tool;
   const visibleBody = isCollabTool && tool.body === `${tool.label}()` ? '' : tool.body;
   const hasDetails = !!(row.detail || visibleBody || tool.diff || visibleSecondaryBody || onOpenInput);
-  const processMedia = readToolProcessMedia(tool.secondaryBody);
+  const generatedImagesShownOutside = useContext(GeneratedImagesShownOutsideContext);
+  const shownOutside = generatedImagesShownOutside
+    ? new Set(generatedImageStepImages(tool.label, tool.secondaryBody).map((image) => image.url))
+    : null;
+  const processMedia = readToolProcessMedia(tool.secondaryBody).filter((entry) => !shownOutside?.has(entry.url));
   return (
     <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}

@@ -42,6 +42,7 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpRequiredMcpUnavailableError,
+  AcpResumeUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
   type AcpClientInfo,
@@ -137,6 +138,7 @@ export interface AcpAgentDeps extends AgentDeps {
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
   clientInfo: AcpClientInfo;
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
+  observeResumeSupport?: (harnessKey: string, supported: boolean) => void;
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
   observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
@@ -352,26 +354,27 @@ export class AcpAgent extends BaseAgent {
       throw new AgentStartupStoppedError(new AcpRequiredMcpUnavailableError(missingRoleServers));
     }
 
+    const isIsolatedCompanion = Boolean(isolatedBotProfile(opts.botRuntimeProfile));
     const companionBriefing = !reviewMode && opts.botRuntimeProfile ? [
       opts.botProfilePrompt ?? '',
       opts.botProfileContextPrompt ?? '',
-      memoryEnabled && opts.makerMemoryIndexSnapshot?.trim()
+      memoryEnabled && isIsolatedCompanion && opts.makerMemoryIndexSnapshot?.trim()
         ? opts.makerMemoryIndexSnapshot
         : '',
       opts.botUserProfilePrompt ?? '',
     ].filter((part) => part.trim()).join('\n\n') : '';
-    const memoryBriefingAvailable = memoryEnabled && !opts.botRuntimeProfile
+    const memoryBriefingAvailable = memoryEnabled && !isIsolatedCompanion
       && (opts.makerMemoryIndexSnapshot !== undefined
         || opts.makerMemoryProjectDir !== undefined
         || (Boolean(this.deps.makerMemory) && !hosted));
-    const loadMemoryForBriefing = async (preferLiveLocalIndex: boolean): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
+    const loadMemoryForBriefing = async (): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
       if (!memoryBriefingAvailable) return null;
       try {
         return await loadMemoryContext({
           manager: this.deps.makerMemory,
           scopeKey: memoryScopeKey,
           hosted: !!hosted,
-          snapshot: preferLiveLocalIndex && !hosted && this.deps.makerMemory ? undefined : opts.makerMemoryIndexSnapshot,
+          snapshot: opts.makerMemoryIndexSnapshot,
           projectDirectory: opts.makerMemoryProjectDir,
         });
       } catch (error) {
@@ -404,7 +407,7 @@ export class AcpAgent extends BaseAgent {
       ].filter(Boolean).join('\n\n');
       return raw ? defusePluginEngineSlashMentions(raw, names) : '';
     };
-    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing(false) : null;
+    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing() : null;
     const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
     const hostedBriefing = hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '';
@@ -418,7 +421,7 @@ export class AcpAgent extends BaseAgent {
     ].filter((part) => part.trim()).join('\n\n');
     const refreshDurableBriefing: OpenAcpSessionOptions['refreshDurableBriefing'] = reviewMode ? undefined : async (acceptedMcpServers, reason) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
-        loadMemoryForBriefing(true),
+        loadMemoryForBriefing(),
         loadCapabilitiesForBriefing(),
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
@@ -477,7 +480,7 @@ export class AcpAgent extends BaseAgent {
             mcpScope = JSON.stringify([...new Set(acceptedMcpServers)].sort());
             if (retained?.mcpScope === mcpScope) return retained.snapshot;
             const [memory, currentCapabilities] = opts.resumeSessionId
-              ? await Promise.all([loadMemoryForBriefing(false), loadCapabilitiesForBriefing()])
+              ? await Promise.all([loadMemoryForBriefing(), loadCapabilitiesForBriefing()])
               : [memoryContext, capabilities];
             const names = currentCapabilities ? collectPluginEngineSkillNames(currentCapabilities.skills) : [];
             const text = [
@@ -595,11 +598,18 @@ export class AcpAgent extends BaseAgent {
     try {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
+      this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
       this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
       session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
       return session;
     } catch (error) {
       disposeBridge();
+      const cause = error instanceof AgentStartupCleanupPendingError || error instanceof AgentStartupStoppedError
+        ? error.cause
+        : error;
+      if (cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported') {
+        this.acpDeps.observeResumeSupport?.(harnessKey, false);
+      }
       throw error;
     }
   }

@@ -15,10 +15,16 @@ const order = { orderId: id };
 const change = { planChangeId: id };
 const request = (properties: Record<string, HostIpcSchema>): HostIpcSchema => ({ type: 'object', properties });
 
+const text = { type: 'string' } as const;
+const optionalText = { ...text, optional: true, nullable: true } as const;
+const source = { sourceType: text, sourceId: text };
+
 const mainWindowWrite = { ...mainWindowRead, access: 'write', result: json } as const;
 export const BILLING_IPC: readonly HostIpcEntry[] = [
   { ...mainWindowWrite, channel: 'billing:cancel-current-subscription', params: [] },
   { ...mainWindowWrite, channel: 'billing:cancel-plan-change', params: [request(change)] },
+  { ...mainWindowWrite, channel: 'billing:cancel-refund-request', params: [request({ requestId: text })] },
+  { ...mainWindowWrite, channel: 'billing:cancel-tax-invoice', params: [request({ invoiceId: text })] },
   { ...mainWindowWrite, channel: 'billing:cancel-topup', params: [request(order)] },
   { ...mainWindowWrite, channel: 'billing:confirm-plan-change', params: [request(change)] },
   { ...mainWindowWrite, channel: 'billing:create-gift-card-order', params: [request({
@@ -26,7 +32,11 @@ export const BILLING_IPC: readonly HostIpcEntry[] = [
       senderName: { type: 'string' }, message: { type: 'string', optional: true, nullable: true } }),
     idempotencyKey: id,
   })] },
+  { ...mainWindowWrite, channel: 'billing:create-refund-request', params: [request({ ...source, reason: text })] },
   { ...mainWindowWrite, channel: 'billing:create-subscription', params: [request({ request: request(purchase), idempotencyKey: id })] },
+  { ...mainWindowWrite, channel: 'billing:create-tax-invoice', params: [request({
+    ...source, titleType: text, title: text, deliveryEmail: text, taxId: optionalText, contactName: optionalText, contactPhone: optionalText,
+  })] },
   { ...mainWindowWrite, channel: 'billing:create-topup', params: [request({ request: request({ ...purchase, amount }), idempotencyKey: id })] },
   { ...mainWindowRead, channel: 'billing:get-balance', params: [], result: json },
   { ...mainWindowRead, channel: 'billing:get-catalog', params: [], result: json },
@@ -49,6 +59,7 @@ export const BILLING_IPC: readonly HostIpcEntry[] = [
     ...mainWindowRead, channel: 'billing:list-purchased-gift-cards',
     params: [{ type: 'object', properties: { limit, cursor } }], result: json,
   },
+  { ...mainWindowWrite, channel: 'billing:open-subscription-portal', params: [], result: request({ url: text }) },
   {
     ...mainWindowRead, channel: 'billing:preview-gift-card',
     params: [{ type: 'object', properties: { code: { type: 'string', maxLength: 64 } } }], result: json,
@@ -60,4 +71,6 @@ export const BILLING_IPC: readonly HostIpcEntry[] = [
   { ...mainWindowWrite, channel: 'billing:refresh-topup', params: [request(order)] },
   { ...mainWindowWrite, channel: 'billing:resume-current-subscription', params: [] },
   { ...mainWindowWrite, channel: 'billing:retry-topup', params: [request({ ...order, idempotencyKey: id })] },
+  { ...mainWindowWrite, channel: 'billing:reveal-purchased-gift-card', params: [request({ cardId: text, faceCode: text })] },
+  { ...mainWindowWrite, channel: 'billing:send-purchased-gift-card-email', params: [request({ cardId: text, email: text })] },
 ];

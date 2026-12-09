@@ -44,7 +44,7 @@ type CanonicalLinkReconciliation = {
 };
 
 interface CanonicalPorts {
-  captureOwner(): { client: ReturnType<typeof getDbClient>; userDataDir: string; assertCurrent(): void };
+  captureOwner(): { client: ReturnType<typeof getDbClient>; userDataDir: string; assertCurrent(): void; assertWritable?: () => void };
   readPrimaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
   reconcileProfileFolder(botId: string, assertCurrent: () => void): Promise<{ from: number; to: number } | null>;
   closeSession(sessionId: string): Promise<unknown>;
@@ -58,13 +58,15 @@ export async function reconcileBotCanonicalLink(
   botId: string,
   client: ReturnType<typeof getDbClient>,
   warn: CanonicalPorts['warn'],
+  assertWritable?: () => void,
 ): Promise<CanonicalLinkReconciliation> {
   try {
     return await client.tx<CanonicalLinkReconciliation>('bots.reconcileCanonicalLink', {
       botId,
       now: Date.now(),
-    });
+    }, undefined, assertWritable);
   } catch (error) {
+    assertWritable?.();
     warn('canonical link reconciliation failed closed', { botId, error: String(error) });
     return { status: 'conflict', canonicalSessionId: null };
   }
@@ -106,7 +108,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       throwIpcError('PRECONDITION_FAILED', `Bot 当前状态为 ${profile.status}`);
     }
     owner.assertCurrent();
-    const canonicalResolution = await reconcileBotCanonicalLink(botId, client, ports.warn);
+    const canonicalResolution = await reconcileBotCanonicalLink(botId, client, ports.warn, owner.assertWritable);
     const authoritativeCanonicalSessionId = canonicalResolution.canonicalSessionId;
     const recoverableCompatibilityMirror =
       input.recoverMissingOnly === true &&
@@ -153,8 +155,11 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       throw missingBotModelError();
     }
     owner.assertCurrent();
-    const workspace = await privateBotWorkspace(botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
+    const workspace = await privateBotWorkspace(botId, readBotProjectMode(config), {
+      ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertWritable,
+    });
     const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
+      assertWritable: owner.assertWritable,
       body: { title: profile.displayName, ...workspace, ...botSessionRouteFields(config, primaryRoute) },
     }, async (insertRow, assertCurrent) => {
       await beforeCommit?.();
@@ -166,7 +171,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
         expectedProfileVersion,
         session: botSessionPayload(insertRow),
         now,
-      });
+      }, undefined, owner.assertWritable);
     });
     const canonicalSessionId = result.canonicalSessionId;
     const archivedCanonicalSessionId = result.archivedCanonicalSessionId;
@@ -208,7 +213,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     hostOptions?: CreateBotCanonicalSessionHostOptions,
   ) => {
     owner.assertCurrent();
-    await reconcileBotCanonicalLink(input.botId, owner.client, ports.warn);
+    await reconcileBotCanonicalLink(input.botId, owner.client, ports.warn, owner.assertWritable);
     owner.assertCurrent();
     const previousSessionId = input.expectedCanonicalSessionId;
     if (!previousSessionId) return createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions);

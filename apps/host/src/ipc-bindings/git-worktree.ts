@@ -111,7 +111,9 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   'worktree:cleanup-candidates': {
     result: {
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
-      safeReclaimableBytes: 'required', isMacOs: 'required',
+      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+      defaultBranch: 'optional',
     } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',

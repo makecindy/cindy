@@ -33,7 +33,7 @@ import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isPiImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -53,7 +53,8 @@ import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
-import { HOST_STARTUP_ERROR_REASON } from '../maker-host/send-outcome.js';
+import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
+import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
   codexReconnectRecoveryNote,
@@ -108,9 +109,10 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { canContinueFailedTurn, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type {
+  AgentInputTailRecovery,
   AgentSendToSessionHint,
   AgentSessionReadHint,
 } from '@cindy/maker-shared/agent-input-projection';
@@ -230,6 +232,7 @@ function hasRetryableQueuedContent(item: AgentInputQueuedMessage): boolean {
 }
 
 export interface AgentInputSendOpts {
+  [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   [ACCEPTED_ATTACHMENT_REPLAY]?: true;
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
@@ -325,7 +328,7 @@ export type AgentInputSendResult =
 
 export interface AgentInputCoordinatorDeps {
   now?: () => number;
-  sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
+  sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined>;
   sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
@@ -987,6 +990,15 @@ function recordPendingTerminalEvent(active: ActiveTurn, event: ActiveTurnTermina
   }
 }
 
+function tailRecoveryKey(tail: AgentInputTailRecovery | undefined): string {
+  return tail ? `${tail.id}:${tail.action}` : '';
+}
+
+function requiresTailRecoveryChange(error: string): boolean {
+  return requiresAgentErrorConfigurationChange(error) || error.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')
+    || isPiImageInputUnsupportedError(error);
+}
+
 function clearErrorProjectionSignals(
   state: Pick<SessionInputState, 'errorReason' | 'errorPersistBinding' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
 ): void {
@@ -1217,8 +1229,15 @@ export class AgentInputCoordinator {
   }
 
   private readonly states = new Map<string, SessionInputState>();
-  private readonly accountWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
+  private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
+  private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
+  private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
+  private readonly tailRecoveryIds = new WeakMap<SessionInputState, {
+    epoch: number; queueHead: AgentInputRecovery; detached: object | null; error: string; id: string;
+  }>();
   private readonly workerSubscriptionRetryUsed = new WeakSet<AgentInputQueuedMessage>();
+  private readonly localAcpStartupRetries = new WeakMap<AgentInputQueuedMessage, NonNullable<AgentInputRecovery>>();
+  private readonly localAcpRetryGenerations = new WeakMap<AgentInputQueuedMessage, number>();
   private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
@@ -1456,7 +1475,19 @@ export class AgentInputCoordinator {
   }
 
   refreshProjection(sessionId: string): void {
-    this.deps.emitProjection(this.getProjection(sessionId));
+    this.emitProjection(sessionId);
+  }
+
+  private emitProjection(sessionId: string): void {
+    const projection = this.getProjection(sessionId);
+    this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
+    this.deps.emitProjection(projection);
+  }
+
+  private republishTailRecoveryIfChanged(sessionId: string, state: SessionInputState): void {
+    if (this.states.get(sessionId) !== state) return;
+    const tail = tailRecoveryKey(this.getProjection(sessionId).tailRecovery);
+    if (tail !== (this.emittedTailRecoveries.get(state) ?? '')) this.emitProjection(sessionId);
   }
 
   retryQueueSnapshotPersistence(sessionId: string): void {
@@ -2126,7 +2157,7 @@ export class AgentInputCoordinator {
     if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
     const queueHeadRecovery = state.recovery;
     if (queueHeadRecovery?.kind === 'queue-head' && !automaticOrigin &&
-      (!this.accountWaits.has(queueHeadRecovery) || isUiContinuationItem(item))) {
+      (!this.queueHeadWaits.has(queueHeadRecovery) || isUiContinuationItem(item))) {
       const abandonedClientId = queueHeadRecovery.clientId;
       if (isUiContinuationItem(item)) {
         state.error = null;
@@ -2719,9 +2750,14 @@ export class AgentInputCoordinator {
         await this.deps.awaitQueuePersistence(sessionId);
       }
       const referenceContexts = await this.resolveReferenceContexts(item);
+      const deliveryHint = item.toolsDisabled ? undefined : this.deps.sendToSessionHint?.(sessionId, 'live');
+      const sendToSession = deliveryHint instanceof Promise ? await deliveryHint : deliveryHint;
       await assertSteerAuthority();
       const current = this.getState(sessionId);
-      if (!matchesExpectedTurn() || current.queueInteractionLocks.length > 0
+      const deliveryRuntimeCurrent = !(deliveryHint instanceof Promise)
+        || ((steerVendorTurnGeneration === null || this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration)
+          && (!steerRuntime || this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime));
+      if (!matchesExpectedTurn() || !deliveryRuntimeCurrent || current.queueInteractionLocks.length > 0
         || current.queueAbortPending || inputBoundarySignal.aborted || steerAbort.signal.aborted
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
@@ -2797,7 +2833,7 @@ export class AgentInputCoordinator {
         }
       }
       await this.deps.steerToAgent(sessionId, buildMakerUserMessage(item, referenceContexts, {
-        sendToSession: this.deps.sendToSessionHint?.(sessionId, 'live'),
+        sendToSession,
         sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
       }), {
         ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
@@ -3465,8 +3501,15 @@ export class AgentInputCoordinator {
       beforeDelivery?: () => Promise<void>;
       ownerConfirmed?: boolean;
       confirmedRecoveryClientId?: string;
+      expectedTailRecoveryId?: string;
+      tailRecoveryVisible?: () => boolean;
     },
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
+    const expectedTailRecoveryId = guards?.expectedTailRecoveryId;
+    if (expectedTailRecoveryId !== undefined
+      && (!this.isTailRecoveryCurrent(sessionId, expectedTailRecoveryId, true) || guards?.tailRecoveryVisible?.() === false)) {
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     const confirmedRecoveryClientId = typeof guards?.confirmedRecoveryClientId === 'string'
       && guards.confirmedRecoveryClientId.trim().length > 0
       ? guards.confirmedRecoveryClientId.trim()
@@ -3529,6 +3572,8 @@ export class AgentInputCoordinator {
       forceContinuationOnly?: boolean;
       beforeRecoveryDispatch?: () => Promise<void>;
       resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>;
+      expectedTailRecoveryId?: string;
+      tailRecoveryVisible?: () => boolean;
     },
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
     const state = this.getState(sessionId);
@@ -3735,6 +3780,10 @@ export class AgentInputCoordinator {
       if (this.getState(sessionId).recovery !== recovery)
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
+    if (opts?.expectedTailRecoveryId !== undefined
+      && (!this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId, true) || opts.tailRecoveryVisible?.() === false)) {
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     const continuation = networkWait?.scheduledContinuation;
     if (continuation) {
       if (!waitingQueueHead || state.pendingQueue[0]?.clientId !== continuation.clientId || usageWaitSuperseded()) {
@@ -3904,7 +3953,10 @@ export class AgentInputCoordinator {
     }
   }
 
-  clearError(sessionId: string): AgentInputProjection {
+  clearError(sessionId: string, opts?: { expectedTailRecoveryId?: string }): AgentInputProjection {
+    if (opts?.expectedTailRecoveryId !== undefined && !this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId)) {
+      return this.getProjection(sessionId);
+    }
     const state = this.getState(sessionId);
     if (state.error === null && state.detachedSteerPersistenceError !== null &&
         this.toProjection(sessionId, state).error === state.detachedSteerPersistenceError.message) {
@@ -4007,7 +4059,7 @@ export class AgentInputCoordinator {
     state.unsentInputs.delete(item.clientId);
     this.clearTurnRecoveryForNewInput(state, !getDeviceLinkInvokeContext()?.sharedTask);
     const recovery = state.recovery;
-    if (recovery?.kind === 'queue-head' && !this.accountWaits.has(recovery)) {
+    if (recovery?.kind === 'queue-head' && !this.queueHeadWaits.has(recovery)) {
       this.retireFailedQueueHead(sessionId, state, recovery.clientId);
     }
     if (state.queuedRoute) rebaseQueuedItemRoute(item, state.queuedRoute);
@@ -4198,6 +4250,8 @@ export class AgentInputCoordinator {
   }
 
   private preserveRestoredQueueProvenance(current: AgentInputQueuedMessage, replacement: AgentInputQueuedMessage): AgentInputQueuedMessage {
+    const retry = this.localAcpStartupRetries.get(current);
+    if (retry && current !== replacement) this.queueHeadWaits.delete(retry);
     const requiresPersistence = requiresOrcaReportPersistence(current);
     delete replacement.orcaReportDelivery;
     if (requiresPersistence) replacement.orcaReportDeliveryFence = true;
@@ -4354,7 +4408,7 @@ export class AgentInputCoordinator {
     next.splice(insertIndex, 0, entry);
     const previousHead = state.pendingQueue[0];
     state.pendingQueue = next;
-    if (this.clearDisplacedAccountWait(state)) {
+    if (this.clearDisplacedQueueHeadWait(state)) {
       this.scheduleDrain(sessionId, 'account-wait-head-moved');
     }
     if (
@@ -4681,6 +4735,7 @@ export class AgentInputCoordinator {
       });
       return;
     }
+    if (type === 'error') this.tailFailureEpochs.set(state, (this.tailFailureEpochs.get(state) ?? 0) + 1);
     const active = state.activeTurn;
     let directItem: AgentInputQueuedMessage | undefined;
     let directGroupOnlyItem: AgentInputQueuedMessage | undefined;
@@ -5149,7 +5204,7 @@ export class AgentInputCoordinator {
   }
 
   private emit(sessionId: string): void {
-    this.deps.emitProjection(this.getProjection(sessionId));
+    this.emitProjection(sessionId);
     this.maybePersistQueueSnapshot(sessionId);
   }
 
@@ -5215,7 +5270,7 @@ export class AgentInputCoordinator {
   }
 
   private toProjection(sessionId: string, state: SessionInputState): AgentInputProjection {
-    const wait = state.recovery?.kind === 'queue-head' && typeof this.accountWaits.get(state.recovery) === 'string'
+    const wait = state.recovery?.kind === 'queue-head' && typeof this.queueHeadWaits.get(state.recovery) === 'string'
       ? state.recovery.clientId : null;
     const pendingQueue = state.pendingQueue.map((item) => {
       const projected = this.toProjectedItem(item);
@@ -5252,6 +5307,8 @@ export class AgentInputCoordinator {
         ? { ...state.recovery, item: this.toProjectedItem(state.recovery.item) }
         : state.recovery;
     const pendingSteers = this.steerRequestLineages.get(sessionId);
+    const turnInProgress = this.isDispatchBoundaryBusy(sessionId, state);
+    const tailRecovery = this.toTailRecovery(state, error, turnError, turnInProgress);
     return {
       sessionId,
       pendingQueue,
@@ -5260,7 +5317,7 @@ export class AgentInputCoordinator {
           item: this.toProjectedItem(item), generation, receivedAt: item.hostAcceptedAtMs,
         })),
       } : {}),
-      turnInProgress: this.isDispatchBoundaryBusy(sessionId, state),
+      turnInProgress,
       queueSnapshot: {
         host: this.projectionHost,
         sequence: ++this.projectionSequence,
@@ -5286,6 +5343,7 @@ export class AgentInputCoordinator {
         ? { errorPersistId: state.errorPersistBinding.persistId }
         : {}),
       ...(turnError && state.errorCanContinue ? { errorCanContinue: true } : {}),
+      ...(tailRecovery ? { tailRecovery } : {}),
       ...(reconnectHandoff && reconnectHandoff !== 'accepted' ? { reconnectHandoff } : {}),
       ...(turnError && state.errorReason ? { errorReason: state.errorReason } : {}),
       ...(turnError && state.toolLoop ? { toolLoop: state.toolLoop } : {}),
@@ -5309,6 +5367,45 @@ export class AgentInputCoordinator {
           }
         : null,
     };
+  }
+
+  private isTailRecoveryCurrent(sessionId: string, id: string, retry = false): boolean {
+    const projection = this.getProjection(sessionId);
+    return projection.tailRecovery?.id === id && (!retry || projection.errorRetryText !== null);
+  }
+
+  private toTailRecovery(
+    state: SessionInputState,
+    error: string | null,
+    turnError: string | null,
+    turnInProgress: boolean,
+  ): AgentInputTailRecovery | undefined {
+    if (!error) {
+      this.tailRecoveryIds.delete(state);
+      return undefined;
+    }
+    const recovery = turnError ? state.recovery : null;
+    const epoch = this.tailFailureEpochs.get(state) ?? 0;
+    const queueHead = recovery?.kind === 'queue-head' ? recovery : null;
+    const detached = turnError ? null : state.detachedSteerPersistenceError;
+    const known = this.tailRecoveryIds.get(state);
+    const id = known && known.epoch === epoch && known.queueHead === queueHead && known.detached === detached
+      && known.error === error ? known.id : crypto.randomUUID();
+    if (id !== known?.id) this.tailRecoveryIds.set(state, { epoch, queueHead, detached, error, id });
+    if (!turnError) return { id, action: 'dismiss' };
+    if (recovery && projectionRetryText(state.pendingQueue, recovery) !== null) {
+      return requiresTailRecoveryChange(turnError)
+        ? { id, action: 'dismiss' }
+        : { id, action: 'retry', targetClientId: recovery.kind === 'active-turn' ? recovery.item.clientId : recovery.clientId };
+    }
+    if (requiresTailRecoveryChange(turnError)) return { id, action: 'dismiss' };
+    const canContinue = canContinueFailedTurn({
+      error: turnError,
+      retryText: null,
+      running: turnInProgress || state.queueAbortPending || state.credentialSwitchWait !== null || state.pendingQueue.length > 0,
+      hostCanContinue: state.errorCanContinue,
+    });
+    return { id, action: canContinue ? 'continue' : 'dismiss' };
   }
 
   private toProjectedItem(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
@@ -5646,7 +5743,7 @@ export class AgentInputCoordinator {
     return state.activeTurn !== null || this.deps.isTurnRunning(sessionId);
   }
 
-  private explainDrainBlockGate(sessionId: string, state: SessionInputState): string | null {
+  private explainDrainBlockGate(sessionId: string, state: SessionInputState, releasing?: AgentInputRecovery): string | null {
     if (this.queueRestorePromises.has(sessionId)) return 'queue-restore-in-progress';
     if (this.restoreAttempted.has(sessionId) && !this.restoredQueueSessions.has(sessionId))
       return 'queue-restore-failed';
@@ -5663,7 +5760,7 @@ export class AgentInputCoordinator {
     if (state.queueAbortPending) return 'abort-pending';
     if (state.queueInteractionLocks.length > 0) return 'interaction-lock';
     if (state.steeringQueueClientIds.length > 0) return 'steering-in-flight';
-    if (state.recovery) return 'recovery-pending';
+    if (state.recovery && state.recovery !== releasing) return 'recovery-pending';
     if (this.deps.hasPendingCredentialSwitch?.(sessionId)) return 'credential-switch-gate';
     if (this.isDispatchBoundaryBusy(sessionId, state)) return 'dispatch-boundary-busy';
     const head = state.pendingQueue[0];
@@ -6066,11 +6163,13 @@ export class AgentInputCoordinator {
       const referenceContextsByItem = new Map<AgentInputQueuedMessage, AgentInputSessionReferenceContext[]>();
       for (const item of items) {
         const referenceContexts = await this.resolveReferenceContexts(item);
+        const deliveryHint = item.toolsDisabled ? undefined : this.deps.sendToSessionHint?.(sessionId, 'send');
+        const sendToSession = deliveryHint instanceof Promise ? await deliveryHint : deliveryHint;
         referenceContextsByItem.set(item, referenceContexts);
         if (!this.isActiveTurnCurrent(sessionId, active)) return;
         item.persistedContent = attachSessionReferenceMetadata(item.persistedContent, referenceContexts);
         const message = buildMakerUserMessage(item, referenceContexts, {
-          sendToSession: this.deps.sendToSessionHint?.(sessionId, 'send'),
+          sendToSession,
           sessionRead: this.deps.sessionReadHint?.(sessionId, 'send'),
         });
         makerMessages.set(item, this.restoredUnconfirmedBatch.has(item)
@@ -6233,7 +6332,10 @@ export class AgentInputCoordinator {
           attachedStartupRemainingMs = false;
         }
       };
+      const acpRetryGeneration = this.localAcpRetryGenerations.get(head);
+      this.localAcpRetryGenerations.delete(head);
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+        ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
           [QUEUED_MESSAGE_PROJECTION]: (hints) => {
             const projected = buildMakerUserMessage(head, referenceContextsByItem.get(head), hints);
@@ -6502,11 +6604,11 @@ export class AgentInputCoordinator {
         if (err instanceof RemoteAccountReadUnavailable && this.manualUiInputs.has(head) && !isAutomaticOriginItem(head)
           && !head.sourcePlugin && !head.botTaskCoordination) {
           const recovery = latest.recovery;
-          this.accountWaits.set(recovery, err.deviceId);
+          this.queueHeadWaits.set(recovery, err.deviceId);
           latest.error = null;
           if (!this.remoteAccountFallbackUsed.has(head)) {
             this.remoteAccountFallbackUsed.add(head);
-            const timer = setTimeout(() => this.resumeAccountWait(sessionId, recovery), 10_000);
+            const timer = setTimeout(() => this.resumeQueueHeadWait(sessionId, recovery), 10_000);
             timer.unref?.();
           }
           this.emit(sessionId);
@@ -6787,13 +6889,39 @@ export class AgentInputCoordinator {
           ? { workdirFailureId: crypto.randomUUID() }
           : {}),
       };
+      const retryGeneration = result.kind === 'host-send' ? result[LOCAL_ACP_STARTUP_RETRY_GENERATION] : undefined;
+      if (retryGeneration !== undefined && sessionRuntimeGenerationMatches(sessionId, retryGeneration)
+        && routeUnchanged && !latest.queueAbortPending && !latest.queuePaused && !latest.autoResumePending
+        && !item.orcaReportDelivery && !isAutomaticOriginItem(item)
+        && latest.pendingQueue[0] === item && !this.localAcpStartupRetries.has(item)) {
+        const recovery = latest.recovery;
+        const route = latest.queuedRoute;
+        this.localAcpStartupRetries.set(item, recovery);
+        this.queueHeadWaits.set(recovery, null);
+        const timer = setTimeout(() => {
+          if (this.states.get(sessionId)?.recovery !== recovery) return;
+          if (latest.pendingQueue[0] !== item || latest.queuedRoute !== route || !sessionRuntimeGenerationMatches(sessionId, retryGeneration)
+            || this.deps.mayStartQueuedDispatch?.(sessionId) === false
+            || this.explainDrainBlockGate(sessionId, latest, recovery) !== null) {
+            this.queueHeadWaits.delete(recovery);
+            this.notifyRejectedUserTurn(sessionId, item);
+            return;
+          }
+          log.info('retrying local ACP startup after shared service timeout', { sessionId, clientId: item.clientId });
+          this.localAcpRetryGenerations.set(item, retryGeneration);
+          this.resumeQueueHeadWait(sessionId, recovery, 'local-acp-startup-retry');
+        }, 2_000);
+        timer.unref?.();
+        this.emit(sessionId);
+        return;
+      }
       if (result.kind === 'host-send' && result.startupAdmission === 'subscription-account-unavailable'
         && item.origin?.kind === 'orca' && item.durableDelivery && !item.orcaReportDelivery
         && !latest.queueAbortPending && latest.pendingQueue[0] === item && !this.workerSubscriptionRetryUsed.has(item)) {
         this.workerSubscriptionRetryUsed.add(item);
         const recovery = latest.recovery;
-        this.accountWaits.set(recovery, null);
-        const timer = setTimeout(() => this.resumeAccountWait(sessionId, recovery), 10_000);
+        this.queueHeadWaits.set(recovery, null);
+        const timer = setTimeout(() => this.resumeQueueHeadWait(sessionId, recovery), 10_000);
         timer.unref?.();
         this.emit(sessionId);
         return;
@@ -6802,9 +6930,9 @@ export class AgentInputCoordinator {
         && latest.pendingQueue[0] === item) {
         if (latest.remoteStartupLease?.clientId === item.clientId) this.cancelRemoteStartupLease(latest, { clearProjection: true });
         const recovery = latest.recovery;
-        this.accountWaits.set(recovery, null);
+        this.queueHeadWaits.set(recovery, null);
         latest.error = `[CODEX_ACCOUNT_READ_RETRY] retryAtMs=${result.accountReadRetryAt}`;
-        const timer = setTimeout(() => this.resumeAccountWait(sessionId, recovery),
+        const timer = setTimeout(() => this.resumeQueueHeadWait(sessionId, recovery),
           Math.max(0, result.accountReadRetryAt - Date.now()));
         timer.unref?.();
         this.emit(sessionId);
@@ -7040,7 +7168,13 @@ export class AgentInputCoordinator {
     this.scheduleCredentialSwitchRetry(sessionId);
   }
 
+  refreshTailRecovery(sessionId: string): void {
+    const state = this.states.get(sessionId);
+    if (state) this.republishTailRecoveryIfChanged(sessionId, state);
+  }
+
   onExternalTurnSettled(settledSessionId: string): void {
+    this.refreshTailRecovery(settledSessionId);
     for (const [sessionId, state] of this.states) {
       if (sessionId === settledSessionId) continue;
       const wait = state.credentialSwitchWait;
@@ -7111,25 +7245,25 @@ export class AgentInputCoordinator {
   onRemoteAccountDeviceReady(deviceId: string): void {
     for (const [sessionId, state] of this.states) {
       const recovery = state.recovery;
-      if (recovery && this.accountWaits.get(recovery) === deviceId) this.resumeAccountWait(sessionId, recovery);
+      if (recovery && this.queueHeadWaits.get(recovery) === deviceId) this.resumeQueueHeadWait(sessionId, recovery);
     }
   }
 
-  private resumeAccountWait(sessionId: string, recovery: NonNullable<AgentInputRecovery>): void {
+  private resumeQueueHeadWait(sessionId: string, recovery: NonNullable<AgentInputRecovery>, reason = 'account-recheck'): void {
     const state = this.states.get(sessionId);
     if (state?.recovery !== recovery || recovery.kind !== 'queue-head' ||
       state.pendingQueue[0]?.clientId !== recovery.clientId) return;
     state.recovery = null;
-    if (this.accountWaits.get(recovery) === null) state.error = null;
-    this.scheduleDrain(sessionId, 'account-recheck');
+    if (this.queueHeadWaits.get(recovery) === null) state.error = null;
+    this.scheduleDrain(sessionId, reason);
     this.emit(sessionId);
   }
 
-  private clearDisplacedAccountWait(state: SessionInputState): boolean {
+  private clearDisplacedQueueHeadWait(state: SessionInputState): boolean {
     const recovery = state.recovery;
-    if (recovery?.kind !== 'queue-head' || !this.accountWaits.has(recovery) ||
+    if (recovery?.kind !== 'queue-head' || !this.queueHeadWaits.has(recovery) ||
       state.pendingQueue[0]?.clientId === recovery.clientId) return false;
-    if (this.accountWaits.get(recovery) === null) state.error = null;
+    if (this.queueHeadWaits.get(recovery) === null) state.error = null;
     state.recovery = null;
     return true;
   }
@@ -7461,7 +7595,7 @@ export class AgentInputCoordinator {
   private prependQueueHeadIfMissing(state: SessionInputState, item: AgentInputQueuedMessage): void {
     if (state.pendingQueue.some((q) => q.clientId === item.clientId)) return;
     state.pendingQueue = [item, ...state.pendingQueue];
-    this.clearDisplacedAccountWait(state);
+    this.clearDisplacedQueueHeadWait(state);
     this.prependPendingCompactWaitClientId(state, item.clientId);
   }
 

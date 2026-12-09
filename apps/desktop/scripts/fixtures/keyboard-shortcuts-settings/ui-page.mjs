@@ -32,6 +32,9 @@ export default {
       about: 'Keyboard snooze picker showing the focused reminder option',
       viewport: { width: 620, height: 640 },
     },
+    'privacy-screen': {
+      about: 'Open privacy screen row on macOS 15 while the privacy screen switch is off: the shortcut waits for it, with a link to When You’re Away',
+    },
   },
   async check(page, ui) {
     if (ui.case === 'palette') {
@@ -60,6 +63,14 @@ export default {
       await firstOption.waitFor();
       assert.equal(await firstOption.evaluate((element) => element === document.activeElement), true);
       await ui.capture('snooze');
+      return;
+    }
+    if (ui.case === 'privacy-screen') {
+      const row = page.locator('#settings-shortcut-away-guard');
+      await row.locator('[data-away-guard-note="inactive"]').waitFor();
+      await row.getByRole('button', { name: await ui.t('settings.awayFromComputer.title') }).waitFor();
+      await row.scrollIntoViewIfNeeded();
+      await ui.capture('privacy-screen-row', { locator: row });
       return;
     }
     await ui.capture('default');

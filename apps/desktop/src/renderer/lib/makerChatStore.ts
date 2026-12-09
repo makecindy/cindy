@@ -477,6 +477,7 @@ export interface ChatMessage {
   replyToClientId?: string;
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
+  memoryReads?: import('@cindy/maker-shared/memory-reads').MemoryReadReceipt[];
   botTaskResults?: import('@cindy/maker-shared/botCollaboration').BotCollaborationMeta[];
   botStartedTasks?: { sessionId: string; title: string | null; created: boolean; orcaDispatch?: true; orcaWorkerRef?: true; orcaWorkerId?: string }[];
   replyAccess?: readonly { block: 'remote-control' | 'controller-revoked'; deviceId: string | null; delivered: boolean }[];
@@ -585,6 +586,7 @@ export interface ChatMessage {
   outputLimit?: OutputLimitDetails;
   errorProviderId?: string;
   errorDismissed?: boolean;
+  diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
@@ -2596,6 +2598,29 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
 });
 
 const sessions = new Map<string, SessionChatState>();
+const EMPTY_PENDING_ISSUE_CONFIRM_SESSION_IDS: ReadonlySet<string> = new Set();
+let pendingIssueConfirmSessionIds: ReadonlySet<string> = EMPTY_PENDING_ISSUE_CONFIRM_SESSION_IDS;
+const pendingIssueConfirmListeners = new Set<() => void>();
+
+function syncPendingIssueConfirmSession(sessionId: string, hasPending: boolean): void {
+  if (pendingIssueConfirmSessionIds.has(sessionId) === hasPending) return;
+  const next = new Set(pendingIssueConfirmSessionIds);
+  if (hasPending) next.add(sessionId);
+  else next.delete(sessionId);
+  pendingIssueConfirmSessionIds = next.size === 0 ? EMPTY_PENDING_ISSUE_CONFIRM_SESSION_IDS : next;
+  for (const listener of pendingIssueConfirmListeners) listener();
+}
+
+function subscribePendingIssueConfirmSessionIds(listener: () => void): () => void {
+  pendingIssueConfirmListeners.add(listener);
+  return () => {
+    pendingIssueConfirmListeners.delete(listener);
+  };
+}
+
+function getPendingIssueConfirmSessionIds(): ReadonlySet<string> {
+  return pendingIssueConfirmSessionIds;
+}
 let nextSessionIncarnation = 1;
 const sessionIncarnations = new Map<string, number>();
 const listeners = new Map<string, Set<() => void>>();
@@ -3017,6 +3042,7 @@ function _purgeSession(sessionId: string): void {
   cancelIdlePlanDiscovery(sessionId);
   cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
+  syncPendingIssueConfirmSession(sessionId, false);
   syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
   localSentUserMessageIds.delete(sessionId);
@@ -4186,6 +4212,7 @@ function setState(
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
   }
   sessions.set(sessionId, next);
+  syncPendingIssueConfirmSession(sessionId, next.pendingIssueConfirm != null);
   if (disposedTailOnHistoryLoad) {
     void markLiveErrorRowDisposed(sessionId, disposedTailOnHistoryLoad);
   }
@@ -7619,11 +7646,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           message?: string;
           errorStatus?: number;
           reason?: string;
+          processExit?: unknown;
         }) ?? {};
       const isAuthError =
         errData.sdkError === 'authentication_failed' ||
         errData.errorStatus === 401 ||
-        /authentication_error|invalid.*api.key|401/i.test(errData.message ?? '');
+        (!errData.processExit && /authentication_error|invalid.*api.key|401/i.test(errData.message ?? ''));
       const isGatewayProxyTokenInvalid =
         errData.reason === GATEWAY_PROXY_TOKEN_INVALID_REASON ||
         isGatewayProxyTokenInvalidError(errData.message ?? '');
@@ -7874,12 +7902,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const errMsg = redactSensitiveText(errData.message ?? '');
       const sdkError = errData.sdkError ?? null;
       const snap = getOrCreateState(sessionId);
-      const lastUser = [...snap.messages].reverse().find((m) => m.role === 'user');
-      const lastUserText = lastUser
-        ? typeof lastUser.content === 'string'
-          ? lastUser.content
-          : '<non-text>'
-        : null;
       bannerErrLog.error(
         'SDK error surfaced to user',
         JSON.stringify({
@@ -7888,8 +7910,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           message: errMsg,
           sdkSessionId: snap.sdkSessionId ?? null,
           model: snap.lastAgentMeta?.model ?? null,
-          lastUserText: lastUserText ? lastUserText.slice(0, 500) : null,
-          lastUserTruncated: !!(lastUserText && lastUserText.length > 500),
         }),
       );
     }
@@ -15036,6 +15056,7 @@ function isUndisposedErrorRowFor(
 ): boolean {
   return (
     row.role === 'error' &&
+    !row.diagnosticOnly &&
     !row.errorDismissed &&
     row.clientId !== disposedErrorPersistId &&
     typeof row.content === 'string' &&
@@ -17059,6 +17080,8 @@ export const makerChatStore = {
   hasQueuedInput,
   hasPendingIssueConfirm: (sessionId: string): boolean =>
     sessions.get(sessionId)?.pendingIssueConfirm != null,
+  getPendingIssueConfirmSessionIds,
+  subscribePendingIssueConfirmSessionIds,
   hasRunningWakeTask: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
     if (!state) return false;
@@ -17887,6 +17910,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(c.diagnosticOnly === true ? { diagnosticOnly: true } : {}),
         ...(c.dismissed === true ? { errorDismissed: true } : {}),
       };
     }
@@ -18242,6 +18266,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(m.role === 'assistant' && m.agentMeta?.explicitDelivery === true ? { explicitDelivery: true } : {}),
       ...(botStarterOptions.length ? { botStarterOptions } : {}),
       ...(m.role === 'assistant' ? { botLearning: m.agentMeta?.botLearning } : {}),
+      ...(m.role === 'assistant' ? { memoryReads: m.agentMeta?.memoryReads } : {}),
       ...(m.agentMeta?.botPrivateReply === true ? { botPrivateReply: true } : {}),
       ...(m.role === 'assistant' && typeof m.agentMeta?.replyToClientId === 'string' && m.agentMeta.replyToClientId
         ? { replyToClientId: m.agentMeta.replyToClientId } : {}),

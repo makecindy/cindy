@@ -101,7 +101,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         promptRunner: new MakerScheduleRunner({ ...deps, notifier }, {}),
         scriptRunner: new ScriptScheduleRunner({ ...deps, notifier,
           broker: new SchedulerScriptCapabilityBroker({}, {
-            findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
+            findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
+            isScriptGhostAccountConnected: unexpected, getGhostCardService: unexpected,
             getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
             getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
           }),
@@ -357,7 +358,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       makerMemory: {
         isEnabled: () => true,
         getProjectMemoryDirectory: () => undefined,
-        getStore: async () => ({ getIndex: async () => 'fixture Host memory index' }),
+        getPromptIndex: async () => 'fixture Host memory index',
       },
     }),
   });
@@ -476,7 +477,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     },
     schedulerQueue: queue.schedulerQueue,
     scriptBroker: new SchedulerScriptCapabilityBroker({}, {
-      findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
+      findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
+      isScriptGhostAccountConnected: unexpected, getGhostCardService: unexpected,
       getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
       getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
     }),

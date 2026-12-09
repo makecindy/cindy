@@ -8,7 +8,7 @@ import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { BILLING_INVOKE } from '../../../shared/billing.js';
 import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient.js';
 import { createBillingOperations, type BillingServerChannel } from '../billingCore.js';
-import { createBillingHandlers } from '../index.js';
+import { createBillingHandlers, openHostBillingPortal } from '../index.js';
 
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: vi.fn() }));
 vi.mock('../../serverApiClient.desktop.js', async () => {
@@ -208,7 +208,7 @@ describe('billing core shared by Desktop and Host', () => {
 
   it('keeps the direct payment handler and fails closed before dispatch when the Host cannot negotiate', async () => {
     const entries = HOST_IPC_FAMILIES.billing!.filter(entry => entry.access === 'write');
-    expect(entries).toHaveLength(14);
+    expect(entries).toHaveLength(21);
     for (const entry of entries) {
       const channel = entry.channel as BillingServerChannel;
       const payload = validPayloads[channel];
@@ -247,6 +247,36 @@ describe('billing core shared by Desktop and Host', () => {
       expect(local).not.toHaveBeenCalled();
       expect(paymentRequests).toBe(0);
     }
+  });
+
+  it('opens only a verified portal for the document and owner that requested it', async () => {
+    const url = 'https://billing.stripe.com/p/session/test_1';
+    for (const transition of ['valid', 'redirect', 'frame', 'navigation', 'owner', 'generation', 'pending']) {
+      const document = new AbortController();
+      let owner: { dataOwnerId: string; ownerGeneration: number } | null = { dataOwnerId: 'owner', ownerGeneration: 1 };
+      let frameCurrent = true;
+      const opened = vi.fn(async () => {});
+      const portal = openHostBillingPortal({
+        signal: document.signal, readOwner: () => owner, openExternal: opened,
+        admit: () => { if (!frameCurrent) throw new Error('replaced main frame'); },
+        request: async () => {
+          if (transition === 'frame') frameCurrent = false;
+          if (transition === 'navigation') document.abort();
+          if (transition === 'owner') owner = { dataOwnerId: 'other', ownerGeneration: 1 };
+          if (transition === 'generation') owner = { dataOwnerId: 'owner', ownerGeneration: 3 };
+          if (transition === 'pending') owner = null;
+          return { url: transition === 'redirect' ? 'https://checkout.stripe.com/pay/test' : url };
+        },
+      });
+      if (transition === 'valid') {
+        await expect(portal).resolves.toEqual({ success: true });
+        expect(opened.mock.calls).toEqual([[url]]);
+      } else {
+        await expect(portal).rejects.toThrow();
+        expect(opened).not.toHaveBeenCalled();
+      }
+    }
+    expect(HOST_IPC_FAMILIES.billing!.some(entry => entry.channel === BILLING_INVOKE.OPEN_PAYMENT_REDIRECT)).toBe(false);
   });
 
   it('returns the portal session URL that the Desktop handler opens', async () => {

@@ -795,6 +795,7 @@
     "taskAlreadyCreated": "Sesi ini sudah ada di komputer. Pesan tersimpan akan dilanjutkan di sesi itu."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Pilih model dengan jendela konteks yang sudah diketahui, atau atur jendela model ini di komputer tempat tugas berjalan lalu pilih kembali modelnya. Setelah itu, kirim ulang pesan.",
     "REMOTE_AGENT_GROUP_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Tugas SSH ini belum bisa mengganti Harness. Pilih model di Harness-nya saat ini, atau buat tugas SSH baru dengan Harness yang dibutuhkan.",
@@ -1035,6 +1036,8 @@
     "restore": "Pulihkan default"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Beralih ke {{label}} dan lanjutkan",
+    "pluginSwitchUnavailable": "Komputer ini tidak lagi tersedia. Coba lagi.",
     "title": "Lanjutkan di {{label}}?",
     "body": "Agar kuota setiap akun terpakai merata, sebaiknya pesan ini dikirim dari {{label}} ({{quota}}). Beberapa giliran obrolan terakhir dan ringkasannya ikut terbawa; detail yang lebih lama mungkin tidak tersimpan.",
     "quota": "Sisa {{left}}%",

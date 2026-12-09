@@ -31,7 +31,7 @@ describe('settings read catalog independent coverage anchors', () => {
     const layoutPrimitives = ['SettingsSection', 'SettingsCard'];
     for (const primitive of layoutPrimitives) expect(text('renderer/components/ui/settings-rows.tsx'), primitive).toMatch(new RegExp(`export function ${primitive}\\b`));
     const classified = new Set([...Object.values(SETTINGS_READ_CATALOG).flatMap(field => [field.control, ...field.controlAncestors]), ...Object.values(SETTINGS_READ_COLLECTION_CATALOG).map(item => item.control),
-      ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.control), 'HelpAssistantPanel', ...layoutPrimitives]);
+      ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.control), 'HelpAssistantPanel', 'MemoryEntriesPanel', ...layoutPrimitives]);
     expect([...new Set(actualSections)].filter(control => !classified.has(control))).toEqual([]);
   });
   it('has every IM global and native-channel 12-leaf default, and every subagent card key', () => {
@@ -89,7 +89,7 @@ describe('settings read catalog independent coverage anchors', () => {
   });
   it('keeps every published field of the core native interfaces backed by the interface', () => {
     const interfaces = [
-      ['collaboration', 'main/maker-host/collaboration-settings-store.ts', 'CollaborationSettings'],
+      ['collaboration', '../../../packages/maker-shared/src/orcaTeam.ts', 'OrcaCollaborationSettings'],
       ['agentResource', 'main/maker-host/agent-resource-settings-store.ts', 'AgentResourceSettings'],
       ['gitSafety', 'main/maker-host/git-safety-settings-store.ts', 'GitSafetySettings'],
       ['memory', 'main/maker-host/memory-settings-store.ts', 'MemorySettings'],

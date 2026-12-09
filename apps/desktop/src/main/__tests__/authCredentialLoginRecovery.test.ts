@@ -90,6 +90,8 @@ function setup({
     stopColdStartRecovery: () => {},
     coldStartAuthInFlight: null,
     readPersistedAuthSession: () => null,
+    hasPotentiallyPersistedAuthCredentials: () => false,
+    notifyRenderer: () => {},
     accessToken: authenticated ? 'test-only-token' : null,
     getActiveAppSession: () => ({ mode: authenticated ? 'signed-in' : 'signed-out' }),
     isPassiveSharedUserDataInstance: () => passive,

@@ -23,6 +23,7 @@
     "./teammate-project": "./src/teammateProject.ts",
     "./classical-reply": "./src/classicalReply.ts",
     "./brand-identity": "./src/brandIdentity.ts",
+    "./official-community-group": "./src/officialCommunityGroup.ts",
     "./chat-quotes": "./src/chatQuotes.ts",
     "./bot-group-unread-window": "./src/botGroupUnreadWindow.ts",
     "./chat-history": "./src/chatHistory.ts",
@@ -47,6 +48,7 @@
     "./error-redaction": "./src/errorRedaction.ts",
     "./external-link": "./src/externalLink.ts",
     "./expanded-block-memory": "./src/expandedBlockMemory.ts",
+    "./feishu-plugin": "./src/feishuPlugin.ts",
     "./file-browser": "./src/fileBrowser.ts",
     "./file-browser-grid": "./src/fileBrowserGrid.ts",
     "./file-preview": "./src/filePreview.ts",
@@ -144,6 +146,7 @@
     "./plugin-engine-quota": "./src/pluginEngineQuota.ts",
     "./plugin-engine-usage": "./src/pluginEngineUsage.ts",
     "./bot-learning": "./src/botLearning.ts",
+    "./memory-reads": "./src/memoryReads.ts",
     "./botCollaboration": "./src/botCollaboration.ts",
     "./botDirectMessage": "./src/botDirectMessage.ts",
     "./chatConversationList": "./src/chatConversationList.ts",
@@ -183,6 +186,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
+    "@cindy/device-link": "workspace:*",
     "marked": "^16.4.2",
     "parse5": "8.0.1",
     "pinyin-pro": "3.29.5"

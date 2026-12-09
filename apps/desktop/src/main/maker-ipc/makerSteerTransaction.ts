@@ -164,14 +164,35 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
       throw new Error(`[STALE_TURN] Session ${sessionId} changed turns while restoring authorization`);
     }
-    const steerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+    const hasSteerSource = Boolean(
+      so.sourceOrigin || so[FORWARDED_REQUEST_RECEIPT] || so.sourcePlugin || so.sharedTaskAuthor,
+    );
+    const shouldBuildSteerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind) && hasSteerSource;
+    const steerHintSession = sess as Session & {
+      sendToSessionHint?: AgentSendToSessionHint;
+      sendToSessionInitiatorId?: string;
+      readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+    };
+    let steerSendToSessionHint = steerHintSession.sendToSessionHint;
+    if (shouldBuildSteerSourceNote && steerHintSession.readSendToSessionHint) {
+      steerSendToSessionHint = await steerHintSession.readSendToSessionHint();
+      sess = readCurrentSteerSession();
+      if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
+        throw new Error(`[STALE_TURN] Session ${sessionId} changed turns while reading message delivery capability`);
+      }
+    }
+    const steerInitiatorId = steerHintSession.sendToSessionInitiatorId ?? steerHintSession.sendToSessionHint?.initiatorSessionId;
+    if (steerSendToSessionHint && steerInitiatorId && !steerSendToSessionHint.initiatorSessionId) {
+      steerSendToSessionHint = { ...steerSendToSessionHint, initiatorSessionId: steerInitiatorId };
+    }
+    const steerSourceNote = shouldBuildSteerSourceNote
       ? buildWireMessageSourceNote({
           origin: so.sourceOrigin,
           autoReviewUserText: so[FORWARDED_REQUEST_RECEIPT],
           sourcePlugin: so.sourcePlugin,
           sharedTaskAuthor: so.sharedTaskAuthor,
         }, {
-          sendToSession: (sess as Session & { sendToSessionHint?: AgentSendToSessionHint }).sendToSessionHint,
+          sendToSession: steerSendToSessionHint,
         })
       : null;
     const withSteerReplyQuoteNote = steerReplyQuoteNote

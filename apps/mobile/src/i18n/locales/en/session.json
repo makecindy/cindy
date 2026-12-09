@@ -793,6 +793,7 @@
     "taskAlreadyCreated": "This task already exists on the computer. Its saved messages will resume there."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Choose a model with a known context window, or set this model’s window on the task computer and select it again. Then resend your message.",
     "REMOTE_AGENT_GROUP_FULL": "Every account or computer that can run this task has reached its concurrency limit. Wait for a running task to finish, or raise the limit in the provider settings.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Every account or computer that can run this task has reached its concurrency limit. Wait for a running task to finish, or raise the limit in the provider settings.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "This SSH task cannot switch Harness. Choose a model in its current Harness, or create a new SSH task with the Harness you need.",
@@ -1033,6 +1034,8 @@
     "restore": "Restore defaults"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Switch to {{label}} and continue",
+    "pluginSwitchUnavailable": "This computer is no longer available. Try again.",
     "title": "Continue on {{label}}?",
     "body": "To use every account’s quota evenly, send this message from {{label}} ({{quota}}). Context from this chat will carry over. Earlier messages may be condensed, and the full chat history will remain available.",
     "quota": "{{left}}% left",

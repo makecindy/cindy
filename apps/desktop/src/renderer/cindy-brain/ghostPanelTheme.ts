@@ -17,6 +17,7 @@ const GHOST_THEME_TOKENS = [
   '--status-success',
   '--status-bar-accent',
   '--focus-ring',
+  '--focus-ring-soft',
   '--msg-scrollbar',
   '--msg-scrollbar-hover',
   '--motion-fast',

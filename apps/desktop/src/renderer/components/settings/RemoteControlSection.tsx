@@ -10,6 +10,7 @@ import { RelayServicePanel, useSelfHostedRelayState } from './RelayServicePanel'
 import { RemoteDesktopSetting } from './RemoteDesktopSetting';
 import { AiVirtualDisplaySetting } from './AiVirtualDisplaySetting';
 import { RemoteTerminalSetting } from './RemoteTerminalSetting';
+import { RemotePowerControlSetting } from './RemotePowerControlSetting';
 import { SshAccessSetting } from './SshAccessSetting';
 import { useSshDeviceHosts } from './SshDeviceHostRow';
 import { selfDeviceName } from './deviceLabels';
@@ -224,6 +225,7 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
                                   <RemoteDesktopSetting />
                                   <AiVirtualDisplaySetting />
                                   <RemoteTerminalSetting />
+                                  <RemotePowerControlSetting />
                                   <SshAccessSetting
                                     selfName={selfDevice ? selfDeviceName(selfDevice) : undefined}
                                     selfDeviceId={selfDevice?.deviceId}

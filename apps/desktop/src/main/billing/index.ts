@@ -1,5 +1,7 @@
 import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { projectBillingPortalSession } from './projection.js';
 import { BILLING_INVOKE, type BillingSubscriptionPortalResult } from '../../shared/billing.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
@@ -54,6 +56,25 @@ function openExternalWithTimeout(
       finish({ success: false });
     }
   });
+}
+
+export async function openHostBillingPortal(input: {
+  request: () => Promise<unknown>;
+  readOwner: () => HostIpcOwnerStamp | null;
+  admit: () => void;
+  signal: AbortSignal;
+  openExternal: (url: string) => Promise<void>;
+}): Promise<BillingSubscriptionPortalResult> {
+  const owner = input.readOwner();
+  if (!owner?.dataOwnerId) throwIpcError('OWNER_CHANGED', 'Billing account changed');
+  input.signal.throwIfAborted();
+  const session = await input.request();
+  input.signal.throwIfAborted();
+  input.admit();
+  const active = input.readOwner();
+  if (!active || !matchesHostIpcOwnerStamp(owner, active)) throwIpcError('OWNER_CHANGED', 'Billing account changed');
+  const { url } = projectBillingPortalSession(session);
+  return openExternalWithTimeout(input.openExternal, url);
 }
 
 export function createBillingHandlers(

@@ -60,6 +60,17 @@ export const remoteControlSettings = defineSettings({
     sectionKey: 'settings.remoteControl.sections.myDevices',
     aliases: ['remote terminal', 'terminal', 'remote cli', 'shell', 'pty', '远程终端', '终端', '命令行'],
   },
+  remotePowerControl: {
+    id: 'settings.devices.remotePowerControl',
+    isVisible: ({ mode, managedCloudInstance }) => mode === 'cloud' && !managedCloudInstance,
+    tab: 'remote-control',
+    targetId: 'settings-search-settings-devices-remotePowerControl',
+    fallbackTargetId: 'settings-search-target-remote-devices',
+    titleKey: 'settings.devices.remotePowerControl',
+    descriptionKey: 'settings.devices.remotePowerControlHint',
+    sectionKey: 'settings.remoteControl.sections.myDevices',
+    aliases: ['远程休眠', '远程重启', '电源', 'wol', 'wake', 'sleep', 'restart', 'power'],
+  },
   sshAccess: {
     id: 'remoteControl.sshAccess',
     isVisible: ({ mode, platform, managedCloudInstance }) =>
