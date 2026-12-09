@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
-import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
+import { invalidateProviderMetadataContinuity, invokeProviderMetadataContinuity, isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
+import { LIVE_SHARE_CATALOG_REQUEST, isLiveShareCatalogRead } from '../../../shared/controlledModelCatalog';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
@@ -30,6 +31,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
   const dependencies = {
     DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
+    isLiveShareCatalogRead,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShareForExecution: () => null,
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
@@ -196,6 +198,36 @@ it.each(['result', 'throw', 'cross-region'])(
     expect(read).toHaveBeenCalledExactlyOnceWith('share');
   },
 );
+
+it.each(['same-region', 'cross-region'])('reaches the standby instead of a warm owner snapshot (%s)', async region => {
+  invalidateProviderMetadataContinuity();
+  const marked = { ...standbyCatalog, providerContinuity: { stale: false, remainingMs: 60_000 } };
+  const offline = new DeviceLinkError('DEVICE_OFFLINE', 'owner unreachable');
+  const owner = vi.fn<(args: unknown[]) => Promise<InvokeResultPayload>>()
+    .mockResolvedValueOnce({ ok: true, result: marked })
+    .mockRejectedValue(offline);
+  const standby = vi.fn(async () => standbyCatalog);
+  const send = vi.fn((_peer: string, { args }: { args: unknown[] }) => owner(args));
+  const crossRegionInvoke = (peer: string, channel: string, args: unknown[], _timeout: number,
+    options?: { liveProviderMetadata?: true }) => options?.liveProviderMetadata
+    ? owner(args)
+    : invokeProviderMetadataContinuity(peer, channel, args, () => owner(args));
+  const read = loadBackgroundInvoke({
+    getReceivedShares: () => [receivedShare], invokeProviderMetadataContinuity, readShareAvailabilityCatalog: standby,
+    client: { invoke: send }, crossRegionInvoke, isCrossRegionProviderShareTarget: () => region === 'cross-region',
+  });
+  try {
+    await expect(read(sharePeer, 'maker:provider:list', [])).resolves.toMatchObject({ result: { providerContinuity: { stale: false } } });
+    await expect(read(sharePeer, 'maker:agent:status', ['codex'])).rejects.toBe(offline);
+    await expect(read(sharePeer, 'maker:provider:list', [])).resolves.toMatchObject({ result: { providerContinuity: { stale: false } } });
+    expect(standby).not.toHaveBeenCalled();
+    await expect(read(sharePeer, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST])).resolves.toEqual({ ok: true, result: standbyCatalog });
+    expect(owner.mock.calls).toEqual([[[]], [['codex']], [[]]]);
+    expect(standby).toHaveBeenCalledExactlyOnceWith('share');
+  } finally {
+    invalidateProviderMetadataContinuity();
+  }
+});
 
 it.each(['maker:get-capabilities', 'maker:list-available-agents'])(
   'keeps the picker usable after its companion read fails (%s)', async channel => {

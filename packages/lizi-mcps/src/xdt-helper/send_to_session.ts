@@ -63,7 +63,7 @@ export type SendToSessionCallback = (params: {
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string | null;
-    },
+    } & ReplyAccessReceipt,
     | "REMOTE_UNSUPPORTED"
     | "REMOTE_DEVICE_OFFLINE"
     | "REMOTE_DISABLED"
@@ -85,8 +85,15 @@ export type SendToSessionCallback = (params: {
     | "HOST_NOT_READY"
     | "TASK_MOVED"
     | "TASK_MOVING"
-  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt }
+  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
 >;
+
+export type ReplyAccessBlock = 'remote-control' | 'controller-revoked';
+
+export interface ReplyAccessReceipt {
+  replyAccess?: ReplyAccessBlock;
+  replyAccessPrompt?: true;
+}
 
 export type SendToRemoteSessionCallback = (params: {
   deviceId: string;
@@ -103,8 +110,28 @@ export type SendToRemoteSessionCallback = (params: {
       targetLastUserSendAt: string | null;
     },
     string
-  > & { movedTo?: TaskMovedReceipt }
+  > & { movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
 >;
+
+function failedReplyAccessFields(receipt: ReplyAccessReceipt & { movedTo?: TaskMovedReceipt }, fallbackDeviceId?: string): Record<string, unknown> {
+  if (!receipt.replyAccess) return {};
+  const deviceId = receipt.movedTo ? parseQualifiedSessionId(receipt.movedTo.targetSessionId)?.deviceId : fallbackDeviceId;
+  return { ...(deviceId && deviceId !== 'local' ? { target_device_id: deviceId } : {}), ...replyAccessFields(receipt, false) };
+}
+
+function replyAccessFields(receipt: ReplyAccessReceipt, delivered: boolean): Record<string, unknown> {
+  if (!receipt.replyAccess) return {};
+  const reason = receipt.replyAccess === 'remote-control'
+    ? '本机没有允许其他电脑控制'
+    : '本机已撤销这台电脑的控制权限';
+  return {
+    reply_access: receipt.replyAccess === 'remote-control' ? 'remote_control_off' : 'controller_revoked',
+    ...(receipt.replyAccessPrompt ? { reply_access_prompt: true } : {}),
+    reply_access_note: delivered
+      ? `${reason}，对方任务不能把回复发回这里。用户可以在这条结果下方的提示里允许；在此之前需要结果时，用 get_chat_history 读取对方任务。`
+      : `${reason}，而对方电脑的版本需要回连本机才能接收，消息没有发出。告诉用户可以在这条结果下方的提示里允许，或更新对方电脑后重试；不要自行重试。`,
+  };
+}
 
 export function parseQualifiedSessionId(
   value: string | undefined,
@@ -504,7 +531,10 @@ export function registerSendToSessionTool(
           dispatcherSessionId: ctx.sessionId,
           ...(silent === true ? { silent: true } : {}),
         });
-        if (!remote.ok) return errorPayload(remote.errorCode, remote.message, movedFields(remote.movedTo, failedDelivery(remote.errorCode)));
+        if (!remote.ok) return errorPayload(remote.errorCode, remote.message, {
+          ...movedFields(remote.movedTo, failedDelivery(remote.errorCode)),
+          ...failedReplyAccessFields(remote, qualified.deviceId),
+        });
         const qualifiedId = remote.movedTo?.targetSessionId ?? `${qualified.deviceId}::${qualified.sessionId}`;
         const targetDeviceId = parseQualifiedSessionId(qualifiedId)?.deviceId;
         return okPayload({
@@ -518,6 +548,7 @@ export function registerSendToSessionTool(
           ...(remote.wakeKind === "queued" ? { note: queuedNote + remoteQueueCheck } : {}),
           target_title: remote.targetTitle,
           target_last_user_send_at: remote.targetLastUserSendAt,
+          ...replyAccessFields(remote, true),
         });
       }
       const result = await deps.sendToSession({
@@ -555,6 +586,7 @@ export function registerSendToSessionTool(
             ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
           } : {}),
           ...movedFields(result.movedTo, failedDelivery(result.errorCode)),
+          ...failedReplyAccessFields(result, device),
         });
       }
 
@@ -612,6 +644,7 @@ export function registerSendToSessionTool(
         ...(result.fastMode !== undefined ? { fast_mode: result.fastMode } : {}),
         ...(result.providerId !== undefined ? { provider_id: result.providerId } : {}),
         ...(result.modelGroup ? { model_group: result.modelGroup } : {}),
+        ...replyAccessFields(result, true),
       });
     },
   });

@@ -2,6 +2,7 @@ import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
 import { clearIssueConfirmDraft } from './interactionDraftStore';
 import {
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
   askQuestionOptions,
   matchSpokenAskOptionIndices,
@@ -792,6 +793,7 @@ function InteractionItem({
   if (kind === 'permission') {
     return (
       <PermissionCard
+        allowTrustShare={!isSharedTaskPeer(deviceId) && !isScopedPeer(deviceId)}
         pinActions={pinPermissionActions}
         key={readRequestId(item)}
         busy={busy}
@@ -914,6 +916,7 @@ function InteractionItem({
 }
 
 function PermissionCard({
+  allowTrustShare = true,
   onError,
   busy,
   item,
@@ -921,6 +924,7 @@ function PermissionCard({
   pinActions,
   touchLayout,
 }: {
+  allowTrustShare?: boolean;
   onError(message: string | null): void;
   busy: boolean;
   item: PendingInteraction;
@@ -941,8 +945,9 @@ function PermissionCard({
   const hung = useContext(CompanionHungContext);
   const suggestions = sessionScopedPermissionSuggestions(item.request.suggestions);
   const requestId = readRequestId(item);
-  const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | null>(null);
+  const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | 'trust-share' | null>(null);
   const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
+  const sharedProviderTrust = allowTrustShare && !isPluginInstall ? presentation.sharedProviderTrust ?? null : null;
   const installInput = isPluginInstall
     ? item.request.input as { operation?: unknown; origin?: unknown; source?: unknown; originSourceChanged?: unknown } | null : null;
   const isFirstInstall = installInput?.operation === 'install';
@@ -960,10 +965,11 @@ function PermissionCard({
   const installSummary = isPluginInstall && !showInstallDetails;
   const permissionState = buildMobilePermissionCardState({ armedDecision, presentation });
   const requestDecision = (
-    action: 'allow-once' | 'always-allow',
+    action: 'allow-once' | 'always-allow' | 'trust-share',
     decision: Record<string, unknown>,
   ) => {
-    if (permissionState.isHighRisk && armedDecision !== action) {
+    const needsTwoTap = action === 'trust-share' || permissionState.isHighRisk;
+    if (needsTwoTap && armedDecision !== action) {
       setArmedDecision(action);
       return;
     }
@@ -1040,7 +1046,7 @@ function PermissionCard({
       </Text> : null}
       {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
         input={displayRequest.input}
-        armed={!!armedDecision}
+        armed={armedDecision === 'allow-once' || armedDecision === 'always-allow'}
         presentation={presentation}
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
@@ -1058,6 +1064,42 @@ function PermissionCard({
         <Text style={styles.body} testID="interaction.permission.installSourceUnverified">
           {t('interaction.permission.installSourceUnverified')}
         </Text>
+      ) : null}
+      {sharedProviderTrust ? (
+        <View style={styles.permissionTrustBox} testID="interaction.permission.trustShareBox">
+          <View style={styles.permissionTrustCopy}>
+            <Text style={styles.permissionTrustTitle}>
+              {sharedProviderTrust.providerLabel
+                ? t('interaction.permission.trustShareTitleWithProvider', {
+                    name: sharedProviderTrust.ownerName,
+                    provider: sharedProviderTrust.providerLabel,
+                  })
+                : t('interaction.permission.trustShareTitle', {
+                    name: sharedProviderTrust.ownerName,
+                  })}
+            </Text>
+            <Text style={styles.permissionTrustBody}>
+              {t('interaction.permission.trustShareScope')}
+            </Text>
+          </View>
+          <ResolveButton
+            accessibilityLabel={t('interaction.permission.trustShareAccessibility', {
+              name: sharedProviderTrust.ownerName,
+            })}
+            armed={armedDecision === 'trust-share'}
+            busy={busy}
+            confirmLabel={t('interaction.permission.trustShareConfirm')}
+            label={t('interaction.permission.trustShareAction')}
+            onPress={() => requestDecision(
+              'trust-share',
+              buildPermissionDecision('allow', { permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE] }),
+            )}
+            requestId={requestId}
+            touchStyle={styles.permissionTrustButton}
+            testID="interaction.permission.trustShareButton"
+            variant="secondary"
+          />
+        </View>
       ) : null}
       {isFirstInstall && <InteractionTouchButton
         accessibilityLabel={t(showInstallDetails ? 'interaction.panel.collapse' : 'interaction.companion.details')} expanded={showInstallDetails}
@@ -3144,6 +3186,33 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
   },
+  permissionTrustBox: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.container,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  permissionTrustCopy: {
+    gap: 2,
+  },
+  permissionTrustTitle: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
+  permissionTrustBody: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
+  permissionTrustButton: {
+    minHeight: 36,
+    width: '100%',
+  },
   permissionCodeBlock: {
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,
@@ -3643,6 +3712,7 @@ const makeCompanionStyles = (colors: ThemeColors) => {
     primaryText: { ...base.primaryText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, textAlign: 'center' as const },
     secondaryText: { ...base.secondaryText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, textAlign: 'center' as const },
     permissionRiskRow: { ...base.permissionRiskRow, borderRadius: radius.control },
+    permissionTrustBox: { ...base.permissionTrustBox, borderRadius: radius.control },
     optionList: { ...base.optionList, borderRadius: radius.control },
     inlineInput: { ...base.inlineInput, borderRadius: radius.control },
     planEditor: { ...base.planEditor, borderRadius: radius.control },

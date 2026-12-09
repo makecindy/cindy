@@ -43,6 +43,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
 - **Screenshot (Global)** — macOS: ⌃⇧A; Windows / Linux: Alt+Shift+A
+- **Open privacy screen (Global)** — macOS 14+: ⌃⇧L (see below)
 - **Close tab or window** — Mod+W (system default, read-only; closes the active right-panel tab when focused there, otherwise closes the window on macOS)
 - **Zoom in / Zoom out / Reset zoom** — Windows / Linux: Ctrl+= / Ctrl+- / Ctrl+0
 - Optional (unset by default): **Switch split pane**, **Open browser tab**
@@ -72,3 +73,11 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Xbox controller**, **PlayStation controller** (DualSense / DualShock), **Switch controller** (Switch Pro / Joy-Con), and **Generic controller** — scroll, talk, send, and switch tasks with a gamepad over USB or Bluetooth.
   - Turn on **Enable**; Cindy only listens while it's in the foreground.
   - Click a control to assign an action (a command, a skill, or **Voice input** — hold to talk, release to stop). A stick can **Scroll conversation** or use **Custom directions**. **Reset mapping** restores the defaults.
+
+**Open privacy screen (macOS 14+):**
+
+- **Open privacy screen** (default **Control+Shift+L**) works even when Cindy is in the background. About 3 seconds after you press it, the privacy screen covers every display so AI can keep working while you're away.
+- It stays up until someone at the computer presses a key or clicks. That locks the Mac right away; unlock with Touch ID or your password. Pressing the shortcut again counts as input too.
+- It doesn't turn on **Use privacy screen instead of locking** or change its wait time, and it has no two-minute limit like **Try it now**.
+- It needs the same Accessibility permission as the automatic privacy screen. Without it, nothing is covered and Cindy tells you why.
+- Change or clear it in **Settings > Keyboard Shortcuts**. If you've already given the default combination to another shortcut or to voice input, it gives way and stays unassigned until you choose a combination.

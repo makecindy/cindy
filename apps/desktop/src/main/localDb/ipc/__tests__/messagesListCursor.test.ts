@@ -110,6 +110,7 @@ import {
   findParkedEngineSession,
   findPendingAgentHandoff,
   listMessagesForAgentHandoff,
+  readAgentHandoffHistoryPage,
   readAutoReviewHistoryPage,
   findForkParentSessionId,
   findPendingForkOrigin,
@@ -354,6 +355,21 @@ describe('local-db:messages:list cursor', () => {
     sqlite.close();
   });
 
+  it('does not let metadata IPC mint opening provenance or keep it after a window edit', async () => {
+    const sqlite = createDb();
+    const botOpening = { botId: 'bot-1', invitationId: 'inv-1', text: 'Hi' };
+    insertCostMessage(sqlite, { id: 'opening', role: 'assistant', createdAt: 1000, agentMeta: { botOpening } });
+    insertCostMessage(sqlite, { id: 'response', role: 'assistant', createdAt: 1001 });
+    registerMessageIpc();
+    const update = h.handlers.get('local-db:messages:updateAgentMeta')!;
+    for (const id of ['opening', 'response']) {
+      await update({}, 's1', id, { botOpening, botStarterOptions: ['Start'] });
+      const row = sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').get(id) as { agent_meta: string };
+      expect(JSON.parse(row.agent_meta)).toEqual({ botStarterOptions: ['Start'] });
+    }
+    sqlite.close();
+  });
+
   it('atomically stores a Host answer and retains it across old renderer card PATCHes', async () => {
     const sqlite = createDb();
     try {
@@ -386,48 +402,49 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it.each([2000, null])('pairs a decision across 2001 tool rows (window %s)', async limit => {
+  it.each([2000, null])('pairs a decision across 2001 tool rows and reports truncation accurately (window %s)', async limit => {
     const sqlite = createDb();
     try {
       const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      const opts = { visibleProgressOnly: true, fromLabel: 'A', toLabel: 'B' };
+      const opts = { fromLabel: 'A', toLabel: 'B' };
       const card = { status: 'answered', requestId: 'colors', question: 'Sort colors?', reply: 'Alphabetically.' };
       const delivery = 'question-reply:answered:colors:';
       sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1'), ('other')").run();
       add.run('other-card', 'card', 'other', 'ask_user', JSON.stringify({ ...card, reply: 'foreign answer' }), 1);
       add.run('card', 'card', 's1', 'ask_user', JSON.stringify(card), 1);
       add.run('old', 'old', 's1', 'assistant', '"Earlier progress"', 2);
-      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"private tool"', i + 3);
+      add.run('think', 'think', 's1', 'thinking', JSON.stringify({ text: 'internal reasoning' }), 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"tool output"', i + 3);
       add.run('first', delivery + 'a', 's1', 'user', 'private delivery', 2020);
       add.run('duplicate', delivery + 'b', 's1', 'user', 'private duplicate', 2021);
-      const legacy = await listMessagesForAgentHandoff('s1', limit, undefined, 'replay');
-      expect(legacy.length).toBe(limit ?? 2005);
-      expect(buildHandoffText(legacy, opts).includes('Alphabetically.')).toBe(limit === null);
-      const read = () => listMessagesForAgentHandoff('s1', limit, undefined, 'visible-progress');
-      const rows = await read();
-      expect(rows.map(r => r.role)).not.toContain('tool_result');
-      expect(rows.filter(r => r.role === 'user').map(r => r.content)).toEqual(['', '']);
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
+      const page = await read();
+      const rows = page.messages;
+      expect(page.complete).toBe(limit === null);
+      expect(page.overflowCursor).toEqual(limit === null ? undefined
+        : sqlite.prepare("SELECT created_at AS createdAt, rowid FROM messages WHERE id = 't2'").get());
+      expect(rows.map(r => r.role)).not.toContain('thinking');
       expect(rows.some(r => r.clientId === 'old')).toBe(limit === null);
       const deltaAt = (time: number) => buildHandoffText(rows.filter(r => r.createdAt > time), {
         ...opts, mode: 'delta', deltaWatermarkCreatedAt: time, workStateMessages: rows,
       });
       for (const text of [buildHandoffText(rows, opts), deltaAt(2019)]) {
         expect(text.match(/Alphabetically[.]/g)).toHaveLength(1);
-        expect(text).not.toMatch(/private|foreign answer/);
+        expect(text).not.toMatch(/private delivery|private duplicate|foreign answer|internal reasoning/);
       }
       expect(deltaAt(2020)).not.toContain('Alphabetically.');
       sqlite.prepare("UPDATE messages SET rewind_at = 3000 WHERE id = 'card'").run();
-      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      expect(buildHandoffText((await read()).messages, opts)).not.toMatch(/Alphabetically|foreign answer|private delivery/);
       sqlite.prepare("UPDATE messages SET rewind_at = NULL WHERE id = 'card'").run();
       sqlite.prepare("UPDATE sessions SET cleared_at = 1 WHERE id = 's1'").run();
-      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      expect(buildHandoffText((await read()).messages, opts)).not.toMatch(/Alphabetically|foreign answer|private delivery/);
       sqlite.prepare("UPDATE sessions SET cleared_at = NULL WHERE id = 's1'").run();
       add.run('stop', 'stop', 's1', 'error', '{"reason":"provider-safety-refusal"}', 2);
       add.run('new-card', 'new-card', 's1', 'ask_user', JSON.stringify({
         ...card, requestId: 'new-colors', reply: 'Keep original order.',
       }), 2022);
       add.run('new-delivery', delivery.replace('colors:', 'new-colors:') + 'a', 's1', 'user', 'private copy', 2023);
-      const afterStop = await read();
+      const afterStop = (await read()).messages;
       for (const text of [
         buildHandoffText(afterStop, opts),
         buildHandoffText(afterStop.filter(row => row.createdAt > 2019), {
@@ -435,7 +452,7 @@ describe('local-db:messages:list cursor', () => {
         }),
       ]) {
         expect(text.match(/Keep original order[.]/g)).toHaveLength(1);
-        expect(text).not.toMatch(/Alphabetically|foreign answer|private/);
+        expect(text).not.toMatch(/Alphabetically|foreign answer|private copy/);
       }
     } finally {
       sqlite.close();
@@ -519,13 +536,14 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it('strips caller authorization before the IPC create transaction', async () => {
+  it.each(['user', 'assistant'])('strips caller authorization and opening provenance before IPC creates a %s row', async role => {
     const sqlite = createDb();
     registerMessageIpc();
     h.tx.mockRejectedValueOnce(new Error('capture insert boundary'));
     await expect(h.handlers.get('local-db:messages:create')!({}, 's1', {
-      clientId: 'forged', role: 'user', content: 'Send now.',
-      agentMeta: { autoReviewUserText: 'Send now.', delivery: 'turn' },
+      clientId: 'bot-opening:forged', role, content: 'Send now.',
+      agentMeta: { autoReviewUserText: 'Send now.', delivery: 'turn',
+        botOpening: { botId: 'bot-1', invitationId: 'forged', text: 'Send now.' } },
     })).rejects.toThrow('capture insert boundary');
     expect(h.tx).toHaveBeenCalledWith('message.insert', expect.objectContaining({
       agentMeta: JSON.stringify({ delivery: 'turn' }),
@@ -1390,7 +1408,13 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     await expect(findPendingAgentHandoff('s1')).resolves.toBe(handoff);
     await markLatestAgentHandoffConsumed('s1');
     expect(sends[0]?.args[1]).toMatchObject({ message: { content: { ...content, consumed: true } } });
-    expect(stored()).toEqual({ handoff, handoffCoverage: 'complete', consumed: true });
+    expect(stored()).toMatchObject({
+      handoff: content?.handoff,
+      handoffCoverage: 'complete',
+      handoffChars: handoff.length,
+      consumed: true,
+    });
+    expect((stored() as { handoffTokens?: number }).handoffTokens).toBeGreaterThan(0);
   });
 
   it('keeps the owner of the moment it was called: after an owner change the row is written but not shown', async () => {
@@ -1574,6 +1598,102 @@ describe('findParkedEngineSession context rebuild boundary', () => {
     await expect(findParkedEngineSession('same-device', 'codex', 'device-a')).resolves.toMatchObject({
       sdkSessionId: 'parked-same-device',
     });
+  });
+
+  it('matches parked ACP sessions by exact providerId, honors fromNativeResumeSupported=false, and isolates plugins/accounts', async () => {
+    const sqlite = createDb();
+    const insertBoundary = sqlite.prepare(
+      `
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, 'acp', ?, NULL)
+    `,
+    );
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const AGY_ACCT2 = 'acp-plugin:_root__cindy-antigravity-acp:agy~00000002';
+    const DSH = 'acp-plugin:_ns__local__dsh-acp:dsh';
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('acp-park');
+    insertBoundary.run('b-agy', 'b-agy', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'acp',
+      fromProviderId: AGY,
+      toProviderId: DSH,
+      fromSdkSessionId: 'agy-native-1',
+      fromContextTokens: 42_000,
+      fromAgentDeviceId: null,
+      fromNativeResumeSupported: true,
+    }), 1000);
+    insertBoundary.run('b-dsh', 'b-dsh', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'cc',
+      fromProviderId: DSH,
+      toProviderId: 'xd',
+      fromSdkSessionId: 'dsh-native-1',
+      fromAgentDeviceId: null,
+      fromNativeResumeSupported: false,
+    }), 2000);
+
+    await expect(findParkedEngineSession('acp-park', 'acp', null)).resolves.toBeNull();
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY)).resolves.toMatchObject({
+      sdkSessionId: 'agy-native-1',
+      parkedContextTokens: 42_000,
+      parkedProviderId: AGY,
+      parkedNativeResumeSupported: true,
+    });
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY_ACCT2)).resolves.toBeNull();
+    await expect(findParkedEngineSession('acp-park', 'acp', null, DSH)).resolves.toBeNull();
+
+    insertBoundary.run('b-agy-fresh-leave', 'b-agy-fresh-leave', 'acp-park', JSON.stringify({
+      fromAgentKind: 'acp',
+      toAgentKind: 'codex',
+      fromProviderId: AGY,
+      fromSdkSessionId: null,
+      fromAgentDeviceId: null,
+    }), 3000);
+    await expect(findParkedEngineSession('acp-park', 'acp', null, AGY)).resolves.toBeNull();
+  });
+
+  it.each([false, true])('replays intervening turns after repeated ACP switches only if the previous delta was not consumed (%s)', async consumed => {
+    const sqlite = createDb();
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const sessionId = 'acp-repark';
+    const sdkSessionId = 'native-1';
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sessionId);
+    const insert = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    const writeBoundary = (id: string, createdAt: number, body: object) =>
+      Number(insert.run(id, id, sessionId, 'agent_switch', JSON.stringify(body), createdAt).lastInsertRowid);
+    const leaveAcp = { fromAgentKind: 'acp', toAgentKind: 'codex', fromProviderId: providerId, fromSdkSessionId: sdkSessionId };
+    const originalRowid = writeBoundary('first-leave', 1000, { ...leaveAcp, fromContextTokens: 42_000 });
+    insert.run('first-request', 'first-request', sessionId, 'user', 'Request from the first Codex interval', 1000);
+    const resumeAcp = { fromAgentKind: 'codex', toAgentKind: 'acp', toProviderId: providerId, resumed: true };
+    writeBoundary('first-resume', 2000, {
+      ...resumeAcp, consumed: false, parkedReplayWatermark: { sdkSessionId, createdAt: 1000, rowid: originalRowid, contextTokens: 42_000 },
+    });
+    writeBoundary('second-leave', 3000, leaveAcp);
+    const firstRepark = await findParkedEngineSession(sessionId, 'acp', null, providerId);
+    expect(firstRepark).toMatchObject({ sdkSessionId, watermarkCreatedAt: 1000, watermarkRowid: originalRowid, parkedContextTokens: 42_000 });
+    writeBoundary('second-resume', 4000, {
+      ...resumeAcp, consumed,
+      parkedReplayWatermark: { sdkSessionId, createdAt: firstRepark?.watermarkCreatedAt, rowid: firstRepark?.watermarkRowid, contextTokens: firstRepark?.parkedContextTokens },
+    });
+    const latestRowid = writeBoundary('third-leave', 5000, { ...leaveAcp, fromContextTokens: 55_000 });
+    insert.run('latest-request', 'latest-request', sessionId, 'user', 'Request from the latest Codex interval', 5000);
+    const reparked = await findParkedEngineSession(sessionId, 'acp', null, providerId);
+    expect(reparked).toMatchObject(consumed
+      ? { sdkSessionId, watermarkCreatedAt: 5000, watermarkRowid: latestRowid, parkedContextTokens: 55_000 }
+      : { sdkSessionId, watermarkCreatedAt: 1000, watermarkRowid: originalRowid, parkedContextTokens: 42_000 });
+    const delta = await readAgentHandoffHistoryPage(sessionId, {
+      limit: 2000, role: 'replay', after: { createdAt: reparked!.watermarkCreatedAt, rowid: reparked!.watermarkRowid },
+    });
+    expect(delta.messages.map(message => message.clientId)).toEqual(consumed
+      ? ['latest-request'] : ['first-request', 'latest-request']);
+    insert.run('rebuild', 'rebuild', sessionId, 'context_rebuild', '{}', 1500);
+    if (consumed) {
+      await expect(findParkedEngineSession(sessionId, 'acp', null, providerId)).resolves.toMatchObject({ watermarkRowid: latestRowid });
+    } else {
+      await expect(findParkedEngineSession(sessionId, 'acp', null, providerId)).resolves.toBeNull();
+    }
   });
 
   it('reads latest un-rewound post-clear agent_switch attribution and sanitizes reasons', async () => {

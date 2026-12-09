@@ -364,7 +364,7 @@ describe("DingTalkIM", () => {
 
         const text = "## Summary\n\n- **First**\n- Second";
         await im.commitFinal({ userId, text, terminal: "done" });
-        const markdown = { title: "Cindy", text };
+        const markdown = { title: "Summary", text };
         const sent = fetcher.mock.calls.map(([url, init]) => [
           url, JSON.parse(String(init?.body)),
         ]);

@@ -1642,6 +1642,20 @@ describe('agent task terminal persistence', () => {
     },
   );
 
+  it('persists observed Pi thinking changes once on the parent tool row', async () => {
+    const persistId = onToolUseEvent(SESSION, { toolUseId: 'pi-1', toolName: 'subagent', input: {} }, null);
+    const progress = { provider: 'pi', taskId: 'pi-1', status: 'running', observedThinking: 'low' };
+    expect(onAgentTaskUpdateEvent(SESSION, progress)).toBe(true);
+    expect(onAgentTaskUpdateEvent(SESSION, progress)).toBe(false);
+    await flushWrites();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledExactlyOnceWith(
+      SESSION, persistId, { observedThinking: 'low' },
+    );
+    onAgentTaskUpdateEvent(SESSION, { ...progress, observedThinking: null });
+    await flushWrites();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenLastCalledWith(SESSION, persistId, { observedThinking: null });
+  });
+
   it('does not persist running progress updates', async () => {
     onToolUseEvent(
       SESSION,

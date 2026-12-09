@@ -21,12 +21,14 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle, Effort, StartSessionOptions } from '@cindy/maker-core';
+import type { AgentEvent, AgentSessionHandle, Effort, PluginEngineBriefingSkill, StartSessionOptions } from '@cindy/maker-core';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupResourcesReleasedError,
   AgentStartupStoppedError,
   createAcpMcpResultBackfiller,
+  expandPluginEngineSkillInvocation,
+  isolatedBotProfile,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
 import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -34,7 +36,11 @@ import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcont
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  type SharedProviderCredentialTrustInfo,
+} from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
 import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
@@ -152,6 +158,7 @@ export interface StartRemoteAgentDeps {
   collectProjectFiles(workingDir: string): Promise<RemoteAgentWireFile[]>;
   collectAncestorFiles?(workingDir: string): Promise<RemoteAgentWireAncestorFile[]>;
   collectAncestorMarkers?(workingDir: string): Promise<RemoteAgentWireAncestorMarkers>;
+  listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   collectPersonal?(kind: RemoteAgentKind, projectFiles: readonly RemoteAgentWireFile[], agent?: {
     managedSkillDigests?: Readonly<Record<string, string>>;
   }): Promise<{
@@ -172,9 +179,11 @@ export interface StartRemoteAgentDeps {
   onRemotePluginEngineReset?(sessionId: string): void;
   webFetch?: GuardedFetch;
   credentialConsent?: {
-    description: string;
+    description: string | ((ownerName?: string) => string);
     grant?: CredentialGrantRecord;
     skip?: () => boolean;
+    trustInfo?: () => SharedProviderCredentialTrustInfo | null;
+    trust?: () => Promise<void>;
   };
   mapEvent?: (kind: RemoteAgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
   codexPath?: () => string | undefined;
@@ -269,11 +278,26 @@ export function shadowAliases(
 
 const sharedGitCredentials = new GitCredentialHistory();
 
-export function credentialConfirmation(action: ExecutorAction, description: string): LocalConfirmation {
+export function credentialConfirmation(
+  action: ExecutorAction,
+  description: string,
+  trust?: { info: SharedProviderCredentialTrustInfo; onTrustShare: () => Promise<void> },
+): LocalConfirmation {
   return confirmationFor(action, {
     description,
-    metadata: { hostOwnedConfirmation: 'shared_provider_credential' },
-    suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    metadata: {
+      hostOwnedConfirmation: 'shared_provider_credential',
+      ...(trust
+        ? {
+            sharedProviderOwnerName: trust.info.ownerName,
+            ...(trust.info.providerLabel ? { sharedProviderLabel: trust.info.providerLabel } : {}),
+          }
+        : {}),
+    },
+    suggestions: trust
+      ? [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE]
+      : [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    ...(trust ? { onTrustShare: trust.onTrustShare } : {}),
   });
 }
 
@@ -527,10 +551,25 @@ async function prepareAndStartRemoteAgentSession(
     },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
-    confirm: async (action, signal, credential) =>
-      controller?.confirm(credentialConsent && credential
-        ? credentialConfirmation(action, credentialConsent.description)
-        : approvalConfirmation(action), signal) ?? false,
+    confirm: async (action, signal, credential) => {
+      if (credentialConsent && credential) {
+        const trustInfo = credentialConsent.trustInfo?.() ?? null;
+        const description = typeof credentialConsent.description === 'function'
+          ? credentialConsent.description(trustInfo?.ownerName)
+          : credentialConsent.description;
+        return controller?.confirm(
+          credentialConfirmation(
+            action,
+            description,
+            trustInfo && credentialConsent.trust
+              ? { info: trustInfo, onTrustShare: credentialConsent.trust }
+              : undefined,
+          ),
+          signal,
+        ) ?? false;
+      }
+      return controller?.confirm(approvalConfirmation(action), signal) ?? false;
+    },
     ...(credentialConsent
       ? {
           gitCredentials: sharedGitCredentials,
@@ -603,6 +642,7 @@ async function prepareAndStartRemoteAgentSession(
   let lastStarted: RemoteStartedInfo | null = null;
 
   let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
+  let remoteSupportsHostedSkills = false;
   let managedAliasFroms = new Set<string>();
   let managedSkillOverlays: ManagedSkillOverlay[] = [];
   let active: RemoteAgentRunClient | null = null;
@@ -1214,6 +1254,7 @@ async function prepareAndStartRemoteAgentSession(
       }
       deps.pool?.noteMaxRuns(caps.maxRuns);
       deps.pool?.noteIdleReclaimMinutes(caps.idleReclaimMinutes);
+      remoteSupportsHostedSkills = caps.pluginEngineHostedSkills === true;
       await timing.measure('connection-slot', async () => deps.pool?.beforeOpen(member));
       requireOpen();
       const reporting = caps.companyTokenReporting === true && companyExecutionReporting()?.available() === true;
@@ -1453,6 +1494,18 @@ async function prepareAndStartRemoteAgentSession(
               },
             };
           },
+          ...(!opts.reviewMode && !hostToolsOnly && !isolatedBotProfile(opts.botRuntimeProfile) && deps.listPluginEngineSkills
+            ? {
+                expandSlashInvocation: async (text: string) => {
+                  if (remoteSupportsHostedSkills) return null;
+                  return expandPluginEngineSkillInvocation(
+                    text,
+                    () => deps.listPluginEngineSkills!({ workingDir: opts.workingDir }),
+                    (message) => deps.log?.warn('remote agent: plugin-engine Skill invocation left unexpanded', { message }),
+                  );
+                },
+              }
+            : {}),
         } : {}),
         onInvalidResumeSession: opts.onInvalidResumeSession,
         mapEvent: pluginEngine

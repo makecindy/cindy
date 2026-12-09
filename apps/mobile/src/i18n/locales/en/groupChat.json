@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Hidden group chats",
+    "empty": "No hidden group chats",
+    "restore": "Unhide",
+    "loading": "Loading…",
+    "conflict": "The group’s visibility changed. Try again."
+  },
   "assistant": {
     "actingFor": "{{name}} · for {{person}}"
   },
@@ -204,7 +211,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of a download failure and the attachment limit. Resend the attachments needed for this request.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connect your Cindy so Cindy can work for you (none of your computers has Cindy online right now).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "Choose the computer that should handle this request for {{name}}.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t open the project read-only. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer."
     }
   },
   "plan": {
@@ -649,6 +657,8 @@
     "nickname": "My name in this group",
     "nicknameHint": "Only shown here. Leave empty to use your profile name.",
     "groupAvatarHint": "Only shown in this group. Your account and other groups stay unchanged. Reset to use your account avatar.",
+    "changeGroupPicture": "Change group photo",
+    "resetGroupPicture": "Show members' photos",
     "companionTitle": "{{name}} in this group",
     "accessQuestion": "How can other members use {{name}}?",
     "accessNoneTitle": "Only you",
@@ -678,6 +688,7 @@
     "changeAvatar": "Change your group photo",
     "resetAvatar": "Use default photo",
     "avatarFailed": "Couldn't change your group photo. Try again.",
+    "groupPictureFailed": "Couldn't change the group photo. Try again.",
     "inviteLinkNote": "Send the link to a friend. They join after confirming.",
     "publicAddressHint": "This is the group's public link. Every member shares the same one.",
     "copy": "Copy",
@@ -749,5 +760,14 @@
     "unknownMember": "Member",
     "you": "You",
     "formerMember": "Former member"
+  },
+  "failureHint": {
+    "title": "Buddy failed to reply",
+    "one": "{{name}} couldn’t reply",
+    "oneAnonymous": "Buddy couldn’t reply",
+    "many_one": "{{count}} failed reply",
+    "many_other": "{{count}} failed replies",
+    "inlineMany": "{{names}} and {{count}} buddies failed to reply",
+    "dismissAll": "Clear all"
   }
 }

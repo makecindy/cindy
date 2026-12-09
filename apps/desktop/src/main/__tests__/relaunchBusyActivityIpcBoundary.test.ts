@@ -190,6 +190,15 @@ describe('readRelaunchBackgroundActivity', () => {
       reasons: ['background-bash'],
     });
   });
+
+  it('prefers anyNonResumableSchedulerRunRunning so resumable scheduled turns do not count as background work', async () => {
+    registerRelaunchBusyActivityIpc(() => ({
+      ...countingSources(true)(),
+      anySchedulerRunRunning: async () => true,
+      anyNonResumableSchedulerRunRunning: async () => false,
+    }));
+    await expect(readRelaunchBackgroundActivity()).resolves.toEqual({ busy: false, reasons: [] });
+  });
 });
 
 
@@ -303,6 +312,35 @@ describe('relaunch blocking summary', () => {
       companionNames: [],
     });
     expect(h.turnReads).toBe(0);
+  });
+
+  it('reports a non-resumable scheduled run alongside active turns without flagging resumable scheduled turns', async () => {
+    registerRelaunchBusyActivityIpc(sources({
+      anySessionInTurn: () => true,
+      anySchedulerRunRunning: async () => true,
+      anyNonResumableSchedulerRunRunning: async () => true,
+    }), {
+      describeTurns: async () => ({ companions: [], conversation: true }),
+    });
+    const handler = h.handlers.get(RELAUNCH_BLOCKING_SUMMARY_CHANNEL)!;
+    await expect(handler(fakeEvent)).resolves.toEqual({
+      busy: true,
+      categories: ['conversation', 'scheduled-task'],
+      companionNames: [],
+    });
+
+    registerRelaunchBusyActivityIpc(sources({
+      anySessionInTurn: () => true,
+      anySchedulerRunRunning: async () => true,
+      anyNonResumableSchedulerRunRunning: async () => false,
+    }), {
+      describeTurns: async () => ({ companions: [], conversation: true }),
+    });
+    await expect(h.handlers.get(RELAUNCH_BLOCKING_SUMMARY_CHANNEL)!(fakeEvent)).resolves.toEqual({
+      busy: true,
+      categories: ['conversation'],
+      companionNames: [],
+    });
   });
 
   it('drops unsafe names and keeps only the teammate category', async () => {
