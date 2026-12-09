@@ -15493,6 +15493,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客端之下，同伴私談話題不可用。",
       "newReply": "有新答",
       "you": "君",
       "rootNotLoaded": "原訊不在已載之錄中",

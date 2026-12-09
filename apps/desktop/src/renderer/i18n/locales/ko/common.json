@@ -15493,6 +15493,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "클라이언트 모드에서는 동반자와의 개인 채팅에서 주제를 사용할 수 없습니다.",
       "newReply": "새 답장",
       "you": "나",
       "rootNotLoaded": "원본 메시지가 불러온 기록에 없습니다",

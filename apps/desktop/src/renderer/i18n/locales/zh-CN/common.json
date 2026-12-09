@@ -15493,6 +15493,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客户端模式下无法使用伙伴私聊话题。",
       "newReply": "有新回复",
       "you": "你",
       "rootNotLoaded": "原消息不在已加载的记录里",

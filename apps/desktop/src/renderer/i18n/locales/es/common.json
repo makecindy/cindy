@@ -15701,6 +15701,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Los hilos de los chats privados con amigos no están disponibles en el modo cliente.",
       "newReply": "Nueva respuesta",
       "you": "Tú",
       "rootNotLoaded": "El mensaje original no está en el historial cargado",

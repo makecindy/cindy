@@ -15701,6 +15701,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Os tópicos das conversas privadas com amigos estão indisponíveis no modo cliente.",
       "newReply": "Nova resposta",
       "you": "Você",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",

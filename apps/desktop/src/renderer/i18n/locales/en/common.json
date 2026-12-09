@@ -15563,6 +15563,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Threads in buddy chats are unavailable in client mode.",
       "newReply": "New reply",
       "you": "You",
       "rootNotLoaded": "The original message is not in the loaded history",
