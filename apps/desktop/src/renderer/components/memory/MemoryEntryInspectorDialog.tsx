@@ -200,7 +200,7 @@ export function MemoryEntryInspectorDialog({
             if (event.isComposing || event.keyCode === 229) return;
             void confirmAndClose();
           }}
-          className="fixed left-1/2 top-1/2 z-float flex max-h-[82vh] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden outline-none modal-panel"
+          className="fixed left-1/2 top-1/2 z-modal flex max-h-[82vh] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden outline-none modal-panel"
           style={WINDOW_NO_DRAG_STYLE}
         >
           <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3.5">

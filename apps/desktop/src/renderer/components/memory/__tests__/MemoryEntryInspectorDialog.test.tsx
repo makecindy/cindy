@@ -143,6 +143,7 @@ describe('MemoryEntryInspectorDialog', () => {
     await act(async () => {
       itemButton.click();
     });
+    expect(document.querySelector('[data-memory-entry-inspector]')?.classList.contains('z-modal')).toBe(true);
     await flush();
 
     const dialog = document.querySelector('[data-memory-entry-inspector]')!;

@@ -233,6 +233,70 @@ describe('MakerMemoryEntrySheet', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([MAKER_MEMORY_REMOTE_ACTION.UPDATE, MAKER_MEMORY_REMOTE_ACTION.DELETE])(
+    'ignores a delayed %s after the target changes',
+    async (action) => {
+      const onClose = vi.fn();
+      const first = { filename: 'first.md', title: 'First', body: 'First body', type: 'feedback' };
+      const second = { ...first, filename: 'second.md', title: 'Second', body: 'Second body' };
+      let completeMutation!: (value: unknown) => void;
+      const mutation = new Promise((resolve) => { completeMutation = resolve; });
+      h.invoke.mockImplementation(async (_device, _channel, [req]) => {
+        if (req.actionId !== MAKER_MEMORY_REMOTE_ACTION.READ) return mutation;
+        const detail = req.input.filename === first.filename ? first : second;
+        return { result: { ok: true, value: { scopeKey: '__user__', scope: null, detail } } };
+      });
+      const render = async (entry: typeof first) => act(async () => root.render(
+        <MakerMemoryEntrySheet visible onClose={onClose} deviceId="mac-studio" online target={entry} />,
+      ));
+      await render(first);
+      if (action === MAKER_MEMORY_REMOTE_ACTION.UPDATE) {
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+        const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'Edited body');
+          body.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.done"]')!.click());
+      } else {
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.delete"]')!.click());
+        await act(async () => h.alert.mock.calls[0]![2]![1]!.onPress());
+      }
+      expect(h.invoke.mock.calls.at(-1)?.[2][0].actionId).toBe(action);
+      await render(second);
+      await act(async () => completeMutation({ result: { ok: true, value: first } }));
+      expect(host.textContent).toContain(second.body);
+      expect(host.textContent).not.toContain(first.body);
+      expect(onClose).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps an unsaved draft when leaving fails and discard is canceled', async () => {
+    const detail = { filename: 'draft.md', title: 'Entry', body: 'Original body', type: 'feedback' };
+    const onClose = vi.fn();
+    h.invoke.mockResolvedValueOnce({ result: { ok: true, value: { scopeKey: '__user__', scope: null, detail } } });
+    h.invoke.mockRejectedValueOnce(new Error('Disconnected'));
+    await act(async () => root.render(
+      <MakerMemoryEntrySheet visible onClose={onClose} deviceId="mac-studio" online target={detail} />,
+    ));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'Unsaved body');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const back = Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Back')!;
+    await act(async () => back.click());
+    expect(h.invoke.mock.calls.at(-1)?.[2][0].actionId).toBe(MAKER_MEMORY_REMOTE_ACTION.UPDATE);
+    expect(h.alert).toHaveBeenCalledOnce();
+    await act(async () => h.alert.mock.calls[0]![2]![0]!.onPress());
+    expect(body.value).toBe('Unsaved body');
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => back.click());
+    await act(async () => h.alert.mock.calls[1]![2]![1]!.onPress());
+    expect(host.textContent).toContain('Original body');
+  });
+
   it('shows an upgrade notice when the remote host does not support maker-memory', async () => {
     h.invoke.mockRejectedValue(new Error('[NOT_FOUND] remote resource collection maker-memory not found'));
 

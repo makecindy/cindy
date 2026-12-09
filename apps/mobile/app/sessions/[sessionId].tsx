@@ -6306,23 +6306,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [companionSettingsRequest, setCompanionSettingsRequest] = useState<{ sessionId: string; page: 'memory' | 'capabilities'; sequence: number;
   }>();
   const openCompanionSettings = useCallback((page: 'memory' | 'capabilities') => setCompanionSettingsRequest((previous) => ({ sessionId, page, sequence: (previous?.sequence ?? 0) + 1 })), [sessionId]);
-  const [memoryEntryTarget, setMemoryEntryTarget] = useState<MobileMemoryEntryTarget | null>(null);
+  const memoryEntryContext = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
+  const [memoryEntrySelection, setMemoryEntrySelection] = useState<{
+    context: string;
+    target: MobileMemoryEntryTarget;
+  } | null>(null);
+  const memoryEntryTarget = memoryEntrySelection?.context === memoryEntryContext ? memoryEntrySelection.target : null;
   useEffect(() => {
-    setMemoryEntryTarget(null);
-  }, [auth.accountGeneration, deviceId, sessionId]);
+    setMemoryEntrySelection(null);
+  }, [memoryEntryContext]);
   const openMemoryEntry = useCallback(
     (entry: { key: string; title: string; scope?: 'user' | 'project' }) => {
       if (!deviceId || isSharedTaskPeer(deviceId)) return;
-      setMemoryEntryTarget({
-        filename: entry.key,
-        title: entry.title,
-        scope: entry.scope,
-        task: currentSession?.workingDir
-          ? { workingDir: currentSession.workingDir, remoteHostId: currentSession.remoteHostId ?? null }
-          : null,
+      setMemoryEntrySelection({
+        context: memoryEntryContext,
+        target: {
+          filename: entry.key,
+          title: entry.title,
+          scope: entry.scope,
+          task: currentSession?.workingDir
+            ? { workingDir: currentSession.workingDir, remoteHostId: currentSession.remoteHostId ?? null }
+            : null,
+        },
       });
     },
-    [currentSession?.remoteHostId, currentSession?.workingDir, deviceId],
+    [currentSession?.remoteHostId, currentSession?.workingDir, deviceId, memoryEntryContext],
   );
   const routeCompanionSettings = readRouteParam(params.companionSettings);
   const openedCompanionSettings = useRef('');
@@ -12028,8 +12036,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : null}
         {deviceId && !isSharedTaskPeer(deviceId) ? (
           <MakerMemoryEntrySheet
+            key={memoryEntryContext}
             visible={!!memoryEntryTarget}
-            onClose={() => setMemoryEntryTarget(null)}
+            onClose={() => setMemoryEntrySelection(null)}
             deviceId={deviceId}
             online={canUseRemoteSessionControls}
             target={memoryEntryTarget}

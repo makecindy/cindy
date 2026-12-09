@@ -10,9 +10,13 @@ import type { ThemeColors } from '@/theme';
 export function MemoryReadsFooter({
   reads,
   onOpenMemoryEntry,
+  companion = false,
+  onOpenCompanionMemory,
 }: {
   reads: unknown;
   onOpenMemoryEntry?: (entry: MemoryReadReceipt) => void;
+  companion?: boolean;
+  onOpenCompanionMemory?: () => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -48,14 +52,17 @@ export function MemoryReadsFooter({
           {items.map((item) => {
             const scopeText = scopeLabel(item.scope);
             const rowKey = `${item.scope ?? 'other'}:${item.key}`;
-            const clickable = Boolean(onOpenMemoryEntry && item.scope);
-            if (clickable) {
+            const openEntry = item.scope && onOpenMemoryEntry;
+            const onPress = companion && item.scope === 'project'
+              ? onOpenCompanionMemory
+              : openEntry ? () => openEntry(item) : undefined;
+            if (onPress) {
               return (
                 <Pressable
                   key={rowKey}
                   accessibilityRole="button"
                   style={styles.itemButton}
-                  onPress={() => onOpenMemoryEntry?.(item)}
+                  onPress={onPress}
                 >
                   <Text style={styles.itemLink} numberOfLines={1}>
                     {item.title}

@@ -95,3 +95,25 @@ it('opens scoped read entries when onOpenMemoryEntry is provided and keeps cross
 
   await act(async () => root.unmount());
 });
+
+it('opens companion project reads in companion memory settings and account reads in the entry sheet', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const openEntry = vi.fn();
+  const openCompanion = vi.fn();
+  const accountRead = { key: 'user_pref.md', title: 'Global Pref', scope: 'user' };
+  const reads = [accountRead, { key: 'project_rule.md', title: 'Companion Rule', scope: 'project' }];
+  await act(async () => root.render(
+    <MemoryReadsFooter reads={reads} companion onOpenMemoryEntry={openEntry} onOpenCompanionMemory={openCompanion} />,
+  ));
+  await act(async () => host.querySelector('button')!.click());
+  const buttons = host.querySelectorAll<HTMLButtonElement>('[data-testid="message.memoryReadsList"] button');
+  expect(buttons).toHaveLength(2);
+  await act(async () => buttons[1]!.click());
+  expect(openCompanion).toHaveBeenCalledOnce();
+  expect(openEntry).not.toHaveBeenCalled();
+  await act(async () => buttons[0]!.click());
+  expect(openEntry).toHaveBeenCalledWith(accountRead);
+  await act(async () => root.unmount());
+});

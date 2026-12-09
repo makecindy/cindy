@@ -4826,7 +4826,11 @@ function MessageBubble({
       ) : null}
       {item.message.kind === 'assistant' && item.message.body.trim() ? (
         <MemoryReadsFooter reads={item.message.source.agentMeta?.memoryReads}
-          onOpenMemoryEntry={actions.onOpenMemoryEntry} />
+          onOpenMemoryEntry={actions.onOpenMemoryEntry}
+          companion={Boolean(actions.companion)}
+          onOpenCompanionMemory={actions.onOpenMemoryEntry && actions.onOpenCompanionSettings
+            ? () => actions.onOpenCompanionSettings?.('memory')
+            : undefined} />
       ) : null}
       {actions.companion && item.message.kind === 'assistant' && item.message.turnCompleted === true
         && item.message.body.trim() ? readBotTaskResults(item.message.source.agentMeta?.botTaskResults).map(

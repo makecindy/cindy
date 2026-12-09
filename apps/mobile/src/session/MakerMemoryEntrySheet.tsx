@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
@@ -14,6 +14,7 @@ import {
   type MakerMemoryRemoteScopeSummary,
   type MakerMemoryRemoteTaskLocation,
 } from '@cindy/maker-shared/maker-memory-remote';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -79,18 +80,22 @@ function isConflictError(error: unknown): boolean {
 type SheetMode = 'loading' | 'detail' | 'edit' | 'missing' | 'unsupported' | 'error';
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
-export function MakerMemoryEntrySheet({
-  visible,
-  onClose,
-  deviceId,
-  online,
-  target,
-}: {
+interface MakerMemoryEntrySheetProps {
   visible: boolean;
   onClose(): void;
   deviceId: string;
   online: boolean;
   target: MobileMemoryEntryTarget | null;
+}
+
+export function MakerMemoryEntrySheet({ visible, target, ...props }: MakerMemoryEntrySheetProps) {
+  if (!visible || !target) return null;
+  const targetKey = JSON.stringify([props.deviceId, target.scope, target.task?.workingDir, target.task?.remoteHostId, target.filename]);
+  return <MemoryEntrySheet key={targetKey} {...props} target={target} />;
+}
+
+function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemoryEntrySheetProps, 'visible' | 'target'> & {
+  target: MobileMemoryEntryTarget;
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -98,6 +103,10 @@ export function MakerMemoryEntrySheet({
   const { invoke, openLink } = useDeviceLinkActions();
   const tr = (key: string, values?: Record<string, string>) => t(`devices.companionProfile.${key}`, values);
   const alive = useRef(true);
+  const owner = useRef(getMobileAuthOwner());
+  const inFlight = useRef(false);
+  const leaving = useRef(false);
+  const isCurrent = useCallback(() => alive.current && isMobileAuthOwnerCurrent(owner.current), []);
 
   const [mode, setMode] = useState<SheetMode>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -114,6 +123,7 @@ export function MakerMemoryEntrySheet({
   const invokeRemote = useCallback(
     async <T,>(actionId: MakerMemoryRemoteActionId, input: Record<string, unknown>): Promise<T> => {
       await openLink(deviceId);
+      if (!isCurrent()) throw new Error('Memory entry is no longer active');
       let raw: unknown;
       try {
         raw = await invoke(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
@@ -138,14 +148,10 @@ export function MakerMemoryEntrySheet({
       if (!envelope.ok) throw new RemoteMemoryDomainError(envelope.code, envelope.message);
       return envelope.value;
     },
-    [deviceId, invoke, openLink],
+    [deviceId, invoke, isCurrent, openLink],
   );
 
-  const targetKey = target
-    ? `${deviceId}\0${target.scope ?? ''}\0${target.task?.workingDir ?? ''}\0${target.task?.remoteHostId ?? ''}\0${target.filename}`
-    : '';
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
@@ -153,7 +159,6 @@ export function MakerMemoryEntrySheet({
   }, []);
 
   useEffect(() => {
-    if (!visible || !target) return;
     let cancelled = false;
     setMode('loading');
     setChangedNotice(false);
@@ -166,7 +171,7 @@ export function MakerMemoryEntrySheet({
       ...(target.scope !== 'user' && target.task ? { task: target.task } : {}),
     })
       .then((loaded) => {
-        if (cancelled || !alive.current) return;
+        if (cancelled || !isCurrent()) return;
         setScopeKey(loaded.scopeKey);
         setScopeSummary(loaded.scope);
         setDetail(loaded.detail);
@@ -174,7 +179,7 @@ export function MakerMemoryEntrySheet({
         setMode('detail');
       })
       .catch((error: unknown) => {
-        if (cancelled || !alive.current) return;
+        if (cancelled || !isCurrent()) return;
         if (error instanceof UnsupportedRemoteMemoryError) {
           setMode('unsupported');
           return;
@@ -188,7 +193,7 @@ export function MakerMemoryEntrySheet({
     return () => {
       cancelled = true;
     };
-  }, [visible, targetKey, attempt, invokeRemote]);
+  }, [attempt, invokeRemote, isCurrent, target.filename, target.scope, target.task]);
 
   const titleMissing = !draft.title.trim();
   const bodyMissing = !draft.body.trim();
@@ -199,7 +204,8 @@ export function MakerMemoryEntrySheet({
 
   const persist = useCallback(
     async (base: MakerMemoryRemoteDetail): Promise<boolean> => {
-      if (!scopeKey) return false;
+      if (!scopeKey || !isCurrent() || inFlight.current) return false;
+      inFlight.current = true;
       setBusy(true);
       setSaveState('saving');
       try {
@@ -210,7 +216,7 @@ export function MakerMemoryEntrySheet({
           body: draft.body,
           expectedUpdatedAt: base.updatedAt,
         });
-        if (!alive.current) return false;
+        if (!isCurrent()) return false;
         setDetail(updated);
         setDraft({ title: updated.title, body: updated.body });
         setLatest(null);
@@ -218,31 +224,28 @@ export function MakerMemoryEntrySheet({
         setMode('detail');
         return true;
       } catch (error) {
-        if (!alive.current) return false;
+        if (!isCurrent()) return false;
         if (isConflictError(error)) {
           setSaveState('conflict');
           const refreshed = await invokeRemote<MakerMemoryRemoteReadResult>(
             MAKER_MEMORY_REMOTE_ACTION.READ,
             { scopeKey, filename: base.filename },
           ).catch(() => null);
-          if (alive.current && refreshed) setLatest(refreshed.detail);
-          return false;
-        }
-        if (error instanceof RemoteMemoryDomainError && error.code === 'NOT_FOUND') {
-          setMode('missing');
+          if (isCurrent() && refreshed) setLatest(refreshed.detail);
           return false;
         }
         setSaveState('error');
         return false;
       } finally {
-        if (alive.current) setBusy(false);
+        inFlight.current = false;
+        if (isCurrent()) setBusy(false);
       }
     },
-    [draft.body, draft.title, invokeRemote, scopeKey],
+    [draft.body, draft.title, invokeRemote, isCurrent, scopeKey],
   );
 
   const handleDone = () => {
-    if (!detail) return;
+    if (!detail || inFlight.current || leaving.current || !isCurrent()) return;
     if (!dirty) {
       setMode('detail');
       return;
@@ -251,38 +254,58 @@ export function MakerMemoryEntrySheet({
     void persist(detail);
   };
 
-  const handleUseLatest = async () => {
-    if (!scopeKey || !detail) return;
+  const leave = async (close: boolean) => {
+    if (inFlight.current || leaving.current || !isCurrent()) return;
+    leaving.current = true;
+    try {
+      if (mode === 'edit' && dirty && detail) {
+        const saved = online && !titleMissing && !bodyMissing && !tooLong
+          && saveState !== 'conflict' && await persist(detail);
+        if (!isCurrent()) return;
+        if (!saved) {
+          const discard = await new Promise<boolean>((resolve) => {
+            Alert.alert(t('devices.companions.automation.unsavedTitle'), t('devices.companions.automation.unsavedBody'), [
+              { text: t('devices.common.cancel'), style: 'cancel', onPress: () => resolve(false) },
+              { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: () => resolve(true) },
+            ], { cancelable: true, onDismiss: () => resolve(false) });
+          });
+          if (!discard || !isCurrent()) return;
+          setDraft({ title: detail.title, body: detail.body });
+          setLatest(null);
+          setSaveState('idle');
+        }
+      }
+      if (close) onClose();
+      else setMode('detail');
+    } finally {
+      leaving.current = false;
+    }
+  };
+
+  const resolveConflict = async (keepDraft: boolean) => {
+    if (!scopeKey || !detail || !isCurrent() || inFlight.current || leaving.current) return;
+    inFlight.current = true;
+    setBusy(true);
     const next = latest ?? (await invokeRemote<MakerMemoryRemoteReadResult>(
       MAKER_MEMORY_REMOTE_ACTION.READ,
       { scopeKey, filename: detail.filename },
     ).then((res) => res.detail).catch(() => null));
-    if (!alive.current || !next) {
-      setSaveState('error');
+    inFlight.current = false;
+    if (!isCurrent()) return;
+    setBusy(false);
+    if (!next) return;
+    setDetail(next);
+    if (keepDraft) {
+      await persist(next);
       return;
     }
-    setDetail(next);
     setDraft({ title: next.title, body: next.body });
     setLatest(null);
     setSaveState('idle');
   };
 
-  const handleKeepMine = async () => {
-    if (!scopeKey || !detail) return;
-    const next = latest ?? (await invokeRemote<MakerMemoryRemoteReadResult>(
-      MAKER_MEMORY_REMOTE_ACTION.READ,
-      { scopeKey, filename: detail.filename },
-    ).then((res) => res.detail).catch(() => null));
-    if (!alive.current || !next) {
-      setSaveState('error');
-      return;
-    }
-    setDetail(next);
-    await persist(next);
-  };
-
   const handleDelete = () => {
-    if (!detail || !scopeKey || busy) return;
+    if (!detail || !scopeKey || inFlight.current || !isCurrent()) return;
     Alert.alert(
       t('message.learning.memoryDeleteTitle'),
       t('message.learning.memoryDeleteConfirm', { title: detail.title }),
@@ -292,6 +315,8 @@ export function MakerMemoryEntrySheet({
           text: t('message.delete'),
           style: 'destructive',
           onPress: () => {
+            if (!isCurrent() || inFlight.current) return;
+            inFlight.current = true;
             setBusy(true);
             setDeleteFailed(false);
             void invokeRemote<{ deleted: boolean }>(MAKER_MEMORY_REMOTE_ACTION.DELETE, {
@@ -300,10 +325,10 @@ export function MakerMemoryEntrySheet({
               expectedUpdatedAt: detail.updatedAt,
             })
               .then(() => {
-                if (alive.current) onClose();
+                if (isCurrent()) onClose();
               })
               .catch((error: unknown) => {
-                if (!alive.current) return;
+                if (!isCurrent()) return;
                 if (isConflictError(error)) {
                   setChangedNotice(true);
                   setAttempt((value) => value + 1);
@@ -316,7 +341,8 @@ export function MakerMemoryEntrySheet({
                 setDeleteFailed(true);
               })
               .finally(() => {
-                if (alive.current) setBusy(false);
+                inFlight.current = false;
+                if (isCurrent()) setBusy(false);
               });
           },
         },
@@ -349,10 +375,11 @@ export function MakerMemoryEntrySheet({
 
   return (
     <CompanionSheet
-      visible={visible && !!target}
+      visible
       title={headerTitle}
-      onClose={onClose}
-      onBack={mode === 'edit' ? () => setMode('detail') : undefined}
+      preventDismiss={busy || (mode === 'edit' && dirty)}
+      onClose={() => void leave(true)}
+      onBack={mode === 'edit' ? () => void leave(false) : undefined}
       initialSnap="full"
       testID="makerMemory.sheet"
     >
@@ -446,14 +473,14 @@ export function MakerMemoryEntrySheet({
                 <CompanionSettingsRow
                   icon={null}
                   label={tr('memoryUseLatest')}
-                  onPress={() => void handleUseLatest()}
+                  onPress={() => void resolveConflict(false)}
                   disabled={busy}
                   testID="makerMemory.useLatest"
                 />
                 <CompanionSettingsRow
                   icon={null}
                   label={tr('memoryKeepMine')}
-                  onPress={() => void handleKeepMine()}
+                  onPress={() => void resolveConflict(true)}
                   disabled={busy || !online}
                   testID="makerMemory.keepMine"
                 />
