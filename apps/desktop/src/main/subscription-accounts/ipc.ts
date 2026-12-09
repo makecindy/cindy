@@ -38,6 +38,7 @@ import {
 } from './runtime.js';
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
+import type { readLocalProviderAccountUsage } from '../quota-overview/service.js';
 import { readLegacySubscriptionQuota } from './legacyQuota.js';
 import { isAccountServiceUnreachable } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -57,7 +58,7 @@ function isOwnComputerContext(context: DeviceLinkInvokeContext | null): boolean 
   return !!context && !context.sharedTask && !isProviderSharePeer(context.controllerDeviceId);
 }
 
-export function registerSubscriptionAccountsIpc(): void {
+export function registerSubscriptionAccountsIpc(readProviderAccountUsage: typeof readLocalProviderAccountUsage): void {
   setRemoteSubscriptionPoolQuotaReader((channel, args) =>
     readLegacySubscriptionQuota(readLegacySubscriptionPoolUsage, channel, args, readSubscriptionSessionUsage),
   );
@@ -145,9 +146,7 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
       }
       const owner = activeOwnerScopeKey();
-      const read = raw.action === 'usage' ? readSubscriptionUsage
-        : (await import('../quota-overview/service.js')).readLocalProviderAccountUsage;
-      if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
+      const read = raw.action === 'usage' ? readSubscriptionUsage : readProviderAccountUsage;
       const result = await read(providerId);
       if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
       return result;

@@ -137,7 +137,6 @@ vi.mock('../../maker-host/pluginEngineRemoteUse.js', () => ({
   isPluginEngineOfferedRemotely: (providerId: string) => h.pluginOfferedRemotely.has(providerId),
   isPluginEngineModelTurnedOff: (providerId: string, model?: string) => h.pluginModelTurnedOff.has(`${providerId}:${model ?? 'default'}`),
 }));
-vi.mock('../../quota-overview/service.js', () => ({ readLocalProviderAccountUsage: h.providerAccountUsage }));
 vi.mock('../runtime.js', () => ({
   onSubscriptionAccountsChanged: vi.fn(),
   readSubscriptionPoolUsage: vi.fn(async () => undefined),
@@ -175,7 +174,7 @@ import {
   writeSubscriptionAccountName,
 } from '../placement.js';
 import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeSplitRepairs, type UpgradeSplitRepairDeps } from '../upgradeSplitRepair.js';
-registerSubscriptionAccountsIpc();
+registerSubscriptionAccountsIpc(h.providerAccountUsage);
 const invoke = (command: unknown) => h.handlers.get(SUBSCRIPTION_ACCOUNTS_CHANNEL)!({}, command);
 
 it.each(['anthropic', 'openai'] as const)('persists CLI-origin %s placement without relocating its home', async kind => {

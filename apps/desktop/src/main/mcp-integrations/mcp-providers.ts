@@ -244,6 +244,7 @@ import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
 import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
+import { readLocalProviderAccountUsage } from '../quota-overview/service.js';
 import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
@@ -708,8 +709,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return runSubscriptionUsageRequest(
         { action, providerId, device: normalizedDevice },
         {
-          local: action === 'usage' ? readSubscriptionUsage : async id =>
-            (await import('../quota-overview/service.js')).readLocalProviderAccountUsage(id),
+          local: action === 'usage' ? readSubscriptionUsage : readLocalProviderAccountUsage,
           ...(deps.historyRemote
             ? {
                 remote: async (deviceId, payload, preSend) => {
