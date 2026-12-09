@@ -9,7 +9,7 @@ import { MakerZIP } from '@electron-forge/maker-zip';
 import { PersonalNativeLaunchPlugin } from './forge-personal-launch';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
-import { serializeCiVitePackaging } from './forge-ci-vite';
+import { serializeCiVitePackaging } from './scripts/ci/forge-ci-vite';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
 import { CindyMakerDeb, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {

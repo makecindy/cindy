@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { VitePlugin } from '@electron-forge/plugin-vite';
-import { serializeCiVitePackaging } from '../../apps/desktop/forge-ci-vite.ts';
+import { serializeCiVitePackaging } from '../../apps/desktop/scripts/ci/forge-ci-vite.ts';
 import {
   artifactRelDir, assertCiArtifactEnvironment, fillArtifactDir, packagedDesktopLayout, parsePackageArgs, resetArtifactDir,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
