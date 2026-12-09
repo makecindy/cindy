@@ -202,7 +202,10 @@ describe('SubagentsBody', () => {
     </MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
     fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.diagnose' }));
-    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(expect.stringMatching(/session-1[\s\S]*subagentRunId: run-1\nchildId: child-1\nprovider mismatch/));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
+      expect.stringMatching(/session-1[\s\S]*subagentRunId: run-1\nchildId: child-1\nprovider mismatch/),
+      { deviceId: null },
+    );
     expect(screen.getByTestId('current-route').textContent).toBe('/cc-agent/new');
     expect(controlPiSubagent).not.toHaveBeenCalled();
     expect(stopAgentTask).not.toHaveBeenCalled();

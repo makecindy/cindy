@@ -1,5 +1,6 @@
 {
   "picker": {
+    "windowUnverified": "Kontextfenster unbestätigt",
     "nativePermissions": "Lokale App · Vollzugriff",
     "clientPermissions": "Lokale App · Nur App-Werkzeuge",
     "adjust": "Anpassen",

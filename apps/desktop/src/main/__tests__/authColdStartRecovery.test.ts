@@ -1197,8 +1197,10 @@ describe('delegated Host owner state', () => {
   it('commits the remote owner at startup and clears it on a logout event', async () => {
     const h = setup();
     const state = { isAuthenticated: true, user: { id: 'host-owner' } };
-    h.hostAuth(async () => state);
+    const refreshHost = vi.fn(async () => state);
+    h.hostAuth(refreshHost);
     await expect(h.start()).resolves.toEqual(state);
+    expect(refreshHost).toHaveBeenCalledOnce();
     expect(h.deps.commitVolatileAppSession).toHaveBeenLastCalledWith('cloud', 'host-owner');
     h.receiveHostAuthState({ isAuthenticated: false, user: null });
     expect(h.deps.commitVolatileAppSession).toHaveBeenLastCalledWith('signed-out');

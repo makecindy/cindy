@@ -1,7 +1,8 @@
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 
-import { asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
+import { asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql, getTableColumns } from 'drizzle-orm';
+import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
@@ -432,6 +433,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     readonly withReplanRequestLimit?: ScheduleStorage['withReplanRequestLimit'],
     private readonly assertWrite?: () => void,
     private readonly replyOrigins?: ScheduleReplyOriginPersistence,
+    private readonly modelGroupExists?: (groupId: string) => boolean,
   ) {}
 
   protected admitWrite(): void {
@@ -524,11 +526,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const db = this.getDb();
-    const query = db.select().from(schedules);
+    const query = db.select({ ...getTableColumns(schedules), targetAgentKind: sessions.agentKind,
+      targetSource: sessions.source, targetStatus: sessions.status }).from(schedules)
+      .leftJoin(sessions, eq(schedules.targetSessionId, sessions.id));
     const rows = filter?.status
       ? await query.where(eq(schedules.status, filter.status))
       : await query;
-    return rows.map(scheduleToCamel);
+    return rows.map(row => this.withModelSelectionWarning(row));
   }
 
   async listActive(): Promise<Schedule[]> {
@@ -539,8 +543,20 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async get(id: string): Promise<Schedule | null> {
     const db = this.getDb();
-    const [row] = await db.select().from(schedules).where(eq(schedules.id, id)).limit(1);
-    return row ? scheduleToCamel(row) : null;
+    const [row] = await db.select({ ...getTableColumns(schedules), targetAgentKind: sessions.agentKind,
+      targetSource: sessions.source, targetStatus: sessions.status }).from(schedules)
+      .leftJoin(sessions, eq(schedules.targetSessionId, sessions.id)).where(eq(schedules.id, id)).limit(1);
+    return row ? this.withModelSelectionWarning(row) : null;
+  }
+
+  private withModelSelectionWarning(row: typeof schedules.$inferSelect & {
+    targetAgentKind: string | null; targetSource: string | null; targetStatus: string | null;
+  }): Schedule {
+    const schedule = scheduleToCamel(row);
+    const warning = scheduledCompanionModelWarning({ agentKind: row.targetAgentKind,
+      source: row.targetSource, status: row.targetStatus }, schedule,
+    !!schedule.modelGroup?.trim() && (this.modelGroupExists?.(schedule.modelGroup.trim()) ?? false));
+    return warning ? { ...schedule, modelSelectionWarning: warning } : schedule;
   }
 
   async insert(s: Schedule): Promise<Schedule> {

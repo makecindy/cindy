@@ -75,6 +75,26 @@ function loadAdapters(overrides: Record<string, unknown>) {
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
 const loadBackgroundInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteBackgroundInvoke;
 
+it.each(['direct', 'daemon'] as const)('forwards handoff write receipts through remoteInvoke (%s)', async transport => {
+  const written = vi.fn();
+  const invoke = vi.fn<DeviceLinkClient['invoke']>(async (_peer, _payload, _timeout, options) => {
+    options?.preSend?.();
+    options?.onRequestWritten?.();
+    throw Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'lost after write'), { inFlight: true });
+  });
+  const reopen = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    client: { invoke }, invokeOutboundViaRemoteDaemon: invoke,
+    isDelegatedToLiveDaemon: () => transport === 'daemon', daemonOutboundLinks: new Set(['peer']), openRemoteLink: reopen,
+  });
+  await expect(remoteInvoke('peer', 'maker:session:handoff', [{}], {
+    preSend: () => {}, onRequestWritten: written,
+  })).rejects.toMatchObject({ inFlight: true });
+  expect(written).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(reopen).not.toHaveBeenCalled();
+});
+
 it.each(['signal', 'stop'] as const)('preserves shared input delivery across %s at the dispatch boundary', async cancel => {
   for (const phase of ['queued', 'sent'] as const) {
     const callId = randomUUID();

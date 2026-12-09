@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -92,11 +93,28 @@ export class SubscriptionCapacityStore {
     return computeCapacityEstimate(record, options);
   }
 
+  reconcileCodexAccount(accountScopeKey: string, accountId: string | null, cachedAccountId: string | null): boolean {
+    const target = this.filePath();
+    const file = this.load(target);
+    const previous = file.codexAccountFingerprints?.[accountScopeKey];
+    if (!accountId) {
+      if (previous) this.clearAccount(accountScopeKey);
+      return false;
+    }
+    const fingerprint = createHash('sha256').update(accountId).digest('hex');
+    if (previous === fingerprint && (!cachedAccountId || cachedAccountId === accountId)) return true;
+    if (previous || accountId !== cachedAccountId) this.clearAccount(accountScopeKey);
+    (file.codexAccountFingerprints ??= {})[accountScopeKey] = fingerprint;
+    this.scheduleSave(target);
+    return true;
+  }
+
   clearAccount(accountScopeKey: string): boolean {
     const target = this.filePath();
     const file = this.load(target);
     const prefix = `${accountScopeKey}|`;
-    let removed = false;
+    let removed = Boolean(file.codexAccountFingerprints?.[accountScopeKey]);
+    if (removed) delete file.codexAccountFingerprints![accountScopeKey];
     for (const key of Object.keys(file.pools)) {
       if (key.startsWith(prefix) || file.pools[key]?.accountScopeKey === accountScopeKey) {
         delete file.pools[key];
@@ -202,6 +220,7 @@ function didRecordChange(
   if (!prev.active !== !next.active) return true;
   if (!prev.active || !next.active) return false;
   return (
+    prev.active.quotaSource !== next.active.quotaSource ||
     prev.active.baselineUsedPercent !== next.active.baselineUsedPercent ||
     prev.active.lastUsedPercent !== next.active.lastUsedPercent ||
     prev.active.resetsAtMs !== next.active.resetsAtMs ||

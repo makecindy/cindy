@@ -390,6 +390,7 @@ export function RemoteSkillsPage({
   );
   const target = useMemo<SkillhubTarget>(() => {
     return {
+      deviceId: device.deviceId,
       name: device.name,
       ready: online && capabilities.catalog,
       writable: online && capabilities.management && !operation.current,
@@ -423,6 +424,7 @@ export function RemoteSkillsPage({
     snapshot,
     state,
     projects,
+    device.deviceId,
     device.name,
     online,
     capabilities,
