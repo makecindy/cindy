@@ -412,6 +412,14 @@ test('real host channel contract resolves every desktopChannel, including Object
   }
   assert.ok(values.includes('invoke:local-db:right-sidebar-tabs:ensure-singleton'));
   assert.ok(values.includes('invoke:local-db:subagent-runs:transcript'));
+  const contract = new Set(values);
+  for (const channel of ['telegramBot:get-status', 'feishuBot:get-state', 'discordBot:get-status']) {
+    assert.equal(owner({ channel, file: main('im/host.ts') }, contract), 'contract', channel);
+  }
+  for (const channel of ['wechatBot:get-state', 'wechatBot:get-channel-settings', 'wecomGroupNotification:get-state',
+    'dingtalkBot:get-state', 'wecomBot:get-status']) {
+    assert.equal(owner({ channel, file: main('im/host.ts') }, contract), 'A', channel);
+  }
 });
 
 test('an unresolvable contract channel fails generation instead of being dropped', () => {

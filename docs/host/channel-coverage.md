@@ -423,14 +423,14 @@
 | `discordBot:check-session-auth` | invoke | A（伙伴与 IM） | — | 0 | `im/discord/sessionAuth.ts` |
 | `discordBot:disconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:get-channel-access` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
-| `discordBot:get-status` | invoke | A（伙伴与 IM） | — | 1 | `packages/lizi-im/src/discord/index.ts` |
+| `discordBot:get-status` | invoke | contract | — | 1 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:list-channels` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:reconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:set-channel-access` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:set-config` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `discordBot:set-lifecycle-announcement` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/discord/index.ts` |
 | `feishuBot:clear` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
-| `feishuBot:get-state` | invoke | A（伙伴与 IM） | — | 2 | `packages/lizi-im/src/feishu/ipc.ts` |
+| `feishuBot:get-state` | invoke | contract | — | 2 | `packages/lizi-im/src/feishu/ipc.ts` |
 | `feishuBot:reconnect` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `feishuBot:registration-begin` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
 | `feishuBot:registration-cancel` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/feishu/ipc.ts` |
@@ -1627,7 +1627,7 @@
 | `telegramBot:disconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/telegram/index.ts` |
 | `telegramBot:get-behavior` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
 | `telegramBot:get-persona` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
-| `telegramBot:get-status` | invoke | A（伙伴与 IM） | — | 1 | `packages/lizi-im/src/telegram/index.ts` |
+| `telegramBot:get-status` | invoke | contract | — | 1 | `packages/lizi-im/src/telegram/index.ts` |
 | `telegramBot:list-groups` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
 | `telegramBot:set-behavior` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
 | `telegramBot:set-config` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/telegram/index.ts` |
