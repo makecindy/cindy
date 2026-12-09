@@ -2367,6 +2367,12 @@ const inputQueue = createInputQueue({
   },
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
+eventHub.subscribe((event: { type?: string; sessionId?: unknown }) => {
+  const sessionId = event.sessionId;
+  if (event.type === 'interaction_dismissed' && typeof sessionId === 'string') {
+    queueMicrotask(() => inputQueue.refreshTailRecovery(sessionId));
+  }
+});
 const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
   agentLocation: scheduleAgentLocation,
