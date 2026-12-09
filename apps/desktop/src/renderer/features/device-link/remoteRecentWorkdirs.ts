@@ -1,9 +1,36 @@
+import { deviceLinkProjectKey, projectKeyComparisonKey } from '../../../shared/projectKeys';
+
 export interface RecentWorkdirRow {
   path: string;
   lastUsedAt: string;
   exists?: boolean;
   hidden?: boolean;
   knownAgentKinds?: readonly string[];
+}
+
+export type RemoteProjectCatalogs = ReadonlyMap<string, readonly RecentWorkdirRow[]>;
+
+export function keepUnavailableOrHiddenRemoteKeys(
+  active: readonly string[],
+  saved: readonly string[],
+  localPlatform: string,
+  catalogs?: RemoteProjectCatalogs,
+  remoteOnly = false,
+): readonly string[] {
+  if (!catalogs) return active;
+  const hidden = new Set([...catalogs].flatMap(([deviceId, rows]) => rows
+    .filter(row => row.hidden === true && row.exists !== false)
+    .map(row => projectKeyComparisonKey(deviceLinkProjectKey(deviceId, row.path), localPlatform))));
+  return [...active, ...saved.filter(key => {
+    const encodedDeviceId = /^device:([^:]+):/.exec(key)?.[1];
+    if (!encodedDeviceId) return remoteOnly;
+    try {
+      return !catalogs.has(decodeURIComponent(encodedDeviceId))
+        || hidden.has(projectKeyComparisonKey(key, localPlatform));
+    } catch {
+      return false;
+    }
+  })];
 }
 
 function isRecentWorkdirRow(value: unknown): value is RecentWorkdirRow {

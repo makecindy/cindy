@@ -88,6 +88,7 @@ import { useMainListEntries } from '../../hooks/useMainListEntries';
 import { sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
@@ -192,6 +193,7 @@ export interface ProjectsSectionProps {
   dialogueCount?: number;
   pluginHarnesses?: readonly SidebarPluginHarness[];
   allProjectKeysForOrder: readonly string[];
+  remoteProjectCatalogsForOrder?: RemoteProjectCatalogs;
   filter: UseSidebarFilterReturn;
   collapsed: Set<string>;
   isAllCollapsed: boolean;
@@ -249,6 +251,7 @@ export function ProjectsSection({
   dialogueCount = 0,
   pluginHarnesses,
   allProjectKeysForOrder,
+  remoteProjectCatalogsForOrder,
   filter,
   collapsed,
   activeSessionId,
@@ -373,13 +376,16 @@ export function ProjectsSection({
           comparisonKey: projectComparisonKey,
         });
       const persistViewer = (order: readonly string[]) => {
+        const viewerKeys = keepUnavailableOrHiddenRemoteKeys(
+          projectKeysForOrderBaseline, filter.manualProjectOrder, localPlatform, remoteProjectCatalogsForOrder,
+        );
         const fullOrder = normalizeManualProjectOrder(
           filter.manualProjectOrder,
-          projectKeysForOrderBaseline,
+          viewerKeys,
           localPlatform,
         );
         const merged = mergeOrder(fullOrder, order);
-        filter.setManualProjectOrder(merged, projectKeysForOrderBaseline);
+        filter.setManualProjectOrder(merged, viewerKeys);
         if (filter.projectOrder !== 'custom') filter.setProjectOrder('custom');
       };
       if (
@@ -410,12 +416,12 @@ export function ProjectsSection({
         scope.deviceId
       ) {
         const deviceId = scope.deviceId;
-        const remoteKeys = projectKeysForOrderBaseline.filter((key) =>
-          key.startsWith(`device:${encodeURIComponent(deviceId)}:`),
-        );
         const current =
           controllerManualOrderForDevice(deviceId, remoteHostProjectOrders.orders.get(deviceId)) ??
           [];
+        const remoteKeys = keepUnavailableOrHiddenRemoteKeys(
+          projectKeysForOrderBaseline, current, localPlatform, remoteProjectCatalogsForOrder,
+        ).filter(key => key.startsWith(`device:${encodeURIComponent(deviceId)}:`));
         const fullOrder = normalizeManualProjectOrder(current, remoteKeys, localPlatform);
         const next = mergeOrder(fullOrder, visibleNewOrder);
         void remoteHostProjectOrders
@@ -434,6 +440,7 @@ export function ProjectsSection({
       filter,
       localHostProjectOrder,
       projectKeysForOrderBaseline,
+      remoteProjectCatalogsForOrder,
       remoteHostProjectOrders,
       selectedMachineForOrder,
       localPlatform,

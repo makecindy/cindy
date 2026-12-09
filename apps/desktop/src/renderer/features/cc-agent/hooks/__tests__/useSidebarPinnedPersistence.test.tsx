@@ -9,6 +9,7 @@ import {
   __testing as dataOwnerTesting,
 } from '@/contexts/dataOwnerGeneration';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
+import type { RecentWorkdirRow } from '@/features/device-link/remoteRecentWorkdirs';
 import { __testing as sidebarOwnerTesting } from '@/lib/sidebarOwnerStorage';
 import { MANUAL_PINNED_ORDER_KEY, useSidebarFilter, useSidebarFilterGc } from '../useSidebarFilter';
 import { PINNED_SORT_BY_KEY } from '../helpers/sidebarFilterCore';
@@ -212,7 +213,7 @@ it('applies external sidebar changes to the active list and inbox projection', (
   unmount();
 });
 
-it.each([true, false])('waits for remote catalog before cleaning saved project settings (project exists: %s)', (exists) => {
+it.each(['visible', 'hidden', 'missing'] as const)('reconciles saved settings when the first remote catalog says %s', (status) => {
   const mode = renderHook(useTaskListMode);
   act(() => mode.result.current.setMode('tasks'));
   const remote = 'device:cloud:/projects/test';
@@ -229,12 +230,20 @@ it.each([true, false])('waits for remote catalog before cleaning saved project s
     const filter = useSidebarFilter(new Set(), SNAPSHOT);
     useSidebarFilterGc('tasks', keys, filter.gc, catalogs);
     return filter;
-  }, { initialProps: { keys: [local], catalogs: new Map<string, unknown>([['known', []]]) } });
+  }, { initialProps: { keys: [local], catalogs: new Map<string, readonly RecentWorkdirRow[]>([['known', []]]) } });
   expect(view.result.current.projects).toEqual([remote]);
   expect(view.result.current.manualProjectOrder).toEqual([remote, local]);
-  view.rerender({ keys: exists ? [local, remote] : [local], catalogs: new Map([['known', []], ['cloud', []]]) });
-  expect(view.result.current.projects).toEqual(exists ? [remote] : 'all');
-  expect(view.result.current.manualProjectOrder).toEqual(exists ? [remote, local] : [local]);
+  const row = { path: '/projects/test', lastUsedAt: '2026-12-01T00:00:00.000Z', exists: true };
+  const cloudRows = status === 'missing' ? [] : [{ ...row, hidden: status === 'hidden' }];
+  const catalogs = new Map<string, readonly RecentWorkdirRow[]>([['known', []], ['cloud', cloudRows]]);
+  view.rerender({ keys: status === 'visible' ? [local, remote] : [local], catalogs });
+  expect(view.result.current.projects).toEqual(status === 'missing' ? 'all' : [remote]);
+  expect(view.result.current.manualProjectOrder).toEqual(status === 'missing' ? [local] : [remote, local]);
+  if (status === 'hidden') {
+    view.rerender({ keys: [local, remote], catalogs: new Map([['known', []], ['cloud', [row]]]) });
+    expect(view.result.current.projects).toEqual([remote]);
+    expect(view.result.current.manualProjectOrder).toEqual([remote, local]);
+  }
 });
 
 describe('pinned sidebar persistence', () => {

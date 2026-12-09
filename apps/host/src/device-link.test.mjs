@@ -71,6 +71,8 @@ import { createHostService } from './service.mjs';
 import { createHostServer } from './server.mjs';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.ts';
 import { createEventHub } from './events.mjs';
+import { applySidebarSettingsChange } from './sidebar-settings-change.ts';
+import { loadSidebarSettingsSnapshot } from '../../desktop/src/main/sidebarSettingsStoreCore.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { ownerScopedPath } from '../../desktop/src/main/ownerContext.ts';
@@ -167,10 +169,20 @@ test('forwards cloud project creation and stamped removal to the desktop project
   const hub = createEventHub();
   const listing = [{ path: '/fixture/project', lastUsedAt: '2026-12-01T00:00:00.000Z' }];
   let projects = listing;
+  const settingsPath = ownerScopedUserDataPath('sidebar-settings.json');
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.writeFileSync(settingsPath, '{}\n');
+  const invoke = createHostService({
+    settings: { setSidebar: value => applySidebarSettingsChange(value, hub.publish) },
+    listRecentWorkdirs: async () => {
+      const { hiddenProjectKeys } = loadSidebarSettingsSnapshot();
+      return projects.map(row => hiddenProjectKeys.includes(`local:${row.path}`) ? { ...row, hidden: true } : row);
+    },
+  });
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
     getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
-    invoke: createHostService({ listRecentWorkdirs: async () => projects }), subscribe: hub.subscribe,
+    invoke, subscribe: hub.subscribe,
     createWebSocket: (address, headers) => new WebSocket(address, { headers }),
   });
   const desktop = new DeviceLinkClient({
@@ -199,14 +211,31 @@ test('forwards cloud project creation and stamped removal to the desktop project
   await waitFor(() => seen.length === 1);
   assert.deepEqual(await read(), { ok: true, result: listing });
 
-  projects = [];
   const ownerStamp = getActiveDataOwnerPushStamp();
+  const setHidden = hidden => invoke('/api/settings/sidebar/set', {
+    op: 'projectHidden', dataOwnerId: ownerStamp.dataOwnerId, projectKey: listing[0].path, hidden,
+  });
+  hub.publish({ type: 'settings_changed', domain: 'sidebar', projectVisibilityOwner: { ...ownerStamp, ownerGeneration: -1 } });
+  hub.publish({ type: 'settings_changed', domain: 'layout', projectVisibilityOwner: ownerStamp });
+  assert.equal((await invoke('/api/settings/sidebar/set', {
+    op: 'pinnedOrder', dataOwnerId: ownerStamp.dataOwnerId,
+    mutation: { kind: 'promote', entryId: 'local:/fixture/pinned' },
+  })).status, 200);
+  assert.equal((await setHidden(true)).status, 200);
+  await waitFor(() => seen.length >= 2);
+  assert.deepEqual(await read(), { ok: true, result: [{ ...listing[0], hidden: true }] });
+  await setHidden(true);
+  await setHidden(false);
+  await waitFor(() => seen.length >= 3);
+  assert.deepEqual(await read(), { ok: true, result: listing });
+
+  projects = [];
   hub.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL,
     payload: { path: '/fixture/project' }, ownerStamp: { ...ownerStamp, ownerGeneration: -1 } });
   hub.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL,
     payload: { path: '/fixture/project' }, ownerStamp });
-  await waitFor(() => seen.length >= 2);
-  assert.deepEqual(seen, [{}, {}]);
+  await waitFor(() => seen.length >= 4);
+  assert.deepEqual(seen, [{}, {}, {}, {}]);
   assert.deepEqual(await read(), { ok: true, result: [] });
 });
 

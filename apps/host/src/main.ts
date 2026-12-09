@@ -3556,11 +3556,7 @@ const serverDeps = {
       eventHub.publish({ type: 'settings_changed', domain: 'layout', value: applied });
       return applied;
     },
-    setSidebar: async (value: unknown) => {
-      const applied = await applySidebarSettingsChange(value);
-      eventHub.publish({ type: 'settings_changed', domain: 'sidebar', value: applied });
-      return applied;
-    },
+    setSidebar: (value: unknown) => applySidebarSettingsChange(value, event => eventHub.publish(event)),
     setShortcuts: async (change: unknown) => {
       const applied = await applyAppShortcutChange(hostProfileInput(), change);
       eventHub.publish({ type: 'settings_changed', domain: 'shortcuts', value: applied });

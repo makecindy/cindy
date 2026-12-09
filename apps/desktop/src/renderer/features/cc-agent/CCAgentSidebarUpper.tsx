@@ -3958,6 +3958,7 @@ function ExpandedView({
                   dialogueCount={dialogueFilterCount}
                   pluginHarnesses={pluginHarnessOptions}
                   allProjectKeysForOrder={gcProjectKeys}
+                  remoteProjectCatalogsForOrder={remoteRecentWorkdirs}
                   filter={filter}
                   collapsed={collapse.collapsed}
                   isAllCollapsed={collapse.isAllCollapsed}

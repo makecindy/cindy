@@ -67,8 +67,25 @@ import {
   type FilterProjects,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
+import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 
 const OWNER_ID = 'owner-a';
+
+it.each(['hidden', 'unloaded', 'missing'] as const)('reorders projects without discarding a %s remote preference prematurely', (status) => {
+  const a = 'local:/a';
+  const b = 'device:cloud:/b';
+  const c = 'local:/c';
+  const catalogs: RemoteProjectCatalogs = status === 'unloaded' ? new Map() : new Map([['cloud', [
+    { path: '/b', lastUsedAt: '', hidden: true, exists: status === 'hidden' },
+  ]]]);
+  const visible = [a, c];
+  const saved = [a, b, c];
+  const baseline = keepUnavailableOrHiddenRemoteKeys(visible, saved, 'linux', catalogs);
+  const fullOrder = normalizeManualProjectOrder(saved, baseline);
+  const reordered = applyVisibleProjectReorder(fullOrder, visible, [c, a], { collapsedScope: visible });
+  expect(reordered).toEqual(status === 'missing' ? [c, a] : [c, b, a]);
+  if (status !== 'missing') expect(normalizeManualProjectOrder(reordered, [a, b, c])).toEqual([c, b, a]);
+});
 
 function ownerKey(baseKey: string): string {
   return sidebarOwnerStorageKey(baseKey, OWNER_ID);

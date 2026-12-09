@@ -7,6 +7,7 @@ import { parsePluginSessionFilter, type PluginSessionFilter, type PluginSessionS
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import type { TaskBotIdentity } from '@/features/bots/botFollowScopes';
+import { keepUnavailableOrHiddenRemoteKeys, type RecentWorkdirRow, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { createLogger } from '@/lib/logger';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../../../shared/dataOwnerPush';
@@ -155,7 +156,7 @@ export interface UseSidebarFilterReturn {
   toggleProject: (workingDir: string) => void;
   ensureProjectIncluded: (workingDir: string) => void;
   setProjectsAll: () => void;
-  gc: (activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: ReadonlyMap<string, unknown>, remoteOnly?: boolean) => void;
+  gc: (activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: RemoteProjectCatalogs, remoteOnly?: boolean) => void;
   setVendor: (v: FilterVendor) => void;
   toggleVendor: (key: string) => void;
   setLastActivity: (lastActivity: FilterLastActivity) => void;
@@ -225,7 +226,7 @@ export function useSidebarFilterGc(
   mode: TaskListMode,
   activeProjectKeys: readonly string[],
   gc: UseSidebarFilterReturn['gc'],
-  loadedRemoteCatalogs?: ReadonlyMap<string, unknown>,
+  loadedRemoteCatalogs?: RemoteProjectCatalogs,
 ): void {
   const gcDoneRef = useRef<Record<TaskListMode, boolean>>({ tasks: false, inbox: false });
   const checkedCatalogs = useRef<Record<TaskListMode, Set<string>>>({ tasks: new Set(), inbox: new Set() });
@@ -237,7 +238,7 @@ export function useSidebarFilterGc(
       for (const deviceId of loadedRemoteCatalogs?.keys() ?? []) checked.add(deviceId);
       return;
     }
-    const firstArrivals = new Map<string, unknown>();
+    const firstArrivals = new Map<string, readonly RecentWorkdirRow[]>();
     for (const [deviceId, rows] of loadedRemoteCatalogs ?? []) {
       if (checked.has(deviceId)) continue;
       checked.add(deviceId);
@@ -245,24 +246,6 @@ export function useSidebarFilterGc(
     }
     if (firstArrivals.size > 0) gc(activeProjectKeys, firstArrivals, true);
   }, [mode, activeProjectKeys, gc, loadedRemoteCatalogs]);
-}
-
-function keepUnloadedRemoteKeys(
-  active: readonly string[],
-  saved: readonly string[],
-  catalogs?: ReadonlyMap<string, unknown>,
-  remoteOnly = false,
-): readonly string[] {
-  if (!catalogs) return active;
-  return [...active, ...saved.filter(key => {
-    const encodedDeviceId = /^device:([^:]+):/.exec(key)?.[1];
-    if (!encodedDeviceId) return remoteOnly;
-    try {
-      return !catalogs.has(decodeURIComponent(encodedDeviceId));
-    } catch {
-      return false;
-    }
-  })];
 }
 
 function loadPluginSources(key: string): PluginSessionFilter {
@@ -583,11 +566,12 @@ export function useSidebarFilter(
     });
   });
 
-  const gc = useStableCallback((activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: ReadonlyMap<string, unknown>, remoteOnly = false) => {
+  const gc = useStableCallback((activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: RemoteProjectCatalogs, remoteOnly = false) => {
+      const localPlatform = window.electronAPI.platform;
       setProjectsState((prev) => {
         if (prev === 'all') return prev;
-        const active = keepUnloadedRemoteKeys(activeWorkingDirs, prev, loadedRemoteCatalogs, remoteOnly);
-        const next = gcProjectsAgainstActive(prev, active, window.electronAPI.platform);
+        const active = keepUnavailableOrHiddenRemoteKeys(activeWorkingDirs, prev, localPlatform, loadedRemoteCatalogs, remoteOnly);
+        const next = gcProjectsAgainstActive(prev, active, localPlatform);
         if (next === prev) return prev;
         persistProjects(next, ownerId, mode);
         return next;
@@ -596,8 +580,8 @@ export function useSidebarFilter(
         if (prev.length === 0) return prev;
         const next = normalizeManualProjectOrder(
           prev,
-          keepUnloadedRemoteKeys(activeWorkingDirs, prev, loadedRemoteCatalogs, remoteOnly),
-          window.electronAPI.platform,
+          keepUnavailableOrHiddenRemoteKeys(activeWorkingDirs, prev, localPlatform, loadedRemoteCatalogs, remoteOnly),
+          localPlatform,
         );
         if (next.length === prev.length && next.every((wd, index) => wd === prev[index]))
           return prev;
