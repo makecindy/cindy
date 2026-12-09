@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek の使用量ページを開く",
     "deepSeek": {
+      "refresh": "残高を更新",
+      "lastSuccessfulRead": "最後に取得した時刻：{{time}}",
+      "refreshFailed": "更新に失敗しました。前回取得した残高を表示しています。",
       "balanceLine": "残高 {{total}}（チャージ {{toppedUp}} / 付与 {{granted}}）",
       "chipBalance": "残高 {{balance}}",
       "unavailable": "この DeepSeek アカウントは現在利用できません。使用量ページでアカウントを確認してください。"

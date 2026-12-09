@@ -114,6 +114,9 @@
     },
     "openDashboard": "Abrir painel de uso do DeepSeek",
     "deepSeek": {
+      "refresh": "Atualizar saldo",
+      "lastSuccessfulRead": "Última consulta bem-sucedida: {{time}}",
+      "refreshFailed": "Falha ao atualizar. O saldo anterior continua visível.",
       "balanceLine": "Saldo {{total}} (recargas {{toppedUp}} / concedido {{granted}})",
       "chipBalance": "Saldo {{balance}}",
       "unavailable": "Esta conta do DeepSeek não está disponível para gastos no momento. Abra o painel de uso para verificar a conta."

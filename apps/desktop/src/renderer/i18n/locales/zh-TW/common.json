@@ -114,6 +114,9 @@
     },
     "openDashboard": "開啟 DeepSeek 用量頁",
     "deepSeek": {
+      "refresh": "重新整理餘額",
+      "lastSuccessfulRead": "上次成功查詢：{{time}}",
+      "refreshFailed": "重新整理失敗，目前顯示上次查到的餘額。",
       "balanceLine": "餘額 {{total}}（儲值 {{toppedUp}} / 贈送 {{granted}}）",
       "chipBalance": "餘額 {{balance}}",
       "unavailable": "DeepSeek 帳戶目前無法用於儲值消耗，請開啟用量頁確認帳戶狀態。"
