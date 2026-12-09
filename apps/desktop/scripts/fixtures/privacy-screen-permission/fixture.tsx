@@ -14,7 +14,7 @@ const state: AwayGuardState = {
 subscription('systemGrant')(() => { state.permission = 'granted'; });
 
 void mountPage({
-  cases: ['default', 'shortcut'],
+  cases: ['off', 'default', 'shortcut'],
   host: (ctx) => {
     if (ctx.case === 'shortcut') Object.assign(state, { enabled: true, permission: 'granted' });
     return {

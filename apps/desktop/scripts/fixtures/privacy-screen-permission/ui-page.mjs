@@ -7,6 +7,7 @@ export default {
   real: 'AwayFromComputerSection: its switch, the rows it reveals, the permission action and focus recheck.',
   notCovered: 'The OS permission decision and the input helper are simulated.',
   cases: {
+    off: { about: 'Privacy screen off: the section is just three switches with one-line hints.' },
     default: { about: 'Privacy screen off shows only its switch; turning it on while this Cindy copy lacks access on macOS 27.3 reveals the permission notice, delay and shortcut rows; Try it now appears once access is granted.' },
     shortcut: { about: 'Privacy screen on with access granted: delay and the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note.' },
   },
@@ -28,6 +29,7 @@ export default {
     assert.equal(await preview.count(), 0);
     assert.equal(await page.getByRole('alert').count(), 0);
     await ui.capture('off');
+    if (ui.case === 'off') return;
     await toggle.click();
     const alert = page.getByRole('alert');
     await alert.getByText(await ui.t('settings.windowBehavior.awayGuard.permissionMissing')).waitFor();
