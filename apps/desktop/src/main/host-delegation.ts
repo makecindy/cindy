@@ -639,6 +639,7 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onProjectSearch?: (id: string, batch: { searchId: string; events: import('@cindy/file-browser-core').SearchEvent[] }) => void;
   readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
@@ -673,6 +674,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     }
   };
   const connection = startHostEventStream({
+    projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
     open: async (query, signal) => {
@@ -705,7 +707,9 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     },
     onError: input.onError,
     onEvent: payload => {
-      if (payload?.type === 'input_projection') {
+      if (payload?.type === 'project_search') {
+        input.onProjectSearch?.(payload.streamId, payload.batch);
+      } else if (payload?.type === 'input_projection') {
         input.onInputProjection?.(payload.projection);
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });

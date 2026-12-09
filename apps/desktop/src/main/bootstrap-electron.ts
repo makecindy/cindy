@@ -1264,6 +1264,7 @@ import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-brows
 import { disposeHtmlPreviews } from './file-browser/html-preview-ipc.js';
 import { disposeRemoteFileBrowser } from './file-browser/remote-deps.js';
 import { registerFileBrowserDeviceOp } from './file-browser/device-op.js';
+import { registerHostProjectSearch } from './file-browser/search/hostProjectSearch.js';
 import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
 import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
@@ -1625,6 +1626,13 @@ function installHostClientMode(): boolean {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
     }
+  });
+  const projectSearch = registerHostProjectSearch({
+    ipc: ipcMain, client: hostClient,
+    owner: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
+    assertTrusted: assertTrustedAppRendererEvent,
+    trusted: sender => !sender.isDestroyed() && isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender)),
+    reconnect: () => eventBridge.reconnect(),
   });
   const hostTerminalClient = registerHostTerminalClient({
     client: hostClient,
@@ -2054,7 +2062,8 @@ function installHostClientMode(): boolean {
     token: delegation.token,
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
-    onGitWatchStream: gitWatchClient.update,
+    onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
+    onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });

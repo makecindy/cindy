@@ -137,6 +137,10 @@ export function createHostService(deps) {
           ? await deps.rightSidebarTabs[action](body, context)
           : await deps.rightSidebarTabs[action](body) };
     }
+    if (pathname === '/api/project-search/start' || pathname === '/api/project-search/cancel') {
+      if (!context.trustedNativeClient) return { status: 403, body: { error: 'PERMISSION_DENIED' } };
+      return { status: 200, body: await deps.projectSearch.invoke(pathname.slice('/api/project-search/'.length), body) };
+    }
     if (pathname.startsWith('/api/terminal/')) {
       return routeHostTerminal({ pathname, body, trustedNativeClient: context.trustedNativeClient === true,
         held: Boolean(held), service: deps.windowTerminal });

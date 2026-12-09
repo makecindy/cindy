@@ -418,6 +418,15 @@ export function createHostServer(input) {
           && /^[a-f0-9-]{36}$/.test(gitWatchStream)
           ? deps.connectGitWatch?.(gitWatchStream, { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration })
           : undefined;
+        const disconnectSearch = native && versioned && url.searchParams.get('projectSearch') === '1' && typeof requestedOwner === 'string'
+          && Number.isSafeInteger(requestedGeneration) && typeof gitWatchStream === 'string'
+          && /^[a-f0-9-]{36}$/.test(gitWatchStream)
+          ? deps.connectProjectSearch?.(gitWatchStream, { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration }, batch => {
+            if (response.destroyed || response.writableEnded || !isWebAuthorized(request, deps)) return false;
+            if (response.writableLength > HOST_PROMPT_BUFFER_BYTES) { response.end(); return false; }
+            response.write(`data: ${JSON.stringify({ type: 'project_search', streamId: gitWatchStream, batch })}\n\n`);
+            return true;
+          }) : undefined;
         const writeEvent = (event, live = false) => {
           const owner = event.ownerStamp;
           const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true
@@ -502,6 +511,7 @@ export function createHostServer(input) {
         }, 15_000);
         const revoke = deps.webAuth.onRevoke(() => response.end());
         request.on('close', () => {
+          disconnectSearch?.();
           disconnectGitWatch?.();
           disconnectController?.();
           revoke();

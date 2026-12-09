@@ -705,6 +705,9 @@ importers:
       '@cindy/browser-control-runtime':
         specifier: workspace:*
         version: link:../../packages/browser-control-runtime
+      '@cindy/file-browser-core':
+        specifier: workspace:*
+        version: link:../../packages/file-browser-core
       '@cindy/device-link':
         specifier: workspace:*
         version: link:../../packages/device-link

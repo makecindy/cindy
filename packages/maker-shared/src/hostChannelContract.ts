@@ -786,6 +786,11 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 ];
 
+export const HOST_PROJECT_SEARCH = {
+  start: { desktopChannel: 'maker:search:start', path: '/api/project-search/start' },
+  cancel: { desktopChannel: 'maker:search:cancel', path: '/api/project-search/cancel' },
+} as const;
+
 export function createHostChannelHandlers(
   request: (path: string, body: unknown, method: 'POST' | 'GET') => Promise<unknown>,
 ): Record<string, (args?: unknown[]) => Promise<unknown>> {
