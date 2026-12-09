@@ -8,9 +8,11 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { scanAtResourceCatalog } from '../../../desktop/src/main/maker-ipc/atResourcesCore.js';
 import { projectSkillLinkWrites } from '../../../desktop/src/main/maker-host/projectSkillLinkWrites.js';
 import { prepareSharedProjectSkillLinks } from '../../../desktop/src/main/maker-host/shared-global-skills.js';
+import { recordProjectRoot, setProjectDirectories } from '../../../desktop/src/main/projectDirectoryStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import type { ContextUsageData } from '@cindy/maker-core';
@@ -76,9 +78,81 @@ async function worktreeFixture(context: TestContext) {
     caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal, checkBeforeReply,
   } : undefined).scan('claude-code', { workingDir });
   await write();
-  return { profileDir, tree, registry, meta, scan, write, setState: (value: string | null) => { state = value; },
+  return { profileDir, tree, registry, meta, scan, write,
+    addProject: (root: string) => sqlite.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(root, 1),
+    setState: (value: string | null) => { state = value; },
     hold: () => { held = true; },
     onSessionRead: (callback: () => Promise<void>) => { onRead = callback; } };
+}
+
+async function projectGrantFixture(t: TestContext, kind: 'project root' | 'attachment') {
+  const fixture = await worktreeFixture(t);
+  const project = path.join(fixture.profileDir, 'project');
+  const target = kind === 'project root' ? project : path.join(fixture.profileDir, 'reference');
+  const scope = 'local:' + project;
+  const agents = path.join(target, '.claude', 'agents');
+  await fs.mkdir(project);
+  await fs.mkdir(agents, { recursive: true });
+  await fs.writeFile(path.join(target, 'private.txt'), 'fixture');
+  await fs.writeFile(path.join(agents, 'private.md'), '---\ndescription: Private fixture\n---\n');
+  fixture.addProject(project);
+  await recordProjectRoot(await captureProjectRoot(project), check);
+  if (kind === 'attachment') await setProjectDirectories(scope, [{ path: target, access: 'read' }], check);
+  const revoke = async () => {
+    if (kind === 'project root') assert.equal((await removeRecentWorkdir(project)).deleted, true);
+    else await setProjectDirectories(scope, [], check);
+  };
+  return { ...fixture, target, agents, revoke };
+}
+
+for (const kind of ['project root', 'attachment'] as const) {
+  for (const speed of ['normal', 'slow'] as const) {
+    test('rejects a revoked ' + kind + ' grant during scanning (' + speed + ' fs)', async t => {
+      const fixture = await projectGrantFixture(t, kind);
+      const { target, agents } = fixture;
+      const allowed = await fixture.scan(target, false);
+      assert.equal(allowed.success, true, allowed.error);
+      assert.ok(allowed.items.some(item => item.relPath === 'private.txt'));
+      assert.ok(allowed.items.some(item => 'description' in item && item.description === 'Private fixture'));
+      const readDirectory = fs.readdir;
+      const reading = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      let revoked = false;
+      const revoke = async () => {
+        await fixture.revoke();
+        revoked = true;
+      };
+      t.mock.method(fs, 'readdir', async (...args: Parameters<typeof readDirectory>) => {
+        const entries = await readDirectory(...args);
+        if (args[0] === agents && !revoked) {
+          if (speed === 'normal') await revoke();
+          else {
+            reading.resolve();
+            await resume.promise;
+          }
+        }
+        return entries;
+      });
+      const pending = fixture.scan(target, false);
+      if (speed === 'slow') {
+        await Promise.race([reading.promise, pending.then(() => assert.fail('Scan returned before reaching the paused read'))]);
+        try { await revoke(); } finally { resume.resolve(); }
+      }
+      await assert.rejects(pending, { code: 'PERMISSION_DENIED' });
+      assert.equal(revoked, true);
+      assert.ok((await fs.stat(path.join(target, 'private.txt'))).isFile());
+    });
+  }
+  test('rejects a revoked ' + kind + ' grant at local Host delivery', async t => {
+    const fixture = await projectGrantFixture(t, kind);
+    const reply: { prepare?: () => Promise<() => void> } = {};
+    const result = await fixture.scan(fixture.target, true, prepare => { reply.prepare = prepare; });
+    assert.equal(result.success, true, result.error);
+    assert.ok(reply.prepare);
+    const finalize = await reply.prepare();
+    await fixture.revoke();
+    assert.throws(finalize, { code: 'PERMISSION_DENIED' });
+  });
 }
 
 test('local Host suggests files and project agents from a live worktree owned by the account', async t => {

@@ -35,33 +35,24 @@ export function assembleAtContext(ctx: HostAssemblyContext, request?: HostIpcHan
     async scan(kind: unknown, input: unknown) {
       const ownerId = owner.dataOwnerId;
       if (!request || !ownerId) return service.scan(kind, input, check);
+      const checkReply = () => {
+        request.signal.throwIfAborted();
+        request.assertCallerAuthorized?.();
+        if (ctx.localDbAdmission.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp())) {
+          throwIpcError('OWNER_CHANGED', 'Active account changed');
+        }
+        checkDatabase();
+      };
       const findWorktree = (dir: string, guard: () => void) => findAtResourceWorktree(ctx.profileDir, dir, ownerId,
         id => sessions.readSession(id, { allowInactive: true }), guard);
-      const worktree: { grant?: NonNullable<Awaited<ReturnType<typeof findAtResourceWorktree>>> } = {};
       const localService = createHostAtContext({ ...sessions, async registeredRoots(dir, guard) {
         const projects = await listAtResourceProjectRoots(dir, guard);
         if (projects.length) return projects;
         const grant = await findWorktree(dir, guard);
-        if (!grant) return [];
-        worktree.grant = grant;
-        return [grant.root];
+        return grant ? [{ ...grant.root, prepareReply: () => grant.prepareReply(checkReply) }] : [];
       } });
-      const result = await localService.scan(kind, input, check);
-      if (result.success && worktree.grant) {
-        const grant = worktree.grant;
-        const checkReply = () => {
-          request.signal.throwIfAborted();
-          request.assertCallerAuthorized?.();
-          if (ctx.localDbAdmission.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp())) {
-            throwIpcError('OWNER_CHANGED', 'Active account changed');
-          }
-          checkDatabase();
-        };
-        const recheck = () => grant.prepareReply(checkReply);
-        if (request.checkBeforeReply) request.checkBeforeReply(recheck);
-        else (await recheck())();
-      }
-      return result;
+      return localService.scan(kind, input, check,
+        request.checkBeforeReply && { check: checkReply, register: request.checkBeforeReply });
     },
     usage: (id: unknown, mayRestore: boolean) => service.usage(id, mayRestore, check),
   };

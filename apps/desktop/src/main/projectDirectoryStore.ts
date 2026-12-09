@@ -51,17 +51,23 @@ function rootKey(dir: string): string {
 }
 
 export function readAtResourceRootIdentities(projects: string[]): ProjectRootIdentity[] {
+  return readAtResourceRootGrants(projects).map(grant => grant.root);
+}
+
+export function readAtResourceRootGrants(projects: readonly string[]) {
   const { roots, directories, directoryIdentities } = store.readStrict();
   const keys = new Set(projects.filter(dir => path.isAbsolute(dir)).map(rootKey));
-  const allowed: ProjectRootIdentity[] = [];
+  const allowed: { root: ProjectRootIdentity; project: string; attachmentScope?: string }[] = [];
   for (const key of keys) {
     const root = roots[key];
-    if (root && rootKey(root.path) === key) allowed.push(root);
+    if (root && rootKey(root.path) === key) allowed.push({ root, project: key });
   }
   for (const [scope, registered] of Object.entries(directories)) {
     if (!scope.startsWith('local:') || !keys.has(rootKey(scope.slice(6)))) continue;
     for (const identity of directoryIdentities[scope] ?? []) {
-      if (registered.some(entry => entry.path === identity.path)) allowed.push(identity);
+      if (registered.some(entry => entry.path === identity.path)) {
+        allowed.push({ root: identity, project: rootKey(scope.slice(6)), attachmentScope: scope });
+      }
     }
   }
   return allowed;

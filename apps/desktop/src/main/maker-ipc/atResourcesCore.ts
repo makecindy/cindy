@@ -1,12 +1,17 @@
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import type { AgentKind, ContextUsageData, ScanAtResourcesOptions } from '@cindy/maker-core';
+import type { AgentKind, ContextUsageData, ScanAtResourcesOptions, ScanAtResourcesResult } from '@cindy/maker-core';
 import { assertProjectRoot, scanProjectAtResources, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: (requested: string, check: () => void) => Promise<ProjectRootIdentity[]>,
-  check: () => void, prepareSkillLinks?: (root: ProjectRootIdentity, check: () => void) => Promise<unknown>) {
+type AtResourceRoot = ProjectRootIdentity & { prepareReply?: (check: () => void) => Promise<() => void> };
+type AtResourceReply = { check: () => void; register: (prepare: () => Promise<() => void>) => void };
+
+export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: (requested: string, check: () => void) => Promise<AtResourceRoot[]>,
+  check: () => void, prepareSkillLinks?: (root: ProjectRootIdentity, check: () => void) => Promise<unknown>, reply?: AtResourceReply) {
   check();
+  let result: ScanAtResourcesResult;
+  let prepareReply: AtResourceRoot['prepareReply'];
   try {
     if (kind !== 'claude-code' && kind !== 'pi' && kind !== 'codex') throw new Error('agentKind required');
     const { workingDir, cap = 2000, query } = (input ?? {}) as ScanAtResourcesOptions;
@@ -22,13 +27,19 @@ export async function scanAtResourceCatalog(kind: unknown, input: unknown, regis
       check();
       await prepareSkillLinks(root, check);
     }
-    const result = await scanProjectAtResources(root, kind === 'claude-code', Math.min(2000, Math.max(0, cap)), query, check);
+    result = await scanProjectAtResources(root, kind === 'claude-code', Math.min(2000, Math.max(0, cap)), query, check);
     check();
-    return { success: true, ...result };
+    prepareReply = root.prepareReply;
   } catch (error) {
     check();
     return { success: false, error: error instanceof Error ? error.message : String(error), items: [], truncated: false };
   }
+  if (prepareReply) {
+    const recheck = () => prepareReply(reply?.check ?? check);
+    if (reply) reply.register(recheck);
+    else (await recheck())();
+  }
+  return { success: true, ...result };
 }
 
 async function hasLocalSkillDirectories(root: string): Promise<boolean> {

@@ -10,8 +10,8 @@ export interface AtContextPorts {
 
 export function createHostAtContext(ports: AtContextPorts) {
   return {
-    scan: (kind: unknown, input: unknown, check: () => void) =>
-      scanAtResourceCatalog(kind, input, ports.registeredRoots, check),
+    scan: (kind: unknown, input: unknown, check: () => void, reply?: Parameters<typeof scanAtResourceCatalog>[5]) =>
+      scanAtResourceCatalog(kind, input, ports.registeredRoots, check, undefined, reply),
     async usage(id: unknown, mayRestore: boolean, check: () => void) {
       check();
       if (typeof id !== 'string' || !id.trim()) throwIpcError('INVALID_PARAMS', 'sessionId required');
