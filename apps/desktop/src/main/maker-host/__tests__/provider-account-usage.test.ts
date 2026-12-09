@@ -952,6 +952,38 @@ describe('readProviderAccountUsage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([200, 503])('drops an in-flight DeepSeek HTTP %s result from a replaced key', async (status) => {
+    let key = 'fake-deepseek-key-a';
+    setAccountUsageKeyReader(() => key);
+    const request = { providerId: 'deepseek' };
+    const newBalance = { ...DEEPSEEK_BALANCE, balance_infos: [{
+      ...DEEPSEEK_BALANCE.balance_infos[0], total_balance: '80.00', topped_up_balance: '80.00',
+    }] };
+    let finishOld!: (response: Response) => void;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(jsonRes(newBalance));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      status: 'ready', snapshot: { balances: [{ totalBalance: '194.06' }] },
+    });
+    nowMs += 31 * 60_000;
+    const old = readProviderAccountUsage({ ...request, forceRefresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    key = 'fake-deepseek-key-b';
+    const fresh = await readProviderAccountUsage(request);
+    expect(fresh).toMatchObject({ status: 'ready', snapshot: { balances: [{ totalBalance: '80.00' }] } });
+    finishOld(jsonRes(DEEPSEEK_BALANCE, status));
+
+    await expect(old).resolves.toEqual({ status: 'unavailable', error: 'updating' });
+    await expect(readProviderAccountUsage(request)).resolves.toEqual(fresh);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([, options]) => options.headers.Authorization)).toEqual([
+      'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-b',
+    ]);
+  });
+
   it('serves stale snapshot without network while inside the Retry-After window', async () => {
     let calls = 0;
     const fetchMock = vi.fn(async () => {

@@ -126,7 +126,6 @@ export function useProviderAccountUsage(
   const minimax = !reader && !deviceId && isMiniMaxPlanProvider(provider, agent);
   const windowShown = useWindowShown(minimax);
   const observing = active && (!minimax || windowShown);
-  const watchProviderChanges = copilot || minimax || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
@@ -151,6 +150,14 @@ export function useProviderAccountUsage(
     result: ProviderAccountUsageResult | null;
     busy: boolean;
   }>({ identity, result: null, busy: false });
+  const currentResult = state.identity === identity ? state.result : null;
+  const usageKind = currentResult?.status === 'ready' ? currentResult.snapshot.kind
+    : currentResult?.status === 'unavailable' ? currentResult.usageKind : undefined;
+  const watchDeepSeek = supported && !deviceId && !reader
+    && (usageKind === undefined || usageKind === 'deepseek-balance')
+    && (!agent || !provider?.routing[agent]?.disabled) && hasDeepSeekOfficialRouteView(provider, agent);
+  const watchProviderChanges = copilot || minimax || structuredQuota || stepFun || mimo || bailian || qianfan
+    || (commandCode && !deviceId) || watchDeepSeek;
   const requestId = useRef(0);
   const lifecycle = useMemo(() => ({
     mounted: false,
@@ -281,7 +288,7 @@ export function useProviderAccountUsage(
 
   return {
     supported: supported && active,
-    result: supported && active && state.identity === identity ? state.result : null,
+    result: supported && active ? currentResult : null,
     busy: supported && active && state.identity === identity && state.busy,
     refresh: () => { if (active) void load(true); },
   };

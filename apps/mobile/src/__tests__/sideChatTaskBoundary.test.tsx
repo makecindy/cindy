@@ -13,6 +13,9 @@ import type { ComponentProps } from 'react';
 import type { SessionListDrawer } from '../session/SessionListDrawer';
 import type { RemoteSessionListItem } from '../session/sessionList';
 import { collectVisibleHomeSessionItems } from '../session/sessionRemovalNavigation';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import type { DurableOutboxRecord } from '@/session/durableOutbox';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 
 const state = vi.hoisted(() => ({
   focused: true,
@@ -26,6 +29,17 @@ const state = vi.hoisted(() => ({
   sidebar: null as ComponentProps<typeof SessionListDrawer> | null,
   source: 'local',
   replaceParams: vi.fn(),
+  outboxRecords: [] as DurableOutboxRecord[],
+  outboxListeners: new Set<() => void>(),
+}));
+vi.mock('@/session/mobileDurableOutbox', () => ({
+  mobileDurableOutbox: {
+    getSnapshot: () => state.outboxRecords,
+    subscribe: (listener: () => void) => {
+      state.outboxListeners.add(listener);
+      return () => { state.outboxListeners.delete(listener); };
+    },
+  },
 }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -38,7 +52,8 @@ vi.mock('react-native', async () => {
 });
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => state.route,
-  useNavigation: () => ({ replaceParams: state.replaceParams }),
+  usePathname: () => `/sessions/${state.route.sessionId}`,
+  useNavigation: () => ({ replaceParams: state.replaceParams, isFocused: () => state.focused }),
   useRouter: () => ({
     back: state.back, canGoBack: () => state.canGoBack, replace: state.replace,
   }),
@@ -75,6 +90,7 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({
 }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: { surface: 'white' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/i18n', () => ({ default: { t: (key: string) => key, language: 'en' } }));
 vi.mock('../session/SessionListDrawer', () => ({ SessionListDrawer: (props: ComponentProps<typeof SessionListDrawer>) => {
   state.sidebar = props;
   return <textarea aria-label="Sidebar search" />;
@@ -102,12 +118,37 @@ describe('side chat task lifecycle', () => {
     state.source = 'local';
     state.route = { deviceId: 'host', sessionId: 'child' };
     state.replaceParams.mockReset();
+    state.outboxRecords = [];
     host = document.createElement('div');
     root = createRoot(host);
   });
   afterEach(() => {
     act(() => root.unmount());
     expect(state.listeners.size).toBe(0);
+    expect(state.outboxListeners.size).toBe(0);
+  });
+
+  it('returns once from the task layout only after creation cancellation is confirmed', () => {
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: getMobileAuthOwner().accountKey, deviceId: 'host', createdAt: 1,
+      state: 'confirming', uploads: [], cancelRequested: true,
+      item: buildOutboxItem({ clientId: 'cancelled-first-message', sessionId: 'child', text: 'Draft',
+        permissionModeAtSend: 'auto', readyAttachments: [], claimedUploads: [] }),
+      creation: { deviceName: 'PC', planModeArm: false, restorePermissionMode: null,
+        draft: { agentKind: 'codex', workspaceKind: 'dialogue', model: 'model', effort: 'medium',
+          permissionMode: 'auto', workingDir: '', providerId: 'openai', fastMode: false, firstMessage: 'Draft' } },
+    };
+    state.outboxRecords = [record];
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="Message" />}</SessionTaskLayout>));
+    expect(state.outboxListeners.size).toBe(1);
+    expect(state.back).not.toHaveBeenCalled();
+    act(() => {
+      state.outboxRecords = [{ ...record, cleanupOutcome: 'cancelled' }];
+      state.outboxListeners.forEach(listener => listener());
+    });
+    expect(state.back).toHaveBeenCalledTimes(1);
+    act(() => state.outboxListeners.forEach(listener => listener()));
+    expect(state.back).toHaveBeenCalledTimes(1);
   });
 
   it('blocks new-task sidebar navigation until a pending creation returns to editing', () => {

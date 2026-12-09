@@ -874,8 +874,8 @@ export async function readProviderAccountUsage(
     if (kimiIdentities.get(scope)?.identity !== identity) kimiIdentities.set(scope, { identity });
   }
   const generation = kimiIdentities.get(scope);
-  const current = () => !shareRead || (ownerCurrent() && (!kimi || kimiIdentities.get(scope) === generation)
-    && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution));
+  const current = () => ownerCurrent() && (!kimi || kimiIdentities.get(scope) === generation)
+    && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution);
 
   const accountQuotaKey = shareRead ? JSON.stringify([
     integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, fingerprint, kimi ? epoch : resolution.generation ?? null,

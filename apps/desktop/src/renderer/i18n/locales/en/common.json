@@ -1517,6 +1517,7 @@
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "An older version saved this off setting without linking it to an account. Disconnect from the Cindy background service, then use the same account to restore the default in the desktop app while it has exclusive access to this profile.",
     "TERMINAL_JOB_LIMIT": "The limit for running terminals has been reached. Close a running terminal and try again.",
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
@@ -6649,6 +6650,7 @@
         "description": "A dedicated browser for agents — separate from your everyday Chrome",
         "toggleAria": "Toggle browser automation",
         "toggleHint": "This project’s Browser setting takes effect when its agent sessions start or restart.",
+        "userDefaultScopeHint": "This changes the default on this computer. To change a remote project’s setting, open Settings on the computer where the project runs.",
         "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your tasks and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents apply the Browser default the next time they start or restart.",
         "noProjectHint": "Open Settings from a project session to toggle browser automation for that project.",
         "detected": "Detected {{browser}}",

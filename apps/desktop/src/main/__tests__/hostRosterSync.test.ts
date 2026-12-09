@@ -145,6 +145,7 @@ it('reconnects the real event callback to the new instance and replays after app
     },
   };
   const callback = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
+    confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
     ipcProxy: { invalidate() {} }, delegation: { instanceId: 'original' }, hostClient: f.client,
     createHostClient: () => replacement, rosterSync, projectWindowOwnerStamp: f.ports.owner,
     matchesHostIpcOwnerStamp: () => false, applyHostAuthStateImpl: applyAuth,
@@ -249,6 +250,7 @@ it.each(['discovered', 'pinned', 'replaced'])('delivers a late capability reply 
     const startup = sync.readStartupCapabilities();
     await opened.promise;
     const beforeEvents = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
+      confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
       ipcProxy: { invalidate() {} }, delegation, hostClient: client, createHostClient: () => eventClient,
       rosterSync: sync, projectWindowOwnerStamp: f.ports.owner, matchesHostIpcOwnerStamp: () => true,
       applyHostAuthStateImpl: () => {}, ghostsSync: null, ghostMirrors: null, hostTerminalLifecycle: { replay() {} },

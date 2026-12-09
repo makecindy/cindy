@@ -471,6 +471,7 @@ interface MessageStreamProps {
   focusMessageClientId?: string | null;
   focusMessageRequestId?: number;
   onJumpToMessage?: (clientId: string) => void;
+  reopenAskClientId?: string | null;
   pendingQueueClientIds?: readonly string[];
   pendingAskUserRequestIds?: ReadonlySet<string>;
   forkOrigin?: {
@@ -2880,6 +2881,7 @@ export function MessageStream({
   focusMessageClientId,
   focusMessageRequestId,
   onJumpToMessage,
+  reopenAskClientId,
   pendingQueueClientIds,
   pendingAskUserRequestIds,
   forkOrigin,
@@ -6502,6 +6504,7 @@ export function MessageStream({
                               })
                             : null
                         }
+                        reopenAskFollowUp={msg.role === 'ask_user' && msg.clientId === reopenAskClientId}
                         onJumpToMessage={onJumpToMessage}
                       />
                     );
@@ -6667,6 +6670,7 @@ const MessageItem = memo(function MessageItem({
   onDiagnoseError,
   askUserFollowUpEntry,
   askUserSourceTarget,
+  reopenAskFollowUp = false,
   onJumpToMessage,
 }: {
   pluginUi: PluginUiMessageCandidates;
@@ -6699,6 +6703,7 @@ const MessageItem = memo(function MessageItem({
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   askUserFollowUpEntry?: AskUserFollowUpEntry | null;
   askUserSourceTarget?: AskQuestionContextTarget | null;
+  reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
 }) {
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
@@ -6865,6 +6870,7 @@ const MessageItem = memo(function MessageItem({
           readOnly={readOnly}
           followUpEntry={askUserFollowUpEntry}
           sourceContextTarget={askUserSourceTarget}
+          autoOpenFollowUp={reopenAskFollowUp}
           onJumpToMessage={onJumpToMessage}
         />
       );
