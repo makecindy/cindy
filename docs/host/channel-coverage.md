@@ -86,6 +86,13 @@
 | W | 可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口 | `^safe-storage-read$` | — |
 | C-两段式（窗口半段） | 窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口 | `^setup-migration:state$` | — |
 | W | 客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手 | `^local-db:ensure-ready$` | — |
+| C-设备互联（两半已接通） | 远端调用由 Host 的 device-link 注册并执行 | <code>^maker:(session:handoff&#124;session-in-turn&#124;machine:status&#124;model-catalog:read)$</code> | — |
+| legacy | 旧版任务转向入口留作兼容，窗口现用 input:steer | `^maker:steer$` | — |
+| legacy | 预留的 MetaAgent 入口固定返回错误 | `^maker:run$` | — |
+| legacy | 旧的桌面自定义项查询保留兼容 | `^maker:list-customizations$` | — |
+| legacy | 旧的窗口导出入口保留本地保存对话框 | `^maker:export-session-html$` | — |
+| legacy | 旧工作区扫描入口保留在 Desktop | <code>^workspace:scan-(at-resources&#124;slash-commands)$</code> | — |
+| B | 窗口标注和邮件预览通过可信的桌面图片读取入口取得字节 | `^media:read-image-bytes$` | — |
 | B | 插件 UI 提示的稍后状态随桌面进程退出清空 | `^ghosts:defer-ui-prompt$` | — |
 | B | 窗口外壳、窗口布局与多窗口 | <code>^(window[-:]&#124;window$&#124;win:&#124;titlebar&#124;fullscreen&#124;toggle-fullscreen&#124;get-fullscreen-state&#124;get-window-maximized-state&#124;find-in-page&#124;page-zoom&#124;theme:&#124;app-menu:&#124;app-locale:&#124;startup-gate&#124;maker:secondary-window:&#124;maker:open-session-in-new-window&#124;maker:session-drag-preview&#124;maker:sidebar-tab-drag-preview&#124;maker:sidebar-tab-window&#124;sidebar-tab-window&#124;maker:rsb-window&#124;rsb-window&#124;resource-usage-window&#124;agent-island&#124;menubar)</code> | <code>^(sidebar-tab-window&#124;sidebarWindowExpansionIpc&#124;right-sidebar-window&#124;resource-usage-window&#124;agent-island&#124;menubar&#124;windowMaximizedStateIpc)&#92;b</code> |
 | B | 窗口快捷键的本机注册、设置与通知 | <code>^app-shortcuts:(set-override&#124;clear-override&#124;reset-all)$</code> | — |
@@ -937,7 +944,7 @@
 | `maker:cross-agent:convert` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cross-agent-convert/ipc.ts` |
 | `maker:cross-agent:detect` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cross-agent-convert/ipc.ts` |
 | `maker:execute-desktop-command` | invoke | W（窗口斜杠命令目录与界面动作） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `commands/clientIpc.ts` 等 2 个文件 |
-| `maker:export-session-html` | invoke | C-两段式（窗口做界面动作，数据调 Host）（任务、消息与输入队列，但处理函数用到窗口 API：BrowserWindow.fromWebContents、BrowserWindow.getFocusedWindow、dialog、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `maker-ipc/register.ts` |
+| `maker:export-session-html` | invoke | legacy（旧的窗口导出入口保留本地保存对话框） | — | 0 | `maker-ipc/register.ts` |
 | `maker:file-browser:cache-put` | invoke | B（文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `file-browser/index.ts` |
 | `maker:file-browser:create-file` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:file-browser:create-folder` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
@@ -1044,7 +1051,7 @@
 | `maker:list-agent-commands` | invoke | contract | — | 47 | `maker-ipc/register.ts` |
 | `maker:list-agent-skills` | invoke | contract | — | 32 | `maker-ipc/register.ts` |
 | `maker:list-available-agents` | invoke | contract | — | 11 | `maker-ipc/register.ts` |
-| `maker:list-customizations` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:list-customizations` | invoke | legacy（旧的桌面自定义项查询保留兼容） | — | 0 | `maker-ipc/register.ts` |
 | `maker:list-desktop-commands` | invoke | W（窗口斜杠命令目录与界面动作） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 47 | `commands/clientIpc.ts` 等 2 个文件 |
 | `maker:list-plugin-engines` | invoke | contract | — | 0 | `maker-ipc/pluginEnginesIpc.ts` |
 | `maker:llamacpp:cancel` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/llamaCppIpc.ts` |
@@ -1068,7 +1075,7 @@
 | `maker:local-model:status` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
 | `maker:lsp-mode:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
 | `maker:lsp-mode:set` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `maker:machine:status` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:machine:status` | invoke | C-设备互联（两半已接通）（远端调用由 Host 的 device-link 注册并执行） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:set-enabled` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:mark-orca-role` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
@@ -1096,7 +1103,7 @@
 | `maker:memory:tidy-set-cadence` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-status` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:message:delete` | invoke | contract | — | 0 | `maker-ipc/messageDeleteHandler.ts` 等 2 个文件 |
-| `maker:model-catalog:read` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/register.ts` |
+| `maker:model-catalog:read` | invoke | C-设备互联（两半已接通）（远端调用由 Host 的 device-link 注册并执行） | — | 0 | `maker-ipc/register.ts` |
 | `maker:model-compaction:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |
 | `maker:model-context-limit:get` | invoke | contract | — | 20 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |
 | `maker:model-context-limit:reset` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |
@@ -1224,7 +1231,7 @@
 | `maker:rsb-window:send-command` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |
 | `maker:rsb-window:set-context` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 18 | `right-sidebar-window/ipc.ts` |
 | `maker:rsb-window:set-detached` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |
-| `maker:run` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:run` | invoke | legacy（预留的 MetaAgent 入口固定返回错误） | — | 0 | `maker-ipc/register.ts` |
 | `maker:runtime-plugins` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:scan-at-resources` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:schedule:create` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |
@@ -1279,7 +1286,7 @@
 | `maker:session-background-work:list` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session-drag-preview:end` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `maker:session-drag-preview:start` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
-| `maker:session-in-turn` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:session-in-turn` | invoke | C-设备互联（两半已接通）（远端调用由 Host 的 device-link 注册并执行） | — | 0 | `maker-ipc/register.ts` |
 | `maker:session-runtime-fallback:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:session-runtime-fallback:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:session-runtime-fallback:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
@@ -1287,7 +1294,7 @@
 | `maker:session:disable-orca` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:session:discard-provisional` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session:enable-orca` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
-| `maker:session:handoff` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/sessionHandoffCore.ts` |
+| `maker:session:handoff` | invoke | C-设备互联（两半已接通）（远端调用由 Host 的 device-link 注册并执行） | — | 0 | `maker-ipc/sessionHandoffCore.ts` |
 | `maker:session:prewarm` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session:turn-active` | invoke | contract | — | 2 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:set-context-window-budget` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
@@ -1316,7 +1323,7 @@
 | `maker:silent-encrypted-retry:get` | invoke | contract | — | 4 | `bootstrap-electron.ts` |
 | `maker:silent-encrypted-retry:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:silent-encrypted-retry:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
-| `maker:steer` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:steer` | invoke | legacy（旧版任务转向入口留作兼容，窗口现用 input:steer） | — | 0 | `maker-ipc/register.ts` |
 | `maker:subagent-model-settings:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `maker:subagent-model-settings:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:subagent-model-settings:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
@@ -1366,7 +1373,7 @@
 | `media:copy-png-to-clipboard` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `media:copy-to-clipboard` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `media:open-with-default-app` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
-| `media:read-image-bytes` | invoke | A（附件与媒体库） | — | 0 | `lightboxMediaIpc.ts` |
+| `media:read-image-bytes` | invoke | B（窗口标注和邮件预览通过可信的桌面图片读取入口取得字节） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
 | `media:save-as` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
 | `menubar:get-state` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 2 | `menubar/ipc.ts` |
 | `menubar:set-device-icon-prefs` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `menubar/deviceIconsIpc.ts` |
@@ -1887,8 +1894,8 @@
 | `worklouder-codex:reset-settings` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `worklouder-codex/index.ts` |
 | `worklouder-codex:set-layout-preview` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `worklouder-codex/index.ts` |
 | `worklouder-codex:set-settings` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `worklouder-codex/index.ts` |
-| `workspace:scan-at-resources` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `workspace:scan-slash-commands` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `workspace:scan-at-resources` | invoke | legacy（旧工作区扫描入口保留在 Desktop） | — | 0 | `bootstrap-electron.ts` |
+| `workspace:scan-slash-commands` | invoke | legacy（旧工作区扫描入口保留在 Desktop） | — | 0 | `bootstrap-electron.ts` |
 | `worktree-recycle:control` | invoke | A（git 与工作树） | — | 0 | `bootstrap-electron.ts` |
 | `worktree-recycle:list` | invoke | A（git 与工作树） | — | 1 | `bootstrap-electron.ts` |
 | `worktree:branch-sync-status` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |
