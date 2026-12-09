@@ -460,6 +460,7 @@ import { accessBotGroupOutbox, commandBotGroupOutbox, sendCoordinatedBotGroupMes
 import { createBotReadStateIpc, createBotWindowAccess } from './botReadStateLocalIpc.js';
 import { createBotReadStateStorage } from './botReadStateStorage.js';
 import { createMakerMemoryEntriesService, registerMakerMemoryEntriesIpc } from './makerMemoryEntriesService.js';
+import { registerMakerMemoryRemoteResource } from './makerMemoryRemoteResource.js';
 import { isSecondaryAppWindow } from '../secondary-windows.js';
 import { createBotGroupOutboxIpc } from './botGroupOutboxIpc.js';
 import {
@@ -26810,27 +26811,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return getGlobalMemoryTidyCoordinator().run({ manual: true });
   });
 
+  const makerMemoryEntriesService = createMakerMemoryEntriesService({
+    getManager: () => {
+      if (!maker.makerMemory) throwIpcError('MAKER_MEMORY_NOT_READY', 'maker memory not initialized');
+      return maker.makerMemory;
+    },
+    resolveTaskScopeKey: async (workingDir, remoteHostId) =>
+      maker.makerMemory?.memoryScopesFor(await resolveMemoryScopeKey(workingDir, remoteHostId)).project ?? null,
+    captureOwner: () => {
+      const scope = activeOwnerScopeKey();
+      const assertCurrent = () => {
+        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) {
+          throwIpcError('PRECONDITION_FAILED', '账号已切换，请在当前账号重试');
+        }
+      };
+      assertCurrent();
+      return { assertCurrent };
+    },
+  });
   registerMakerMemoryEntriesIpc(ipcMain, {
-    service: createMakerMemoryEntriesService({
-      getManager: () => {
-        if (!maker.makerMemory) throwIpcError('MAKER_MEMORY_NOT_READY', 'maker memory not initialized');
-        return maker.makerMemory;
-      },
-      resolveTaskScopeKey: async (workingDir, remoteHostId) =>
-        maker.makerMemory?.memoryScopesFor(await resolveMemoryScopeKey(workingDir, remoteHostId)).project ?? null,
-      captureOwner: () => {
-        const scope = activeOwnerScopeKey();
-        const assertCurrent = () => {
-          if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) {
-            throwIpcError('PRECONDITION_FAILED', '账号已切换，请在当前账号重试');
-          }
-        };
-        assertCurrent();
-        return { assertCurrent };
-      },
-    }),
+    service: makerMemoryEntriesService,
     assertTrustedSender: assertTrustedAppRendererEvent,
   });
+  registerMakerMemoryRemoteResource(makerMemoryEntriesService);
 
   ipcMain.handle(MAKER_INVOKE.RUN, () => {
     throwIpcError('INTERNAL', `${MAKER_INVOKE.RUN} reserved for future MetaAgent feature`);

@@ -5973,7 +5973,11 @@
         "userScope": "나에 대해",
         "userScopeNote": "모든 프로젝트에 적용됩니다",
         "deleteConfirm": "Cindy는 앞으로 “{{title}}”을(를) 참고하지 않습니다.",
-        "changed": "Cindy가 방금 이 메모리를 업데이트했습니다"
+        "changed": "Cindy가 방금 이 메모리를 업데이트했습니다",
+        "openInSettings": "저장된 기억에서 보기",
+        "missing": "이 기억은 삭제되었거나 더 이상 존재하지 않습니다.",
+        "remoteUnsupported": "이 컴퓨터의 Cindy 버전은 아직 저장된 기억 원격 보기를 지원하지 않습니다. 업데이트하면 여기에서 바로 보고 편집할 수 있습니다.",
+        "remoteScopeNote": "다른 컴퓨터에 저장됨"
       },
       "maker": {
         "label": "Cindy",
@@ -14657,6 +14661,8 @@
         "hide": "내 목록에서 제거",
         "hiddenGroups": "숨긴 그룹 채팅",
         "hiddenGroupsEmpty": "숨긴 그룹 채팅이 없습니다",
+        "checkingRestore": "그룹 채팅이 이미 복원되었을 수 있습니다. 최신 목록을 확인하고 있습니다.",
+        "restoreUnverified": "그룹 채팅이 복원되었는지 확인할 수 없습니다. 다시 시도하여 목록을 새로 고치세요.",
         "unhide": "숨기기 해제",
         "hideNote": "내 모든 기기의 목록에서 이 채팅을 제거합니다. 멤버 자격, 기록, 진행 중인 작업 및 다른 멤버에게 영향을 주지 않습니다.",
         "leave": "그룹 나가기",
@@ -15493,6 +15499,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "클라이언트 모드에서는 동반자와의 개인 채팅에서 주제를 사용할 수 없습니다.",
       "newReply": "새 답장",
       "you": "나",
       "rootNotLoaded": "원본 메시지가 불러온 기록에 없습니다",
