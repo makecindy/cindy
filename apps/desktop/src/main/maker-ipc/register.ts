@@ -2508,35 +2508,25 @@ function resolveConnectivityProbeUrl(): string | null {
   return null;
 }
 
-async function probeHostOutboundConnectivity(): Promise<boolean> {
-  if (!net.isOnline()) {
-    lastHardOfflineAt = Date.now();
-    return false;
-  }
+export async function checkHostOutboundConnectivity(): Promise<boolean> {
+  if (!net.isOnline()) return false;
   if (activeConnectivityProbe) {
     return activeConnectivityProbeInvalidated
-      ? activeConnectivityProbe.then(probeHostOutboundConnectivity)
+      ? activeConnectivityProbe.then(checkHostOutboundConnectivity)
       : activeConnectivityProbe;
   }
   activeConnectivityProbeInvalidated = false;
   const run: Promise<boolean> = (async () => {
     const probeUrl = resolveConnectivityProbeUrl();
-    if (!probeUrl) {
-      lastOutboundOnlineAt = Date.now();
-      return true;
-    }
+    if (!probeUrl) return true;
     try {
       const response = await outboundFetch(probeUrl, {
         method: 'HEAD',
         signal: AbortSignal.timeout(OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS),
         cache: 'no-store',
       });
-      const reachable = response.status !== 502 && response.status !== 503 && response.status !== 504;
-      if (reachable) lastOutboundOnlineAt = Date.now();
-      else lastHardOfflineAt = Date.now();
-      return reachable;
+      return response.status !== 502 && response.status !== 503 && response.status !== 504;
     } catch {
-      lastHardOfflineAt = Date.now();
       return false;
     }
   })().finally(() => {
@@ -2544,6 +2534,13 @@ async function probeHostOutboundConnectivity(): Promise<boolean> {
   });
   activeConnectivityProbe = run;
   return run;
+}
+
+async function probeHostOutboundConnectivity(): Promise<boolean> {
+  const online = await checkHostOutboundConnectivity();
+  if (online) lastOutboundOnlineAt = Date.now();
+  else noteHostHardOfflineFailure();
+  return online;
 }
 
 const networkRecoveryStore = createNetworkRecoveryStore({

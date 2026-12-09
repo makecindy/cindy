@@ -267,27 +267,63 @@ export function holdSleepDecision(decision: SleepDecision, fields?: SleepLogFiel
   return activeSleepAware?.hold(decision, fields) ?? false;
 }
 
-export function createSleepSchedulerGate(now = Date.now) {
-  let lastWakeAt: number | undefined;
+export const SLEEP_SCHEDULER_NETWORK_WAIT_MS = 90_000;
+const SLEEP_SCHEDULER_NETWORK_RECHECK_MS = 3_000;
+
+export function createSleepSchedulerGate({
+  probeConnectivity,
+  log,
+  now = Date.now,
+}: {
+  probeConnectivity: () => Promise<boolean>;
+  log: SleepAwareDeps['log'];
+  now?: () => number;
+}) {
+  let wake: { at: number; online: boolean; pending: boolean; nextProbeAt: number; loggedWait: boolean } | undefined;
   let nextSlotAt = 0;
   let loggedHold = false;
   return (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }): boolean => {
     if (due ? holdSleepDecision('would-hold', due) : isSleepWorkHeld()) {
       if (!due && !loggedHold) holdSleepDecision('would-hold', { source: 'scheduler' });
       loggedHold = true;
+      wake = undefined;
       return false;
     }
     loggedHold = false;
-    if (!due || activeSleepAware?.getMode() !== 'enforce') return true;
+    if (!due || !activeSleepAware || activeSleepAware.getMode() === 'off') return true;
+    const mode = activeSleepAware.getMode();
     const wakeAt = activeSleepAware.getWakeAt();
     if (wakeAt === undefined || due.plannedFireAt > wakeAt) return true;
-    if (lastWakeAt !== wakeAt) {
-      lastWakeAt = wakeAt;
+    if (wake?.at !== wakeAt) {
+      wake = { at: wakeAt, online: false, pending: false, nextProbeAt: wakeAt, loggedWait: false };
       nextSlotAt = 0;
     }
     const at = now();
+    const sinceWakeMs = at - wakeAt;
+    if (!wake.online && sinceWakeMs >= 0 && sinceWakeMs < SLEEP_SCHEDULER_NETWORK_WAIT_MS) {
+      const currentWake = wake;
+      if (!currentWake.pending && at >= currentWake.nextProbeAt) {
+        currentWake.pending = true;
+        currentWake.nextProbeAt = mode === 'enforce' ? at + SLEEP_SCHEDULER_NETWORK_RECHECK_MS : Infinity;
+        void probeConnectivity().catch(() => false).then(online => {
+          currentWake.pending = false;
+          if (wake !== currentWake || activeSleepAware?.getWakeAt() !== wakeAt) return;
+          currentWake.online = online;
+          const elapsedMs = now() - wakeAt;
+          if (!online && !currentWake.loggedWait && elapsedMs < SLEEP_SCHEDULER_NETWORK_WAIT_MS) {
+            currentWake.loggedWait = true;
+            log(mode === 'enforce' ? 'scheduler waiting for network' : 'would-wait', {
+              source: 'scheduler', scheduleId: due.scheduleId, sinceWakeMs: elapsedMs,
+            });
+          }
+        });
+      }
+      if (mode === 'enforce') return false;
+    }
+    if (mode !== 'enforce') return true;
     if (at < nextSlotAt) return false;
     nextSlotAt = at + 3_000;
+    log('scheduler released after wake', { ...due, sinceWakeMs, reason: wake.online ? 'network-ready' : 'network-timeout' });
     return true;
   };
 }

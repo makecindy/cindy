@@ -32,6 +32,7 @@ import {
   broadcastSessionCreated,
   bootstrapScheduledSession,
   cancelSchedulerAutoResume,
+  checkHostOutboundConnectivity,
   enqueueSchedulerPrompt,
   ensureSchedulerQueueRestored,
   findSchedulerUsageLimitWait,
@@ -87,6 +88,7 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
 }
 
 const quietRunLog = createLogger('scheduler-host');
+const sleepAwareLog = createLogger('sleep-aware');
 
 function isSchedulePrWebhookHealthy(schedule: Schedule): boolean {
   const triggers = schedulePrTriggers(schedule).filter((rule) => isGithubPrTriggerUrl(rule.url));
@@ -222,7 +224,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   ),
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
-  canTick: createSleepSchedulerGate(),
+  canTick: createSleepSchedulerGate({
+    probeConnectivity: () => checkHostOutboundConnectivity(),
+    log: (message, fields) => sleepAwareLog.info(message, fields),
+  }),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),

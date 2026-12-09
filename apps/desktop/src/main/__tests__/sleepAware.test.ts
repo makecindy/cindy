@@ -12,6 +12,7 @@ import {
   SLEEP_INPUT_CONFIRMATION_MS,
   SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS,
   SLEEP_SAMPLE_INTERVAL_MS,
+  SLEEP_SCHEDULER_NETWORK_WAIT_MS,
   SLEEP_WAKE_STABLE_MS,
 } from '../sleepAware.js';
 
@@ -409,31 +410,111 @@ describe('sleep-aware enforcement', () => {
     expect(resolveSleepAwareMode('win32', 'enforce')).toBe('off');
   });
 
-  it('allows overdue schedule dispatches one at a time after confirmed wake', () => {
+});
+
+describe('sleep-aware scheduler gate', () => {
+  function schedulerGate(mode: SleepAwareMode, probeConnectivity: () => Promise<boolean>) {
     let now = 1_000;
     const events = new EventEmitter();
+    const log = vi.fn();
     const dispose = installSleepAware({
-      platform: 'darwin', mode: 'enforce',
+      platform: 'darwin', mode,
       subscribe(event, listener) { events.on(event, listener); return () => { events.off(event, listener); }; },
       now: () => now, getSystemIdleTime: () => 100, startSampling: () => () => {},
       log: vi.fn(),
     });
+    const canTick = createSleepSchedulerGate({ now: () => now, probeConnectivity, log });
+    const due = { scheduleId: 'poll-5min', plannedFireAt: 2_000, lateMs: 500 };
+    return {
+      canTick, dispose, due, events, log,
+      wake() {
+        events.emit('suspend');
+        now += 13 * 60_000;
+        events.emit('resume');
+        now += 11_975;
+        events.emit('unlock-screen');
+      },
+      async advance(ms: number) {
+        await Promise.resolve();
+        await Promise.resolve();
+        now += ms;
+      },
+    };
+  }
+
+  it('keeps the overdue hook queued until the network recovers about ten seconds after wake', async () => {
+    let online = false;
+    const probe = vi.fn(async () => online);
+    const h = schedulerGate('enforce', probe);
+    const preRun = vi.fn(() => online);
     try {
-      const canTick = createSleepSchedulerGate(() => now);
-      const due = { scheduleId: 'one', plannedFireAt: 1_500, lateMs: 500 };
-      events.emit('suspend');
-      now = 2_000;
-      expect(canTick()).toBe(false);
-      expect(canTick(due)).toBe(false);
-      events.emit('resume');
-      expect(canTick(due)).toBe(false);
-      events.emit('unlock-screen');
-      expect(canTick(due)).toBe(true);
-      expect(canTick({ ...due, scheduleId: 'two' })).toBe(false);
-      now += 3_000;
-      expect(canTick({ ...due, scheduleId: 'two' })).toBe(true);
-      expect(canTick({ ...due, plannedFireAt: now })).toBe(true);
-    } finally { dispose(); }
+      h.wake();
+      for (let elapsed = 0; elapsed < 11; elapsed += 1) {
+        if (elapsed === 9) online = true;
+        if (h.canTick(h.due)) preRun();
+        expect(preRun).toHaveBeenCalledTimes(elapsed === 10 ? 1 : 0);
+        await h.advance(1_000);
+      }
+      expect(preRun).toHaveReturnedWith(true);
+      expect(probe).toHaveBeenCalledTimes(4);
+      expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ reason: 'network-ready', sinceWakeMs: 10_000 }));
+    } finally { h.dispose(); }
+  });
+
+  it('fails open at the 90-second limit even with an unanswered probe', async () => {
+    const probe = vi.fn(() => new Promise<boolean>(() => {}));
+    const h = schedulerGate('enforce', probe);
+    try {
+      h.wake();
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(SLEEP_SCHEDULER_NETWORK_WAIT_MS - 1);
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(1);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(probe).toHaveBeenCalledOnce();
+      expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ reason: 'network-timeout' }));
+    } finally { h.dispose(); }
+  });
+
+  it('releases on the first online result and keeps the normal three-second stagger', async () => {
+    const probe = vi.fn(async () => true);
+    const h = schedulerGate('enforce', probe);
+    try {
+      h.wake();
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(h.canTick({ ...h.due, scheduleId: 'two' })).toBe(false);
+      await h.advance(3_000);
+      expect(h.canTick({ ...h.due, scheduleId: 'two' })).toBe(true);
+      expect(probe).toHaveBeenCalledOnce();
+    } finally { h.dispose(); }
+  });
+
+  it('records would-wait without blocking dispatch in shadow', async () => {
+    const probe = vi.fn(async () => false);
+    const h = schedulerGate('shadow', probe);
+    try {
+      h.wake();
+      expect(h.canTick(h.due)).toBe(true);
+      await h.advance(10_000);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(probe).toHaveBeenCalledOnce();
+      expect(h.log).toHaveBeenCalledWith('would-wait', expect.objectContaining({ source: 'scheduler' }));
+    } finally { h.dispose(); }
+  });
+
+  it('does not probe while there has been no suspend or for a schedule due after wake', () => {
+    const probe = vi.fn(async () => false);
+    const h = schedulerGate('enforce', probe);
+    try {
+      h.events.emit('lock-screen');
+      h.events.emit('unlock-screen');
+      expect(h.canTick(h.due)).toBe(true);
+      h.wake();
+      expect(h.canTick({ ...h.due, plannedFireAt: 14 * 60_000 })).toBe(true);
+      expect(probe).not.toHaveBeenCalled();
+    } finally { h.dispose(); }
   });
 });
 
