@@ -1181,6 +1181,26 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
+  private childEntryIsApprovedHarness(ghost: InstalledGhost | null, entryRel: string): boolean {
+    if (!ghost || !ghost.enabled || ghost.approval?.state !== 'approved') return false;
+    return approvedGhostHarnesses(ghost).some(
+      (harness) => harness.protocol === 'acp' && harness.entry === entryRel,
+    );
+  }
+
+  private async resolveChildHarnessProxy(ghostId: string, entryRel: string): Promise<string | undefined> {
+    if (!this.childEntryIsApprovedHarness(this.deps.getGhost(ghostId), entryRel)) return undefined;
+    try {
+      const pendingProxy = this.deps.prepareLocalHarnessProxy?.();
+      if (!pendingProxy) return undefined;
+      const harnessProxy = await pendingProxy;
+      const current = this.deps.getGhost(ghostId);
+      return this.childEntryIsApprovedHarness(current, entryRel) ? harnessProxy : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async spawnChildReserved(
     entry: WorkerEntry,
     message: Extract<GhostNodeChildToHostMessage, { type: 'spawn-child' }>,
@@ -1202,6 +1222,7 @@ export class GhostNodeRuntimeBroker {
       return;
     }
 
+    const harnessProxy = await this.resolveChildHarnessProxy(ghostId, message.entry);
     let proc: NodeWorkerProcess;
     try {
       proc = this.deps.spawnChildProcess(
@@ -1210,6 +1231,7 @@ export class GhostNodeRuntimeBroker {
         ghostId,
         message.args ?? [],
         entry.ghost.manifest.node?.inheritEnv === true,
+        harnessProxy,
       );
     } catch (error) {
       fail(error instanceof Error ? error.message : '子进程启动失败');
