@@ -398,7 +398,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { createId } from '@paralleldrive/cuid2';
-import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
+import { normalizeOrcaWorkerLabel, ORCA_COLLABORATION_WORKER_LIMIT_MAX } from '@cindy/maker-shared/orca-team';
 import {
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
@@ -3842,7 +3842,6 @@ const COLLABORATION_SETTING_KEYS = [
   'workerIdleReleaseMinutes',
 ] as const;
 type CollaborationSettingKey = (typeof COLLABORATION_SETTING_KEYS)[number];
-const COLLABORATION_WORKER_LIMIT_MAX = 20;
 const COLLABORATION_IDLE_RELEASE_MAX_MINUTES = 120;
 
 function isCollaborationSettingKey(key: unknown): key is CollaborationSettingKey {
@@ -3871,8 +3870,8 @@ function validateCollaborationSettingValue(key: CollaborationSettingKey, value: 
   }
 
   if (next < 1) throwIpcError('INVALID_PARAMS', `${key} must be >= 1`);
-  if (next > COLLABORATION_WORKER_LIMIT_MAX) {
-    throwIpcError('INVALID_PARAMS', `${key} must be <= ${COLLABORATION_WORKER_LIMIT_MAX}`);
+  if (next > ORCA_COLLABORATION_WORKER_LIMIT_MAX) {
+    throwIpcError('INVALID_PARAMS', `${key} must be <= ${ORCA_COLLABORATION_WORKER_LIMIT_MAX}`);
   }
   if (key === 'workerSoftLimit' && next > current.workerHardLimit) {
     throwIpcError('INVALID_PARAMS', 'workerSoftLimit must be <= workerHardLimit');
