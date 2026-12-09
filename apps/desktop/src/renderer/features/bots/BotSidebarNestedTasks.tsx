@@ -176,6 +176,7 @@ function NestedTaskContextMenu({
     <div
       role="menu"
       data-testid="bot-nested-task-context-menu"
+      data-sidebar-peek-keepalive="true"
       style={{ left, top }}
       className="fixed z-dropdown w-48 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1 shadow-[shadow:var(--shadow-menu)]"
     >

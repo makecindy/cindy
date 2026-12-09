@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { sharedTaskGuestPeer } from '@cindy/device-link';
@@ -7,6 +8,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
+import { PEEK_CLOSE_ANIM_MS, PEEK_CLOSE_GRACE_MS, PEEK_OPEN_DELAY_MS, useSidebarPeek } from '@/hooks/useSidebarPeek';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
@@ -486,31 +488,66 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 });
 
 describe('BotSidebarNestedTasks', () => {
-  it.each(['list', 'avatar'] as const)('mounts the %s task menu outside the sidebar', (mode) => {
-    const task = makeSession({ id: 'pending-menu', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z' });
+  it.each(['list', 'avatar'] as const)('layers the %s task menu outside the sidebar and keeps the drawer open while using it', (mode) => {
+    function PeekSidebar({ children }: { children: ReactNode }) {
+      const { triggerProps, drawerProps, isPeekVisible } = useSidebarPeek({ isCollapsed: true, enabled: true });
+      return (
+        <>
+          <button type="button" {...triggerProps}>Show sidebar</button>
+          {isPeekVisible ? <aside {...drawerProps}>{children}</aside> : null}
+        </>
+      );
+    }
+
+    const task = makeSession({ id: 'peek-menu', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z' });
     const summary = classifyBotWorkspaceTasks([task], new Set(), new Map([[task.id, 'done']]), new Map(), () => null);
     const props = { expanded: true, activeTaskId: null, now: Date.now() };
-    const { container } = render(mode === 'list' ? (
-      <BotSidebarNestedTasks {...props} partnerRoute={null} partnerSelected={false} cloudHome={false} summary={summary} />
-    ) : (
-      <BotIconStripActiveTasks {...props} onToggleExpand={() => {}} entries={summary.sidebarTasks.map(item => ({
-        partnerKey: 'local:bot-1', partnerRoute: null, partnerSelected: false, cloudHome: false, item,
-      }))} />
-    ));
+    vi.useFakeTimers();
+    try {
+      const { container } = render(
+        <PeekSidebar>
+          {mode === 'list' ? (
+            <BotSidebarNestedTasks {...props} partnerRoute={null} partnerSelected={false} cloudHome={false} summary={summary} />
+          ) : (
+            <BotIconStripActiveTasks {...props} onToggleExpand={() => {}} entries={summary.sidebarTasks.map(item => ({
+              partnerKey: 'local:bot-1', partnerRoute: null, partnerSelected: false, cloudHome: false, item,
+            }))} />
+          )}
+        </PeekSidebar>,
+      );
 
-    const taskButton = screen.getByRole('button', { name: /Pending report/ });
-    fireEvent.contextMenu(taskButton, { clientX: 140, clientY: 90 });
-    const menu = screen.getByRole('menu');
-    expect(document.body.contains(menu)).toBe(true);
-    expect(container.contains(menu)).toBe(false);
-    expect(menu.classList.contains('z-dropdown')).toBe(true);
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Show sidebar' }));
+      act(() => vi.advanceTimersByTime(PEEK_OPEN_DELAY_MS));
+      const taskButton = screen.getByRole('button', { name: /Pending report/ });
+      const openMenu = () => fireEvent.contextMenu(taskButton, { clientX: 140, clientY: 90 });
+      openMenu();
+      const menu = screen.getByRole('menu');
+      expect(container.contains(menu)).toBe(false);
+      expect(menu.classList.contains('z-dropdown')).toBe(true);
+      const archive = within(menu).getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.archived' });
 
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.pointerMove(document.body);
+      fireEvent.pointerMove(archive);
+      act(() => vi.advanceTimersByTime(PEEK_CLOSE_GRACE_MS + PEEK_CLOSE_ANIM_MS));
+      expect(screen.getByRole('menu')).toBe(menu);
+      expect(screen.getByRole('button', { name: /Pending report/ })).toBe(taskButton);
 
-    fireEvent.contextMenu(taskButton, { clientX: 140, clientY: 90 });
-    fireEvent.pointerDown(taskButton);
-    expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('menu')).toBeNull();
+
+      openMenu();
+      fireEvent.pointerDown(taskButton);
+      expect(screen.queryByRole('menu')).toBeNull();
+
+      openMenu();
+      fireEvent.pointerMove(document.body);
+      act(() => vi.advanceTimersByTime(PEEK_CLOSE_GRACE_MS));
+      act(() => vi.advanceTimersByTime(PEEK_CLOSE_ANIM_MS));
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Pending report/ })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(['list', 'avatar'] as const)('restores inbox actions in %s mode without opening the task or affecting working rows', (mode) => {

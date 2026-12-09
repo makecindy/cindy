@@ -8,7 +8,7 @@ export const PEEK_CLOSE_ANIM_MS = 200;
 export const PEEK_PIN_FREEZE_MS = 300;
 
 const PEEK_KEEPALIVE_SELECTOR =
-  '[data-sidebar-peek-drawer],[data-sidebar-peek-trigger],[data-radix-popper-content-wrapper],[role="dialog"]';
+  '[data-sidebar-peek-drawer],[data-sidebar-peek-trigger],[data-sidebar-peek-keepalive],[data-radix-popper-content-wrapper],[role="dialog"]';
 
 export interface SidebarPeekTriggerProps {
   onMouseEnter: () => void;
@@ -127,11 +127,13 @@ export function useSidebarPeek({ isCollapsed, enabled }: UseSidebarPeekOptions):
 
   const handleDrawerLeave = useCallback(
     (event: React.MouseEvent<HTMLElement>) => {
-      const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
-      if (next?.closest('[data-sidebar-peek-trigger]')) return;
-      scheduleClose();
+      if (eventTargetElement(event.relatedTarget)?.closest(PEEK_KEEPALIVE_SELECTOR)) {
+        cancelScheduledClose();
+      } else {
+        scheduleClose();
+      }
     },
-    [scheduleClose],
+    [cancelScheduledClose, scheduleClose],
   );
 
   const prevCollapsedRef = useRef(isCollapsed);
