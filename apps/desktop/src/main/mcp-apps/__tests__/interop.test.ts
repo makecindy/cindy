@@ -1004,7 +1004,7 @@ it.each(['claude-code', 'codex', 'pi'] as const)('discovers and calls a local MC
   }, () => { throw new Error('must not read HTTP token'); }, createAppServerProxy);
   const config = provider.appServerConfig();
   const owner = {};
-  const host = new McpAppsHost({ owner: () => owner, config: () => config,
+  const host = new McpAppsHost({ localPluginEnvironment: () => undefined, owner: () => owner, config: () => config,
     readCard: async () => { throw new Error('no app card'); }, writeCard: async () => {},
     authorizeTool: async () => {}, sendMessage: async () => {},
   });
