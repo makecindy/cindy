@@ -14,12 +14,6 @@ export type TranscriptRewrite = {
 
 const NEWLINE = Buffer.from('\n');
 
-/**
- * Same output as `context.transcript(bytes, agent)` without holding the transcript in memory:
- * a native transcript can exceed V8's string limit. Splits on the `\n` byte, which never
- * occurs inside a multi-byte UTF-8 sequence, and decodes only lines that can change, so other
- * lines keep their exact bytes. Memory is bounded by the longest line.
- */
 class TranscriptLines extends Transform {
   private carry: Buffer[] = [];
   private firstLine = true;
@@ -36,13 +30,11 @@ class TranscriptLines extends Transform {
       this.push(NEWLINE);
       start = end + 1;
     }
-    // Copy: the tail outlives this chunk.
     if (start < chunk.length) this.carry.push(Buffer.from(chunk.subarray(start)));
     done();
   }
 
   override _flush(done: (error?: Error) => void) {
-    // No trailing newline is added, matching `split('\n').join('\n')`.
     if (this.carry.length) this.push(this.takeLine());
     done();
   }
@@ -53,19 +45,16 @@ class TranscriptLines extends Transform {
     const firstLine = this.firstLine;
     this.firstLine = false;
     if (this.rewrite.agent === 'pi') {
-      // Pi resumes in the header's cwd and refuses a missing source-machine directory.
-      // Relocate only the copied session header; preserve the entry tree and message bytes.
       if (!firstLine) return bytes;
       try {
         const header = JSON.parse(bytes.toString('utf8'));
         if (header?.type === 'session') {
           return Buffer.from(JSON.stringify({ ...header, id: this.rewrite.sessionId, cwd: this.rewrite.cwd }));
         }
-      } catch { /* Preserve malformed native history for the native reader to diagnose. */ }
+      } catch { }
       return bytes;
     }
     if (this.rewrite.agent === 'codex-provider') {
-      // Codex resumes a thread only under the provider identity recorded in its header.
       if (!firstLine) return bytes;
       try {
         const meta = JSON.parse(bytes.toString('utf8'));
@@ -75,7 +64,7 @@ class TranscriptLines extends Transform {
             payload: { ...meta.payload, model_provider: this.rewrite.modelProvider },
           }));
         }
-      } catch { /* Preserve malformed native history for the native reader to diagnose. */ }
+      } catch { }
       return bytes;
     }
     const { context, agent } = this.rewrite;
@@ -84,11 +73,6 @@ class TranscriptLines extends Transform {
   }
 }
 
-/**
- * Write a copied native transcript to `target` atomically: a hidden temp file in the same
- * directory (never `*.jsonl`, so vendor scanners skip leftovers), then rename. `rewrite` maps
- * native IDs; null copies the bytes unchanged.
- */
 export async function writeMigratedTranscript(
   source: Readable,
   target: string,
@@ -105,15 +89,11 @@ export async function writeMigratedTranscript(
     try {
       await fsp.rename(temp, target);
     } catch (error) {
-      // Windows cannot rename over an existing file. Only a crashed attempt of this same
-      // copy can own `target` (copied native IDs are unique per copy), so replace it.
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'EPERM' && code !== 'EEXIST') throw error;
       await fsp.rm(target, { force: true });
       await fsp.rename(temp, target);
     }
-    // The import may have lost ownership during the rename; the caller then throws before
-    // journaling `target`, so withdraw it here instead of leaving it orphaned.
     try {
       assertStillValid?.();
     } catch (error) {

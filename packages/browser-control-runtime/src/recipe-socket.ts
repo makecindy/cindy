@@ -1,7 +1,6 @@
 import { openCdpWebSocket } from "./_generated/extension/src/browser/cdp.helpers.js";
 import type { RecipeTransport } from "./recipe-sessions.js";
 
-/** Use the runtime's authenticated/proxy-aware socket opener. Never replay writes. */
 export async function openRecipeSocket(
   wsUrl: string,
 ): Promise<RecipeTransport> {

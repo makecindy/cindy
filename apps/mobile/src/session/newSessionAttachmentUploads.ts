@@ -10,8 +10,6 @@ import { categorizeMobileAttachment, extractRemoteFileExt, mimeTypeForMobileAtta
 import type { RemoteSerializedAttachment } from './types';
 import type { MobileAttachmentHandoff, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
 
-/** The picker owns its source until retention commits. Cancellation can interrupt local preparation,
- * while a native copy that already started keeps its lease until it finishes or rolls back. */
 export async function handoffNewSessionAttachments<T>(
   begin: () => Promise<MobileAttachmentHandoff>,
   signal: AbortSignal,
@@ -27,7 +25,6 @@ export async function handoffNewSessionAttachments<T>(
       cancelPreparation = () => reject(new Error('OUTBOX_OWNER_CHANGED'));
       signal.addEventListener('abort', cancelPreparation);
     });
-    // The online-only Plan path keeps its original PUTs, including individual preparation failures.
     const preparing = finishPickerUpload
       ? handoff.finishPickerUploads(finishPickerUpload).then(() => [])
       : handoff.prepare();
@@ -42,7 +39,6 @@ export async function handoffNewSessionAttachments<T>(
   }
 }
 
-/** A local-only reference is for the editor. Delivery must replace it before host creation. */
 export function creationEditorAttachments(record: DurableOutboxRecord): RemoteSerializedAttachment[] {
   return record.item.attachmentSlots.flatMap((_, slot) => creationEditorAttachment(record, slot) ?? []);
 }
@@ -80,14 +76,8 @@ export async function uploadRetainedAttachment(record: DurableOutboxRecord, uplo
 
 const MAX_CONCURRENT_CREATION_UPLOADS = 3;
 
-/** Each completed slot is committed separately so retry resumes from the first missing file. */
 export async function completeCreationAttachments(record: DurableOutboxRecord, deps: {
   current: (record: DurableOutboxRecord) => boolean;
-  /**
-   * Optional batch-identity liveness check for concurrent uploads while a sibling
-   * slot commit advances the durable outbox record reference. Falls back to
-   * tolerating our own in-flight `deps.update` window before strict CAS checks.
-   */
   isUploadCurrent?: () => boolean;
   upload: (
     record: DurableOutboxRecord,
@@ -116,8 +106,6 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
     let recordedFailedSlot = false;
     let updatingRecord = false;
     let writeChain: Promise<void> = Promise.resolve();
-    // Serialize every durable outbox write through the latest record reference so
-    // parallel uploads never race or drop completed slots.
     const enqueueWrite = (op: () => Promise<void>): Promise<void> => {
       const next = writeChain.then(op, op);
       writeChain = next.catch(() => undefined);
@@ -146,7 +134,16 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
           const key = attachmentUploadFailureKey(error);
           const formatted = new Error(i18n.t('session.screen.fileUploadFailed', {
             name: source.name, reason: key ? i18n.t(key) : formatRemoteError(error),
-          }));
+          })) as Error & { code?: unknown; retryable?: boolean; cause?: unknown };
+          if (error && typeof error === 'object') {
+            if ('code' in error && (error as { code?: unknown }).code !== undefined) {
+              formatted.code = (error as { code?: unknown }).code;
+            }
+            if ('retryable' in error && (error as { retryable?: unknown }).retryable === true) {
+              formatted.retryable = true;
+            }
+          }
+          formatted.cause = error;
           if (firstFailure === null) firstFailure = formatted;
           await enqueueWrite(async () => {
             if (isRecordCurrent() && !recordedFailedSlot) {

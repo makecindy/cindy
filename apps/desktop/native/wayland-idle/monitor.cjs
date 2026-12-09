@@ -1,8 +1,3 @@
-// Read-only Wayland client for wl_registry, wl_display.sync and ext-idle-notify-v1.
-// A dedicated worker can drain compositor events while the synchronous Electron
-// guard waits for a fresh sync reply. It never binds keyboard/pointer objects.
-// Requests and their numeric opcodes follow wayland.xml and staging/ext-idle-notify/
-// ext-idle-notify-v1.xml in wayland-protocols. All bound events are fd-free.
 const net = require('node:net');
 const { endianness } = require('node:os');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
@@ -27,7 +22,6 @@ function createMonitor(socketPath) {
     close,
     sample() {
       start();
-      // Each request has its own reply slot. A late reply cannot authorize a retry.
       const result = new Int32Array(new SharedArrayBuffer(8));
       worker.postMessage(result);
       if (Atomics.wait(result, 0, 0, 250) === 'timed-out') {
@@ -46,8 +40,6 @@ function serve(socketPath) {
   let bytes = Buffer.alloc(0);
   let seat, notifier, version, capabilities, idleSince;
   let initialized = false;
-  // IDs 1 and 2 are the display and registry. Allocate subsequent IDs in order.
-  // Never reuse a callback ID before the server has retired it.
   let nextId = 3;
   let seatId, notificationId;
   const retired = [];
@@ -87,9 +79,6 @@ function serve(socketPath) {
       const index = pending.indexOf(result);
       if (index < 0) return;
       pending.splice(index, 1);
-      // Zero-timeout notifications mark transitions, not a stopwatch. Count
-      // only time observed after idled. This is a lower bound even for a
-      // delayed event, a new connection, or an imprecise compositor timer.
       if (!capabilities || idleSince === undefined) return reply(result, -1);
       const seconds = idleSince === null ? 0 : Math.floor((performance.now() - idleSince) / 1000);
       reply(result, Math.min(seconds, 0x7fffffff));
@@ -121,7 +110,7 @@ function serve(socketPath) {
     if (object === 1 && opcode === 1 && payload.length === 4) {
       const id = payload.readUInt32LE();
       if (!awaitingDelete.delete(id)) return fail();
-      retired.push(id); // wl_display.delete_id
+      retired.push(id);
       return;
     }
     if (object === registry && opcode === 0) {
@@ -132,7 +121,7 @@ function serve(socketPath) {
       const iface = payload.toString('ascii', 8, 7 + len);
       const v = payload.readUInt32LE(8 + padded);
       if (iface === 'wl_seat') {
-        if (seat || !v) return fail(); // ambiguous seat, do not use another seat's idle
+        if (seat || !v) return fail();
         seat = name;
       }
       if (iface === 'ext_idle_notifier_v1') {
@@ -147,7 +136,7 @@ function serve(socketPath) {
       return;
     }
     if (object === seatId && opcode === 0 && payload.length === 4) {
-      const next = payload.readUInt32LE() & 7; // pointer, keyboard, touch
+      const next = payload.readUInt32LE() & 7;
       if (capabilities !== undefined && capabilities !== next) return fail();
       capabilities = next;
       return;

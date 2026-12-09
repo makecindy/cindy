@@ -1,11 +1,3 @@
-/**
- * 跨语言协议常驻验收:scheduler-host/python-client 的权威 Python 客户端
- * (protocol.py / maker_client.py / demo.py)对接真实 ScriptScheduleRunner,
- * 锁住 cindy-script/1 两端实现的兼容性(帧格式、UTF-8、stdout 纪律、
- * 能力降级)。协议或模板任何一端改动破坏兼容,这里先红。
- *
- * 机器上没有可用的 python 时整组 skip(不阻塞无 Python 的 CI 环境)。
- */
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,9 +13,6 @@ const PYTHON_CLIENT_DIR = fileURLToPath(new URL('../python-client/', import.meta
 
 const tmp = mkdtempSync(path.join(tmpdir(), 'cindy-script-proto-'));
 
-// Python writes its bytecode cache under HOME (macOS: ~/Library/Caches/com.apple.python). Every
-// Python this file starts, the script runner's included (it passes HOME and USERPROFILE through),
-// gets a home inside the fixture instead of the test runner's.
 const fixtureHome = path.join(tmp, 'home');
 mkdirSync(fixtureHome);
 const runnerHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -52,7 +41,6 @@ function detectPython(): { command: string; executable: string } | null {
         return { command: cmd, executable };
       }
     } catch {
-      // try next candidate
     }
   }
   return null;
@@ -86,7 +74,6 @@ function schedule(command: string): Schedule {
   };
 }
 
-/** 与真 broker 同语义的能力检查 stub:granted 之外的方法抛 CAPABILITY_DENIED。 */
 function stubBroker(): ScriptCapabilityBroker {
   return {
     async call(request, granted: ReadonlySet<ScriptCapability>) {
@@ -133,12 +120,8 @@ describe.skipIf(!PYTHON)('script automation Python client', () => {
       const probe = spawnSync(
         PYTHON!.executable,
         [
-          // Only the stdlib and the fixture are needed. Skip machine-specific site startup.
           '-S',
           '-c',
-          // This probe checks protocol negotiation, not OS pipe delivery. Use
-          // in-memory streams so a Windows spawnSync stdin stall cannot mask
-          // its assertions. The runner tests below retain real duplex stdio.
           [
             'import io, sys',
             'from protocol import DuplexClient',
@@ -166,8 +149,6 @@ describe.skipIf(!PYTHON)('script automation Python client', () => {
         error: probe.error?.message,
         stderr: probe.stderr,
       };
-      // Successful worker output is suppressed. The unit shard uploads the whole
-      // timings directory; its aggregation script reads only .json files.
       const timings = process.env.XDT_VITEST_FILE_TIMINGS;
       if (timings) {
         const directory = path.dirname(timings);
@@ -201,12 +182,9 @@ describe.skipIf(!PYTHON)('script automation Python client', () => {
     const ctx: FireContext = { runId: 'run-1', firedAt: Date.now(), signal: new AbortController().signal };
     const result = await runner.fire(schedule(`${PYTHON!.command} demo.py`), ctx);
 
-    // jira.read 已授予且响应含中文 + 转义引号(锁 UTF-8 编码链路)
     expect(result.resultText).toContain('jira ok');
     expect(result.resultText).toContain('登录"崩溃"了');
-    // feishu.read 未授予:demo 经 host.capabilities 自省后优雅降级而不是整轮失败
     expect(result.resultText).toContain('feishu skipped (not granted)');
-    // demo 的 stderr 诊断被宿主截留进日志
     const completedLog = logInfo.mock.calls.find((c) => String(c[0]).includes('script completed'));
     expect(String((completedLog?.[1] as { stderr?: string })?.stderr ?? '')).toContain('run=run-1');
   }, 30_000);
@@ -247,8 +225,6 @@ describe.skipIf(!PYTHON)('script automation Python client', () => {
   }, 30_000);
 
   it('jira wrappers forward body_adf / out_file unchanged, omit absent optional params', async () => {
-    // 跨语言验收:Python 封装构造的 params 原样进 broker 协议帧——body_adf 拼错
-    // 键名/漏传、可选参数缺省时误传,这里先红(broker 单测看不到 Python 侧)。
     for (const file of ['protocol.py', 'maker_client.py']) {
       cpSync(path.join(PYTHON_CLIENT_DIR, file), path.join(tmp, file));
     }
@@ -282,7 +258,6 @@ describe.skipIf(!PYTHON)('script automation Python client', () => {
     const ctx: FireContext = { runId: 'run-3', firedAt: Date.now(), signal: new AbortController().signal };
     await runner.fire(sched, ctx);
 
-    // toEqual 精确锁键集合:body_adf 原样在、body_text 缺席;可选参数缺省时不出现在 params。
     expect(seen).toEqual([
       {
         method: 'jira.add_comment',

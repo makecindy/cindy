@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { getDraft, saveDraft, plainTextToTiptapDoc } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, getDraft, saveDraft, plainTextToTiptapDoc } from '@/lib/composerDraftStore';
 import {
   pluginUiDraftSnapshot, subscribePluginUiDraft, replacePluginUiDraftSelection, readPluginUiDraftDocument, assertPluginUiDraftWritable,
   startPluginUiComposerAction, assertPluginUiComposerActionStarted, finishPluginUiComposerAction, editPluginUiDraft, type PluginUiDraftWriteMode,
@@ -17,7 +17,6 @@ import { applyPluginAppearanceInWindow } from './usePluginAppearance';
 import type { AppearanceSettings } from '../../shared/appearanceSettings';
 import { DEFAULT_PLUGIN_UI_REGIONS, type PluginUiRegions } from '../../shared/pluginUi';
 
-/** Main routes editor/layout commands here, including those from detached Views. */
 export function PluginUiHost() {
   const commands = usePluginUiLaunchers();
   const { t } = useTranslation();
@@ -135,6 +134,7 @@ export function PluginUiHost() {
                 saveDraft(action.sessionId, { ...draft, text, attachments: draft?.attachments ?? [] });
               }
             }
+            if (action.mode === 'replace') clearComposerVoiceDictation(action.sessionId);
             result = pluginUiDraftSnapshot(action.sessionId);
           } else throw new Error('MCP_APP_INVALID_REQUEST');
         } catch (failure) {

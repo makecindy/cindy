@@ -119,6 +119,63 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
   });
 
+  it('contains upper-slot render crashes inside Sidebar and recovers on retry or reset key change', () => {
+    const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.isSecondaryWindow = false;
+    let shouldCrash = true;
+    let parentMounts = 0;
+
+    function VolatileUpper({ version }: { version: number }) {
+      void version;
+      if (shouldCrash) throw new Error('sidebar row crash');
+      return <div data-testid="recovered-upper" />;
+    }
+
+    function RegisterVolatileUpper({ version }: { version: number }) {
+      const upper = useMemo(() => <VolatileUpper version={version} />, [version]);
+      useRegisterSidebarUpper(upper);
+      return null;
+    }
+
+    function Shell({ resetKey, version }: { resetKey: string; version: number }) {
+      useMemo(() => {
+        parentMounts += 1;
+      }, []);
+      return (
+        <FeatureSidebarSlotProvider isCollapsed={false}>
+          <RegisterVolatileUpper version={version} />
+          <div data-testid="shell-sibling">alive</div>
+          <Sidebar isCollapsed={false} contentErrorResetKey={resetKey} />
+        </FeatureSidebarSlotProvider>
+      );
+    }
+
+    try {
+      const view = render(<Shell resetKey="/cc-agent/a" version={1} />);
+      expect(parentMounts).toBe(1);
+      expect(screen.getByTestId('shell-sibling')).toBeTruthy();
+      expect(screen.getByTestId('sidebar-top-nav')).toBeTruthy();
+      expect(screen.getByText('appError.title')).toBeTruthy();
+
+      shouldCrash = false;
+      fireEvent.click(screen.getByRole('button', { name: 'appError.reload' }));
+      expect(screen.getByTestId('recovered-upper')).toBeTruthy();
+      expect(parentMounts).toBe(1);
+
+      shouldCrash = true;
+      view.rerender(<Shell resetKey="/cc-agent/b" version={2} />);
+      expect(screen.getByText('appError.title')).toBeTruthy();
+      expect(screen.getByTestId('shell-sibling')).toBeTruthy();
+
+      shouldCrash = false;
+      view.rerender(<Shell resetKey="/cc-agent/c" version={3} />);
+      expect(screen.getByTestId('recovered-upper')).toBeTruthy();
+      expect(parentMounts).toBe(1);
+    } finally {
+      silence.mockRestore();
+    }
+  });
+
   it('keeps feature content mounted in a secondary rail sidebar', () => {
     render(<Harness isCollapsed={false} isRail />);
 
@@ -152,9 +209,6 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
   });
 
-  // Unit integration: retained frost must follow the actual painted region,
-  // not the saved expanded width. Existing mounting cases never exercise the
-  // native bridge. Layout/animation pixels are checked in the desktop fixture.
   it('sends visible sidebar width, deduplicates it and clears material on unmount', () => {
     const previous = window.electronAPI;
     const send = vi.fn();
@@ -195,9 +249,6 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('');
   });
 
-  // Regression (CN-ZZ97-CDC4): descendant transitions/animations bubbling into <aside>
-  // must not start rAF loops, and own geometry transitions must not call getAnimations()
-  // immediately after writing :root --sidebar-visible-width (312ms forced recalc).
   it('ignores bubbled child transitions and avoids post-write getAnimations during own transitions', () => {
     const previous = window.electronAPI;
     const send = vi.fn();
@@ -223,20 +274,17 @@ describe('Sidebar secondary-window lazy feature content', () => {
       Object.defineProperty(aside, 'getAnimations', { configurable: true, value: getAnimations });
       const child = aside.querySelector('div')!;
 
-      // Bubbled child transitionrun / animationstart must not schedule rAF.
       const childTransition = new Event('transitionrun', { bubbles: true });
       Object.defineProperty(childTransition, 'propertyName', { value: 'width' });
       child.dispatchEvent(childTransition);
       child.dispatchEvent(new Event('animationstart', { bubbles: true }));
       expect(rafCallbacks).toHaveLength(0);
 
-      // Non-geometry transition on <aside> itself must also be ignored.
       const colorTransition = new Event('transitionrun', { bubbles: true });
       Object.defineProperty(colorTransition, 'propertyName', { value: 'background-color' });
       aside.dispatchEvent(colorTransition);
       expect(rafCallbacks).toHaveLength(0);
 
-      // Own geometry transition runs rAF without calling getAnimations() after writing :root.
       const widthRun = new Event('transitionrun', { bubbles: true });
       Object.defineProperty(widthRun, 'propertyName', { value: 'width' });
       aside.dispatchEvent(widthRun);
@@ -247,7 +295,6 @@ describe('Sidebar secondary-window lazy feature content', () => {
       expect(document.documentElement.style.getPropertyValue('--sidebar-visible-width')).toBe('140px');
       expect(getAnimations).not.toHaveBeenCalled();
 
-      // transitionend cancels the trailing rAF and syncs the resting width immediately.
       const widthEnd = new Event('transitionend', { bubbles: true });
       Object.defineProperty(widthEnd, 'propertyName', { value: 'width' });
       rect = { left: 0, right: 0, height: 800 };
@@ -262,9 +309,6 @@ describe('Sidebar secondary-window lazy feature content', () => {
     }
   });
 
-  // 2026-11-18 用户要求：收件箱开关放在侧边栏顶部前进／后退这一排的右端，只属于任务列表
-  // （接管顶部导航的 Feature），设置等页面与窄栏不出现；点击切换并按本机保存。这台电脑第一次
-  // 开启收件箱时弹出介绍，之后不再出现。
   it('shows the inbox toggle in the top row only for the task list, outside the rail', () => {
     mocks.isSecondaryWindow = false;
     localStorage.removeItem('sidebar.taskListMode');
@@ -278,7 +322,6 @@ describe('Sidebar secondary-window lazy feature content', () => {
     view.rerender(<Harness isCollapsed={false} ownsTopNav />);
     expect(toggle()!.getAttribute('aria-pressed')).toBe('false');
     expect(toggle()!.getAttribute('data-mode')).toBe('tasks');
-    // Both mode icons stay mounted on HTML wrappers so CSS transitions animate smoothly between modes.
     expect(toggle()!.querySelector('[data-mode-icon="inbox"] svg')).not.toBeNull();
     expect(toggle()!.querySelector('[data-mode-icon="tasks"] svg')).not.toBeNull();
     act(() => { fireEvent.click(toggle()!); });

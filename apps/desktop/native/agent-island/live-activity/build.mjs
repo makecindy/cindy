@@ -1,11 +1,3 @@
-// Builds Cindy's macOS Live Activity pieces (Agent Island in the system Dynamic Island):
-//   - cindy-agent-activity.node: N-API addon the Electron main process loads to
-//     start/update/end the activity. ActivityKit only accepts the app process itself,
-//     while it has a visible window, so this cannot live in the island helper.
-//   - CindyAgentActivity.appex: WidgetKit extension that renders it, installed into
-//     <app>/Contents/PlugIns after packaging.
-// Both need the macOS 27.3 SDK and Apple silicon; otherwise every step is skipped
-// and the app ships without the feature. Set CINDY_LIVE_ACTIVITY=0 to skip on purpose.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,16 +12,13 @@ const DEPLOYMENT_TARGET = 'arm64-apple-macos27.3';
 const MODULE_NAME = 'CindyAgentActivity';
 const EXTENSION_NAME = 'CindyAgentActivity';
 export const AGENT_ACTIVITY_ADDON_RELATIVE_PATH = 'tools/agent-island/cindy-agent-activity.node';
-/** Built by `buildMacAgentIslandHelper` in forge.config.ts, next to its `mascots/`. */
 const ISLAND_HELPER_RELATIVE_PATH = 'tools/agent-island/xdt-macos-agent-island-helper';
-/** Matches `silentAlertSoundName` in CindyAgentActivityController.swift. */
 const SILENT_ALERT_SOUND = 'cindy-live-activity-silent.caf';
 
 function log(message) {
   console.log(`[agent-activity] ${message}`);
 }
 
-/** Returns why Live Activities cannot be built here, or null when they can. */
 export function agentActivityBuildSkipReason(arch = process.arch) {
   if (process.platform !== 'darwin') return 'not macOS';
   if (process.env.CINDY_LIVE_ACTIVITY === '0') return 'CINDY_LIVE_ACTIVITY=0';
@@ -60,7 +49,6 @@ function swiftc(args) {
   });
 }
 
-/** Builds the addon to `output`, or removes a stale one when the build is skipped. */
 export function buildAgentActivityAddon(output, arch = process.arch) {
   const skip = agentActivityBuildSkipReason(arch);
   if (skip) {
@@ -110,12 +98,6 @@ function plistSet(plist, key, type, value) {
   if (set.status !== 0) plistBuddy(plist, `Add :${key} ${type} ${value}`);
 }
 
-/**
- * WidgetKit only archives images from an asset catalog (a file-loaded NSImage renders
- * as a grey placeholder), so the island mascots are compiled into Assets.car. The sprite
- * PNGs in `mascots/` have no eyes (the island draws them), so the packaged island helper
- * renders finished stills of every skin and status first (`--export-mascots`).
- */
 function compileMascotAssets(resources, helper) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-agent-activity-assets-'));
   try {
@@ -147,11 +129,6 @@ function compileMascotAssets(resources, helper) {
   }
 }
 
-/**
- * Alerts that expand the activity for a new request stay silent: Agent Island and
- * notifications already play Cindy's sounds. ActivityKit only takes a named sound
- * from the app bundle, so ship 0.1 s of silence.
- */
 function writeSilentAlertSound(resources) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-agent-activity-sound-'));
   try {
@@ -162,8 +139,8 @@ function writeSilentAlertSound(resources) {
     wav.writeUInt32LE(36 + samples * 2, 4);
     wav.write('WAVEfmt ', 8);
     wav.writeUInt32LE(16, 16);
-    wav.writeUInt16LE(1, 20); // PCM
-    wav.writeUInt16LE(1, 22); // mono
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
     wav.writeUInt32LE(sampleRate, 24);
     wav.writeUInt32LE(sampleRate * 2, 28);
     wav.writeUInt16LE(2, 32);
@@ -180,12 +157,6 @@ function writeSilentAlertSound(resources) {
   }
 }
 
-/**
- * Installs the widget extension into a packaged `.app` and declares Live Activity
- * support in its Info.plist. Local builds are ad-hoc signed; release signing
- * (`signMacAppWithIdentity` in scripts/ci/lib.mjs) re-signs the `.appex` with
- * `extension.entitlements` (App Sandbox) before the app.
- */
 export function installAgentActivityExtension(appPath, arch = process.arch) {
   const skip = agentActivityBuildSkipReason(arch);
   if (skip) {
@@ -211,9 +182,6 @@ export function installAgentActivityExtension(appPath, arch = process.arch) {
     '-application-extension',
     path.join(source, 'CindyAgentActivityAttributes.swift'),
     path.join(source, 'CindyAgentActivityWidget.swift'),
-    // Same entry point Xcode links app extensions with. Booting from Swift's `main`
-    // skips ExtensionFoundation's process-identity setup and the extension traps
-    // as soon as chronod launches it.
     '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
     '-o', path.join(appex, 'Contents/MacOS', EXTENSION_NAME),
   ]);

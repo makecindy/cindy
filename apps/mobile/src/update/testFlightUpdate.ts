@@ -1,15 +1,3 @@
-// TestFlight 专用外测包(0.999.0)应用内更新检测纯逻辑。
-//
-// 安全与隔离边界(绝对不影响 CN / Global 正式包):
-// 1. 三重硬门控: 仅当 platform === 'ios' && isTestFlightBuild === true && !isReviewMode
-//    && appBinaryVersion === '0.999.0' 时才启用。
-//    - 正式 App Store 包(含 Apple 审核沙盒环境, StoreKit 也会报 sandbox!) 版本号均为 0.1.xx,
-//      在门控入口直接返回 false, 0 网络请求、0 监听器、0 弹窗。
-// 2. 独立 CDN 指针: 只读 `${cdnBaseUrl}/mobile-ota/ios/tf-release.json`, 不触碰任何正式
-//    release.json / beta-release.json / canary-release.json。
-// 3. 白名单跳转: 只允许官方 TestFlight 链接 (https://testflight.apple.com/join/... 或 itms-beta://),
-//    拒绝任何企业签 itms-services:// 或三方域名, 绝不触发强更阻断屏。
-
 import type { ManualUpdateCheckOutcome } from './manualUpdateCheck';
 
 export const DEDICATED_TESTFLIGHT_VERSION = '0.999.0';
@@ -62,12 +50,6 @@ const NO_TF_UPDATE: TestFlightUpdateEvaluation = {
   target: null,
 };
 
-/**
- * 仅对专用 0.999.0 iOS TestFlight 构建放行。
- * Apple 正式包送审时 StoreKit 也会返回 sandbox(isTestFlightBuild=true),
- * 必须额外校验 platform === 'ios'、!isReviewMode 与 appBinaryVersion === '0.999.0'
- * 才能彻底隔离 CN / Global 正式包与苹果审核机。
- */
 export function isDedicatedTestFlightBinary({
   platform,
   isTestFlightBuild,
@@ -207,7 +189,6 @@ export function pickTestFlightReleaseNotes(
       if (hit) return hit;
     }
 
-    // 非中文语种支持基础语言标签匹配地区变体（如当前语言 ja 匹配 releaseNotesByLocale 中的 ja-JP）
     if (primaryLang && primaryLang !== 'zh') {
       const prefix = `${primaryLang}-`;
       for (const [key, value] of normalizedEntries.entries()) {
@@ -325,9 +306,6 @@ interface InFlightTestFlightCheck {
   promise: Promise<TestFlightCheckOutcome>;
 }
 
-/**
- * 协调启动/前台恢复/设置页手动检查，负责并发请求复用与去重、30 分钟恢复节流与同构建号「稍后」防打扰。
- */
 export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDeps) {
   let inFlight: InFlightTestFlightCheck | null = null;
   let lastCheckAt = 0;
@@ -348,7 +326,6 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
       if (mode !== 'manual' || inFlight.hasManual) {
         return 'busy';
       }
-      // 自动检查进行中时收到设置页手动检查：复用同一请求并只弹窗一次，避免双请求双弹窗。
       inFlight.hasManual = true;
       inFlight.manualIsCurrent = callerIsCurrent;
       return inFlight.promise;
@@ -410,12 +387,6 @@ export function createTestFlightUpdateCoordinator(deps: TestFlightCoordinatorDep
   };
 }
 
-/**
- * 合并手动检查路径中 TestFlight 指针检查与后续 JS OTA 检查的结果：
- * - TF 拉取失败时不阻断后续 JS OTA 检查（若确实存在 JS 热更，允许继续下载/重启）；
- * - 若后续 JS OTA 返回「无更新 / 不可用」，不得把 TF 拉取失败吞成「已是最新」，
- *   须按本目录「连不上 ≠ 无更新」合同向设置页返回失败结果。
- */
 export function reconcileTestFlightManualOutcome(
   tfOutcome: TestFlightCheckOutcome,
   manualOutcome: ManualUpdateCheckOutcome,

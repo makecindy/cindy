@@ -1,5 +1,3 @@
-// Real native Codex process + production Host assembly + real HTTP proxy.
-// The upstream is a local fixture, not a model or an OAuth provider.
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import process from 'node:process';
@@ -13,23 +11,16 @@ import { createServer } from 'node:http';
 const binary = process.env.CINDY_TEST_CODEX_BINARY;
 if (!binary || !path.isAbsolute(binary)) throw new Error('Set CINDY_TEST_CODEX_BINARY to the native Codex binary');
 const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-codex-e2e-')));
-process.env.HOME = path.join(root, 'home'); // Isolated process, never the user's CLI home.
+process.env.HOME = path.join(root, 'home');
 process.env.USERPROFILE = process.env.HOME;
 await fs.mkdir(process.env.HOME);
 for (const key of ['XDT_OFFICIAL_SHARED_PROFILE', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'XDT_CODEX_API_KEY']) delete process.env[key];
 const requests = [];
 let onNextResponse;
-// The OAuth token and revoke endpoints Codex is pointed at (CODEX_*_URL_OVERRIDE below): a
-// refresh or revoke attempt lands here and is counted, and never reaches the real service.
 const oauthCalls = [];
-// CONNECT tunnels (HTTPS through the proxy variables) are counted by host and refused.
 const connects = [];
-// When set, the fixture first answers with an `exec` tool call that runs `env`, then captures its output.
 let toolScenario = null;
-// When set, the fixture first answers with an `exec` tool call that writes a memory through the
-// Host's cindy_memory MCP server, then captures the tool result.
 let memoryScenario = null;
-// When positive, that many next /responses requests are refused as exceeding the context window.
 let overflowNext = 0;
 const responsesStream = events => events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
 const upstream = createServer(async (req, res) => {
@@ -108,7 +99,6 @@ await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
 const endpoint = `http://127.0.0.1:${upstream.address().port}`;
 process.env.CODEX_REFRESH_TOKEN_URL_OVERRIDE = `${endpoint}/oauth/token`;
 process.env.CODEX_REVOKE_TOKEN_URL_OVERRIDE = `${endpoint}/oauth/revoke`;
-// Any optional native network probe is kept within the fixture too.
 process.env.HTTP_PROXY = process.env.HTTPS_PROXY = process.env.ALL_PROXY = endpoint;
 process.env.NO_PROXY = '127.0.0.1,localhost';
 const { configureHostOwner } = await import('../src/agent/claude-auth.mjs');
@@ -142,7 +132,9 @@ const { createHostAttachments } = await import('../src/attachments.ts');
 const { createEventHub } = await import('../src/events.mjs');
 const { createHostMessageStore } = await import('../src/message-store.ts');
 const { createChatHandler } = await import('../src/chat.mjs');
-const { attachAgentsToMakerMemory, createHostMemoryManager, createHostMemoryMcpProviders } = await import('../src/agent/memory.mjs');
+const { attachAgentsToMakerMemory, createHostMemoryManager, createHostMemoryMcpProviders } = await import('../src/agent/memory.ts');
+const { commitHostMemorySettings } = await import('../src/agent/memory-settings.ts');
+const { ownerScopedPath } = await import('../../desktop/src/main/dataOwnerPath.ts');
 const { createHostReviewContextResolver } = await import('../src/agent/review-context.ts');
 const { createHostContextRecoveryWiring } = await import('../src/agent/context-recovery-wiring.ts');
 const { createHostAgentHandoffPending } = await import('../src/agent/handoff-pending.ts');
@@ -159,7 +151,6 @@ const { NATIVE_SUBSCRIPTION_ACCOUNT } = await import('@cindy/maker-core');
 try {
   await fs.mkdir(profile, { recursive: true });
   configureHostOwner({ userDataDir: profile, ownerId });
-  // Host main injects the machine app-data root at startup (main.ts configureAppDataDir).
   configureAppDataDir(path.join(root, 'app-data'));
   const layout = hostRuntimeLayout();
   const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
@@ -180,15 +171,17 @@ try {
       models: [{ id: 'fixture-model', name: 'Fixture', contextWindow: 8192, maxOutput: 1024 }] } } });
   credentials.write(`owner_${dataOwnerStorageKey(ownerId)}_${customProviderSecretStorageKey('cprov-fixture', 'codex')}`, 'synthetic-custom-key');
   await config.list();
-  // Maker Memory as main.ts builds it: the flag before the agents, native memory off after.
+  await commitHostMemorySettings({
+    ownerRoot: ownerScopedPath(profile, ownerId), ownerId, change: { kind: 'migrate', legacyValue: null },
+    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
+  });
   memory = createHostMemoryManager({ userDataDir: profile, ownerId });
   if (memory.isEnabled()) await memory.enable({ skipAgentSync: true });
   mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: binary, config, modelAccess, mcp,
     availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {},
   });
-  // For one step below: a Codex process started without the proxy token, as any other
-  // local process would look to the loopback proxy.
   const realPrepare = runtime.deps.prepareCodexExtraSpawnConfig;
   runtime.deps.prepareCodexExtraSpawnConfig = async (...args) => {
     const value = await realPrepare(...args);
@@ -212,8 +205,6 @@ try {
   };
   graph = createHostAgentGraph({ userDataDir: profile, providerConfig: config, gateway: modelAccess.gateway,
     codexBinaryPath: binary, codexRuntime: runtime, mcpRuntime: mcp, makerMemory: memory,
-    // main.ts passes the helper's history decision (hostTools.readsAccountHistory); this run has no
-    // helper and never calls session_search, so every task reads as its own history only.
     mcpProviders: createHostMemoryMcpProviders(memory, { readsAccountHistory: async () => false, deviceId: () => '' }),
     storage: new OwnerSessionStorage({ db: () => database }),
   });
@@ -238,7 +229,7 @@ try {
       }
       throw new Error('Native event stream ended without completion');
     })();
-    void completed.catch(() => {}); // Observe early failures while send() is still settling.
+    void completed.catch(() => {});
     let timer;
     try {
       await Promise.race([(async () => {
@@ -255,9 +246,6 @@ try {
     clearSessionProvider(sessionId);
     graph.gatewayRestart.onSessionSettled();
   }
-  // A gateway key change while a live Codex session is idle: the next send to that same session
-  // carries the new key. The pending restart of the shared runtime runs as soon as no Codex session
-  // is busy (gatewayCodexRestart.ts schedule → onSessionSettled), not at the next send.
   {
     const sessionId = 'native-idle-rotation';
     setSessionProvider(sessionId, 'xd');
@@ -293,9 +281,6 @@ try {
     graph.gatewayRestart.onSessionSettled();
     console.log('PASS a gateway key change while a live Codex session is idle: its next send carries the new key');
   }
-  // Native storage capability fixture, as minted by the executing host after
-  // owner checks. It selects two synthetic account homes, never a real login.
-  // Model traffic still goes to this script's local upstream through the real graph.
   const accountHomeA = path.join(root, 'native-account-a');
   const accountHomeB = path.join(root, 'native-account-b');
   const account = (id, configDir) => ({
@@ -318,8 +303,6 @@ try {
         new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Storage turn timed out')), 45_000); })]);
     } finally { clearTimeout(timer); }
   };
-  // The local mock provider requires this synthetic API env key; this step
-  // verifies directory capabilities, not subscription login/allocation (M2).
   process.env.XDT_CODEX_API_KEY = 'synthetic-custom-key';
   const firstStorageHandle = await graph.codex.startSession({ sessionId: 'storage-account-a', providerId: 'cprov-fixture',
     model: 'fixture-model', workingDir: root, [NATIVE_SUBSCRIPTION_ACCOUNT]: account('storage-a', accountHomeA) });
@@ -348,8 +331,6 @@ try {
   const restored = await runtime.deps.resolveCodexThreadStorage(originalThread, { readOnly: true });
   assert.equal(restored.historyHome, accountHomeA);assert.equal(restored.sqliteHome, accountHomeA);
   assert.ok(restored.rolloutPath.includes(path.sep + 'sessions' + path.sep));
-  // A real route handoff also retains the canonical storage, not just the
-  // transfer predicate: the resumed process now uses the gateway route.
   await graph.codex.requiresCodexThreadHostTransfer({ threadId: originalThread, sessionId: 'storage-route',
     providerId: 'xd', model: 'fixture-model' });
   const routedStorageHandle = await graph.codex.startSession({ sessionId: 'storage-route', providerId: 'xd',
@@ -371,7 +352,6 @@ try {
     assert.equal(forkStorage.historyHome, accountHomeA);assert.equal(forkStorage.sqliteHome, accountHomeA);
     assert.ok(threadRegistrations.some(([id, sqlite, file]) => id === fork.newSdkSessionId && sqlite === accountHomeA && file === forkStorage.rolloutPath));
   }
-  // Route handoff still resolves the old storage before selecting a new host.
   await graph.codex.requiresCodexThreadHostTransfer({ threadId: originalThread, sessionId: 'storage-route',
     providerId: 'xd', model: 'fixture-model' });
   assert.deepEqual(await runtime.deps.resolveCodexThreadStorage(originalThread, { readOnly: true }), restored);
@@ -388,9 +368,6 @@ try {
   delete process.env.XDT_CODEX_API_KEY;
   console.log('PASS native cross-account resume, archive/unarchive, fork/tail rollback and route storage');
 
-  // An independent Codex account (a user-added native Codex source with its own login): the task
-  // the Host starts on it runs in the account's own home, never in the profile's codex-home
-  // (desktop getAuthEnv order; m1-cp19). The login is synthetic; no model request is made.
   {
     const { legacyCodexAccountHome } = await import('../../desktop/src/main/maker-host/codex-account-path.ts');
     const { createHash } = await import('node:crypto');
@@ -417,8 +394,6 @@ try {
     console.log('PASS an independent Codex account task starts on the Host in the account\'s own home, not the profile codex-home');
   }
 
-  // Shared-send integration: earlier checks bypass the queue. Use the real
-  // HTTP/queue/Maker pipeline, isolated SQLite and a synthetic local upstream.
   const sessionId = 'queued-native-fixture';
   await new OwnerSessionStorage({ db: () => database }).create({ id: sessionId,
     title: 'Shared send fixture', agentKind: 'codex', model: 'fixture-model', workDir: root });
@@ -465,7 +440,6 @@ try {
   assert.ok(JSON.parse(rows.find(row => row.clientId === 'queued-first').agentMeta).uuid);
   assert.ok(rows.some(row => row.clientId === 'queued-steer'));
   assert.ok(rows.some(row => row.role === 'assistant'));
-  // Reopen the runtime over the same DB. This is not a whole-process restart.
   queue = makeQueue();
   const reachedAgain = blockNextResponse();
   const stoppedReply = postChat('queued-stop');
@@ -474,8 +448,6 @@ try {
   releaseBlockedResponse();
   await stoppedReply;
   assert.equal(queue.projection(sessionId).turnInProgress, false);
-  // Real native input conversion, beyond the fake Session unit tests: the
-  // provider must receive image bytes and a local file through the shared path.
   const attachmentTask = 'attachment-native-fixture';
   await new OwnerSessionStorage({ db: () => database }).create({ id: attachmentTask,
     title: 'Attachment fixture', agentKind: 'codex', model: 'fixture-model', workDir: root });
@@ -508,16 +480,11 @@ try {
     assert.match(attachmentRows.find(row => row.clientId === 'native-attachment').content, /cindy-media:\/\/blobs\//);
   } finally { clearTimeout(timer); unsubscribe?.(); }
   console.log('PASS production Host attachments + native Codex: local image bytes reach upstream, file path is preserved and managed image URL is persisted (synthetic local upstream)');
-  // The Codex product-prompt marker round-trips through the Host task row (Maker lifecycle hooks).
   await graph.maker.lifecycleHooks.onCodexProductPromptDelivery({ sessionId, threadId: 'fixture-thread', historyHasProductPrompt: true });
   assert.equal(await graph.maker.lifecycleHooks.getCodexHistoryHasProductPrompt(sessionId), true);
   console.log('PASS Codex product prompt delivery persists on the Host task row');
   console.log('PASS shared Host HTTP + queue + native Codex: send, persisted UUID/reply, steer, runtime reopen and stop (synthetic local upstream)');
 
-  // ---- Context recovery of an overflow, through the queue as main.ts wires it ----
-  // A third-party provider's task: one ordinary turn, then the upstream refuses the next request
-  // as too long. Recovery rebuilds the task and replays the message on a new native thread with
-  // the summary of the first turn; the client sees no error.
   {
     const recoveryTask = 'recovery-native-fixture';
     await new OwnerSessionStorage({ db: () => database }).create({ id: recoveryTask,
@@ -570,13 +537,11 @@ try {
       assert.equal(seen.filter(event => event.event?.type === 'error' || event.type === 'error').length, 0, 'the client sees no error');
       assert.equal((await rowsOf('user')).length, 2, 'the replay writes no second user row');
       assert.equal((await rowsOf('error')).length, 0, 'no error row');
-      // The summary was consumed: the next message goes without it.
       const beforeNext = requests.length;
       await recoveryQueue.enqueue(recoveryTask, { clientId: 'recovery-third', text: 'one more' });
       await until(() => doneCount() === 3, 'the next turn');
       const next = requests.slice(beforeNext);
       assert.equal(next.length, 1);
-      // The new user message has no summary; the history still holds the replay's one copy.
       const userItems = (next[0].body.input ?? []).filter(item => item?.role === 'user');
       const lastUser = JSON.stringify(userItems.at(-1) ?? null);
       assert.match(lastUser, /one more/);
@@ -591,13 +556,9 @@ try {
     console.log('PASS native Codex context overflow recovery through the production wiring: rebuilt, replayed once with the summary and the provider credential, no client error; the next message carries no summary');
   }
   assert.ok(requests.length >= 3);
-  // The desktop product system prompt reaches the real Codex request (runtimeConfigsCore.ts).
   assert.ok(requests.some(request => JSON.stringify(request.body).includes('You are Cindy, an open-source AI assistant.')),
     'Codex upstream request carries the Cindy product prompt');
 
-  // ---- Idle runtime release, through the queue as main.ts wires it (idle-release.ts) ----
-  // An ordinary task idle for 30 minutes (a test clock, no real wait) releases its native Codex
-  // runtime; the next message resumes the same native thread, whose history reaches the upstream.
   {
     const idleTask = 'idle-release-native-fixture';
     await new OwnerSessionStorage({ db: () => database }).create({ id: idleTask,
@@ -651,7 +612,6 @@ try {
   console.log('PASS the Codex upstream request carries the Cindy product system prompt');
   console.log('PASS native Codex + production Host: gateway and custom provider turns; key rotation during a live turn preserves completion and the next gateway task uses the new key');
 
-  // ---- The Host's Codex loopback proxies require inbound credentials ----
   const logText = async () => {
     let all = '';
     for (const file of await fs.readdir(path.join(root, 'logs')).catch(() => [])) all += await fs.readFile(path.join(root, 'logs', file), 'utf8').catch(() => '');
@@ -681,8 +641,6 @@ try {
   const bounded = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve('timeout'), ms))]);
   assert.equal(rejectedCount(await logText()), 0, 'no request from a Cindy-started Codex was refused');
 
-  // 1. What the task's own tool commands see: they run inside the task, so they can read the token
-  //    variable; the token is valid only on this runtime's loopback proxies. Recorded as a fact.
   toolScenario = { output: null };
   const envTurn = await startNative('native-env-tool', 'xd', 'fixture-model');
   const envEnd = await bounded(envTurn.ended, 60_000);
@@ -694,8 +652,6 @@ try {
   toolScenario = null;
   console.log(`PASS a Codex tool command ran inside the task; it ${visible ? 'can' : 'cannot'} read ${CODEX_PROXY_TOKEN_ENV}, which only this runtime's loopback proxies accept`);
 
-  // Maker Memory reaches a Codex task through the Host's MCP bridge (release table row 11).
-  //    Full access, so the call needs no approval; this checks the bridge, not the approval path.
   memoryScenario = { output: null, requests: [], reviews: [], name: 'host-e2e-memory' };
   const memoryTurn = await startNative('native-memory-tool', 'xd', 'fixture-model',
     { makerMemoryEnabled: true, permissionMode: 'bypassPermissions' });
@@ -720,11 +676,6 @@ try {
   memoryScenario = null;
   console.log('PASS a Codex task reaches the Host memory manager through the MCP bridge: its request lists cindy_memory, and a memory_write stored the shard in the Host profile');
 
-  //    The same call in auto mode on the gateway route. Codex's own reviewer is only enabled for
-  //    oauth-bearer routes; here the approval goes to the Host's review path, with the context
-  //    resolver main.ts installs right after building the graph (set here so the earlier steps keep
-  //    their setup). cindy_memory is a trusted first-party server: approved without a review model
-  //    call. The fixture would answer a review request with allow, and counts any.
   graph.autoReview.setContextResolver(createHostReviewContextResolver({ acceptedInput: () => null }));
   memoryScenario = { output: null, requests: [], reviews: [], name: 'host-e2e-memory-auto' };
   const autoMemoryTurn = await startNative('native-memory-auto', 'xd', 'fixture-model',
@@ -737,10 +688,6 @@ try {
   memoryScenario = null;
   console.log(`PASS in auto mode on the gateway route the same memory call is approved through the Host review path and stores its shard (${autoReviews} review model request(s))`);
 
-  // 2. A review through a Codex profile in the customized auxiliary chain (release table row 4):
-  //    maker.oneShot('codex') reuses the local Codex host, so the request crosses this runtime's
-  //    loopback proxy and must carry its token. The fixture's answer is not a review verdict,
-  //    so the tool-loop reviewer reports an unparseable answer; what matters is the route.
   const chainFile = ownerScopedUserDataPath('auxiliary-model-settings.json');
   await fs.mkdir(path.dirname(chainFile), { recursive: true });
   await fs.writeFile(chainFile, JSON.stringify({ models: ['codex-gpt-5.4-mini'] }));
@@ -759,8 +706,6 @@ try {
   assert.equal(loopDecision, 'unparseable');
   console.log(`PASS a tool-loop review through a Codex profile crosses the loopback proxy with its token (${reviewRequests.length} upstream request(s), 0 refusals)`);
 
-  // A synthetic ChatGPT login in the profile, so the next host uses cindy_openai with WebSockets.
-  // Token and revoke URLs point at the fixture; HTTPS goes through the fixture, which refuses tunnels.
   const codexHome = path.join(profile, 'codex-home');
   const jwt = payload => `${[{ alg: 'none', typ: 'JWT' }, payload].map(part => Buffer.from(JSON.stringify(part)).toString('base64url')).join('.')}.`;
   const claims = { exp: Math.floor(Date.now() / 1000) + 3600,
@@ -771,8 +716,6 @@ try {
     last_refresh: new Date().toISOString() }), { mode: 0o600 });
   bindNativeProviderAuth('openai', { instanceIsolated: true });
 
-  // 2. The WebSocket handshake of a Cindy-started Codex carries the token: it passes the gate and is
-  //    forwarded towards the subscription backend (whose tunnel the fixture refuses).
   let text = await logText();
   const forwardedBefore = count(text, '▶ upgrade to upstream');
   const wsTurn = await startNative('native-oauth-ws', 'openai', 'gpt-5.4');
@@ -783,8 +726,6 @@ try {
   assert.equal(count(text, 'inbound upgrade rejected'), 0, 'the handshake was not refused');
   console.log(`PASS the WebSocket handshake of a Cindy-started Codex carries the proxy token (${count(text, '▶ upgrade to upstream') - forwardedBefore} upgrade(s) forwarded)`);
 
-  // 3. A Codex process without the token is refused with 403 before routing; Codex neither refreshes
-  //    nor invalidates the login, and the profile keeps it.
   await graph.codex.forceDisposeLocalHostForAuthChange('e2e: a Codex process without the proxy token', { preserveExternalAuth: true });
   stripProxyToken = true;
   const rejectedBefore = rejectedCount(text);
@@ -805,8 +746,6 @@ try {
   console.log(`PASS a Codex process without the proxy token is refused with 403 (${rejectedCount(text) - rejectedBefore} refusal(s)); no refresh, no revoke, no invalidation; turn ${refusedEnd === 'timeout' ? 'still retrying after 30s' : `ended with ${refusedEnd?.type}`}`);
   console.log(`oauth endpoint calls: ${oauthCalls.length}; tunnels: ${JSON.stringify(connects)}`);
 } catch (error) {
-  // The application logger owns uncaughtException handling. Preserve a failed
-  // acceptance command's exit status even when that handler consumes the throw.
   process.exitCode = 1;
   throw error;
 } finally {
@@ -824,7 +763,6 @@ try {
   await config?.close();
   if (database) { clearCurrentDbClient(database); await database.dispose(); }
   configureHostOwner({ userDataDir: profile, ownerId: null });
-  // Evidence for reports: every model request went to this local fixture.
   console.log(`fixture upstream requests: ${requests.length} (all to ${endpoint})`);
   upstream.closeAllConnections();
   await new Promise(resolve => upstream.close(resolve));

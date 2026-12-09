@@ -1,9 +1,7 @@
-// guard: DESIGN.md Dialog & Modal closing affordance: backdrop, explicit close and system Back must use the same closing contract.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// DESIGN.md §4 Dialog & Modal「Closing affordance」:模态提示点背景不关闭,只能用 × 或系统返回。
 function revokedAccessTipSource(): string {
   const source = readFileSync(
     resolve(process.cwd(), "src/session/HomeSurface.tsx"),

@@ -11,7 +11,6 @@ import { getLocalThemesDir, loadLocalThemesSync } from './loader';
 import { installThemePackage } from './packages';
 import { broadcastLocalThemes } from './register';
 
-/** A task reaches the same installer as file drops; it never opens another app. */
 export async function importThemePackageFromTask(
   input: { filePath: string; workingDir: string },
   access: { assertCurrent(): Promise<void>; assertCurrentSync(): void;
@@ -65,7 +64,7 @@ export async function importThemePackageFromTask(
   const themes = loadLocalThemesSync().themes.map(theme => ({ id: theme.id, name: theme.name, type: theme.type,
     themeFamily: theme.family ? `${theme.family}${LOCAL_THEME_SUFFIX}` : theme.id }));
   let preferences: Awaited<ReturnType<typeof manageAppPreferences>> | undefined;
-  try { preferences = await manageAppPreferences('refresh-themes'); } catch { /* Installation and renderer refresh are separate outcomes. */ }
+  try { preferences = await manageAppPreferences('refresh-themes'); } catch { }
   await revalidate();
   return { ok: true, scope: 'local', status: 'installed', names, themes, refreshed: !!preferences,
     ...(preferences ? { current: { theme: preferences.value?.theme, themeFamily: preferences.value?.themeFamily } }

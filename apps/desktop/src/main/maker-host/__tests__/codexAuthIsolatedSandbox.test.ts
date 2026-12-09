@@ -1,17 +1,5 @@
 import { canLinkFile } from './codexAuthTestFs.js';
 import { configureOwnerContext } from '../../ownerContext.js';
-/**
- * dev 沙箱凭证隔离(XDT_ISOLATED_AUTH=1)回归锁。
- *
- * 背景:codex-home/auth.json 与本机 ~/.codex/auth.json 是共享硬链(「零重复登录」),
- * 隔离沙箱里做 OAuth 登录/登出会改写正式实例与本机 CLI 共用的凭证文件 ——
- * 2026-08-13 Chris 实测:沙箱一登录,本机 OAuth 全部被退登。
- *
- * 期望:restart 脚本提供完整可信 isolated-auth 信号(仅非 packaged)后,reconcile
- *   1) 启动时清空旧 auth，之后显式允许的测试登录可写独立文件且不会被再次清掉;
- *   2) 已存在的共享硬链解除本沙箱一端(unlink 本地链),系统文件原样保留;
- *   3) 开关关闭时行为不变(既有 reconcile 测试覆盖,这里锁默认关)。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,18 +10,11 @@ import {
 } from '../codex-auth-invalidation.js';
 import { getPreferredSharedCodexAuthPath } from '../codex-shared-auth.js';
 
-// CI #12846: ownership checks must not depend on cold native process startup.
-// Fail fast if this unit fixture escapes its process boundary.
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   execFile: vi.fn(() => { throw new Error('Unexpected native process in auth ownership unit test'); }),
 }));
 
-// Keep real snapshot copies, inode checks and authorization guards. Only the
-// native no-overwrite move is a synchronous fixture operation (no competing OS
-// writer here). codexAuthFileMove.test.ts covers interrupted publication; the
-// Windows CI check-windows-codex-auth-move.mjs runs the real File.Move, including
-// a concurrent destination and symlinks. Do not replace the adapter/reconcile.
 vi.mock('../codex-auth-file-move', () => ({
   moveCodexAuthFile: async (from: string, to: string) => {
     try {
@@ -54,9 +35,30 @@ const h = vi.hoisted(() => ({
   isPackaged: false,
   dataOwnerId: null as string | null,
   generation: 1,
+  logEntries: [] as Array<{ level: string; scope: string; msg: string; meta?: Record<string, unknown> }>,
 }));
 
-// Mirror this fixture's changing profile/owner through the Host-neutral ports.
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => {
+      const inner = actual.createLogger(scope);
+      return {
+        ...inner,
+        info: (msg: string, meta?: Record<string, unknown>) => {
+          h.logEntries.push({ level: 'info', scope, msg, meta });
+          inner.info(msg, meta);
+        },
+        warn: (msg: string, meta?: Record<string, unknown>) => {
+          h.logEntries.push({ level: 'warn', scope, msg, meta });
+          inner.warn(msg, meta);
+        },
+      };
+    },
+  };
+});
+
 vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => h.userDataDir, userDataPath: (...parts: string[]) => path.join(h.userDataDir, ...parts) }));
 configureOwnerContext({
   read: () => ({ dataOwnerId: h.dataOwnerId, generation: h.generation, boundaryPending: false }),
@@ -72,15 +74,11 @@ vi.mock('electron', () => ({
   safeStorage: { isEncryptionAvailable: () => false },
 }));
 
-// Skill discovery is covered by managed-skills.test.ts, not this runtime/auth fixture.
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
   cindyManagedSkillRoots: async () => [],
 }));
-// Subscription discovery is outside this local auth-file ownership fixture.
 vi.mock('../model-discovery/xai.js', () => ({ discardXaiModelsDiskCache: vi.fn(async () => {}) }));
-// This file exercises local auth ownership, not remote share revocation. Do not
-// initialize the authenticated server transport (and the full app) to read files.
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({
   disableShareAvailability: vi.fn(async () => { throw new Error('Unexpected share revocation in auth fixture'); }),
 }));
@@ -103,7 +101,6 @@ vi.mock('../../appSessionState.js', async (importOriginal) => {
   };
 });
 
-// Load the adapter once during collection; keep cold transforms outside isolation deadlines.
 import { DesktopCodexAuthAdapter, readCodexOneShotCreds } from '../auth-adapters.js';
 import { readPool, updatePool } from '../../subscription-accounts/store.js';
 
@@ -121,11 +118,6 @@ function fixture(): {
   const home = path.join(root, 'home');
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
   vi.spyOn(os, 'homedir').mockReturnValue(home);
-  // The Codex CLI home honours `CODEX_HOME` (#8258). An ambient absolute value
-  // would bypass the mocked home and point the reconcile flow at the developer's
-  // real `~/.codex/auth.json` — the refresh write in the local-reconnect case
-  // would overwrite that live credential with a test token. Neutralise it here;
-  // the CODEX_HOME cases below override it.
   vi.stubEnv('CODEX_HOME', '');
   const systemAuth = path.join(home, '.codex', 'auth.json');
   fs.writeFileSync(
@@ -180,13 +172,14 @@ function trustIsolatedAuthSandbox(): void {
   vi.stubEnv('XDT_ISOLATED_AUTH_PROOF', nonce);
 }
 
-// Auth ownership is the subject; asset projection has its own boundary fixture.
 beforeEach(() => {
+  h.logEntries.length = 0;
   vi.spyOn(DesktopCodexAuthAdapter.prototype, 'ensureGlobalCodexAssets').mockResolvedValue();
 });
 
 afterEach(() => {
   h.isPackaged = false;
+  h.logEntries.length = 0;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   h.dataOwnerId = null;
@@ -201,10 +194,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     trustIsolatedAuthSandbox();
     h.dataOwnerId = 'owner-a';
     const adapter = new DesktopCodexAuthAdapter();
-    // getState 内部按需 reconcile;隔离下不得把系统凭证呈现为已登录。
     await expect(adapter.getState()).resolves.toMatchObject({ authenticated: false });
     expect(fs.existsSync(localAuth)).toBe(false);
-    // 系统文件原样(内容与链接数都不动)。
     expect(fs.statSync(systemAuth).nlink).toBe(1);
   });
 
@@ -290,10 +281,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
 
   it('普通隔离 Dev 优先使用同区域 Release 登录态', async () => {
     const { codexHome, localAuth, releaseAuth, systemAuth } = fixture();
-    // CI run 46691514723: NTFS inode Numbers can collide above 2^53 even
-    // for independent files. Reproduce that Number observation deterministically;
-    // bigint stats, filesystem operations and the production snapshot stay real.
-    // Existing byte/owner/write-policy checks below still exercise getState.
     const statSync = fs.statSync;
     vi.spyOn(fs, 'statSync').mockImplementation((...args) => {
       const stat = statSync(...args);
@@ -317,12 +304,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     const releaseStat = fs.statSync(releaseAuth, { bigint: true });
     const releaseBindingBytes = fs.readFileSync(releaseBinding);
     h.dataOwnerId = 'owner-a';
-    // P06 unit regression: successive public auth reads used to republish the
-    // same Dev snapshot. Keep all source/owner checks but publish identical bytes
-    // only once; the fixture previously checked source isolation, not repeat writes.
     const copySnapshot = vi.spyOn(fs.promises, 'copyFile');
     const adapter = new DesktopCodexAuthAdapter();
-    // This fixture owns credentials only; asset preparation has separate boundary tests.
     vi.spyOn(adapter, 'ensureGlobalCodexAssets').mockResolvedValue();
 
     await expect(adapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
@@ -346,8 +329,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(localSnapshot.isFile()).toBe(true);
     expect(localSnapshot.nlink).toBe(1n);
     expect(localSnapshot.ino).not.toBe(releaseStat.ino);
-    // Codex may refresh its local auth.json in place; the Release credential must
-    // remain byte-for-byte unchanged because Dev receives a snapshot, not a link.
     fs.writeFileSync(localAuth, JSON.stringify({ tokens: { access_token: 'dev-refresh' } }));
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
     expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
@@ -371,9 +352,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(true);
   });
 
-  // P06 unit: the public token read must not accept an equal snapshot after an
-  // owner/login/authorization change during comparison, nor grant scope after
-  // its Promise resolves. Earlier isolation cases had no comparison await.
   it.each(['owner', 'generation', 'login-start', 'login-cancel', 'authorization', 'owner-after-compare'] as const)(
     'rejects snapshot reuse across a changing authorization boundary (%s)', async (change) => {
       const { releaseAuth, localAuth } = fixture();
@@ -422,12 +400,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     },
   );
 
-  // 测试价值（unit）：Release 凭证上挂着升级前 profile 留下的残留硬链(nlink>1)时,只读
-  // Dev 的 mode:'local' 重连也不能去清 —— 清残留硬链 = 换掉 Release 的 inode(写操作),
-  // 违背「Release 凭证的字节与 inode 都不变」的边界(上面的契约用例);本地 Codex 消费的
-  // 是快照副本,Release 那份的 nlink 与这个进程无关(#9316 review 第十二轮)。现有覆盖只
-  // 验证了「Release 文件上没有残留硬链」的场景。最小失败输入:Release auth.json 带一条
-  // 残留硬链 + 只读 Dev 的 mode:'local' 重连。
   it('只读 Dev 的本地重连不清 Release 凭证上的残留硬链', async () => {
     const { localAuth, releaseAuth, systemAuth } = fixture();
     fs.rmSync(systemAuth);
@@ -439,7 +411,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
         tokens: { access_token: 'release-token', account_id: 'acct-release' },
       }),
     );
-    // 升级前的 profile 留下的残留硬链:Codex 0.165+ 拒绝写 nlink>1,可读 Dev 也不该管。
     const residualLink = path.join(path.dirname(releaseAuth), 'auth.json.legacy-hardlink');
     fs.linkSync(releaseAuth, residualLink);
     bindReleaseOpenAi(releaseAuth);
@@ -454,7 +425,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       credentialScope: 'system-shared',
     });
 
-    // Release 凭证的字节与 inode 都不变;本地拿到的是独立快照副本。
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
     expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
     expect(fs.statSync(localAuth, { bigint: true }).ino).not.toBe(releaseStat.ino);
@@ -463,10 +433,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     fs.rmSync(residualLink);
   });
 
-  // 测试价值（unit）：2026-10-23 实例反复复制已过期的 Release 授权，重新检测持续 401。
-  // 现有覆盖只区分文件缺失、owner 和失效标记，没有过期 Release + 有效本机授权的输入。
-  // 通过真实 getState/getAccessToken 验证选中的授权及落盘结果；下方矩阵保护共享目录与账号边界。
-  // 整文件实测：6.65s（Windows，含既有 adapter 依赖图加载）；未新增模块重置或真实等待。
   it.skipIf(!canLinkFile)('普通 Dev 在 Release 授权过期后使用同账号的有效本机授权', async () => {
     const { localAuth, releaseAuth, systemAuth } = fixture();
     const now = Math.floor(Date.now() / 1000);
@@ -527,7 +493,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(getPreferredSharedCodexAuthPath('owner-a')).toBe(releaseAuth);
   });
 
-  // 同一恢复入口也支持旧 auth.json 的 id_token workspace；sub 不能证明 workspace 一致。
   it.each([
     { label: '缺少 account_id 时使用嵌套 workspace', accountId: undefined, claims: { 'https://api.openai.com/auth': { chatgpt_account_id: 'acct-1' } }, useCli: true },
     { label: '空 account_id 时使用顶层 workspace', accountId: '', claims: { chatgpt_account_id: 'acct-1' }, useCli: true },
@@ -551,10 +516,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(getPreferredSharedCodexAuthPath('owner-a')).toBe(useCli ? systemAuth : releaseAuth);
   });
 
-  // #8258 / unit: 本机 Codex CLI 凭证发现必须跟随用户设置的 CODEX_HOME。
-  // 依据:提报者把 codex login 放在 CODEX_HOME=E:\CodexHome / NixOS 自定义目录,
-  // 发现路径写死 ~/.codex 导致「使用本机 Codex 账号」找不到登录态;现有覆盖只测
-  // ~/.codex 常规位置。最小失败输入:packaged + CODEX_HOME=自定义绝对目录。
   describe('本机 Codex CLI 凭证发现跟随 CODEX_HOME (#8258)', () => {
     it('packaged 下 CODEX_HOME 为绝对路径时使用该目录的 auth.json', () => {
       const { systemAuth } = fixture();
@@ -569,8 +530,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     });
 
     it('不继承环境里的 CODEX_HOME:凭证路径始终落在 fixture 的临时目录里', () => {
-      // 开发者的环境里若带着绝对路径 CODEX_HOME,凭证发现就会指到真实目录 ——
-      // 之后的 reconcile 写入会覆盖开发者真正的 auth.json。
       const decoy = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-ambient-codex-home-'));
       dirs.push(decoy);
       vi.stubEnv('CODEX_HOME', decoy);
@@ -590,8 +549,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     });
   });
 
-  // #9316 / unit: a junction to the Release profile must preserve the same-entry
-  // read-only exception; making a snapshot there would replace Release auth itself.
   it.each([false, true])(
     '共享 Dev 直接使用 Release 登录态，不重链接或改 binding (alias=%s)',
     async (alias) => {
@@ -641,7 +598,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       }),
     );
     const releaseBytes = fs.readFileSync(releaseAuth);
-    // NTFS file IDs can exceed Number.MAX_SAFE_INTEGER; compare exact identities.
     const releaseStat = fs.statSync(releaseAuth, { bigint: true });
     const releaseBinding = path.join(h.userDataDir, 'native-provider-auth.json');
     h.dataOwnerId = 'owner-a';
@@ -715,10 +671,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       oauthWritesBlocked: true,
     });
     await expect(adapter.getAccessToken()).resolves.toBe('system-token');
-    // Inode values are not stable across all supported filesystems. Verify the
-    // isolation contract by comparing the selected credential bytes instead:
-    // local auth must contain the system credential and remain distinct from
-    // the invalidated Release credential.
     expect(fs.readFileSync(localAuth)).toEqual(fs.readFileSync(systemAuth));
     expect(fs.readFileSync(localAuth)).not.toEqual(releaseBytes);
   });
@@ -823,7 +775,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     logger.child = () => logger;
     const agent = new CodexAgent({ auth: adapter, runtimeConfig: {}, binaryPath: process.execPath, logger } as any);
     const runtime = agent as any;
-    // Keep real Host reuse/retirement bookkeeping; only the process boundary is stubbed.
     const create = vi.spyOn(runtime, 'createHost').mockImplementation(async (...args: unknown[]) => {
       const key = args[1] as string;
       const mode = await adapter.getAccessToken() ? 'oauth-bearer' : 'gateway-key';
@@ -870,8 +821,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     const settled = vi.fn();
     const login = adapter.triggerLogin({ mode: 'local' }).then(state => { settled(); return state; });
     try {
-      // Wait for the actual refresh boundary, not vi.waitFor's 1s IO deadline.
-      // If login exits without reaching it, fail immediately rather than hang.
       await Promise.race([callbackStarted, login.then(() => {
         throw new Error('Login settled before the runtime refresh callback');
       })]);
@@ -941,7 +890,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     h.dataOwnerId = 'owner-a';
     const adapter = new DesktopCodexAuthAdapter();
     await adapter.getState();
-    // An explicit disconnect must also retire the pool when it upgrades an in-flight invalidation.
     await updatePool('openai', pool => ({ ...pool, disconnected: false }));
     const before = fs.readFileSync(systemAuth);
     let release!: () => void;
@@ -1129,8 +1077,6 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     fs.renameSync(replacement, systemAuth);
     const renewedSystemBytes = fs.readFileSync(systemAuth);
     const renewedSystemStat = fs.statSync(systemAuth, { bigint: true });
-    // 「系统文件被整体替换」后本地看到什么，取决于共享方式：文件软链跟随系统
-    // 路径（#9277 起 Windows 与 POSIX 都是软链），只有独立副本才留在旧代。
     if (fs.lstatSync(localAuth).isSymbolicLink()) {
       expect(fs.readFileSync(localAuth)).toEqual(renewedSystemBytes);
     } else {
@@ -1305,5 +1251,230 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(fs.readFileSync(localAuth)).toEqual(localBytes);
     expect(fs.readFileSync(systemAuth)).toEqual(systemBytes);
     expect(chmod).not.toHaveBeenCalled();
+  });
+
+  it('Dev Release 快照稳态重复调用不输出 orphan 告警(含已绑定与未绑定态)', async () => {
+    const { localAuth, releaseAuth, systemAuth } = fixture();
+    fs.rmSync(systemAuth);
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    fs.writeFileSync(
+      releaseAuth,
+      JSON.stringify({
+        account: { email: 'release@example.test' },
+        tokens: { access_token: 'release-token-1', account_id: 'acct-release' },
+      }),
+      { mode: 0o600 },
+    );
+    bindReleaseOpenAi(releaseAuth, 'owner-a');
+    h.dataOwnerId = 'owner-a';
+    const orphanWarns = () =>
+      h.logEntries.filter(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.scope === 'auth-adapters:cred-path' &&
+          entry.msg === 'unproven Codex auth is an orphan repair candidate',
+      );
+
+    const adapter = new DesktopCodexAuthAdapter();
+    const initial = await adapter.getState({ credentialMode: 'oauth-bearer' });
+    expect(initial).toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      oauthWritesBlocked: true,
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'none' },
+    });
+    expect(
+      JSON.parse(fs.readFileSync(path.join(h.userDataDir, 'native-provider-auth.json'), 'utf8')),
+    ).toMatchObject({
+      openai: 'owner-a',
+      sharedSystemCredential: { openai: 'owner-a' },
+    });
+
+    await adapter.getState({ credentialMode: 'oauth-bearer' });
+    await expect(adapter.getAccessToken()).resolves.toBe('release-token-1');
+    await expect(adapter.getAccountId()).resolves.toBe('acct-release');
+    const reconcile = (
+      adapter as unknown as { reconcileWithSystemCodex(): Promise<void> }
+    ).reconcileWithSystemCodex.bind(adapter);
+    await reconcile();
+    const restarted = new DesktopCodexAuthAdapter();
+    await expect(restarted.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'none' },
+    });
+    expect(orphanWarns()).toEqual([]);
+
+    h.logEntries.length = 0;
+    fs.writeFileSync(
+      path.join(h.userDataDir, 'native-provider-auth.json'),
+      JSON.stringify({ legacyClaimOwner: 'owner-other' }),
+    );
+    const unboundAdapter = new DesktopCodexAuthAdapter();
+    await expect(unboundAdapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: false,
+      oauthWritesBlocked: true,
+    });
+    await expect(unboundAdapter.getAccessToken()).resolves.toBeNull();
+    await (
+      unboundAdapter as unknown as { reconcileWithSystemCodex(): Promise<void> }
+    ).reconcileWithSystemCodex();
+    expect(fs.readFileSync(localAuth)).toEqual(fs.readFileSync(releaseAuth));
+    expect(orphanWarns()).toEqual([]);
+  });
+
+  it('Dev Release token 轮换刷新自有快照时不误报 orphan', async () => {
+    const { localAuth, releaseAuth, systemAuth } = fixture();
+    fs.rmSync(systemAuth);
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    const writeRelease = (token: string) => {
+      const next = `${releaseAuth}.next`;
+      fs.writeFileSync(
+        next,
+        JSON.stringify({
+          account: { email: 'release@example.test' },
+          tokens: { access_token: token, account_id: 'acct-release' },
+        }),
+        { mode: 0o600 },
+      );
+      fs.renameSync(next, releaseAuth);
+    };
+    writeRelease('release-token-1');
+    bindReleaseOpenAi(releaseAuth, 'owner-a');
+    h.dataOwnerId = 'owner-a';
+    const orphanWarns = () =>
+      h.logEntries.filter(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.scope === 'auth-adapters:cred-path' &&
+          entry.msg === 'unproven Codex auth is an orphan repair candidate',
+      );
+
+    const adapter = new DesktopCodexAuthAdapter();
+    await expect(adapter.getAccessToken()).resolves.toBe('release-token-1');
+    h.logEntries.length = 0;
+
+    writeRelease('release-token-2');
+    const rotated = await adapter.getState({ credentialMode: 'oauth-bearer' });
+    expect(rotated).toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'none' },
+    });
+    await expect(adapter.getAccessToken()).resolves.toBe('release-token-2');
+    expect(fs.readFileSync(localAuth, 'utf8')).toContain('release-token-2');
+    expect(orphanWarns()).toEqual([]);
+
+    writeRelease('release-token-3');
+    const restarted = new DesktopCodexAuthAdapter();
+    await expect(restarted.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'none' },
+    });
+    await expect(restarted.getAccessToken()).resolves.toBe('release-token-3');
+    expect(orphanWarns()).toEqual([]);
+  });
+
+  it('Dev Release 快照替换真正无来源且内容不同的本地残留时仍告警并记录 orphanRepair', async () => {
+    const { codexHome, localAuth, releaseAuth, systemAuth } = fixture();
+    fs.rmSync(systemAuth);
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(
+      releaseAuth,
+      JSON.stringify({
+        account: { email: 'release@example.test' },
+        tokens: { access_token: 'release-token-1', account_id: 'acct-release' },
+      }),
+      { mode: 0o600 },
+    );
+    fs.writeFileSync(
+      localAuth,
+      JSON.stringify({
+        account: { email: 'stale@example.test' },
+        tokens: { access_token: 'stale-orphan-token', account_id: 'acct-stale' },
+      }),
+      { mode: 0o600 },
+    );
+    bindReleaseOpenAi(releaseAuth, 'owner-a');
+    h.dataOwnerId = 'owner-a';
+    const orphanWarns = () =>
+      h.logEntries.filter(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.scope === 'auth-adapters:cred-path' &&
+          entry.msg === 'unproven Codex auth is an orphan repair candidate',
+      );
+
+    const adapter = new DesktopCodexAuthAdapter();
+    const repaired = await adapter.getState({ credentialMode: 'oauth-bearer' });
+    expect(repaired).toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+      credentialDiagnostics: { linkType: 'file', orphanRepair: 'relinked' },
+    });
+    expect(fs.readFileSync(localAuth)).toEqual(fs.readFileSync(releaseAuth));
+    expect(orphanWarns()).toEqual([
+      {
+        level: 'warn',
+        scope: 'auth-adapters:cred-path',
+        msg: 'unproven Codex auth is an orphan repair candidate',
+        meta: { linkType: 'file', accountMatch: false, dryRunCandidate: true },
+      },
+    ]);
+
+    h.logEntries.length = 0;
+    await adapter.getState({ credentialMode: 'oauth-bearer' });
+    await expect(adapter.getAccessToken()).resolves.toBe('release-token-1');
+    expect(orphanWarns()).toEqual([]);
+  });
+
+  it('readState(oauth-bearer) 单次调用只触发一次 reconcile，且 skipReconcile 不被绕过', async () => {
+    const { releaseAuth, systemAuth } = fixture();
+    fs.rmSync(systemAuth);
+    fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
+    fs.writeFileSync(
+      releaseAuth,
+      JSON.stringify({
+        account: { email: 'release@example.test' },
+        tokens: { access_token: 'release-token-1', account_id: 'acct-release' },
+      }),
+      { mode: 0o600 },
+    );
+    bindReleaseOpenAi(releaseAuth, 'owner-a');
+    h.dataOwnerId = 'owner-a';
+
+    const adapter = new DesktopCodexAuthAdapter();
+    const reconcileSpy = vi.spyOn(
+      adapter as unknown as { reconcileWithSystemCodex(): Promise<void> },
+      'reconcileWithSystemCodex',
+    );
+
+    await expect(adapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+    });
+    expect(reconcileSpy).toHaveBeenCalledTimes(1);
+
+    await expect(adapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+    });
+    expect(reconcileSpy).toHaveBeenCalledTimes(2);
+
+    reconcileSpy.mockClear();
+    const readState = (
+      adapter as unknown as {
+        readState(opts: { skipReconcile?: boolean; credentialMode?: 'oauth-bearer' }): Promise<unknown>;
+      }
+    ).readState.bind(adapter);
+    await expect(
+      readState({ skipReconcile: true, credentialMode: 'oauth-bearer' }),
+    ).resolves.toMatchObject({
+      authenticated: true,
+      credentialScope: 'system-shared',
+    });
+    expect(reconcileSpy).not.toHaveBeenCalled();
   });
 });

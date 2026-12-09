@@ -11,7 +11,6 @@ import {
 } from '../../../shared/layoutTree';
 import { LAYOUT_FILE_NAME, LayoutStore } from '../LayoutStore';
 
-/** 每个用例独立临时目录(规则 23:测试路径一律 os.tmpdir,收尾清理)。 */
 let tmpDir: string;
 let filePath: string;
 
@@ -42,7 +41,6 @@ describe('LayoutStore · 读路径(宽容 + 自愈)', () => {
     const layout = store.getLayout();
     expect(validateLayout(layout)).toEqual({ ok: true });
     expect(layout).toEqual(createDefaultLayout());
-    // 自愈:读到缺失即重写默认存档。
     expect(fs.existsSync(filePath)).toBe(true);
     expect(readFileJson()).toEqual(createDefaultLayout());
   });
@@ -72,7 +70,6 @@ describe('LayoutStore · 读路径(宽容 + 自愈)', () => {
     fs.writeFileSync(filePath, JSON.stringify(saved), 'utf-8');
     const store = makeStore();
     expect(store.getLayout()).toEqual(saved);
-    // 合法存档不应被"自愈"覆盖。
     expect(readFileJson()).toEqual(saved);
   });
 });
@@ -90,7 +87,6 @@ describe('LayoutStore · 写路径(严格)', () => {
     expect('persisted' in result && result.persisted).toBe(true);
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(readFileJson()).toEqual(next);
-    // 新实例读回同一棵树(round-trip)。
     expect(makeStore().getLayout()).toEqual(next);
   });
 
@@ -215,4 +211,17 @@ it.each([NaN, Infinity, -1, 119, 16001])('rejects invalid sidebar preference %s 
   next.content.children[1].node.preferredWidth = width;
   expect(store.setLayout(next)).toHaveProperty('rejection');
   expect(store.getLayout()).toEqual(before);
+});
+
+it('reads the layout another process saved after the first read and keeps the cached tree while the file is unchanged', () => {
+  const store = makeStore();
+  const first = store.getLayout();
+  expect(store.getLayout()).toBe(first);
+  const saved = structuredClone(first);
+  if (saved.content.type !== 'split' || saved.content.children[1].node.type !== 'pane') throw new Error('fixture');
+  saved.content.children[1].node.preferredWidth = 333;
+  fs.writeFileSync(`${filePath}.host`, JSON.stringify(saved), 'utf-8');
+  fs.renameSync(`${filePath}.host`, filePath);
+  expect(store.getLayout()).toEqual(saved);
+  expect(store.getLayout()).toBe(store.getLayout());
 });

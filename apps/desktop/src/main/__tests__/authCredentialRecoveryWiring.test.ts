@@ -57,7 +57,7 @@ describe('production credential recovery wiring', () => {
       /const authCredentialRecovery = createAuthCredentialRecovery\(\{([\s\S]*?)\n\}\);/,
     )?.[1];
     expect(wiring).toBeDefined();
-    expect(wiring).toContain("enabled: process.platform === 'darwin' && app.isPackaged");
+    expect(wiring).toContain("enabled: (process.platform === 'darwin' || process.platform === 'win32') && app.isPackaged");
     expect(wiring).toContain('authManager.needsCredentialProcessRecovery()');
     expect(wiring).not.toContain('safeStorage');
     expect(wiring).toContain('authManager.isAuthFlowBusy()');
@@ -88,8 +88,10 @@ describe('production credential recovery wiring', () => {
       const recordStartupResult = vi.fn();
       const getAuthState = vi.fn(() => outcome);
       const refresh = vi.fn();
+      const syncHostMirrorOwner = vi.fn();
       const deps = {
         hostClientMode,
+        syncHostMirrorOwner: hostClientMode ? syncHostMirrorOwner : null,
         companyReporting: hostClientMode ? null : { refresh },
         ipcMain: {
           handle: (_channel: string, callback: typeof handler) => {
@@ -111,6 +113,8 @@ describe('production credential recovery wiring', () => {
       if (rejects) await expect(handler()).rejects.toBe(outcome);
       else await expect(handler()).resolves.toBe(outcome);
       expect(request).toHaveBeenCalledTimes(hostClientMode ? 0 : 1);
+      if (!rejects && hostClientMode) expect(syncHostMirrorOwner).toHaveBeenCalledExactlyOnceWith(outcome);
+      else expect(syncHostMirrorOwner).not.toHaveBeenCalled();
       expect(refresh).toHaveBeenCalledTimes(!rejects && !hostClientMode ? 1 : 0);
       if (!rejects && versionLaunchPending) {
         expect(recordStartupResult).toHaveBeenCalledExactlyOnceWith(

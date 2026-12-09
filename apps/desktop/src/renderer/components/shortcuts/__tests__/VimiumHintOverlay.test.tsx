@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：渲染真实 VimiumHintOverlay 与偏好存储 vimModePreference，
- *   验证默认关闭零拦截、非输入框与 Composer Normal 模式下按 f 弹出标签并点击命中元素、
- *   普通输入框 / Insert 模式 / 终端 / CodeMirror 下让位、Esc 取消不穿透、弹窗作用域收敛，
- *   以及 generateHintLabels 的前缀无冲突不变量。
- * - Bug／规则依据：configuration-and-overrides.md §2（override-only 默认不落盘）；
- *   新功能核心交互契约（f 快速导航触发边界与 Esc 独占消费）。
- * - 现有覆盖缺口：仓库原先无 Vimium 快速导航浮层与对应测试。
- * - 最小失败输入：前缀冲突标签导致短码无法命中；Insert 模式或 .xterm 内按 f 误弹提示层；
- *   提示层打开时按 Esc 穿透触发底层监听。
- * - tier：unit（jsdom + Testing Library，内存 DOM，无外部进程/网络，运行 < 2s）。
- */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { act, render, fireEvent, cleanup } from '@testing-library/react';
 
@@ -99,11 +86,9 @@ describe('vimModePreference & VimiumHintOverlay', () => {
     );
     mockRect(getByTestId('nav-btn'), 20, 20);
 
-    // Off by default: pressing 'f' must not render hints
     fireEvent.keyDown(document.body, { key: 'f' });
     expect(queryByTestId('vimium-hints-overlay')).toBeNull();
 
-    // Enable Vim mode and press 'f'
     act(() => {
       setVimModeEnabled(true);
     });
@@ -156,17 +141,14 @@ describe('vimModePreference & VimiumHintOverlay', () => {
     );
     mockRect(getByTestId('tab-btn'), 10, 10);
 
-    // Yields in plain input, insert-mode composer, xterm, CodeMirror
     for (const id of ['plain-input', 'composer-insert', 'xterm-inner', 'cm-inner']) {
       fireEvent.keyDown(getByTestId(id), { key: 'f' });
       expect(queryByTestId('vimium-hints-overlay'), id).toBeNull();
     }
 
-    // Triggers inside Normal-mode composer!
     fireEvent.keyDown(getByTestId('composer-normal'), { key: 'f' });
     expect(queryByTestId('vimium-hints-overlay')).not.toBeNull();
 
-    // Escape closes hints and stops propagation to downstream Escape listeners
     const downstreamEscape = vi.fn();
     document.addEventListener('keydown', downstreamEscape);
     fireEvent.keyDown(getByTestId('composer-normal'), { key: 'Escape' });
@@ -247,19 +229,16 @@ describe('vimModePreference & VimiumHintOverlay', () => {
       el.scrollTop = 0;
     }
 
-    // Non-input page: j / k scrolls main pane
     fireEvent.keyDown(document.body, { key: 'j' });
     expect(mainEl.scrollTop).toBe(VIM_STEP_SCROLL_PX);
     fireEvent.keyDown(document.body, { key: 'k' });
     expect(mainEl.scrollTop).toBe(0);
 
-    // Ctrl+d / Ctrl+u half-page scrolls main pane even from Composer Normal mode
     fireEvent.keyDown(getByTestId('composer-normal'), { key: 'd', ctrlKey: true });
     expect(mainEl.scrollTop).toBe(250);
     fireEvent.keyDown(getByTestId('composer-normal'), { key: 'u', ctrlKey: true });
     expect(mainEl.scrollTop).toBe(0);
 
-    // Alt+j / Alt+k scrolls left sidebar (not right sidebar), including macOS Option key code
     fireEvent.keyDown(getByTestId('composer-normal'), { key: '∆', code: 'KeyJ', altKey: true });
     expect(leftEl.scrollTop).toBe(VIM_STEP_SCROLL_PX);
     expect(rightEl.scrollTop).toBe(0);
@@ -282,11 +261,9 @@ describe('vimModePreference & VimiumHintOverlay', () => {
       </>,
     );
 
-    // Plain input yields
     fireEvent.keyDown(getByTestId('plain-input'), { key: '?', shiftKey: true });
     expect(queryByTestId('vim-shortcuts-dialog')).toBeNull();
 
-    // Composer Normal mode opens help dialog and moves focus into the dialog
     const composer = getByTestId('composer-normal');
     composer.focus();
     fireEvent.keyDown(composer, { key: '?', shiftKey: true });
@@ -294,7 +271,6 @@ describe('vimModePreference & VimiumHintOverlay', () => {
     expect(dialog).not.toBeNull();
     expect(document.activeElement).toBe(dialog);
 
-    // Pressing ? again closes it and restores focus
     fireEvent.keyDown(dialog, { key: '?', shiftKey: true });
     expect(queryByTestId('vim-shortcuts-dialog')).toBeNull();
   });
@@ -358,7 +334,6 @@ describe('vimModePreference & VimiumHintOverlay', () => {
       for (const label of forbidden) {
         expect(keycaps).not.toContain(label);
       }
-      // Plain Vim keys keep exact case across all platforms
       expect(keycaps).toContain('d');
       expect(keycaps).toContain('D');
       expect(keycaps).toContain('gg');
@@ -392,18 +367,15 @@ describe('vimModePreference & VimiumHintOverlay', () => {
     Object.defineProperty(mainEl, 'scrollHeight', { value: 2000, configurable: true });
     mainEl.scrollTop = 500;
 
-    // Vim mode OFF: Ctrl+U fires the app shortcut as usual and does not scroll
     fireEvent.keyDown(document.body, { key: 'u', code: 'KeyU', ctrlKey: true });
     expect(onAttention).toHaveBeenCalledTimes(1);
     expect(mainEl.scrollTop).toBe(500);
     onAttention.mockClear();
 
-    // Toggle Vim mode ON after AttentionListener was already mounted
     act(() => {
       setVimModeEnabled(true);
     });
 
-    // Ctrl+U now scrolls main pane up and must NOT trigger session-next-attention
     fireEvent.keyDown(document.body, { key: 'u', code: 'KeyU', ctrlKey: true });
     expect(onAttention).not.toHaveBeenCalled();
     expect(mainEl.scrollTop).toBe(300);
@@ -469,12 +441,10 @@ describe('vimModePreference & VimiumHintOverlay', () => {
     );
     mockRect(getByTestId('nav-btn'), 20, 20);
 
-    // Enable Vim mode after ShortcutListeners already registered on window capture
     act(() => {
       setVimModeEnabled(true);
     });
 
-    // Open hints with 'f', then press Ctrl+K / Cmd+K once: command palette must fire immediately and dismiss hints
     fireEvent.keyDown(document.body, { key: 'f' });
     expect(queryByTestId('vimium-hints-overlay')).not.toBeNull();
 
@@ -489,7 +459,6 @@ describe('vimModePreference & VimiumHintOverlay', () => {
     expect(queryByTestId('vimium-hints-overlay')).toBeNull();
     expect(document.body.dataset[VIM_HINTS_ACTIVE_DATASET_KEY]).toBeUndefined();
 
-    // Open hints again, press Ctrl+U (Vim-owned): must still yield attention shortcut and dismiss hints
     fireEvent.keyDown(document.body, { key: 'f' });
     expect(queryByTestId('vimium-hints-overlay')).not.toBeNull();
     fireEvent.keyDown(document.body, { key: 'u', code: 'KeyU', ctrlKey: true });

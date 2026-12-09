@@ -1,7 +1,3 @@
-/**
- * 主力电脑离线时的伙伴视图（docs/product-rules/cloud-companions.md §3.1）：保留伙伴头部，
- * 横幅说明哪台主力电脑离线并提供「在这台电脑继续」，下方只读显示云端保存的对话。
- */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -23,7 +19,7 @@ import { BotAvatar } from './BotAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { BotSessionContentHeaderRegistration, type BotChatIdentity } from './BotSessionContentHeader';
 import { ensureBotProfilesLoaded } from './botStore';
-import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
+import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 import { localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
@@ -34,9 +30,7 @@ export interface CloudCompanionOfflineViewProps {
   name: string;
   avatar?: string | null;
   avatarColor?: string | null;
-  /** Home computer name; empty when this device never saw it. */
   deviceName: string;
-  /** The home is online but has not opened remote control; otherwise it is simply not reachable. */
   controlOff?: boolean;
   profileFailure?: BotProfileSourceFailure;
 }
@@ -110,6 +104,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
       if (alive.current && isDataOwnerGenerationCurrent(owner)) {
         if (/FORBIDDEN|PERMISSION_DENIED/.test(String(error))) {
           revision.current++; transcriptPages.delete(botId); setMessages([]); setNextBefore(undefined);
+          void api.chatDisplayCache?.({ action: 'remove', key: `companion:${botId}`, owner }).catch(() => undefined);
         }
         setLoadFailed(true);
       }
@@ -136,7 +131,6 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
     const node = scroller.current;
     if (!node) return;
     if (anchor.current) {
-      // Older messages were prepended: keep the reader on the same message.
       node.scrollTop = node.scrollHeight - anchor.current.height + anchor.current.top;
       anchor.current = null;
     } else if (stickToBottom.current) {
@@ -168,7 +162,6 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
       } else if (result.code === 'HOME_CONFLICT') {
         const winner = devices?.find((candidate) => candidate.deviceId === result.homeDeviceId)?.name?.trim() || t('bots.cloud.unknownDevice');
         if (result.homeDeviceId && result.homeDeviceId !== deviceId) {
-          // Another computer already continued: show the companion where it runs now.
           toast.info(t('bots.cloud.takeOverConflict', { name, device: winner }));
           setState({ kind: 'idle' });
           navigate(`/bots/remote/${encodeURIComponent(result.homeDeviceId)}/${encodeURIComponent(botId)}`);
@@ -178,9 +171,11 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
         : result.code === 'NOT_ENABLED' ? 'bots.cloud.notEnabled'
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
         : result.code === 'PROFILE_SNAPSHOT_MISSING' ? 'bots.cloud.missingProfileFailed'
+        : result.code === 'REMOTE_RESULT_UNKNOWN' ? 'bots.cloud.operationResultUnknown'
         : 'bots.cloud.takeOverFailed' });
-    } catch {
-      if (isDataOwnerGenerationCurrent(owner)) setState({ kind: 'error', key: 'bots.cloud.takeOverFailed' });
+    } catch (error) {
+      if (isDataOwnerGenerationCurrent(owner)) setState({ kind: 'error',
+        key: isCompanionOutcomeUnknown(error) ? 'bots.cloud.operationResultUnknown' : 'bots.cloud.takeOverFailed' });
     }
   };
 
@@ -292,12 +287,10 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   );
 }
 
-/** At most this many room files come down at once (each can be up to 25 MB). */
 export const CLOUD_ATTACHMENT_LOADS = 2;
 let attachmentLoads = 0;
 const attachmentQueue: Array<() => void> = [];
 
-/** Run `load` when a slot is free; a load whose message left the view before its turn is skipped. */
 function queuedAttachmentLoad(load: () => Promise<void>, wanted: () => boolean): void {
   const start = () => {
     if (!wanted()) { attachmentQueue.shift()?.(); return; }
@@ -308,7 +301,6 @@ function queuedAttachmentLoad(load: () => Promise<void>, wanted: () => boolean):
   else attachmentQueue.push(start);
 }
 
-/** True once the element is near the visible part of the conversation (always, without an observer). */
 function useNearView(ref: { current: Element | null }): boolean {
   const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
   useEffect(() => {
@@ -322,10 +314,6 @@ function useNearView(ref: { current: Element | null }): boolean {
   return near;
 }
 
-/**
- * Files of a cloud message, brought to this computer from the companion's room once the message
- * is near the view, a few at a time: opening a long conversation never starts every download.
- */
 function CloudMessageAttachments({ botId, files, align }: {
   botId: string;
   files: ReadonlyArray<{ mediaId: string; name: string }>;
@@ -335,28 +323,81 @@ function CloudMessageAttachments({ botId, files, align }: {
   const key = files.map((file) => file.mediaId).join(',');
   const box = useRef<HTMLDivElement | null>(null);
   const near = useNearView(box);
+  const scope = useMemo(() => ({ owner: getDataOwnerGeneration(), live: false,
+    pending: new Map<string, Promise<BotGroupAttachment>>() }), [botId, key]);
+  useLayoutEffect(() => {
+    scope.live = true;
+    return () => { scope.live = false; };
+  }, [scope]);
   useEffect(() => {
     if (!near) return;
     const api = companionCloudApi();
     let live = true;
-    const owner = getDataOwnerGeneration();
     for (const file of files) {
       const settle = (value: BotGroupAttachment | 'unavailable') => {
-        if (live && isDataOwnerGenerationCurrent(owner)) setLoaded((current) => ({ ...current, [file.mediaId]: value }));
+        if (live && scope.live && isDataOwnerGenerationCurrent(scope.owner)) setLoaded((current) => ({ ...current, [file.mediaId]: value }));
       };
       if (!api || typeof api.getCompanionAttachment !== 'function') { settle('unavailable'); continue; }
       queuedAttachmentLoad(() => api.getCompanionAttachment(botId, file.mediaId)
         .then((value) => settle({ ...value, id: file.mediaId }), () => settle('unavailable')),
-      () => live && isDataOwnerGenerationCurrent(owner));
+      () => live && scope.live && isDataOwnerGenerationCurrent(scope.owner));
     }
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the files' ids
-  }, [botId, key, near]);
+  }, [botId, key, near, scope]);
+  const assertCurrent = () => {
+    if (!scope.live || !isDataOwnerGenerationCurrent(scope.owner)) throw new Error('OWNER_CHANGED');
+  };
+  const refetch = async (attachment: BotGroupAttachment) => {
+    assertCurrent();
+    const api = companionCloudApi();
+    if (typeof api?.getCompanionAttachment !== 'function') throw new Error('PRECONDITION_FAILED');
+    let pending = scope.pending.get(attachment.id);
+    if (!pending) {
+      pending = api.getCompanionAttachment(botId, attachment.id).then(value => {
+        assertCurrent();
+        const recovered = { ...value, id: attachment.id };
+        setLoaded(current => ({ ...current, [attachment.id]: recovered }));
+        return recovered;
+      }).finally(() => { scope.pending.delete(attachment.id); });
+      scope.pending.set(attachment.id, pending);
+    }
+    return pending;
+  };
+  const isMissing = async (path: string) => {
+    assertCurrent();
+    const stat = await window.electronAPI.fsBrowse?.statPath(path);
+    assertCurrent();
+    return stat?.kind === 'missing';
+  };
+  const resolveAttachmentPath = async (attachment: BotGroupAttachment, path: string) => {
+    if (!await isMissing(path)) return path;
+    const recovered = await refetch(attachment);
+    if (!recovered.path) throw new Error('ATTACHMENT_UNAVAILABLE');
+    return recovered.path;
+  };
+  const recoverAttachmentImage = async (attachment: BotGroupAttachment) => {
+    if (!attachment.url?.startsWith('xdt-file://local/')) return false;
+    try { return Boolean((await refetch(attachment)).url); }
+    catch { return false; }
+  };
+  const resolveAttachmentImage = async (attachment: BotGroupAttachment, url: string) => {
+    assertCurrent();
+    if (!url.startsWith('xdt-file://local/')) return url;
+    const path = new URL(url).searchParams.get('path');
+    if (!path || !await isMissing(path)) return url;
+    const recovered = await refetch(attachment);
+    assertCurrent();
+    if (!recovered.url) throw new Error('ATTACHMENT_UNAVAILABLE');
+    return recovered.url;
+  };
   const attachments: BotGroupAttachment[] = files.map((file) => {
     const value = loaded[file.mediaId];
     if (value && value !== 'unavailable') return value;
     return { id: file.mediaId, name: file.name, category: 'file', mimeType: '', size: 0, url: null, path: null,
       state: value === 'unavailable' ? 'unavailable' : 'loading' };
   });
-  return <div ref={box} className="min-w-0 max-w-full"><BotGroupMessageAttachments attachments={attachments} align={align} /></div>;
+  return <div ref={box} className="min-w-0 max-w-full"><BotGroupMessageAttachments attachments={attachments} align={align}
+    resolveAttachmentPath={resolveAttachmentPath} recoverAttachmentImage={recoverAttachmentImage}
+    resolveAttachmentImage={resolveAttachmentImage} /></div>;
 }

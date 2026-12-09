@@ -1,10 +1,10 @@
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { isMakerEngineKind } from '../../shared/agentKindConversion.js';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import type { MenubarActivity } from '../../shared/menubarQuota.js';
 import { MENUBAR_HARNESS_LOGOS } from './logos.js';
 import type { MenubarTranslate } from './snapshot.js';
 
-/** Preserve the island's candidate order and attention; output updates must not reorder tasks. */
 export function buildMenubarActivities(
   sessions: readonly AgentIslandSessionSnapshot[],
   privacy: boolean,
@@ -12,8 +12,7 @@ export function buildMenubarActivities(
 ): MenubarActivity[] {
   return sessions.map((session): MenubarActivity => {
     const companion = session.companion;
-    const harness =
-      session.agentKind === 'codex' ? 'codex' : session.agentKind === 'pi' ? 'pi' : 'claude-code';
+    const harness = isMakerEngineKind(session.agentKind) ? session.agentKind : 'claude-code';
     const status = t(
       `ui.activity${
         {

@@ -1,10 +1,3 @@
-/**
- * 我分享的供应商(设置 → 供应商分享，或设备管理里某台电脑的入口；产品规则 provider-sharing.md §7.6)。
- * 按电脑列出已经分享出去、或有申请等着处理的供应商，点进去看额度、生成链接、处理申请。
- *
- * 只为读得到的电脑画分组：不在线、没开远程控制、版本太旧或这一轮没读出来的电脑，原因写在页面底部，
- * 不摆点不了的行(mobile-design-guide.md §4)。
- */
 import { useCallback, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -157,7 +150,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   screen: { backgroundColor: colors.surface, flex: 1 },
   content: { gap: spacing.lg, padding: spacing.lg },
   retry: { alignSelf: 'flex-start' },
-  // 说明、提示(成句的话)：13/18 400 textSecondary；左右与分组标题对齐。
   note: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,

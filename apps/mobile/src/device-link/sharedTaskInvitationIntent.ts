@@ -9,7 +9,6 @@ let expiry: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
 
-/** Memory-only intent: login can continue it, but account switching cannot inherit it. */
 export function clearSharedTaskInvitationIntent(): void {
   pending = null;
   stopWatching?.(); stopWatching = undefined;
@@ -29,7 +28,7 @@ export function receiveSharedTaskInvitationIntent(url: string): boolean {
   stopWatching = subscribeMobileAuthOwner(() => {
     const next = getMobileAuthOwner();
     if (next.switching || (owner.accountKey && !isMobileAuthOwnerCurrent(owner))) clearSharedTaskInvitationIntent();
-    else if (next.accountKey) owner = next; // The first login claims an unsigned intent.
+    else if (next.accountKey) owner = next;
   });
   expiry = setTimeout(clearSharedTaskInvitationIntent, 15 * 60_000);
   notify();

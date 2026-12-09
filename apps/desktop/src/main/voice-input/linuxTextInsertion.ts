@@ -36,15 +36,12 @@ export type LinuxX11PasteTarget = {
   processName: string;
   bundleId: string;
   pid?: number;
-  /** X11 Window ID (XID) serialized as decimal string. */
   xid?: string;
-  /** X11 WM_CLASS strings (instance / class) for terminal paste shortcut detection. */
   wmClass?: string[];
 };
 
 export type LinuxX11CapturedOverlayTarget = {
   target: LinuxX11PasteTarget;
-  /** Physical screen coordinates returned by X11 (converted to DIP by caller). */
   frame: Rectangle | null;
 };
 
@@ -118,10 +115,6 @@ export function resolveLinuxTextInsertionHelperPath(options?: {
   return path.join(options?.appPath ?? app.getAppPath(), 'native', 'voice-input', SCRIPT_NAME);
 }
 
-/**
- * Resolve the system python3 binary from fixed absolute paths only.
- * Never falls back to PATH lookup so an untrusted PATH entry cannot be executed.
- */
 export async function resolveLinuxPythonBin(
   accessImpl: (filePath: string, mode: number) => Promise<void> = fsAccess,
 ): Promise<string> {
@@ -130,17 +123,11 @@ export async function resolveLinuxPythonBin(
       await accessImpl(candidate, fsConstants.X_OK);
       return candidate;
     } catch {
-      // try next fixed path
     }
   }
   throw new Error('system python3 not found');
 }
 
-/**
- * Build a minimal environment for the X11 helper subprocess.
- * Only forwards display, locale, and session detection variables — never
- * credentials, PATH, PYTHONPATH, LD_PRELOAD, or D-Bus addresses.
- */
 export function buildLinuxX11HelperEnv(
   sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
 ): Record<string, string> {
@@ -372,7 +359,6 @@ export class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
       try {
         child.stdin.end();
       } catch {
-        // ignore
       }
       try {
         if (child.exitCode === null && child.signalCode === null) {
@@ -381,14 +367,12 @@ export class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
             try {
               if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
             } catch {
-              // ignore
             }
           }, 1500);
           child.once('exit', () => clearTimeout(killTimer));
           killTimer.unref();
         }
       } catch {
-        // ignore
       }
     }
   }
@@ -522,8 +506,6 @@ export class LinuxTextInsertionClient {
     try {
       return await this.transport.send(payload, timeoutMs);
     } catch (firstError) {
-      // Never replay paste-verified after an ambiguous failure: a lost ACK
-      // does not prove XTest paste keys were not issued.
       if (payload.command === 'paste-verified') throw firstError;
       if (this.transport.isAlive) throw firstError;
       const retryPayload = { ...payload, id: this.nextRequestId++ };
@@ -535,13 +517,6 @@ export class LinuxTextInsertionClient {
 export type LinuxX11ClipboardPort = GuardedClipboardPort;
 export type LinuxX11PasteGuardResult = GuardedPasteResult;
 
-/**
- * Execute a guarded Linux X11 clipboard paste:
- * - Fails closed before touching the clipboard when text or target XID/PID is missing.
- * - Reuses the shared guarded clipboard paste critical section (snapshot -> write &
- *   read-back verify -> helper XGrabServer focus/modifier check + XTest Ctrl+V /
- *   Ctrl+Shift+V -> delayed restore on success or synchronous rollback on failure).
- */
 export async function executeLinuxX11GuardedPaste<TSnapshot>(params: {
   text: string;
   target: LinuxX11PasteTarget | null;

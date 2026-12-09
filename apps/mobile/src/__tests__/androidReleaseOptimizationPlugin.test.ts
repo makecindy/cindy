@@ -107,9 +107,6 @@ function parsePaxHeader(data: Buffer): { path?: string; size?: number } {
   return metadata;
 }
 
-// Read archive entries directly in memory instead of shelling out to `tar`:
-// GNU tar on Windows/MSYS2 misinterprets drive letters (`D:\...`) as remote
-// hosts and external process churn caused 20s+ timeouts under CI parallelism.
 function readEntryFromTgz(archivePath: string, entryPath: string): string {
   const tarBuffer = gunzipSync(readFileSync(archivePath));
   let offset = 0;
@@ -164,8 +161,6 @@ function readEntryFromTgz(archivePath: string, entryPath: string): string {
 
 describe('Android release R8 configuration', () => {
   it.each(['cn', 'global', 'dev'] as const)('enables code and resource shrinking for %s', (region) => {
-    // Resolve the real dynamic Expo config without inheriting build-machine
-    // identity, credentials, or private region configuration from the test runner.
     const config = resolveExpoConfigForRegion(region);
     const buildPropertiesEntry = config.plugins.find(
       (item): item is [string, Record<string, unknown>] => Array.isArray(item) && item[0] === 'expo-build-properties',

@@ -1,12 +1,3 @@
-/**
- * Match verified PR changes to active automations. Explicit conditions apply to
- * event-only and recurring tasks. Older recurring pre-run checks may identify
- * their PR in the command. Script bodies never authorize an event.
- *
- * The first successful read establishes a baseline. A verified merge timestamp
- * can recover a merge since the automation last ran. Busy or throttled tasks
- * retain one local wakeup, subject to their current rule and account.
- */
 import type { PrStatusResult } from '@cindy/maker-shared';
 import { parseSessionPrUrl, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { schedulePrTriggers, type PrChange } from '@cindy/maker-scheduler';
@@ -17,37 +8,28 @@ import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import type { PrStatusQuery } from './prStatusService';
 
 export const PR_WATCH_SOURCE = 'pr-status';
-/** Two host triggers of one schedule at least this far apart; the cron covers the rest. */
 export const MIN_RETRIGGER_MS = 60_000;
-/** Cap exponential backoff when a schedule is repeatedly deferred because its bound session is busy. */
 export const MAX_DEFER_BACKOFF_MS = 15 * 60_000;
-/** Short poll interval only while waiting for a free local concurrency slot / inflight run. */
 const CAPACITY_RETRY_MS = 5_000;
-/** Bounded fallback when GitHub metadata lacks updated_at across repeated overflow batches; preserves 30m human-wait backoff. */
+export const SIBLING_CONFLICT_DEBOUNCE_MS = 45_000;
 export const RECONCILE_FALLBACK_MS = 30 * 60_000;
-/** How many PR baselines are kept (LRU by insertion). */
 const MAX_TRACKED = 500;
 
-/** Exponential retry delay on consecutive busy deferrals (1m → 2m → 4m → 8m → 15m cap). */
 export function computeDeferredBackoffMs(deferCount: number): number {
   if (deferCount <= 1) return MIN_RETRIGGER_MS;
   return Math.min(MAX_DEFER_BACKOFF_MS, MIN_RETRIGGER_MS * 2 ** (deferCount - 1));
 }
 
 export interface PrFollowWatchDeps {
-  /** Active schedules (CRUD view, bot routines excluded). */
   listActive(): Promise<Schedule[]>;
-  /** Completed PR-triggered executions survive restarts and failed timed lookups. */
   hasSuccessfulPrRunSince?(id: string, since: number): Promise<boolean>;
   lastSuccessfulMrObservation?(id: string): Promise<MrRunObservation | null>;
-  /** Runs of this schedule in flight right now. */
   inflight(id: string): number;
-  /** False on a passive instance: automatic runs belong to another instance sharing the data. */
   autoRunAllowed(): boolean;
-  /** The scheduler has a free concurrency slot right now. */
-  hasCapacity(): boolean;
-  /** Optional probe for whether the schedule's bound target session is currently running a turn/busy. */
+  hasCapacity(schedule?: Schedule): boolean;
   isSessionBusy?(sessionId: string): boolean;
+  refreshSiblingOpenPrs?(event: { owner: string; repo: string; mergedNumber: number }): Promise<void>;
+  siblingConflictDebounceMs?: number;
   runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
   now?: () => number;
   log?: { info?: (msg: string, meta?: unknown) => void; warn?: (msg: string, meta?: unknown) => void };
@@ -57,13 +39,11 @@ type OkStatus = Extract<PrStatusResult, { ok: true }>;
 
 const ACTIONABLE_GITHUB_MERGE_STATES = new Set(['DIRTY', 'BEHIND']);
 
-/** GitHub reports UNKNOWN while recomputing mergeability after a base push; treat it as absent. */
 function normalizeMergeState(mergeState: string | null | undefined): string {
   if (!mergeState) return '';
   return mergeState.toUpperCase() === 'UNKNOWN' ? '' : mergeState;
 }
 
-/** What a follow-up cares about; volatile fields (revision, observedAt) stay out. */
 export function prStatusSignature(result: PrStatusResult): string | null {
   if (!result.ok) return null;
   const ok = result as OkStatus;
@@ -86,7 +66,6 @@ export function prStatusSignature(result: PrStatusResult): string | null {
   ].join('|');
 }
 
-/** Optional GraphQL fields describe one MR head. A missing count is unknown, including when zero was last observed. */
 function withKnownMrSummary(signature: string, fallback: string | undefined): string {
   if (!fallback) return signature;
   const [status, head, checks, threads, ...rest] = signature.split('|');
@@ -95,7 +74,6 @@ function withKnownMrSummary(signature: string, fallback: string | undefined): st
   return [status, head, checks || otherChecks, threads || otherThreads, ...rest].join('|');
 }
 
-/** On the same PR head, carry forward known GitHub mergeability and summary fields across transient UNKNOWN/null reads. */
 function withKnownGithubSummary(signature: string, fallback: string | undefined): string {
   if (!fallback) return signature;
   const parts = signature.split('|');
@@ -107,7 +85,6 @@ function withKnownGithubSummary(signature: string, fallback: string | undefined)
   return parts.join('|');
 }
 
-/** When mergeability first resolves on the same head to a non-actionable state, establish baseline without waking. */
 function withBenignGithubBaseline(previous: string, current: string): string {
   const parts = previous.split('|');
   const next = current.split('|');
@@ -128,12 +105,6 @@ function parseCheckCounts(checks: string): [number, number, number, number, numb
   return parts as [number, number, number, number, number];
 }
 
-/**
- * Pure mid-flight CI count ticks (jobs registering or passing while other checks remain
- * pending, with unchanged failure count) do not need immediate full-snapshot wakeups.
- * Wakes still fire immediately whenever `failed` changes, when all pending checks finish
- * (`pending: >0 -> 0`), or when completed check counts change while `pending === 0`.
- */
 function isNonActionableCiProgress(oldChecks: string, checks: string): boolean {
   const prev = parseCheckCounts(oldChecks);
   const next = parseCheckCounts(checks);
@@ -146,7 +117,6 @@ function isNonActionableCiProgress(oldChecks: string, checks: string): boolean {
 
 export function changesBetween(previous: string | undefined, current: string | undefined, provider?: PrStatusQuery['provider']): PrChange[] {
   if (!previous || !current || previous === current) return [];
-  // When detail first becomes available, establish its baseline without treating it as a change.
   if (provider === 'gitlab') {
     current = withKnownMrSummary(current, previous);
     previous = withKnownMrSummary(previous, current);
@@ -168,12 +138,9 @@ export function changesBetween(previous: string | undefined, current: string | u
     oldBlocking === blocking &&
     oldPipelineId === pipelineId &&
     oldFinishedAt === finishedAt;
-  // Draft PRs stay silent on CI/mergeability churn; leaving draft, closing/merging, new commits,
-  // or human review/thread changes still wake immediately.
   if (oldStatus === 'draft' && status === 'draft' && onlyChecksOrMergeabilityChanged) {
     return [];
   }
-  // Suppress mid-flight CI count ticks (e.g. pending 40 -> 39) when nothing else changed.
   if (
     onlyChecksOrMergeabilityChanged &&
     oldMergeState === mergeState &&
@@ -200,8 +167,6 @@ interface MrRecovery {
   actionable: boolean;
 }
 
-// A REST-only read may first learn about failed jobs or open discussions after
-// GraphQL recovers. Known healthy details alone do not require a model run.
 function hasNewMrWork(previous: string, current: string): boolean {
   if (changesBetween(previous, current, 'gitlab').length) return true;
   const [, , oldChecks, oldThreads] = previous.split('|');
@@ -212,7 +177,6 @@ function hasNewMrWork(previous: string, current: string): boolean {
 function watchesChange(schedule: Schedule, url: string, changes: readonly WatchChange[]): boolean {
   if (schedulePrTriggers(schedule).some(rule => rule.url.toLowerCase() === url.toLowerCase() && (changes.includes(rule.change)
     || (changes.includes('reconcile') && rule.change === 'any' && !!schedule.preRunHook?.command)))) return true;
-  // Preserve existing non-GitHub (GitLab MR) pre-run checks.
   return !url.toLowerCase().startsWith('https://github.com/') && schedule.prTrigger === undefined
     && !!schedule.preRunHook && new RegExp(`${escapeRegExp(url)}(?![0-9])`, 'i').test(schedule.preRunHook.command);
 }
@@ -220,8 +184,8 @@ function watchesChange(schedule: Schedule, url: string, changes: readonly WatchC
 interface PendingWakeup {
   retry: () => Promise<void>;
   notBefore: number;
+  schedule?: Schedule;
   targetSessionId?: string;
-  /** True when deferred before executing (session busy / runner deferred), eligible for immediate idle wakeup. */
   busyDeferred?: boolean;
 }
 
@@ -237,8 +201,8 @@ export class PrFollowWatch {
   private readonly lastReconciledAt = new Map<string, number>();
   private readonly lastTriggered = new Map<string, number>();
   private readonly consecutiveDeferrals = new Map<string, number>();
-  /** Keep one doorbell per schedule, so retrying a busy follower cannot rerun its siblings. */
   private readonly pending = new Map<string, PendingWakeup>();
+  private readonly siblingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimerAt: number | undefined;
   private drainingPending = false;
@@ -257,6 +221,8 @@ export class PrFollowWatch {
     this.lastTriggered.clear();
     this.consecutiveDeferrals.clear();
     this.pending.clear();
+    for (const timer of this.siblingRefreshTimers.values()) clearTimeout(timer);
+    this.siblingRefreshTimers.clear();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.retryTimerAt = undefined;
@@ -267,7 +233,6 @@ export class PrFollowWatch {
 
   private generation = 0;
 
-  /** Wake deferred schedules bound to a session that just finished its turn without waiting for busy backoff. */
   notifySessionIdle(sessionId: string): void {
     if (!sessionId || this.pending.size === 0) return;
     const now = this.now();
@@ -277,7 +242,6 @@ export class PrFollowWatch {
       matched = true;
       this.consecutiveDeferrals.delete(id);
       if (entry.busyDeferred) {
-        // Prior attempt deferred before running the turn/hook, so allow immediate wakeup now that the session is idle.
         this.lastTriggered.delete(id);
       }
       entry.notBefore = now;
@@ -308,7 +272,6 @@ export class PrFollowWatch {
     }
   }
 
-  /** Record a fresh status; trigger the watching schedules when it changed. Never throws. */
   observe(query: PrStatusQuery, result: PrStatusResult): void {
     const fresh = prStatusSignature(result);
     if (fresh === null) return;
@@ -322,9 +285,11 @@ export class PrFollowWatch {
     this.signatures.set(key, signature);
     if (this.signatures.size > MAX_TRACKED) this.signatures.delete(this.signatures.keys().next().value!);
     const changes = changesBetween(previous, signature, query.provider);
+    if (query.provider === 'github' && (changes.includes('merged') ||
+      (previous === undefined && result.ok && result.status === 'merged'))) {
+      this.scheduleSiblingConflictRefresh(query.owner, query.repo, query.prNumber);
+    }
     if (!changes.length) {
-      // Seed reconciledUpdatedAt on the initial baseline read so later overflow sweeps
-      // do not emit redundant `reconcile` triggers for PRs whose updated_at never moved.
       if (
         previous === undefined &&
         this.deps.autoRunAllowed() &&
@@ -356,7 +321,28 @@ export class PrFollowWatch {
     });
   }
 
-  /** Following may start after CI failed or review arrived. Process existing work once, even if the status never changes. */
+  private scheduleSiblingConflictRefresh(owner: string, repo: string, mergedNumber: number): void {
+    if (!this.deps.autoRunAllowed() || !this.deps.refreshSiblingOpenPrs) return;
+    const repoKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+    const existing = this.siblingRefreshTimers.get(repoKey);
+    if (existing) clearTimeout(existing);
+    const generation = this.generation;
+    const delayMs = this.deps.siblingConflictDebounceMs ?? SIBLING_CONFLICT_DEBOUNCE_MS;
+    const timer = setTimeout(() => {
+      this.siblingRefreshTimers.delete(repoKey);
+      if (generation !== this.generation || !this.deps.autoRunAllowed()) return;
+      void this.deps.refreshSiblingOpenPrs?.({ owner, repo, mergedNumber }).catch((error) => {
+        this.deps.log?.warn?.('pr follow watch sibling conflict refresh failed', {
+          repo: repoKey,
+          mergedNumber,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, Math.max(0, delayMs));
+    timer.unref?.();
+    this.siblingRefreshTimers.set(repoKey, timer);
+  }
+
   async reconcileInitialMrWork(schedule: Schedule, result: OkStatus): Promise<void> {
     const rule = schedule.prTrigger;
     if (result.provider !== 'gitlab' || result.status !== 'open' || rule?.change !== 'any' ||
@@ -370,16 +356,10 @@ export class PrFollowWatch {
     await this.trigger(rule.url, ['any'], isCurrent, schedule.id, undefined, { signature, actionable });
   }
 
-  /** Snapshot the observer baseline before refreshing an explicit event. */
   observedSignature(query: PrStatusQuery): string | undefined {
     return this.signatures.get(prStatusKey(query));
   }
 
-  /**
-   * Overflow / reconnect reconciliation wakes the PR check when `updated_at` advanced
-   * (or was never reconciled); if `updated_at` is absent, falls back once per bounded window
-   * rather than looping every minute.
-   */
   needsCommentReconcile(query: PrStatusQuery, updatedAt: string | undefined): boolean {
     const key = prStatusKey(query);
     if (updatedAt) {
@@ -404,7 +384,6 @@ export class PrFollowWatch {
     }
   }
 
-  /** An authenticated doorbell may represent a new comment without changing status counts. */
   async notify(url: string, isCurrent: () => boolean = () => true): Promise<void> {
     await this.trigger(url, ['any'], isCurrent);
   }
@@ -414,7 +393,6 @@ export class PrFollowWatch {
   }
 
   private scheduleRetryTimer(minDelayMs = 0): void {
-    // This only schedules local checks; it makes no GitHub API requests.
     if (this.pending.size === 0) {
       if (this.retryTimer) clearTimeout(this.retryTimer);
       this.retryTimer = undefined;
@@ -451,8 +429,6 @@ export class PrFollowWatch {
     if (this.pending.size === 0) return;
     this.drainingPending = true;
     const generation = this.generation;
-    // Drain due entries sequentially and re-check capacity before each schedule so a backlog
-    // cannot burst past maxConcurrentRuns in a single microtask wave.
     void (async () => {
       let capacityBlocked = false;
       try {
@@ -460,15 +436,13 @@ export class PrFollowWatch {
           this.retryPendingAgain = false;
           capacityBlocked = false;
           const now = this.now();
-          // Snapshot only the ids: each retry awaits, and meanwhile a newer trigger may run the
-          // schedule (consuming its wakeup) or replace the wakeup. Always act on the live entry.
           for (const id of Array.from(this.pending.keys())) {
             if (generation !== this.generation) return;
             const entry = this.pending.get(id);
             if (!entry || entry.notBefore > now) continue;
-            if (!this.deps.hasCapacity()) {
+            if (!this.deps.hasCapacity(entry.schedule)) {
               capacityBlocked = true;
-              return;
+              continue;
             }
             this.pending.delete(id);
             await entry.retry().catch(() => undefined);
@@ -488,11 +462,12 @@ export class PrFollowWatch {
   private defer(
     id: string,
     retry: () => Promise<void>,
-    opts: { notBefore: number; targetSessionId?: string; busyDeferred?: boolean },
+    opts: { notBefore: number; schedule?: Schedule; targetSessionId?: string; busyDeferred?: boolean },
   ): void {
     this.pending.set(id, {
       retry,
       notBefore: opts.notBefore,
+      schedule: opts.schedule,
       targetSessionId: opts.targetSessionId,
       busyDeferred: opts.busyDeferred,
     });
@@ -548,26 +523,24 @@ export class PrFollowWatch {
           }
         }
       }
-      // Explicit App triggers own the event filter and durable queue. Do not run
-      // the same task again through the implicit PR-follow wakeup path.
       if (schedule.webhookTrigger?.source?.preset === 'github-app') continue;
       const retry = () => this.trigger(url, changes, isCurrent, schedule.id, mergedAt, mrRecovery);
       const targetSessionId = schedule.targetSessionId;
-      // Avoid churning scheduler/preRunHook when the bound session is already running a turn:
-      // park one wakeup with exponential backoff and wake immediately on session idle.
       if (targetSessionId && this.deps.isSessionBusy?.(targetSessionId)) {
         const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
         this.consecutiveDeferrals.set(schedule.id, deferCount);
         this.defer(schedule.id, retry, {
           notBefore: now + computeDeferredBackoffMs(deferCount),
+          schedule,
           targetSessionId,
           busyDeferred: true,
         });
         continue;
       }
-      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity()) {
+      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity(schedule)) {
         this.defer(schedule.id, retry, {
           notBefore: now + CAPACITY_RETRY_MS,
+          schedule,
           targetSessionId,
         });
         continue;
@@ -577,6 +550,7 @@ export class PrFollowWatch {
       if (last !== undefined && now - last < minDelay) {
         this.defer(schedule.id, retry, {
           notBefore: last + minDelay,
+          schedule,
           targetSessionId,
         });
         continue;
@@ -585,7 +559,6 @@ export class PrFollowWatch {
       this.lastTriggered.set(schedule.id, now);
       const isReconcileOnly = changes.length === 1 && changes[0] === 'reconcile';
       this.deps.log?.info?.('pr follow watch: status changed, running schedule now', { scheduleId: schedule.id, url });
-      // This run belongs to the configured schedule, even if the observing tool call expired.
       void runTaskActionRequest(() =>
         this.deps.runNow(
           schedule.id,
@@ -599,14 +572,13 @@ export class PrFollowWatch {
           observation,
         ))
         .then(result => {
-          // The next cron tick only checks status. Keep the event after a runner defers its work,
-          // applying bounded exponential backoff (1m → 2m → 4m → 8m → 15m) until idle wakeup.
           if (result?.deferred) {
             if (isCurrent() && this.generation === generation && !this.pending.has(schedule.id)) {
               const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
               this.consecutiveDeferrals.set(schedule.id, deferCount);
               this.defer(schedule.id, retry, {
                 notBefore: this.now() + computeDeferredBackoffMs(deferCount),
+                schedule,
                 targetSessionId,
                 busyDeferred: true,
               });

@@ -9,13 +9,6 @@ import {
 } from '../webhook-queue.js';
 import type { Schedule, ScheduleWebhookEvent } from '../types.js';
 
-// 测试价值
-// - 生产入口与可观察结果：ScheduleWebhookQueue 公开方法；断言任务何时运行、拿到哪些事件、落盘内容。
-// - 规则依据：docs/product-rules/schedule-webhook-trigger.md 的门铃、合并和重启语义。
-// - 现有覆盖缺口：新模块。
-// - 最小失败输入：一批连续事件、任务忙时顺延、落盘失败、重启。
-// - tier：unit，假时钟与内存存储。
-
 const event = (deliveryId: string, name = 'check_suite'): ScheduleWebhookEvent => ({ deliveryId, event: name, receivedAt: Date.now() });
 
 function setup(initial?: ScheduleWebhookQueueState) {
@@ -74,9 +67,6 @@ describe('ScheduleWebhookQueue', () => {
     h.queue.stop();
   });
 
-  // Rule: docs/product-rules/plugin-event-triggers.md. A plugin event wakes only automations that
-  // chose that plugin (and event/conditions); it never wakes ordinary Webhook or GitHub App tasks,
-  // and messages the automation sent itself are not dropped by the host.
   it('admits plugin events only for the chosen plugin, events and field conditions', async () => {
     const h = setup();
     const schedule = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', source: { preset: 'plugin', sources: [
@@ -95,7 +85,6 @@ describe('ScheduleWebhookQueue', () => {
     ], 0, 'e1')).toEqual(['queued', 'filtered', 'filtered', 'filtered']);
     await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
     expect(h.fire.mock.calls[0]![1].events.map(item => [item.deliveryId, item.fields])).toEqual([['own-reply', { chatId: 'c1', fromSelf: true }]]);
-    // An ordinary Webhook task never accepts a plugin-sourced doorbell.
     h.setSchedule({ id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1' } } as Schedule);
     expect(await h.queue.accept('s1', message('to-webhook-task'))).toBe('filtered');
     h.queue.stop();
@@ -129,8 +118,6 @@ describe('ScheduleWebhookQueue', () => {
     h.queue.stop();
   });
 
-  // 2026-11-24, docs/product-rules/schedule-webhook-trigger.md: a specific Issue is the App source
-  // narrowed to one number; other items in the same repository must not wake the automation.
   it('admits GitHub App events only for the chosen item number', async () => {
     const h = setup();
     h.setSchedule({ id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', events: ['issues', 'issue_comment'],
@@ -143,8 +130,6 @@ describe('ScheduleWebhookQueue', () => {
     h.queue.stop();
   });
 
-  // 2026-11-24: an address sender narrowed to one GitLab issue ignores other items and other projects
-  // that may reuse the same receiver address.
   it('admits address-sender events only for the chosen project and number', async () => {
     const h = setup();
     h.setSchedule({ id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', events: ['issue'],
@@ -156,8 +141,6 @@ describe('ScheduleWebhookQueue', () => {
     h.queue.stop();
   });
 
-  // PR #9378 / security review: old on-disk recovery markers carry no scope.
-  // Exercise restart through the real queue, including interrupted preparation.
   it.each(['pending', 'preparing'] as const)('filters legacy unscoped recovery markers from restored %s', async where => {
     const marker = event('legacy', 'github.reconcile');
     const initial: ScheduleWebhookQueueState = { endpoints: { s1: {
@@ -214,7 +197,6 @@ describe('ScheduleWebhookQueue', () => {
 
   it('keeps a deferred batch ahead of newer events and retries it', async () => {
     const h = setup();
-    // The deferral resolves only after 'b' arrived, which replaces the endpoint record.
     let defer!: () => void;
     h.fire.mockImplementationOnce(() => new Promise((resolve) => { defer = () => resolve({ deferred: true }); }));
     await h.queue.start();
@@ -265,8 +247,6 @@ describe('ScheduleWebhookQueue', () => {
     expect(await h.queue.accept('s1', event('a'))).toBe('queued');
   });
 
-  // PR #8470: preparation can hang/throw before insertRun. Existing restart coverage
-  // only stopped an already-started run. Unit: restart from the last durable snapshot.
   it('recovers an acknowledged batch when preparation never creates a run', async () => {
     const first = setup();
     first.fire.mockImplementationOnce(() => new Promise(() => {}));
@@ -282,8 +262,6 @@ describe('ScheduleWebhookQueue', () => {
     second.queue.stop();
   });
 
-  // PR #8470: a failed pump write must not let a later accept persist an empty
-  // batch. Unit: one failed save followed by a new event and a successful retry.
   it('keeps the original batch and timing after a pump save fails', async () => {
     const h = setup();
     await h.queue.start();
@@ -299,8 +277,6 @@ describe('ScheduleWebhookQueue', () => {
     h.queue.stop();
   });
 
-  // Unit: handoff and deferred restoration are two distinct durability boundaries;
-  // failure at either must retain the batch, including an event arriving meanwhile.
   it.each(['handoff', 'deferred restore'] as const)('retries after a failed %s write without losing newer events', async (phase) => {
     const h = setup();
     h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
@@ -332,8 +308,6 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.queue.snapshot('s1').ignored).toBe(3);
   });
 
-  // PR #8470, unit: the existing pause test stops before preparation begins.
-  // A delayed remote refresh / run insertion can outlive that first state check.
   it.each(['paused', 'expired', 'disabled', 'deleted', 'replaced'] as const)(
     'rechecks %s state at handoff and never replays the discarded batch', async (state) => {
       const h = setup();
@@ -375,8 +349,6 @@ describe('ScheduleWebhookQueue', () => {
     },
   );
 
-  // PR #8470, unit: a revoked route must not own a batch after a restart or
-  // delayed reconciliation. Existing restart cases keep the same route.
   it.each(['pending', 'preparing'] as const)('discards %s events from a replaced route after restart', async (phase) => {
     const first = setup();
     first.fire.mockImplementationOnce(() => new Promise(() => {}));
@@ -396,8 +368,6 @@ describe('ScheduleWebhookQueue', () => {
     second.queue.stop();
   });
 
-  // The old attempt may reject its handoff or return a no-effects deferral
-  // after forget() and a new arrival. Neither may restore its batch over the new queue.
   it.each([
     ['handoff', 'forgotten'], ['deferred', 'forgotten'],
     ['handoff', 'replaced'], ['deferred', 'replaced'],
@@ -419,7 +389,6 @@ describe('ScheduleWebhookQueue', () => {
     await h.queue.accept('s1', event('old'));
     await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
     if (change === 'forgotten') {
-      // Account release/restore can retain the local route id.
       await h.queue.forget('s1');
     } else {
       h.setSchedule({ id: 's1', status: 'active', webhookTrigger: { endpointId: 'e2' } } as Schedule);
@@ -469,9 +438,6 @@ describe('ScheduleWebhookQueue', () => {
     expect(second.fire.mock.calls[0]![1].events.map((e) => e.deliveryId)).toEqual(['waiting']);
   });
 
-  // PR #8470 / discussion_r4488736908, unit: cached filters and reads performed
-  // before queued saves finish miss edits. Admit against the current trigger
-  // after earlier writes, and do not move a batch into a replacement route.
   it.each(['filter', 'route'] as const)('rechecks the %s after an earlier save completes', async (change) => {
     const h = setup();
     await h.queue.start();
@@ -494,8 +460,6 @@ describe('ScheduleWebhookQueue', () => {
     h.queue.stop();
   });
 
-  // PR #8470 / discussion_r4488736912, unit: the former count test did not
-  // replay a committed server batch after restart. Receipts must cover its count.
   it('keeps a remote batch count exactly once across restart and redelivery', async () => {
     const first = setup();
     await first.queue.start();
@@ -512,9 +476,6 @@ describe('ScheduleWebhookQueue', () => {
     second.queue.stop();
   });
 
-  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). Plugin events use the shorter
-  // 15s cooldown (pluginMinGapMs) so chat follow-ups do not stall for 5 minutes, while ordinary
-  // webhooks retain the 5-minute minGapMs.
   it('applies 15s pluginMinGapMs to plugin events while keeping 5m minGapMs for ordinary webhooks', async () => {
     const h = setup();
     const pluginSchedule = {
@@ -550,9 +511,6 @@ describe('ScheduleWebhookQueue', () => {
     ordinary.queue.stop();
   });
 
-  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). maxRuns bounds event-triggered
-  // runs, invokes onMaxRunsReached once the Nth run hands off, ignores further events until
-  // resetDispatched, and does not count deferred retries.
   it('enforces maxRuns circuit breaker, rolls back deferred runs, and resets on resume', async () => {
     const h = setup();
     h.setSchedule({
@@ -566,7 +524,6 @@ describe('ScheduleWebhookQueue', () => {
     } as Schedule);
     await h.queue.start();
 
-    // Deferred first attempt must not burn a run slot.
     h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
       await onRunCreated();
       return { deferred: true };
@@ -576,25 +533,21 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.fire).toHaveBeenCalledTimes(1);
     expect(h.onMaxRunsReached).not.toHaveBeenCalled();
 
-    // Retry succeeds -> dispatched = 1.
     await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
     expect(h.fire).toHaveBeenCalledTimes(2);
     expect(h.queue.snapshot('s1').dispatched).toBe(1);
     expect(h.onMaxRunsReached).not.toHaveBeenCalled();
 
-    // Second run succeeds -> dispatched = 2 == maxRuns -> circuit breaker triggers.
     expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
     await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
     expect(h.fire).toHaveBeenCalledTimes(3);
     expect(h.onMaxRunsReached).toHaveBeenCalledWith('s1', { maxRuns: 2, dispatched: 2 });
     expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 2, limitReachedAt: expect.any(Number) });
 
-    // Further events are ignored even before pause finishes persisting.
     expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm3', type: 'message.received', occurredAt: 3, data: {} }, 'e1')).toBe('ignored');
     await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
     expect(h.fire).toHaveBeenCalledTimes(3);
 
-    // After resetDispatched (resume), a fresh budget is available.
     await h.queue.resetDispatched('s1');
     expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 0 });
     expect(h.queue.snapshot('s1').limitReachedAt).toBeUndefined();
@@ -604,9 +557,6 @@ describe('ScheduleWebhookQueue', () => {
     h.queue.stop();
   });
 
-  // PR #14096 review r4736488955 (unit): previous maxRuns test deferred with an empty
-  // pending queue. A second event arriving before onRunCreated must survive when the
-  // final-budget run defers, instead of being discarded inside onRunCreated.
   it('preserves pending events received during preparation when the final maxRuns run is deferred', async () => {
     const h = setup();
     h.setSchedule({
@@ -632,7 +582,6 @@ describe('ScheduleWebhookQueue', () => {
     await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
     expect(h.fire).toHaveBeenCalledTimes(1);
 
-    // Arrives into pending while the first batch is preparing its final maxRuns attempt.
     expect(await h.queue.acceptPlugin('s1', 'xd/xd-feishu', { id: 'm2', type: 'message.received', occurredAt: 2, data: {} }, 'e1')).toBe('queued');
     releasePrep();
     await vi.advanceTimersByTimeAsync(0);
@@ -641,7 +590,6 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.queue.snapshot('s1')).toMatchObject({ dispatched: 0, ignored: 0 });
     expect(h.queue.snapshot('s1').limitReachedAt).toBeUndefined();
 
-    // Retry must include both m1 and m2, then finalize maxRuns once the run actually completes.
     await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
     expect(h.fire).toHaveBeenCalledTimes(2);
     expect(h.fire.mock.calls[1]![1].events.map((e) => e.deliveryId)).toEqual([
@@ -653,9 +601,6 @@ describe('ScheduleWebhookQueue', () => {
     h.queue.stop();
   });
 
-  // PR #14096 review r4736488945 (unit): previous maxRuns test resolved fire synchronously.
-  // Raising or clearing maxRuns while the Nth run is executing must not let the stale
-  // closure pause the updated schedule or discard events queued under the new budget.
   it.each(['raised', 'cleared'] as const)('does not trigger onMaxRunsReached when maxRuns is %s during the final run', async (change) => {
     const h = setup();
     const baseTrigger = {
@@ -677,7 +622,6 @@ describe('ScheduleWebhookQueue', () => {
     await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
     expect(h.fire).toHaveBeenCalledTimes(1);
 
-    // User raises or clears maxRuns while the run is still in progress.
     h.setSchedule({
       id: 's1',
       status: 'active',
@@ -691,16 +635,11 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.onMaxRunsReached).not.toHaveBeenCalled();
     expect(h.queue.snapshot('s1').limitReachedAt).toBeUndefined();
 
-    // The newly accepted m2 must not have been discarded and runs after the 15s plugin cooldown.
     await vi.advanceTimersByTimeAsync(LIMITS.pluginMinGapMs);
     expect(h.fire).toHaveBeenCalledTimes(2);
     expect(h.fire.mock.calls[1]![1].events.map((e) => e.deliveryId)).toEqual(['plugin:xd/xd-feishu:m2']);
     h.queue.stop();
   });
-  // Invariant: after resetDispatched (resume, maxRuns edit) the budget counts only runs handed
-  // off after the reset. Minimal counterexample found by the model test below: a run is in flight,
-  // the user resumes / edits maxRuns, then that run defers. The deferral restored the counter
-  // snapshotted before the run (1), so the next successful run tripped maxRuns one run early.
   it.each(['deferred', 'deferred-after-handoff'] as const)('keeps a reset budget when the run in flight is %s', async (outcome) => {
     const h = setup();
     await h.queue.start();
@@ -728,14 +667,6 @@ describe('ScheduleWebhookQueue', () => {
   });
 });
 
-// 测试价值（模型化性质测试）
-// - 生产入口与可观察结果：ScheduleWebhookQueue 公开方法 + 受控 fire；断言 dispatched 计数、
-//   maxRuns 熔断、事件守恒与「已开始的批次不重放」。
-// - 规则依据：docs/product-rules/schedule-webhook-trigger.md 的门铃、maxRuns 与重启语义；
-//   resetDispatched 的注释「resume 或 maxRuns 预算更新时清零」。
-// - 现有覆盖缺口：上面的用例各覆盖一种时序；没有覆盖 run 进行中 reset 与延期重试的交错。
-// - 最小失败输入：见上方「keeps a reset budget when the run in flight is deferred」。
-// - tier：unit，假时钟与内存存储；默认 80 次随机序列约 1 秒。
 describe('ScheduleWebhookQueue model', () => {
   beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
   afterEach(() => vi.useRealTimers());
@@ -759,15 +690,6 @@ describe('ScheduleWebhookQueue model', () => {
     { weight: 1, arbitrary: fc.constant({ kind: 'resume' as const }) },
   );
 
-  /**
-   * Drives the real queue with a fire() the test settles explicitly, so resets, pauses and
-   * new events interleave with an in-flight run. After every step:
-   *  1. dispatched == effective (handed-off, not deferred) runs since the last reset;
-   *  2. effective runs since the last reset never exceed maxRuns (circuit breaker);
-   *  3. at most one fire() in flight; no delivery id runs effectively twice;
-   *  4. conservation: received == delivered + discarded + still queued (pending, omitted,
-   *     preparing) — an accepted event is never silently lost.
-   */
   async function runModel(ops: Op[]): Promise<void> {
     const h = setup();
     let maxRuns: number | undefined;
@@ -831,7 +753,6 @@ describe('ScheduleWebhookQueue model', () => {
           effective = 0;
           break;
         case 'maxRuns':
-          // Production pairs every maxRuns edit with resetDispatched.
           maxRuns = op.maxRuns;
           h.setSchedule(schedule());
           await h.queue.resetDispatched('s1');

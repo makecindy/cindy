@@ -1,18 +1,3 @@
-/**
- * makerChatStoreAutoResumeCard.test.ts
- * ---------------------------------------------------------------------------
- * 中断自愈的两个 renderer 侧呈现，合起来就是「自愈过程在聊天流里可见、红色横幅只留给
- * 最终失败」这条产品约定：
- *
- * 1. **已完成**（`mapServerMessages`）：`agentMeta.autoResume` 的 user 行不渲染气泡，
- *    而是「已自动继续」分隔线。回归点是补发的续跑指令**带 `[UI_ACTION_TRIGGER]` 前缀**，
- *    会先命中合成指令行分支——那条分支若不带 systemCardType，分隔线就被吞掉，用户看到
- *    任务自己接着跑了却没有任何交代。silent-stop 的「继续」没有前缀、走另一条分支，
- *    两者必须投影出同一张卡。
- * 2. **进行中**（`applyInputProjection`）：`autoResumePending` 期间在流末尾挂一条
- *    ephemeral 提示卡且 `error` 保持空；接管结束或错误回落时撤掉。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 
@@ -151,7 +136,6 @@ const PENDING_INFO = {
   sessionTotal: 7,
 };
 
-/** 一份最小可用的 input projection；只覆盖本测试关心的字段。 */
 function projection(over: Record<string, unknown> = {}) {
   return {
     sessionId: SID,
@@ -172,7 +156,6 @@ function projection(over: Record<string, unknown> = {}) {
   };
 }
 
-/** 旧被控端 wire 形状：字段完全不存在；不能用显式 undefined 伪装（own property 仍存在）。 */
 function legacyProjection(over: Record<string, unknown> = {}) {
   const { continuationTurnClientId: _unsupported, ...legacy } = projection(over);
   return legacy;
@@ -189,6 +172,21 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     makerChatStore.__teardownGlobalListeners();
     delete (globalThis as { window?: unknown }).window;
     vi.clearAllMocks();
+  });
+
+  it('projects undispatched recovery for automatic input without enabling manual replacement', () => {
+    const item = { clientId: 'original-client', text: 'queued', origin: { kind: 'session', senderSessionId: 'sender' } };
+    inputProjectionCb!(projection({
+      error: '[REHYDRATE_FAILED] Could not complete the project operation.',
+      pendingQueue: [item], recovery: { kind: 'queue-head', clientId: item.clientId },
+    }));
+    expect(makerChatStore.getLightSnapshot(SID)).toMatchObject({ inputNotDispatched: true, queueHeadRetry: false });
+    inputProjectionCb!(projection({
+      pendingQueue: [item], recovery: { kind: 'queue-head', clientId: 'stale-client' },
+    }));
+    expect(makerChatStore.getLightSnapshot(SID).inputNotDispatched).toBe(false);
+    inputProjectionCb!(projection({ pendingQueue: [item] }));
+    expect(makerChatStore.getLightSnapshot(SID).inputNotDispatched).toBe(false);
   });
 
   it('带 [UI_ACTION_TRIGGER] 前缀的自动续跑指令仍投影出「已自动继续」卡', async () => {
@@ -213,7 +211,6 @@ describe('mapServerMessages auto-resume 分隔线', () => {
       .messages.find((m) => m.clientId === 'auto-continue');
     expect(row?.systemCardType).toBe('auto-resume');
     expect(row?.systemCardData).toEqual(PENDING_INFO);
-    // 原文绝不外泄:合成指令的英文正文既不渲染也不进投影内容。
     expect(row?.content).toBe('');
     expect(row?.isSyntheticTrigger).toBe(true);
   });
@@ -238,9 +235,6 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(row?.content).toBe('');
   });
 
-  // Bug: answering a Codex question added a bubble holding the reply markup sent to the model.
-  // The question card already shows the answer, so its row stays out of the conversation;
-  // a reply saved in the model format (older rows, supplements) reads as question and answer.
   it('keeps an answer shown on its question card out of the conversation', async () => {
     const modelCopy = '<send_user_message_question_reply>\n[{"questionItemId":"q1","question":"Install?","answer":"Yes"}]\n</send_user_message_question_reply>';
     vi.mocked(messageService.list).mockResolvedValueOnce([
@@ -257,8 +251,6 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(row('question-reply:q1:digest')?.isSyntheticTrigger).toBeUndefined();
   });
 
-  // L343 / unit. Reopened history reads the notice. Both an attached window
-  // and local IPC can refresh the same older row without adding a message.
   it.each(['reopened', 'attached window', 'local window'] as const)('projects the context-full notice in %s history', async (entry) => {
     const original = serverMessage({ sessionId: SID, clientId: 'old', role: 'user', content: '继续',
       createdAt: '2026-06-12T00:00:00.000Z' });
@@ -279,7 +271,6 @@ describe('mapServerMessages auto-resume 分隔线', () => {
       if (entry === 'local window') {
         for (const message of [saved, saved, original]) messageCreatedCb?.({ sessionId: SID, message });
       } else {
-        // Exercise the real attached-window SSE bridge, with the fetch body and IPC as fixture IO.
         const events = [saved, saved, original].map((message, index) => ({
           seq: index + 1, type: 'message_created', sessionId: SID, messageId: original.id, message,
         }));
@@ -313,8 +304,6 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(users.find(message => message.clientId === 'next')?.inputNotice).toBeUndefined();
   });
 
-  // Unit / PR #6611: the first queued input resumes without a hidden clone.
-  // Previously only autoResume=true rows carried an activity, losing this record on reload.
   it('keeps a quota-resumed first input visible with its activity metadata', async () => {
     const info = { reason: 'usage-limit-reset', attempt: 1, maxAttempts: 3, sessionTotal: 0 };
     vi.mocked(messageService.list).mockResolvedValueOnce([
@@ -378,9 +367,7 @@ describe('applyInputProjection 自愈进行中提示', () => {
     const card = snapshot.messages.find((m) => m.clientId === PENDING_CARD_ID);
     expect(card?.systemCardType).toBe('auto-resume-pending');
     expect(card?.content).toBe('');
-    // 展示信息进 systemCardData:活动行据此显示进度与展开详情。
     expect(card?.systemCardData).toEqual(PENDING_INFO);
-    // 自愈期间红横幅必须是空的 —— 这正是本次交互改动的核心。
     expect(snapshot.error).toBeNull();
   });
 
@@ -401,8 +388,6 @@ describe('applyInputProjection 自愈进行中提示', () => {
     });
   });
 
-  // Unit, model-groups §4.6: use the production subscriptions for an engine's retry,
-  // host takeover and late delivery. Cover unknown diagnostics and counters independently.
   it.each([
     ['pi', 'LiteLLM Response API in-stream error', { retryAttempt: 2, maxRetries: 4 }, { attempt: 2, maxAttempts: 4 }],
     ['claude-code', 'Rate limited by the gateway', { errorStatus: 429, retryAttempt: 1, maxRetries: 3 }, { attempt: 1, maxAttempts: 3 }],
@@ -429,8 +414,6 @@ describe('applyInputProjection 自愈进行中提示', () => {
     expect(failed.messages.some(row => row.systemCardType === 'auto-resume-pending')).toBe(false);
   });
 
-  // Unit: model-groups §4.6. A native retry, the routed takeover and a delayed
-  // terminal broadcast refer to one failure. Only exhausted routing is actionable.
   it('hands a capacity error from the engine to the route and back to the user on exhaustion', () => {
     const message = 'Selected model is at capacity. Please try a different model.';
     const emitError = (terminal: boolean) => makerEventCb!({
@@ -501,13 +484,10 @@ describe('applyInputProjection 自愈进行中提示', () => {
     inputProjectionCb!(projection({ pendingQueue, queuePaused: true }));
     expect(makerChatStore.hasSessionRecoveryPending(SID)).toBe(false);
     expect(makerChatStore.getRunningSnapshot().get(SID)?.isRunning ?? false).toBe(false);
-    // Pausing the remaining queue does not cancel an already-drained retry.
     inputProjectionCb!(projection({ queuePaused: true, autoResumePending: PENDING_INFO }));
     expect(makerChatStore.getRunningSnapshot().get(SID)?.isRunning).toBe(true);
   });
 
-  // #11299, unit: feed real store projections to the two Desktop status
-  // presenters. The former store-only assertion missed visibility and priority.
   it('keeps the sidebar and composer consistent with the projected queue', () => {
     const pendingQueue = [{ clientId: 'queued-1' }];
     const present = (attentionKind?: 'error' | 'done' | 'awaiting') => {
@@ -802,7 +782,6 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     };
   };
 
-  // Unit: Stop owns the turn even if an engine reports a retry after the abort.
   it('keeps an explicitly stopped turn idle after a late engine retry', () => {
     const stopped = { ...EMPTY_SESSION_STATE, turnStoppedByUser: true };
     const next = handleStreamEvent(stopped, reconnectEvent('Temporary upstream failure', false));
@@ -810,8 +789,6 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     expect(next.messages).toHaveLength(0);
   });
 
-  // Unit, #15777: a retry from a child task must neither reopen a failed root
-  // turn nor replace a retry that the foreground turn already owns.
   it('leaves root retry state intact when a background retry arrives', () => {
     const event = reconnectEvent('Temporary upstream failure', false);
     const background = { ...event, turnScope: 'background' as const };
@@ -919,13 +896,6 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     ).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：handleStreamEvent；可见 thinking 出现时不再同时显示过期的重连行。
-  // - Bug／规则依据：Codex/Pi 原生重连期间思考流仍可继续，UI 不应让用户看到相互矛盾的状态。
-  // - 现有覆盖缺口：原有用例只覆盖正文、工具和 done，未覆盖 thinking 与重连行交错。
-  // - 最小失败输入：Reconnecting 1/5 → thinking start/delta → 下一次 Reconnecting 2/5。
-  // - tier：unit；只调用 renderer reducer，不依赖网络或真实进程。
-  // - 实测耗时：文件级 vitest 约 2s。
   it.each(['codex', 'pi'] as const)(
     '%s 可见 thinking 会撤掉旧重连提示,后续重连仍可正常显示',
     (source) => {
@@ -1187,7 +1157,6 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
   });
 });
 
-// Main now owns the vendor-turn continuation identity; Renderer mirrors it without a sticky seen marker.
 describe('续跑边界投影能力与 vendor turn owner', () => {
   beforeEach(() => {
     (globalThis as { window?: unknown }).window = { electronAPI: makeElectronApiStub() };
@@ -1260,8 +1229,6 @@ describe('续跑边界投影能力与 vendor turn owner', () => {
     const staleQuery = deferred<unknown>();
     inputGetProjection.mockImplementationOnce(() => staleQuery.promise);
 
-    // 先用普通 projection 建立 owner，再发起悬挂查询；这样测试不会依靠查询之后的
-    // push 顺带推进 epoch，必须由 Stop 自己同步作废该查询。
     inputProjectionCb!(projection({ continuationTurnClientId: 'resume-1' }));
     makerChatStore.ensureInitialMessages(SID);
     expect(makerChatStore.getSnapshot(SID).continuationTurnClientId).toBe('resume-1');
@@ -1274,7 +1241,6 @@ describe('续跑边界投影能力与 vendor turn owner', () => {
     await flush();
     const snapshot = makerChatStore.getSnapshot(SID);
     expect(snapshot.continuationTurnClientId).toBeNull();
-    // Stop 自己的响应属于推进后的新 authority 代际，不能被一并误杀。
     expect(snapshot.queueExpanded).toBe(true);
   });
 });
@@ -1345,7 +1311,6 @@ describe('同一次中断事件的多次重连折叠成一行', () => {
     expect(cards).toHaveLength(1);
     expect(cards[0]?.clientId).toBe('r3');
     expect((cards[0]?.systemCardData as { attempt?: number } | undefined)?.attempt).toBe(3);
-    // 被折叠的两条仍在消息流里占位(参与时序),只是不渲染卡。
     for (const clientId of ['r1', 'r2']) {
       const row = rows.find((m) => m.clientId === clientId);
       expect(row?.systemCardType).toBeUndefined();
@@ -1375,9 +1340,6 @@ describe('同一次中断事件的多次重连折叠成一行', () => {
   });
 
   it('中间只有 thinking 时仍折叠(main 也把它算在同一段里)', async () => {
-    // 折叠边界必须与 main 的产出判据同语义(isSubstantiveProgressEvent:实义文本 / 工具调用,
-    // thinking 不算)。不一致的话:开了 reasoning 的重连只吐 thinking 就再次失败时,main 记
-    // attempt 2/5 属同一段,UI 却把卡片拆成两行(codex P1)。空白文本同理。
     vi.mocked(messageService.list).mockResolvedValueOnce([
       resumeRow('r1', 1, 'failed'),
       serverMessage({
@@ -1389,7 +1351,6 @@ describe('同一次中断事件的多次重连折叠成一行', () => {
       serverMessage({
         clientId: 'ws1',
         role: 'assistant',
-        // 纯空白 + 零宽字符:两者都是"用户看不见",都不该成为折叠边界(greptile P2)。
         content: '   \n \u200B\uFEFF ',
         createdAt: '2026-06-12T00:00:06.000Z',
       }),
@@ -1475,7 +1436,6 @@ describe('供应商组换电脑期间不报错(provider-groups.md §6.1)', () =>
       projectionCapability: 'supported',
     });
     expect(info?.groupSwitchPending).toEqual({ cause: 'usage-limit' });
-    // 不是重连：没有次数。
     expect(info?.attempt).toBeUndefined();
   });
 });

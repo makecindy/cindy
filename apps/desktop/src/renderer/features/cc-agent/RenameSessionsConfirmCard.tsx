@@ -1,12 +1,6 @@
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
-/**
- * RenameSessionsConfirmCard
- * ---------------------------------------------------------------------------
- * rename_sessions 工具的写入前确认卡片(kind='rename_sessions_confirm')。
- * agent 只能发起待改清单;用户在卡片上确认后 main 才继续写库。
- */
 
 import { useCallback, useEffect } from 'react';
 import { Check, X } from 'lucide-react';
@@ -17,7 +11,6 @@ import { useSplitPaneFocus } from './splitPaneFocus';
 import type { PendingRenameSessionsConfirm } from '@/lib/makerChatStore';
 
 interface RenameSessionsConfirmCardProps {
-  /** Only the task owning hardware actions may consume window-level shortcuts. */
   keyboardShortcutsEnabled?: boolean;
   pending: PendingRenameSessionsConfirm;
   onRespond: (result: { confirmed: true } | { confirmed: false }) => void;
@@ -29,8 +22,6 @@ export function RenameSessionsConfirmCard({
   onRespond,
 }: RenameSessionsConfirmCardProps) {
   const { t } = useTranslation();
-  // A companion split pane (e.g. a group chat) reports whether it owns the route;
-  // callers that already pass task ownership are unaffected outside such panes.
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
 

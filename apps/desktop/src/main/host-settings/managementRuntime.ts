@@ -16,7 +16,6 @@ import { listProviderManagement } from './managementProviders.js';
 
 const management = createSettingsManagement({
   async list(section, caller) {
-    // Smart Contacts live in the cindy-contacts plugin; its section stays empty.
     if (section === 'mcp') return listMcpManagement(caller);
     if (section === 'memory') return listMemoryManagement(caller);
     if (section === 'providers') return listProviderManagement(caller);
@@ -40,7 +39,6 @@ const management = createSettingsManagement({
   },
 });
 
-/** Entry is reachable only from the authenticated cloud Host web transport. */
 export async function executeCloudManagement(
   request: SettingsWebEnvelope,
   assertRequest: () => void,
@@ -62,7 +60,6 @@ export async function executeCloudManagement(
   return management.execute({ key, assertCurrent }, request.command.command);
 }
 
-/** Same management engine for authorized same-account Device Link controllers on any desktop. */
 export async function executeDeviceManagement(
   controllerDeviceId: string,
   command: ManagementCommand,

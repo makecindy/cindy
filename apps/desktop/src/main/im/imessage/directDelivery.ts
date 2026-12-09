@@ -19,7 +19,6 @@ export function clearDirectDeliveries(directory: string): void {
   fs.rmSync(directory, { recursive: true, force: true });
 }
 
-/** One latest explicitly addressed document per account, companion, server and DM. */
 export function directDeliveryFile(bot: string, connection: string, origin: string, chat: string): string {
   const key = createHash('sha256').update(JSON.stringify([bot, connection, origin, chat])).digest('hex');
   return path.join(directDeliveryDirectory(connection), key + '.json');
