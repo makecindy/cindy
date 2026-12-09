@@ -12,6 +12,7 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/DeviceSectionHeader.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectsSection.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectNode.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/ProjectIcon.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInbox.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInboxSectionList.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx"
@@ -30,7 +31,7 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 0d677a10312475adca96d78b650f724dedf5faaf
+verifiedRevision: a558bcf403ab3814d21bfde6d9b0368b10800ac2
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
