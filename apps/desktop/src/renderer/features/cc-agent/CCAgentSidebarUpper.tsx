@@ -95,7 +95,8 @@ import {
 } from './contexts/SessionAttentionUrgencyContext';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { useConfirmTaskArchive } from './hooks/useConfirmTaskArchive';
+import { prepareSessionArchive, useConfirmTaskArchive } from './hooks/useConfirmTaskArchive';
+import { useInboxArchiveAction } from './hooks/useInboxArchiveAction';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -358,11 +359,8 @@ import {
   isRemoteSessionWriteBlocked,
 } from './lib/remoteSessionWriteGuard';
 import {
-  getOfflineInboxIntent,
   queueOfflineInboxComplete,
-  removeOfflineInboxIntent,
 } from '@/features/device-link/offlineInboxIntentsStore';
-import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import { canQueueOfflineSessionArchive } from './lib/offlineSessionArchive';
 import {
   selectRemoteSessionBootstrapFailures,
@@ -384,7 +382,6 @@ import {
   type DeletedScheduleGeneratedSessionResult,
 } from '@/features/scheduler/hooks/useDeleteScheduleWithSessions';
 import {
-  loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
 import { makeDialogueNewMakerRouteState, makeProjectNewMakerRouteState } from './lib/newMakerRouteState';
@@ -3067,9 +3064,9 @@ function ExpandedView({
     },
   );
 
-  const { runSessionAction, unarchiveSession, archiveBlockedByRunning, queueOfflineArchive } = useSessionLifecycleActions({
-    includeArchived: filter.status,
-  });
+  const lifecycle = useSessionLifecycleActions({ includeArchived: filter.status });
+  const { runSessionAction, archiveBlockedByRunning } = lifecycle;
+  const handleInboxArchive = useInboxArchiveAction(lifecycle);
 
   const closeOwnedSharedTask = useStableCallback(async (sharedTaskId?: string): Promise<boolean> => {
     if (!sharedTaskId) return true;
@@ -3107,20 +3104,17 @@ function ExpandedView({
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
-      if (action === 'unarchive' && canHandleOfflineInbox && offlineDeviceId) {
-        if (isOfflineArchiveIntent(getOfflineInboxIntent(offlineDeviceId, sessionId))) {
-          try {
-            await removeOfflineInboxIntent(offlineDeviceId, sessionId);
-          } catch {
-            toast.error(t('ccAgent.sidebar.unarchiveFailed'));
-          }
-          return;
-        }
+      if (action === 'archive' || action === 'archive-now' || action === 'unarchive') {
+        return handleInboxArchive({
+          sessionId, action, session, statusWriteTarget,
+          activeSessionId: viewedSessionIdRef.current,
+          attached: attachedSessionIdsRef.current.has(sessionId),
+          beforeArchive: () => closeOwnedSharedTask(sharedTaskId),
+        });
       }
-      const isArchiveAction = action === 'archive' || action === 'archive-now';
       if (
         isRemoteSessionWriteBlocked(session) &&
-        !((action === 'complete' || isArchiveAction) && canHandleOfflineInbox)
+        !(action === 'complete' && canHandleOfflineInbox)
       ) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
@@ -3157,15 +3151,7 @@ function ExpandedView({
         }
         return;
       }
-      if (isArchiveAction && canHandleOfflineInbox && session) {
-        if (attachedSessionIdsRef.current.has(sessionId)) {
-          toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
-          return;
-        }
-        const queued = await queueOfflineArchive(session, viewedSessionIdRef.current);
-        return queued ? 'handled' as const : undefined;
-      }
-      const isArchiveLike = action === 'archive' || action === 'archive-now' || action === 'complete';
+      const isArchiveLike = action === 'complete';
       if (isArchiveLike && archiveBlockedByRunning(sessionId, session?.deviceLinkDeviceId)) return;
       if (isArchiveLike && attachedSessionIdsRef.current.has(sessionId)) {
         toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
@@ -3197,24 +3183,14 @@ function ExpandedView({
           activeSessionId: inbox ? null : viewedSessionIdRef.current,
           ...(statusWriteTarget && { statusWriteTarget }),
           prepareArchive: async (isCurrent) => {
-            const boundSchedulesPromise = action === 'complete'
-              ? Promise.resolve([])
-              : loadActiveBoundSchedules([
-                  { id: sessionId, deviceLinkDeviceId: session?.deviceLinkDeviceId, orcaRole: session?.orcaRole },
-                ]).then((map) => map.get(sessionId) ?? []);
-            const [isAttached, boundSchedules] = await Promise.all([
-              blockedByAttachment(),
-              boundSchedulesPromise,
-            ]);
-            if (isAttached) return false;
-            const preflight = await resolveWorktreeRemovalPreflight(
+            const confirmed = await prepareSessionArchive({
               sessionId,
-              session?.deviceLinkDeviceId,
-            );
-            if (!isCurrent()) return false;
-            const confirmed = preflight === 'clean' && boundSchedules.length === 0
-              ? true
-              : await confirmTaskArchive(preflight, boundSchedules);
+              session,
+              includeSchedules: false,
+              bindingBlocked: blockedByAttachment,
+              isCurrent,
+              confirmArchive: confirmTaskArchive,
+            });
             if (!confirmed || !isCurrent()) return false;
             if (archiveBlockedByRunning(sessionId, session?.deviceLinkDeviceId)) return false;
             if (!(await closeOwnedSharedTask(sharedTaskId))) {
@@ -3237,7 +3213,6 @@ function ExpandedView({
         });
         return;
       }
-      await unarchiveSession(sessionId, statusWriteTarget);
     },
   );
 
