@@ -382,19 +382,8 @@ export function ModelAdvancedDrawer({
     [contextAgent, contextModel, provider.id, row, chatAgents],
   );
   const ctx = useModelContextLimit(open ? contextTarget : null);
-  // Some custom providers expose image/video generation models without a chat
-  // agent, so there is no contextTarget. The visible primary model still needs
-  // an override target for its image-input declaration.
-  const imageInputTarget = contextTarget ?? (primaryAgent && primaryModel ? {
-    providerId: provider.id,
-    agent: primaryAgent,
-    modelId: primaryModel.id,
-    relatedTargets: (row?.avail ?? []).filter(agent => agent !== primaryAgent).flatMap(agent => {
-      const model = row?.byAgent[agent];
-      return model ? [{ providerId: provider.id, agent, modelId: model.id }] : [];
-    }),
-  } : null);
-  const imageInputOverride = useModelImageInputOverride(open ? imageInputTarget : null);
+  // Image-input overrides belong to the actual media route. A chat route can
+  // share the row but must not receive this image-generation capability write.
   const canEditProtocol = provider.source === 'user' && !provider.auth?.native && !isManagedSidecarProviderId(provider.id);
   const hasPersistedImageInputModel = provider.source === 'user'
     && Object.values(providerViewToCustomProviderConfig(provider).runtimes)
@@ -411,42 +400,72 @@ export function ModelAdvancedDrawer({
     ? provider.agents.filter(agent => provider.routing?.[agent]?.videoApi === 'xai-videos') : [];
   const videoAgent = videoAgents.length === 1 ? videoAgents[0] : undefined;
   const videoModel = videoAgent ? row?.byAgent[videoAgent] : undefined;
+  const imageInputAgent = imageAgent ?? videoAgent ?? primaryAgent;
+  const imageInputSourceModel = imageAgent ? imageModel : videoAgent ? videoModel : primaryModel;
+  const imageInputTarget = imageInputAgent && imageInputSourceModel ? {
+    providerId: provider.id,
+    agent: imageInputAgent,
+    modelId: imageInputSourceModel.id,
+    relatedTargets: [],
+  } : null;
+  const imageInputOverride = useModelImageInputOverride(open ? imageInputTarget : null);
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
   const setImageCapability = async (value: string, kind: 'image' | 'video' = 'image') => {
     const agent = kind === 'image' ? imageAgent : videoAgent;
     const sourceModel = kind === 'image' ? imageModel : videoModel;
-    if (drawerSavingRef.current || !agent || !sourceModel || !['default', 'generate', 'edit'].includes(value)) return;
+    if (drawerSavingRef.current || imageInputOverride.loading || !agent || !sourceModel
+      || !['default', 'generate', 'edit'].includes(value)) return;
     const ownerAtStart = getDataOwnerGeneration();
     const baseline = pendingConfigRef.current?.base === provider
       ? pendingConfigRef.current.config
       : providerViewToCustomProviderConfig(provider);
+    const baselineKey = JSON.stringify([provider.id, agent, sourceModel.id, kind]);
+    const savedBaseline = imageCapabilityBaselineRef.current.get(baselineKey);
+    if (value !== 'default' && !savedBaseline) {
+      const model = baseline.runtimes[agent]?.models.find(item => item.id === sourceModel.id);
+      imageCapabilityBaselineRef.current.set(baselineKey, {
+        supportsImageInput: model?.supportsImageInput,
+        imageOverride: imageInputOverride.value,
+      });
+    }
+    const restoreBaseline = value === 'default' ? imageCapabilityBaselineRef.current.get(baselineKey) : undefined;
     await saveProviderConfig((config) => {
       const model = config.runtimes[agent]?.models.find(item => item.id === sourceModel.id);
       if (!model) return false;
       if (value === 'default') {
         delete model.mode;
         delete model.modalities;
+        if (restoreBaseline) {
+          if (restoreBaseline.supportsImageInput === undefined) delete model.supportsImageInput;
+          else model.supportsImageInput = restoreBaseline.supportsImageInput;
+        }
       } else {
         model.mode = kind === 'image' ? 'image_generation' : 'video_generation';
         model.modalities = { input: value === 'edit' ? ['text', 'image'] : ['text'], output: [kind] };
-        // Keep the declared input and the selected generation/edit mode aligned:
-        // generation-only rejects image input, while edit consumes it.
+        // Keep the declared input and selected media mode aligned.
         model.supportsImageInput = value === 'edit';
       }
       return true;
-    }, ownerAtStart, value === 'default' ? undefined : async () => {
-      // The per-agent override is the final layer used by the media runtime.
-      // Update it with the config so a stale local denial/allowance cannot
-      // contradict the just-selected generation-only or edit mode.
-      const overrideSaved = await imageInputOverride.setValue(value === 'edit', ownerAtStart);
-      if (overrideSaved || !isDataOwnerGenerationCurrent(ownerAtStart)) return overrideSaved;
-      const rollback = await updateCustomProvider(baseline, {}, { source: 'manual-settings' });
-      if (rollback.ok && isDataOwnerGenerationCurrent(ownerAtStart)) {
-        pendingConfigRef.current = { base: provider, config: structuredClone(baseline) };
+    }, ownerAtStart, async () => {
+      const targetOverride = value === 'default'
+        ? restoreBaseline?.imageOverride ?? null
+        : value === 'edit';
+      // Clear or restore only the local override owned by this media control.
+      const overrideSaved = restoreBaseline || value !== 'default'
+        ? await imageInputOverride.setValue(targetOverride, ownerAtStart)
+        : true;
+      if (!overrideSaved || !isDataOwnerGenerationCurrent(ownerAtStart)) {
+        if (!isDataOwnerGenerationCurrent(ownerAtStart)) return false;
+        const rollback = await updateCustomProvider(baseline, {}, { source: 'manual-settings' });
+        if (rollback.ok && isDataOwnerGenerationCurrent(ownerAtStart)) {
+          pendingConfigRef.current = { base: provider, config: structuredClone(baseline) };
+        }
+        toast.error(t('settings.providers.custom.toast.saveFailed'));
+        return false;
       }
-      toast.error(t('settings.providers.custom.toast.saveFailed'));
-      return false;
+      if (value === 'default') imageCapabilityBaselineRef.current.delete(baselineKey);
+      return true;
     });
   };
   const setModelApi = async (agent: AgentKind, api: string) => {
@@ -477,6 +496,10 @@ export function ModelAdvancedDrawer({
   };
 
 
+  const imageCapabilityBaselineRef = useRef(new Map<string, {
+    supportsImageInput: boolean | undefined;
+    imageOverride: boolean | null;
+  }>());
   const [ctxDraft, setCtxDraft] = useState('');
   const ctxDirtyRef = useRef(false);
   const defaultWindow =
