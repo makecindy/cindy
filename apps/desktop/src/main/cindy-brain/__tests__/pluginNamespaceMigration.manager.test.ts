@@ -184,6 +184,33 @@ async function stampLegacyOrganizationInstall(id = 'hello', withSkill = false): 
   await manager.commitPendingNamespace(id, 'acme', 'market-organization');
 }
 
+it('proves the exact handoff installation before checking session visibility', async () => {
+  await stampLegacyOrganizationInstall();
+  const fresh = await manager.install(await makeCindy('hello', true), { namespace: 'other' });
+  if (!fresh.ghost) throw new Error(JSON.stringify(fresh.rejection));
+  const visible = (item: InstalledGhost['manifest']) => !!item.skill;
+  expect(manager.readHandoffStorageKey('hello', visible)).toBeNull();
+  const key = installedGhostStoragePart(fresh.ghost);
+  expect(manager.readHandoffStorageKey(key, visible)).toBe(key);
+  const other = await manager.install(await makeCindy('helper'), { namespace: 'acme' });
+  if (!other.ghost) throw new Error(JSON.stringify(other.rejection));
+  const otherKey = installedGhostStoragePart(other.ghost);
+  await manager.setEnabled(otherKey, false);
+  expect(manager.readHandoffStorageKey('helper', () => true)).toBe(otherKey);
+  const original = fs.lstatSync;
+  const read = vi.spyOn(fs, 'lstatSync').mockImplementation((file, options) => {
+    if (String(file) === path.join(rootDir, '_ns', 'other')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return original(file, options as never);
+  });
+  try {
+    manager.listReadOnly();
+    expect(manager.isInstallationScanComplete()).toBe(false);
+    expect(manager.readHandoffStorageKey('hello', () => true)).toBe('hello');
+    expect(manager.readHandoffStorageKey(otherKey, () => true)).toBe(otherKey);
+    expect(manager.readHandoffStorageKey('helper', () => true)).toBeNull();
+  } finally { read.mockRestore(); }
+});
+
 describe('GhostManager namespace migration census', () => {
   it.each(['market', 'missing', 'forge-stamped', 'write-failed', 'binding-before-lock', 'binding-before-commit'])('handles an orphan pending record without inventing migration eligibility (evidence=%s)', async (evidence) => {
     const positive = evidence === 'market';

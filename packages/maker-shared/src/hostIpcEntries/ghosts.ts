@@ -267,6 +267,13 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     result: { type: 'array', items: GHOST_PICKER_MODEL_SCHEMA },
   },
   {
+    channel: 'ghosts:handoff-folder', contractVersion: 1, nativeOnly: true,
+    audience: ['local'], access: 'read', sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, maxLength: 256 }, { type: 'string', nonBlank: true, maxLength: 256 },
+      { type: 'string', nonBlank: true, maxLength: 256 }],
+    result: { type: 'string', nullable: true },
+  },
+  {
     channel: 'ghosts:readme',
     contractVersion: 1,
     audience: ['local'],

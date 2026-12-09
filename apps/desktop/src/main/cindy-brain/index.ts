@@ -761,6 +761,7 @@ import {
   readLibraryOverviewCold,
   readLibraryUsageSnapshot,
 } from './libraryVault.js';
+import { createHandoffFolderReceipts, handoffDirectory } from './handoffFolder.js';
 import { getGhostHandoffStore, isGhostHandoffBusy } from './handoffStore.desktop.js';
 export { getGhostHandoffStore } from './handoffStore.desktop.js';
 import { LibraryStagingStore, relocateLibraryStagingOwner } from './libraryStaging.js';
@@ -1515,6 +1516,39 @@ function findAvailableGhost(id: string, namespace?: string | null): InstalledGho
 
 export function findGhostForInstanceId(id: string, namespace?: string | null): InstalledGhost | null {
   return findGhostForInstanceIdIn({ getGhostManager, isGhostAvailableForActiveSession, availableGhosts }, id, namespace);
+}
+
+function readHandoffKey(id: string) {
+  if (!getActiveDataOwnerPushStamp().dataOwnerId || isGhostBoundaryPending()) return null;
+  return managerSingleton?.readHandoffStorageKey(id, manifest =>
+    getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(manifest)) ?? null;
+}
+
+export const handoffFolders = createHandoffFolderReceipts({
+  store: getGhostHandoffStore,
+  key: readHandoffKey,
+  owner: () => {
+    const local = getActiveDataOwnerPushStamp();
+    if (!local.dataOwnerId || isGhostBoundaryPending()) return null;
+    if (!isHostClientMode()) return activeOwnerScopeKey();
+    const host = getAuthState();
+    return host.canEnterApp && !host.ownerBoundaryPending && host.dataOwnerId === local.dataOwnerId
+      ? JSON.stringify([activeOwnerScopeKey(), host.ownerGeneration]) : null;
+  },
+  open: dir => shell.openPath(dir),
+});
+
+const handoffWindows = new WeakSet<WebContents>();
+function trackHandoffWindow(sender: WebContents) {
+  if (handoffWindows.has(sender)) return;
+  handoffWindows.add(sender);
+  const revoke = () => handoffFolders.revoke(sender);
+  sender.once('destroyed', revoke);
+  sender.on('render-process-gone', revoke);
+  sender.on('did-start-navigation', (details, _url, inPlace, mainFrame) => {
+    if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? inPlace)) revoke();
+  });
+  sender.on('did-navigate', revoke);
 }
 
 function libraryStorageKeyFor(id: string): string | null {
@@ -11662,13 +11696,22 @@ export function registerGhostIpc(
     if (!key) throwIpcError('INVALID_PARAMS', '非法插件 id');
     return key;
   };
-  ipcMain.handle('ghosts:handoff-list', async (event, id: unknown) => {
+  ipcMain.handle('ghosts:handoff-list', async (event, id: unknown, withSource?: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
+    if (typeof withSource === 'string') return handoffFolders.revoke(event.sender, withSource);
+    if (withSource === true) {
+      trackHandoffWindow(event.sender);
+      return handoffFolders.list(event.sender, id, () => handoffStorageKey(id));
+    }
     return getGhostHandoffStore().list(handoffStorageKey(id));
   });
-  ipcMain.handle('ghosts:handoff-folder', async (event, id: unknown) => {
+  ipcMain.handle('ghosts:handoff-folder', async (event, id: unknown, source?: unknown, open?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return getGhostHandoffStore().folder(handoffStorageKey(id));
+    if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
+    if (source !== undefined) return handoffFolders.folder(event.sender, id, source, open === true);
+    const key = readHandoffKey(id);
+    return key ? handoffDirectory(getGhostHandoffStore().currentRoot(), key)?.dir ?? null : null;
   });
   ipcMain.handle('ghosts:handoff-delete', async (event, id: unknown, ref: unknown) => {
     assertTrustedAppRendererEvent(event);

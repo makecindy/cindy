@@ -2734,6 +2734,40 @@ export class GhostManager {
     } };
   }
 
+  readHandoffStorageKey(id: string, visible: (manifest: GhostManifest) => boolean): string | null {
+    try {
+      const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
+      if (this.activeMutationContext || this.ownerContextKeyForRoots(contentRoot, stateRoot) !== this.ownerContextKey) return null;
+      const read = createPluginInstanceRegistryStore(pluginInstanceRegistryPath(stateRoot)).read();
+      if (read.kind !== 'ok') return null;
+      const all = Object.values(read.registry.instances);
+      const rel = pluginInstanceInstallRelId(id);
+      const exact = all.filter(record => record.instanceKey === id || record.contentRelId === rel);
+      if (exact.length > 1) return null;
+      let candidates = exact;
+      if (!exact.length) {
+        if (!isValidGhostId(id)) return null;
+        const entries = this.listContentEntries();
+        if (!this.isInstallationScanComplete()) return null;
+        candidates = all.filter(record => record.active && record.ghostId === id);
+        if (entries.some(entry => parsePluginInstallRelId(entry.relId)?.ghostId === id &&
+          !candidates.some(record => record.contentRelId === entry.relId))) return null;
+      }
+      const receipts = new GhostInstallReceiptStore(() => stateRoot);
+      const keys = [];
+      for (const { active, instanceKey, ghostId, contentRelId, receiptRevision } of candidates) {
+        if (!active || parsePluginInstallRelId(contentRelId)?.ghostId !== ghostId ||
+          !assertManagedPluginParentSync(contentRoot, contentRelId) ||
+          classifyGhostDirEntrySync(path.join(contentRoot, contentRelId)) !== 'directory' ||
+          receipts.readPendingMutationSync(contentRelId).state !== 'missing') return null;
+        const approval = this.readApproval(contentRelId, () => receipts.read(contentRelId));
+        if (approval.state !== 'approved' || approval.receipt.id !== ghostId || approval.receipt.revision !== receiptRevision) return null;
+        if (visible(approval.receipt.manifest)) keys.push(instanceKey);
+      }
+      return keys.length === 1 ? keys[0] : null;
+    } catch { return null; }
+  }
+
   readRegisteredGhostStates(): ReadonlyArray<{ id: string; name: string; enabled: boolean }> | null {
     try {
       const owner = this.ownerContextKey;
