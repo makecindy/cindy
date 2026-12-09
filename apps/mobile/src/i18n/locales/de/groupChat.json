@@ -144,6 +144,16 @@
         "details": "Sobald Cindy und das Netzwerk wieder funktionieren, sende die Nachricht erneut."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Prüfe den Ausführungscomputer des Gruppenassistenten in den Gruppeneinstellungen.",
+        "details": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut."
+      },
+      "unknown": {
+        "advice": "Prüfe, welches Mitglied antworten wollte.",
+        "details": "Prüfe, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} kann nicht antworten: Das Gerät des Freundes hat sein Limit für Remote-Sitzungen erreicht.",

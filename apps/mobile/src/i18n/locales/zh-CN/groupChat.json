@@ -144,6 +144,16 @@
         "details": "确认 Cindy 和网络恢复正常后，请重新发送消息。"
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "请发起请求的成员在群设置中确认自己的执行电脑。",
+        "details": "请发起请求的成员在群设置中确认自己的执行电脑，在那台电脑的「新建任务」中选择可用模型或智能路由，然后到新话题重试。"
+      },
+      "unknown": {
+        "advice": "请确认是哪位成员在回复。",
+        "details": "请确认是哪位成员在回复，检查该成员的模型可用后再发送。"
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} 暂时无法回复，伙伴所在设备保留的远程任务数已达上限。",

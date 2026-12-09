@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "management": {
       "note": "A gerir o grupo de computadores em {{device}}. As alterações são guardadas nesse computador; mantenha-o online.",
       "unsupported": "A versão do Cindy no computador com este grupo ainda não suporta gestão remota. Atualize primeiro o Cindy nesse computador."
@@ -3286,8 +3288,8 @@
       },
       "social": {
         "title": "Ligue-se ao Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Junte-se à comunidade",
+        "officialGroupLabel": "Comunidade Cindy",
+        "officialGroupDescription": "Adira ao grupo oficial no Cindy",
         "xLabel": "X",
         "xDescription": "Acompanhar novidades",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -11137,6 +11139,9 @@
           "CONTRIBUTION_REVISION_STALE": "A versão de destino foi alterada. Atualize e reveja-a e, em seguida, volte a prepará-la explicitamente.",
           "RELEASE_VERSION_CONFLICT": "Esta versão não pode substituir o seu conteúdo de execução existente. Atualize a versão do plugin antes de submeter.",
           "PLUGIN_GHOST_ID_CONFLICT": "Este identificador de plugin já está em utilização. Escolha um identificador diferente para um novo plugin ou inicie sessão com a conta de publicação original para atualizar o plugin existente.",
+          "PLUGIN_GHOST_ID_RESERVED": "Este ID de plugin está reservado. Use um ID sem o prefixo cindy- em ghost.json e reinstale o pacote atualizado.",
+          "PUBLISH_GHOST_ID_INVALID": "O ID de um novo plugin tem de começar por uma letra. Altere o ID em ghost.json e reinstale o pacote atualizado.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "A autoria do plugin ainda não foi verificada. Contacte um administrador antes de o submeter.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "Esta conta não pode ver esta submissão.",
           "PRECONDITION_FAILED": "Neste momento, este plugin não pode ser submetido para revisão.",
           "PERSONAL_CONTEXT_REQUIRED": "Inicie sessão para gerir os plugins que submete ao mercado público.",
@@ -11181,7 +11186,7 @@
         "releaseSha": "SHA-256 do pacote de lançamento",
         "uploadedSha": "SHA-256 do pacote carregado",
         "publishPlugin": "Publicar plugin",
-        "chooseLocal": "Escolha um plugin local que desenvolveu, verifique a versão e submeta-o para revisão.",
+        "chooseLocal": "Escolha um plugin desenvolvido neste dispositivo, verifique a versão e submeta-o para revisão da comunidade.",
         "noLocalPlugins": "Ainda não há plugins instalados. Instale e utilize primeiro um plugin que desenvolveu.",
         "noPublishablePlugins": "Não há plugins instalados disponíveis para publicação. Instale e utilize um plugin que desenvolveu e verifique a identidade da instalação e a aprovação das permissões nos detalhes.",
         "unavailable": {
@@ -11214,7 +11219,7 @@
         "loadMoreVersions": "Carregar mais versões",
         "notSubmitted": "Não submetido para revisão",
         "publishingVersion": "Versão para revisão · {{version}}",
-        "refreshSummary": "Atualizar resumo de publicação",
+        "refreshSummary": "Verificar novamente",
         "versionConsumedHint": "Assim que uma submissão for aceite para revisão, o respetivo número de versão não pode ser reutilizado, mesmo após cancelamento ou rejeição.",
         "cancelReview": "Cancelar esta revisão",
         "cancelReviewTitle": "Cancelar a revisão de {{name}} {{version}}?",
@@ -13068,7 +13073,11 @@
       "collapseAllAria": "Recolher todos os ficheiros",
       "fileCount_many": "{{count}} ficheiros",
       "unmodifiedLines_many": "{{count}} linhas não modificadas",
-      "touchCountAria_many": "Editado {{count}} vezes"
+      "touchCountAria_many": "Editado {{count}} vezes",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Liga-te uma vez em Ligação remota, nas Definições, e confirma a impressão digital; depois volta aqui para rever as alterações.",
+        "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase de acesso. Liga-te uma vez em Ligação remota, nas Definições, e introduz a frase de acesso; depois volta aqui para rever as alterações."
+      }
     },
     "subagents": {
       "running": "Em execução",
@@ -14171,11 +14180,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Este pedido terminou.\nPeça ao proprietário do amigo para verificar se a Cindy está a funcionar e se o respetivo computador está ligado à rede."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico.",
+          "buddy": "Escolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "unknown": "Verifique que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de sessões remotas.\nPeça ao proprietário do amigo para arquivar sessões não utilizadas ou ao proprietário do computador remoto para aumentar o limite em Acesso remoto e partilha.",
           "REMOTE_TOTAL_LIMIT": "{{name}} não pode responder: o computador remoto atingiu o limite total de sessões remotas.\nPeça ao proprietário desse computador para libertar sessões não utilizadas ou aumentar o limite em Acesso remoto e partilha.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} não conseguiu responder: o modelo atual não suporta imagens.\nEscolha um modelo que suporte imagens.",
-          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: não há nenhum modelo disponível.\nEscolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: não há nenhum modelo disponível.",
           "AUTH_REQUIRED": "{{name}} não conseguiu responder: a ligação ao modelo requer autenticação.\nVolte a ligar o fornecedor do modelo nas Definições e volte a enviar a mensagem.",
           "RATE_LIMITED": "{{name}} não conseguiu responder: demasiados pedidos ao modelo.\nVolte a enviar a mensagem mais tarde ou escolha outro modelo disponível.",
           "UPSTREAM_OVERLOADED": "{{name}} não conseguiu responder: o serviço do modelo está temporariamente sobrecarregado.\nTente enviar novamente mais tarde ou escolha outro modelo disponível.",

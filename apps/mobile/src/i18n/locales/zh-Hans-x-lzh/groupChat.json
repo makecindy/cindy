@@ -144,6 +144,16 @@
         "details": "待 Cindy 与网络复常，请重遣讯。"
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "请发此讯者于群设中察己所择之机。",
+        "details": "请发此讯者于群设中察己所择之机，于其「新建任务」择可用模型或智能路由，另启话题再试。"
+      },
+      "unknown": {
+        "advice": "请察应答者为何人。",
+        "details": "请察应答者为何人，俟其模型可用，再遣此讯。"
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}}不能作覆：同伴所在之器所留远程差事已达上限。",

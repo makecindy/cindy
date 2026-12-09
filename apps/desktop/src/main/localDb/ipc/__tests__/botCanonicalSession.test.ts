@@ -166,7 +166,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: (() => {
-    let current: { key: string; client: {
+    let current: { key: string; userId: string; client: {
       readonly drizzle: typeof h.db;
       tx: (name: string, args: unknown) => Promise<unknown>;
       query: (sql: string, params: unknown[]) => Promise<unknown[]>;
@@ -174,6 +174,7 @@ vi.mock('../../client/current', () => ({
     return () => {
       if (!current || current.key !== h.ownerScopeKey) current = {
         key: h.ownerScopeKey,
+        userId: h.ownerScopeKey.replace(/:\d+$/, ''),
         client: {
           get drizzle() { return h.db; },
           tx: (name, args) => h.tx!(name, args),
@@ -254,6 +255,10 @@ vi.mock('../../../appSessionState.js', async (importOriginal) => {
   return {
     ...actual,
     activeOwnerScopeKey: () => h.ownerScopeKey,
+    getActiveDataOwnerPushStamp: () => ({
+      dataOwnerId: h.ownerScopeKey.replace(/:\d+$/, ''),
+      ownerGeneration: Number(/:(\d+)$/.exec(h.ownerScopeKey)?.[1] ?? 0),
+    }),
     isAppSessionBoundaryPending: () => h.ownerBoundaryPending,
     ownerScopedUserDataPath: (...parts: string[]) => join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), ...parts),
   };
@@ -2922,8 +2927,9 @@ describe('Bot canonical Session lifecycle', () => {
         limit: 12,
         filters: expect.objectContaining({ sessionIds: expect.arrayContaining([created.session.id, group.sessionId, thread.sessionId, digest.sessionId]) }),
       }),
-      { sessionSources: null },
+      { sessionSources: null, readClient: expect.any(Function) },
     );
+    expect(h.searchConversations.mock.lastCall?.[1].readClient().drizzle).toBe(h.db);
     expect(h.searchConversations.mock.lastCall?.[0].filters.sessionIds).toHaveLength(4);
   });
 
@@ -3016,7 +3022,7 @@ describe('Bot canonical Session lifecycle', () => {
     await invoke('local-db:bots:search-history', { botId: 'bot-1', query: 'release', limit: 5 });
     expect(h.searchConversations).toHaveBeenLastCalledWith(
       expect.objectContaining({ filters: expect.objectContaining({ sessionIds: [created.session.id] }) }),
-      { sessionSources: null },
+      { sessionSources: null, readClient: expect.any(Function) },
     );
 
     await expect(archiveBotChannelLanes({ routeKeyPrefix: 'im:telegram:777:' }))
