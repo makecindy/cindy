@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "management": {
       "note": "A gerir o grupo de computadores em {{device}}. As alterações são guardadas nesse computador; mantenha-o online.",
       "unsupported": "A versão do Cindy no computador com este grupo ainda não suporta gestão remota. Atualize primeiro o Cindy nesse computador."
@@ -3286,8 +3288,8 @@
       },
       "social": {
         "title": "Ligue-se ao Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Junte-se à comunidade",
+        "officialGroupLabel": "Comunidade Cindy",
+        "officialGroupDescription": "Adira ao grupo oficial no Cindy",
         "xLabel": "X",
         "xDescription": "Acompanhar novidades",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -14178,11 +14180,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Este pedido terminou.\nPeça ao proprietário do amigo para verificar se a Cindy está a funcionar e se o respetivo computador está ligado à rede."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico.",
+          "buddy": "Escolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "unknown": "Verifique que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de sessões remotas.\nPeça ao proprietário do amigo para arquivar sessões não utilizadas ou ao proprietário do computador remoto para aumentar o limite em Acesso remoto e partilha.",
           "REMOTE_TOTAL_LIMIT": "{{name}} não pode responder: o computador remoto atingiu o limite total de sessões remotas.\nPeça ao proprietário desse computador para libertar sessões não utilizadas ou aumentar o limite em Acesso remoto e partilha.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} não conseguiu responder: o modelo atual não suporta imagens.\nEscolha um modelo que suporte imagens.",
-          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: não há nenhum modelo disponível.\nEscolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: não há nenhum modelo disponível.",
           "AUTH_REQUIRED": "{{name}} não conseguiu responder: a ligação ao modelo requer autenticação.\nVolte a ligar o fornecedor do modelo nas Definições e volte a enviar a mensagem.",
           "RATE_LIMITED": "{{name}} não conseguiu responder: demasiados pedidos ao modelo.\nVolte a enviar a mensagem mais tarde ou escolha outro modelo disponível.",
           "UPSTREAM_OVERLOADED": "{{name}} não conseguiu responder: o serviço do modelo está temporariamente sobrecarregado.\nTente enviar novamente mais tarde ou escolha outro modelo disponível.",

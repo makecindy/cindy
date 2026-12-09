@@ -3500,3 +3500,40 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect(onDeferredRouteCleared).toHaveBeenCalledWith('s2');
   });
 });
+
+it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {
+  const clearProviderGroupBinding = vi.fn(async () => {});
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({
+      source: 'desktop', agentKind: 'acp', providerId: 'acp-plugin:example:ag', model: 'test',
+      agentDeviceId: null, sdkSessionId: 'native-local',
+    })),
+    admitRemotePluginEngineTarget: vi.fn(async () => ({
+      model: 'test', effort: '', permissionMode: 'default', engineName: 'Example',
+    })),
+    listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },
+      { role: 'assistant', content: 'Collected names: pear, apple', createdAt: 2 },
+      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/repo/fruits.ts' } }, createdAt: 3 },
+      { role: 'tool_result', content: 'edit ok', createdAt: 4 },
+    ]),
+    clearProviderGroupBinding,
+    hasCindyHelper: () => true,
+  });
+  const result = await performSessionAgentSwitch(deps, {
+    sessionId: 's1', targetAgentKind: 'acp', model: 'test', providerId: 'acp-plugin:_root__example:ag',
+    agentDeviceId: 'mini', applyNow: true, providerGroupRelocation: group, skipBootstrap: true,
+  });
+  expect(result).toMatchObject({ switched: true, engineReady: true });
+  expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+    agentKind: 'acp', providerId: 'acp-plugin:_root__example:ag', agentDeviceId: 'mini', sdkSessionId: null,
+  }));
+  const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+  expect(handoff).toContain('Sort the fruit names.');
+  expect(handoff).toContain('Collected names: pear, apple');
+  expect(handoff).toContain('/repo/fruits.ts');
+  expect(handoff).toContain('search_chat_history');
+  expect(handoff).toContain('"session_ids":["s1"]');
+  expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  expect(clearProviderGroupBinding).toHaveBeenCalledTimes(group ? 0 : 1);
+});

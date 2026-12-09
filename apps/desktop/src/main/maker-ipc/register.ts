@@ -52,6 +52,7 @@ import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMembers.js';
+import { readRemotePluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } from '../plugin-engine-accounts/failover.js';
 import {
   bindSessionPluginEngineAccount,
@@ -106,7 +107,7 @@ import {
   type VoiceVisibleSessionRow,
 } from './voiceSessionController.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
-import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
@@ -275,7 +276,11 @@ import {
   type ProviderGroupStartContext,
   type ProviderGroupTurnErrorHooks,
 } from '../provider-group/service.js';
-import { providerGroupSessionRowReader } from '../provider-group/sessionGroupCore.js';
+import { providerGroupSessionRowReader, readProviderGroupSessionRow as readGroupRouteRow } from '../provider-group/sessionGroupCore.js';
+import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting, type PluginGroupStartContext } from '../provider-group/pluginGroupSessionRouting.js';
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
+import { pluginGroupExcludedSession } from '../provider-group/pluginGroupSessionEligibility.js';
+import { PluginGroupStartNotDispatchedError } from '../provider-group/pluginGroupStartFailure.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
@@ -10065,7 +10070,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): { providerGroupEntry?: { agentDeviceId: string | null; providerId: string } } {
     if (remoteHostId) return {};
     const binding = readProviderGroupBinding(leadSessionId);
-    if (!binding) return {};
+    if (!binding || isPluginGroupProviderId(binding.providerId)) return {};
     if (!binding.groupDeviceId && !readProviderGroup(binding.providerId)) return {};
     return { providerGroupEntry: { agentDeviceId: binding.groupDeviceId ?? null, providerId: binding.providerId } };
   }
@@ -10120,17 +10125,89 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return Boolean(row);
   }
 
-  async function applyProviderGroupAssignment(o: CreateOpts): Promise<ProviderGroupStartContext | null> {
+  const readPluginGroupSessionRow = async (id: string) => {
+    const row = await readGroupRouteRow(getDbClient().drizzle, id, true);
+    return row?.agentKind === 'acp' ? row : null;
+  };
+  const pluginGroupRouting = () => createPluginGroupSessionRouting({
+    router: getProviderGroupRouter(),
+    readGroup: readProviderGroup,
+    readBinding: readProviderGroupBinding,
+    writeBinding: writeProviderGroupBinding,
+    readRow: readPluginGroupSessionRow,
+    persistRoute: persistProviderGroupRoute,
+    hasHistory: async id => {
+      const row = await getSessionRowSnapshotStrict(id);
+      if (!row || row.sdkSessionId || row.clearedAt || row.lastTurnEndedAt || row.activeTurnStartedAt) return true;
+      const existing = await getDbClient().drizzle.select({ role: messages.role }).from(messages)
+        .where(eq(messages.sessionId, id)).limit(2);
+      return existing.length > 1 || existing.some(message => message.role !== 'user');
+    },
+    isReleased: isProviderGroupReleased,
+    directory: getProviderGroupDirectory(),
+    canSwitchAccount: id => canSwitchPluginEngineTaskAccount(id, readSubscriptionRuntimeSession, remoteBackgroundInvoke),
+    hasExplicitRemoteAccountExhaustion: async row => {
+      const account = await readRemotePluginEngineAccount(row, remoteBackgroundInvoke).catch(() => null);
+      return !!account && (account.disabled || account.blocked) && !account.available;
+    },
+    readStopError: async id => {
+      const row = await getSessionRowSnapshotStrict(id);
+      if (!row || row.status !== 'active' || row.source !== 'desktop' || row.orcaRole || row.orcaRemoteLead
+        || row.remoteHostId || readModelGroupSessionBinding(id, { repair: false }) || isSessionSharedTaskActive(id)) return null;
+      const [last] = await getDbClient().drizzle.select({ id: messages.id, role: messages.role, content: messages.content })
+        .from(messages).where(and(eq(messages.sessionId, id), isNull(messages.rewindAt)))
+        .orderBy(desc(messages.createdAt)).limit(1);
+      if (last?.role !== 'error') return null;
+      try {
+        const signals = JSON.parse(last.content);
+        return { id: last.id, signals, providerId: typeof signals?.providerId === 'string' ? signals.providerId : undefined };
+      } catch { return null; }
+    },
+    isRunning: id => maker.getSession(id)?.isTurnRunning() === true || agentInputCoordinatorHolder?.hasPendingQueuedWork(id) === true,
+    switchRoute: async (id, route, model, assertCurrent) => {
+      const switched = await runOutsideDeviceLinkInvokeContext(() => performSessionAgentSwitch(agentSwitchDeps, {
+        sessionId: id, targetAgentKind: 'acp', model, providerId: route.providerId, agentDeviceId: route.agentDeviceId,
+        applyNow: true, providerGroupRelocation: true, skipBootstrap: true,
+        assertSelectionCurrent: assertCurrent, beforeMutation: async () => assertCurrent(),
+        routeChangeAttribution: { by: 'provider-group', reason: 'unavailable' },
+      }));
+      if (!switched.switched) throw new Error('provider group: the agent switch did not apply');
+    },
+    ownerScope: activeOwnerScopeKey,
+    now: () => Date.now(),
+  });
+
+  async function applyProviderGroupAssignment(o: CreateOpts, modelGroupStart?: string, historyRecovery = false): Promise<ProviderGroupStartContext | PluginGroupStartContext | null> {
     if (o.agentKind === 'acp') {
-      if (o.id && !o.remoteHostId && readProviderGroupBinding(o.id)) {
-        await writeProviderGroupBinding(o.id, null).catch((error) => {
-          log.warn('provider group: failed to clear stale binding before plugin engine start', {
-            sessionId: o.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
+      return applyPluginGroupAssignmentBeforeStart(o, { readProviderGroupBinding, writeProviderGroupBinding, log }, async () => {
+        if (!o.id || !o.model) return null;
+        if (!readProviderGroupBinding(o.id) && (!isPluginGroupProviderId(o.providerId) || !readProviderGroup(o.providerId))) return null;
+        const row = await getSessionRowSnapshotStrict(o.id);
+        const context = getDeviceLinkInvokeContext();
+        const excluded = pluginGroupExcludedSession({
+          row, orcaRole: o.orcaRole, ssh: !!o.remoteHostId,
+          externalApplication: !!o[LOCAL_AGENT_CLIENT], deviceHosted: !!o.deviceHosted,
+          modelGroup: !!modelGroupStart || !!readModelGroupSessionBinding(o.id, { repair: false }),
+          controlledShare: !!context?.sharedTask || (!!context && isScopedPeer(context.controllerDeviceId)) || isSessionSharedTaskActive(o.id),
+          bot: !!o.botRuntimeProfile, review: !!o.reviewMode, historyRecovery,
         });
-      }
-      return null;
+        if (!context?.sharedTask && (!context || !isScopedPeer(context.controllerDeviceId)) && !o.deviceHosted && !o[LOCAL_AGENT_CLIENT]) {
+          const binding = readProviderGroupBinding(o.id);
+          if (binding && isPluginGroupProviderId(binding.providerId) && (!isPluginGroupProviderId(row?.providerId)
+            || !!modelGroupStart || !!readModelGroupSessionBinding(o.id, { repair: false }))) {
+            await writeProviderGroupBinding(o.id, null);
+          }
+        }
+        const assignment = await pluginGroupRouting().beforeStart({
+          sessionId: o.id, providerId: o.providerId, agentDeviceId: o.agentDeviceId,
+          resumeSessionId: o.resumeSessionId, model: o.model, excluded,
+        });
+        if (assignment) {
+          o.agentDeviceId = assignment.route.agentDeviceId ?? undefined;
+          o.providerId = assignment.route.providerId;
+        }
+        return assignment;
+      });
     }
     if (!providerGroupService || !o.id || o.remoteHostId) return null;
     if (typeof o.model !== 'string' || !o.model) return null;
@@ -10238,7 +10315,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     assertAccess?.();
     startTimer.lap('prepare');
-    let providerGroupStart = await applyProviderGroupAssignment(o);
+    let providerGroupStart = await applyProviderGroupAssignment(o, modelGroupStart, nativeHistoryResume || !!reconnect);
+    if (providerGroupStart?.agentKind === 'acp' && providerGroupStart.retryable) o.preserveStartupStoppedError = true;
     startTimer.lap('providerGroup');
     assertAccess?.();
     const agentOnOtherDevice = Boolean(o.agentDeviceId) && !o.remoteHostId;
@@ -10314,7 +10392,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     startTimer.lap('providerSource');
     const admitLocalRoute = (): Promise<void> => admitLocalSessionRoute(o);
-    if (!agentOnOtherDevice) await admitLocalRoute();
+    if (!agentOnOtherDevice && providerGroupStart?.agentKind !== 'acp') await admitLocalRoute();
     startTimer.lap('admit');
     assertAccess?.();
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
@@ -10322,6 +10400,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       assertAccess?.();
       startTimer.attempt();
       try {
+        if (!o.agentDeviceId && providerGroupStart?.agentKind === 'acp') {
+          try { await admitLocalRoute(); } catch (error) { throw new PluginGroupStartNotDispatchedError(error); }
+        }
         if (reconnect) {
           if (o.resumeSessionId && o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId) reconnect.offer();
           throw reconnect.error;
@@ -10390,7 +10471,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (nativeHistoryResume) throw error;
         const failedRoute = { agentDeviceId: o.agentDeviceId ?? null, providerId: o.providerId ?? null };
         const next = !reconnect && providerGroupStart && providerGroupService
-          ? await providerGroupService.nextAfterStartFailure(providerGroupStart, error).catch((retryError) => {
+          ? await (providerGroupStart.agentKind === 'acp'
+            ? pluginGroupRouting().nextAfterStartFailure(providerGroupStart, error)
+            : providerGroupService.nextAfterStartFailure(providerGroupStart, error)).catch((retryError) => {
               log.warn('provider group: choosing the next computer failed', {
                 sessionId: o.id,
                 error: retryError instanceof Error ? retryError.message : String(retryError),
@@ -10474,7 +10557,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         o.agentDeviceId = next.route.agentDeviceId ?? undefined;
         o.providerId = next.route.providerId;
         assertAccess?.();
-        if (!o.agentDeviceId) await admitLocalRoute();
+        if (!o.agentDeviceId && next.agentKind !== 'acp') await admitLocalRoute();
         assertAccess?.();
       }
     }
@@ -12773,6 +12856,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isReleased: isProviderGroupReleased,
     markReleased: (sessionId, group) => markProviderGroupReleased(sessionId, group),
     readSessionRow: readProviderGroupSessionRow,
+    readPluginSessionRow: readPluginGroupSessionRow,
     readRemoteSessionRow: readRemoteRestartSessionRow,
     resolveImplicitProvider: resolveProviderGroupImplicitProvider,
     persistRoute: persistProviderGroupRoute,
@@ -12907,8 +12991,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const sessionGroupService = providerGroupService;
   setProviderGroupSessionGroupReader((sessionId) => sessionGroupService.sessionGroup(sessionId));
   setProviderGroupSessionRebalance({
-    suggest: (sessionId) => sessionGroupService.rebalanceSuggestion(sessionId),
-    decide: (sessionId, memberKey, remember, clientId) => sessionGroupService.rebalanceDecision(sessionId, memberKey, remember, clientId),
+    suggest: (sessionId) => isPluginGroupProviderId(readProviderGroupBinding(sessionId)?.providerId)
+      ? pluginGroupRouting().suggestSwitch(sessionId) : sessionGroupService.rebalanceSuggestion(sessionId),
+    decide: (sessionId, memberKey, remember, clientId) => isPluginGroupProviderId(readProviderGroupBinding(sessionId)?.providerId)
+      ? !remember && !clientId ? withSendToSessionLock(sessionId, () => pluginGroupRouting().switchTo(sessionId, memberKey)) : Promise.resolve(false)
+      : sessionGroupService.rebalanceDecision(sessionId, memberKey, remember, clientId),
     preference: (sessionId, enabled) => sessionGroupService.rebalancePreference(sessionId, enabled),
   });
   const localTurnSources = {

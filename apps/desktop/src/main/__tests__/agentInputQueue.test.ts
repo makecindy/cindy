@@ -841,6 +841,31 @@ describe('agentInputQueue', () => {
     expect(updated.agentReferences).toBeUndefined();
     expect(updated.persistedContent).toBe(next.persistedContent);
   });
+
+  it('adopts dictation that an edit adds to a typed queued row', () => {
+    const typed = queuedMessage(undefined);
+    const edited = queuedMessage(undefined);
+    edited.text = 'typed text plus dictated words';
+    edited.persistedContent = edited.text;
+    edited.chatMessage.content = edited.text;
+    edited.voiceDictation = true;
+
+    const updated = updateQueuedMessageContent(typed, edited);
+    expect(updated.text).toBe(edited.text);
+    expect(updated.voiceDictation).toBe(true);
+  });
+
+  it('keeps the dictation marker a queued row already carried', () => {
+    const dictated = queuedMessage(undefined);
+    dictated.voiceDictation = true;
+    const edited = queuedMessage(undefined);
+    edited.text = 'rewritten by hand';
+    edited.persistedContent = edited.text;
+    edited.chatMessage.content = edited.text;
+
+    const updated = updateQueuedMessageContent(dictated, edited);
+    expect(updated.voiceDictation).toBe(true);
+  });
 });
 
 describe('properties from fix history', () => {

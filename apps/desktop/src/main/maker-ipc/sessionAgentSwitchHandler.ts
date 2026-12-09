@@ -1666,7 +1666,7 @@ export async function performSessionAgentSwitch(
       normalizedProviderId !== undefined && (normalizedProviderId ?? null) !== (row.providerId ?? null);
     if (commitProviderGroupBinding) {
       await commitBindingAfterSwitch();
-    } else if (toDbKind === 'acp') {
+    } else if ((toDbKind === 'acp' || sourceIsPluginEngine) && !params.providerGroupRelocation) {
       await clearBindingAfterSwitch();
     } else if (
       params.providerGroupRelocation !== true &&

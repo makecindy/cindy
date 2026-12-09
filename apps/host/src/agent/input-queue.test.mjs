@@ -2658,6 +2658,202 @@ test('a steer sends the authored text as its auto-review source', async () => {
   await h.queue.dispose();
 });
 
+test('steering a queued row takes it out of the queue, as the desktop does', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-row', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-row');
+  const steered = [];
+  session.steer = async (text, options) => { steered.push({ text, options }); return { accepted: true }; };
+  await h.queue.enqueue('steer-row', { clientId: 'queued', text: 'queued follow-up' });
+  assert.deepEqual(h.queue.projection('steer-row').pendingQueue.map(item => item.clientId), ['queued']);
+
+  assert.equal(await h.queue.steer('steer-row', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true, touchUserSend: true }), true);
+  await waitFor(() => steered.length === 1);
+  assert.equal(steered[0].text.content, 'queued follow-up');
+  assert.equal(steered[0].options[AUTO_REVIEW_DELEGATED_CONTINUATION], undefined);
+  assert.equal(steered[0].options[AUTO_REVIEW_SOURCE_CONTENT], 'queued follow-up');
+  assert.deepEqual(h.queue.projection('steer-row').pendingQueue, []);
+  await h.queue.dispose();
+});
+
+test('a queued-row steer that loses a race with Stop does not steer the stopped task', async () => {
+  let gate = null;
+  let entered = null;
+  const h = createHarness({ readSession: async id => {
+    if (gate) { entered.resolve(); await gate; }
+    return { id, status: 'active', agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp',
+      providerId: 'xd', permissionMode: 'ask', planModeEnabled: false };
+  } });
+  await enqueue(h, 'steer-race', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-race');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  await h.queue.enqueue('steer-race', { clientId: 'queued', text: 'queued follow-up' });
+  const release = Promise.withResolvers();
+  entered = Promise.withResolvers();
+  gate = release.promise;
+  const steering = h.queue.steer('steer-race', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true });
+  await entered.promise;
+  gate = null;
+  const stopping = h.queue.stop('steer-race');
+  release.resolve();
+  const [steered, stopped] = await Promise.allSettled([steering, stopping]);
+  assert.equal(steered.status, 'rejected');
+  assert.equal(stopped.status, 'fulfilled');
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-race').pendingQueue.map(item => item.clientId), ['queued']);
+  await h.queue.dispose();
+});
+
+test('a queued-row steer for a row another controller withdrew delivers nothing', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-withdrawn', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-withdrawn');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  await h.queue.enqueue('steer-withdrawn', { clientId: 'queued', text: 'queued follow-up' });
+  await h.queue.enqueue('steer-withdrawn', { clientId: 'later', text: 'later follow-up' });
+  await h.queue.remove('steer-withdrawn', 'queued');
+
+  assert.equal(await h.queue.steer('steer-withdrawn', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true }), false);
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-withdrawn').pendingQueue.map(item => item.clientId), ['later']);
+  assert.equal(h.persisted.some(row => row.clientId === 'queued'), false);
+  await h.queue.dispose();
+});
+
+test('a queued-row steer retried after its row was delivered reports the delivered steer', async () => {
+  const h = createHarness({ getPersistedClientIds: async (_id, ids) => new Set(ids.filter(clientId => clientId === 'delivered')) });
+  await enqueue(h, 'steer-retried', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-retried');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+
+  assert.equal(await h.queue.steer('steer-retried', { clientId: 'delivered', text: 'delivered follow-up' }, undefined,
+    { removeFromQueue: true }), true);
+  assert.equal(await h.queue.steer('steer-retried', { clientId: 'unknown', text: 'unknown follow-up' }, undefined,
+    { removeFromQueue: true }), false);
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-retried').pendingQueue, []);
+  await h.queue.dispose();
+});
+
+test('a queued row another controller is editing cannot be steered', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-editing', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-editing');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  await h.queue.enqueue('steer-editing', { clientId: 'queued', text: 'queued follow-up' });
+  await h.queue.setEditLock('steer-editing', 'queued', true);
+
+  assert.equal(await h.queue.steer('steer-editing', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true }), false);
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-editing').pendingQueue.map(item => item.clientId), ['queued']);
+  assert.deepEqual(h.queue.projection('steer-editing').queueEditLocks, ['queued']);
+  await h.queue.dispose();
+});
+
+const trustedHandoff = fields => ({ validateTarget: async () => ({ ok: true }), taskActionDeliveryGuard: async () => {}, ...fields });
+
+for (const [kind, handoff] of [
+  ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
+  ['plugin', trustedHandoff({ sourcePlugin: { pluginId: 'plugin', name: 'Plugin' } })],
+  ['silent', trustedHandoff({ origin: { kind: 'orca', senderSessionId: 'lead', senderLabel: 'Lead' }, silent: true })],
+  ['Feishu card', trustedHandoff({ feishuCardReply: { cardId: 'card', inputDigest: 'digest' }, feishuGuestScope: 'mutating' })],
+]) {
+  test(`a ${kind} row cannot be steered and stays queued`, async () => {
+    const id = `steer-${kind}`;
+    const h = createHarness();
+    await enqueue(h, id, { clientId: 'running', text: 'running' });
+    const session = h.maker.getSession(id);
+    let steers = 0;
+    session.steer = async () => { steers += 1; return { accepted: true }; };
+    await h.queue.enqueue(id, { clientId: 'queued', text: 'queued follow-up' }, handoff);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['queued']);
+
+    assert.equal(await h.queue.steer(id, { clientId: 'queued', text: 'queued follow-up' }, undefined,
+      { removeFromQueue: true }), false);
+    assert.equal(steers, 0);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['queued']);
+    await h.queue.dispose();
+  });
+}
+
+test('a queued Orca row is steered only while its collaboration authority holds', async () => {
+  let allowedChecks = Infinity;
+  const authorityChecks = [];
+  const h = createHarness({ getOrca: () => ({
+    assertLocalExecution: async () => {},
+    isHydrated: () => true,
+    synthesize: async () => false,
+    discardQueued() {},
+    canRestoreReport: async () => false,
+    noteUserMessageQueryable() {},
+    dispatcher: {
+      settleQueuedOrcaInterAgentAcceptedCallback: async () => {},
+      rollbackQueuedOrcaInterAgentAcceptedCallback: async () => {},
+      runQueuedOrcaInterAgentAcceptedCallback: async () => {},
+      discardQueuedOrcaInterAgentAcceptedCallback() {},
+    },
+    async assertQueuedExecution(id, origin, item) {
+      authorityChecks.push([id, origin.senderSessionId]);
+      if (item.clientId === 'withdrawing') h.queue.orcaCoordinator().remove(id, item.clientId);
+      if (authorityChecks.length > allowedChecks) throw new Error('Collaboration assignment is no longer active');
+    },
+  }) });
+  const id = 'steer-orca';
+  await enqueue(h, id, { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession(id);
+  const steered = [];
+  session.steer = async text => { steered.push(text); return { accepted: true }; };
+  const orca = trustedHandoff({ origin: { kind: 'orca', senderSessionId: 'lead', senderLabel: 'Lead' } });
+  for (const clientId of ['revoked', 'released', 'withdrawing', 'current']) {
+    await h.queue.enqueue(id, { clientId, text: `${clientId} report` }, orca);
+  }
+  const steerRow = clientId => h.queue.steer(id, { clientId, text: `${clientId} report` }, undefined, { removeFromQueue: true });
+
+  allowedChecks = 0;
+  await assert.rejects(steerRow('revoked'), /no longer active/);
+  allowedChecks = authorityChecks.length + 1;
+  const releasedFrom = authorityChecks.length;
+  await assert.rejects(steerRow('released'), /no longer active/);
+  assert.equal(authorityChecks.length - releasedFrom, 2);
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['revoked', 'released', 'withdrawing', 'current']);
+
+  allowedChecks = Infinity;
+  assert.equal(await steerRow('withdrawing'), false);
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['revoked', 'released', 'current']);
+
+  assert.equal(await steerRow('current'), true);
+  await waitFor(() => steered.length === 1);
+  assert.equal(steered[0].content, 'current report');
+  assert.ok(authorityChecks.every(check => check[0] === id && check[1] === 'lead'));
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['revoked', 'released']);
+  await h.queue.dispose();
+});
+
+test('a queued-row steer from a stale clear boundary is refused and leaves the row queued', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-stale', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-stale');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  await h.queue.enqueue('steer-stale', { clientId: 'queued', text: 'queued follow-up' });
+
+  await assert.rejects(h.queue.steer('steer-stale', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true, expectedClearBoundaryMs: 12345 }));
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-stale').pendingQueue.map(item => item.clientId), ['queued']);
+  await h.queue.dispose();
+});
+
 test('shutdown drains other tasks before reporting a task teardown failure', async () => {
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });

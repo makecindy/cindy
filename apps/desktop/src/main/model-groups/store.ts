@@ -18,6 +18,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
     ...(next.routes.length > 0 ? { routes: next.routes } : {}),
     ...(next.sourceRoutes?.length ? { sourceRoutes: next.sourceRoutes } : {}),
     ...(next.hiddenAuto?.length ? { hiddenAuto: next.hiddenAuto } : {}),
+    ...(next.autoName && Object.keys(next.autoName).length > 0 ? { autoName: next.autoName } : {}),
     ...(next.autoStrategy && Object.keys(next.autoStrategy).length > 0 ? { autoStrategy: next.autoStrategy } : {}),
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
@@ -68,7 +69,7 @@ export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
   return forSelected.config;
 }
 
-export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
 
 export function writeModelGroupsConfig(
@@ -81,6 +82,7 @@ export function writeModelGroupsConfig(
     routes: config.routes.filter((route) => !route.parent),
     sourceRoutes: (pick('sourceRoutes') ?? []).filter((route) => !route.auto),
     hiddenAuto: pick('hiddenAuto') ?? [],
+    autoName: pick('autoName') ?? {},
     autoStrategy: pick('autoStrategy') ?? {},
     autoSwitchOff: pick('autoSwitchOff') ?? [],
     autoSources: pick('autoSources') ?? {},
