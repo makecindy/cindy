@@ -545,8 +545,6 @@
     "invoke:maker:schedule:webhook-rotate-url",
     "invoke:maker:schedule:webhook-set-secret",
     "invoke:maker:schedule:webhook-status",
-    "invoke:maker:search:cancel",
-    "invoke:maker:search:start",
     "invoke:maker:session-in-turn",
     "invoke:maker:session:disable-orca",
     "invoke:maker:session:enable-orca",

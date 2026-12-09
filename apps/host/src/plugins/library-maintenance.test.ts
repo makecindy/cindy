@@ -16,7 +16,7 @@ import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-b
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
-import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
+import { ghostInstallApprovalToken, type GhostLibraryOp } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { resolveBetterSqliteNativeBinding } from '../../../desktop/src/main/localDb/betterSqliteFactory.ts';
 import { createGhostExecutionPipe } from '../../../desktop/src/main/cindy-brain/executionPipe.ts';
@@ -471,6 +471,42 @@ function deferred() {
   return { promise, resolve };
 }
 
+for (const assembly of ['desktop', 'split'] as const) {
+  test(`${assembly} drain invalidates native tickets and readonly grants before waiting`, { timeout: 10_000 }, async t => {
+    const f = await routed(t, undefined, assembly);
+    await f.dispatch({ op: 'open' });
+    assert.equal(f.state.grant, path.dirname(f.source));
+    const entered = deferred();
+    const resume = deferred();
+    f.ports.showSaveDialog = async () => {
+      entered.resolve();
+      await resume.promise;
+      return f.destination;
+    };
+    const request = { op: 'saveAs', path: 'work.bin' };
+    let ticketIsLive = () => false;
+    const saving = f.desktop.request(f.doc, request, f.ports, ticket => {
+      ticketIsLive = () => f.desktop.ownsTicket(ticket);
+      return f.endpoint.library(f.id, request,
+        authorizeLibraryWindow(ticket, () => {}, (target, action) => f.desktop.deliver(target, action)));
+    });
+    await entered.promise;
+    assert.equal(ticketIsLive(), true);
+    const hold = f.endpoint.hold({ ...operation, ids: [f.id] });
+    const draining = hold.drain(new AbortController().signal);
+    try {
+      assert.throws(() => hold.assertDrained());
+      assert.deepEqual({ grant: f.state.grant, ticket: ticketIsLive() }, { grant: '', ticket: false });
+    } finally {
+      resume.resolve();
+      await draining;
+      hold.release();
+    }
+    assert.equal((await saving).ok, false);
+    assert.equal(fs.existsSync(f.destination), false);
+  });
+}
+
 test('both slots block staging and wait for the original prepare before granting maintenance', async t => {
   const f = await installation(t);
   const entered = deferred();
@@ -609,6 +645,324 @@ test('panel file resolution revokes readonly access only when the library root i
   assert.equal(f.state.grant, '');
 });
 
+for (const recursive of [false, true]) {
+  test(`listing with recursive=${recursive} distinguishes a missing folder from an unavailable library root`, async t => {
+    const customParent = path.join(profile(t), 'custom');
+    const f = await routed(t, customParent);
+    assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+    const root = path.dirname(f.source);
+    const missing = await f.endpoint.library(f.id, { op: 'list', path: 'missing', recursive });
+    assert.ok(missing.ok && 'op' in missing && missing.op === 'list');
+    assert.deepEqual(missing.entries, []);
+    assert.equal(f.state.grant, root);
+
+    fs.renameSync(root, path.join(customParent, 'offline'));
+    const unavailable = await f.endpoint.library(f.id, { op: 'list', path: 'missing', recursive });
+    assert.ok(!unavailable.ok && unavailable.errorCode === 'LIBRARY_UNAVAILABLE');
+    assert.equal(f.state.grant, '');
+  });
+}
+
+test('status cannot restore a readonly grant after the library root is lost', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  fs.renameSync(path.dirname(f.source), path.join(customParent, 'offline'));
+  const read = await f.endpoint.library(f.id, { op: 'read', path: 'work.bin' });
+  assert.ok(!read.ok && read.errorCode === 'LIBRARY_UNAVAILABLE');
+  assert.equal(f.state.grant, '');
+  const status = await f.dispatch({ op: 'status' });
+  assertUnavailableWithoutGrant(status);
+  assert.equal(f.state.grant, '');
+});
+
+function assertUnavailableWithoutGrant(result: unknown): void {
+  assert.ok(result && typeof result === 'object' && 'ok' in result);
+  assert.ok(!('authorizedReadonly' in result && result.authorizedReadonly === true));
+  if (result.ok) assert.ok('state' in result && result.state === 'unavailable');
+  else assert.ok('errorCode' in result && result.errorCode === 'LIBRARY_UNAVAILABLE');
+}
+
+test('routed library entrypoints revoke on root loss and never replay the revoked readonly epoch', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent, 'split');
+  const root = path.dirname(f.source);
+  const offline = path.join(customParent, 'offline');
+  const serving = GhostLibrarySlot.prototype.handleLibraryRequest;
+  let slot: GhostLibrarySlot | undefined;
+  t.mock.method(GhostLibrarySlot.prototype, 'handleLibraryRequest', function (this: GhostLibrarySlot, ...args: Parameters<typeof serving>) {
+    slot = this;
+    return serving.apply(this, args);
+  });
+  const open = async () => {
+    assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+    assert.equal(f.state.grant, root);
+  };
+  await open();
+  const ack = await stageArtwork(f);
+  const stream = await f.endpoint.library(f.id, { op: 'writeBegin', path: 'stream.bin', totalBytes: 1,
+    sha256: createHash('sha256').update('X').digest('hex') });
+  assert.ok(stream.ok && 'op' in stream && stream.op === 'writeBegin');
+  const streamId = stream.streamId;
+  const requests = {
+    open: {}, status: {}, read: { path: 'work.bin' }, write: { path: 'new.bin', content: 'X' },
+    writeBegin: { path: 'other.bin', totalBytes: 0 }, writeChunk: { streamId, seq: 0, content: 'X' },
+    writeCommit: { streamId }, writeAbort: { streamId }, list: {}, stat: { path: 'work.bin' },
+    mkdir: { path: 'new' }, delete: { path: 'work.bin' }, rename: { from: 'work.bin', to: 'new.bin' },
+    'db.open': { dbPath: 'works.sqlite' }, 'db.exec': { dbPath: 'works.sqlite', sql: 'SELECT 1' },
+    'db.batch': { dbPath: 'works.sqlite', statements: [] }, 'db.migrate': { dbPath: 'works.sqlite', targetVersion: 1, steps: [] },
+    'db.backup': { dbPath: 'works.sqlite' }, 'db.check': { dbPath: 'works.sqlite' },
+    'db.userVersion': { dbPath: 'works.sqlite' }, reveal: { path: 'work.bin' }, saveAs: { path: 'work.bin' },
+    'staging.release': ack,
+  } satisfies Record<Exclude<GhostLibraryOp, 'capabilities' | 'clipboardWrite' | 'staging.begin' | 'staging.chunk' |
+    'staging.commit' | 'staging.list' | 'staging.read' | 'staging.abort'>, Record<string, unknown>>;
+  const reconnected = { ...f.doc, document: 'new-document', window: 'new-window', connection: 'new-connection' };
+  const cases: Array<{ name: string; invoke(): Promise<unknown>; check(result: unknown): void }> = [
+    ...Object.entries(requests).map(([op, payload]) => ({ name: op,
+      invoke: () => f.dispatch({ ...payload, op }), check: assertUnavailableWithoutGrant })),
+    { name: 'recursive list', invoke: () => f.dispatch({ op: 'list', path: 'absent', recursive: true }), check: assertUnavailableWithoutGrant },
+    { name: 'panel', invoke: () => f.endpoint.resolvePanelFilePath(f.id, 'work.bin'), check: result => assert.equal(result, null) },
+    { name: 'overview', invoke: () => { assert.ok(slot); return slot.readOverviewSnapshot(f.id, root); }, check: result => {
+      if (result !== null) assert.ok(typeof result === 'object' && 'state' in result && result.state === 'unavailable');
+    } },
+    { name: 'import', invoke: () => f.endpoint.importStream(f.id, { path: 'import.bin', assertCurrent() {},
+      source: (async function* () { yield content; })() }), check: assertUnavailableWithoutGrant },
+    { name: 'reconnect open', invoke: () => f.dispatch({ op: 'open' }, undefined, reconnected), check: assertUnavailableWithoutGrant },
+    { name: 'reconnect status', invoke: () => f.dispatch({ op: 'status' }, undefined, reconnected), check: assertUnavailableWithoutGrant },
+  ];
+  for (const { name, invoke, check } of cases) {
+    await t.test(name, async () => {
+      const prior = f.readonlySessions.at(-1);
+      assert.ok(prior);
+      const grants = f.readonlySessions.length;
+      fs.renameSync(root, offline);
+      try {
+        for (const phase of ['root lost', 'already revoked']) {
+          const result = await invoke();
+          assert.equal(f.state.grant, '', phase);
+          assert.equal(f.readonlySessions.length, grants, phase);
+          assert.equal(f.revokedSessions.at(-1), prior, phase);
+          check(result);
+        }
+      } finally {
+        fs.renameSync(offline, root);
+      }
+      assertUnavailableWithoutGrant(await f.dispatch({ op: 'status' }, undefined, reconnected));
+      assert.equal(f.state.grant, '');
+      await open();
+      assert.notEqual(f.readonlySessions.at(-1), prior);
+      f.desktop.invalidateLibraryReadonly(prior);
+      assert.equal(f.state.grant, root);
+    });
+  }
+  await t.test('vault initialization after installation approval replacement', async () => {
+    const prior = f.readonlySessions.at(-1);
+    const grants = f.readonlySessions.length;
+    const doc = { ...reconnected, approval: f.replaceApproval() };
+    fs.renameSync(root, offline);
+    for (const phase of ['root lost', 'already revoked']) {
+      assertUnavailableWithoutGrant(await f.dispatch({ op: 'open' }, undefined, doc));
+      assert.equal(f.state.grant, '', phase);
+      assert.equal(f.readonlySessions.length, grants, phase);
+      assert.ok(prior && f.revokedSessions.includes(prior), phase);
+    }
+  });
+});
+
+test('the readonly issuance gate probes the root again after status has read ready', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  const status = LibraryVault.prototype.status;
+  t.mock.method(LibraryVault.prototype, 'status', async function (this: LibraryVault) {
+    const result = await status.call(this);
+    assert.ok(result.ok && result.state === 'ready');
+    fs.renameSync(path.dirname(f.source), path.join(customParent, 'offline'));
+    return result;
+  });
+  assertUnavailableWithoutGrant(await f.dispatch({ op: 'status' }));
+  assert.equal(f.state.grant, '');
+  assert.equal(f.readonlySessions.length, 1);
+});
+
+test('routed readonly issuance requires a usable root and a live epoch through native delivery', async t => {
+  const entries = [
+    { name: 'open', op: 'open', reconnect: false },
+    { name: 'status', op: 'status', reconnect: false },
+    { name: 'reconnect open', op: 'open', reconnect: true },
+    { name: 'reconnect status', op: 'status', reconnect: true },
+  ];
+  for (const { name, op, reconnect } of entries) {
+    for (const scenario of ['unreadable root', 'untraversable root', 'revoked epoch', 'root lost during delivery']) {
+      await t.test(`${name}: ${scenario}`, async t => {
+        const customParent = path.join(profile(t), 'custom');
+        const f = await routed(t, customParent, 'split');
+        const root = path.dirname(f.source);
+        const offline = path.join(customParent, 'offline');
+        const doc = reconnect ? { ...f.doc, document: 'new-document', window: 'new-window', connection: 'new-connection' } : f.doc;
+        assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+        const original = f.readonlySessions.at(-1);
+        const issue = () => f.dispatch({ op }, undefined, doc);
+
+        if (scenario === 'unreadable root' || scenario === 'untraversable root') {
+          const unreadable = scenario === 'unreadable root';
+          const mode = fs.statSync(root).mode & 0o777;
+          fs.chmodSync(root, unreadable ? 0o111 : 0o666);
+          try {
+            const denied = unreadable ? fs.constants.R_OK : fs.constants.X_OK;
+            const canAccess = await fs.promises.access(root, denied).then(() => true, () => false);
+            if (canAccess) {
+              const originalAccess = fs.promises.access;
+              t.mock.method(fs.promises, 'access', async (target: fs.PathLike, mode?: number) => {
+                if (target === root && ((mode ?? 0) & denied) !== 0) {
+                  throw Object.assign(new Error('Library root permission denied'), { code: 'EACCES' });
+                }
+                return originalAccess(target, mode);
+              });
+            }
+            assertUnavailableWithoutGrant(await issue());
+            assert.deepEqual(f.readonlySessions, [original]);
+          } finally {
+            fs.chmodSync(root, mode);
+          }
+        } else if (scenario === 'revoked epoch') {
+          fs.renameSync(root, offline);
+          try {
+            assertUnavailableWithoutGrant(await f.dispatch({ op: 'read', path: 'work.bin' }));
+            assert.equal(f.state.grant, '');
+          } finally {
+            fs.renameSync(offline, root);
+          }
+          const result = await issue();
+          if (op === 'open') {
+            assert.equal((result as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+            assert.notEqual(f.readonlySessions.at(-1), original);
+            assert.ok(original);
+            f.desktop.invalidateLibraryReadonly(original);
+            assert.equal(f.state.grant, root);
+            return;
+          }
+          assertUnavailableWithoutGrant(result);
+          assert.deepEqual(f.readonlySessions, [original]);
+        } else {
+          const grant = f.ports.grantReadonly;
+          f.ports.grantReadonly = async (target, check) => {
+            const handle = await grant(target, check);
+            assert.ok(handle?.isGranted());
+            fs.renameSync(root, offline);
+            return handle;
+          };
+          assertUnavailableWithoutGrant(await issue());
+          assert.deepEqual(f.readonlySessions, [original, original]);
+        }
+        assert.equal(f.state.grant, '');
+        assert.equal(f.revokedSessions.at(-1), original);
+      });
+    }
+  }
+});
+
+test('writeChunk revokes on root loss during append but preserves the grant for a missing stream path', async t => {
+  for (const scenario of ['library root lost', 'library root replaced', 'library root restored', 'only stream path missing']) {
+    await t.test(scenario, async t => {
+      const customParent = path.join(profile(t), 'custom');
+      const f = await routed(t, customParent, 'split');
+      const root = path.dirname(f.source);
+      assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+      const started = await f.endpoint.library(f.id, { op: 'writeBegin', path: 'stream.bin', totalBytes: 1 });
+      assert.ok(started.ok && 'op' in started && started.op === 'writeBegin');
+      const open = fs.promises.open;
+      const offline = path.join(customParent, 'offline');
+      let moved = false;
+      t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+        const [file, flags] = args;
+        if (typeof file === 'string' && flags === 'a' && path.basename(file) === `${started.streamId}.stream`) {
+          fs.renameSync(scenario === 'only stream path missing' ? path.dirname(file) : root, offline);
+          moved = true;
+          if (scenario === 'library root replaced') fs.mkdirSync(root);
+          if (scenario === 'library root restored') {
+            return open(...args).finally(() => fs.renameSync(offline, root));
+          }
+        }
+        return open(...args);
+      });
+      const result = await f.endpoint.library(f.id, { op: 'writeChunk', streamId: started.streamId, seq: 1, content: 'X' });
+      assert.ok(moved);
+      if (scenario === 'library root lost' || scenario === 'library root replaced') {
+        assert.ok(!result.ok && result.errorCode === 'LIBRARY_UNAVAILABLE', JSON.stringify(result));
+        assert.equal(f.state.grant, '');
+        assert.deepEqual(f.revokedSessions, f.readonlySessions);
+      } else {
+        assert.ok(!result.ok && result.errorCode === 'NOT_FOUND');
+        assert.equal(f.state.grant, root);
+        assert.deepEqual(f.revokedSessions, []);
+      }
+    });
+  }
+});
+
+test('a late root observation cannot revoke a freshly reopened readonly epoch', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent, 'split');
+  const root = path.dirname(f.source);
+  const offline = path.join(customParent, 'offline');
+  const open = () => f.dispatch({ op: 'open' }) as Promise<{ authorizedReadonly?: boolean }>;
+  assert.equal((await open()).authorizedReadonly, true);
+  const previous = f.readonlySessions.at(-1);
+  const observed = deferred();
+  const resume = deferred();
+  const probeRoot = LibraryVault.prototype.probeRoot;
+  t.mock.method(LibraryVault.prototype, 'probeRoot', async function (this: LibraryVault) {
+    const failure = await probeRoot.call(this);
+    observed.resolve();
+    await resume.promise;
+    return failure;
+  }, { times: 1 });
+  fs.renameSync(root, offline);
+  const read = () => f.endpoint.library(f.id, { op: 'read', path: 'work.bin' });
+  const delayed = read();
+  await observed.promise;
+  try {
+    assertUnavailableWithoutGrant(await read());
+    assert.equal(f.state.grant, '');
+    fs.renameSync(offline, root);
+    assert.equal((await open()).authorizedReadonly, true);
+    assert.notEqual(f.readonlySessions.at(-1), previous);
+  } finally {
+    resume.resolve();
+    assertUnavailableWithoutGrant(await delayed);
+  }
+  assert.equal(f.state.grant, root);
+  assert.equal(f.revokedSessions.at(-1), previous);
+});
+
+test('a different directory at the old root cannot reuse cached ready to get a grant', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  const root = path.dirname(f.source);
+  fs.renameSync(root, path.join(customParent, 'offline'));
+  fs.mkdirSync(root);
+  assertUnavailableWithoutGrant(await f.dispatch({ op: 'status' }));
+  assert.equal(f.state.grant, '');
+  assert.equal(f.readonlySessions.length, 1);
+});
+
+test('a library root lost during save as revokes readonly access without exporting', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  f.ports.showSaveDialog = async () => {
+    fs.renameSync(path.dirname(f.source), path.join(customParent, 'offline'));
+    return f.destination;
+  };
+  const result = await f.dispatch({ op: 'saveAs', path: 'work.bin' });
+  assert.ok(result && typeof result === 'object' && 'ok' in result && !result.ok &&
+    'errorCode' in result && result.errorCode === 'LIBRARY_UNAVAILABLE');
+  assert.equal(f.state.grant, '');
+  assert.equal(fs.existsSync(f.destination), false);
+});
+
 test('only the registered window manager can issue a readonly grant and strict close revokes it', async t => {
   const f = await routed(t);
   assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
@@ -653,12 +1007,7 @@ test('strict close issues a fresh readonly identity for the same library and app
   assert.equal(f.state.grant, path.dirname(f.source));
 });
 
-test('a corrupt library fails staging release, retains the staged bytes and revokes the existing grant', async t => {
-  const customParent = path.join(profile(t), 'custom');
-  const f = await routed(t, customParent);
-  const open = await f.dispatch({ op: 'open' });
-  assert.ok(open && typeof open === 'object' && 'authorizedReadonly' in open && open.authorizedReadonly);
-  assert.equal(f.state.grant, path.dirname(f.source));
+async function stageArtwork(f: Awaited<ReturnType<typeof routed>>) {
   const body = Buffer.from(png, 'base64');
   const sha256 = createHash('sha256').update(body).digest('hex');
   const relative = libraryBlobRelPath(sha256, 'png');
@@ -669,12 +1018,22 @@ test('a corrupt library fails staging release, retains the staged bytes and revo
   assert.ok((await f.endpoint.library(f.id, { op: 'staging.chunk', stagingId, seq: 1, content: png, encoding: 'base64' })).ok);
   assert.ok((await f.endpoint.library(f.id, { op: 'staging.commit', stagingId })).ok);
   assert.ok((await f.endpoint.library(f.id, { op: 'write', path: relative, content: png, encoding: 'base64' })).ok);
+  return { stagingId, path: relative, sha256, bytes: body.length,
+    libraryGeneration: f.doc.libraryGeneration, libraryIdentity: f.doc.libraryIdentity };
+}
+
+test('a corrupt library fails staging release, retains the staged bytes and revokes the existing grant', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  const open = await f.dispatch({ op: 'open' });
+  assert.ok(open && typeof open === 'object' && 'authorizedReadonly' in open && open.authorizedReadonly);
+  assert.equal(f.state.grant, path.dirname(f.source));
+  const ack = await stageArtwork(f);
   fs.writeFileSync(path.join(path.dirname(f.source), '.cindy-library', 'meta.json'), '{}');
-  const failure = await f.endpoint.library(f.id, { op: 'staging.release', stagingId, path: relative, sha256,
-    bytes: body.length, libraryGeneration: f.doc.libraryGeneration, libraryIdentity: f.doc.libraryIdentity });
+  const failure = await f.endpoint.library(f.id, { op: 'staging.release', ...ack });
   assert.ok(!failure.ok && failure.errorCode === 'LIBRARY_UNAVAILABLE', JSON.stringify(failure));
   assert.equal(f.state.grant, '');
-  const retained = await f.endpoint.library(f.id, { op: 'staging.read', stagingId });
+  const retained = await f.endpoint.library(f.id, { op: 'staging.read', stagingId: ack.stagingId });
   assert.ok(retained.ok && 'op' in retained && retained.op === 'staging.read');
   assert.equal(retained.content, png);
 });

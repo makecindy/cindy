@@ -59,6 +59,17 @@ export interface LibraryReadonlyGrant {
 
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
+export class LibraryWindowRootUnavailable extends Error {}
+
+function requireWindowRoot(root: string): string {
+  try {
+    if (fs.lstatSync(root, { bigint: true }).isDirectory()) return fs.realpathSync.native(root);
+  } catch (cause) {
+    throw new LibraryWindowRootUnavailable('Library 根目录不可访问', { cause });
+  }
+  throw new LibraryWindowRootUnavailable('Library 根目录不是普通目录');
+}
+
 function fileIdentity(stat: fs.BigIntStats): string {
   if (!stat.isFile() || stat.ino === 0n) throw new Error('Library file identity unavailable');
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
@@ -66,8 +77,9 @@ function fileIdentity(stat: fs.BigIntStats): string {
 
 function checkArtifact({ root, original, file, identity }: Artifact) {
   const relative = path.relative(root,file);
+  if (requireWindowRoot(root) !== root) throw new LibraryWindowRootUnavailable('Library 根目录已变更');
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
-      !path.isAbsolute(file) || fs.realpathSync.native(root) !== root || fs.realpathSync.native(original) !== file ||
+      !path.isAbsolute(file) || fs.realpathSync.native(original) !== file ||
       fileIdentity(fs.lstatSync(original, { bigint: true })) !== identity ||
       fileIdentity(fs.lstatSync(file, { bigint: true })) !== identity) throw new Error('Library file changed');
 }
@@ -287,7 +299,7 @@ export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurren
     return reply;
   };
   const artifact = (original: string, root: string): Artifact => {
-    const reference = { original, root: fs.realpathSync.native(root), file: fs.realpathSync.native(original),
+    const reference = { original, root: requireWindowRoot(root), file: fs.realpathSync.native(original),
       identity: fileIdentity(fs.lstatSync(original, { bigint: true })) };
     checkArtifact(reference);
     return reference;

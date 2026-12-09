@@ -1264,8 +1264,8 @@
 | `maker:schedule:webhook-rotate-url` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-set-secret` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-status` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
-| `maker:search:cancel` | invoke | contract | — | 0 | `file-browser/search/index.ts` |
-| `maker:search:start` | invoke | contract | — | 0 | `file-browser/search/index.ts` |
+| `maker:search:cancel` | invoke | contract | — | 0 | `file-browser/search/hostProjectSearch.ts` 等 2 个文件 |
+| `maker:search:start` | invoke | contract | — | 0 | `file-browser/search/hostProjectSearch.ts` 等 2 个文件 |
 | `maker:secondary-window:claim-right-sidebar` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
 | `maker:secondary-window:handoff-right-sidebar` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
 | `maker:secondary-window:presentation-ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |

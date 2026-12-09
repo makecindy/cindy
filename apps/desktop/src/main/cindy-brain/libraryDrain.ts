@@ -67,7 +67,8 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps & { window
       checkAvailable(op);
       const ids = [...new Set(op.ids)];
       const generation = op.generation;
-      const inheritedClose = Promise.all(ids.map(id => held.get(id)?.barrier)).then(() => {});
+      const barriers = ids.map(id => held.get(id)?.barrier).filter(barrier => barrier !== undefined);
+      const inheritedClose = barriers.length ? Promise.all(barriers).then(() => {}) : undefined;
       const token: NonNullable<ReturnType<typeof held.get>> = { generation, retired: false };
       for (const id of ids) held.set(id, token);
       let closing: Promise<void> | undefined;
@@ -83,9 +84,9 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps & { window
           if (closing && closingSignal?.aborted) await untilAbort(closing.catch(() => {}),signal);
           closing ??= (async () => {
             closingSignal = signal;
-            await inheritedClose;
+            if (inheritedClose) await inheritedClose;
             assertHeld();
-            for (const id of ids) windows?.invalidateInstallation(id);
+            for (const id of ids) issuer?.invalidateInstallation(id);
             for (const id of ids) {
               await Promise.allSettled(pending.get(id) ?? []);
               assertHeld();
