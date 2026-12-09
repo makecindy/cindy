@@ -32,6 +32,7 @@ vi.mock('node:child_process', async () => {
 import { createBailianPersonalUsageAdapter } from '../bailian-personal-usage.desktop';
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   mocks.readdir.mockResolvedValue([]);
@@ -39,6 +40,28 @@ afterEach(() => {
 });
 
 describe('Desktop Bailian CLI authorization', () => {
+  it.each(['linux', 'darwin'] as const)('limits the browser environment to Linux OAuth login (%s)', async platform => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    const desktop = {
+      HOME: '/test/home', DISPLAY: ':91', WAYLAND_DISPLAY: 'wayland-test', XAUTHORITY: '/test/xauth',
+      XDG_RUNTIME_DIR: '/test/run', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/test/run/bus',
+      XDG_CURRENT_DESKTOP: 'GNOME', XDG_DATA_DIRS: '/test/share',
+    };
+    for (const [key, value] of Object.entries(desktop)) vi.stubEnv(key, value);
+    vi.stubEnv('BAILIAN_CONFIG_DIR', '/test/other-account');
+    vi.stubEnv('PATH', '/test/untrusted-bin');
+    vi.stubEnv('DASHSCOPE_API_KEY', 'unrelated-test-value');
+
+    const adapter = createBailianPersonalUsageAdapter(() => 'a');
+    await expect(adapter.connect('a')).resolves.toMatchObject({ status: 'ready' });
+    const isolated = {
+      BAILIAN_CONFIG_DIR: '/temporary/isolated-bailian',
+      PATH: expect.not.stringContaining('/test/untrusted-bin'),
+    };
+    expect(mocks.run.mock.calls[0]?.[2].env).toEqual(platform === 'linux' ? { ...isolated, ...desktop } : isolated);
+    expect(mocks.run.mock.calls[1]?.[2].env).toEqual(isolated);
+  });
+
   it('reads once for all displays after explicit connection, with an isolated CLI profile', async () => {
     const adapter = createBailianPersonalUsageAdapter(() => 'a');
     await expect(adapter.read('a', false)).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });

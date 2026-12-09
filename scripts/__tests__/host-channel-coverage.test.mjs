@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -9,9 +11,28 @@ import {
   HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
   checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
   moduleGroup, owningFile, rankUsage, readContract, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
+  handleCoverageFiles, DEBT_BASELINE_REL_PATH, DOC_REL_PATH, checkDebtBaseline, debtRows, debtKey, isDebt, updateDebtBaseline,
 } from '../host-channel-coverage.mjs';
 
 const main = (file) => `apps/desktop/src/main/${file}`;
+
+test('Host debt baseline includes Host work and mirrored sync channels by kind', () => {
+  const rows = [
+    { kind: 'invoke', channel: 'a:new', category: 'A', file: main('a.ts'), line: 3 },
+    { kind: 'event', channel: 'same', category: 'S', sub: 'mirror', file: main('s.ts'), line: 4 },
+    { kind: 'invoke', channel: 'same', category: 'B', file: main('b.ts'), line: 5 },
+    { kind: 'invoke', channel: 'window', category: 'C', sub: 'window', file: main('w.ts'), line: 6 },
+  ];
+  assert.deepEqual(debtRows(rows).map(debtKey), ['event:same', 'invoke:a:new']);
+  assert.equal(isDebt(rows[1]), true);
+  assert.equal(isDebt(rows[3]), false);
+  assert.deepEqual(checkDebtBaseline(rows, { channels: ['event:same', 'invoke:a:new', 'invoke:old'] }), { newRows: [], stale: ['invoke:old'] });
+  assert.throws(() => checkDebtBaseline(rows, { channels: ['event:same'] }), /invoke:a:new/);
+  assert.throws(() => checkDebtBaseline(rows, undefined), /基线文件/);
+  assert.deepEqual(updateDebtBaseline(rows, { note: 'keep', channels: ['event:same', 'invoke:a:new', 'invoke:old'] }), {
+    note: 'keep', channels: ['event:same', 'invoke:a:new'],
+  });
+});
 
 test('renders code cells without splitting tables or changing literal characters', () => {
   const require = createRequire(new URL('../../apps/desktop/package.json', import.meta.url));
@@ -74,6 +95,20 @@ const owner = (registration, within = contract) => {
 test('classifies contract and client-mode channels before ownership', () => {
   assert.equal(owner({ channel: 'local-db:sessions:list', file: main('localDb/ipc/sessions.ts') }), 'contract');
   assert.equal(owner({ channel: 'host-client:retry', file: main('bootstrap-electron.ts'), enclosing: 'installHostClientMode' }), 'client');
+});
+
+test('completed auth initialization is two-phase and adds no pending Host work', () => {
+  const file = main('bootstrap-electron.ts');
+  const registrations = ['auth:initialize', 'companion-import'].map(channel => ({
+    channel, kind: 'invoke', file, line: 1, gui: ['dialog'],
+  }));
+  const summary = summarize({ registrations, unresolved: [], contract: new Set() });
+  const auth = summary.rows.find(row => row.channel === 'auth:initialize');
+  assert.equal(auth.category, 'C');
+  assert.equal(auth.sub, 'two-phase-connected');
+  assert.equal(isHostWork(auth), false);
+  assert.equal(summary.hostWork.cTwoPhase, 1);
+  assert.equal(summary.hostWork.total, 1);
 });
 
 test('distinguishes same-name invoke, one-way event, and synchronous mirror registrations', () => {
@@ -487,6 +522,11 @@ test('real host channel contract resolves every desktopChannel, including Object
   const { constValues } = createConstResolver(program.getTypeChecker());
   const { values, unresolved } = collectContractChannels(program.getSourceFile(file), 'desktopChannel', constValues);
   assert.deepEqual(unresolved, []);
+  for (const channel of ['terminal:list-available-shells', 'terminal:get-default-shell-pref']) {
+    assert.ok(values.includes('invoke:' + channel), channel);
+  }
+  assert.ok(!values.includes('invoke:terminal:set-default-shell-pref'));
+  assert.ok(!values.includes('invoke:auth:initialize'));
   for (const action of ['get-state', 'set-kind', 'set-use-real-profile', 'reset', 'get-health', 'recover',
     'probe-source-read', 'open-extension-store']) {
     assert.ok(values.includes(`invoke:browser-backend:${action}`), `missing browser-backend:${action}`);
@@ -605,9 +645,14 @@ function virtualService(ts, root, files) {
   const slash = name => name.replaceAll('\\', '/');
   const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
   const fileNames = [...map.keys()];
+  const require = createRequire(path.join(root, 'apps/desktop/package.json'));
+  for (const dependency of ['electron/electron.d.ts', '@types/node/events.d.ts', 'typescript/lib/lib.es5.d.ts']) {
+    const name = require.resolve(dependency);
+    map.set(slash(name), fs.readFileSync(name, 'utf8'));
+  }
   const options = { noResolve: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext, strict: true };
   const host = {
-    getScriptFileNames: () => fileNames,
+    getScriptFileNames: () => [...map.keys()],
     getScriptVersion: () => '1',
     getScriptSnapshot: name => (map.has(slash(name)) ? ts.ScriptSnapshot.fromString(map.get(slash(name))) : undefined),
     getCurrentDirectory: () => slash(root),
@@ -625,8 +670,7 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
   const file = path.join(root, 'apps/desktop/src/main/virtual-scan.ts');
   const source = [
-    'interface IpcMain { handle(channel: string, listener: (...args: any[]) => any): void; }',
-    'declare const ipcMain: IpcMain;',
+    'import { ipcMain } from "electron";',
     'declare function pickDyn(): string;',
     'declare const OPEN_MAP: Record<string, string>;',
     'declare const OPEN_HANDLERS: Record<string, () => void>;',
@@ -724,4 +768,239 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
     'channels.req',
     'channels.req',
   ]);
+});
+
+test('five global registrations incur debt across method forms and injected receiver names', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, main('virtual-injected-ipc.ts'));
+  const source = `
+    import { ipcMain, type IpcMain as ElectronIpc, type WebContents, type IpcMainServiceWorker } from 'electron';
+    ipcMain.addListener('review:listen', () => {});
+    ipcMain['handle']('review:index', () => {});
+    const bound = ipcMain.handle.bind(ipcMain);
+    bound('review:bind', () => {});
+    type Registrar = Pick<ElectronIpc, 'handleOnce'>;
+    function install(port: Registrar) { port.handleOnce('review:pick', () => {}); }
+    const ports = { ipc: ipcMain };
+    ports.ipc.handle('review:global', () => {});
+    declare const wc: WebContents, sw: IpcMainServiceWorker;
+    const per = wc.ipc;
+    per.handle('review:window', () => {});
+    sw.once('review:worker', () => {});
+    interface IpcMain { handle(channel: string, callback: () => void): void; }
+    declare const fake: Pick<IpcMain, 'handle'>;
+    fake.handle('review:ordinary', () => {});
+  `;
+  const scan = extra => {
+    const { service, program, sources } = virtualService(ts, root, { [file]: source + extra });
+    return scanIpcRegistrations(program, service, sources);
+  };
+  const { registrations, unresolved } = scan('');
+  assert.deepEqual(unresolved, []);
+  const summary = summarize({ registrations, unresolved, contract: new Set() });
+  assert.deepEqual(summary.rows.filter(isDebt).map(debtKey).sort(), [
+    'event:review:listen', 'invoke:review:bind', 'invoke:review:global', 'invoke:review:index', 'invoke:review:pick',
+  ]);
+  assert.deepEqual(summary.rows.filter(isWindowClass).map(debtKey).sort(), ['event:review:worker', 'invoke:review:window']);
+  assert.equal(registrations.length, 7);
+  assert.throws(() => checkDebtBaseline(summary.rows, { channels: [] }), /review:global/);
+  for (const extra of [
+    'const bag = { later: ipcMain.handle }; bag.later("opaque", () => {});',
+    'function dynamic(ch: string) { ipcMain.on(ch, () => {}); }',
+    'declare function opaque(arg: unknown): void; const renamed = ipcMain; opaque(renamed);',
+    'const { handle: extracted } = ipcMain; extracted("opaque", () => {});',
+    'const subjects = [ipcMain];',
+    'const options = { ipcMain }; declare function opaque(o: unknown): void; opaque(options);',
+
+  ]) assert.ok(scan(extra).unresolved.length, extra);
+});
+
+test('check and seed flags reject the CLI invocation before producing output files', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-coverage-flags-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const json = path.join(dir, 'inventory.json');
+  const script = fileURLToPath(new URL('../host-channel-coverage.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, '--check', '--seed-debt-baseline', '--json', json], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /不能同时使用/);
+  assert.equal(fs.existsSync(json), false);
+});
+
+test('generation with unresolved registrations preserves the coverage document and every baseline key', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-coverage-files-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const baseline = path.join(root, DEBT_BASELINE_REL_PATH);
+  const document = path.join(root, DOC_REL_PATH);
+  fs.mkdirSync(path.dirname(baseline), { recursive: true });
+  const before = JSON.stringify({ channels: ['invoke:old'] });
+  fs.writeFileSync(baseline, before);
+  fs.writeFileSync(document, 'original');
+  const summary = summarize({ registrations: [], unresolved: [{ file: main('new.ts'), line: 1, expression: 'dynamic' }], contract: new Set() });
+  assert.throws(() => handleCoverageFiles(summary, { root }), /unresolved.*IPC/);
+  assert.equal(fs.readFileSync(baseline, 'utf8'), before);
+  assert.equal(fs.readFileSync(document, 'utf8'), 'original');
+});
+
+function scanDesktopFixture(body, filename = 'review.ts') {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, main(filename));
+  const { service, program, sources } = virtualService(ts, root, { [file]: body });
+  const result = scanIpcRegistrations(program, service, sources);
+  return { ...result, rows: summarize({ ...result, contract: new Set() }).rows };
+}
+
+test('proxy call entries incur debt even when the forwarding body stays unchanged', () => {
+  const body = `
+    function registerHostIpcProxies(opts: { entries?: readonly unknown[] }) {}
+    const extra = { channel: 'review:proxy', ipcKind: 'invoke' } as const;
+    const entries = [extra] as const;
+    function installHostClientMode() { registerHostIpcProxies({ entries: [...entries] }); }
+  `;
+  const result = scanDesktopFixture(body, 'host-ipc-proxy.ts');
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['invoke:review:proxy']);
+  assert.ok(scanDesktopFixture(body + 'registerHostIpcProxies({ entries: load() });', 'host-ipc-proxy.ts').unresolved.length);
+  assert.ok(scanDesktopFixture(body.replace('[extra] as const', '[extra]') + 'entries.push(load());', 'host-ipc-proxy.ts').unresolved.length);
+});
+
+test('proxy input lists and entries reject references outside their registration', () => {
+  const source = `
+    function registerHostIpcProxies(opts: { entries: unknown[] }) {}
+    const entry = { channel: 'review:list', ipcKind: 'invoke' };
+    const entries = [entry];
+    registerHostIpcProxies({ entries });
+    registerHostIpcProxies({ entries });
+  `;
+  const scan = extra => scanDesktopFixture(source + extra, 'host-ipc-proxy.ts').unresolved;
+  assert.deepEqual(scan(''), []);
+  for (const escape of [
+    "const alias = entries; alias.push({ channel: 'review:alias-list', ipcKind: 'invoke' });",
+    'const [first] = entries;',
+    'const elsewhere = [...entries];',
+    'const options = { other: entries };',
+    'entries.concat([]);',
+    'send(entry);',
+  ]) assert.ok(scan(escape).length, escape);
+});
+
+test('structural IPC provenance survives two different interfaces and refuses opaque receivers', () => {
+  const body = `
+    import { ipcMain } from 'electron';
+    interface Outer { handle(ch: string, cb: Function): void }
+    interface Inner { handle(ch: string, cb: Function): void }
+    function finish(last: Inner) { last.handle('review:inner', () => {}); }
+    function forward(first: Outer) { finish(first); }
+    forward(ipcMain);
+  `;
+  const result = scanDesktopFixture(body);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['invoke:review:inner']);
+  assert.ok(scanDesktopFixture(body.replace('finish(first)', 'opaque(first)') + 'declare function opaque(x: unknown): void;').unresolved.length);
+  const namespace = scanDesktopFixture(body.replace("import { ipcMain } from 'electron'", "import * as electron from 'electron'").replace('forward(ipcMain)', 'forward(electron.ipcMain)'));
+  assert.deepEqual(namespace.unresolved, []);
+  assert.deepEqual(namespace.rows.filter(isDebt).map(debtKey), ['invoke:review:inner']);
+  for (const receiver of ['(ipcMain)', 'ipcMain!', 'ipcMain satisfies Outer']) {
+    const wrapped = scanDesktopFixture(body.replace('forward(ipcMain)', `forward(${receiver})`));
+    assert.deepEqual(wrapped.unresolved, [], receiver);
+    assert.deepEqual(wrapped.rows.filter(isDebt).map(debtKey), ['invoke:review:inner'], receiver);
+  }
+});
+
+test('Electron namespace imports support direct, aliased and destructured IPC registrations', () => {
+  const result = scanDesktopFixture(`
+    import * as electron from 'electron';
+    electron.ipcMain.handle('review:namespace', () => {});
+    const port = electron.ipcMain;
+    port.on('review:namespace-alias', () => {});
+    const { ipcMain: registrar } = electron;
+    interface Receiver { handle(channel: string, callback: Function): void }
+    function install(receiver: Receiver) { receiver.handle('review:namespace-binding', () => {}); }
+    install(registrar);
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), [
+    'event:review:namespace-alias', 'invoke:review:namespace', 'invoke:review:namespace-binding',
+  ]);
+});
+
+test('Electron namespace values with untracked uses produce located unresolved entries', () => {
+  for (const statement of [
+    'consume(electron);',
+    'const snapshot = { ...electron };',
+    'const { ...snapshot } = electron;',
+    'const alias = electron; consume(alias);',
+    'const snapshot = { electron };',
+    'declare const key: string; const value = electron[key];',
+  ]) {
+    const result = scanDesktopFixture(`import * as electron from 'electron';
+declare function consume(value: unknown): void;
+${statement}`);
+    assert.ok(result.unresolved.some(entry => entry.file === main('review.ts') && entry.line === 3), statement);
+  }
+});
+
+test('Electron namespace aliases and literal computed properties preserve registration provenance', () => {
+  const result = scanDesktopFixture(`
+    import * as electron from 'electron';
+    const namespace = electron;
+    const key = 'ipcMain' as const;
+    namespace[key].handle('review:computed', () => {});
+    const { [key]: port } = namespace;
+    port.on('review:computed-binding', () => {});
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['event:review:computed-binding', 'invoke:review:computed']);
+});
+
+test('inherited Electron prepend methods register IPC while ordinary event emitters do not', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain } from 'electron';
+    declare const events: NodeJS.EventEmitter;
+    events.prependListener('ordinary', () => {});
+    ipcMain.prependListener('review:first', () => {});
+    ipcMain.prependOnceListener('review:once', () => {});
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.map(debtKey).sort(), ['event:review:first', 'event:review:once']);
+});
+
+test('window receiver provenance follows parameters and shorthand fields at each call site', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type IpcMain, type WebContents } from 'electron';
+    declare const wc: WebContents;
+    const ipc = wc.ipc;
+    const opts = { ipc };
+    opts.ipc.handle('review:shorthand', () => {});
+    function add(port: IpcMain, channel: string) { port.handle(channel, () => {}); }
+    add(ipcMain, 'review:main');
+    add(wc.ipc, 'review:param');
+    function forward(channel: string, port: IpcMain) { add(port, channel); }
+    forward('review:forward-main', ipcMain);
+    forward('review:forward-window', wc.ipc);
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:forward-window', 'invoke:review:param', 'invoke:review:shorthand']);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['invoke:review:forward-main', 'invoke:review:main']);
+});
+
+test('forwarded receiver defaults keep explicit and implicit registrations separately classified', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type IpcMain, type WebContents } from 'electron';
+    declare const wc: WebContents;
+    declare function choosePort(): IpcMain;
+    function add(port: IpcMain, channel: string) { port.handle(channel, () => {}); }
+    function withDefault(channel: string, port: IpcMain = ipcMain) { add(port, channel); }
+    function withUnknownDefault(channel: string, port: IpcMain = choosePort()) { add(port, channel); }
+    withDefault('review:explicit-window', wc.ipc);
+    withDefault('review:default-main');
+    withDefault('review:undefined-main', undefined);
+    withUnknownDefault('review:explicit-unknown-window', wc.ipc);
+    withUnknownDefault('review:unknown-default');
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:explicit-unknown-window', 'invoke:review:explicit-window']);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['invoke:review:default-main', 'invoke:review:undefined-main', 'invoke:review:unknown-default']);
+  assert.throws(() => checkDebtBaseline(result.rows, { channels: [] }), /review:default-main/);
 });

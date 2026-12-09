@@ -262,7 +262,8 @@
     "uploaded": "Journaux envoyés. Code d'envoi : {{code}}. Indiquez ce code lorsque vous signalez le problème.",
     "close": "Fermer",
     "uploadDescription": "Indiquez le code d'envoi lorsque vous signalez le problème.",
-    "uploadDetails": "Ce qui est envoyé"
+    "uploadDetails": "Ce qui est envoyé",
+    "openOfficialGroup": "Ouvrir la communauté Cindy"
   },
   "taskMove": {
     "sourceProjects": "Projets sur l'ordinateur de la tâche",
@@ -449,7 +450,7 @@
     "title": "Partager la tâche",
     "hostLimit": "Vous avez atteint la limite actuelle de tâches partagées hébergées. Fermez des tâches partagées pour repasser sous la limite, puis réessayez.",
     "joinLimit": "Vous avez atteint la limite actuelle de tâches partagées rejointes. Quittez des tâches partagées pour repasser sous la limite, puis réessayez.",
-    "guestLimit": "Cette tâche partagée compte déjà 2 invités. Vous ne pouvez pas encore la rejoindre.",
+    "guestLimit": "Cette tâche partagée a atteint la limite actuelle d'invités. Vous ne pouvez pas encore la rejoindre.",
     "invitationUnavailable": "Ce lien d'invitation n'est pas valide ou a expiré. Demandez un nouveau lien à l'hôte.",
     "invitationRenew": "Ce lien d'invitation ne permet pas de rejoindre à nouveau la tâche. Demandez un nouveau lien à l'hôte.",
     "unavailable": "Le partage a pris fin ou vous n'y avez plus accès. Demandez un nouveau lien d'invitation à l'hôte.",
@@ -470,7 +471,7 @@
     "offlineAutoClose": "Le partage prend fin automatiquement si l'ordinateur de l'hôte reste hors ligne.",
     "inviteBoxHint": "Envoyez le lien à votre coéquipier. Il peut l'ouvrir pour rejoindre la tâche, ou le coller dans « Rejoindre une tâche partagée » dans Cindy.",
     "invitationMessage": "Vous êtes invité à rejoindre « {{title}} »\n{{link}}\nOuvrez le lien pour rejoindre la tâche. Si Cindy ne s'ouvre pas, choisissez « Rejoindre une tâche partagée » dans Cindy et collez ce lien.",
-    "membersWithLimit": "Membres · {{count}} (2 invités maximum)",
+    "members": "Membres · {{count}}",
     "me": "Moi",
     "thisDevice": "Cet appareil",
     "roleHost": "Hôte",
@@ -2869,10 +2870,10 @@
       "macRestartNote": "Sous macOS, redémarrez l'application pour appliquer les modifications.",
       "awayGuard": {
         "label": "Utiliser l'écran de confidentialité au lieu du verrouillage",
-        "hint": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Touch ID ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hint": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "permission": "Autorisez Cindy dans Réglages Système > Confidentialité et sécurité > Accessibilité pour qu'elle verrouille l'écran dès que quelqu'un touche ce Mac. En attendant, l'écran se met en veille et se verrouille comme d'habitude.",
         "preview": "Essayer maintenant",
-        "previewStarting": "Préparation de l’écran de confidentialité. Relâchez la souris et le clavier. Une fois l’écran masqué, appuyez sur une touche pour tester le verrouillage.",
+        "previewStarting": "Ouverture de l’écran de confidentialité. Une fois l’écran masqué, appuyez sur n’importe quelle touche pour tester le verrouillage.",
         "previewUnavailable": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
         "delay": {
           "30": "30 s",
@@ -2881,13 +2882,22 @@
           "300": "5 min",
           "label": "Afficher l'écran de confidentialité après",
           "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
-          "system": "Système"
+          "system": "Délai d’extinction"
         },
-        "hintWindows": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Windows Hello ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
-        "hintLinux": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
+        "hintWindows": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
+        "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",
         "checkFailed": "Cindy n’a pas pu vérifier les autorisations de l’écran de confidentialité sur cet ordinateur.",
-        "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité."
+        "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité.",
+        "shortcut": {
+          "label": "Raccourci de l’écran de confidentialité",
+          "hint": "Le bouton Touch ID et ⌃⌘Q ouvrent aussi d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller.",
+          "change": "Modifier",
+          "set": "Définir un raccourci",
+          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité.",
+          "grant": "Autoriser",
+          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé."
+        }
       }
     },
     "agentIsland": {
@@ -3184,7 +3194,10 @@
       "panelAriaLabel": "Panneau de l'assistant d'aide",
       "newSession": "Nouvelle session",
       "threadEmptyTitle": "Posez-moi n'importe quelle question",
-      "threadEmptyHint": "Dites-moi ce que vous voulez faire. Vous pouvez poser des questions complémentaires."
+      "threadEmptyHint": "Dites-moi ce que vous voulez faire. Vous pouvez poser des questions complémentaires.",
+      "communityTitle": "Communauté Cindy",
+      "communityDescription": "Rejoignez le groupe officiel dans Cindy pour signaler des problèmes, partager vos suggestions et échanger des astuces avec l’équipe et d’autres utilisateurs.",
+      "joinCommunity": "Rejoindre le groupe"
     },
     "about": {
       "title": "À propos",
@@ -3497,7 +3510,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Selon l'heure locale ({{timeZone}}). Appliqué uniquement sur cette plage en cas d'inactivité et sans tâche en cours.",
       "autoUpdateWindowAnytime": "À tout moment d'inactivité",
       "autoUpdateWindowDailyRange": "Tous les jours {{range}}",
-      "autoUpdateWindowSavedToast": "Plage de mise à jour automatique enregistrée"
+      "autoUpdateWindowSavedToast": "Plage de mise à jour automatique enregistrée",
+      "scheduledRelaunchConfirm": "Activer",
+      "scheduledRelaunchLabel": "Forcer l’installation des mises à jour à heure fixe",
+      "scheduledRelaunchDescription": "À l’heure définie, si une mise à jour a été téléchargée, {{appName}} redémarre pour l’installer après un préavis d’1 minute, sans attendre que l’ordinateur soit inactif ni que les tâches se terminent.",
+      "scheduledRelaunchEnabledToast": "Installation forcée planifiée activée",
+      "scheduledRelaunchDisabledToast": "Installation forcée planifiée désactivée",
+      "scheduledRelaunchConfirmTitle": "Forcer l’installation des mises à jour à heure fixe ?",
+      "scheduledRelaunchConfirmDescription": "À l’heure définie (chaque jour à {{time}} par défaut, modifiable), si une mise à jour a été téléchargée, {{appName}} redémarrera pour l’installer après un préavis d’1 minute, même si vous utilisez l’ordinateur ou que des tâches sont en cours. Le préavis permet d’ignorer ce jour-là. Les tâches en cours reprennent automatiquement après le redémarrage, mais les commandes en arrière-plan et les contenus en cours de génération seront interrompus. Cette option ne peut être désactivée que dans les réglages de cet ordinateur.",
+      "scheduledRelaunchTimeLabel": "Heure d’installation",
+      "scheduledRelaunchTimeSavedToast": "Heure d’installation enregistrée",
+      "scheduledRelaunchDaysLabel": "Répéter",
+      "scheduledRelaunchDaysDescription": "Choisissez au moins un jour.",
+      "scheduledRelaunchDaysSavedToast": "Jours de répétition enregistrés",
+      "scheduledRelaunchTimeDescription": "Utilise l’heure locale. Choisissez au moins un jour. Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le prochain jour choisi.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Utilise l’heure locale ({{timeZone}}). Choisissez au moins un jour. Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le prochain jour choisi."
     },
     "apiKey": {
       "showKey": "Afficher la clé",
@@ -8277,7 +8304,6 @@
       "allowControl": "Autoriser les appareils du même compte à contrôler cette machine",
       "allowControlHint": "Une fois activé, les autres appareils connectés avec le même compte peuvent contrôler cette machine sans approbation à chaque connexion. Un indicateur visible s'affiche pendant le contrôle, et vous pouvez vous déconnecter à tout moment.",
       "keepAwake": "Empêcher la mise en veille",
-      "keepAwakeHint": "Une fois activé, cette machine ne se met pas en veille, afin que les Agents en arrière-plan et les tâches planifiées continuent de s'exécuter (vous pouvez toujours éteindre l'écran ou le verrouiller).",
       "linkStatus": {
         "stopped": "Non connecté",
         "connecting": "Connexion…",
@@ -8366,7 +8392,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Inclus dans l'écran de confidentialité : cet ordinateur ne se met pas en veille.",
       "localNetwork": {
         "label": "Réseau local",
         "deniedHint": "Sans cette autorisation, les ordinateurs et téléphones du même réseau ne peuvent pas se connecter directement à cet ordinateur. Ils passent par le relais, ce qui est plus lent.",
@@ -8453,7 +8478,7 @@
         }
       },
       "remotePowerControl": "Autoriser la mise en veille et le redémarrage à distance",
-      "remotePowerControlHint": "Désactivé par défaut pour éviter toute interruption accidentelle. Une fois activé, les autres appareils de votre compte peuvent demander la mise en veille ou le redémarrage de cet ordinateur après confirmation. Wake-on-LAN fonctionne sans activer cette option.",
+      "remotePowerControlHint": "Les autres appareils de votre compte peuvent mettre cet ordinateur en veille ou le redémarrer après confirmation. Wake-on-LAN n’en a pas besoin.",
       "wol": {
         "wakeButton": "Réveiller",
         "wakeAria": "Réveiller {{name}} sur le réseau local",
@@ -9170,7 +9195,7 @@
       "items": {
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
-          "description": "Masque les écrans après 3 secondes pour poursuivre le travail en votre absence. Une saisie locale verrouille le Mac. macOS 14 ou ultérieur requis."
+          "description": "Masque immédiatement tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac."
         },
         "region-screenshot": {
           "label": "Capture d'écran",
@@ -11590,7 +11615,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "En votre absence"
+      "title": "En votre absence",
+      "mode": {
+        "system": {
+          "label": "Selon le système",
+          "hint": "L’écran s’éteint, se verrouille et l’ordinateur se met en veille selon les réglages du système. Les tâches de l’IA sont suspendues pendant la veille."
+        },
+        "awake": {
+          "label": "Écran éteint, sans veille",
+          "hint": "L’ordinateur ne se met pas en veille : l’IA continue en arrière-plan. L’écran s’éteint et se verrouille quand même, et l’IA ne peut pas l’utiliser une fois verrouillé."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Impossible d’ouvrir les paramètres de l’ordinateur cible. Vérifiez qu’il est en ligne et autorise le contrôle à distance ; mettez Cindy à jour si nécessaire."
@@ -13396,6 +13431,12 @@
       "enableDescription": "Une fois une mise à jour téléchargée, {{appName}} redémarre pour l'installer dès que cet ordinateur est inactif depuis 10 minutes et qu'aucune tâche n'est en cours.",
       "disableDescription": "Les mises à jour téléchargées attendront que vous redémarriez manuellement.",
       "settingsHint": "Vous pouvez modifier ce choix à tout moment dans Paramètres → À propos."
+    },
+    "scheduledRelaunch": {
+      "title": "Redémarrage pour installer la mise à jour",
+      "message": "{{appName}} va redémarrer dans 1 minute pour installer une mise à jour. Les tâches en cours reprennent automatiquement après le redémarrage.",
+      "restartNow": "Redémarrer maintenant",
+      "skipToday": "Ignorer aujourd’hui"
     }
   },
   "sidebar": {

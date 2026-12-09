@@ -29,6 +29,8 @@ import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInpu
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
+import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.ts';
+import { startupResumeQueuePorts } from './startupResumeDispatcher.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.ts';
 import { logoutHostSession } from '../auth/logout.mjs';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
@@ -683,6 +685,75 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   assert.equal(accepted, 1);
   assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[1].origin, request.origin);
   assert.deepEqual(h.persisted.find(row => row.clientId === result.clientId)?.agentMeta?.origin, request.origin);
+});
+
+const startupRow = { agentKind: 'claude-code', model: 'stored-model', providerId: 'xd', permissionMode: 'ask', workingDir: '/tmp' };
+
+test('a startup continuation is queued only while its batch is current and is sent once', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'startup-task';
+  await h.queue.ensureQueueRestored(id);
+  const ports = startupResumeQueuePorts(h.queue);
+  assert.equal(await ports.enqueue(id, startupContinueQueuedItem(startupRow, 'stale'), () => false), false);
+  assert.equal(h.queue.projection(id)?.pendingQueue?.length ?? 0, 0);
+  let checks = 0;
+  assert.equal(await ports.enqueue(id, startupContinueQueuedItem(startupRow, 'current'), () => { checks += 1; return true; }), true);
+  assert.ok(checks >= 1);
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  assert.equal(h.maker.getSession(id).sent.length, 1);
+});
+
+test('a startup continuation superseded behind another command never enters the queue', { timeout: 10_000 }, async t => {
+  t = lifoCleanup(t);
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'startup-task';
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const busy = h.queue.enqueueDurableWrite(id, 'hold task command', async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  let current = true;
+  const pending = startupResumeQueuePorts(h.queue).enqueue(id, startupContinueQueuedItem(startupRow, 'superseded'), () => current);
+  current = false;
+  release.resolve();
+  await busy;
+  assert.equal(await pending, false);
+  assert.equal(h.queue.projection(id)?.pendingQueue?.length ?? 0, 0);
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+});
+
+test('a startup scheduled continuation keeps its run origin, accepts once and releases the run when superseded', async t => {
+  t = lifoCleanup(t);
+  const requests = [];
+  const h = createHarness({
+    resumeInterruptedScheduleRun: async (id, enqueuePrompt) => {
+      const accepted = [];
+      const request = scheduledInput({ sessionId: id, onAccepted: modes => accepted.push(modes) });
+      requests.push({ request, accepted });
+      return { completion: enqueuePrompt(request) };
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const bridge = h.queue.schedulerQueue();
+  await h.queue.ensureQueueRestored('scheduled-task');
+  const sent = await h.queue.resumeStartupScheduledContinuation('scheduled-task', startupContinueQueuedItem(startupRow, 'scheduled-continue'), () => true,
+    async item => { if (!(await h.queue.enqueueStartupContinuation('scheduled-task', item, () => true))) throw new Error('refused'); });
+  await sent.completion;
+  await waitFor(() => h.maker.getSession('scheduled-task')?.sent.length === 1);
+  assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[0].origin, requests[0].request.origin);
+  await waitFor(() => requests[0].accepted.length === 1);
+  assert.deepEqual(requests[0].accepted, [{ permissionMode: 'ask', planMode: false }]);
+
+  await h.queue.ensureQueueRestored('superseded-task');
+  const refused = await h.queue.resumeStartupScheduledContinuation('superseded-task', startupContinueQueuedItem(startupRow, 'superseded-continue'), () => false,
+    async () => { throw new Error('must not enqueue'); });
+  await assert.rejects(refused.completion, /superseded/);
+  assert.equal(bridge.isPromptTracked('superseded-task', 'superseded-continue'), false);
+  assert.equal(h.maker.getSession('superseded-task')?.sent.length ?? 0, 0);
 });
 
 test('removing a scheduled queue row notifies the runner once and never starts that input', async t => {
@@ -2049,6 +2120,9 @@ test('failed reply persistence pauses the queue and resume saves without rerunni
   await waitFor(() => !h.queue.projection('task-save').turnInProgress);
   assert.equal(h.queue.projection('task-save').error, 'disk full');
   assert.equal(h.queue.projection('task-save').queuePaused, true);
+  assert.equal(h.queue.projection('task-save').tailRecovery, undefined);
+  await h.queue.clearError('task-save', { expectedTailRecoveryId: 'any' });
+  assert.equal(h.queue.projection('task-save').error, 'disk full');
   assert.deepEqual(session.sent, ['first']);
   assert.equal(saved.some(row => row.role === 'user' && row.clientId === 'b'), false);
   failWrite = false;
@@ -2591,6 +2665,27 @@ test('a model startup failure keeps the accepted queue head for explicit retry',
   await h.queue.retryLastError('s');
   await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
   assert.deepEqual(h.maker.getSession('s').sent, ['keep this input']);
+  await h.queue.dispose();
+});
+
+test('retry and clear-error act only on the tail recovery they name', async () => {
+  const h = createHarness();
+  const create = h.maker.createSession;
+  h.maker.createSession = async () => { throw new Error('binary unavailable'); };
+  await h.queue.enqueue('s', { clientId: 'retry-head', text: 'keep this input' });
+  await waitFor(() => Boolean(h.queue.projection('s').error));
+  const tail = h.queue.projection('s').tailRecovery;
+  assert.equal(tail.action, 'retry');
+  assert.equal(tail.targetClientId, 'retry-head');
+  await assert.rejects(h.queue.clearError('s', { expectedTailRecoveryId: 7 }), { code: 'INVALID_PARAMS' });
+  await assert.rejects(h.queue.retryLastError('s', { expectedTailRecoveryId: '' }), { code: 'INVALID_PARAMS' });
+  await h.queue.clearError('s', { expectedTailRecoveryId: 'stale' });
+  await h.queue.retryLastError('s', { expectedTailRecoveryId: 'stale' });
+  assert.deepEqual(h.queue.projection('s').tailRecovery, tail);
+  h.maker.createSession = create;
+  await h.queue.retryLastError('s', { expectedTailRecoveryId: tail.id });
+  await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
+  assert.equal(h.queue.projection('s').tailRecovery, undefined);
   await h.queue.dispose();
 });
 
