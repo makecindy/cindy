@@ -90,9 +90,14 @@ function noteInterruptedAck(sessionId: string): void {
   clearAlertIfStillError(sessionId);
 }
 
+function refreshIfErrorTailMayHaveChanged(sessionId: string): void {
+  if (_errorTailOwned.has(sessionId) || _refreshInFlight || (_startedThisWindow && _appliedGen === 0)) {
+    void refreshPendingAlerts();
+  }
+}
+
 export function noteSessionTurnStartedForAlerts(sessionId: string): void {
-  if (!_errorTailOwned.has(sessionId)) return;
-  void refreshPendingAlerts();
+  refreshIfErrorTailMayHaveChanged(sessionId);
 }
 
 async function initialFetch(): Promise<void> {
@@ -153,7 +158,7 @@ export function usePendingAlertAttention(): void {
       }
       if ('lastTurnEndedAt' in patch || (patch.autoContinuePending === false && typeof patch.clearedAt === 'string')) {
         noteInterruptedAck(sessionId);
-        if (_errorTailOwned.has(sessionId) || _appliedGen === 0) void refreshPendingAlerts();
+        refreshIfErrorTailMayHaveChanged(sessionId);
       }
     });
   }, []);
@@ -181,8 +186,8 @@ export function usePendingAlertAttention(): void {
         void refreshPendingAlerts();
         return;
       }
-      if (message?.role === 'user' && _errorTailOwned.has(sessionId)) {
-        void refreshPendingAlerts();
+      if (message?.role === 'user') {
+        refreshIfErrorTailMayHaveChanged(sessionId);
       }
     });
   }, []);
