@@ -1,4 +1,15 @@
-import { matchPath } from 'react-router-dom';
+import { useCallback, useContext } from 'react';
+import { matchPath, UNSAFE_DataRouterContext, UNSAFE_LocationContext } from 'react-router-dom';
+
+export function useCanRedirectAfterDelete() {
+  const router = useContext(UNSAFE_DataRouterContext)?.router;
+  const originKey = useContext(UNSAFE_LocationContext)?.location.key;
+  const origin = router ? originKey : window.location.hash;
+  return useCallback(() => {
+    if (!router) return window.location.hash === origin;
+    return router.state.location.key === origin && router.state.navigation.state === 'idle';
+  }, [router, origin]);
+}
 
 export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
   const pathname = window.location.hash.slice(1).split(/[?#]/, 1)[0];
