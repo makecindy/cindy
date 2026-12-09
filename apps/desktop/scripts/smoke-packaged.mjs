@@ -32,6 +32,10 @@ function parseArgs() {
 
 const { platform, arch, outDir, appName, pluginStorage, nativeAbiOut } = parseArgs();
 
+if (pluginStorage && nativeAbiOut) {
+  console.error('[smoke] ERROR: plugin storage and native ABI are separate smoke modes');
+  process.exit(1);
+}
 if (!['win32', 'darwin', 'linux'].includes(platform)) {
   console.error(`[smoke] ERROR: unsupported --platform=${platform}`);
   process.exit(1);
@@ -110,6 +114,7 @@ const child = spawn(
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
+      ...(nativeAbiOut ? { CINDY_NATIVE_ABI_SMOKE_DIR: tmpUserData } : {}),
       ELECTRON_DISABLE_SANDBOX: '1',
     },
   },
@@ -149,9 +154,12 @@ child.on('exit', (code, signal) => {
     console.log('[smoke] ---');
   }
 
-  const jsonLine = extractJsonLine(stdoutBuf) || extractJsonLine(stderrBuf);
+  const resultFile = path.join(tmpUserData, 'desktop-native-abi-result.json');
+  const jsonLine = nativeAbiOut
+    ? (fs.existsSync(resultFile) ? fs.readFileSync(resultFile, 'utf8') : null)
+    : (extractJsonLine(stdoutBuf) || extractJsonLine(stderrBuf));
   if (!jsonLine) {
-    console.error('[smoke] FAIL: no JSON result line found in stdout/stderr');
+    console.error(nativeAbiOut ? '[smoke] FAIL: native_abi result missing' : '[smoke] FAIL: no JSON result line found in stdout/stderr');
     cleanupUserData();
     process.exit(1);
   }
@@ -170,6 +178,18 @@ child.on('exit', (code, signal) => {
     console.error(`[smoke] FAIL: main reported ok=false, error=${parsed.error || '(none)'}`);
     cleanupUserData();
     process.exit(1);
+  }
+  if (nativeAbiOut) {
+    if (code !== 0 || !parsed.native_abi || typeof parsed.native_abi !== 'object') {
+      console.error('[smoke] FAIL: native_abi result missing or child failed');
+      cleanupUserData();
+      process.exit(1);
+    }
+    fs.writeFileSync(nativeAbiOut, JSON.stringify(parsed.native_abi, null, 2) + '\n');
+    traceLaunch('smoke:report-written');
+    console.log('✅ smoke test passed: native_abi=recorded');
+    cleanupUserData();
+    process.exit(0);
   }
   if (typeof parsed.schema_version !== 'number' || parsed.schema_version < 0) {
     console.error(`[smoke] FAIL: schema_version invalid: ${parsed.schema_version}`);
@@ -208,21 +228,10 @@ child.on('exit', (code, signal) => {
     cleanupUserData();
     process.exit(1);
   }
-  if (nativeAbiOut) {
-    if (!parsed.native_abi || typeof parsed.native_abi !== 'object') {
-      console.error('[smoke] FAIL: native_abi result missing');
-      cleanupUserData();
-      process.exit(1);
-    }
-    fs.writeFileSync(nativeAbiOut, `${JSON.stringify(parsed.native_abi, null, 2)}\n`);
-    traceLaunch('smoke:report-written');
-  }
-
   console.log(
     `✅ smoke test passed: schema_version=${parsed.schema_version}, ` +
       `sessions=${t.sessions}, messages=${t.messages}, migration_meta=${t.migration_meta}` +
-      (pluginStorage ? ', plugin_storage=passed' : '') +
-      (nativeAbiOut ? ', native_abi=recorded' : ''),
+      (pluginStorage ? ', plugin_storage=passed' : ''),
   );
   cleanupUserData();
   process.exit(0);

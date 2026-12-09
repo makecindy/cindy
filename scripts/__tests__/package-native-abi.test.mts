@@ -425,9 +425,12 @@ test('packaged smoke forwards the native ABI request and fails when the app omit
     await mkdir(path.dirname(executable), { recursive: true });
     await writeFile(executable, [
       '#!/bin/sh',
-      'extra=""',
-      'case " $* " in *" --smoke-native-abi "*) [ "$FAKE_NATIVE_ABI" = 1 ] && extra=\',"native_abi":{"schemaVersion":1}\';; esac',
-      'printf \'{"ok":true,"schema_version":1,"tables":{"sessions":0,"messages":0,"migration_meta":1}%s}\\n\' "$extra"',
+      'case " $* " in *" --smoke-test "*" --smoke-native-abi "*) ;; *) exit 1;; esac',
+      'printf \'{"ok":true,"native_abi":{"schemaVersion":99}}\\n\'',
+      '[ "$FAKE_NATIVE_ABI" = 0 ] && exit 0',
+      'printf \'{"ok":true,"native_abi":{"schemaVersion":1}}\\n\' > "$CINDY_NATIVE_ABI_SMOKE_DIR/desktop-native-abi-result.json"',
+      '[ "$FAKE_NATIVE_ABI" = 2 ] && exit 1',
+      'exit 0',
     ].join('\n'));
     await chmod(executable, 0o755);
     const smoke = fileURLToPath(new URL('../../apps/desktop/scripts/smoke-packaged.mjs', import.meta.url));
@@ -442,6 +445,10 @@ test('packaged smoke forwards the native ABI request and fails when the app omit
     const missing = run('0');
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /native_abi result missing/);
+    await assert.rejects(readFile(output), { code: 'ENOENT' });
+    const failed = run('2');
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /child failed/);
     await assert.rejects(readFile(output), { code: 'ENOENT' });
   });
 });
