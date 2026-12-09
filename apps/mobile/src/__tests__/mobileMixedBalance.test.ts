@@ -603,4 +603,74 @@ describe('任务菜单看哪一份混合余额', () => {
       projectedPercent: 66,
     });
   });
+
+  it('Google Gemini 智能供应商只统计 Gemini 配额并优先探测 Gemini 模型，不被 Claude/GPT 耗尽拖成 0%', () => {
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const parent = { id: 'auto:antigravity', name: 'Google Gemini' };
+    const geminiReset = NOW + 5 * 24 * HOUR;
+    const claudeReset = NOW + 2 * 24 * HOUR;
+    const payload = payloadOf({
+      sourceRoutes: [
+        {
+          ...parent,
+          sources: [{ providerId }, { providerId, agentDeviceId: 'mini' }],
+        },
+      ],
+      expandedRoutes: [
+        {
+          id: 'x:claude',
+          name: 'Claude Opus 4.6',
+          parent,
+          candidates: [
+            { agentKind: 'acp', providerId, model: 'claude-opus-4-6-thinking' },
+            { agentKind: 'acp', providerId, agentDeviceId: 'mini', model: 'claude-opus-4-6-thinking' },
+          ],
+        },
+        {
+          id: 'x:gemini',
+          name: 'Gemini 4 Neon',
+          parent,
+          candidates: [
+            { agentKind: 'acp', providerId, model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId, agentDeviceId: 'mini', model: 'gemini-4-neon' },
+          ],
+        },
+      ],
+    });
+    expect(routeQuotaProbes(payload, () => false)).toEqual(['x:gemini']);
+    const agyAccount = (id: string, geminiLeft: number, claudeLeft: number) => ({
+      id,
+      identity: `${id}@huang.co`,
+      accountKey: `plugin:agy:${id}`,
+      usage: {
+        plugin: {
+          windows: [
+            { label: 'Gemini models · 5h', remainingPercent: 100, resetsAt: NOW + 4 * HOUR, windowMinutes: 300, models: ['gemini-4-neon'] },
+            { label: 'Gemini models · weekly', remainingPercent: geminiLeft, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+            { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: NOW + 3 * HOUR, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+            { label: 'Claude and GPT models · weekly', remainingPercent: claudeLeft, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+          ],
+        },
+      },
+    });
+    const balances = build(
+      payload,
+      {
+        [`/${providerId}`]: { accounts: [agyAccount('sub1', 80, 0), agyAccount('sub2', 60, 0)] },
+        [`mini/${providerId}`]: { accounts: [agyAccount('cherry', 100, 0)] },
+      },
+      {},
+      [providerId],
+    );
+    const merged = balances.get(mixedBalanceKeyOfSourceRoute('auto:antigravity'));
+    expect(merged).toMatchObject({
+      left: 80,
+      members: [
+        { left: 70 },
+        { left: 100 },
+      ],
+    });
+    expect((merged?.pool?.recovery.waves ?? []).map((wave) => wave.atMs)).not.toContain(claudeReset);
+    expect(balances.get(mixedBalanceKeyOfProvider(providerId))?.left).toBe(70);
+  });
 });
