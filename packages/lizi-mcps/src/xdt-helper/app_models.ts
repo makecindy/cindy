@@ -156,7 +156,7 @@ export const customRouteChange = z.discriminatedUnion('action', [
   }),
   z.strictObject({
     action: z.literal('updateMerged'), routeId: routeId.describe('合并供应商路由 id（自动合成的以 auto: 开头）。'),
-    name: routeName.optional().describe('只能改用户自建的合并路由。'), strategy: routeStrategy.optional(), autoSwitch: z.boolean().optional(),
+    name: routeName.nullable().optional().describe('合并供应商的名称（1–40 字）；自动合成的传 null 可恢复默认名称。'), strategy: routeStrategy.optional(), autoSwitch: z.boolean().optional(),
     hidden: z.boolean().optional().describe('只用于自动合成的路由：true 在选择器里隐藏，false 重新显示。'),
     sources: mergedMembers.optional(), exceptions: routeExceptions.optional(),
   }),
