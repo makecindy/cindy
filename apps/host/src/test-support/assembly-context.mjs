@@ -29,6 +29,7 @@ export function testAssemblyContext(sources = {}) {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
       set() { throw new Error('No Goal runtime configured for this test'); },
     },
+    waitForSessionError: () => { throw new Error('No session error store configured for this test'); },
     localDbAdmission: {
       readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       isOwnerBoundaryPending: () => false,

@@ -144,6 +144,11 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     totalIdleBytes: number,
     safeReclaimableBytes: number,
     isMacOs: boolean,
+    usesMultibox: optional(boolean),
+    diskFreeBytes: optional(number),
+    diskTotalBytes: optional(number),
+    mainBranch: optional(text),
+    defaultBranch: optional(text),
   }) },
   { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
     isGitRepo: boolean,
