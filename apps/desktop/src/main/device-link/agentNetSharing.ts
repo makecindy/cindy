@@ -118,6 +118,7 @@ interface Session {
   unavailableProviderOrigins: Set<string>;
   providerListReads: Set<ProviderListRead>;
   prunedRemovedRelays: Map<string, Set<RouteVersion>>;
+  pendingProviderDiscoveryScope?: string;
   originSyncGeneration: number;
   originSync?: Promise<void>;
   originDigest?: string;
@@ -1439,6 +1440,15 @@ async function listLegacyProviderSharesWithoutVault(
   };
 }
 
+export function takePendingAgentNetProviderShareDiscovery(): boolean {
+  const state = session;
+  if (!state?.pendingProviderDiscoveryScope) return false;
+  try { state.guard(); } catch { return false; }
+  const pending = state.pendingProviderDiscoveryScope;
+  state.pendingProviderDiscoveryScope = undefined;
+  return pending === JSON.stringify([agentNetSelectionKey(), getClientEndpoint('deviceLinkApiBaseUrl')]);
+}
+
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
   const requested = { wall: Date.now(), mono: performance.now() };
   let state: Session;
@@ -1453,6 +1463,8 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const selected = selectedAgentNetSharingRoute('provider-share');
   const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const directoryScope = JSON.stringify([selection, endpoint]);
+  const discoveryPending = received && !selected && isAgentNetActive();
+  if (discoveryPending) state.pendingProviderDiscoveryScope = directoryScope;
   const assertListScope = () => {
     state.guard();
     if (session !== state || agentNetSelectionKey() !== selection || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
@@ -1721,7 +1733,8 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, failures - 1));
   }
   const confirmedSources = new Set(activeSources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
-  const authorityIncomplete = failedSources.size > 0 || unavailableSources.size > 0;
+  const hasUnavailableSources = failedSources.size > 0 || unavailableSources.size > 0;
+  const authorityIncomplete = discoveryPending || hasUnavailableSources;
   const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received, shareIds,
     incomplete: authorityIncomplete, unavailableSources,
     isCurrent: authorityCurrent });
@@ -1762,8 +1775,8 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     authorityCurrent,
     authoritySource: (shareId: string) => rowSources.get(shareId),
     authorityConfirmed: (sourceKey: string) => confirmedSources.has(sourceKey),
-    ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained],
-      retryAfterMs } : {}) };
+    ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained] } : {}),
+    ...(hasUnavailableSources ? { retryAfterMs } : {}) };
 }
 export async function joinAgentNetSharedTask(input: string, displayName: string): Promise<Awaited<ReturnType<SharedTaskApi['join']>> | null> {
   const parsed = parseAgentNetSharingInvitation(input, 'shared-task'); if (!parsed) return null;

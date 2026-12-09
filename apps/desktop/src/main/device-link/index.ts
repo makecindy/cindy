@@ -265,6 +265,7 @@ import {
   providerShareAccessEpoch,
   noteProviderShareAccessFailure,
   notifyReceivedShareCatalogChanged,
+  refreshReceivedSharesAfterCurrent,
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTarget,
   resolveRemoteAgentTargetWhenReady,
@@ -294,7 +295,7 @@ import { rejoinRemovedDevice, type AgentNetRejoinOutcome } from './deviceRejoin.
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { currentRelayFrameAuth } from './selfHostedRelayFrameAuth.js';
 import { installAgentNetMediaRouting } from './agentNetMedia.js';
-import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes, wakeAgentNetSharing } from './agentNetSharing.js';
+import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes, takePendingAgentNetProviderShareDiscovery, wakeAgentNetSharing } from './agentNetSharing.js';
 import { installAgentNetSharingPolicy } from './agentNetSharingPolicy.js';
 import {
   isLinkedProviderShareConnecting, linkedProviderShareAdmission, linkedProviderShareSessionSocket,
@@ -2271,7 +2272,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
           return !!ownedProviderShareGuestAccess(providerShareGuestPeer(request.resourceId, request.scope.memberId, request.guestDeviceId));
         }
         return authorizeSharedTaskTransportRequest(request);
-      }, () => { if (client === primaryFacade && arbiter?.isOwner()) bindAgentNetSharing(routedClient, connectionOptions); });
+      }, () => {
+        if (client !== primaryFacade || !arbiter?.isOwner()) return;
+        const refreshShares = takePendingAgentNetProviderShareDiscovery();
+        bindAgentNetSharing(routedClient, connectionOptions);
+        if (refreshShares) void refreshReceivedSharesAfterCurrent('agent-net-ready');
+      });
       try { bindAgentNetSharing(routedClient, connectionOptions); }
       catch { log.warn('private sharing credentials unavailable'); }
       if (client) startSharedTaskRuntime({
