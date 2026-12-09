@@ -101,7 +101,9 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
   });
   await once(wss, 'listening');
   const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
+  const profileState = { generation: 0, committed: 0 };
   const host = createHostDeviceLink({
+    profileHoldGeneration: () => profileState.generation,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
     getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
     invoke: async (route: string) => ({ status: 404, body: { message: `unexpected ${route}` } }),
@@ -111,6 +113,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     deleteMessage: async (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => {
       await access.recheck();
       access.assert();
+      profileState.committed++;
       return { sessionId: sid, clientId: cid, clientIds: [cid] };
     },
     abortRuntimeSession: (id: string, assertAuthority: () => void) => queue.abortSession(id, assertAuthority),
@@ -138,7 +141,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     await until(() => maker.getSession(id)?.isTurnRunning() === true);
     return maker.getSession(id);
   };
-  return { host, maker, queue, goalStops, client, desktop, dbClient, abort, startWorker };
+  return { host, maker, queue, goalStops, client, desktop, dbClient, abort, startWorker, profileState };
 }
 
 test('an authorized same-account controller aborts a Host turn like Desktop main and keeps the queue running', async t => {
@@ -273,4 +276,21 @@ test('message deletion is registered for the visible task of a same-account cont
   assert.equal((await guest.invoke(TASK_HOST, request)).ok, false);
   await h.dbClient.exec("UPDATE sessions SET hidden_at=1 WHERE id='worker'");
   assert.equal((await h.desktop.invoke('host', request)).ok, false);
+});
+
+test('a hold and release during the first visibility query invalidates a linked delete', async t => {
+  const h = await harness(t);
+  await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
+  const select = h.dbClient.drizzle.select.bind(h.dbClient.drizzle);
+  t.mock.method(h.dbClient.drizzle, 'select', (...args: Parameters<typeof select>) => {
+    queueMicrotask(() => { h.profileState.generation++; });
+    return select(...args);
+  }, { times: 1 });
+  const request = { channel: 'maker:message:delete', args: ['worker', 'selected'] };
+  const denied = await h.desktop.invoke('host', request);
+  assert.equal(denied.ok, false);
+  assert.match(denied.error.message, /Profile ownership changed/);
+  assert.equal(h.profileState.committed, 0);
+  assert.equal((await h.desktop.invoke('host', request)).ok, true);
+  assert.equal(h.profileState.committed, 1);
 });

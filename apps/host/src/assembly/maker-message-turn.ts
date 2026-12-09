@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { performMessageDeletion } from '../../../desktop/src/main/maker-ipc/messageDeleteHandler.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -35,6 +36,9 @@ export function createHostMessageTurn(ports: MessageTurnPorts) {
     const owner = getCurrentDbClientSnapshot();
     if (!owner || owner.userId !== (caller?.owner ?? ports.admission.readOwnerStamp()).dataOwnerId)
       throwIpcError('PRECONDITION_FAILED', 'Task account is not ready');
+    const stamp = caller?.owner ?? ports.admission.readOwnerStamp();
+    const sameAccount = () => getCurrentDbClientSnapshot() === owner && !ports.admission.isOwnerBoundaryPending()
+      && matchesHostIpcOwnerStamp(stamp, ports.admission.readOwnerStamp());
     const admit = captureHostTaskWriteAdmission(ports.admission, caller);
     const check = () => {
       admit();
@@ -75,7 +79,7 @@ export function createHostMessageTurn(ports: MessageTurnPorts) {
         listMessagesForContext: () => { check(); return listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay'); },
         readPendingHandoffGeneration: id => ports.pending.readGeneration(id),
         setPendingHandoff: (id, handoff, generation) => {
-          if (owner === getCurrentDbClientSnapshot()) ports.pending.set(id, handoff, generation);
+          if (sameAccount()) ports.pending.set(id, handoff, generation);
         },
         commitDeletion: async (_id, clientIds, handoff, _window, handoffCoverage) => {
           await verify();
@@ -91,8 +95,8 @@ export function createHostMessageTurn(ports: MessageTurnPorts) {
             subagentRunIds: committed.subagentRunIds, updatedAt, preview: null };
         },
         onCommitted: payload => {
+          if (!sameAccount()) return;
           try {
-            check();
             ports.publish({ type: 'message_deleted', sessionId, clientId, clientIds: payload.deletedClientIds });
             for (const runId of payload.subagentRunIds) ports.publish({ type: 'subagent_runs_changed', sessionId, runId, created: false, firstForSession: false });
             ports.publish({ type: 'session_changed', sessionId, patch: { sdkSessionId: null, updatedAt: new Date(payload.updatedAt).toISOString() } });
@@ -116,15 +120,20 @@ export const makerMessageTurnAssembly = {
   ports: { messageTurn: 'eager' },
   resultFields: { 'maker:message:delete': { result: { sessionId: 'required', clientId: 'required', clientIds: 'required' } } },
   replyChannels: ['maker:message:delete', 'maker:turn-change-sets:get'],
-  replyScope: ctx => captureReplyIdentity(getCurrentDbClientSnapshot, () => ctx.profileHoldGeneration()),
+  replyScope: (ctx, channel) => channel === 'maker:message:delete' ? captureReplyIdentity(getCurrentDbClientSnapshot)
+    : captureReplyIdentity(getCurrentDbClientSnapshot, () => ctx.profileHoldGeneration()),
   bind: ctx => ({
-    'maker:message:delete': ([sid, cid], caller) => ctx.messageTurn.erase(sid as string, cid as string, caller),
+    'maker:message:delete': ([sid, cid], caller) => {
+      const authorize = caller.assertCallerAuthorized;
+      if (authorize) caller.checkBeforeReply?.(async () => authorize);
+      return ctx.messageTurn.erase(sid as string, cid as string, caller);
+    },
     'maker:turn-change-sets:get': async ([sid, ids], caller) => {
       const owner = getCurrentDbClientSnapshot();
       if (!owner || owner.userId !== caller.owner.dataOwnerId) throwIpcError('PRECONDITION_FAILED', 'Task account is not ready');
       const { getTurnChangeSets } = await import('../../../desktop/src/main/turn-change-set/store.js');
       if (getCurrentDbClientSnapshot() !== owner) throwIpcError('OWNER_CHANGED', 'Task account changed');
-      return getTurnChangeSets(sid as string, ids as string[]);
+      return getTurnChangeSets(sid as string, ids as string[], () => owner.client, owner.userId);
     },
   }),
 } satisfies HostFamilyAssembly;

@@ -12,6 +12,7 @@ export function createMessageDeleteRecovery(ports: {
   warn(message: string): void;
 }) {
   const scans = new WeakMap<CurrentDbClientSnapshot, Promise<void>>();
+  const rescan = new WeakSet<CurrentDbClientSnapshot>();
   const check = (owner: CurrentDbClientSnapshot, admit: () => void) => {
     admit();
     if (ports.capture() !== owner) throw new Error('Message cleanup account changed');
@@ -42,9 +43,12 @@ export function createMessageDeleteRecovery(ports: {
     const owner = ports.capture();
     if (!owner) return;
     const running = scans.get(owner);
-    if (running) return running;
-    const admit = ports.captureAdmission();
+    if (running) {
+      rescan.add(owner);
+      return running;
+    }
     const scan = async () => {
+      const admit = ports.captureAdmission();
       let cursor = 0;
       for (;;) {
         check(owner, admit);
@@ -55,7 +59,17 @@ export function createMessageDeleteRecovery(ports: {
         cursor = rows[rows.length - 1].rowid;
       }
     };
-    const pending = scan().catch(() => ports.warn('Message deletion cleanup deferred until profile is writable')).finally(() => { scans.delete(owner); });
+    const pending = Promise.resolve().then(async () => {
+      try {
+        do {
+          rescan.delete(owner);
+          try { await scan(); } catch { ports.warn('Message deletion cleanup deferred until profile is writable'); }
+        } while (rescan.has(owner) && ports.capture() === owner);
+      } finally {
+        scans.delete(owner);
+        rescan.delete(owner);
+      }
+    });
     scans.set(owner, pending);
     return pending;
   };

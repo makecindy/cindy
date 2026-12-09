@@ -10,7 +10,12 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { createHostMessageTurn } from '../assembly/maker-message-turn.js';
+import { findHostIpcEntry, hostIpcFingerprint, HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER } from '@cindy/maker-shared/host-ipc-registry';
+import { beginTurnChangeSet, finalizeTurnChangeSet, listTurnChangeSets, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import type { HostAssemblyContext } from '../assembly/context.js';
+import { createHostMessageTurn, makerMessageTurnAssembly } from '../assembly/maker-message-turn.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostAgentHandoffPending } from './handoff-pending.js';
@@ -151,4 +156,95 @@ test('failed media cleanup can sweep the original database without removing a sh
     assert.equal(r.events.filter(event => event.type === 'message_deleted').length, 1);
     assert.equal((await r.db.query("SELECT id FROM messages WHERE role='context_rebuild'")).length, 1);
   } finally { await other.dispose(); }
+});
+
+function turnRoute(r: Awaited<ReturnType<typeof fixture>>) {
+  const partial = { messageTurn: r, profileHoldGeneration: () => r.state.generation } satisfies Pick<HostAssemblyContext, 'messageTurn' | 'profileHoldGeneration'>;
+  const ctx = partial as unknown as HostAssemblyContext;
+  const route = createHostIpcRoute({ instanceId: 'fixture', readOwnerStamp: getActiveDataOwnerPushStamp,
+    entries: makerMessageTurnAssembly.replyChannels.map(channel => findHostIpcEntry(channel)!),
+    assertWritable() {}, bindings: makerMessageTurnAssembly.bind(ctx),
+    captureReplyScope: (channel: string) => makerMessageTurnAssembly.replyScope(ctx, channel),
+  });
+  return (channel: string, args: unknown[], assertCallerAuthorized?: () => void) => route.handle({
+    channel, caller: 'local-api:test', trustedNativeClient: true, signal: new AbortController().signal,
+    body: { owner: getActiveDataOwnerPushStamp(), args }, assertCallerAuthorized,
+    headers: { [HOST_INSTANCE_HEADER]: 'fixture', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(findHostIpcEntry(channel)!) },
+  });
+}
+
+test('turn details require the recording account even when two databases have identical session and anchor IDs', async t => {
+  const r = await fixture(t);
+  const request = turnRoute(r);
+  await beginTurnChangeSet({ sessionId: r.sid, anchorClientId: 'keep', provider: 'codex', cwd: r.root });
+  noteTurnDiffEvent(r.sid, { type: 'turn_diff', source: 'codex', data: { turnId: 'turn', cwd: r.root,
+    diff: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+owner-A-text\n' } });
+  await finalizeTurnChangeSet(r.sid, 'turn', 'complete');
+  const [{ id }] = await listTurnChangeSets(r.sid);
+  const read = async () => {
+    const reply = await request('maker:turn-change-sets:get', [r.sid, [id]]);
+    assert.equal(reply.status, 200);
+    return reply.body.result;
+  };
+  const other = await r.open('other');
+  t.after(() => other.dispose());
+  await other.drizzle.insert(sessions).values({ id: r.sid, createdAt: 1, updatedAt: 1, workingDir: r.root });
+  await other.exec("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES ('keep','keep',?,'user','{}',1)", [r.sid]);
+  r.activate('other');
+  setCurrentDbClient(other, 'other');
+  assert.deepEqual(await read(), []);
+  r.activate(r.owner);
+  setCurrentDbClient(r.db, r.owner);
+  assert.match(JSON.stringify(await read()), /owner-A-text/);
+  const detail = path.join(r.root, 'turn-change-sets', r.sid, id + '.json');
+  const legacy = JSON.parse(fs.readFileSync(detail, 'utf8'));
+  delete legacy.dataOwnerId;
+  fs.writeFileSync(detail, JSON.stringify(legacy));
+  assert.deepEqual(await read(), []);
+});
+
+test('delete receipt and owner notification survive a post-commit hold, but revocation blocks delivery', async t => {
+  const r = await fixture(t);
+  const original = r.db.exec.bind(r.db);
+  t.mock.method(r.db, 'exec', (...args: Parameters<typeof original>) => {
+    if (args[0].startsWith('DELETE FROM media_refs')) r.state.generation = 2;
+    return original(...args);
+  });
+  let authorized = true;
+  const response = await turnRoute(r)('maker:message:delete', [r.sid, 'remove'], () => {
+    if (!authorized) throwIpcError('PERMISSION_DENIED', 'revoked');
+  });
+  assert.equal(r.state.generation, 2);
+  assert.equal((await r.db.queryOne<{ role: string }>("SELECT role FROM messages WHERE id='remove'"))?.role, 'message_tombstone');
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.result.clientIds, ['remove']);
+  assert.equal(r.events.filter(event => event.type === 'message_deleted').length, 1);
+  authorized = false;
+  const denied = (await response.prepareReply())();
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.error.code, 'PERMISSION_DENIED');
+});
+
+test('a transient cleanup failure after the last page schedules another pass on the original database', async t => {
+  const r = await fixture(t);
+  await r.db.exec("INSERT INTO media_blobs(hash,ext,mime_type,bytes,created_at,last_access_at) VALUES ('shared','png','image/png',8,1,1)");
+  await r.db.exec("INSERT INTO media_refs(id,hash,ref_kind,ref_id,origin_session_id,created_at) VALUES ('ref','shared','message','remove','task',1)");
+  const lastPage = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const query = r.db.query.bind(r.db);
+  t.mock.method(r.db, 'query', async (...args: Parameters<typeof query>) => {
+    const rows = await query(...args);
+    if (args[0].includes('ORDER BY rowid LIMIT 128') && rows.length === 0) {
+      lastPage.resolve();
+      await release.promise;
+    }
+    return rows;
+  });
+  const running = r.sweep();
+  await lastPage.promise;
+  await r.db.exec("CREATE TRIGGER fail_once BEFORE DELETE ON media_refs BEGIN SELECT RAISE(ABORT,'cleanup'); END");
+  try { await r.erase(r.sid, 'remove'); }
+  finally { await r.db.exec('DROP TRIGGER fail_once'); release.resolve(); }
+  await running;
+  assert.deepEqual(await r.db.query('SELECT id FROM media_refs'), []);
 });

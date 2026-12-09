@@ -198,6 +198,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   syncRemoteControlAccessGeneration: 'read',
   requestPluginOauth: 'refused-at-entry',
   invalidatePluginOauth: 'read',
+  captureMessageDeleteAccess: 'service-gate',
   dispatchLocalInvoke: 'service-gate',
   hasLocalChannel: 'read',
   assertRemoteBotInvocationAllowed: 'read',
@@ -1293,7 +1294,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const caller = getDeviceLinkInvokeContext();
     if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
     if (typeof sid !== 'string' || !sid || typeof cid !== 'string' || !cid) throwIpcError('INVALID_PARAMS', 'Invalid message');
-    const assert = captureControllerAccess(caller.controllerDeviceId, true);
+    const assert = caller.assertMessageDeleteAccess;
+    if (!assert) throwIpcError('PERMISSION_DENIED', 'Missing message delete admission');
     const recheck = async () => {
       assert();
       const visibility = await readRemoteBotSessionAccess(sid, 'session');
@@ -1526,6 +1528,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       finally { pending.delete(work); }
     },
     syncRemoteControlAccessGeneration: access.syncRemoteControlAccessGeneration,
+    captureMessageDeleteAccess(peer) {
+      const controllerCurrent = captureControllerAccess(peer, true);
+      const hold = deps.profileHoldGeneration?.();
+      const sameDatabase = captureReplyIdentity(getCurrentDbClientSnapshot);
+      const check = () => {
+        controllerCurrent();
+        if (hold !== deps.profileHoldGeneration?.() || !sameDatabase())
+          throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
+      };
+      check();
+      return check;
+    },
     dispatchLocalInvoke: invoke,
     hasLocalChannel: (channel, args) => {
       if (!current()) return undefined;

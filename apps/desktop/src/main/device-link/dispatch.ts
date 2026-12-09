@@ -445,6 +445,7 @@ export interface InboundDispatchPorts {
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
+  captureMessageDeleteAccess?(peer: string): () => void;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
   assertRemoteBotInvocationAllowed: typeof assertRemoteBotInvocationAllowed;
   projectRemoteSessionResult: typeof projectRemoteSessionResult;
@@ -6570,6 +6571,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
+      ? ports.captureMessageDeleteAccess?.(src) : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
       ? captureInboundController(src) : undefined;
     const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
@@ -6641,6 +6644,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
         sharedTaskSetting: getDeviceLinkInvokeContext()?.sharedTaskSetting,
+        ...(assertMessageDeleteAccess ? { assertMessageDeleteAccess } : {}),
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
           if (!isSameAccountController(src) || !workerPreferenceLink() ||
               !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
