@@ -2308,6 +2308,137 @@ describe('sendToSessionInternal create non-escalating permission inheritance', (
     expect(thirdParty).toMatchObject({ ok: true });
     expect(wireMessages[2]).not.toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
   });
+
+  it('wraps ACP readSendToSessionHint with initiatorSessionId for local initiators and excludes bot initiators', async () => {
+    const runScenario = async (opts: {
+      dispatcherSessionId: string;
+      botId?: string;
+      helperInitiallyEnabled: boolean;
+    }) => {
+      const wireMessages: string[] = [];
+      let helperEnabled = opts.helperInitiallyEnabled;
+      const liveSessions: Record<string, Record<string, unknown>> = {};
+      let selectCalls = 0;
+      const dbChain = {
+        from: () => dbChain,
+        innerJoin: () => dbChain,
+        where: () => dbChain,
+        limit: async () => {
+          selectCalls += 1;
+          if (selectCalls === 1) {
+            return [{
+              id: opts.dispatcherSessionId,
+              title: 'Source',
+              permissionMode: 'auto',
+              effort: 'medium',
+              fastMode: false,
+              providerId: 'anthropic',
+            }];
+          }
+          return opts.botId ? [{ botId: opts.botId, botName: 'Buddy' }] : [];
+        },
+      };
+      const updateChain = { set: () => updateChain, where: async () => undefined };
+      const h = botTaskDispatchHarness(
+        { 'created-acp': { permissionMode: 'auto', planModeEnabled: false } },
+        liveSessions,
+        {
+          getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => updateChain } }),
+          buildWireMessageSourceNote,
+          shouldPrependMobileClientPromptNote,
+          prependNoteToWireUserMessage,
+          readSenderIdentity: async () => ({ title: 'Initiator' }),
+          sessionQueueOriginForDispatcher,
+          openSession: async (input: { body: Record<string, unknown> }, run: (row: Record<string, unknown>, assertCurrent: () => void) => Promise<unknown>) => {
+            const row = { id: 'created-acp', ...input.body };
+            const value = await run(row, () => {});
+            return { row, value };
+          },
+          bootstrapSession: async () => {
+            const session = {
+              id: 'created-acp',
+              agentKind: 'acp',
+              isTurnRunning: () => false,
+              getStatus: () => 'active',
+              hasRecyclableProjectResourceDrift: () => false,
+              getCurrentTurnOrigin: () => undefined,
+              sendToSessionHint: helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined,
+              readSendToSessionHint: async () => (helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined),
+              send: async (message: unknown, sendOpts: SessionSendOptions) => {
+                wireMessages.push(typeof message === 'string' ? message : JSON.stringify(message));
+                await sendOpts.onAccepted?.(new AbortController().signal);
+                sendOpts.onDispatching?.();
+                return { accepted: true };
+              },
+            };
+            liveSessions['created-acp'] = session;
+            return { session };
+          },
+          broadcastSessionCreated: () => {},
+          readClaudeApiKey: () => 'fixture-key',
+          getProviderRoutingContext: async () => ({
+            availability: { 'claude-code': [{ id: 'anthropic', name: 'Anthropic', models: ['claude-opus-fixture'] }], codex: [], pi: [] },
+            resolveDefaultProviderIdForModel: () => 'anthropic',
+          }),
+          maker: {
+            getSession: (id: string) => liveSessions[id],
+            getSessionMeta: async (id: string) => ({
+              id,
+              agentKind: 'claude-code',
+              workDir: `/tmp/fixture/${id}`,
+              projectDir: null,
+              workspaceKind: 'dialogue',
+              model: 'claude-opus-fixture',
+              remoteHostId: null,
+            }),
+            getCapabilities: () => ({ availableModels: [{ id: 'claude-opus-fixture' }] }),
+          },
+        },
+      );
+
+      const created = await h.sendToSessionInternal({
+        dispatcherSessionId: opts.dispatcherSessionId,
+        message: 'Check ACP task',
+        title: 'ACP Check',
+      });
+      expect(created).toMatchObject({ ok: true, wakeKind: 'created', targetSessionId: 'created-acp' });
+      return {
+        live: liveSessions['created-acp'] as {
+          sendToSessionInitiatorId?: string;
+          sendToSessionHint?: Record<string, unknown>;
+          readSendToSessionHint?: () => Promise<Record<string, unknown> | undefined>;
+        },
+        wireMessages,
+        setHelperEnabled: (value: boolean) => { helperEnabled = value; },
+        sendFollowUp: () => h.sendToSessionInternal({
+          dispatcherSessionId: opts.dispatcherSessionId,
+          targetSessionId: 'created-acp',
+          message: 'Follow up',
+        }),
+      };
+    };
+
+    const localInitiallyOff = await runScenario({ dispatcherSessionId: 'source', helperInitiallyEnabled: false });
+    expect(localInitiallyOff.live.sendToSessionInitiatorId).toBe('source');
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toBeUndefined();
+    expect(localInitiallyOff.wireMessages[0]).not.toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    localInitiallyOff.setHelperEnabled(true);
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'source',
+    });
+    await localInitiallyOff.sendFollowUp();
+    expect(localInitiallyOff.wireMessages[1]).toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    localInitiallyOff.setHelperEnabled(false);
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toBeUndefined();
+
+    const botInit = await runScenario({ dispatcherSessionId: 'source', botId: 'bot-1', helperInitiallyEnabled: true });
+    expect(botInit.live.sendToSessionInitiatorId).toBeUndefined();
+    expect(await botInit.live.readSendToSessionHint?.()).toEqual({ agentKind: 'acp', supportsRemote: false });
+  });
 });
 
 describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
