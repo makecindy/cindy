@@ -480,7 +480,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         (channel) => this.adopt(channel, true),
         (error) => {
           if (!this.closed && uplink === this.uplink && this.roster.get(deviceId)?.online && !this.peers.has(deviceId)) {
-            if (this.transport?.relayRoute?.()?.via === 'udp') this.transport.relayStalled?.();
+            if (this.transport?.relayRoute?.()?.via === 'udp') this.transport.relayStalled?.(deviceId);
             else uplink?.probeRelay?.();
           }
           throw error;
@@ -546,7 +546,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private isSelfPeer(deviceId: string): boolean {
     if (deviceId !== this.deviceId) return false;
     const grant = this.ownDelegation;
-    if (!this.options.client.delegation || grant?.kind !== 'provider-share' || !grant.scope || !this.delegationValid(grant)) return true;
+    if (!this.options.client.delegation || !grant?.scope || !this.delegationValid(grant)) return true;
 
     const endpoint = delegationEndpointCertificate(grant, deviceId);
     const identity = this.options.client.identity;
@@ -719,12 +719,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   relayStalled(deviceId?: string): void {
     if (this.closed) return;
+    let peerId: string | undefined;
     if (deviceId) {
       const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
       const peer = this.peers.get(resolvedId);
       if (peer?.channel.usesSharedRelay?.() === false) return;
+      peerId = resolvedId;
     }
-    this.transport?.relayStalled?.();
+    this.transport?.relayStalled?.(peerId);
     if (this.transport?.relayRoute?.()?.via !== 'udp') this.uplink?.probeRelay?.();
   }
   replaceRelayConnection(): void {

@@ -255,12 +255,13 @@ const IosModelRow = memo(function IosModelRow({
   t: TFunction;
 }) {
   const quick = rowQuick?.optionsOf(row) ?? null;
+  const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
   const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
   const origin = mixed
     ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
     : "";
   const quota = showQuota ? row.quotaLabel : null;
-  const hasDetails = !!(origin || row.sourceUnavailableReason || quota);
+  const hasDetails = !!(origin || notice || quota);
   const parts = quick
     ? row.effortLabel
       ? { text: row.effortLabel, fast: row.config.fast }
@@ -272,7 +273,7 @@ const IosModelRow = memo(function IosModelRow({
     row.entry.displayName,
     mobileAgentLabel(row.config.agent),
     row.subtitle,
-    row.sourceUnavailableReason,
+    notice,
     row.quotaLabel,
   ].filter(Boolean).join(", ");
   const trailingContent = quick ? (
@@ -383,7 +384,7 @@ const IosModelRow = memo(function IosModelRow({
                     {origin}
                   </Text>
                 ) : null}
-                {row.sourceUnavailableReason ? (
+                {notice ? (
                   <Text
                     modifiers={[
                       font({ textStyle: "caption" }),
@@ -392,7 +393,7 @@ const IosModelRow = memo(function IosModelRow({
                       multilineTextAlignment("leading"),
                     ]}
                   >
-                    {row.sourceUnavailableReason}
+                    {notice}
                   </Text>
                 ) : null}
                 {quota ? (

@@ -6,8 +6,12 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(), pricing: vi.fn(), billing: vi.fn(), refresh: vi.fn(),
   models: [{ id: 'example-decision', mode: 'evaluation', availability: 'available' }, { id: 'example-rerank', mode: 'rerank', availability: 'available' }],
   access: { disabledModels: {} as Record<string, boolean>, disabledProviders: {} as Record<string, boolean> },
-  gateway: true, generation: 1,
+  gateway: true, generation: 1, utility: vi.fn(),
+  own: [] as Array<{ id: string; provider_id: string; name: string; source: 'own'; subscription: boolean; agentKind: string }>,
 }));
+vi.mock('../ownModels.js', () => ({ listOwnDecisionModels: () => mocks.own }));
+vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: mocks.utility }));
+vi.mock('../../maker-host/index.js', () => ({ getMaker: () => ({}) }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: mocks.gateway }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ ownerGeneration: mocks.generation }) }));
 vi.mock('../../maker-host/active-catalog.js', () => ({ getXdGatewayModels: () => mocks.models, getActiveCatalog: () => ({ providers: [{ id: 'xd', agents: ['claude-code'] }] }) }));
@@ -30,6 +34,7 @@ vi.mock('../../usage/gatewayMediaBilling.js', () => ({ prepareGatewayMediaBillin
 import * as evaluationService from '../service.js';
 import { listEvaluationModels } from '../models.js';
 import { callEvaluate, installEvaluationRuntime } from '../runtime.js';
+import { EvaluationError } from '../errors.js';
 const context = { assertCurrent: () => {}, readImage: vi.fn() };
 beforeEach(() => {
   setModelVisibilityMirror({});
@@ -38,6 +43,103 @@ beforeEach(() => {
   mocks.generation = 1; mocks.gateway = true; mocks.access.disabledProviders = {}; mocks.access.disabledModels = {};
   mocks.models[0].id = 'example-decision';
   mocks.models.forEach(model => { model.availability = 'available'; });
+  mocks.own = []; mocks.utility.mockReset();
+});
+const subscription = { id: 'example-chat', provider_id: 'example-subscription', name: 'Example Chat · Example Plan', source: 'own' as const, subscription: true, agentKind: 'codex' };
+const replyWith = (text: string) => mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, opts: { validateResponse(text: string): boolean }) =>
+  opts.validateResponse(text)
+    ? { ok: true, text, providerId: subscription.provider_id, model: subscription.id, transport: 'codex-responses' }
+    : { ok: false, reason: 'all_candidates_failed', attempts: [{ providerId: subscription.provider_id, model: subscription.id, transport: 'codex-responses', status: 'failed', reason: 'request_failed', outputRejected: true }] });
+describe('decisions with the user\'s own models', () => {
+  const questions = {
+    ask: { type: 'noul', instructions: 'Is this a request?' },
+    kind: { type: 'choice', instructions: 'Kind', criteria: { task: 'Task', chat: 'Chat' } },
+    urgency: { type: 'score', instructions: 'Urgency', criteria: ['low', 'medium', 'high'] },
+  };
+  it('lists Cindy AI models first, then the user\'s own models with their source', async () => {
+    mocks.own = [subscription];
+    const listed = await callEvaluate({ action: 'list_models', api: 'decisions' }, context);
+    expect(listed).toMatchObject({ ok: true, models: [
+      { id: 'example-decision', provider_id: 'xd', name: 'example-decision', source: 'cindy' },
+      { id: 'example-chat', provider_id: 'example-subscription', name: 'Example Chat · Example Plan', source: 'own', subscription: true },
+    ] });
+    expect((listed.models as object[])[1]).not.toHaveProperty('agentKind');
+    expect(await callEvaluate({ action: 'list_models', api: 'rerank' }, context)).toEqual({ ok: true, models: [{ id: 'example-rerank', provider_id: 'xd', name: 'example-rerank' }], guide: expect.any(Array) });
+  });
+  it('answers through the selected own route without touching Cindy AI billing', async () => {
+    mocks.own = [subscription];
+    replyWith('```json\n{"ask":{"p":0.9},"kind":{"task":3,"chat":1},"urgency":{"0":0.2,"1":0.6,"2":0.2}}\n```');
+    const result = await callEvaluate({ action: 'decisions', model_id: 'example-chat', provider_id: 'example-subscription', questions, state: 'Please send the report' }, context);
+    expect(result).toEqual({ ok: true, model: 'example-chat', provider_id: 'example-subscription', source: 'own', usage: null, estimated_cost: null, answers: {
+      ask: { type: 'noul', noul: 0.9 },
+      kind: { type: 'choice', choice: 'task', confidence: 0.75, probabilities: { task: 0.75, chat: 0.25 } },
+      urgency: { type: 'score', score: 1, confidence: 0.6, probabilities: { 0: 0.2, 1: 0.6, 2: 0.2 }, legend: { 0: 'low', 1: 'medium', 2: 'high' } },
+    } });
+    expect(mocks.utility).toHaveBeenCalledOnce();
+    expect(mocks.utility.mock.calls[0][1]).toContain('Please send the report');
+    expect(mocks.utility.mock.calls[0][2]).toMatchObject({ source: 'decisions', providerId: 'example-subscription', agentKind: 'codex', model: 'example-chat', disableReasoning: true });
+    expect(mocks.fetch).not.toHaveBeenCalled(); expect(mocks.pricing).not.toHaveBeenCalled(); expect(mocks.billing).not.toHaveBeenCalled();
+  });
+  it('checks plugin authorization again right before the own model is called', async () => {
+    mocks.own = [subscription];
+    let revoked = false;
+    const dispatched: boolean[] = [];
+    mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, opts: { beforeDispatch(route: object): Promise<boolean> }) => {
+      revoked = true;
+      dispatched.push(await opts.beforeDispatch({ providerId: subscription.provider_id, agentKind: 'codex', model: subscription.id }));
+      return { ok: false, reason: 'all_candidates_failed', attempts: [] };
+    });
+    const guarded = { ...context, assertCurrent: () => { if (revoked) throw new EvaluationError('PERMISSION_DENIED', 'revoked'); } };
+    expect(await callEvaluate({ action: 'decisions', model_id: 'example-chat', provider_id: 'example-subscription', questions: { ask: questions.ask }, state: 's' }, guarded))
+      .toEqual({ ok: false, errorCode: 'PERMISSION_DENIED', message: 'revoked', retryable: false, outcomeKnown: true });
+    expect(dispatched).toEqual([false]);
+  });
+  it('finds a uniquely named own model without a provider id', async () => {
+    mocks.own = [subscription];
+    replyWith('{"ask":0.2}');
+    expect(await callEvaluate({ action: 'decisions', model_id: 'example-chat', questions: { ask: questions.ask }, state: 's' }, context))
+      .toMatchObject({ ok: true, provider_id: 'example-subscription', answers: { ask: { noul: 0.2 } } });
+  });
+  it('keeps auto-selecting the only Cindy AI model when the model is omitted', async () => {
+    mocks.own = [subscription];
+    mocks.fetch.mockResolvedValue(Response.json({ answers: { ask: { type: 'noul', noul: 1 } }, usage: { input_tokens: 1, output_tokens: 0 } }));
+    expect(await callEvaluate({ action: 'decisions', questions: { ask: questions.ask }, state: 's' }, context)).toMatchObject({ ok: true });
+    expect(mocks.fetch).toHaveBeenCalledOnce(); expect(mocks.utility).not.toHaveBeenCalled();
+  });
+  it('rejects images, box questions and unknown own models before dispatch', async () => {
+    mocks.own = [subscription];
+    const base = { action: 'decisions' as const, model_id: 'example-chat', provider_id: 'example-subscription' };
+    expect(await callEvaluate({ ...base, questions: { b: { type: 'box', instructions: 'Find it' } }, state: 's' }, context)).toMatchObject({ errorCode: 'INVALID_INPUT', outcomeKnown: true });
+    expect(await callEvaluate({ ...base, questions: { ask: questions.ask }, state: [{ type: 'image_url', image_url: { url: '/example.png' } }] }, context)).toMatchObject({ errorCode: 'INVALID_INPUT', outcomeKnown: true });
+    expect(await callEvaluate({ ...base, provider_id: 'other-provider', questions: { ask: questions.ask }, state: 's' }, context)).toMatchObject({ errorCode: 'MODEL_NOT_AUTHORIZED', outcomeKnown: true });
+    expect(await callEvaluate({ action: 'rerank', model_id: 'example-chat', provider_id: 'example-subscription', query: 'q', documents: ['d'] }, context)).toMatchObject({ errorCode: 'MODEL_NOT_FOUND' });
+    expect(mocks.utility).not.toHaveBeenCalled(); expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+  it('reports unusable output and unavailable routes as own-model failures', async () => {
+    mocks.own = [subscription];
+    const request = { action: 'decisions' as const, model_id: 'example-chat', provider_id: 'example-subscription', questions: { kind: questions.kind }, state: 's' };
+    replyWith('{"kind":{"task":0,"chat":0}}');
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'BAD_MODEL_OUTPUT', retryable: true, outcomeKnown: true });
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'no_candidate', attempts: [] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'CONNECTION_UNAVAILABLE', retryable: false });
+    const attempt = { providerId: 'example-subscription', model: 'example-chat', transport: 'http', status: 'failed' };
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, status: 'skipped', reason: 'not_authenticated' }] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'CONNECTION_UNAVAILABLE', retryable: false, outcomeKnown: true });
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'http_error', httpStatus: 429 }] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', retryable: true, outcomeKnown: true });
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'http_error', httpStatus: 400 }] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', retryable: false, outcomeKnown: true });
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'http_error', httpStatus: 429, quotaExhausted: true }] });
+    expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'UPSTREAM_UNAVAILABLE', retryable: false, outcomeKnown: true });
+    for (const failure of [
+      { reason: 'timeout', attempts: [] },
+      { reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'http_error', httpStatus: 502 }] },
+      { reason: 'all_candidates_failed', attempts: [{ ...attempt, reason: 'request_failed' }] },
+    ]) {
+      mocks.utility.mockResolvedValue({ ok: false, ...failure });
+      expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', retryable: false, outcomeKnown: false });
+    }
+  });
 });
 describe('evaluate', () => {
   it('lists local enabled models without any network call', async () => {

@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/remote-ssh/connect-failure.ts"
+  - "apps/desktop/src/main/maker-ipc/botCompactRuntimeRefresh.ts"
   - "apps/desktop/src/renderer/features/bots/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
 verified: 2026-12-09
@@ -21,6 +22,8 @@ verifiedRevision: debcd90d1a745d30f31276024b9852523e8d24b4
 - **`LAZY_CREATE_FAILED`**：任务会话启动失败。查看代码后面更具体的报错；如果提示账号额度受限，先检查该账号的可用额度，或选择其他可用连接后重试。
 
 群自带的 Cindy 提示「当前没有可用模型」时，请发起请求的成员打开群设置，确认自己为群助手选择的**执行电脑**。在那台电脑的**新建任务**中选择可用模型或智能路由，然后在新话题里 @ 群助手验证。已有话题可能沿用原任务。若报错的是受邀伙伴，请其所属成员在伙伴设置中检查模型。
+
+群里点名的伙伴如果达到远程任务上限，点开原消息旁该伙伴的失败提示即可查看原因。请伙伴的所属成员归档暂时不用的远程任务，腾出名额后再点名。
 
 ## 反馈问题
 

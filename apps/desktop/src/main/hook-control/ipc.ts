@@ -693,6 +693,13 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       }, ...args),
       prepareWorktree: async (workingDir, options) => {
         try {
+          const prepOptions =
+            options?.signal || options?.onProgress
+              ? {
+                  ...(options.signal ? { signal: options.signal } : {}),
+                  ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+                }
+              : undefined;
           const prep = await prepareHandoffWorktree(
             {
               getForSession: WorktreeManager.getForSession,
@@ -702,12 +709,12 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
               listBranches: WorktreeManager.listBranches,
               resolveCommit: WorktreeManager.revParseCommit,
               createWorktree: WorktreeManager.createWorktree,
-              createId: () => randomUUID(),
+              createId: () => options?.sessionId ?? randomUUID(),
               resolveFreshSource: resolveFreshSourceBranch,
             },
             undefined,
             workingDir,
-            options?.signal ? { signal: options.signal } : undefined,
+            prepOptions,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
           return {

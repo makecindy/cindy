@@ -30,6 +30,7 @@ import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
+import { createRosterChanged } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
@@ -187,6 +188,9 @@ import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDis
 import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
 import { createStartupResumeCore, hostStartupResumePorts } from './agent/startupResumeCore.js';
+import { createStartupResumeDispatcher, startupResumeQueuePorts, type StartupResumeInputQueue } from './agent/startupResumeDispatcher.js';
+import { readCompanionFailoverSnapshot } from '../../desktop/src/main/localDb/companionFailoverSnapshot.js';
+import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
@@ -242,7 +246,7 @@ import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubIdentityPolicy.js';
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
-import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
+import { createHostGoalDefaults, createHostGoalRuntime, startupResumeGoalPorts } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
 import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/git-github.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
@@ -1169,6 +1173,10 @@ let stopPluginAuthorization: (() => void) | null = null;
 let hostSsh: ReturnType<typeof createHostSshRuntime> | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
 let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
+function publishGhostRoster(ghosts: Awaited<ReturnType<NonNullable<typeof plugins>['list']>>) {
+  eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
+    ownerStamp: getActiveDataOwnerPushStamp() });
+}
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
 let pluginEngines: ReturnType<typeof createHostPluginEngines> | null = null;
 let pluginGateway: ReturnType<typeof createHostPluginGateway> | null = null;
@@ -1356,8 +1364,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     onChanged: ghosts => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
       if (inputQueue.isHeldForDesktop() || plugins?.pluginPauseFailure()) return;
-      eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
-        ownerStamp: getActiveDataOwnerPushStamp() });
+      publishGhostRoster(ghosts);
       void plugins?.reconcile().then(() => pluginGateway?.refresh())
         .catch(error => console.warn('[host] plugin reconciliation failed:', error.message));
     },
@@ -1824,6 +1831,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       },
       ensureProviderCatalog: () => listProviders({ gateway: currentGateway(), ownerId: runtime.owner }),
       getGhostRosterPrompt: pluginGateway.rosterPrompt,
+      readInstalledPlugins: pluginGateway.installedPlugins,
       resolveLocalMcpDuplicateChoices: ownerMcpDuplicates.resolveLocalMcpDuplicateChoices,
       getManagedSkills: pluginGateway.managedSkills,
       resolveProviderRoute: createProviderRouteResolver({
@@ -1926,16 +1934,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         !isAppSessionBoundaryPending() &&
         !authClosed &&
         !inputQueue.isHeldForDesktop();
-      const usageLimitRecoveryStore = createUsageLimitRecoveryStore({
-        filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
-        scopeKey: activeOwnerScopeKey,
-        log: hostLog,
-      });
-      const networkRecoveryStore = createNetworkRecoveryStore({
-        filePath: () => ownerScopedUserDataPath(NETWORK_RECOVERY_WAITS_FILENAME),
-        scopeKey: activeOwnerScopeKey,
-        log: hostLog,
-      });
       const runner = new StartupQueuedInputResumeRunner({
         isCurrent,
         listCandidateSessionIds: listResumableQueuedSessionIds,
@@ -1951,8 +1949,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           }
           if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
           return !(await hasPendingStartupQueueError(sessionId)) && isCurrent()
-            && !usageLimitRecoveryStore.blocksStartupQueueResume(sessionId)
-            && !networkRecoveryStore.blocksStartupQueueResume(sessionId);
+            && !startupUsageLimitWaits.blocksStartupQueueResume(sessionId)
+            && !startupNetworkWaits.blocksStartupQueueResume(sessionId);
         },
         resumeSessionQueue: (sessionId) => inputQueue.resumeRestoredQueueForStartup(sessionId),
         setTimer: (fn, delayMs) => {
@@ -1964,7 +1962,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         log: (message, fields) => hostLog.info(message, fields),
       });
       startupQueuedResumeRunner = runner;
-      startupResume.start();
       void runner.run().catch((error: unknown) => {
         hostLog.warn('startup queued input auto-resume failed', {
           error: error instanceof Error ? error.message : String(error),
@@ -2576,10 +2573,66 @@ configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
 }));
 
 let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
+const startupUsageLimitWaits = createUsageLimitRecoveryStore({
+  filePath: () => ownerScopedUserDataPath(USAGE_LIMIT_WAITS_FILENAME),
+  scopeKey: activeOwnerScopeKey,
+  log: hostLog,
+});
+const startupNetworkWaits = createNetworkRecoveryStore({
+  filePath: () => ownerScopedUserDataPath(NETWORK_RECOVERY_WAITS_FILENAME),
+  scopeKey: activeOwnerScopeKey,
+  log: hostLog,
+});
+const hostCompanionShadow = (): ((botId: string) => boolean) | null => companionAssembly?.runtime()?.shadowCheck() ?? null;
+const startupConnectivityProbeUrl = (): string | null => {
+  let endpoints: ReturnType<typeof readAuthEndpoints>;
+  try {
+    endpoints = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
+  } catch {
+    return null;
+  }
+  for (const base of [endpoints.authApiBaseUrl, endpoints.cdnBaseUrl]) {
+    try {
+      if (base) return new URL(base).origin;
+    } catch {}
+  }
+  return null;
+};
+let startupResumeDeclared = false;
 const startupResume = createStartupResumeCore(hostStartupResumePorts({
-  dispatcher: null, profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
+  dispatcher: createStartupResumeDispatcher({
+    ...startupResumeQueuePorts(inputQueue as unknown as StartupResumeInputQueue),
+    readRow: getSessionRowSnapshot,
+    networkWaits: () => startupNetworkWaits,
+    usageLimitWaits: () => startupUsageLimitWaits,
+    isSharedTaskActive: isSessionSharedTaskActive,
+    ...startupResumeGoalPorts(() => hostGoal),
+    companionShadow: hostCompanionShadow,
+    readCompanion: readCompanionFailoverSnapshot,
+    readQueue: async id => (await loadAgentInputQueueSnapshotState(id, { repair: false })).items,
+    scope: activeOwnerScopeKey,
+    isBoundaryPending: isAppSessionBoundaryPending,
+    probeUrl: startupConnectivityProbeUrl,
+    fetch: (url, init) => hostOutbound.outboundFetch(url, init),
+    log: (message, fields) => hostLog.info(message, fields),
+  }),
+  profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
+  isDeclared: () => startupResumeDeclared,
+  canStart: () => startupQueuedResumeRunner !== null && deviceLink !== null && runtime.state === 'ready',
+  companionShadow: hostCompanionShadow,
+  async waitForCompanionShadow() {
+    const companion = companionAssembly?.runtime();
+    if (!companion) return null;
+    await companion.refresh();
+    return companionAssembly?.runtime() === companion && companion.ready() ? companion.shadowCheck() : null;
+  },
   publish: event => eventHub.publish(event), log: hostLog,
 }));
+const declareStartupResume = (): void => {
+  if (startupResumeDeclared) return;
+  startupResumeDeclared = true;
+  startupResume.start();
+};
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
@@ -3064,6 +3117,14 @@ const hostAssemblyContext = createHostAssemblyContext({
   backgroundTaskControl: { piSubagent: piSubagentControl, readSources: hostBackgroundTaskReadSources({
     maker: () => agentGraph?.maker, db: getDbClient, homeDir: os.homedir,
   }) },
+  chatEmbedding: {
+    userDataDir: getUserDataDir,
+    context: () => ({
+      mode: getActiveAppSession().mode, isAuthenticated: account.authenticated,
+      userId: accountUser?.id ?? null, membershipKind: accountUser?.membershipKind ?? null,
+    }),
+    logPersistError: (message, error) => hostLog.error(message, { error: error instanceof Error ? error.message : String(error) }),
+  },
   claudeOAuth: hostClaudeOAuthPorts({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
@@ -4011,6 +4072,8 @@ const serverDeps = {
     return listTurnChangeSets(sessionId);
   },
   ghosts: () => plugins?.list() ?? [],
+  ghostRosterChanged: createRosterChanged({ owner: getActiveDataOwnerPushStamp, runtime: () => pluginGateway ? plugins : null,
+    held: () => inputQueue.isHeldForDesktop(), publish: publishGhostRoster, refresh: ghosts => pluginGateway?.refresh(ghosts) }),
   ghostMirrors: () => ({ ownerStamp: getActiveDataOwnerPushStamp(), ...ghostsIpcService.readMirrorsSnapshot() }),
   ghostComposerList: async (workingDir?: unknown, requested?: { ownerId?: unknown; ownerGeneration?: unknown }) => {
     const at = getActiveDataOwnerPushStamp();
@@ -4332,7 +4395,7 @@ const loginFlow = createHostLoginFlow({
 });
 
 const service = createHostService(serverDeps);
-const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
+const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient, declareStartupResume,
   telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
     return telegram.control(body, scope);
@@ -5403,6 +5466,7 @@ function startDeviceLink(): void {
   });
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
+  startupResume.start();
 }
 
 async function disableShareAvailability(shareId: string) {

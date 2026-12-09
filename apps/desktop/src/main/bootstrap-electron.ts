@@ -7,6 +7,8 @@ import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
+import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
@@ -29,7 +31,8 @@ import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/re
 import { registerFilePeerIpc } from './device-link/filePeer';
 import { recoverTaskMoveArrivals, registerTaskMigrationIpc } from './task-migration/service';
 import { installTaskMoveHost } from './task-migration/moveHost.desktop';
-import { registerSetupMigration } from './setup-migration/register';
+import { hostSetupPluginEnable } from './setup-migration/apply.js';
+import { registerSetupMigration, type RegisterSetupMigrationOptions } from './setup-migration/register';
 import { registerLoginItemIpc } from './login-item-ipc.js';
 import { registerMenubarIpc } from './menubar/ipc.js';
 import { initMenubarDeviceIconPrefs } from './menubar/deviceIconsIpc.js';
@@ -510,7 +513,6 @@ import {
   installUnsupportedMakerFallbacks,
   HOST_CLIENT_CAPABILITIES,
   createHostRelaunchActivityClientDelegate,
-  readHostCapabilities,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   forwardScheduleEvent,
@@ -1216,17 +1218,12 @@ import {
   writeSubagentModelSettingsPatch,
 } from './maker-host/subagent-model-settings-store.js';
 import { readLspModeSettings, writeLspModeEnabled } from './maker-host/lsp-mode-store.js';
-import {
-  readChatEmbeddingSettings,
-  readChatEmbeddingSettingsState,
-  resetChatEmbeddingSettings,
-  writeChatEmbeddingEnabled,
-} from './maker-host/chat-embedding-settings-store.js';
+import { chatEmbeddingSettingsStore, readChatEmbeddingSettings } from './maker-host/chat-embedding-settings-store.js';
+import { createChatEmbeddingControl } from './maker-host/chatEmbeddingSettingsCore.js';
 import {
   isChatEmbeddingOwnerStampCurrent,
   parseChatEmbeddingOwnerStamp,
 } from './maker-host/chat-embedding-owner-stamp.js';
-import { rethrowChatEmbeddingPersistError } from './maker-host/chat-embedding-persist-error.js';
 import { createChatEmbeddingSettingsWatcher } from './maker-host/chat-embedding-settings-watcher.js';
 import {
   readGitSafetySettingsState,
@@ -1593,6 +1590,7 @@ if (hostClientMode) {
 const ipcUsageReportFile = app.isPackaged ? undefined : process.env.CINDY_IPC_USAGE_FILE?.trim() || undefined;
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
+let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
   'dialogue-workspace:choose': 'settings.about.storage.dialogueDirectoryChoose',
@@ -1618,6 +1616,11 @@ function installHostClientMode(): boolean {
   setHostClientMode(true);
   configureProjectionBoundaryOwnerCommit(() => false);
   const hostClient = createHostClient(delegation);
+  setHostPluginEnabledForImport = hostSetupPluginEnable(hostClient);
+  const rosterSync = createHostRosterSync({ root: app.getPath('userData'), owner: projectWindowOwnerStamp,
+    pending: isAppSessionBoundaryPending, client: hostClient,
+    warn: () => console.warn('[host] plugin roster notification could not be persisted') });
+  configureHostRosterNotifications(rosterSync.changed);
   registerClientHookControlIpc();
   const readImOwner = () => authManager.getAuthState().canEnterApp && !isAppSessionBoundaryPending()
     ? projectWindowOwnerStamp() : null;
@@ -1963,7 +1966,7 @@ function installHostClientMode(): boolean {
       activeOwner: projectWindowOwnerStamp(),
       boundaryPending: isAppSessionBoundaryPending(),
     });
-  const hostCapabilities = readHostCapabilities(hostClient);
+  const hostCapabilities = rosterSync.readStartupCapabilities();
   void hostCapabilities.then((capabilities) => {
     if (capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)) {
       hostGhostComposerRead = createHostGhostComposerRead(delegatedIpcDeps);
@@ -2053,6 +2056,7 @@ function installHostClientMode(): boolean {
     const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
     const previousOwner = projectWindowOwnerStamp();
     authManager.receiveHostAuthState(auth);
+    rosterSync.ownerChanged(previousOwner, projectWindowOwnerStamp());
     eventBridge.refreshOwner();
     if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) refreshWindowBindings();
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
@@ -2070,10 +2074,13 @@ function installHostClientMode(): boolean {
     beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
       const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
+        if (signal.aborted) return;
+        finishRosterAttach(auth);
         if (!ownerWillChange && auth.dataOwnerId !== null) {
           void ghostsSync?.refresh().catch(() => undefined);
           void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);
@@ -2102,6 +2109,14 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (channel === MAKER_PUSH.CHAT_EMBEDDING_CHANGED) {
+        if (payload !== null || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+          || !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, ownerStamp);
+        }
+        return;
+      }
       if (channel === MAKER_PUSH.COMPANION_CLOUD_CHANGED) {
         if (payload !== null || isAppSessionBoundaryPending()
           || !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
@@ -2547,23 +2562,9 @@ function chatEmbeddingDefaultContext() {
   };
 }
 
-function assertChatEmbeddingMutationOwner(raw: unknown): void {
-  const expected = parseChatEmbeddingOwnerStamp(raw);
-  if (!expected) {
-    throwIpcError('INVALID_PARAMS', 'chat embedding owner stamp required');
-  }
-  if (
-    !isChatEmbeddingOwnerStampCurrent(
-      expected,
-      getActiveDataOwnerPushStamp(),
-      isAppSessionBoundaryPending(),
-    )
-  ) {
-    throwIpcError(
-      'PRECONDITION_FAILED',
-      'Chat embedding setting belongs to a stale account session.',
-    );
-  }
+function isLocalChatEmbeddingEnabled(): boolean {
+  return !hostClientMode && isChatEmbeddingAvailable()
+    && readChatEmbeddingSettings(chatEmbeddingDefaultContext()).enabled;
 }
 
 function assertCompactionMutationOwner(raw: unknown): void {
@@ -2585,8 +2586,7 @@ function assertCompactionMutationOwner(raw: unknown): void {
 function attemptStartEmbeddingHost(): void {
   const chatAvailable = isChatEmbeddingAvailable();
   setEmbeddingSourceSuspended('chat', !chatAvailable);
-  const chatEnabled =
-    chatAvailable && readChatEmbeddingSettings(chatEmbeddingDefaultContext()).enabled;
+  const chatEnabled = isLocalChatEmbeddingEnabled();
   if (!chatEnabled && !isPluginVectorConsumerActive()) {
     console.log(
       '[bootstrap-electron] no embedding consumer active (chat off, no plugin vector); embeddingHost not started',
@@ -2646,16 +2646,12 @@ let chatEmbeddingRuntimeReconcile: Promise<void> = Promise.resolve();
 
 function scheduleChatEmbeddingRuntimeReconcile(): Promise<void> {
   const chatAvailable = isChatEmbeddingAvailable();
-  const chatEnabled =
-    chatAvailable && readChatEmbeddingSettings(chatEmbeddingDefaultContext()).enabled;
+  const chatEnabled = isLocalChatEmbeddingEnabled();
   setEmbeddingSourceSuspended('chat', !chatAvailable);
   if (!chatEnabled) setChatEmbeddingEnabled(false);
   chatEmbeddingRuntimeReconcile = chatEmbeddingRuntimeReconcile
     .then(async () => {
-      if (
-        isChatEmbeddingAvailable() &&
-        readChatEmbeddingSettings(chatEmbeddingDefaultContext()).enabled
-      ) {
+      if (isLocalChatEmbeddingEnabled()) {
         attemptStartEmbeddingHost();
       } else {
         await shutdownChatEmbeddingConsumer();
@@ -2687,8 +2683,21 @@ const chatEmbeddingSettingsWatcher = createChatEmbeddingSettingsWatcher(() => {
 });
 
 function rebindChatEmbeddingSettingsWatcher(): void {
+  if (hostClientMode) return;
   chatEmbeddingSettingsWatcher.rebind(ownerScopedUserDataPath('chat-embedding-settings.json'));
 }
+
+const chatEmbeddingControl = createChatEmbeddingControl({
+  store: chatEmbeddingSettingsStore,
+  context: chatEmbeddingDefaultContext,
+  available: isChatEmbeddingAvailable,
+  owner: getActiveDataOwnerPushStamp,
+  boundaryPending: isAppSessionBoundaryPending,
+  reconcile: scheduleChatEmbeddingRuntimeReconcile,
+  logPersistError: (message, error) => createSchedulerLogger('chat-embedding-settings').error(
+    message, { error: error instanceof Error ? error.message : String(error) },
+  ),
+});
 
 onQuit('chat-embedding-settings-watcher', () => chatEmbeddingSettingsWatcher.dispose());
 onQuit('workdir-probe-host', () => workdirProbeHostClient.dispose(), 'sync');
@@ -5527,7 +5536,7 @@ const registerIpcHandlers = () => {
     configureAdditionalSettingsRuntime({
       chatEmbedding: {
         context: chatEmbeddingDefaultContext,
-        available: isChatEmbeddingAvailable,
+        available: () => !hostClientMode && isChatEmbeddingAvailable(),
         reconcile: scheduleChatEmbeddingRuntimeReconcile,
       },
     });
@@ -6332,55 +6341,11 @@ const registerIpcHandlers = () => {
     return { effective: 'next-session' as const };
   });
 
-  ipcMain.handle(MAKER_IPC_INVOKE.CHAT_EMBEDDING_GET, async () => {
-    return chatEmbeddingWire();
-  });
-  ipcMain.handle(
-    MAKER_IPC_INVOKE.CHAT_EMBEDDING_SET,
-    async (_e, enabled: unknown, owner: unknown) => {
-      if (typeof enabled !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'chat embedding enabled required (boolean)');
-      }
-      assertChatEmbeddingMutationOwner(owner);
-      if (enabled && !isChatEmbeddingAvailable()) {
-        throwIpcError(
-          'UNSUPPORTED_CAPABILITY',
-          'Chat embedding is not available for this account or region.',
-        );
-      }
-      try {
-        await writeChatEmbeddingEnabled(enabled, chatEmbeddingDefaultContext());
-      } catch (error) {
-        await scheduleChatEmbeddingRuntimeReconcile();
-        if (!isIpcError(error)) {
-          createSchedulerLogger('chat-embedding-settings').error(
-            'Failed to save chat embedding settings',
-            { error: error instanceof Error ? error.message : String(error) },
-          );
-        }
-        rethrowChatEmbeddingPersistError(error, 'Failed to save chat embedding settings');
-      }
-      await scheduleChatEmbeddingRuntimeReconcile();
-      return chatEmbeddingWire();
-    },
-  );
-  ipcMain.handle(MAKER_IPC_INVOKE.CHAT_EMBEDDING_RESET, async (_e, owner: unknown) => {
-    assertChatEmbeddingMutationOwner(owner);
-    try {
-      await resetChatEmbeddingSettings(chatEmbeddingDefaultContext());
-    } catch (error) {
-      await scheduleChatEmbeddingRuntimeReconcile();
-      if (!isIpcError(error)) {
-        createSchedulerLogger('chat-embedding-settings').error(
-          'Failed to reset chat embedding settings',
-          { error: error instanceof Error ? error.message : String(error) },
-        );
-      }
-      rethrowChatEmbeddingPersistError(error, 'Failed to reset chat embedding settings');
-    }
-    await scheduleChatEmbeddingRuntimeReconcile();
-    return chatEmbeddingWire();
-  });
+  ipcMain.handle(MAKER_IPC_INVOKE.CHAT_EMBEDDING_GET, async () => chatEmbeddingControl.get());
+  ipcMain.handle(MAKER_IPC_INVOKE.CHAT_EMBEDDING_SET, async (_e, enabled: unknown, owner: unknown) =>
+    chatEmbeddingControl.set(enabled, owner));
+  ipcMain.handle(MAKER_IPC_INVOKE.CHAT_EMBEDDING_RESET, async (_e, owner: unknown) =>
+    chatEmbeddingControl.reset(owner));
 
   ipcMain.handle(MAKER_IPC_INVOKE.GIT_SAFETY_GET, async () => {
     return gitSafetyWire();
@@ -8020,7 +7985,7 @@ const registerIpcHandlers = () => {
     getAllowedProjectRoots: listAllowedSkillhubProjectRoots,
   });
   registerSetupMigration({
-    hostClient: hostClientMode,
+    hostClient: hostClientMode, setHostPluginEnabled: setHostPluginEnabledForImport,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
@@ -10654,7 +10619,7 @@ app.on('ready', async () => {
   setTimeout(() => {
     prewarmMacComputerPermissionGuideHelper();
   }, 3_000);
-  initUpdateService({ hostClientMode });
+  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef });
   if (!hostClientMode) initHeartbeatService();
   let updateRelaunchRemoteBusy = false;
   setUsageWidgetSnapshotReader(readUsageWidgetSnapshot);
@@ -11234,16 +11199,6 @@ function piCompactionWire() {
     pct: state.value.piAutoCompactPct,
     isCustomized: state.isCustomized,
     defaultPct: state.defaults.piAutoCompactPct,
-  };
-}
-
-function chatEmbeddingWire() {
-  const state = readChatEmbeddingSettingsState(chatEmbeddingDefaultContext());
-  const available = isChatEmbeddingAvailable();
-  return {
-    enabled: available && state.value.enabled,
-    isCustomized: state.isCustomized,
-    defaultEnabled: available && state.defaults.enabled,
   };
 }
 

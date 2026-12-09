@@ -11,7 +11,7 @@ import {
   HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
   checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
   moduleGroup, owningFile, rankUsage, readContract, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
-  handleCoverageFiles, DEBT_BASELINE_REL_PATH, DOC_REL_PATH, checkDebtBaseline, debtRows, debtKey, isDebt, updateDebtBaseline,
+  verifyDeviceInvokes, handleCoverageFiles, DEBT_BASELINE_REL_PATH, DOC_REL_PATH, checkDebtBaseline, debtRows, debtKey, isDebt, updateDebtBaseline,
 } from '../host-channel-coverage.mjs';
 
 const main = (file) => `apps/desktop/src/main/${file}`;
@@ -97,6 +97,20 @@ test('classifies contract and client-mode channels before ownership', () => {
   assert.equal(owner({ channel: 'host-client:retry', file: main('bootstrap-electron.ts'), enclosing: 'installHostClientMode' }), 'client');
 });
 
+test('completed auth initialization is two-phase and adds no pending Host work', () => {
+  const file = main('bootstrap-electron.ts');
+  const registrations = ['auth:initialize', 'companion-import'].map(channel => ({
+    channel, kind: 'invoke', file, line: 1, gui: ['dialog'],
+  }));
+  const summary = summarize({ registrations, unresolved: [], contract: new Set() });
+  const auth = summary.rows.find(row => row.channel === 'auth:initialize');
+  assert.equal(auth.category, 'C');
+  assert.equal(auth.sub, 'two-phase-connected');
+  assert.equal(isHostWork(auth), false);
+  assert.equal(summary.hostWork.cTwoPhase, 1);
+  assert.equal(summary.hostWork.total, 1);
+});
+
 test('distinguishes same-name invoke, one-way event, and synchronous mirror registrations', () => {
   const workdir = { channel: 'ghosts:workdir-prefs', file: main('cindy-brain/index.ts') };
   const focused = { channel: 'ghosts:session-focused', file: main('cindy-brain/sessionFocusIpc.ts') };
@@ -178,6 +192,36 @@ test('local window and device settings keep their real owner', () => {
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
   }
   assert.equal(owner({ channel: 'maker:issues:snapshot-mine', file: main('maker-ipc/my-issues.ts') }), 'A');
+});
+
+test('completed companion and draft device invokes require a bound provider and the complete argument list', () => {
+  const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
+  const draft = 'maker:composer-draft:get';
+  const rows = [...companion, draft].map(channel => {
+    const registration = { channel, kind: 'invoke', file: main('maker-ipc/register.ts') };
+    const classification = classify(registration, contract);
+    assert.equal(classification.sub, 'device-link', channel);
+    assert.equal(isDebt(classification), false);
+    assert.notEqual(owner({ ...registration, kind: 'event' }), 'C:device-link');
+    return { ...registration, ...classification };
+  });
+  for (const neighbor of ['maker:companion-cloud:merge', 'maker:composer-draft:list', 'maker:composer-draft:mutate']) {
+    assert.notEqual(owner({ channel: neighbor, file: main('maker-ipc/register.ts') }), 'C:device-link');
+  }
+
+  assert.deepEqual(verifyDeviceInvokes(rows), []);
+  for (const [file, before, after, affected] of [
+    ['main.ts', 'companionControl: {', 'removedControl: {', companion],
+    ['device-link.ts', 'handler(undefined, ...args)', 'handler(undefined)', companion],
+    ['agent/companion-runtime.ts', 'active.transfer(botId, target, options)', 'active.transfer(botId, target)', ['maker:companion-cloud:hand-over']],
+    ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
+  ]) {
+    const issues = verifyDeviceInvokes(rows, source => {
+      const text = fs.readFileSync(new URL(`../../${source}`, import.meta.url), 'utf8');
+      return source === `apps/host/src/${file}` ? text.replace(before, after) : text;
+    });
+    assert.deepEqual(issues.map(issue => issue.slice(7, issue.indexOf(': '))), affected, before);
+  }
 });
 
 test('analytics settings with account reporting effects remain Host work', () => {
@@ -508,6 +552,11 @@ test('real host channel contract resolves every desktopChannel, including Object
   const { constValues } = createConstResolver(program.getTypeChecker());
   const { values, unresolved } = collectContractChannels(program.getSourceFile(file), 'desktopChannel', constValues);
   assert.deepEqual(unresolved, []);
+  for (const channel of ['terminal:list-available-shells', 'terminal:get-default-shell-pref']) {
+    assert.ok(values.includes('invoke:' + channel), channel);
+  }
+  assert.ok(!values.includes('invoke:terminal:set-default-shell-pref'));
+  assert.ok(!values.includes('invoke:auth:initialize'));
   for (const action of ['get-state', 'set-kind', 'set-use-real-profile', 'reset', 'get-health', 'recover',
     'probe-source-read', 'open-extension-store']) {
     assert.ok(values.includes(`invoke:browser-backend:${action}`), `missing browser-backend:${action}`);
@@ -831,6 +880,143 @@ function scanDesktopFixture(body, filename = 'review.ts') {
   const result = scanIpcRegistrations(program, service, sources);
   return { ...result, rows: summarize({ ...result, contract: new Set() }).rows };
 }
+
+test('dynamic event-only registration is unresolved only for methods that could register IPC', () => {
+  const result = scanDesktopFixture(`
+    import type { IpcMain } from 'electron';
+    type Events = Pick<IpcMain, 'on' | 'once'>;
+    interface Local { on(name: string, cb: () => void): void; once(name: string, cb: () => void): void }
+    function install(port: Events & { label: string; id: string }, local: Local,
+      method: keyof Events, info: 'label' | 'id') {
+      local[method]('fixture:local', () => {});
+      port.on('fixture:static', () => {});
+      port[method]('fixture:dynamic-event', () => {});
+      return port[info];
+    }
+  `);
+  assert.deepEqual(result.unresolved.map(({ expression }) => expression), ['port[method]']);
+  assert.match(checkCoverageInvariants(result).join('\n'), /review\.ts:9 port\[method\]/);
+  assert.deepEqual(result.rows.map(debtKey), ['event:fixture:static']);
+});
+
+test('conditional receiver branches carry IPC into direct registrations and structural parameters', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type WebContents } from 'electron';
+    interface Port { on(name: string, cb: () => void): unknown }
+    declare const local: Port, other: Port, flag: boolean, a: WebContents, b: WebContents;
+    function install(port: Port) { port.on('fixture:conditional-event', () => {}); }
+    install(flag ? local : (ipcMain));
+    (flag ? ipcMain : local).on('fixture:direct', () => {});
+    (flag ? a.ipc : b.ipc).on('fixture:window', () => {});
+    const view = flag ? a.ipc : b.ipc;
+    view.on('fixture:window-alias', () => {});
+    (flag ? local : other).on('fixture:local', () => {});
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['event:fixture:conditional-event', 'event:fixture:direct']);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['event:fixture:window', 'event:fixture:window-alias']);
+  assert.throws(() => checkDebtBaseline(result.rows, { channels: [] }), /event:fixture:conditional-event/);
+});
+
+test('opaque conditional forwarding reports the IPC branch but ignores a condition-only reference', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain } from 'electron';
+    declare const flag: boolean, other: unknown;
+    declare function use(port: unknown): void;
+    use(flag ? (flag ? ipcMain : other) : other);
+    use(ipcMain ? true : false);
+  `);
+  assert.deepEqual(result.unresolved.map(({ line, expression }) => [line, expression]), [[5, 'ipcMain']]);
+});
+
+test('conditional IPC survives an object property passed to a destructured parameter', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain } from 'electron';
+    interface Events { on(name: string, cb: () => void): unknown }
+    export function choose(flag: boolean, local: Events) {
+      function install({ events }: { events: Events }) { events.on('fixture:r1-bag', () => {}); }
+      install({ events: flag ? ipcMain : local });
+    }
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.throws(() => checkDebtBaseline(result.rows, { channels: [] }), /event:fixture:r1-bag/);
+});
+
+test('conditional window and local receivers have the same scope through a const alias', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type WebContents } from 'electron';
+    interface Events { on(name: string, cb: () => void): unknown }
+    declare const wc: WebContents, local: Events, flag: boolean;
+    (flag ? wc.ipc : local).on('fixture:direct', () => {});
+    const view = flag ? wc.ipc : local;
+    view.on('fixture:alias', () => {});
+    const mixed = flag ? wc.ipc : ipcMain;
+    mixed.on('fixture:mixed', () => {});
+  `);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['event:fixture:alias', 'event:fixture:direct']);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['event:fixture:mixed']);
+  assert.deepEqual(result.unresolved, []);
+});
+
+test('numeric indices and generic metadata keys on event ports exclude registration methods', () => {
+  const result = scanDesktopFixture(`
+    import type { IpcMain } from 'electron';
+    type Events = Pick<IpcMain, 'on' | 'once'> & { name: string; label: string; [i: number]: string };
+    function read<K extends 'name' | 'label'>(port: Events, i: number, key: K) { return [port[i], port[key]]; }
+    function register<K extends 'on' | 'once'>(port: Events, key: K) { port[key]('fixture:event', () => {}); }
+  `);
+  assert.deepEqual(result.unresolved.map(({ line, expression }) => [line, expression]), [[5, 'port[key]']]);
+});
+
+test('patterned keys are unresolved only when a registration method matches', () => {
+  const result = scanDesktopFixture(`
+    import type { IpcMain } from 'electron';
+    type Events = Pick<IpcMain, 'on' | 'once'> & {
+      [key: \`meta:\${string}\`]: string;
+      [key: Uppercase<string>]: string;
+      [key: \`o\${string}\`]: IpcMain['on'];
+    };
+    function read<Key extends \`meta:\${string}\`>(port: Events, metadata: Key, upper: Uppercase<string>) {
+      return [port[metadata], port[upper]];
+    }
+    function register(port: Events, method: \`o\${string}\`) { port[method]('fixture:event', () => {}); }
+  `);
+  assert.deepEqual(result.unresolved.map(({ expression }) => expression), ['port[method]']);
+});
+
+test('generic patterned keys use their possible instantiations for registration', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type IpcMain } from 'electron';
+    type MetadataPort = Pick<IpcMain, 'on' | 'once'> & { [key: \`meta:\${string}\`]: string };
+    function register<Part extends 'n' | 'nce'>(key: \`o\${Part}\`) {
+      ipcMain[key]('fixture:registered-once', () => {});
+    }
+    register<'nce'>('once');
+    function registerSuffix<Part extends 'o'>(suffix: \`\${Part}n\`) {
+      ipcMain[suffix]('fixture:registered-on', () => {});
+    }
+    function registerMapped<Part extends 'ON' | 'ONCE'>(mapped: Lowercase<Part>) {
+      ipcMain[mapped]('fixture:registered-mapped', () => {});
+    }
+    function readMixed<Part extends 'ON' | 'ONCE'>(port: MetadataPort, mixed: Lowercase<Part> | \`meta:\${string}\`) {
+      return port[mixed];
+    }
+    function readMetadata<Part extends string, Upper extends 'META:ON' | 'META:ONCE'>(
+      port: MetadataPort, metadata: \`meta:\${Part}\`, mapped: Lowercase<Upper>) {
+      return [port[metadata], port[mapped]];
+    }
+  `);
+  assert.deepEqual(result.unresolved.map(({ expression }) => expression), [
+    'ipcMain[key]', 'ipcMain[suffix]', 'ipcMain[mapped]', 'port[mixed]',
+  ]);
+});
+
+test('loading the coverage scanner produces no ambiguous module type warning', () => {
+  const scanner = new URL('../host-channel-coverage.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `await import(${JSON.stringify(scanner)})`], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /MODULE_TYPELESS_PACKAGE_JSON/);
+});
 
 test('proxy call entries incur debt even when the forwarding body stays unchanged', () => {
   const body = `

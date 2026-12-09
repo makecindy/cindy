@@ -885,6 +885,7 @@ export function createInputQueue(deps) {
       }),
       sessionDbAgentKind: id => executor.sessionDbAgentKind(id),
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
+      recordStartupError: (id, message, requestId) => executor.recordStartupError(id, message, requestId),
       discardWorkingDirectoryRecovery: id => executor.discardWorkingDirectoryRecovery(id),
       liveHistory: id => executor.liveHistory(id),
       startPorts: () => executor.startPorts,
@@ -1742,6 +1743,41 @@ export function createInputQueue(deps) {
       restoreOrcaReportQueue: id => command(id, () => {}),
       ensureQueueRestored: id => command(id, () => {}),
       resumeRestoredQueueForStartup: id => !ownerStopping && !closing && profileHold === null && coordinator.resumeRestoredQueueForStartup(id),
+      async resumeStartupScheduledContinuation(id, item, isCurrent, enqueue) {
+        if (!deps.resumeInterruptedScheduleRun) return null;
+        return deps.resumeInterruptedScheduleRun(id, async req => {
+          if (req.sessionId !== id) throw new Error('Interrupted schedule target changed');
+          const stored = req.inheritTargetPlanMode ? await deps.readSession(id) : null;
+          req.signal?.throwIfAborted();
+          if (!isCurrent()) throw new Error('Startup continuation was superseded');
+          const continuation = markManualSchedulerContinuation({
+            ...item,
+            origin: req.origin,
+            createOpts: { ...item.createOpts, ...(stored ? { planMode: stored.planModeEnabled === true } : {}) },
+          });
+          scheduleBridge.trackPrompt(continuation.clientId, req);
+          const removeAccepted = acceptedCallbacks.registerOwned(continuation.clientId, () => req.onAccepted({
+            permissionMode: continuation.createOpts.permissionMode,
+            planMode: continuation.createOpts.planMode,
+          }), req.onAcceptedRollback);
+          try {
+            await enqueue(continuation);
+            return { clientId: continuation.clientId };
+          } catch (error) {
+            removeAccepted();
+            scheduleBridge.releasePrompt(id, continuation.clientId);
+            throw error;
+          }
+        });
+      },
+      async enqueueStartupContinuation(id, item, isCurrent) {
+        try {
+          return await command(id, () => !ownerStopping && !closing && profileHold === null && isCurrent()
+            && coordinator.enqueueStartupInterruptedContinuation(id, item));
+        } catch {
+          return false;
+        }
+      },
       async dispose(canRetryPersistence) {
         const retry = closing ? canRetryPersistence : undefined;
         closing = true;
