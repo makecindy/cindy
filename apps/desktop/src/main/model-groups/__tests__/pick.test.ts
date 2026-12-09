@@ -1454,7 +1454,11 @@ describe('subscription accounts that can go on with credits', () => {
       id, name, source: 'builtin', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
       models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
     }) as unknown as ProviderView;
-    const route = creditRoute('order', [acct('plain'), acct('spent'), { ...acct('shared'), agentDeviceId: 'dev-2' }]);
+    const route = creditRoute('order', [
+      acct('plain'), acct('spent'), { ...acct('shared'), agentDeviceId: 'dev-2' },
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt', agentDeviceId: 'dev-2' },
+    ]);
     const localAccount = vi.fn((_providerId: string, accountId: string) => ({
       available: true, label: `${accountId}@example.com`, credits: accountId === 'spent',
     }));
@@ -1464,6 +1468,8 @@ describe('subscription accounts that can go on with credits', () => {
       agents: () => ['codex'],
       harnessInstalled: async () => true,
       localAccount,
+      localSubscriptionQuota: (view, accountId) => ({ credits: view.id === 'openai' && accountId === undefined }),
+      locations: async () => ({ locations: [] }),
       quotaWindows: async () => new Map([
         [modelGroupQuotaKey(undefined, 'openai', 'plain'), [{ usedPercent: 100, resetAtMs: NOW + HOUR, windowMs: WEEK }]],
         [modelGroupQuotaKey(undefined, 'openai', 'spent'), [{ usedPercent: 100, resetAtMs: NOW + 90 * HOUR, windowMs: WEEK }]],
@@ -1472,9 +1478,10 @@ describe('subscription accounts that can go on with credits', () => {
       now: () => NOW,
     });
     const facts = await resolver.candidateFacts(route);
-    expect(facts.map((item) => item.credits ?? false)).toEqual([false, true, false]);
+    expect(facts.map((item) => item.credits ?? false)).toEqual([false, true, false, true, false]);
     expect(localAccount).not.toHaveBeenCalledWith('openai', 'shared', expect.anything(), expect.anything());
 
+    route.candidates[3].off = true;
     const result = await resolver.resolve({ selection: { type: 'route', id: 'rc' }, dryRun: true });
     expect(result).toMatchObject({
       outcome: 'routed', why: 'creditsFallback', sourceName: 'OpenAI · spent@example.com',

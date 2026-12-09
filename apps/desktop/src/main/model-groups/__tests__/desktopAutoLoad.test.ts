@@ -239,6 +239,27 @@ afterEach(() => {
   desktopModelGroupRuntime.dispose();
 });
 
+it('goes on with credits that the local Codex usage shows once every source is out of quota', async () => {
+  const now = Date.now();
+  host.route = { ...route, strategy: 'order' };
+  const spent = (providerId: string, resetInMs: number, credits: number | null): MenubarSubscriptionInput => ({
+    kind: 'subscription', id: providerId, providerId,
+    family: 'codex', brand: 'Codex', logoSvg: '', account: null, plan: null,
+    windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + resetInMs, windowMinutes: 10_080 }],
+    credits, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+  });
+  const setQuota = (inputs: MenubarSubscriptionInput[]) => {
+    host.quotaSources = inputs;
+  };
+  const request = { selection: { type: 'route', id: route.id }, dryRun: true } as const;
+
+  setQuota([spent(sources[0], 86_400_000, 32_884.07), spent(sources[1], 3_600_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'creditsFallback' });
+
+  setQuota([spent(sources[0], 86_400_000, 0), spent(sources[1], 3_600_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
+});
+
 it.each([
   ['bailian-personal', 'routing'], ['bailian-personal', 'display'],
   ['qianfan-personal', 'routing'], ['qianfan-personal', 'display'],
@@ -324,6 +345,11 @@ it('marks only local subscription accounts that still have credits, never a merg
   };
   const facts = await resolver.candidateFacts(host.route);
   expect(facts.map((fact) => fact.credits ?? false)).toEqual([false, true, false]);
+
+  const whole = { ...route, id: 'whole-provider-credits', candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6' }] };
+  expect((await resolver.candidateFacts(whole))[0].credits).toBe(true);
+  host.creditAccounts = new Set(['openai:paid']);
+  expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
 });
 
 it('skips cooling flat local accounts and treats credits-only custom-route pools as limited', async () => {

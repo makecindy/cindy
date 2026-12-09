@@ -75,6 +75,12 @@ export interface ModelGroupPoolQuotaFact {
   payAsYouGo?: boolean;
 }
 
+export interface ModelGroupLocalSubscriptionQuota {
+  credits: boolean;
+  windows?: readonly ModelGroupTraceQuota[];
+  available?: boolean;
+}
+
 export interface ModelGroupResolverDeps {
   billingUnavailable?(providerId: string): boolean;
   config(): ModelGroupsConfig;
@@ -114,6 +120,12 @@ export interface ModelGroupResolverDeps {
     options?: { mode?: 'cached' | 'budget' | 'wait' },
   ): boolean | LocalPluginEngineProbeResult | Promise<boolean | LocalPluginEngineProbeResult>;
   localCandidateAvailable?(view: ProviderView, agent: AgentKind, model: string): boolean;
+  localSubscriptionQuota?(
+    view: ProviderView,
+    accountId: string | undefined,
+    now: number,
+    quota: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
+  ): ModelGroupLocalSubscriptionQuota | null | Promise<ModelGroupLocalSubscriptionQuota | null>;
   innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupCandidate['agentKind'] }): Promise<ModelGroupInnerQuota | null>;
   locations?(): Promise<{ locations: readonly { agentDeviceId: string }[] }>;
   remoteViews?(agentDeviceId: string): Promise<{ views: ProviderView[]; stale: boolean }>;
@@ -533,7 +545,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         : useSshCodex
           ? !!sshCodex && isPluginModelPickerRouteAvailable(exact, sshCodex, ['codex'])
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
-      const available = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
+      const structurallyAvailable = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
       const baseSourceName = view?.name ?? candidate.providerId;
       const sourceName = accountFact?.label
         ? formatProviderAccountLabel(view ?? { id: candidate.providerId, name: baseSourceName }, accountFact.label)
@@ -548,7 +560,11 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const sourceRunning = candidate.accountId
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
-      const effectiveWindows = poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null);
+      const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
+        ? await deps.localSubscriptionQuota?.(view, candidate.accountId, now, quota)
+        : null;
+      const available = structurallyAvailable && subscriptionQuota?.available !== false;
+      const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
       return {
         available,
         ...(() => {
@@ -570,7 +586,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        ...(accountFact?.credits === true && !payAsYouGo ? { credits: true as const } : {}),
+        ...(!payAsYouGo && !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true)
+          ? { credits: true as const }
+          : {}),
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
         ...(needsPrice
           ? { price: agentDeviceId ? remoteListedPrice(view, model) : listedPrice(view, agent, model, pricing) }
