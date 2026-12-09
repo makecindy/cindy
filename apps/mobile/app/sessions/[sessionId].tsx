@@ -5096,6 +5096,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, []);
 
   const syncedComposerDraft = useSyncedComposerDraft({
+    localDeviceId: auth.deviceId ?? undefined,
     deviceId: deviceId || undefined,
     sessionKey: sessionId || undefined,
     invoke,

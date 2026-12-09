@@ -929,7 +929,7 @@ describe('useSyncedComposerDraft', () => {
     expect(text).toBe('');
   });
 
-  function mountSentDraftRace() {
+  function mountSentDraftRace(localDeviceId = 'mobile') {
     const deviceId = 'mac-mini';
     const sessionKey = 'sess-clear-race';
     let text = 'already sent';
@@ -954,17 +954,19 @@ describe('useSyncedComposerDraft', () => {
     });
     const hook = mountHook({
       deviceId, sessionKey, invoke: invoke as unknown as RemoteInvoke, connected: true,
+      ...(localDeviceId ? { localDeviceId } : {}),
       getCurrentText: () => text, getCurrentAttachments: () => [],
       onApplyRemoteText: (next) => { text = next; },
       onApplyRemoteAttachments: () => undefined,
       onRemoteCleared: () => { text = ''; },
     });
-    const push = (revision: number, value: string | null) => act(() => {
+    const push = (revision: number, value: string | null, sourceDeviceId: string | null = localDeviceId) => act(() => {
       emitPush(deviceId, {
         sessionKey, op: value === null ? 'clear' : 'setText',
         draft: value === null ? null : draft(revision, value),
         revision, updatedAt: revision * 1000,
         ...(value === null ? { clearedAt: revision * 1000 } : {}),
+        ...(sourceDeviceId ? { sourceDeviceId } : {}),
       });
     });
     return {
@@ -1042,6 +1044,199 @@ describe('useSyncedComposerDraft', () => {
         op: 'setText', sessionKey: race.sessionKey, baseRevision: 3, text: 'typed after sending',
       })]],
     ]);
+  });
+
+  it('applies the sent clear conflict receipt after a peer clear even without a draft push', async () => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.push(2, null, 'peer');
+    expect(race.text()).toBe('');
+
+    await race.resolve({
+      applied: false,
+      revision: 3,
+      draft: race.draft(3, 'draft typed on peer'),
+    });
+
+    expect.soft(race.text()).toBe('draft typed on peer');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'draft typed on peer',
+      revision: 3,
+    });
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
+  });
+
+  it('preserves new local typing across both a peer clear and its own sent clear push', async () => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('NEXT');
+
+    race.push(2, null, 'peer');
+    expect(race.text()).toBe('NEXT');
+    race.push(3, null);
+    expect.soft(race.text()).toBe('NEXT');
+    await race.resolve({ applied: true, revision: 3, draft: null, clearedAt: 3000 });
+    expect.soft(race.text()).toBe('NEXT');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const mutations = race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    expect(mutations).toEqual([
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        sessionKey: race.sessionKey, op: 'clear', baseRevision: 1,
+      })]],
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        sessionKey: race.sessionKey, op: 'setText', text: 'NEXT', baseRevision: 3,
+      })]],
+    ]);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'NEXT', revision: 4,
+    });
+  });
+
+  it.each(['before', 'after'] as const)('resumes dirty text when a clear push arrives %s the timeout of its debounced sync dependency', async order => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('NEXT');
+    const mutations = () => race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(mutations()).toHaveLength(1);
+
+    if (order === 'before') race.push(2, null);
+    await race.reject();
+    if (order === 'after') {
+      expect(mutations()).toHaveLength(1);
+      expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+        text: 'NEXT', dirtyText: true, pendingClear: expect.objectContaining({ baseRevision: 1 }),
+      });
+
+      race.push(2, null);
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(race.text()).toBe('NEXT');
+    expect(mutations()).toEqual([
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        sessionKey: race.sessionKey, op: 'clear', baseRevision: 1,
+      })]],
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        sessionKey: race.sessionKey, op: 'setText', text: 'NEXT', baseRevision: 2,
+      })]],
+    ]);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'NEXT', revision: 4,
+    });
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
+  });
+
+  it.each(['conflict', 'timeout'] as const)('does not redirect pending clear recovery into another task on %s after a peer clear', async outcome => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('NEXT');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    race.push(2, null, 'peer');
+    expect(race.text()).toBe('NEXT');
+
+    race.hook.rerender({ sessionKey: 'sess-other' });
+    await act(async () => { await Promise.resolve(); });
+    expect(race.text()).toBe('other task draft');
+    if (outcome === 'timeout') {
+      await race.reject();
+    } else {
+      await race.resolve({
+        applied: false,
+        revision: 3,
+        draft: race.draft(3, 'draft typed on peer'),
+      });
+    }
+    race.push(3, null);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect(race.text()).toBe('other task draft');
+    expect(readSyncedComposerDraftSync(race.deviceId, 'sess-other')).toMatchObject({
+      text: 'other task draft', revision: 1,
+    });
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'NEXT', dirtyText: true,
+    });
+    const mutations = race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    expect(mutations).toEqual([
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        sessionKey: race.sessionKey, op: 'clear', baseRevision: 1,
+      })]],
+    ]);
+  });
+
+  it.each(['peer', null])('waits for its own clear rather than source %s after the clear RPC times out', async sourceDeviceId => {
+    const race = mountSentDraftRace('mobile');
+    await race.beginClear();
+    race.type('NEXT');
+    const mutations = () => race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(mutations()).toHaveLength(1);
+    race.push(2, null, sourceDeviceId);
+    await race.reject();
+    expect(mutations()).toHaveLength(1);
+    expect(race.text()).toBe('NEXT');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'NEXT', dirtyText: true, pendingClear: expect.objectContaining({ baseRevision: 1 }),
+    });
+
+    race.push(3, null, 'mobile');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(race.text()).toBe('NEXT');
+    expect(mutations()).toEqual([
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        sessionKey: race.sessionKey, op: 'clear', baseRevision: 1,
+      })]],
+      [race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+        sessionKey: race.sessionKey, op: 'setText', text: 'NEXT', baseRevision: 3,
+      })]],
+    ]);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'NEXT', revision: 4,
+    });
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
+  });
+
+  it('requires a real clear receipt when retry timeouts make same-device clear pushes ambiguous', async () => {
+    const race = mountSentDraftRace('mobile');
+    await race.beginClear();
+    const mutations = () => race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+    await race.reject();
+    expect(mutations()).toHaveLength(1);
+    race.type('NEXT');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(mutations()).toHaveLength(2);
+    expect(mutations()[1]).toEqual(mutations()[0]);
+
+    race.push(2, null, 'mobile');
+    await race.reject();
+    expect(mutations()).toHaveLength(2);
+    expect(race.text()).toBe('NEXT');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'NEXT', dirtyText: true, pendingClear: expect.objectContaining({ baseRevision: 1 }),
+    });
+
+    race.push(3, null, 'mobile');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(mutations()).toHaveLength(2);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeDefined();
+
+    act(() => race.hook.current.flushPendingText());
+    expect(mutations()).toHaveLength(3);
+    expect(mutations()[2]).toEqual(mutations()[0]);
+    await race.resolve({ applied: false, revision: 3, draft: null, clearedAt: 3000 });
+    expect(race.text()).toBe('NEXT');
+    expect(mutations()).toHaveLength(4);
+    expect(mutations()[3]).toEqual([race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+      sessionKey: race.sessionKey, op: 'setText', text: 'NEXT', baseRevision: 3,
+    })]]);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'NEXT', revision: 4,
+    });
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
   });
 
   it.each(['push-first', 'ack-first'] as const)('keeps the second sent clear pending when the superseded clear resolves %s', async order => {
