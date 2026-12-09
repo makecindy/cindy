@@ -1,6 +1,7 @@
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import type { InterruptedAwaitingAnswer } from '../shared/interruptedTurn';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
@@ -663,6 +664,42 @@ const fanOutDbSlimmingStartupProgress = createIpcFanOut(
 const fanOutDbMigrationStartupProgress = createIpcFanOut(
   DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL,
 );
+const startHostMigration: import('../shared/localDbMigration').ObserveHostMigration = receive => {
+  const id = crypto.randomUUID();
+  let seq = -1;
+  let closed = false;
+  const off = fanOutDbMigrationStartupProgress((data, subscription) => {
+    const frame = data as import('../shared/localDbMigration').MigrationFrame;
+    if (closed || id !== subscription || !Number.isSafeInteger(frame.seq) || frame.seq <= seq) return;
+    seq = frame.seq;
+    closed = frame.done || !!frame.unavailable;
+    receive(frame);
+  });
+  void ipcRenderer.invoke('local-db:migration:startup-progress', id).catch(() => {
+    if (!closed) receive({ seq: ++seq, done: false, unavailable: true, progress: null });
+    closed = true;
+  });
+  return () => {
+    closed = true;
+    off();
+    void ipcRenderer.invoke('local-db:migration:startup-progress', id, true).catch(() => {});
+  };
+};
+
+const migrationListeners = new Set<Parameters<typeof startHostMigration>[0]>();
+let stopHostMigration: (() => void) | undefined;
+function observeHostMigration(receive: Parameters<typeof startHostMigration>[0], renew = true) {
+  migrationListeners.add(receive);
+  if (renew || !stopHostMigration) {
+    stopHostMigration?.();
+    stopHostMigration = startHostMigration(frame => { for (const listener of migrationListeners) listener(frame); });
+  }
+  return () => {
+    migrationListeners.delete(receive);
+    if (!migrationListeners.size) { stopHostMigration?.(); stopHostMigration = undefined; }
+  };
+}
+
 const fanOutUpdateChannelSettings = createIpcFanOut('update-channel-settings');
 const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
@@ -1836,9 +1873,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:reusable-accounts', id),
     reuseAccount: (id: string, request: import('../shared/pluginAccountReuse').GhostAccountReuseAction): Promise<import('../shared/pluginAccountReuse').GhostAccountReuseResult> =>
       ipcRenderer.invoke('ghosts:reuse-account', id, request),
-    handoffList: (id: string): Promise<import('../shared/ghost').GhostHandoffFile[]> =>
-      ipcRenderer.invoke('ghosts:handoff-list', id),
-    handoffFolder: (id: string): Promise<string | null> => ipcRenderer.invoke('ghosts:handoff-folder', id),
+    handoffList: (id: string, withSource?: true | string) => ipcRenderer.invoke('ghosts:handoff-list', id, withSource),
+    handoffFolder: (id: string, source?: string, open?: true): Promise<string | null> =>
+      ipcRenderer.invoke('ghosts:handoff-folder', id, source, open),
     handoffDelete: (id: string, ref: string): Promise<{ existed: boolean }> =>
       ipcRenderer.invoke('ghosts:handoff-delete', id, ref),
     libraryPickLocation: (
@@ -6337,6 +6374,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         }),
     },
     migration: {
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) ? { observeHost: observeHostMigration } : {}),
       getStartupProgress: (): Promise<
         import('../shared/localDbMigration').DbMigrationStartupProgress | null
       > => ipcRenderer.invoke('local-db:migration:startup-progress'),
@@ -6345,7 +6383,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
           progress: import('../shared/localDbMigration').DbMigrationStartupProgress | null,
         ) => void,
       ): (() => void) =>
-        fanOutDbMigrationStartupProgress((progress) => {
+        process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+          ? observeHostMigration(frame => callback(frame.progress), false)
+          : fanOutDbMigrationStartupProgress((progress, subscription) => {
+          if (subscription !== undefined) return;
           callback(
             progress as import('../shared/localDbMigration').DbMigrationStartupProgress | null,
           );
@@ -6375,6 +6416,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
       interruptedPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:interrupted-pending'),
+      interruptedAwaitingAnswer: (): Promise<InterruptedAwaitingAnswer[]> =>
+        ipcRenderer.invoke('local-db:sessions:interrupted-awaiting-answer'),
       interruptedResumeCandidates: (): Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       > => ipcRenderer.invoke('local-db:sessions:interrupted-resume-candidates'),

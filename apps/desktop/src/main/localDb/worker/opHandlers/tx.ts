@@ -1,3 +1,6 @@
+import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
+import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
+import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
 import { createHash } from 'node:crypto';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
 import { planMessageDelete } from './messageDeletePlan.js';
@@ -158,6 +161,8 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return messageInsert(db, txArgs);
     case 'message.updateContent':
       return messageUpdateContent(db, txArgs);
+    case 'reviewStart.receipt':
+      return runReviewStartTransaction(db, txArgs, messageLeaseMutate, REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken, readReviewRunOwner);
     case 'message.leaseMutate':
       return messageLeaseMutate(db, txArgs);
     case 'message.rewindUserAfterClear':

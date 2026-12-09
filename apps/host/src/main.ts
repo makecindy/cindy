@@ -1,5 +1,6 @@
 import './boot-env.js';
 import './boot-settings.js';
+import { createMigrationProgress } from './assembly/migration-progress.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
@@ -376,6 +377,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.js';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
@@ -1225,6 +1227,8 @@ let makerMemory: ReturnType<typeof createHostMemoryManager> | null = null;
 const memoryReceipts = createHostMemoryReceipts();
 let account: { authenticated: boolean; realm: string | null; error?: string } = { authenticated: false, realm: null };
 
+const migrationProgress = createMigrationProgress();
+
 async function ensureRuntime(ownerId: string): Promise<void> {
   if (activeOwner !== null) {
     if (activeOwner === ownerId) return;
@@ -1282,7 +1286,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   configureHostOwner({ userDataDir: dataDir, ownerId });
   observeSkillProjectionBoundary(ownerId);
-  const opened = await openOwnerDatabase({
+  const openDb = () => openOwnerDatabase({
     userDataDir: dataDir,
     ownerId,
     isPackaged: false,
@@ -1290,6 +1294,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim()
       || layout.sqliteVecPath,
   });
+  const { realm } = account;
+  const generation = getActiveDataOwnerPushStamp().ownerGeneration;
+  const current = () => !authClosed && !shuttingDown && account.authenticated && account.realm === realm && accountUser?.id === ownerId
+    && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
+  const opened = !startupSettled && realm && current()
+    ? await migrationProgress.open({ owner: ownerId, realm, generation }, current, openDb) : await openDb();
   const client = createDbClientForHandle({
     db: opened.db,
     drizzle: opened.drizzle,
@@ -2488,6 +2498,8 @@ const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
   agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
+  profileHoldGeneration: inputQueue.profileHoldGeneration,
+  workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
   getGroupChatService: () => groupEntry?.agentTools,
   listScheduleGroupRooms: async () => await groupEntry?.listScheduleGroupRooms() ?? [],
   resolvePluginSkillProjection: () => {
@@ -2750,6 +2762,7 @@ const declareStartupResume = (): void => {
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  migrationProgress.finish();
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
@@ -3652,6 +3665,7 @@ const hostRelaunchActivity = createHostRelaunchActivity({
 });
 
 const serverDeps = {
+  migrationProgress, isStartupSettled: () => startupSettled,
   runtimePluginSettings,
   relaunchActivity: hostRelaunchActivity,
   pluginChromium: () => chromiumReadiness,
@@ -5754,6 +5768,7 @@ server.listen(PORT, '127.0.0.1', () => {
     console.error('cindy-host initialization failed:', runtime.detail);
   }).finally(() => {
     startupSettled = true;
+    migrationProgress.finish();
   });
 });
 

@@ -6592,6 +6592,7 @@
         "description": "一个 Agent 专用的独立浏览器，与你日常的 Chrome 互不影响",
         "toggleAria": "切换浏览器自动化",
         "toggleHint": "此项目的浏览器设置在该项目的 Agent 会话启动或重启时生效。",
+        "userDefaultScopeHint": "这里修改的是本机默认值。要修改远程项目的设置，请到项目所在的电脑打开设置。",
         "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他 Agent 在下次启动或重启时采用浏览器默认值。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关浏览器自动化。",
         "detected": "已检测到 {{browser}}",

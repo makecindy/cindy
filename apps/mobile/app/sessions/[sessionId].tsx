@@ -6259,9 +6259,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       settlingItemsForRender,
     ],
   );
+  const confirmedViewUserClientIds = historyView.snapshot.ready ? confirmedUserClientIds : undefined;
   const messageListItems = useMemo(
-    () => mergePendingSendItems(timelineItems, pendingSendItems, optimisticClientIds),
-    [timelineItems, pendingSendItems, optimisticClientIds],
+    () => mergePendingSendItems(timelineItems, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds),
+    [timelineItems, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds],
   );
   const preparingActivityPhase = useSyncExternalStore(
     remoteSessionStore.subscribe,

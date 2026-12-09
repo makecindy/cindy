@@ -23,7 +23,7 @@ import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import * as store from '../../../desktop/src/main/worktree/worktreeStore.js';
 import { createHostScheduler } from '../agent/scheduler.js';
 import { createHostToolService } from '../agent/host-tools.js';
-import { createHostWorkingDirectory } from '../agent/working-directory.js';
+import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from '../agent/working-directory.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
@@ -163,10 +163,17 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
       profileHoldGeneration: () => holdGen,
     });
 
+  const workingDirectory = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [f.worktreePath],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: ensureReady,
+    log: { debug() {}, info() {}, warn() {} },
+  });
   const enqueuedPrompts: Array<{ sessionId: string; prompt: string }> = [];
   const hostScheduler = createHostScheduler({
     readyWaitMs: 50,
     profileHold: () => (held ? 'desktop-active' : null),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
     listProviders: async () => [],
     agents: () => ['claude-code'],
     bootstrapSession: async () => {
@@ -286,13 +293,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
   assert.equal(hib1.restorable, true);
   assert.equal(fs.existsSync(f.worktreePath), false);
 
-  const wd = createHostWorkingDirectory({
-    readBoundWorkingDir: async () => [f.worktreePath],
-    listActiveSessions: () => [],
-    restoreManagedWorktree: ensureReady,
-    log: { debug() {}, info() {}, warn() {} },
-  });
-  const readyForSend = await wd.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
+  const readyForSend = await workingDirectory.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
   assert.equal(readyForSend, true);
   assert.equal(fs.readFileSync(path.join(f.worktreePath, 'uncommitted.txt'), 'utf8'), 'host-dirty-payload\n');
   assert.equal(f.git(f.worktreePath, 'symbolic-ref', '--short', 'HEAD'), f.branch);
@@ -382,7 +383,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
   const abandonedRecord = await readRecycleRecord(f.worktreePath, 'target-host');
   assert.ok(abandonedRecord);
   await writeRecycleRecord({ ...abandonedRecord, phase: 'restoring', directoryIdentity: null });
-  const resumedAfterCrash = await wd.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
+  const resumedAfterCrash = await workingDirectory.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
   assert.equal(resumedAfterCrash, true);
   assert.equal(fs.readFileSync(path.join(f.worktreePath, 'uncommitted.txt'), 'utf8'), 'host-dirty-payload\n');
 });

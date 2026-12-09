@@ -269,6 +269,7 @@ export interface PreRunHookRunResult {
   automationHost?: PluginAutomationHostCheck;
   checkSucceeded?: true;
   nextCheckAt?: number;
+  persistentBackoffUntil?: number;
   transientQuiet?: true;
   prCheckDiagnosis?: unknown;
   status: PreRunHookRunStatus;

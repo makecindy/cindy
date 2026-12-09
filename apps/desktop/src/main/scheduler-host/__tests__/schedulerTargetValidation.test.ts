@@ -69,6 +69,7 @@ async function fixture() {
       promptRunner: { fire, attachScheduler: () => {}, validateModelSelection: async () => {} },
       scriptRunner: { fire, attachScheduler: () => {} } }),
     isPassive: () => true, dialogueWorkspaceRoots: () => [], onStarted: () => {},
+    runInBackground: <T>(work: () => T) => work(),
     projectAutomations: false, beforeReset: async () => {},
     modelGroupExists: (id: string) => groups.has(id),
   } as unknown as SchedulerHostRuntime<SchedulerHostStartDeps>;
