@@ -40,7 +40,7 @@ import { createLogger } from '../logger.js';
 import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { assertSharedTaskPluginPageInvoke } from '../device-link/sharedTaskDispatch.js';
-import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { getRemoteLinkCloseEpoch, onRemoteLinkClosed, remoteInvoke } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { McpAppsHost, appServerRevision, validateComposerAttachment, type McpAppsHostDeps } from './host.js';
@@ -427,6 +427,7 @@ export function registerMcpAppsIpc(
               } } : {}) });
           },
           shared ? undefined : parseMcpAppCindyLink,
+          readDeviceLinkModelSelectionOrigin() === 'owner',
         );
       };
       if (remote || !raw || typeof raw !== 'object') return await dispatch();
