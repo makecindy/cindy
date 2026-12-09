@@ -97,14 +97,13 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
     }
     if (parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
     if (ports.isSharedTaskActive(sessionId)) return false;
-    if (await ports.goalOwnsProbe(sessionId).catch(() => false)) return false;
     if (row.orcaRole === 'worker') return false;
     if (row.source === 'bot') {
       const isShadowed = ports.companionShadow();
       if (!isShadowed) return false;
       if (!isStartupResumableBotSession(await ports.readCompanion(sessionId, isShadowed))) return false;
     }
-    return true;
+    return !(await ports.goalOwnsProbe(sessionId).catch(() => true));
   };
 
   const settle = (accepted: boolean, isCurrentBatch: () => boolean): StartupResumeOutcome => {
@@ -192,9 +191,14 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
       const scope = ports.scope();
       const isCurrent = () => coordinator !== null && ports.coordinator() === coordinator
         && scope === ports.scope() && isCurrentBatch() && !ports.isBoundaryPending();
-      if (!isCurrent()) return false;
+      if (!coordinator || !isCurrent()) return 'superseded';
       await ports.ensureQueueRestored(sessionId);
-      return isCurrent() && await ports.releaseRestored(sessionId);
+      if (!isCurrent()) return 'superseded';
+      const generation = coordinator.getGeneration(sessionId);
+      const canRelease = await eligible(sessionId);
+      if (!isCurrent() || coordinator.getGeneration(sessionId) !== generation) return 'superseded';
+      if (!canRelease) return 'ineligible';
+      return await ports.releaseRestored(sessionId) ? 'released' : 'refused';
     },
   };
 }

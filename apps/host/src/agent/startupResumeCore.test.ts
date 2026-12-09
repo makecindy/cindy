@@ -194,7 +194,7 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     },
     async releaseRestored(sessionId) {
       calls.released.push(sessionId);
-      return control.released;
+      return control.released ? 'released' : 'refused';
     },
   };
   return { dispatcher, calls, control };

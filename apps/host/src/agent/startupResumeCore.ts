@@ -17,6 +17,7 @@ import {
 
 export type StartupResumeSummary = StartupInterruptedAutoResumeSummary;
 export type StartupResumeOutcome = 'accepted' | 'rejected' | 'superseded';
+export type StartupRestoredReleaseOutcome = 'released' | 'refused' | 'ineligible' | 'superseded';
 export interface StartupResumeReceipt { kind: 'queued' | 'waiting'; id: string }
 export interface StartupResumeCandidate { sessionId: string; interruptedAt: number; activity: string | null }
 
@@ -29,7 +30,7 @@ export interface StartupResumeDispatcher {
     sessionId: string, itemId: string, isCurrent: () => boolean, onAbandoned?: () => void,
   ): Promise<StartupResumeOutcome>;
   park(sessionId: string, itemId: string, isCurrent: () => boolean): Promise<StartupResumeOutcome>;
-  releaseRestored(sessionId: string, isCurrent: () => boolean): Promise<boolean>;
+  releaseRestored(sessionId: string, isCurrent: () => boolean): Promise<StartupRestoredReleaseOutcome>;
 }
 
 export const STARTUP_RESUME_SUMMARY_WAIT_MS = 25_000;
@@ -76,7 +77,7 @@ interface Batch {
   readonly covered: Map<string, string>;
   readonly unknown: Set<string>;
   readonly itemIds: Map<string, string>;
-  readonly restored: string[];
+  readonly restored: Set<string>;
   readonly reconciledUnknown: Set<string>;
   readonly rechecks: Map<string, unknown>;
   readonly failures: Map<string, number>;
@@ -171,9 +172,16 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     try {
       while (await writable(b)) {
         const generation = ports.holdGeneration();
-        const released = await dispatcher!.releaseRestored(sessionId, () => isCurrent(b)
+        const outcome = await dispatcher!.releaseRestored(sessionId, () => isCurrent(b)
           && !ports.isHeld() && ports.holdGeneration() === generation);
-        if (released || ports.holdGeneration() === generation) return;
+        if (outcome === 'superseded' && ports.holdGeneration() !== generation) continue;
+        if (isCurrent(b) && (outcome === 'ineligible' || outcome === 'superseded')) {
+          b.covered.delete(sessionId);
+          b.kinds.delete(sessionId);
+          b.restored.delete(sessionId);
+          markers.release(sessionId);
+        }
+        return;
       }
     } catch (error) {
       ports.log('startup resume restored release failed', { sessionId, error: errorText(error) });
@@ -262,13 +270,13 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
           b.covered.set(row.sessionId, receipt.id);
           b.kinds.set(row.sessionId, receipt.kind === 'queued' ? 'online' : 'offline');
           if (receipt.kind === 'queued') {
-            b.restored.push(row.sessionId);
+            b.restored.add(row.sessionId);
             await release(b, row.sessionId);
           }
         }
       } catch (error) {
         b.kinds.set(row.sessionId, 'online');
-        b.restored.push(row.sessionId);
+        b.restored.add(row.sessionId);
         b.reconciledUnknown.add(row.sessionId);
         b.failures.set(row.sessionId, 1);
         markUnknown(b, row.sessionId);
@@ -279,7 +287,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
   };
 
   const restoreMarkers = async (b: Batch) => {
-    markers.decide(b.scope, b.restored);
+    markers.decide(b.scope, [...b.restored]);
     for (const sessionId of b.restored) {
       let startedAt: number | null = null;
       try {
@@ -364,7 +372,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     cancel();
     const b: Batch = {
       scope: ports.scope(), db: ports.db(), deciding: true, runner: null,
-      kinds: new Map(), covered: new Map(), unknown: new Set(), itemIds: new Map(), restored: [],
+      kinds: new Map(), covered: new Map(), unknown: new Set(), itemIds: new Map(), restored: new Set(),
       reconciledUnknown: new Set(), rechecks: new Map(), failures: new Map(), abandoned: new Set(),
       waiters: [], summary: Promise.resolve(NONE),
     };
