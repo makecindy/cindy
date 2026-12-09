@@ -58,8 +58,10 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
           let nextStatus: ByokStatus = { state: 'idle', providers: [] };
           let expiry = Infinity;
           let nextProviders: ProviderView[] = [];
+          let snapshotRead = false;
           try {
             const raw = await store.readSnapshot(key);
+            snapshotRead = true;
             if (raw !== null) {
               const saved = parseByokCache(owner, raw, now);
               if (!saved) throw new Error();
@@ -77,7 +79,7 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
             nextStatus = { state: 'failed', providers: [] };
           }
           if (original === version) {
-            if (nextStatus.state === 'failed') {
+            if (!snapshotRead) {
               retryAt = now() + delay;
               delay = Math.min(delay * 2, 60000);
             } else delay = 5000;
@@ -96,7 +98,7 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
     },
     async getDisplayProviders(onUnavailable?: () => void) {
       const fresh = await ready();
-      if (status.state === 'failed') onUnavailable?.();
+      if (Number.isFinite(retryAt)) onUnavailable?.();
       return fresh ? structuredClone(providers) : [];
     },
     async sync() {

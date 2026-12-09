@@ -49,6 +49,21 @@ let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
 let recoveryAttempt = 0;
 let recoveryOwners = 0;
 let byokRetryAt = 0;
+let recoveringOwner: DataOwnerGeneration | undefined;
+
+function mayRecover(owner: DataOwnerGeneration): boolean {
+  return recoveryOwners > 0 && isDataOwnerGenerationCurrent(owner) && document.visibilityState === 'visible';
+}
+
+async function recover(owner: DataOwnerGeneration): Promise<void> {
+  if (recoveringOwner === owner || !mayRecover(owner)) return;
+  recoveringOwner = owner;
+  try {
+    await refreshSnapshot(true);
+  } finally {
+    if (recoveringOwner === owner) recoveringOwner = undefined;
+  }
+}
 
 function cancelRecovery(): void {
   clearTimeout(recoveryTimer);
@@ -64,7 +79,7 @@ function scheduleRecovery(owner: DataOwnerGeneration, network: boolean): void {
     recoveryTimer = undefined;
     if (!isDataOwnerGenerationCurrent(owner) || document.visibilityState !== 'visible') return;
     recoveryAttempt += 1;
-    void refreshSnapshot();
+    void recover(owner);
   }, delays[recoveryAttempt]);
 }
 
@@ -72,7 +87,7 @@ function scheduleByokRecovery(owner: DataOwnerGeneration): void {
   if (recoveryTimer !== undefined || !recoveryOwners || document.visibilityState !== 'visible') return;
   recoveryTimer = setTimeout(() => {
     recoveryTimer = undefined;
-    if (isDataOwnerGenerationCurrent(owner) && document.visibilityState === 'visible') void refreshSnapshot();
+    void recover(owner);
   }, Math.max(0, byokRetryAt - Date.now()));
 }
 
@@ -117,13 +132,17 @@ export function startLocalCatalogRecovery(): () => void {
   const retry = (): void => {
     if (document.visibilityState !== 'visible') return;
     const owner = getDataOwnerGeneration();
+    if (recoveringOwner === owner) return;
     const snapshot = getCachedProvidersSnapshot();
     if (snapshot?.byokReadUnavailable && snapshot.ownerGeneration === owner.generation) {
       scheduleByokRecovery(owner);
       return;
     }
     if (getLocalCatalogFailure() || (owner.dataOwnerId && (!snapshot
-      || snapshot.ownerGeneration !== owner.generation || hasUnavailableSubscription(snapshot)))) void refreshLocalCatalogSnapshot();
+      || snapshot.ownerGeneration !== owner.generation || hasUnavailableSubscription(snapshot)))) {
+      recoveryAttempt = 0;
+      void recover(owner);
+    }
   };
   const onVisible = (): void => {
     if (document.visibilityState === 'visible') retry();
@@ -153,7 +172,7 @@ export async function refreshLocalCatalogSnapshot(): Promise<boolean> {
   return refreshSnapshot();
 }
 
-async function refreshSnapshot(): Promise<boolean> {
+async function refreshSnapshot(automatic = false): Promise<boolean> {
   cancelRecovery();
   const owner = getDataOwnerGeneration();
   if (owner !== refreshOwner) {
@@ -165,7 +184,7 @@ async function refreshSnapshot(): Promise<boolean> {
   const capabilitiesGeneration = beginLocalCapabilitiesRefresh();
 
   return scheduleRefresh(async () => {
-    if (generation !== refreshGeneration) return false;
+    if (generation !== refreshGeneration || (automatic && !mayRecover(owner))) return false;
     try {
       const results = await Promise.allSettled([
         loadProvidersSnapshot(),
