@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
@@ -19,7 +20,7 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 93673250eb80b5e20a41d579ab15248d239376aa
+verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -31,6 +32,10 @@ verifiedRevision: 93673250eb80b5e20a41d579ab15248d239376aa
 ## 恢复已归档任务的 worktree
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果提示无法核实其他任务是否仍在使用此 worktree，恢复会暂停，归档时保存的草稿仍在快照中。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+
+## 回到之前的一轮提问
+
+在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
 
 ## 查看消息从哪里发出
 
