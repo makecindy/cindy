@@ -6122,6 +6122,10 @@ function CCAgentSessionContent({
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue);
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
+  const pendingAskUserRequestIds = useMemo(() => {
+    if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
+    return new Set(pendingAskUserQueue.map((question) => question.requestId));
+  }, [pendingAskUserQueue]);
   const pendingAskSourceTarget = useMemo(() => {
     if (!pendingAskUser) return null;
     return findAskQuestionContextTarget(toAskQuestionContextMessages(timelineMessages), {
@@ -6439,6 +6443,7 @@ function CCAgentSessionContent({
       onJumpToMessage={requestFocusMessage}
       reopenAskClientId={interruptedAwaitingAskClientId}
       pendingQueueClientIds={pendingQueueClientIds}
+      pendingAskUserRequestIds={pendingAskUserRequestIds}
       forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
       onOpenForkOrigin={handleOpenForkOrigin}
       isLocalUserSend={isLocalUserSend}
