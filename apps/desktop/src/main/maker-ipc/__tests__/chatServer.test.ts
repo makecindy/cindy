@@ -450,10 +450,29 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
-  it('builds own failureAlerts with resolved threadRootId and caches off-window source lookups across getGroup calls', async () => {
+  it.each([403, 404, 410])('omits an inaccessible failure source (%i) from both the sidebar and the group', async status => {
+    const sourceId = '30000000-0000-4000-8000-000000000022';
+    const sourceRoute = `/conversations/${roomId}/messages/${sourceId}`;
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
+      if (route.endsWith('/executions')) return { body: [{ ...execution, source_message_id: sourceId, requester_id: selfId, status: 'failed',
+        updated_at: '2026-10-03T00:02:00Z', failure_code: 'RUNTIME_TIMEOUT' }] };
+      if (route.endsWith('/snapshot')) return { body: { ...response(route).body, reads: [{ thread_key: 'main', read_seq: '1' }] } };
+      if (route === sourceRoute) return { status, body: { error: { code: 'SOURCE_UNAVAILABLE' } } };
+      return response(route);
+    });
+
+    const listed = await service.listGroups();
+    const opened = await service.getGroup(roomId);
+    const expected = { id: roomId, serverUnread: { count: 0 }, teammateActivity: { phase: 'idle' }, failureAlerts: [] };
+    expect.soft(listed).toMatchObject({ ok: true, groups: [expected] });
+    expect.soft(opened).toMatchObject({ ok: true, group: expected });
+    expect(fixture.handle.mock.calls.filter(([route]) => route === sourceRoute)).toHaveLength(1);
+  });
+
+  it.each([null, '30000000-0000-4000-8000-000000000020'])('keeps the reachable failure until acknowledged (thread root %s)', async rootMsgId => {
     const peerId = '10000000-0000-4000-8000-000000000099';
     const peerBotId = '20000000-0000-4000-8000-000000000099';
-    const rootMsgId = '30000000-0000-4000-8000-000000000020';
     const offWindowMsgId = '30000000-0000-4000-8000-000000000021';
     const missingMsgId = '30000000-0000-4000-8000-000000000022';
     const peerFail = { ...execution, id: '40000000-0000-4000-8000-000000000094', bot_id: peerBotId, requester_id: peerId, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-10-03T00:01:00Z' };
@@ -462,7 +481,10 @@ describe('Chat Server result delivery and refresh', () => {
     let offWindowFetches = 0;
     let missingFetches = 0;
     let offWindowDeleted = false;
+    const acknowledged: Record<string, number> = {};
+    deps.readGroupFailureAcknowledgements = () => acknowledged;
     fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
       if (route.endsWith('/executions')) return { body: [peerFail, resolvedFail, missingFail] };
       if (route.endsWith(`/messages/${offWindowMsgId}`)) {
         offWindowFetches += 1;
@@ -484,15 +506,23 @@ describe('Chat Server result delivery and refresh', () => {
       return response(route);
     });
 
+    const list = await service.listGroups();
+    expect(list).toMatchObject({ ok: true, groups: [{ teammateActivity: { phase: 'error' },
+      failureAlerts: [{ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId }] }] });
     const first = await service.getGroup(roomId);
     const second = await service.getGroup(roomId);
     expect(offWindowFetches).toBe(1);
     expect(missingFetches).toBe(1);
+    expect(first.ok && first.group.teammateActivity?.phase).toBe('error');
     expect(first.ok && first.group.failureAlerts).toEqual([
       expect.objectContaining({ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId, code: 'RUNTIME_TIMEOUT' }),
     ]);
     expect(second.ok && second.group.failureAlerts).toEqual(first.ok ? first.group.failureAlerts : []);
 
+    acknowledged[groupFailureReadKey(roomId, resolvedFail.id, resolvedFail.epoch)] = Date.now();
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [{ teammateActivity: { phase: 'idle' } }] });
+    delete acknowledged[groupFailureReadKey(roomId, resolvedFail.id, resolvedFail.epoch)];
     offWindowDeleted = true;
     await vi.advanceTimersByTimeAsync(2_000);
     const socket = fixture.sockets.at(-1);
@@ -506,9 +536,10 @@ describe('Chat Server result delivery and refresh', () => {
     const third = await service.getGroup(roomId);
     expect(offWindowFetches).toBe(2);
     expect(third.ok && third.group.failureAlerts).toEqual([]);
+    expect(third.ok && third.group.teammateActivity?.phase).toBe('idle');
   });
 
-  it('surfaces metadataRetryAt on transient failure source lookup errors and invalidates failureSourceCache on RESET_REQUIRED', async () => {
+  it.each([429, 503])('retains the failed activity on %i and resolves its source after retry and reset', async status => {
     const rootMsgId = '30000000-0000-4000-8000-000000000030';
     const offWindowMsgId = '30000000-0000-4000-8000-000000000031';
     const failRow = { ...execution, id: '40000000-0000-4000-8000-000000000097', source_message_id: offWindowMsgId, bot_id: botId, requester_id: selfId, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-10-03T00:02:00Z' };
@@ -518,7 +549,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (route.endsWith('/executions')) return { body: [failRow] };
       if (route.endsWith(`/messages/${offWindowMsgId}`)) {
         sourceFetches += 1;
-        if (sourceMode === 'busy') return { status: 503, body: { error: { code: 'BUSY' } } };
+        if (sourceMode === 'busy') return { status, headers: { 'retry-after': '3' }, body: { error: { code: 'BUSY' } } };
         return { body: { id: offWindowMsgId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' }, createdAt: '2026-10-03T00:01:00Z', deleted: sourceMode === 'deleted', threadRootId: rootMsgId, content: sourceMode === 'deleted' ? [] : [{ type: 'text', text: '@Bot check' }] } };
       }
       if (route.endsWith('/snapshot')) return { body: {
@@ -536,6 +567,7 @@ describe('Chat Server result delivery and refresh', () => {
     const first = await service.getGroup(roomId);
     expect(first.ok && first.group.failureAlerts).toEqual([]);
     expect(first.ok && first.group.metadataRetryAt).toBeGreaterThan(Date.now());
+    expect(first.ok && first.group.teammateActivity?.phase).toBe('error');
     const retryDelay = Math.max(0, ((first.ok ? first.group.metadataRetryAt : 0) ?? 0) - Date.now()) + 100;
 
     sourceMode = 'ok';

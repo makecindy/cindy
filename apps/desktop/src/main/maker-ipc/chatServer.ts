@@ -2556,7 +2556,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const recordFailureSourceRetryAt = (retryAt: number) => {
       if (retryAt > 0 && (!failureSourceRetryAt || retryAt < failureSourceRetryAt)) failureSourceRetryAt = retryAt;
     };
-    if (!direct && !summaryOnly && ownFailedExecutions.length) {
+    if (ownFailedExecutions.length) {
       const now = Date.now();
       const missingSources: string[] = [];
       for (const { execution } of ownFailedExecutions) {
@@ -2581,8 +2581,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           sourceMessages.set(sourceId, cached.message);
           continue;
         }
-        missingSources.push(sourceId);
-        if (missingSources.length >= 10) break;
+        if (missingSources.length < 10) missingSources.push(sourceId);
       }
       await settleBounded(missingSources, 4, async sourceId => {
         const cacheKey = `${roomId}\0${sourceId}`;
@@ -2596,13 +2595,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           }
         }
         try {
-          const fetched = await readMessage(roomId, sourceId);
-          if (!fetched) {
-            cacheFailureSource(cacheKey, { message: undefined, missing: true });
-            missingFailureSources.add(sourceId);
-          } else {
-            cacheFailureSource(cacheKey, { message: fetched, historyGeneration: cacheGeneration });
-          }
+          const fetched = await request<Message>(`/conversations/${id.parse(roomId)}/messages/${id.parse(sourceId)}`);
+          if (fetched?.id !== sourceId || !Array.isArray(fetched.content)) throw new Error('INVALID_CHAT_RESPONSE');
+          cacheFailureSource(cacheKey, { message: fetched, historyGeneration: cacheGeneration });
           sourceMessages.set(sourceId, fetched);
         } catch (error) {
           if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) {
@@ -2625,7 +2620,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const failureSources = threads.sources(roomId, failureSourceIds, [...s.messages, ...mainChat, ...page, ...resolvedFailureSources]);
     const teammateActivity = teammateChatActivity({
       executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)
-        && (e.status !== 'failed' || e.plan_id || (sourceMessages.get(e.source_message_id)?.deleted !== true && failureSources.get(e.source_message_id)?.deleted !== true))),
+        && (e.status !== 'failed' || e.plan_id || (!missingFailureSources.has(e.source_message_id)
+          && sourceMessages.get(e.source_message_id)?.deleted !== true && failureSources.get(e.source_message_id)?.deleted !== true))),
       plans: serverPlans,
       planning: !!deciding,
       archived: s.room.archived,
@@ -2642,7 +2638,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (!parsed) continue;
         const alertKey = `${parsed.executionId}:${parsed.epoch}`;
         if (seenKeys.has(alertKey)) continue;
-        if (missingFailureSources.has(parsed.sourceMessageId)) continue;
+        if (!parsed.planId && (missingFailureSources.has(parsed.sourceMessageId) || deferredFailureSources.has(parsed.sourceMessageId))) continue;
         const source = sourceMessages.get(parsed.sourceMessageId);
         if (source?.deleted) continue;
         if (!summaryOnly && !parsed.planId && !source) continue;
@@ -3476,7 +3472,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const head = typeof room.head === 'string' && /^\d+$/.test(room.head) ? room.head : null;
     const key = head === null ? null : JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]);
     const known = summaries.get(room.id);
-    if (key !== null && known?.key === key && Date.now() - known.at < SUMMARY_REUSE_MS) return known.value;
+    if (key !== null && known?.key === key && Date.now() - known.at < SUMMARY_REUSE_MS
+      && !(known.value.metadataRetryAt && Date.now() >= known.value.metadataRetryAt)) return known.value;
     backgroundGate.check();
     const value = await detail(room.id, undefined, true, 0, readFailureAcknowledgements).catch(error => {
       backgroundGate.observe(error);
