@@ -23,6 +23,21 @@ export function normalizeBotName(name: string): string {
   return name.normalize('NFKC').trim().toLowerCase();
 }
 
+/** Local names are reserved only by profiles owned on this device. */
+export function hasConflictingLocalBotName(
+  name: string,
+  profiles: readonly { id: string; name: string; status?: string; shadowedForLocalNameCheck?: boolean }[],
+  excludeId?: string,
+): boolean {
+  const normalized = normalizeBotName(name);
+  if (!normalized) return false;
+  return profiles.some((profile) =>
+    profile.id !== excludeId
+    && profile.status !== 'archived'
+    && profile.shadowedForLocalNameCheck !== true
+    && normalizeBotName(profile.name) === normalized);
+}
+
 export function availableBotName(name: string, names: readonly string[]): string {
   const used = new Set(names.map(normalizeBotName));
   const base = name.trim();
