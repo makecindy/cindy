@@ -486,6 +486,39 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 });
 
 describe('BotSidebarNestedTasks', () => {
+  it.each(['list', 'avatar'] as const)('opens the %s row menu outside the sidebar and ignores the opening release', async (mode) => {
+    const task = makeSession({ id: 'menu-task', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z' });
+    const summary = classifyBotWorkspaceTasks([task], new Set(), new Map([[task.id, 'done']]), new Map(), () => null);
+    const props = { expanded: true, activeTaskId: null, now: Date.now(), onCompleteTask: vi.fn() };
+    const { container } = render(mode === 'list' ? (
+      <BotSidebarNestedTasks {...props} partnerRoute={null} partnerSelected={false} cloudHome={false} summary={summary} />
+    ) : (
+      <BotIconStripActiveTasks {...props} onToggleExpand={() => {}} entries={summary.sidebarTasks.map(item => ({
+        partnerKey: 'local:bot-1', partnerRoute: null, partnerSelected: false, cloudHome: false, item,
+      }))} />
+    ));
+
+    const trigger = screen.getByRole('button', { name: /Pending report/ });
+    fireEvent.contextMenu(trigger, { button: 2, clientX: 145, clientY: 95 });
+    const menu = await screen.findByRole('menu');
+    expect(container.contains(menu)).toBe(false);
+    const archive = within(menu).getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.archived' });
+    fireEvent.pointerUp(archive, { button: 2 });
+    fireEvent.click(archive, { button: 0, ctrlKey: true });
+    expect(screen.getByRole('menu')).toBe(menu);
+    fireEvent.pointerDown(document.body, { button: 0 });
+    fireEvent.pointerUp(document.body, { button: 0 });
+    fireEvent.click(document.body);
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'F10', shiftKey: true });
+    const reopened = await screen.findByRole('menu');
+    fireEvent.keyDown(reopened, { key: 'Escape' });
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it.each(['list', 'avatar'] as const)('restores inbox actions in %s mode without opening the task or affecting working rows', (mode) => {
     const pending = makeSession({ id: 'pending', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z', deviceLinkDeviceId: 'other-device', deviceLinkConnectionStatus: 'disconnected' });
     const running = makeSession({ id: 'running', title: 'Working report', userSendAt: '2026-12-06T09:40:00Z' });
