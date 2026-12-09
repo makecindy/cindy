@@ -157,6 +157,9 @@ describe('route context window bounds', () => {
       expect(resolveVerifiedContextWindow(
         catalog, agent, MANAGED_OLLAMA_PROVIDER_ID, row.id, 128_000,
       )).toBe(4_096);
+      // An omitted provider is resolved from the unique route; it must use the
+      // same request-window ceiling rather than the advertised model maximum.
+      expect(resolveVerifiedContextWindow(catalog, agent, null, row.id, 128_000)).toBe(4_096);
     }
   });
 
