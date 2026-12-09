@@ -529,15 +529,16 @@ export function localAccountSourceName(candidate: {
   providerId: string;
   model: string;
   accountId: string;
-}): string | undefined {
+}): string {
   const agent = candidate.agentKind === 'acp' ? 'acp' : (candidate.agentKind === 'cc' ? 'claude-code' as const : candidate.agentKind);
   const fact = readLocalAccountFact(candidate.providerId, candidate.accountId, candidate.model, agent);
-  if (!fact) return undefined;
   if (candidate.agentKind === 'acp') {
     const engine = pluginEnginesIpc.listPluginEngineViewsWithDetails().find((item) => item.providerId === candidate.providerId);
+    if (!fact) return engine?.name ?? candidate.providerId;
     return formatPluginEngineAccountLabel(engine ?? { name: candidate.providerId, providerId: candidate.providerId }, fact.label);
   }
   const view = localProviderView(candidate.providerId);
+  if (!fact) return view?.name ?? candidate.providerId;
   return formatProviderAccountLabel(view ?? { id: candidate.providerId, name: candidate.providerId }, fact.label);
 }
 

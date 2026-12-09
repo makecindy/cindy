@@ -193,6 +193,55 @@ describe('a mode picks the first source of a new task and is settled when its fi
     }));
   });
 
+  it('drops the picked account label when the bound account has no name of its own', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-unnamed',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+      sourceNameFor: () => undefined,
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    start.attach('s-unnamed', prepared!.token);
+    start.dispatched('s-unnamed', 'user-1');
+    expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).not.toContain('second@example.com');
+    expect(base.calls.commit).toHaveBeenCalledWith('dec-unnamed', expect.objectContaining({
+      route: expect.objectContaining({ accountId: 'first' }),
+      sourceName: '',
+    }));
+  });
+
+  it('binds the bound account even when naming it fails', async () => {
+    const base = ports({
+      outcome: 'routed',
+      decisionId: 'dec-name-fail',
+      groupName: 'OpenAI',
+      route: { agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh', accountId: 'second', model: 'dsh-v1' },
+      modelName: 'DSH',
+      sourceName: 'OpenAI · second@example.com',
+      why: 'expiring',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({
+      ...base.value,
+      readBoundAccount: () => 'first',
+      sourceNameFor: () => { throw new Error('engine list unavailable'); },
+    });
+    const prepared = await start.prepare('src:openai-gpt', { keptModelName: 'gpt-saved' });
+    expect(() => start.attach('s-name-fail', prepared!.token)).not.toThrow();
+    expect(base.calls.bind.mock.calls[0]?.[2]).toContain('acct:first');
+  });
+
   it('keeps the route account when the attach starts a fresh execution', async () => {
     const base = ports({
       outcome: 'routed',

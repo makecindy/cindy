@@ -142,13 +142,17 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
           }
           const accountId = bound ?? route.accountId;
           if (accountId && accountId !== route.accountId) {
-            const sourceName = ports.sourceNameFor({
-              agentKind: route.agentKind, providerId: route.providerId, model: route.model, accountId,
-            });
+            let sourceName: string | undefined;
+            try {
+              sourceName = ports.sourceNameFor({
+                agentKind: route.agentKind, providerId: route.providerId, model: route.model, accountId,
+              });
+            } catch {
+            }
             item.adopted = {
               ...item.result,
               route: { ...route, accountId },
-              ...(sourceName ? { sourceName } : {}),
+              sourceName: sourceName ?? '',
               quota: null,
               trace: item.result.trace.map((entry) => entry.state === 'picked'
                 ? { ...entry, quota: null, limitedUntilMs: null } : entry),
