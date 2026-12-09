@@ -1249,6 +1249,103 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
   });
 
+  it.each(['ack-first', 'push-first'] as const)('clears a retained same-session composer without erasing the initiating composer edits (%s)', async order => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'sess-retained';
+    const initialDraft = {
+      sessionKey,
+      text: 'sent text',
+      attachments: [{
+        id: 'att-1', name: 'screen.png', mimeType: 'image/png', size: 128,
+        ext: '.png', category: 'image', mediaUrl: `cindy-media://blobs/${'c'.repeat(64)}.png`, addedAt: 1000,
+      }],
+      revision: 1,
+      updatedAt: 1000,
+    };
+    let resolveClear!: (value: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey, revision: 1, draft: initialDraft };
+      }
+      const mutation = args[0] as { op: string; text?: string };
+      if (mutation.op === 'clear') {
+        return new Promise(resolve => { resolveClear = resolve; });
+      }
+      return {
+        applied: true, revision: 3,
+        draft: { sessionKey, text: mutation.text ?? '', attachments: [], revision: 3, updatedAt: 3000 },
+      };
+    });
+    const composers = Array.from({ length: 2 }, () => ({
+      text: '', attachments: [] as RemoteSerializedAttachment[], result: undefined as UseSyncedComposerDraftResult | undefined,
+      cleared: vi.fn(),
+    }));
+    function Composer({ index }: { index: number }) {
+      const state = composers[index];
+      state.result = useSyncedComposerDraft({
+        deviceId, sessionKey, invoke: invoke as unknown as RemoteInvoke, connected: true, localDeviceId: 'mobile',
+        getCurrentText: () => state.text,
+        getCurrentAttachments: () => state.attachments,
+        onApplyRemoteText: next => { state.text = next; },
+        onApplyRemoteAttachments: next => { state.attachments = next; },
+        onRemoteCleared: () => {
+          state.cleared();
+          state.text = '';
+          state.attachments = [];
+        },
+      });
+      return null;
+    }
+    act(() => root.render(<><Composer index={0} /><Composer index={1} /></>));
+    await act(async () => { await Promise.resolve(); });
+    const [retained, initiating] = composers;
+    expect(retained.text).toBe('sent text');
+    expect(initiating.text).toBe('sent text');
+    expect(retained.attachments).toHaveLength(1);
+    expect(initiating.attachments).toHaveLength(1);
+
+    act(() => {
+      initiating.text = '';
+      initiating.attachments = [];
+      initiating.result!.clearSyncedDraft('sent');
+      initiating.text = 'NEXT';
+      initiating.result!.syncText('NEXT');
+    });
+    const push = () => act(() => emitPush(deviceId, {
+      sessionKey, op: 'clear', revision: 2, draft: null, updatedAt: 2000,
+      clearedAt: 2000, sourceDeviceId: 'mobile',
+    }));
+    const ack = () => act(async () => {
+      resolveClear({ applied: true, revision: 2, draft: null, clearedAt: 2000 });
+    });
+    if (order === 'ack-first') {
+      await ack();
+      push();
+    } else {
+      push();
+      await ack();
+    }
+    expect.soft(retained.text).toBe('');
+    expect.soft(retained.attachments).toEqual([]);
+    expect.soft(retained.cleared).toHaveBeenCalledTimes(1);
+    expect(initiating.text).toBe('NEXT');
+    expect(initiating.cleared).not.toHaveBeenCalled();
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
+      text: 'NEXT', dirtyText: true,
+    });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(initiating.text).toBe('NEXT');
+    expect(invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ sessionKey, op: 'clear', baseRevision: 1 })]],
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ sessionKey, op: 'setText', text: 'NEXT', baseRevision: 2 })]],
+    ]);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
+      text: 'NEXT', revision: 3,
+    });
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+  });
+
   it.each(['ack-first', 'push-first'] as const)('preserves post-send edits when a superseded clear commits later with %s echo', async order => {
     const race = mountSentDraftRace('mobile');
     await race.beginClear();
