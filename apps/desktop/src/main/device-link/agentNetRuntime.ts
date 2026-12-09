@@ -137,6 +137,10 @@ function relayChanged(): void {
   }
 }
 export function agentNetNetworkChanged(): void {
+  const active = currentAgentNetClient();
+  active?.resetMediaRoutes();
+  const official = currentOfficialAgentNetClient();
+  if (official && official !== active) official.resetMediaRoutes();
   current?.networkChanged?.();
   for (const socket of scopedSockets) socket.networkChanged?.();
 }

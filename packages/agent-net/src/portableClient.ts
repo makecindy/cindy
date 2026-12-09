@@ -2,7 +2,9 @@ import {
   decodeDatagrams, encodeDatagrams, MAX_CONTROL_BYTES, MAX_FRAME_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, requestPayload,
   delegationRequestPolicyValid, type Delegation, type DelegationRequest, type DeviceCertificate, type DeviceView,
   guestRequestPath, delegationVisibleTo, stripTrailingSlashes,
-  MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER, directMediaRequestValid, type DirectMediaRequest,
+  MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER,
+  DIRECT_READ_HEDGE_DELAY_MS, DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS, DIRECT_UPLOAD_PROBE_CHUNK_BYTES, DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES,
+  DirectMediaRouteState, directUploadPrimaryCutoffMs, parseDirectMediaGrant, type DirectMediaGrant, type DirectMediaRequest,
 } from '@cindy/agent-net-protocol';
 import { fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
 import { SocketEvents } from './socketEvents.js';
@@ -76,22 +78,41 @@ export interface PortableClientOptions {
   fetch?: typeof fetch;
   ownerPinnedHttp?: boolean;
   delegation?: Delegation;
+  directReadHeaderTimeoutMs?: number;
+  directReadHedgeDelayMs?: number;
+  directUploadTimeoutMs?: number;
+  directUploadPrimaryCutoffMs?: (bytes: number) => number;
+  now?: () => number;
 }
 
 const STORAGE_UNREACHABLE = Symbol('storage unreachable');
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
+const DIRECT_READ_HEADER_TIMEOUT_MS = 6_000;
+const DIRECT_READ_BODY_IDLE_TIMEOUT_MS = 60_000;
 const RELAY_QUEUE_STALL_MS = 1_000;
 const RELAY_SEND_DEAD_MS = 45_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SLOW_HANDSHAKE_TIMEOUT_MS = 20_000;
 const SLOW_HANDSHAKE_AFTER_TIMEOUTS = 2;
+function isRetryableDirectStatus(status: number | undefined): boolean {
+  return status === 408 || status === 429 || (status !== undefined && status >= 500);
+}
+type DirectUploadAttempt =
+  | { ok: true; elapsedMs: number }
+  | { ok: false; rejected?: PortableAgentNetClientError; unreachable: boolean; retryable: boolean };
+type DirectReadHeaderOutcome =
+  | { kind: 'ok'; response: Response }
+  | { kind: 'refused'; response: Response }
+  | { kind: 'httpError'; status: number }
+  | { kind: 'unreachable' };
 export class PortableAgentNetClient implements SocketClient {
   readonly base: string;
   readonly identity: AgentNetSigner['identity'];
   get delegation(): Delegation | undefined { return this.options.delegation; }
   private activeCertificate: DeviceCertificate;
   private readonly directUploads = new Set<string>();
-  private readonly directReads = new Map<string, { request: DirectMediaRequest; until: number }>();
+  private readonly directReads = new Map<string, { grant: DirectMediaGrant; until: number }>();
+  private readonly mediaRoute: DirectMediaRouteState;
   private directUnreachableUntil = 0;
   private handshakeTimeoutStreak = 0;
   get certificate(): DeviceCertificate { return this.activeCertificate; }
@@ -103,6 +124,7 @@ export class PortableAgentNetClient implements SocketClient {
       throw new Error('SECURE_AGENT_NET_URL_REQUIRED');
     }
     this.base = stripTrailingSlashes(base);
+    this.mediaRoute = new DirectMediaRouteState(options.now ?? Date.now);
     this.identity = signer.identity;
     const d = options.delegation;
     if (!options.verifyCertificate(rootPublicKey, certificate) || (!d && (certificate.deviceId !== this.identity.deviceId
@@ -232,67 +254,115 @@ export class PortableAgentNetClient implements SocketClient {
     }
     return { id: created.id, chunkBytes: created.chunkBytes };
   }
-  private directReachable(): boolean { return Date.now() >= this.directUnreachableUntil; }
-  private directUnreachable(): void { this.directUnreachableUntil = Date.now() + DIRECT_STORAGE_RETRY_MS; this.directReads.clear(); }
-  private directRequest(value: unknown): DirectMediaRequest {
-    if (!directMediaRequestValid(value)) throw new Error('INVALID_DIRECT_MEDIA_REQUEST');
-    if (new URL(value.url).protocol !== 'https:' && new URL(this.base).protocol !== 'http:') throw new Error('INSECURE_DIRECT_MEDIA_REQUEST');
-    return value;
+  private nowMs(): number { return this.options.now ? this.options.now() : Date.now(); }
+  private directReachable(): boolean { return this.nowMs() >= this.directUnreachableUntil; }
+  private directUnreachable(): void { this.directUnreachableUntil = this.nowMs() + DIRECT_STORAGE_RETRY_MS; this.directReads.clear(); }
+  resetMediaRoutes(): void {
+    this.mediaRoute.reset();
+    this.directUnreachableUntil = 0;
+    this.directReads.clear();
   }
-  private async storageRequest<T>(target: DirectMediaRequest, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body?: Uint8Array, range?: string,
-    signal?: AbortSignal): Promise<T | typeof STORAGE_UNREACHABLE> {
+  directUploadChunkLimit(id: string, chunkBytes: number, totalSize: number, written: number): number {
+    if (
+      written === 0
+      && totalSize > DIRECT_UPLOAD_PROBE_THRESHOLD_BYTES
+      && this.directUploads.has(id)
+      && this.mediaRoute.shouldProbeFirstChunk()
+    ) {
+      return Math.min(chunkBytes, DIRECT_UPLOAD_PROBE_CHUNK_BYTES);
+    }
+    return chunkBytes;
+  }
+  private directGrant(value: unknown): DirectMediaGrant {
+    return parseDirectMediaGrant(value, new URL(this.base).protocol === 'http:');
+  }
+  private async sendDirectUpload(
+    target: DirectMediaRequest,
+    body: Uint8Array,
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+  ): Promise<DirectUploadAttempt> {
     this.options.assertCurrent();
+    const startedAt = this.nowMs();
     const controller = new AbortController();
-    const reading = target.method === 'GET' && !body;
-    let timer = setTimeout(() => controller.abort(), reading ? 6_000 : 60_000);
-    const onByteProgress = (bytes: number) => {
-      if (controller.signal.aborted || !Number.isFinite(bytes) || bytes <= 0) return;
-      clearTimeout(timer); timer = setTimeout(() => controller.abort(), 60_000);
-    };
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const abort = () => controller.abort();
     if (signal?.aborted) controller.abort(); else signal?.addEventListener('abort', abort, { once: true });
     try {
       let response: Response;
       try {
-        response = await (this.options.fetch ?? fetch)(target.url, { method: target.method, headers: { ...target.headers, ...(range ? { range } : {}) },
-          ...(body ? { body: new Uint8Array(body) } : {}), redirect: 'error', signal: controller.signal });
+        response = await (this.options.fetch ?? fetch)(target.url, {
+          method: target.method,
+          headers: target.headers,
+          body: new Uint8Array(body),
+          redirect: 'error',
+          signal: controller.signal,
+        });
       } catch (error) {
         if (signal?.aborted) throw error;
-        this.options.assertCurrent(); return STORAGE_UNREACHABLE;
+        this.options.assertCurrent();
+        return { ok: false, unreachable: true, retryable: true };
       }
       this.options.assertCurrent();
-      if (reading) { clearTimeout(timer); timer = setTimeout(() => controller.abort(), 60_000); }
-      const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
-    } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); controller.abort(); }
+      await response.body?.cancel().catch(() => undefined);
+      if (response.ok) return { ok: true, elapsedMs: Math.max(0, this.nowMs() - startedAt) };
+      const rejected = requestError(response, undefined, 'MEDIA_STORAGE_REJECTED');
+      return { ok: false, rejected, unreachable: false, retryable: isRetryableDirectStatus(response.status) };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      controller.abort();
+    }
   }
   private async putDirectMediaChunk(id: string, offset: number, body: Uint8Array, signal: AbortSignal | undefined,
     guard: () => void): Promise<ChunkReceipt | PortableAgentNetClientError | typeof STORAGE_UNREACHABLE> {
     const resource = '/media/' + encodeURIComponent(id);
     const md5 = toBase64Url(this.options.md5!(body)).replace(/-/g, '+').replace(/_/g, '/') + '==';
-    let target: DirectMediaRequest;
+    let grant: DirectMediaGrant;
     try {
-      const grant = await this.request<{ request: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal, assertCurrent: guard });
-      target = this.directRequest(grant.request);
+      const response = await this.request<{ request?: unknown; accelerate?: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal, assertCurrent: guard });
+      grant = this.directGrant(response);
     } catch (error) {
       if (error instanceof PortableAgentNetClientError && (error.status === 429 || error.status === 503)) return error;
       throw error;
     }
     guard();
-    let rejected: PortableAgentNetClientError | undefined, unreachable = false;
-    try {
-      const stored = await this.storageRequest(target, async response => {
-        await response.body?.cancel().catch(() => undefined);
-        return response.ok ? undefined : requestError(response, undefined, 'MEDIA_STORAGE_REJECTED');
-      }, body, undefined, signal);
-      if (stored === STORAGE_UNREACHABLE) unreachable = true; else rejected = stored;
-    } catch (error) { if (signal?.aborted) throw error; this.options.assertCurrent(); }
+    const fallbackTimeoutMs = this.options.directUploadTimeoutMs ?? DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS;
+    const primaryCutoffMs = this.options.directUploadPrimaryCutoffMs
+      ? this.options.directUploadPrimaryCutoffMs(body.length)
+      : directUploadPrimaryCutoffMs(body.length);
+    const useAccelerateFirst = !!grant.accelerate && this.mediaRoute.prefersAccelerate();
+    const firstTarget = useAccelerateFirst ? grant.accelerate! : grant.request;
+    const firstTimeoutMs = useAccelerateFirst || !grant.accelerate ? fallbackTimeoutMs : primaryCutoffMs;
+    let attempt = await this.sendDirectUpload(firstTarget, body, firstTimeoutMs, signal);
     guard();
-    const result = await this.request<ChunkReceipt>('POST', resource + '/commit', undefined, { signal, assertCurrent: guard });
+    let result = await this.request<ChunkReceipt>('POST', resource + '/commit', undefined, { signal, assertCurrent: guard });
     guard();
-    if (unreachable && result.received === offset) {
+    if (result.received === offset + body.length) {
+      if (useAccelerateFirst) this.mediaRoute.noteAccelerateHealthy();
+      else this.mediaRoute.notePrimaryUploadOutcome(body.length, attempt.ok ? attempt.elapsedMs : 0, !!grant.accelerate);
+      if (result.complete) this.directUploads.delete(id);
+      return result;
+    }
+    if (result.received === offset && grant.accelerate && !attempt.ok && attempt.retryable) {
+      const secondTarget = useAccelerateFirst ? grant.request : grant.accelerate;
+      if (useAccelerateFirst) this.mediaRoute.clearAccelerate();
+      attempt = await this.sendDirectUpload(secondTarget, body, fallbackTimeoutMs, signal);
+      guard();
+      result = await this.request<ChunkReceipt>('POST', resource + '/commit', undefined, { signal, assertCurrent: guard });
+      guard();
+      if (result.received === offset + body.length) {
+        if (useAccelerateFirst) this.mediaRoute.notePrimaryHealthy();
+        else this.mediaRoute.preferAccelerate();
+        if (result.complete) this.directUploads.delete(id);
+        return result;
+      }
+    }
+    if (!attempt.ok && attempt.unreachable && result.received === offset) {
       this.directUploads.delete(id); this.directUnreachable();
       return STORAGE_UNREACHABLE;
     }
+    const rejected = !attempt.ok ? attempt.rejected : undefined;
     if (result.received === offset && (rejected?.status === 429 || rejected?.status === 503)) return rejected;
     if (result.received !== offset + body.length) throw rejected ?? new PortableAgentNetClientError(0, 'MEDIA_OFFSET_MISMATCH');
     if (result.complete) this.directUploads.delete(id);
@@ -330,28 +400,242 @@ export class PortableAgentNetClient implements SocketClient {
     if (second instanceof PortableAgentNetClientError) throw second;
     return second;
   }
+  private async fetchDirectReadHeaders(
+    target: DirectMediaRequest,
+    range: string,
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+  ): Promise<{ outcome: DirectReadHeaderOutcome; controller: AbortController }> {
+    this.options.assertCurrent();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const abort = () => controller.abort();
+    if (signal?.aborted) controller.abort(); else signal?.addEventListener('abort', abort, { once: true });
+    try {
+      let response: Response;
+      try {
+        response = await (this.options.fetch ?? fetch)(target.url, {
+          method: target.method,
+          headers: { ...target.headers, range },
+          redirect: 'error',
+          signal: controller.signal,
+        });
+      } catch (error) {
+        controller.abort();
+        if (signal?.aborted) throw error;
+        this.options.assertCurrent();
+        return { outcome: { kind: 'unreachable' }, controller };
+      }
+      this.options.assertCurrent();
+      if (response.status === 403) {
+        await response.body?.cancel().catch(() => undefined);
+        controller.abort();
+        return { outcome: { kind: 'refused', response }, controller };
+      }
+      if (!response.ok && response.status !== 206) {
+        await response.body?.cancel().catch(() => undefined);
+        controller.abort();
+        return { outcome: { kind: 'httpError', status: response.status }, controller };
+      }
+      return { outcome: { kind: 'ok', response }, controller };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    }
+  }
+  private async consumeDirectRead<T>(
+    response: Response,
+    controller: AbortController,
+    consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>,
+    signal: AbortSignal | undefined,
+  ): Promise<T> {
+    let timer = setTimeout(() => controller.abort(), DIRECT_READ_BODY_IDLE_TIMEOUT_MS);
+    const onByteProgress = (bytes: number) => {
+      if (controller.signal.aborted || !Number.isFinite(bytes) || bytes <= 0) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), DIRECT_READ_BODY_IDLE_TIMEOUT_MS);
+    };
+    const abort = () => controller.abort();
+    if (signal?.aborted) controller.abort(); else signal?.addEventListener('abort', abort, { once: true });
+    try {
+      const result = await consume(response, onByteProgress);
+      this.options.assertCurrent();
+      return result;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      controller.abort();
+    }
+  }
+  private hedgedDirectReadHeaders(
+    primary: DirectMediaRequest,
+    accelerate: DirectMediaRequest,
+    range: string,
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+  ): Promise<{ outcome: DirectReadHeaderOutcome; controller?: AbortController; viaAccelerate: boolean }> {
+    const hedgeDelayMs = this.options.directReadHedgeDelayMs ?? DIRECT_READ_HEDGE_DELAY_MS;
+    return new Promise((resolve, reject) => {
+      const primaryAbort = new AbortController();
+      const accelerateAbort = new AbortController();
+      let settled = false;
+      let accelerateStarted = false;
+      let primaryOutcome: DirectReadHeaderOutcome | undefined;
+      let accelerateOutcome: DirectReadHeaderOutcome | undefined;
+      let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        if (hedgeTimer !== undefined) { clearTimeout(hedgeTimer); hedgeTimer = undefined; }
+        signal?.removeEventListener('abort', onCallerAbort);
+      };
+      const finishResolve = (value: { outcome: DirectReadHeaderOutcome; controller?: AbortController; viaAccelerate: boolean }) => {
+        if (settled) {
+          if (value.outcome.kind === 'ok') void value.outcome.response.body?.cancel().catch(() => undefined);
+          value.controller?.abort();
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const finishReject = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        primaryAbort.abort();
+        accelerateAbort.abort();
+        reject(error);
+      };
+      const onCallerAbort = () => {
+        primaryAbort.abort();
+        accelerateAbort.abort();
+        finishReject(signal?.reason ?? new Error('MEDIA_CANCELLED'));
+      };
+      if (signal?.aborted) { onCallerAbort(); return; }
+      signal?.addEventListener('abort', onCallerAbort, { once: true });
+      const maybeFinishAfterBoth = () => {
+        if (settled || !primaryOutcome || !accelerateStarted || !accelerateOutcome) return;
+        if (primaryOutcome.kind === 'refused') { finishResolve({ outcome: primaryOutcome, viaAccelerate: false }); return; }
+        if (accelerateOutcome.kind === 'refused') { finishResolve({ outcome: accelerateOutcome, viaAccelerate: true }); return; }
+        if (primaryOutcome.kind === 'httpError' && !isRetryableDirectStatus(primaryOutcome.status)) {
+          finishResolve({ outcome: primaryOutcome, viaAccelerate: false }); return;
+        }
+        if (accelerateOutcome.kind === 'httpError' && !isRetryableDirectStatus(accelerateOutcome.status)) {
+          finishResolve({ outcome: accelerateOutcome, viaAccelerate: true }); return;
+        }
+        if (primaryOutcome.kind === 'httpError' && accelerateOutcome.kind === 'httpError') {
+          finishResolve({ outcome: accelerateOutcome, viaAccelerate: true }); return;
+        }
+        finishResolve({ outcome: { kind: 'unreachable' }, viaAccelerate: false });
+      };
+      const startAccelerate = () => {
+        if (settled || accelerateStarted) return;
+        accelerateStarted = true;
+        if (hedgeTimer !== undefined) { clearTimeout(hedgeTimer); hedgeTimer = undefined; }
+        void this.fetchDirectReadHeaders(accelerate, range, accelerateAbort.signal, timeoutMs).then(({ outcome, controller }) => {
+          if (settled) {
+            if (outcome.kind === 'ok') void outcome.response.body?.cancel().catch(() => undefined);
+            controller.abort();
+            return;
+          }
+          accelerateOutcome = outcome;
+          if (outcome.kind === 'ok') {
+            primaryAbort.abort();
+            finishResolve({ outcome, controller, viaAccelerate: true });
+            return;
+          }
+          maybeFinishAfterBoth();
+        }, (error) => {
+          if (signal?.aborted) finishReject(error);
+          else { accelerateOutcome = { kind: 'unreachable' }; maybeFinishAfterBoth(); }
+        });
+      };
+      hedgeTimer = setTimeout(startAccelerate, hedgeDelayMs);
+      void this.fetchDirectReadHeaders(primary, range, primaryAbort.signal, timeoutMs).then(({ outcome, controller }) => {
+        if (settled) {
+          if (outcome.kind === 'ok') void outcome.response.body?.cancel().catch(() => undefined);
+          controller.abort();
+          return;
+        }
+        primaryOutcome = outcome;
+        if (outcome.kind === 'ok') {
+          accelerateAbort.abort();
+          finishResolve({ outcome, controller, viaAccelerate: false });
+          return;
+        }
+        if ((outcome.kind === 'refused' || (outcome.kind === 'httpError' && !isRetryableDirectStatus(outcome.status))) && !accelerateStarted) {
+          finishResolve({ outcome, viaAccelerate: false });
+          return;
+        }
+        if (!accelerateStarted) startAccelerate();
+        else maybeFinishAfterBoth();
+      }, (error) => {
+        if (signal?.aborted) finishReject(error);
+        else {
+          primaryOutcome = { kind: 'unreachable' };
+          if (!accelerateStarted) startAccelerate();
+          else maybeFinishAfterBoth();
+        }
+      });
+    });
+  }
   async withMediaResponse<T>(id: string, range: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const refused = Symbol('refused');
-    const fromStorage = (target: DirectMediaRequest) => this.storageRequest(target, async (response, onByteProgress) => {
-      if (response.status === 403) { await response.body?.cancel().catch(() => undefined); return refused; }
-      if (!response.ok && response.status !== 206) { await response.body?.cancel().catch(() => undefined); throw new PortableAgentNetClientError(response.status, 'MEDIA_STORAGE_READ_FAILED'); }
-      return consume(response, onByteProgress);
-    }, undefined, range, signal);
+    const headerTimeoutMs = this.options.directReadHeaderTimeoutMs ?? DIRECT_READ_HEADER_TIMEOUT_MS;
+    const fromGrant = async (grant: DirectMediaGrant): Promise<T | typeof refused | typeof STORAGE_UNREACHABLE> => {
+      if (!grant.accelerate) {
+        const { outcome, controller } = await this.fetchDirectReadHeaders(grant.request, range, signal, headerTimeoutMs);
+        if (outcome.kind === 'refused') return refused;
+        if (outcome.kind === 'unreachable') return STORAGE_UNREACHABLE;
+        if (outcome.kind === 'httpError') throw new PortableAgentNetClientError(outcome.status, 'MEDIA_STORAGE_READ_FAILED');
+        this.mediaRoute.notePrimaryHealthy();
+        return this.consumeDirectRead(outcome.response, controller, consume, signal);
+      }
+      if (this.mediaRoute.prefersAccelerate()) {
+        const first = await this.fetchDirectReadHeaders(grant.accelerate, range, signal, headerTimeoutMs);
+        if (first.outcome.kind === 'ok') {
+          this.mediaRoute.noteAccelerateHealthy();
+          return this.consumeDirectRead(first.outcome.response, first.controller, consume, signal);
+        }
+        if (first.outcome.kind === 'refused') return refused;
+        if (first.outcome.kind === 'httpError' && !isRetryableDirectStatus(first.outcome.status)) {
+          throw new PortableAgentNetClientError(first.outcome.status, 'MEDIA_STORAGE_READ_FAILED');
+        }
+        this.mediaRoute.clearAccelerate();
+        const fallback = await this.fetchDirectReadHeaders(grant.request, range, signal, headerTimeoutMs);
+        if (fallback.outcome.kind === 'ok') {
+          this.mediaRoute.notePrimaryHealthy();
+          return this.consumeDirectRead(fallback.outcome.response, fallback.controller, consume, signal);
+        }
+        if (fallback.outcome.kind === 'refused') return refused;
+        if (fallback.outcome.kind === 'httpError') throw new PortableAgentNetClientError(fallback.outcome.status, 'MEDIA_STORAGE_READ_FAILED');
+        return STORAGE_UNREACHABLE;
+      }
+      const raced = await this.hedgedDirectReadHeaders(grant.request, grant.accelerate, range, signal, headerTimeoutMs);
+      if (raced.outcome.kind === 'refused') return refused;
+      if (raced.outcome.kind === 'unreachable') return STORAGE_UNREACHABLE;
+      if (raced.outcome.kind === 'httpError') throw new PortableAgentNetClientError(raced.outcome.status, 'MEDIA_STORAGE_READ_FAILED');
+      if (raced.viaAccelerate) this.mediaRoute.preferAccelerate();
+      else this.mediaRoute.notePrimaryHealthy();
+      return this.consumeDirectRead(raced.outcome.response, raced.controller!, consume, signal);
+    };
     const cached = this.directReachable() ? this.directReads.get(id) : undefined;
-    if (cached && cached.until > Date.now()) {
-      const result = await fromStorage(cached.request);
+    if (cached && cached.until > this.nowMs()) {
+      const result = await fromGrant(cached.grant);
       if (result !== refused && result !== STORAGE_UNREACHABLE) return result;
       if (result === STORAGE_UNREACHABLE) this.directUnreachable(); else this.directReads.delete(id);
     }
     const direct = this.directReachable();
-    const granted = await this.mediaRequest<{ relayed: T } | { target: DirectMediaRequest }>('GET', '/media/' + encodeURIComponent(id), async (response, onByteProgress) => {
+    const granted = await this.mediaRequest<{ relayed: T } | { grant: DirectMediaGrant }>('GET', '/media/' + encodeURIComponent(id), async (response, onByteProgress) => {
       if (response.headers.get(MEDIA_TRANSFER_HEADER) !== MEDIA_TRANSFER_DIRECT) return { relayed: await consume(response, onByteProgress) as T };
-      return { target: this.directRequest(((await response.json()) as { request?: unknown }).request) };
+      return { grant: this.directGrant(await response.json()) };
     }, undefined, range, signal, direct ? { [MEDIA_TRANSFER_HEADER]: MEDIA_TRANSFER_DIRECT } : {});
     if ('relayed' in granted) return granted.relayed;
+    const minExpiry = granted.grant.accelerate
+      ? Math.min(granted.grant.request.expiresAt, granted.grant.accelerate.expiresAt)
+      : granted.grant.request.expiresAt;
     if (this.directReads.size >= 64) this.directReads.delete(this.directReads.keys().next().value!);
-    this.directReads.set(id, { request: granted.target, until: Math.min(granted.target.expiresAt - 30_000, Date.now() + 10 * 60_000) });
-    const result = await fromStorage(granted.target);
+    this.directReads.set(id, { grant: granted.grant, until: Math.min(minExpiry - 30_000, this.nowMs() + 10 * 60_000) });
+    const result = await fromGrant(granted.grant);
     if (result === STORAGE_UNREACHABLE) {
       this.directUnreachable(); return this.withMediaResponse(id, range, consume, signal);
     }
