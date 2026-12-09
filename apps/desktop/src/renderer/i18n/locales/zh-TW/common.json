@@ -15493,6 +15493,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "用戶端模式下無法使用夥伴私聊話題。",
       "newReply": "有新回覆",
       "you": "你",
       "rootNotLoaded": "原訊息不在已載入的紀錄裡",

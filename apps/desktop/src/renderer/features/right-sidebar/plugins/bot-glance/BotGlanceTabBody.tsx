@@ -70,6 +70,7 @@ import {
 import { BotTaskDetailPane } from './BotTaskDetailPane';
 
 const PREVIEW_LIMIT = 5;
+const ROOT_CLASS_NAME = 'app-wallpaper-surface flex h-full min-h-0 w-full flex-col bg-[var(--surface)]';
 
 const taskRowKey = (item: BotWorkspaceTaskItem) => sessionRowKey(item.session);
 const ignoreTaskMutation = () => {};
@@ -486,7 +487,7 @@ function BotGlanceTabBodyInner({
         (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null;
     const delegation = data.delegationsByChildId.get(state.selectedTaskId) ?? null;
     return (
-      <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
+      <div className={ROOT_CLASS_NAME}>
         {topTabStrip}
         <div className="min-h-0 flex-1">
           <BotTaskDetailPane
@@ -511,7 +512,7 @@ function BotGlanceTabBodyInner({
 
   if (activeSubTab === 'channels') {
     return (
-      <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
+      <div className={ROOT_CLASS_NAME}>
         {topTabStrip}
         {viewVisible ? liveBot.deviceId ? (
           <BotGlanceScopedSettings
@@ -535,7 +536,7 @@ function BotGlanceTabBodyInner({
 
   if (activeSubTab === 'memory') {
     return (
-      <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
+      <div className={ROOT_CLASS_NAME}>
         {topTabStrip}
         {viewVisible ? liveBot.deviceId ? (
           <BotGlanceScopedSettings
@@ -590,7 +591,7 @@ function BotGlanceTabBodyInner({
   return (
     <div
       data-testid="bot-glance-panel"
-      className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
+      className={ROOT_CLASS_NAME}
     >
       {topTabStrip}
 
