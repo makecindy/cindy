@@ -54,6 +54,7 @@ import type { createInputQueue } from './agent/input-queue.mjs';
 import type { createHostRuntimeSelection } from './agent/runtime-selection.js';
 import type { createHostAutoReview } from './agent/auto-review.js';
 import type { createInteractionBroker } from './agent/interactions.mjs';
+import { sessionActionMessagePublisher } from './assembly/session-actions.js';
 import { imClaimPersistence, type createHostMessageStore } from './message-store.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import { createImTaskDefaultsReader } from './assembly/im-bindings.js';
@@ -159,7 +160,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       assertCurrent();
       return write();
     });
-  const claims = imClaimPersistence(owner.client.drizzle, ports);
+  const claims = imClaimPersistence(owner.client.drizzle, sessionActionMessagePublisher(getActiveDataOwnerPushStamp(), ports.isCurrent, ports.publish));
   const persistence = createImUserMessagePersistence({
     rejected: claims.rejected,
     createMessage: (id, body) => {

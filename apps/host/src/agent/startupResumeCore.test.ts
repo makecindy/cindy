@@ -1,3 +1,4 @@
+import { sessionActionMessagePublisher } from '../assembly/session-actions.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -265,7 +266,8 @@ test('a rejected IM claim survives writer loss before or after its message inser
   const { root, open } = await fixture(t);
   const client = await open('owner-a');
   const published: Record<string, unknown>[] = [];
-  const publication = { isCurrent: () => true, publish: (event: Record<string, unknown>) => published.push(event) };
+  let current = true;
+  const publication = sessionActionMessagePublisher({ dataOwnerId: 'owner-a', ownerGeneration: 3 }, () => current, event => published.push(event));
   for (const id of ['saved', 'saving']) {
     seed(client, id, 2_000);
     const clientId = id === 'saved' ? 'saved-user' : 'not-yet-inserted';
@@ -294,10 +296,11 @@ test('a rejected IM claim survives writer loss before or after its message inser
   assert.deepEqual(errors.map(row => JSON.parse(row.content).code), ['missing_auth', 'SESSION_CLOSED']);
   assert.equal(JSON.parse(errors[0].content).message, 'Authentication required');
   const saved = await reopened.queryOne<{id: string}>("SELECT id FROM messages WHERE session_id='saved' AND role='error'");
-  assert.deepEqual(published.map(event => event.messageId), [saved!.id]);
-  const retired = imClaimPersistence(reopened.drizzle, { ...publication, isCurrent: () => false });
-  retired.claim('saved', 'old-owner-input');
-  retired.reject('saved', 'old-owner-input', undefined, { code: 'missing_auth', message: 'Authentication required' }, true);
+  assert.deepEqual(published.map(({ messageId, ownerStamp, sessionAction }) => [messageId, ownerStamp, sessionAction]),
+    [[saved!.id, { dataOwnerId: 'owner-a', ownerGeneration: 3 }, true]]);
+  current = false;
+  claims.claim('saved', 'old-owner-input');
+  claims.reject('saved', 'old-owner-input', undefined, { code: 'missing_auth', message: 'Authentication required' }, true);
   assert.equal(published.length, 1);
   const unexpected = () => assert.fail('late persistence must not publish a rejected input');
   const persist = createImUserMessagePersistence({ ...claims, createMessage: unexpected,

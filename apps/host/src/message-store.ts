@@ -18,7 +18,7 @@ import type { CurrentDbClientSnapshot } from "../../desktop/src/main/localDb/cli
 import type { AgentMeta } from "../../desktop/src/renderer/lib/ccAgent.types.js";
 import { hostChatAttachments } from "./media-store.js";
 
-export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzle'], publication?: { isCurrent(): boolean; publish(event: Record<string, unknown>): void }) {
+export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzle'], publishMessage?: (message: ReturnType<typeof messageToCamel>) => void) {
   const pending = new Set<string>();
   const key = (id: string, clientId: string) => JSON.stringify([id, clientId]);
   const prefix = 'im-queued-claim:';
@@ -57,13 +57,10 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
       pending.add(input);
       let row;
       try {
-        row = withoutLockWait(() => store.write(id, clientId, failure, notify && !!publication));
+        row = withoutLockWait(() => store.write(id, clientId, failure, notify && !!publishMessage));
         pending.delete(input);
       } catch { createLogger('im:claims').warn('IM rejection deferred to owner startup'); }
-      if (row && publication?.isCurrent()) {
-        const message = messageToCamel(row);
-        publication.publish({ type: 'message_created', sessionId: id, messageId: message.id, message });
-      }
+      if (row) publishMessage?.(messageToCamel(row));
     },
     recover() {
       const rows = withoutLockWait(() => db.all<{ session_id: string; client_id: string }>(sql`SELECT session_id, client_id FROM messages WHERE ${claimed}`));
