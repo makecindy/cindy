@@ -40,6 +40,7 @@ export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
   'GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE',
   'ATTACHMENTS_DOWNLOAD_FAILED', 'ATTACHMENTS_LIMIT_REACHED', 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED',
   'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
+  'READ_ONLY_ENGINE_UNSUPPORTED',
 ] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
 export const BOT_GROUP_PICTURE_AVATAR_KIND = 'image';
@@ -253,6 +254,11 @@ export interface BotGroupMemberView {
   avatar: string;
   avatarColor: string;
   status: BotGroupMemberStatus;
+}
+
+export function botGroupModelRecoveryTarget(member?: Pick<BotGroupMemberView, 'assistant' | 'actorKind'>): 'assistant' | 'buddy' | 'unknown' {
+  if (member?.assistant) return 'assistant';
+  return member?.actorKind === 'bot' ? 'buddy' : 'unknown';
 }
 
 export function botGroupStopRunEpoch(execution: { epoch?: number; status: string }): number | undefined {
@@ -985,6 +991,7 @@ export interface BotGroupSummary {
   assistantComputers?: Array<{ id: string; name: string }>;
   assistantSelfDeviceId?: string | null;
   assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
+  assistantSessionIds?: string[];
   supportsNotificationSettings?: boolean;
   notificationMode?: ChatGroupNotificationMode;
   notificationModeInherited?: boolean;
@@ -1247,6 +1254,7 @@ export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
 export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
 export const BOT_GROUP_EXECUTION_PRIMITIVE = 'bot-group-chat-execution';
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
+export const BOT_GROUP_ASSISTANT_SESSION_LINK_REL = 'assistant-session';
 
 export type BotGroupRemoteActionId =
   | 'create'

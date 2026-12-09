@@ -144,6 +144,7 @@ export interface QuotaRoutingPoolAccount {
   windows: MenubarWindowInput[];
   balances?: readonly MenubarCurrencyBalance[];
   coolingScopes?: Record<string, number>;
+  routingModelIds?: string[];
   payAsYouGo?: boolean;
 }
 
@@ -354,6 +355,40 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
   return state;
 }
 
+function pickTightestWindow(candidates: readonly WindowState[]): WindowState | null {
+  return candidates.reduce<WindowState | null>((tightest, state) => {
+    if (!tightest) return state;
+    if (state.remaining !== tightest.remaining) {
+      return state.remaining < tightest.remaining ? state : tightest;
+    }
+    if (state.remaining <= 0) {
+      return (state.window.resetsAtMs ?? Infinity) > (tightest.window.resetsAtMs ?? Infinity)
+        ? state
+        : tightest;
+    }
+    return tightest;
+  }, null);
+}
+
+function resolveWindowGroupLimits(states: readonly WindowState[]): {
+  cycleLimit: WindowState | null;
+  limit: WindowState | null;
+} {
+  const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
+  const groupCycles = states.filter(isCycle);
+  const cycleLimit = pickTightestWindow(groupCycles.length > 0 ? groupCycles : states);
+  const shortLimit = groupCycles.length > 0 ? pickTightestWindow(states.filter((state) => !isCycle(state))) : null;
+  if (cycleLimit && cycleLimit.remaining <= 0) {
+    const spent = pickTightestWindow(states.filter((state) => state.remaining <= 0));
+    return { cycleLimit, limit: spent ?? cycleLimit };
+  }
+  const shortBlocked = shortLimit !== null
+    && shortLimit.remaining <= 0
+    && cycleLimit !== null
+    && Math.round(cycleLimit.remaining) > 0;
+  return { cycleLimit, limit: shortBlocked ? shortLimit : cycleLimit };
+}
+
 function subscriptionState(
   source: MenubarSubscriptionInput,
   nowMs: number,
@@ -362,44 +397,41 @@ function subscriptionState(
   const windows = source.windows.filter((window) => isLiveQuotaWindow(window, nowMs)).map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
   const focused = options?.skipPluginFocus ? limits : focusedPluginLimits(source, limits, nowMs);
-  const tightestOf = (candidates: WindowState[]) =>
-    candidates.reduce<WindowState | null>(
-      (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
-      null,
-    );
   const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
   const poolGroups = groupPoolWindows(source.family, focused);
   let cycleLimit: WindowState | null = null;
   let limit: WindowState | null = null;
-  const resolveGroupLimits = (states: WindowState[]): { gCycle: WindowState | null; gLimit: WindowState | null } => {
-    const groupCycles = states.filter(isCycle);
-    const gCycle = tightestOf(groupCycles.length > 0 ? groupCycles : states);
-    const gShort = groupCycles.length > 0 ? tightestOf(states.filter((state) => !isCycle(state))) : null;
-    const gShortBlocked = gShort !== null
-      && gShort.remaining <= 0
-      && gCycle !== null
-      && Math.round(gCycle.remaining) > 0;
-    return { gCycle, gLimit: gShortBlocked ? gShort : gCycle };
-  };
-  const prefersLimit = (candidate: WindowState, current: WindowState | null): boolean => {
+  let limitCycleBlocked = false;
+  const prefersLimit = (
+    candidate: WindowState,
+    current: WindowState | null,
+    candidateCycleBlocked: boolean,
+    currentCycleBlocked: boolean,
+  ): boolean => {
     if (!current) return true;
     if (candidate.remaining !== current.remaining) return candidate.remaining < current.remaining;
     if (candidate.remaining <= 0) {
-      if (isCycle(candidate) !== isCycle(current)) return isCycle(candidate);
+      if (candidateCycleBlocked !== currentCycleBlocked) return candidateCycleBlocked;
       return (candidate.window.resetsAtMs ?? Infinity) > (current.window.resetsAtMs ?? Infinity);
     }
     return candidate.leftMs < current.leftMs;
   };
   if (poolGroups) {
     for (const group of poolGroups) {
-      const { gCycle, gLimit } = resolveGroupLimits(group.entries.map((entry) => entry.state));
-      if (gCycle && prefersLimit(gCycle, cycleLimit)) cycleLimit = gCycle;
-      if (gLimit && prefersLimit(gLimit, limit)) limit = gLimit;
+      const { cycleLimit: gCycle, limit: gLimit } = resolveWindowGroupLimits(group.entries.map((entry) => entry.state));
+      if (gCycle && prefersLimit(gCycle, cycleLimit, isCycle(gCycle), cycleLimit ? isCycle(cycleLimit) : false)) {
+        cycleLimit = gCycle;
+      }
+      const gCycleBlocked = gLimit !== null && !isShortWindowBlocked({ limit: gLimit, cycleLimit: gCycle });
+      if (gLimit && prefersLimit(gLimit, limit, gCycleBlocked, limitCycleBlocked)) {
+        limit = gLimit;
+        limitCycleBlocked = gCycleBlocked;
+      }
     }
   } else {
-    const resolved = resolveGroupLimits(focused);
-    cycleLimit = resolved.gCycle;
-    limit = resolved.gLimit;
+    const resolved = resolveWindowGroupLimits(focused);
+    cycleLimit = resolved.cycleLimit;
+    limit = resolved.limit;
   }
   return {
     windows,
@@ -801,11 +833,19 @@ class Builder {
     return this.sourceTitle(source);
   }
 
+  private pooledIdentityFamily(source: MenubarSubscriptionInput): string {
+    if (source.family !== 'plugin') return source.family;
+    if (isAntigravityProviderId(source.providerId, source.brand)) return 'plugin:antigravity';
+    return `plugin:${source.providerId.replace(/~[a-z0-9]{8}$/, '')}`;
+  }
+
   private who(source: MenubarSourceInput): string {
     const name = this.baseName(source);
     if (source.kind !== 'subscription' || !source.pooled || source.shared) return name;
+    const familyKey = this.pooledIdentityFamily(source);
     const peers = this.input.sources.filter((candidate): candidate is MenubarSubscriptionInput =>
-      candidate.kind === 'subscription' && !!candidate.pooled && !candidate.shared && this.baseName(candidate) === name);
+      candidate.kind === 'subscription' && !!candidate.pooled && !candidate.shared
+      && this.pooledIdentityFamily(candidate) === familyKey && this.baseName(candidate) === name);
     if (peers.length < 2) return name;
     const plan = source.plan?.trim() || '';
     const samePlan = peers.filter(candidate => (candidate.plan?.trim() || '') === plan);
@@ -1002,16 +1042,37 @@ class Builder {
     const scoped = state.windows.filter((item) => item.window.kind === 'scoped');
     const pick = (candidates: WindowState[]): WindowState | null => {
       if (candidates.length === 0) return null;
-      return [...candidates].sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs)[0]!;
+      return [...candidates].sort((a, b) => {
+        if (a.remaining !== b.remaining) return a.remaining - b.remaining;
+        if (a.remaining <= 0) {
+          const aReset = a.window.resetsAtMs ?? Infinity;
+          const bReset = b.window.resetsAtMs ?? Infinity;
+          if (aReset !== bReset) return aReset > bReset ? -1 : 1;
+          return 0;
+        }
+        return a.leftMs - b.leftMs;
+      })[0]!;
     };
     const cycleLimit = pick([...(state.cycleLimit ? [state.cycleLimit] : []), ...scoped]);
-    const limit = state.limit
+    let limit: WindowState | null;
+    if (cycleLimit && cycleLimit.remaining <= 0) {
+      const spent = [
+        ...(state.limit && state.limit.remaining <= 0 ? [state.limit] : []),
+        cycleLimit,
+        ...scoped.filter((item) => item.remaining <= 0),
+      ];
+      limit = pickTightestWindow(spent) ?? cycleLimit;
+    } else if (
+      state.limit
       && isShortQuotaWindow(state.limit.window)
       && state.limit.remaining <= 0
       && cycleLimit !== null
       && Math.round(cycleLimit.remaining) > 0
-      ? state.limit
-      : cycleLimit;
+    ) {
+      limit = state.limit;
+    } else {
+      limit = cycleLimit ?? state.limit;
+    }
     return { limit, cycleLimit, counted: [...state.counted, ...scoped], windows };
   }
 
@@ -1098,6 +1159,7 @@ class Builder {
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
+    detailGroupId?: string;
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
     const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
@@ -1106,6 +1168,9 @@ class Builder {
     const poolMember = this.poolMemberOf(source, models, state);
     const remaining = state.limit?.remaining ?? null;
     const cycleExpiring = remaining !== null && remaining > 0 ? this.cycleExpiringOf(source, state.cycleLimit) : undefined;
+    const detailGroupId = models?.length
+      ? this.poolForWindow(source, (state.limit ?? state.cycleLimit)?.window)?.id
+      : undefined;
     return {
       cell,
       remaining: source.lastSeenAtMs ? null : narrowed === undefined ? this.remaining(source) : narrowed.limit?.remaining ?? null,
@@ -1113,6 +1178,7 @@ class Builder {
       shortWindowBlocked: isShortWindowBlocked(state),
       ...(poolMember ? { poolMember } : {}),
       ...(cycleExpiring && remaining !== null ? { cycleExpiring } : {}),
+      ...(detailGroupId ? { detailGroupId } : {}),
     };
   }
 
@@ -1148,6 +1214,23 @@ class Builder {
     return base.endsWith(suffix) ? base : `${base}${suffix}`;
   }
 
+  private poolForWindow(
+    source: MenubarSubscriptionInput,
+    window: MenubarWindowInput | undefined,
+  ): { id: string; name: string } | undefined {
+    if (!window) return undefined;
+    const pools = groupPoolWindows(source.family, this.state(source).windows);
+    if (!pools) return undefined;
+    const targetRaw = window.displayLabel ?? window.label ?? '';
+    const matched = pools.find((pool) =>
+      pool.entries.some((entry) =>
+        entry.state.window === window
+        || (targetRaw
+          && (entry.state.window.displayLabel ?? entry.state.window.label ?? '') === targetRaw
+          && entry.state.window.windowMinutes === window.windowMinutes)));
+    return matched ? { id: matched.id, name: matched.name } : undefined;
+  }
+
   private expiringMeta(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
     title: string;
     subtitle?: string;
@@ -1160,21 +1243,11 @@ class Builder {
       ? account
       : `${provider} · ${account}`;
     const state = this.state(source);
-    const governing = models === undefined ? (state.cycleLimit ?? state.limit) : this.narrowedState(source, models).cycleLimit;
-    const pools = groupPoolWindows(source.family, state.windows);
-    let detailGroupId: string | undefined;
-    let subtitle: string | undefined;
-    if (pools && governing) {
-      const targetRaw = governing.window.displayLabel ?? governing.window.label ?? '';
-      const matched = pools.find((pool) =>
-        pool.entries.some((entry) =>
-          entry.state.window === governing.window
-          || (targetRaw && (entry.state.window.displayLabel ?? entry.state.window.label ?? '') === targetRaw && entry.state.window.windowMinutes === governing.window.windowMinutes)));
-      if (matched) {
-        detailGroupId = matched.id;
-        subtitle = matched.name;
-      }
-    }
+    const narrowed = models === undefined ? null : this.narrowedState(source, models);
+    const governing = narrowed ? (narrowed.cycleLimit ?? narrowed.limit) : (state.cycleLimit ?? state.limit);
+    const matched = this.poolForWindow(source, governing?.window);
+    const detailGroupId = matched?.id;
+    let subtitle = matched?.name;
     if (!subtitle && governing?.window.kind === 'scoped' && governing.window.label?.trim()) {
       subtitle = governing.window.label.trim();
     }
@@ -1488,6 +1561,7 @@ class Builder {
       notation: 'compact', maximumSignificantDigits: 3,
     }).format(source.credits ?? 0);
     const cycleLimit = modelOverride === undefined ? (state.cycleLimit ?? limit) : (modelOverride.cycleLimit ?? limit);
+    const fallbackCycleResetMs = limit.remaining <= 0 ? null : cycleLimit.window.resetsAtMs;
     const seenAtMs = source.lastSeenAtMs ?? null;
     let when = '';
     if (seenAtMs !== null) {
@@ -1496,8 +1570,8 @@ class Builder {
       when = this.shortDuration(limit.window.resetsAtMs - this.input.nowMs);
     } else if (limit.window.expiresAtMs !== undefined) {
       when = this.expiryLabel(limit.window.expiresAtMs);
-    } else if (cycleLimit.window.resetsAtMs !== null) {
-      when = this.shortDuration(cycleLimit.window.resetsAtMs - this.input.nowMs);
+    } else if (fallbackCycleResetMs !== null) {
+      when = this.shortDuration(fallbackCycleResetMs - this.input.nowMs);
     }
     const unusedAtReset = limit === cycleLimit && seenAtMs === null && cycleLimit.window.resetsAtMs !== null
       && willLeaveQuotaUnused({ usedPercent: 100 - cycleLimit.remaining, windowMs: cycleLimit.window.windowMinutes * 60_000, leftMs: cycleLimit.leftMs });
@@ -1505,8 +1579,10 @@ class Builder {
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
     const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
+      ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
+    const recoveryResetMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
       ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
-    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, resetsAtMs);
+    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, recoveryResetMs);
     return {
       ...base,
       name,
@@ -1972,19 +2048,9 @@ class Builder {
     const extraFacts = this.subscriptionExtraFacts(source, resets);
     const builtGroups = poolGroups.map((group) => {
       const entries = group.entries;
-      const cycleEntries = entries.filter((entry) => !isShortQuotaWindow(entry.state.window));
-      const groupCycle = (cycleEntries.length > 0 ? cycleEntries : entries).reduce((tightest, entry) =>
-        entry.state.remaining < tightest.state.remaining ? entry : tightest,
-      );
-      const shortEntries = cycleEntries.length > 0 ? entries.filter((entry) => isShortQuotaWindow(entry.state.window)) : [];
-      const groupShort = shortEntries.length > 0
-        ? shortEntries.reduce((tightest, entry) => (entry.state.remaining < tightest.state.remaining ? entry : tightest))
-        : null;
-      const groupLimit = groupShort !== null
-        && groupShort.state.remaining <= 0
-        && Math.round(groupCycle.state.remaining) > 0
-        ? groupShort
-        : groupCycle;
+      const resolved = resolveWindowGroupLimits(entries.map((entry) => entry.state));
+      const groupCycle = entries.find((entry) => entry.state === resolved.cycleLimit) ?? entries[0]!;
+      const groupLimit = entries.find((entry) => entry.state === resolved.limit) ?? groupCycle;
       const remaining = groupLimit.state.remaining;
       const level = levelOf(remaining);
       const multi = entries.length > 1;
@@ -2054,19 +2120,16 @@ class Builder {
     });
 
     const groups = builtGroups.map((item) => item.built);
-    const preferredItem = isAntigravityProviderId(source.providerId, source.brand)
-      ? (() => {
-          const state = this.state(source);
-          const governing = state.limit?.window ?? state.cycleLimit?.window;
-          if (governing) {
-            const index = poolGroups.findIndex((group) =>
-              group.entries.some((entry) => entry.state.window === governing),
-            );
-            if (index >= 0) return builtGroups[index]!;
-          }
-          return builtGroups.find((item) => /\bgemini\b/i.test(item.built.id) || /\bgemini\b/i.test(item.built.label)) ?? null;
-        })()
-      : null;
+    const state = this.state(source);
+    const governing = state.limit?.window ?? state.cycleLimit?.window;
+    const governingIndex = governing
+      ? poolGroups.findIndex((group) => group.entries.some((entry) => entry.state.window === governing))
+      : -1;
+    const preferredItem = governingIndex >= 0
+      ? builtGroups[governingIndex]!
+      : isAntigravityProviderId(source.providerId, source.brand)
+        ? builtGroups.find((item) => /\bgemini\b/i.test(item.built.id) || /\bgemini\b/i.test(item.built.label)) ?? null
+        : null;
     const defaultItem = preferredItem ?? builtGroups.reduce((tightest, item) =>
       item.remaining < tightest.remaining ? item : tightest,
     );

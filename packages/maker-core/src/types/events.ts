@@ -132,6 +132,7 @@ export interface AgentEvent {
   turnAttemptToken?: number;
   sessionTurnGeneration?: number;
   sessionInstanceId?: string;
+  hostTurn?: { runtime: string; seq: number };
   runtimeRecovery?: true;
   hostProjection?: true;
   standaloneText?: true;

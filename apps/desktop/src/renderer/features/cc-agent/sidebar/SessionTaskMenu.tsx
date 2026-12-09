@@ -301,6 +301,11 @@ function ActiveSessionTaskMenu({
         return undefined;
     }
   };
+  const suppressCloseAutoFocusRef = useRef(false);
+  const handleRenameSelect = () => {
+    suppressCloseAutoFocusRef.current = true;
+    onRename();
+  };
   const item = (key: string, action: () => void, disabled = false) => {
     const shortcut = shortcutForKey(key);
     return (
@@ -325,7 +330,10 @@ function ActiveSessionTaskMenu({
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
-          if (dialog) event.preventDefault();
+          if (dialog || suppressCloseAutoFocusRef.current) {
+            event.preventDefault();
+            suppressCloseAutoFocusRef.current = false;
+          }
         }}
       >
         <div className="-mx-1 min-h-0 overflow-x-hidden overflow-y-auto px-1" data-task-menu-scroll>
@@ -342,7 +350,7 @@ function ActiveSessionTaskMenu({
                   onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
               )}
-              {item('rename', onRename, ownerActionsBlocked)}
+              {item('rename', handleRenameSelect, ownerActionsBlocked)}
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}

@@ -1,3 +1,4 @@
+import { isPluginGroupProviderId, pluginGroupIdentity, isPluginGroupMemberKey, isPluginGroupSwitchMemberKey } from './pluginGroupIdentity.js';
 import { isProviderShareAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from './providerShare.js';
 import type { ProviderManagementRequest, ProviderManagementResult } from './providerManagement';
 import type { OpenAiGroupAccount, OpenAiGroupAccountDetail, OpenAiGroupApiAgent, OpenAiGroupMergeResult, OpenAiGroupProbeResult } from './openAiAccountGroup.js';
@@ -117,6 +118,8 @@ export type ProviderGroupUnavailableReason =
   | 'share-paused'
   | 'share-removed';
 
+export type PluginGroupUnavailableReason = 'peer-too-old' | 'ambiguous-engine' | 'engine-unavailable' | 'read-failed';
+
 export interface ProviderGroupMemberStatus {
   key: string;
   kind: ProviderGroupMemberKind;
@@ -127,6 +130,7 @@ export interface ProviderGroupMemberStatus {
   guestSupport?: ProviderGroupGuestSupport;
   state: ProviderGroupMemberState;
   reason?: ProviderGroupUnavailableReason;
+  pluginGroupReason?: PluginGroupUnavailableReason;
   running: number;
   limit: number;
   limitSet?: true;
@@ -159,6 +163,7 @@ export function readProviderGroupMemberQuota(value: unknown): ProviderGroupMembe
 
 export type ProviderGroupRebalanceSuggestion =
   | { kind: 'ask' | 'auto'; memberKey: string; label: string; quota: ProviderGroupMemberQuota }
+  | { kind: 'plugin-switch'; memberKey: string; label: string }
   | null;
 
 const REBALANCE_MEMBER_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,300}$/;
@@ -167,6 +172,11 @@ export const PROVIDER_GROUP_REBALANCE_LABEL_MAX_LENGTH = 128 * 2 + 3;
 export function parseProviderGroupRebalanceSuggestion(raw: unknown): ProviderGroupRebalanceSuggestion {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
+  if (value.kind === 'plugin-switch') {
+    if (!isPluginGroupSwitchMemberKey(value.memberKey)) return null;
+    const label = normalizeLabel(value.label, PROVIDER_GROUP_REBALANCE_LABEL_MAX_LENGTH);
+    return label ? { kind: 'plugin-switch', memberKey: value.memberKey, label } : null;
+  }
   if (value.kind !== 'ask' && value.kind !== 'auto') return null;
   if (typeof value.memberKey !== 'string' || !REBALANCE_MEMBER_KEY_PATTERN.test(value.memberKey)) return null;
   const label = normalizeLabel(value.label, PROVIDER_GROUP_REBALANCE_LABEL_MAX_LENGTH);
@@ -226,6 +236,7 @@ export interface ProviderGroupCandidate {
   ownerName?: string;
   hostDeviceId?: string;
   blocked?: ProviderGroupCandidateBlock;
+  pluginGroupReason?: PluginGroupUnavailableReason;
 }
 
 export type ProviderGroupLocalCommand =
@@ -292,6 +303,16 @@ export function isProviderGroupProviderId(value: unknown): value is string {
   return typeof value === 'string' && PROVIDER_ID_PATTERN.test(value);
 }
 
+export function isLocalProviderGroupId(value: unknown): value is string {
+  return isProviderGroupProviderId(value) || isPluginGroupProviderId(value);
+}
+
+export function isLocalProviderGroupMemberKey(providerId: string, value: unknown): value is string {
+  return isPluginGroupProviderId(providerId)
+    ? isPluginGroupMemberKey(providerId, value)
+    : typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,300}$/.test(value);
+}
+
 export function providerGroupMemberKey(agentDeviceId: string | null, providerId: string): string {
   if (agentDeviceId === null) return PROVIDER_GROUP_LOCAL_MEMBER_KEY;
   if (isProviderShareAgentDeviceId(agentDeviceId)) {
@@ -323,7 +344,7 @@ function normalizeLabel(value: unknown, maxLength = 128): string | undefined {
   return trimmed;
 }
 
-function normalizeMember(raw: unknown, groupProviderId: string): ProviderGroupMember | null {
+function normalizeMember(raw: unknown, groupProviderId: string, pluginGroup = false): ProviderGroupMember | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   const kind = value.kind;
@@ -331,7 +352,9 @@ function normalizeMember(raw: unknown, groupProviderId: string): ProviderGroupMe
   const agentDeviceId = kind === 'local' ? null : value.agentDeviceId;
   if (!isAgentDeviceIdFor(kind, agentDeviceId)) return null;
   const providerId = kind === 'local' ? groupProviderId : value.providerId;
-  if (!isProviderGroupProviderId(providerId)) return null;
+  if (pluginGroup) {
+    if (kind === 'share' || typeof providerId !== 'string' || pluginGroupIdentity(providerId) !== pluginGroupIdentity(groupProviderId)) return null;
+  } else if (!isProviderGroupProviderId(providerId)) return null;
   const label = normalizeLabel(value.label);
   const providerName = normalizeLabel(value.providerName);
   const hostDeviceId = kind === 'share' ? normalizeShareHostDeviceId(value.hostDeviceId) : undefined;
@@ -370,19 +393,32 @@ export function providerGroupDeviceCount(members: readonly ProviderGroupPhysical
 
 export function normalizeProviderGroupConfig(raw: unknown, groupProviderId: string): ProviderGroupConfig | null {
   if (!isProviderGroupProviderId(groupProviderId)) return null;
+  return normalizeGroupConfig(raw, groupProviderId, false);
+}
+
+export function normalizeLocalProviderGroupConfig(raw: unknown, groupProviderId: string): ProviderGroupConfig | null {
+  if (!isLocalProviderGroupId(groupProviderId)) return null;
+  return normalizeGroupConfig(raw, groupProviderId, isPluginGroupProviderId(groupProviderId));
+}
+
+function normalizeGroupConfig(raw: unknown, groupProviderId: string, pluginGroup: boolean): ProviderGroupConfig | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   const strategy = routeStrategyOf(value.pick ?? value.strategy);
   const members: ProviderGroupMember[] = [];
   const seen = new Set<string>();
+  const devices = new Set<string | null>();
   for (const entry of Array.isArray(value.members) ? value.members : []) {
     if (members.length >= PROVIDER_GROUP_STORAGE_MEMBER_CAP) break;
-    const member = normalizeMember(entry, groupProviderId);
+    const member = normalizeMember(entry, groupProviderId, pluginGroup);
     if (!member || seen.has(member.key)) continue;
+    if (pluginGroup && devices.has(member.agentDeviceId)) return null;
+    devices.add(member.agentDeviceId);
     seen.add(member.key);
     members.push(member);
   }
   if (members.length === 0) return null;
+  if (pluginGroup) return { strategy, autoSwitch: value.autoSwitch !== false, members };
   const localAccountIds = Array.isArray(value.localAccountIds)
     ? [...new Set(value.localAccountIds.filter((id): id is string => isProviderGroupProviderId(id) && id !== groupProviderId))]
       .slice(0, PROVIDER_GROUP_STORAGE_MEMBER_CAP - members.length)
@@ -662,7 +698,8 @@ export function parseProviderGroupRemoteRequest(raw: unknown): ProviderGroupRemo
       return {
         action: 'rebalance-decision',
         sessionId: remoteSessionId(value.sessionId),
-        memberKey: remoteMemberKey(value.memberKey),
+        memberKey: value.remember === false && value.clientId === undefined && isPluginGroupSwitchMemberKey(value.memberKey)
+          ? value.memberKey : remoteMemberKey(value.memberKey),
         remember: value.remember as boolean,
         ...(value.clientId !== undefined ? { clientId: remoteSessionId(value.clientId) } : {}),
       };

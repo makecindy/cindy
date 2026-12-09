@@ -91,6 +91,21 @@ describe('right-sidebar-window IPC', () => {
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
     await expect(handler({ sender: mainWebContents }, { command: { ...command, resourceInput: [] }, allowOpen: true })).rejects.toThrow();
   });
+  it('preserves embedded plugin task and device together through the detached-window parser', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = { type: 'open-plugin-task', sessionId: 'parent', instanceId: 'sim', targetSessionId: 'child' };
+    const send = (targetDeviceId: unknown) => handler({ sender: mainWebContents }, {
+      command: { ...command, targetDeviceId },
+      allowOpen: true,
+    });
+    await send('other-mac');
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command: { ...command, targetDeviceId: 'other-mac' }, allowOpen: true });
+    await send(null);
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command: { ...command, targetDeviceId: null }, allowOpen: true });
+    await expect(send(undefined)).rejects.toThrow('Invalid embedded plugin task target');
+  });
+
   it('forwards matching task-view metadata through the actual IPC parser', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);

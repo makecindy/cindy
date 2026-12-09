@@ -16,6 +16,12 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 
+import {
+  channelForceConfirmToolCall,
+  channelGuestForceConfirmMutatingToolCall,
+  channelGuestForceConfirmToolCall,
+  sharedTaskGuestForceConfirmToolCall,
+} from '../../im/shared/channelToolPolicy';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
 import { execServerActions, execServerCommand } from '../controller/execServerRelay';
 import { collectProjectInstructionFiles } from '../controller/projectFiles';
@@ -1046,6 +1052,33 @@ describe('wire payloads', () => {
       writeAttachment: async () => '',
     });
     expect(decoded.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(true);
+  });
+
+  it('carries the guest memory rule across the wire and leaves owner turns without it', async () => {
+    const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
+    const origin = { kind: 'im', channel: 'telegram', taskId: 't' } as const;
+    const read = ['mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} }] as const;
+    const roundtrip = async (force: (toolName: string, input: unknown) => boolean) => {
+      const encoded = await encodeSendOptions({
+        turnPermissionPolicy: { origin, confirmationSurface: 'channel', forceConfirmToolCall: force },
+      }, async () => Buffer.alloc(0));
+      return decodeSendOptions(JSON.parse(JSON.stringify(encoded.wire)), callbacks);
+    };
+
+    const guest = await roundtrip(channelGuestForceConfirmToolCall);
+    expect(guest.turnPermissionPolicy?.forceConfirmToolCall(...read)).toBe(true);
+    expect(guest.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(false);
+    const guestMutating = await roundtrip(channelGuestForceConfirmMutatingToolCall);
+    expect(guestMutating.turnPermissionPolicy?.forceConfirmToolCall).toBe(channelGuestForceConfirmMutatingToolCall);
+
+    const owner = await roundtrip(channelForceConfirmToolCall);
+    expect(owner.turnPermissionPolicy?.forceConfirmToolCall(...read)).toBe(false);
+
+    const sharedGuest = await roundtrip(sharedTaskGuestForceConfirmToolCall);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall).toBe(sharedTaskGuestForceConfirmToolCall);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall(...read)).toBe(true);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(false);
+    expect(sharedGuest.turnPermissionPolicy?.forceConfirmToolCall('mcp__cindy_memory__list_tools', {})).toBe(false);
   });
 
   it('preserves iMessage permission and identity and rejects undecodable origins', async () => {

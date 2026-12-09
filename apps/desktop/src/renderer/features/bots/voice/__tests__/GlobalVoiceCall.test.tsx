@@ -64,8 +64,12 @@ vi.mock('@/lib/makerChatStore', () => ({
     getSnapshot: () => chat.full,
   },
 }));
+const sessionBindingCalls = vi.hoisted(() => ({ spy: vi.fn() }));
 vi.mock('@/hooks/useSessionBinding', () => ({
-  useSessionBinding: () => ({ attached: false }),
+  useSessionBinding: (sessionId?: string) => {
+    sessionBindingCalls.spy(sessionId);
+    return { attached: false };
+  },
 }));
 
 import type { VoiceCallCommand } from '@/../shared/voiceConversation';
@@ -76,7 +80,7 @@ import {
   VoiceCallComposerSlot,
   VoiceCallFloatingSlot,
 } from '../GlobalVoiceCall';
-import { sendVoiceCallCommand } from '../voiceCallStore';
+import { sendVoiceCallCommand, useVoiceCallSummary } from '../voiceCallStore';
 
 const start = vi.fn(async (input: { callId: string }) => ({ callId: input.callId }));
 const end = vi.fn(async () => {});
@@ -661,3 +665,70 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     restoreSize();
   }
 });
+
+it.each([
+  {
+    label: 'ordinary remote task',
+    sessionId: 'remote-task-1',
+    bot: {
+      id: '',
+      name: 'Mac Studio Task',
+      kind: 'session' as const,
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+    expectedConversationPath: '/cc-agent/remote-task-1?device=mac-studio',
+  },
+  {
+    label: 'remote companion',
+    sessionId: 'remote-bot-sess',
+    bot: {
+      id: 'cindy-default',
+      name: 'Cindy',
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+    expectedConversationPath: '/bots/remote/mac-studio/cindy-default/session/remote-bot-sess',
+  },
+])(
+  'routes $label floating calls and skips local session binding',
+  async ({ sessionId, bot, expectedConversationPath }) => {
+    sessionBindingCalls.spy.mockClear();
+    function Echo() {
+      const location = useLocation();
+      const summary = useVoiceCallSummary();
+      return (
+        <>
+          <output data-testid="location">{`${location.pathname}${location.search}`}</output>
+          <output data-testid="summary-device">{summary.deviceId ?? ''}</output>
+        </>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <Echo />
+        <VoiceCallFloatingSlot />
+        <GlobalVoiceCallHost />
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      await sendVoiceCallCommand({
+        type: 'start',
+        sessionId,
+        bot,
+      });
+    });
+    await act(async () => {});
+
+    expect(screen.getByTestId('summary-device').textContent).toBe('mac-studio');
+    expect(sessionBindingCalls.spy).toHaveBeenCalledWith(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' }));
+    expect(screen.getByTestId('location').textContent).toBe(expectedConversationPath);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openSettings' }));
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=voice-input');
+  },
+);

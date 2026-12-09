@@ -1,3 +1,4 @@
+import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { knownMobileDeviceName } from "@/device-link/deviceName";
 import { EXPIRING_ROWS, sortExpiring } from '@cindy/maker-shared/mixed-balance';
@@ -1425,6 +1426,7 @@ function UnifiedModelPickerSheetBody(
         pluginEngineCountdownLocal,
         modelName ?? engine.models.find((candidate) => candidate.id === modelId)?.displayName,
         t("providerShare.manage.computers.status.quotaExhausted"),
+        isAntigravityEngine(engine),
       );
     const pluginEngineLabelsLocal = {
       defaultModel: t("models.pluginEngines.defaultModel"),
@@ -1602,6 +1604,7 @@ function UnifiedModelPickerSheetBody(
       pluginEngineCountdown,
       modelName ?? engine.models.find((candidate) => candidate.id === modelId)?.displayName,
       t("providerShare.manage.computers.status.quotaExhausted"),
+      isAntigravityEngine(engine),
     );
   const pluginEngineLabels = {
     defaultModel: t("models.pluginEngines.defaultModel"),

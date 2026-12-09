@@ -4364,6 +4364,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true)
             ? { pluginEngines: true as const, pluginEngineHostedSkills: true as const } : {}),
           ...(!guest && deps.pluginEngines?.supportsHostToolsOnly ? { pluginEngineLocalApplication: true as const } : {}),
+          ...(!guest && deps.pluginEngines ? { pluginEngineGroupAssigned: true as const } : {}),
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { guestRelay: true } : {}),
           ...(deps.directGuestExecution && deps.providerAccess && deps.bindGuestProviderRoute
             ? { directGuestExecution: true, linkedShareExecutor: true as const } : {}),
@@ -4516,7 +4517,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (relayKey && (pluginEngine || guestUnsupported)) {
           fail('REMOTE_AGENT_UNSUPPORTED', `${request.agentKind} is not available to shared users on this computer`);
         }
-        if (pluginEngine && (payload.virtualWorkspace !== true || payload.groupAssigned || !payload.options.providerId)) {
+        if (pluginEngine && (payload.virtualWorkspace !== true || !payload.options.providerId
+          || (payload.groupAssigned && (controllerTrust !== 'owner' || !!relayKey || !!payload.options.localApplication)))) {
           fail('REMOTE_AGENT_UNSUPPORTED', 'plugin engines only run ordinary tasks of your own computers or direct shares');
         }
         if (pluginEngine && payload.options.localApplication) {

@@ -51,7 +51,7 @@ export interface ImRuntimePorts {
   redactToolInputForUntrustedBoundary: typeof durableWrites.redactToolInputForUntrustedBoundary;
   resolveImageUrl(url: string): string;
   materializeTaskImageText: typeof materializeTaskImageText;
-  getTaskDefaults(): DesktopCcPrefs | undefined;
+  getTaskDefaults(register?: (check: () => void) => void): DesktopCcPrefs | undefined | Promise<DesktopCcPrefs | undefined>;
   resolveLenientSessionRoute: typeof resolveLenientSessionRoute;
   resolveNewTaskDefaultModelRoute: typeof resolveNewTaskDefaultModelRoute;
   listPluginEngineViews: typeof listPluginEngineViews;
