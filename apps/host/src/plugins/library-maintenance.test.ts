@@ -551,7 +551,7 @@ test('the serving slot checks the library epoch and owner before any native effe
   assert.deepEqual(f.state.revealed, []);
 });
 
-async function recoveryFixture(t: TestContext) {
+async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias' | 'sibling' | 'parent-step') {
   const fixture = await installation(t);
   const writer = { ownerId: 'owner', generation: 7, contentRoot: fixture.root };
   const from = 'previous-painter';
@@ -577,6 +577,17 @@ async function recoveryFixture(t: TestContext) {
     JSON.stringify({ version: 1, ghostId: from, createdAt: 7 }));
   fs.writeFileSync(path.join(source, 'art.bin'), content);
   await store.markLibraryReady(from);
+  if (thirdBinding) {
+    const thirdRoot = thirdBinding === 'sibling' ? custom :
+      thirdBinding === 'parent-step' ? source + path.sep + '..' + path.sep + 'other' : path.join(source,'nested');
+    fs.mkdirSync(thirdRoot,{recursive:true});
+    const alias = path.join(fixture.root,'granted');
+    if (thirdBinding === 'alias') fs.symlinkSync(thirdRoot,alias,'dir');
+    const third = await store.setBinding(fixture.id,thirdBinding === 'alias' ? alias : thirdRoot,async () => 1024 ** 4);
+    assert.ok(third.ok,JSON.stringify(third));
+    fs.cpSync(path.dirname(fixture.source),path.join(thirdRoot,fixture.id),{ recursive: true });
+    await store.markLibraryReady(fixture.id);
+  }
   const originalRename = fs.promises.rename;
   const cut = t.mock.method(fs.promises, 'rename', async (...args: Parameters<typeof originalRename>) => {
     if (args[0] === source) throw new Error('fixture interruption before source move');
@@ -603,9 +614,9 @@ async function recoveryFixture(t: TestContext) {
     getFile: () => paths.bindingFile, getManagedRoots: () => [], getDefaultRoot: paths.defaultRoot,
   }) };
   const deps = { ...paths, operations, writer, currentWriter: () => writer,
-    records: () => [from,to].map(id => ({ instanceKey: id, contentRelId: id })),
-    desktop: createLibraryDrainEndpoint(slot, atGeneration),
-    host: createLibraryDrainEndpoint(slot, atGeneration),
+    records: () => [from,to,fixture.id].map(id => ({ instanceKey: id, contentRelId: id })),
+    desktop: createLibraryDrainEndpoint(slot, generation => generation === writer.generation),
+    host: createLibraryDrainEndpoint(slot, generation => generation === writer.generation),
     readIdentity: readLibraryDirectoryIdentity };
   return { fixture, deps, source, target, from, to };
 }
@@ -792,4 +803,85 @@ test('default recovery uses its accepted operation and checks both source identi
   assert.ok(outcome !== 'unknown' && outcome.status === 'committed');
   assert.deepEqual(fs.readFileSync(path.join(deps.defaultRoot(to),'art.bin')),content);
   assert.deepEqual(identify(deps.stagingRoot(to)),exactSource.staging);
+});
+
+for (const arrangement of ['nested','alias','sibling','parent-step'] as const) {
+test('third-party artwork stays readable during recovery with a ' + arrangement + ' binding', async t => {
+  const { fixture,deps,source,target } = await recoveryFixture(t,arrangement);
+  const read = async () => {
+    const result = await deps.host.library(fixture.id,{ op: 'read',path: 'work.bin',encoding: 'base64' });
+    assert.ok(result.ok && result.op === 'read',JSON.stringify(result));
+    return result.content;
+  };
+  assert.equal(await read(),content.toString('base64'));
+  const view = await discoverLibraryRecovery(deps);
+  const recovered = await beginLibraryRecovery(deps,view)!.finish().then(() => true,() => false);
+  assert.equal(await read(),content.toString('base64'));
+  assert.equal(recovered,arrangement === 'sibling');
+  if (!recovered) assert.deepEqual(await discoverLibraryRecovery(deps),view);
+  assert.equal(fs.existsSync(source),!recovered);
+  assert.equal(fs.existsSync(target),recovered);
+});
+}
+
+test('contradictory source meta preserves both journals, binding and directory before the first move', async t => {
+  const { deps,source,target,fixture } = await recoveryFixture(t);
+  const file = path.join(source,'.cindy-library','meta.json');
+  const bytes = JSON.stringify({version:1,ghostId:fixture.id,createdAt:7});
+  fs.writeFileSync(file,bytes);
+  const view = await discoverLibraryRecovery(deps);
+  await assert.rejects(beginLibraryRecovery(deps,view)!.finish(),/different plugin/);
+  assert.equal(fs.existsSync(target),false);
+  assert.deepEqual(fs.readFileSync(path.join(source,'art.bin')),content);
+  assert.equal(fs.readFileSync(file,'utf8'),bytes);
+  assert.deepEqual(await discoverLibraryRecovery(deps),view);
+  assert.equal(deps.operations.recovery(view.reattachStamp!),undefined);
+});
+
+test('writer replacement before drain permits a fresh generation to acquire both installations', async t => {
+  const { deps,source,fixture } = await recoveryFixture(t);
+  const view = await discoverLibraryRecovery(deps);
+  const previous = beginLibraryRecovery(deps,view)!;
+  deps.writer.generation++;
+  await assert.rejects(previous.finish());
+  assert.deepEqual(await discoverLibraryRecovery(deps),view);
+  assert.ok(fs.existsSync(source));
+  const endpoint = () => createLibraryDrainEndpoint(fixture.deps,g => g === deps.writer.generation);
+  const current = beginLibraryRecovery({ ...deps,host:endpoint(),desktop:endpoint() },view);
+  assert.ok(current,'new writer must acquire both installation locks');
+  await assert.rejects(previous.finish());
+  const laterHold = deps.host.hold({ ids:view.ids, generation:deps.writer.generation, operationId:'later' });
+  await laterHold.drain(AbortSignal.timeout(3000));
+  laterHold.release();
+  assert.ok(await current.finish());
+  assert.deepEqual((await discoverLibraryRecovery(deps)).ids,[]);
+});
+
+test('restart retires committed evidence left after journal removal without repeating file work', async t => {
+  const { deps,fixture,target } = await recoveryFixture(t);
+  const view = await discoverLibraryRecovery(deps);
+  const cut = t.mock.method(deps.operations,'finishCleanup',() => { throw new Error('fixture interruption'); });
+  await assert.rejects(beginLibraryRecovery(deps,view)!.finish(),/fixture interruption/);
+  cut.mock.restore();
+  const empty = await discoverLibraryRecovery(deps);
+  assert.deepEqual(empty.ids,[]);
+  const original = deps.operations.recovery(view.reattachStamp!)!;
+  assert.ok(original.evidence && original.result);
+  let now = Date.now();
+  const open = () => new LibraryOperationStore(path.join(fixture.root,'receipts.db'),deps.writer.ownerId,
+    () => ({owner:deps.writer.ownerId,generation:deps.writer.generation}),() => now);
+  using reopened = open();
+  const restart = beginLibraryRecovery({ ...deps,operations:reopened },empty);
+  assert.ok(restart,'orphaned SQLite evidence must have a cleanup entry');
+  assert.equal(await restart.finish(),original.id);
+  assert.equal(reopened.recovery(view.reattachStamp!),undefined);
+  const [scope,action,fingerprint,requestTarget] = JSON.parse(original.request);
+  const request = {scope,action,fingerprint,target:requestTarget};
+  assert.notEqual(reopened.getOutcome(original.id,request),'unknown');
+  assert.deepEqual(await discoverLibraryRecovery(deps),empty);
+  assert.deepEqual(fs.readFileSync(path.join(target,'art.bin')),content);
+  now += 8 * 24 * 3600_000;
+  using expired = open();
+  assert.equal(expired.getOutcome(original.id,request),'unknown');
+  assert.throws(() => expired.accept(original.id,request),/invalid/);
 });

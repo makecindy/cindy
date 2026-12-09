@@ -18,7 +18,7 @@ function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 
 export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent: (generation: number) => boolean,
   windows?: DesktopLibraryWindows) {
-  const held = new Map<string, symbol>();
+  const held = new Map<string, { generation: number; retired: boolean; barrier?: Promise<void> }>();
   const pending = new Map<string, Set<Promise<unknown>>>();
   const assertAdmitted = (id: string) => {
     if (held.has(id)) throw new Error('Library is held for maintenance');
@@ -40,7 +40,10 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
   }
   function checkAvailable(op: LibraryMaintenance) {
     if (!op.operationId || !op.ids.length || !isCurrent(op.generation)) throw new Error('Invalid library maintenance');
-    op.ids.forEach(assertAdmitted);
+    for (const id of op.ids) {
+      const existing = held.get(id);
+      if (existing && (!existing.retired || existing.generation === op.generation)) assertAdmitted(id);
+    }
   }
   return {
     async library(id: string, payload: unknown, window?: AuthorizedLibraryWindow) {
@@ -58,13 +61,14 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
       checkAvailable(op);
       const ids = [...new Set(op.ids)];
       const generation = op.generation;
-      const token = Symbol(op.operationId);
+      const barriers = ids.map(id => held.get(id)?.barrier);
+      const token: NonNullable<ReturnType<typeof held.get>> = { generation, retired: false };
       for (const id of ids) held.set(id, token);
       let closing: Promise<void> | undefined;
       let closingSignal: AbortSignal | undefined;
       let drained = false;
       const assertHeld = () => {
-        if (!isCurrent(generation) || ids.some(id => held.get(id) !== token)) throw new Error('Library hold expired');
+        if (token.retired || !isCurrent(generation) || ids.some(id => held.get(id) !== token)) throw new Error('Library hold expired');
       };
       return {
         async drain(signal: AbortSignal) {
@@ -73,6 +77,8 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
           if (closing && closingSignal?.aborted) await untilAbort(closing.catch(() => {}),signal);
           closing ??= (async () => {
             closingSignal = signal;
+            await Promise.all(barriers);
+            assertHeld();
             for (const id of ids) windows?.invalidateInstallation(id);
             for (const id of ids) {
               await Promise.allSettled(pending.get(id) ?? []);
@@ -83,6 +89,10 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
           await untilAbort(closing, signal);
           assertHeld();
           drained = true;
+        },
+        retire() {
+          token.retired = true;
+          token.barrier = closing?.catch(() => {});
         },
         assertDrained() {
           assertHeld();
@@ -110,6 +120,7 @@ export function holdBothLibrarySlots(op: LibraryMaintenance,
       for (const hold of holds) hold.assertDrained();
       return { ...receipt, ids: [...receipt.ids] };
     },
+    retire() { for (const hold of holds) hold.retire(); },
     assertDrained() { for (const hold of holds) hold.assertDrained(); },
     release() {
       for (const hold of holds) hold.assertDrained();

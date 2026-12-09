@@ -43,6 +43,7 @@ export class LibraryOperationStore implements Disposable {
       owner TEXT NOT NULL, id TEXT NOT NULL, request TEXT NOT NULL, journal TEXT,
       evidence TEXT, result TEXT, settled INTEGER, PRIMARY KEY (owner,id), UNIQUE(owner,journal)
     )`);
+    this.pruneExpired();
   }
 
   private checkOwner() {
@@ -130,12 +131,23 @@ export class LibraryOperationStore implements Disposable {
     if (!changed) throw new Error('Library operation is no longer pending');
   }
 
+  nextCommittedCleanup(): string | undefined {
+    this.checkOwner();
+    const row = this.db.prepare(`SELECT id FROM library_operation WHERE owner=? AND journal IS NOT NULL
+      AND result IS NOT NULL AND json_extract(result,'$.status')='committed' ORDER BY id LIMIT 1`).get(this.owner);
+    return (row as {id: string} | undefined)?.id;
+  }
+
+  private pruneExpired() {
+    this.db.prepare('DELETE FROM library_operation WHERE owner=? AND journal IS NULL AND settled<=?')
+      .run(this.owner,this.now() - RETENTION_MS);
+  }
+
   finishCleanup(id: string) {
     this.checkOwner();
     this.db.prepare('UPDATE library_operation SET journal=NULL,evidence=NULL WHERE owner=? AND id=? AND result IS NOT NULL')
       .run(this.owner,id);
-    this.db.prepare('DELETE FROM library_operation WHERE owner=? AND journal IS NULL AND settled<=?')
-      .run(this.owner,this.now() - RETENTION_MS);
+    this.pruneExpired();
   }
 
   [Symbol.dispose]() { this.db.close(); }

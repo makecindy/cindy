@@ -6,7 +6,7 @@ import { isArchiveInstanceKey } from '../../shared/pluginIdentity.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
-import { isLibraryBindingRecord, isLibraryOwnerId, relocateLibraryMetaOwner, syncDirectory,
+import { assertLibraryMetaOwner, isLibraryBindingRecord, isLibraryOwnerId, relocateLibraryMetaOwner, syncDirectory,
   type LibraryBindingFileData } from './libraryBinding.js';
 import { holdBothLibrarySlots } from './libraryDrain.js';
 import { isLegacyLibraryReattachJournal, type LegacyLibraryReattachJournal } from './libraryLegacyReattach.js';
@@ -170,6 +170,72 @@ async function writeBindings(file: string, data: LibraryBindingFileData, check: 
   } finally { await fs.promises.rm(temporary,{ force: true }); }
 }
 
+async function pathFootprint(file: string) {
+  const links: string[] = [];
+  const ancestors = new Set<string>();
+  let leaf: string | undefined;
+  async function resolve(parts: string[], root: string): Promise<string> {
+    let current = root;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!;
+      if (part === '.') continue;
+      current = part === '..' ? path.dirname(current) : path.join(current,part);
+      let stat;
+      try { stat = await fs.promises.lstat(current,{ bigint: true }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        leaf = undefined;
+        const rest = parts.slice(i+1);
+        requireEvidence(!rest.includes('..'));
+        return path.join(current,...rest);
+      }
+      if (stat.isSymbolicLink()) {
+        requireEvidence(links.length < 40);
+        links.push(current);
+        const target = await fs.promises.readlink(current);
+        const base = path.parse(target).root;
+        return resolve([...target.slice(base.length).split(path.sep).filter(Boolean),...parts.slice(i+1)],
+          base || path.dirname(current));
+      }
+      requireEvidence(stat.isDirectory() && stat.ino > 0n);
+      leaf = stat.dev + '/' + stat.ino;
+      ancestors.add(leaf);
+    }
+    return current;
+  }
+  requireEvidence(path.isAbsolute(file));
+  const base = path.parse(file).root;
+  const canonical = await resolve(file.slice(base.length).split(path.sep).filter(Boolean),base);
+  return { canonical, links, ancestors, leaf };
+}
+
+function contains(parent: string, child: string) {
+  const relative = path.relative(parent.normalize().toLowerCase(),child.normalize().toLowerCase());
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+async function protectOtherLibraries(deps: RecoveryPorts, view: View, moves: Rename[]) {
+  if (!moves.length) return;
+  const changed = await Promise.all([...new Set(moves.flatMap(move => [move.from,move.to]))].map(pathFootprint));
+  const other = new Set([...Object.keys(view.data.bindings),...deps.records().map(record => record.instanceKey)]);
+  for (const id of other) {
+    if (view.ids.includes(id)) continue;
+    const binding = view.data.bindings[id];
+    const protectedPaths = [binding ? path.join(binding.root,id) : deps.defaultRoot(id),deps.stagingRoot(id)];
+    if (binding) protectedPaths.push(binding.root,binding.realPathAtGrant);
+    for (const [index,file] of protectedPaths.entries()) {
+      const reference = await pathFootprint(file);
+      for (const changedDir of changed) {
+        const movedReference = (changedDir.leaf && reference.ancestors.has(changedDir.leaf)) ||
+          [reference.canonical,...reference.links].some(name => contains(changedDir.canonical,name));
+        const insideLibrary = index < 2 && ((reference.leaf && changedDir.ancestors.has(reference.leaf)) ||
+          contains(reference.canonical,changedDir.canonical));
+        if (movedReference || insideLibrary) throw new Error('Library recovery would move another installation’s data');
+      }
+    }
+  }
+}
+
 async function executeLocked(deps: RecoveryPorts, view: View, check: () => void) {
   const read = deps.readIdentity ?? readLibraryDirectoryIdentity;
   const pair = view.pair;
@@ -234,6 +300,16 @@ async function executeLocked(deps: RecoveryPorts, view: View, check: () => void)
     else moves.push(...await planMoves(read,deps.stagingRoot(from),deps.stagingRoot(to),trash + '-staging',
       exact(witnessed.staging),exact(target.newStaging)));
   }
+  await protectOtherLibraries(deps,view,moves);
+  for (const move of moves) {
+    const displaced = j && (move.from === deps.defaultRoot(to) || move.from === deps.stagingRoot(to));
+    await assertLibraryMetaOwner(move.from,displaced ? to : from);
+  }
+  for (const destination of [library,...(j ? [deps.stagingRoot(to)] : [])]) {
+    if (!moves.some(move => move.from === destination || move.to === destination) && await read(destination)) {
+      await assertLibraryMetaOwner(destination,to,from);
+    }
+  }
   check();
   const op = deps.operations.acceptRecovery(anchor,request,p ? JSON.stringify(p) : null,witnessed?.operationId);
   if (op.committed) requireEvidence(!moves.length && !beforeCommit);
@@ -278,7 +354,19 @@ async function executeLocked(deps: RecoveryPorts, view: View, check: () => void)
 }
 
 export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
-  if (!discovered.ids.length) return null;
+  if (!discovered.ids.length) {
+    const id = deps.operations.nextCommittedCleanup();
+    if (!id) return null;
+    const writer = { ...deps.writer };
+    const check = () => requireEvidence(equal(writer,deps.currentWriter()));
+    return { finish: (signal?: AbortSignal) => withCrossProcessLock(deps.bindingFile + '.lock',
+      { label: 'library-binding', waitMs: 0, beforeAttempt: check },async status => {
+        requireEvidence(status.held && !(await discoverLibraryRecovery(deps)).ids.length);
+        check();
+        deps.operations.finishCleanup(id);
+        return id;
+      },signal) };
+  }
   const ids = [...discovered.ids];
   const writer = { ...deps.writer };
   const resources = (): PluginStorageResources => ({ bindings: { storageParts: ids.filter(id => !isArchiveInstanceKey(id)),
@@ -292,7 +380,14 @@ export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
   } catch (error) { lock.release(); throw error; }
   let work: Promise<string> | undefined;
   const finish = async (signal?: AbortSignal) => {
-    await holds.drain(signal);
+    const retire = () => { holds.retire(); lock.release(); };
+    try {
+      requireEvidence(equal(writer,deps.currentWriter()));
+      await holds.drain(signal);
+    } catch (error) {
+      if (!equal(writer,deps.currentWriter())) retire();
+      throw error;
+    }
     const check = () => { lock.assertCovers(writer,resources()); holds.assertDrained(); };
     try {
       check();
@@ -305,7 +400,8 @@ export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
           return executeLocked(deps,locked,check);
         });
     } finally {
-      try { holds.release(); } finally { lock.release(); }
+      if (!equal(writer,deps.currentWriter())) retire();
+      else try { holds.release(); } finally { lock.release(); }
     }
   };
   return { finish(signal?: AbortSignal) {

@@ -97,10 +97,10 @@ async function readLibraryMeta(root: string, noFollowFlag?: number | null): Prom
   return meta as Record<string, unknown>;
 }
 
-export async function assertLibraryMetaOwner(root: string, ownerId: string): Promise<void> {
+export async function assertLibraryMetaOwner(root: string, ownerId: string, priorOwner?: string): Promise<void> {
   if (!isLibraryOwnerId(ownerId)) throw new Error('library owner id is invalid');
   const meta = await readLibraryMeta(root);
-  if (meta && meta.ghostId !== ownerId) throw new Error('library meta belongs to a different plugin');
+  if (meta && meta.ghostId !== ownerId && meta.ghostId !== priorOwner) throw new Error('library meta belongs to a different plugin');
 }
 
 async function writeLibraryMetadata(
