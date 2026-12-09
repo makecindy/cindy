@@ -6280,7 +6280,6 @@ function resetRunStateForNewHostTurn(
   continuesTurn: boolean,
 ): boolean {
   const previousStillOpen = previousEndMissed && sessionMakerTurnRunning.get(sessionId) === true;
-  const streamsClosed = previousStillOpen && flushAndFinalizeRemoteStreamingMessages(sessionId);
   const turnClosed = previousStillOpen && !continuesTurn && writeMakerTurnRunning(sessionId, false);
   const { tokenSpeed: _previousTokenSpeed, ...current } = readSessionRunStatus(sessionId);
   return writeSessionRunStatus(sessionId, {
@@ -6293,7 +6292,7 @@ function resetRunStateForNewHostTurn(
     generationActive: false,
     generationReliable: true,
     startedAt: previousStillOpen ? (continuesTurn ? Date.now() : null) : current.startedAt,
-  }) || streamsClosed || turnClosed;
+  }) || turnClosed;
 }
 
 function writeMakerTurnRunning(sessionId: string, running: boolean): boolean {

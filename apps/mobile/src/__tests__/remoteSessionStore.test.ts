@@ -4134,16 +4134,21 @@ describe('remoteSessionStore', () => {
       vi.useRealTimers();
     });
 
-    it('closes the previous reply stream when a newer turn replaces one whose end was missed', () => {
+    it('keeps a newer turn reply streaming when it arrives before that turn first status', () => {
       vi.useFakeTimers();
       try {
         remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
         pushTurnEvent('status', 1, { isRunning: true });
-        pushMakerText('s1', 'live-a', 'first reply', false);
+        pushMakerText('s1', undefined, 'new reply', false);
         vi.runOnlyPendingTimers();
-        expect(remoteSessionStore.getMessages('s1')[0]).toMatchObject({ agentMeta: { isStreaming: true } });
-        pushTurnEvent('status', 2, { isRunning: true });
-        expect(remoteSessionStore.getMessages('s1')[0].agentMeta?.isStreaming).toBeFalsy();
+        pushTurnEvent('status', 2, { isRunning: true, outputTokens: 4 });
+        pushMakerText('s1', undefined, ' continues', false);
+        vi.runOnlyPendingTimers();
+        expect(remoteSessionStore.getMessages('s1')).toHaveLength(1);
+        expect(remoteSessionStore.getMessages('s1')[0]).toMatchObject({
+          content: 'new reply continues', agentMeta: { isStreaming: true },
+        });
+        expect(remoteSessionStore.getSessionRunStatus('s1').outputTokens).toBe(4);
       } finally { vi.useRealTimers(); }
     });
 
