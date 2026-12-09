@@ -12,7 +12,12 @@ import type {
   WorktreeAutoCleanupPolicy,
   WorktreeCleanupCandidatesResponse,
 } from '../../../../shared/worktreeWorkspaceClutter';
-import { resetWorktreeStorageCacheForTests } from '../useWorktreeStorageSnapshot';
+import {
+  getWorktreeStorageCacheStatsForTests,
+  MAX_WORKTREE_SNAPSHOT_CACHE_ENTRIES,
+  resetWorktreeStorageCacheForTests,
+} from '../useWorktreeStorageSnapshot';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { computeWorktreeStorageViewModel, formatWorktreeStorageBytes } from '../worktreeStorageModel';
 import { WorktreeStorageChip } from '../WorktreeStorageChip';
 
@@ -1407,5 +1412,133 @@ describe('WorktreeStorageChip', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('worktree-storage-footer-archive-btn')).toBeNull();
     });
+  });
+
+  it('coalesces burst onWorktreeChanged notifications across split panes and shares a single in-flight refresh per repo', async () => {
+    const worktreeListeners: Array<(payload?: { sessionId?: string }) => void> = [];
+    const onWorktreeChangedMock = vi.fn((cb: (payload?: { sessionId?: string }) => void) => {
+      worktreeListeners.push(cb);
+      return () => {
+        const idx = worktreeListeners.indexOf(cb);
+        if (idx >= 0) worktreeListeners.splice(idx, 1);
+      };
+    });
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.onWorktreeChanged =
+      onWorktreeChangedMock;
+
+    candidatesMock.mockImplementation(async ({ baseRepo }: { baseRepo: string }) =>
+      makeCandidatesResponse({ baseRepo }),
+    );
+
+    const view = render(
+      <>
+        <WorktreeStorageChip
+          baseRepo={'D:\\repos\\flash-party-retro'}
+          isWorktreeSession={true}
+          currentWorktreePath={'D:\\repos\\flash-party-retro\\.cindy-worktrees\\bold-edison'}
+          currentSessionId="sess-pane-1"
+          isRunning={false}
+          onArchiveSession={vi.fn().mockResolvedValue(true)}
+        />
+        <WorktreeStorageChip
+          baseRepo={'D:\\repos\\flash-party-retro'}
+          isWorktreeSession={true}
+          currentWorktreePath={'D:\\repos\\flash-party-retro\\.cindy-worktrees\\bold-edison'}
+          currentSessionId="sess-pane-2"
+          isRunning={false}
+          onArchiveSession={vi.fn().mockResolvedValue(true)}
+        />
+        <WorktreeStorageChip
+          baseRepo={'D:\\repos\\other-project'}
+          isWorktreeSession={true}
+          currentWorktreePath={'D:\\repos\\other-project\\.cindy-worktrees\\other-wt'}
+          currentSessionId="sess-other"
+          isRunning={false}
+          onArchiveSession={vi.fn().mockResolvedValue(true)}
+        />
+      </>,
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(onWorktreeChangedMock).toHaveBeenCalledTimes(1);
+    expect(candidatesMock).toHaveBeenCalledTimes(2);
+
+    candidatesMock.mockClear();
+
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) {
+        worktreeListeners[0]?.({ sessionId: 'sess-pane-1' });
+      }
+      vi.advanceTimersByTime(200);
+    });
+    expect(candidatesMock).toHaveBeenCalledTimes(1);
+    expect(candidatesMock).toHaveBeenCalledWith({ baseRepo: 'D:\\repos\\flash-party-retro' });
+
+    view.unmount();
+    expect(worktreeListeners).toHaveLength(0);
+    expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
+  });
+
+  it('bounds snapshotCache and requestEpochs and evicts expired and stale-owner entries', async () => {
+    candidatesMock.mockImplementation(async ({ baseRepo }: { baseRepo: string }) =>
+      makeCandidatesResponse({ baseRepo }),
+    );
+
+    const totalRepos = MAX_WORKTREE_SNAPSHOT_CACHE_ENTRIES + 6;
+    const { rerender, unmount } = render(
+      <WorktreeStorageChip
+        baseRepo="D:\\repos\\repo-0"
+        isWorktreeSession={true}
+        currentWorktreePath="D:\\repos\\repo-0\\.cindy-worktrees\\wt"
+        currentSessionId="sess-0"
+        isRunning={false}
+        onArchiveSession={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+
+    for (let i = 0; i < totalRepos; i += 1) {
+      rerender(
+        <WorktreeStorageChip
+          baseRepo={`D:\\repos\\repo-${i}`}
+          isWorktreeSession={true}
+          currentWorktreePath={`D:\\repos\\repo-${i}\\.cindy-worktrees\\wt`}
+          currentSessionId={`sess-${i}`}
+          isRunning={false}
+          onArchiveSession={vi.fn().mockResolvedValue(true)}
+        />,
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+    }
+
+    const boundedStats = getWorktreeStorageCacheStatsForTests();
+    expect(boundedStats.snapshotCount).toBeLessThanOrEqual(MAX_WORKTREE_SNAPSHOT_CACHE_ENTRIES);
+    expect(boundedStats.epochCount).toBeLessThanOrEqual(MAX_WORKTREE_SNAPSHOT_CACHE_ENTRIES * 2);
+
+    await act(async () => {
+      vi.advanceTimersByTime(50_000);
+      setDataOwnerGeneration('other-account');
+    });
+
+    rerender(
+      <WorktreeStorageChip
+        baseRepo="D:\\repos\\new-owner-repo"
+        isWorktreeSession={true}
+        currentWorktreePath="D:\\repos\\new-owner-repo\\.cindy-worktrees\\wt"
+        currentSessionId="sess-new-owner"
+        isRunning={false}
+        onArchiveSession={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+
+    expect(getWorktreeStorageCacheStatsForTests().snapshotCount).toBe(1);
+    setDataOwnerGeneration(null, 0);
+    unmount();
   });
 });

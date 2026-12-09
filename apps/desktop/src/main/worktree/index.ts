@@ -148,6 +148,17 @@ export function registerWorktreeIpc(
     return openMultiboxUi(baseRepo);
   });
 
+  const readRunningSessionPaths = async (): Promise<readonly string[] | null> => {
+    try {
+      const activities = await listActivity();
+      return activities
+        .filter((activity) => activity.running && !activity.remoteHostId && Boolean(activity.workDir))
+        .map((activity) => activity.workDir as string);
+    } catch {
+      return null;
+    }
+  };
+
   ipcMain.handle('worktree:cleanup-candidates', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-candidates is local only');
     assertTrustedAppRendererEvent(event);
@@ -156,7 +167,7 @@ export function registerWorktreeIpc(
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
-    return listWorktreeCleanupCandidates(baseRepo);
+    return listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths });
   });
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
@@ -181,7 +192,10 @@ export function registerWorktreeIpc(
     const allowUnpushed = body.allowUnpushed === true;
     const force = body.force === true;
     const deleteMergedBranches = body.deleteMergedBranches !== false;
-    return cleanupIdleWorktrees({ baseRepo, paths, allowUnpushed, force, deleteMergedBranches });
+    return cleanupIdleWorktrees(
+      { baseRepo, paths, allowUnpushed, force, deleteMergedBranches },
+      { readRunningSessionPaths },
+    );
   });
 
   ipcMain.handle('worktree:get-auto-cleanup-policy', (event) => {
