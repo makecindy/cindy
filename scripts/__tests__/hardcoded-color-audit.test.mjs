@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import matter from 'gray-matter';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -962,6 +963,47 @@ test('Markdown angle-bracket destinations allow unmatched URL parentheses', () =
   const source = 'const label = "[#4022](<fix(draft.md>)";';
   assert.deepEqual(matchBareColors(source), []);
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
+// Test value
+// - Production entry and observable result: HTML tag and attribute probes stay inside one source-string range.
+// - Bug basis: PR #8543 review; a partial tag in one JS string was closed using a later string's source.
+// - Existing coverage gap: full embedded tags were covered, but a tag split across independent JS literals was not.
+// - Minimal failure input: first literal opens an attribute bracket, a CSS assignment follows, and another literal closes it.
+// - Tier: unit; matcher and added-line audit run against one in-memory renderer source line.
+test('HTML tag probing cannot cross independent JavaScript string ranges', () => {
+  const source = `const a = '<p title="['; const style = { color: '#fff' }; const b = '](help.md)">';`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
+
+// Test value
+// - Production entry and observable result: JSX text recovery skips a complete expression, including child elements.
+// - Bug basis: PR #8543 review; JSX depth alone treated code after a child tag inside `{...}` as prose.
+// - Existing coverage gap: direct JSX expression and sibling child text were covered separately, not together.
+// - Minimal failure input: a child JSX tag appears inside a conditional expression with separated bracket strings.
+// - Tier: unit; matcher and added-line audit run against in-memory TSX.
+test('JSX sibling scanning preserves the enclosing conditional expression', () => {
+  const source = `const view = <p>{ok ? <i /> : render('[', node.style.color = '#fff', '](help.md)')}</p>;`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
+
+// Test value
+// - Production entry and observable result: malformed target pre-scanning stays linear without producing link-label exemptions.
+// - Bug basis: PR #8543 review; each unclosed `](` destination used to rescan the remaining string.
+// - Existing coverage gap: unmatched brackets were tested, but many unmatched destinations had no work bound.
+// - Minimal failure input: 20,000 `[x](` prefixes in one source string, with no destination closer.
+// - Tier: unit/performance guard; an elapsed-time ceiling distinguishes linear scanning from the reviewed multi-second path.
+test('many unclosed Markdown destinations are scanned in bounded time', () => {
+  const source = 'const label = "' + '[x]('.repeat(20_000) + '";';
+  const started = performance.now();
+  assert.deepEqual(matchBareColors(source), []);
+  assert.ok(performance.now() - started < 1500, '80 KiB of unclosed destinations should scan in under 1.5 seconds');
 });
 
 
