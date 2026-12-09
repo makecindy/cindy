@@ -12,7 +12,7 @@ import {
   isAskUserDecisionCancelled,
   normalizeAskSkippedKeys,
 } from '@cindy/maker-shared/interaction';
-import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
+import { createHostTurnTracker, normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import {
   createContext,
   createElement,
@@ -882,6 +882,7 @@ function clearStreamingAssistantState(sessionId: string): boolean {
 
 const sessionGoalStatus = new Map<string, MobileGoalStatusPayload | null>();
 const sessionMakerTurnRunning = new Map<string, boolean>();
+const sessionHostTurns = createHostTurnTracker();
 const sessionDeviceIndex = new Map<string, string>();
 const pendingRefreshSessions = new Map<string, object>();
 const reseedHandlers = new Map<string, Set<() => void>>();
@@ -1249,6 +1250,7 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     deleteSessionLiveActivity(sessionId);
     writeSessionRunStatus(sessionId, EMPTY_SESSION_RUN_STATUS);
     writeMakerTurnRunning(sessionId, false);
+    sessionHostTurns.forget(sessionId);
     sessionMakerActivityEpochs.delete(sessionId);
     sessionTurnBoundaryEpochs.delete(sessionId);
   }
@@ -1347,6 +1349,7 @@ function removeSessionRuntimeState(sessionId: string): void {
   sessionMakerActivityEpochs.delete(sessionId);
   sessionTurnBoundaryEpochs.delete(sessionId);
   sessionMakerTurnRunning.delete(sessionId);
+  sessionHostTurns.forget(sessionId);
   sessionMessageLifecycle.forget(sessionId);
   sessionsOpenedInDetail.delete(sessionId);
   sessionDeviceIndex.delete(sessionId);
@@ -5328,7 +5331,18 @@ export const remoteSessionStore = {
     if (type === 'error' && event.turnScope === 'background' && !isTerminalMakerErrorEvent(event)) return;
     if ((type === 'status' || type === 'done' || type === 'error')
       && !acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return;
-    markSessionMakerActivity(sessionId);
+    const turnBoundaryEvent = isProductTurnDoneEvent(event)
+      || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event));
+    const endsHostTurn = turnBoundaryEvent || (type === 'status' && isRecord(event.data)
+      && event.data.isRunning === false && !isTurnContinuationBoundaryEvent(event));
+    const hostTurn = event.turnScope === 'background'
+      ? 'unstamped'
+      : sessionHostTurns.observe(sessionId, event, endsHostTurn);
+    const staleHostTurn = hostTurn === 'stale';
+    if (staleHostTurn && !turnBoundaryEvent) return;
+    const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
+    const hostTurnReset = newHostTurn && resetRunStateForNewHostTurn(sessionId, hostTurn === 'replaced');
+    if (!staleHostTurn) markSessionMakerActivity(sessionId);
     const hasRetryRecoveryOutput = readSessionRunStatus(sessionId).reconnectAttempt && event.turnScope !== 'background' && (
       ((type === 'text' || type === 'thinking') && !!readString(event.data, 'text')?.trim())
       || (type === 'tool_use' && !readString(event.data, 'toolName')?.startsWith('collab:'))
@@ -5352,16 +5366,17 @@ export const remoteSessionStore = {
       return;
     }
 
-    if (
-      isProductTurnDoneEvent(event)
-      || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event))
-    ) {
+    if (turnBoundaryEvent) {
       let terminalPlanChanged = false;
       const acpPlan = readAcpPlanTerminal(event);
-      if (fullMessageWriteAllowed && (acpPlan || (type === 'done' && readString(event, 'source') === 'codex'))) {
-        const data = isRecord(event.data) ? event.data : null;
-        const rawTurn = isRecord(data?.raw) ? data.raw : null;
-        const turnId = acpPlan?.turnId ?? readString(rawTurn, 'id');
+      const data = isRecord(event.data) ? event.data : null;
+      const rawTurn = isRecord(data?.raw) ? data.raw : null;
+      const turnId = acpPlan?.turnId ?? readString(rawTurn, 'id');
+      if (
+        fullMessageWriteAllowed
+        && (acpPlan || (type === 'done' && readString(event, 'source') === 'codex'))
+        && (!staleHostTurn || turnId)
+      ) {
         const turnStatus = acpPlan?.status ?? readString(rawTurn, 'status');
         const turnCancelled = data?.cancelled === true;
         const currentMessages = messages.get(sessionId) ?? [];
@@ -5397,7 +5412,7 @@ export const remoteSessionStore = {
             );
           }
         }
-      } else if (fullMessageWriteAllowed && readString(event, 'source') === 'codex') {
+      } else if (!staleHostTurn && fullMessageWriteAllowed && readString(event, 'source') === 'codex') {
         const currentMessages = messages.get(sessionId) ?? [];
         const failed = markCodexPlanTurnFailed(currentMessages);
         terminalPlanChanged = failed.changed;
@@ -5412,7 +5427,7 @@ export const remoteSessionStore = {
           }
         }
       }
-      const terminalErrorChanged = isTerminalMakerErrorEvent(event)
+      const terminalErrorChanged = !staleHostTurn && isTerminalMakerErrorEvent(event)
         && writeSessionRunStatus(sessionId, {
           ...readSessionRunStatus(sessionId),
           hasTerminalError: true,
@@ -5420,15 +5435,17 @@ export const remoteSessionStore = {
             ? { clientId: persistId, message: readString(event.data, 'message')! }
             : null,
         });
-      this.setSessionRunning(
-        sessionId,
-        false,
-        isRecord(event.agentMeta) ? event.agentMeta : null,
-      );
+      if (!staleHostTurn) {
+        this.setSessionRunning(
+          sessionId,
+          false,
+          isRecord(event.agentMeta) ? event.agentMeta : null,
+        );
+      }
       if (terminalPlanChanged) {
         bumpMessageVersion(sessionId);
       }
-      if (terminalPlanChanged || terminalErrorChanged) emit();
+      if (terminalPlanChanged || terminalErrorChanged || hostTurnReset) emit();
       return;
     }
 
@@ -5436,20 +5453,25 @@ export const remoteSessionStore = {
     if (type === 'error') {
       const data = isRecord(event.data) ? event.data : null;
       const current = readSessionRunStatus(sessionId);
-      if (!current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) return;
+      if (!newHostTurn && !current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) {
+        if (hostTurnReset || textFlushed) emit();
+        return;
+      }
       const retry = readModelRequestRetry(data);
       const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
       const reconnectAttempt = data?.willRetry === true
         ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
           ?? (retry ? { kind: 'retry' as const, ...retry } : null)
         : null;
+      const turnOpened = newHostTurn && writeMakerTurnRunning(sessionId, true);
       const changed = writeSessionRunStatus(sessionId, {
         ...current,
         isRunning: true,
+        ...(newHostTurn ? { runtimeTurnRunning: true } : {}),
         reconnectAttempt,
         startedAt: current.startedAt ?? Date.now(),
       });
-      if (changed || textFlushed) emit();
+      if (changed || turnOpened || textFlushed || hostTurnReset) emit();
       return;
     }
     if (type === 'tool_use') {
@@ -5554,7 +5576,8 @@ export const remoteSessionStore = {
       }
       const rawTokenUsage = readNumber(data, 'tokenUsage');
       const rawStatus = readString(data, 'status');
-      const isTurnStart = isRunning && sessionMakerTurnRunning.get(sessionId) !== true;
+      const isTurnStart = isRunning
+        && (hostTurn === 'replaced' || hostTurn === 'next' || sessionMakerTurnRunning.get(sessionId) !== true);
       const turnBoundaryChanged = writeMakerTurnRunning(sessionId, isRunning);
       const tokenUsage = rawTokenUsage !== null && rawTokenUsage > 0
         ? rawTokenUsage
@@ -5619,6 +5642,7 @@ export const remoteSessionStore = {
         || textFlushed
         || streamingChanged
         || reconnectCleared
+        || hostTurnReset
       ) emit();
       return;
     }
@@ -5766,6 +5790,7 @@ export const remoteSessionStore = {
     pendingTextDeltaBatches.clear();
     clearTextDeltaFlushTimer();
     sessionMakerTurnRunning.clear();
+    sessionHostTurns.clear();
     sessionParkedTaskUpdates.clear();
     sessionMessageLifecycle.reset();
     sessionLastAccessOrder.clear();
@@ -6242,6 +6267,24 @@ function clearLiveGenerationOnWideRunStart(
     generationActive: false,
     generationReliable: true,
   };
+}
+
+function resetRunStateForNewHostTurn(sessionId: string, previousEndMissed: boolean): boolean {
+  const previousStillOpen = previousEndMissed && sessionMakerTurnRunning.get(sessionId) === true;
+  const streamsClosed = previousStillOpen && flushAndFinalizeRemoteStreamingMessages(sessionId);
+  const turnClosed = previousStillOpen && writeMakerTurnRunning(sessionId, false);
+  const { tokenSpeed: _previousTokenSpeed, ...current } = readSessionRunStatus(sessionId);
+  return writeSessionRunStatus(sessionId, {
+    ...current,
+    hasTerminalError: false,
+    terminalError: null,
+    tokenUsage: 0,
+    outputTokens: 0,
+    generationDurationMs: 0,
+    generationActive: false,
+    generationReliable: true,
+    startedAt: previousStillOpen ? null : current.startedAt,
+  }) || streamsClosed || turnClosed;
 }
 
 function writeMakerTurnRunning(sessionId: string, running: boolean): boolean {
