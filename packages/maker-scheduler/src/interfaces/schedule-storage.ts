@@ -28,6 +28,7 @@ export interface ScheduleStorage {
   touchRunHeartbeats(runIds: readonly string[], heartbeatAt: number): Promise<void>;
 
   hasRunningRuns(scheduleId?: string): Promise<boolean>;
+  listRunningRunSessionIds?(): Promise<Array<string | null>>;
   hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean>;
   hasUnfinishedRuns(scheduleId: string): Promise<boolean>;
   getTransientPrecheckOutageState?(

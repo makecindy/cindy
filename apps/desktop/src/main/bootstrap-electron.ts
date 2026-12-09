@@ -343,6 +343,7 @@ import { createAuthCredentialRecovery } from './authCredentialRecovery';
 import {
   evaluateRelaunchBusyActivity,
   evaluateUnattendedRelaunchBusyActivity,
+  readNonResumableScheduleBusy,
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
@@ -1076,6 +1077,7 @@ import {
   setGoalDeferredResumeCancelObserver,
   setGoalIdleObserver,
   setGoalOwnsUsageLimitProbe,
+  setGoalStartupResumeObserver,
   setGoalStopObserver,
   setGoalAskAnswerObserver,
   withSendToSessionLock,
@@ -4119,6 +4121,11 @@ function readRelaunchActivitySources(): RelaunchBusyActivitySources {
         hostPid: process.pid,
       }),
     anySchedulerRunRunning: () => readUpdateRelaunchScheduleBusy(getScheduleStorageIfInitialized()),
+    anyNonResumableSchedulerRunRunning: () =>
+      readNonResumableScheduleBusy(
+        getScheduleStorageIfInitialized(),
+        listInTurnSessionIds(getMakerIfReady()),
+      ),
   };
 }
 
@@ -7511,6 +7518,11 @@ const registerIpcHandlers = () => {
       setGoalOwnsUsageLimitProbe(async (sid) => {
         const goal = await getGoalController()?.getStatus(sid);
         return goal?.status === 'active' || goal?.status === 'usageLimited';
+      });
+      setGoalStartupResumeObserver({
+        whenSettled: () => getGoalController()?.whenStartupResumeSettled() ?? Promise.resolve(),
+        isCovering: (sid) => getGoalController()?.isCoveringStartupResume(sid) ?? false,
+        countResumed: () => getGoalController()?.countStartupResumed() ?? 0,
       });
       setGoalStopObserver((sid) => getGoalController()?.pauseGoal(sid, 'paused: stopped by user'));
       setGoalAskAnswerObserver((sid, answers, questions) => {
