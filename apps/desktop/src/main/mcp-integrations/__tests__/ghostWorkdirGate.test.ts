@@ -2799,7 +2799,7 @@ describe('Cindy media 本机路径揭示', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('%s preserves lifecycle invalidation across media, directory and file grants', async agentKind => {
     const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
     callCindyMediaMock.mockResolvedValue({ ok: true, url, local_path: process.execPath, mime_type: 'image/png' });
-    confirmRequestMock.mockResolvedValue({ confirmed: false, reason: 'lifecycle_invalidated' });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'lifecycle_invalidated' });
     const deps = makeDeps(agentKind, `lifecycle-${agentKind}`);
     const dir = path.join(outsideDir, `lifecycle-${agentKind}`);
     fs.mkdirSync(dir, { recursive: true });
@@ -4739,7 +4739,7 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
   });
 
   it('does not copy or dispatch handoff files after lifecycle invalidation', async () => {
-    confirmRequestMock.mockResolvedValue({ confirmed: false, reason: 'lifecycle_invalidated' });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'lifecycle_invalidated' });
     const result = await makeDeps().callGhostTool({ ghostId: 'art', tool: 'run', args: {},
       attachments: [csv('retired.csv', 'anonymous')] });
     expect(result).toMatchObject({ ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED' });
