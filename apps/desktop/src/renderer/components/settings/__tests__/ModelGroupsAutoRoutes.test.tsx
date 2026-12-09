@@ -1163,6 +1163,7 @@ it.each(['rename', 'autoSwitch'] as const)('keeps whole-provider members on disk
     get.mockImplementationOnce(() => { readStarted.resolve(); return readReply.promise; });
     const pendingRead = refreshModelGroups();
     await readStarted.promise;
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...manual, strategy: 'weighted' }, pinned] });
     if (edit === 'rename') {
       fireEvent.click(detail.querySelector('[data-model-group-title-edit]')!);
       const input = detail.querySelector('[data-model-group-title-input]')!;
@@ -1174,6 +1175,7 @@ it.each(['rename', 'autoSwitch'] as const)('keeps whole-provider members on disk
       expect(onDisk().autoSwitch).toBe(false);
     }
     expect(set).toHaveBeenCalledTimes(1);
+    expect(onDisk().strategy).toBe('weighted');
     view.rerender(<ModelGroupsSection focusRoute={{ routeId: pinned.id, at: 1 }} />);
     const activeRoute = () => screen.getByTestId('model-groups-source-route').getAttribute('data-source-route');
     expect(activeRoute()).toBe(pinned.id);

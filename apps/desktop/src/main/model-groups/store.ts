@@ -1,5 +1,6 @@
 import {
   MODEL_GROUPS_DEFAULTS,
+  SOURCE_ROUTE_METADATA_FIELDS,
   findModelGroupRoute,
   normalizeModelGroupsConfig,
   type ModelGroupsConfig,
@@ -87,13 +88,21 @@ function applySourceRouteEdits(
   if (!edits.length) return before;
   const stored = new Map(before.map(route => [route.id, route]));
   const edited = new Map(next.map(route => [route.id, route]));
-  for (const { id, change } of edits) {
+  for (const { id, change, metadataFields } of edits) {
     const route = edited.get(id);
     if (change === 'remove') {
       stored.delete(id);
     } else if (route && !route.auto) {
       const original = stored.get(id);
-      if (change === 'members') stored.set(id, route);
+      if (metadataFields) {
+        if (!original) continue;
+        const fields = SOURCE_ROUTE_METADATA_FIELDS.filter(key => metadataFields.includes(key));
+        stored.set(id, {
+          ...original,
+          ...Object.fromEntries(fields.map(key => [key, route[key]])),
+          sources: change === 'members' ? route.sources : original.sources,
+        });
+      } else if (change === 'members') stored.set(id, route);
       else if (original) stored.set(id, { ...route, sources: original.sources });
     }
   }
