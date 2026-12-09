@@ -116,8 +116,9 @@ function markdownPathEnd(text: string, start: number, angled: boolean): number {
   let end = start;
   for (; end < text.length; end++) {
     const ch = text[end];
-    if (ch === '\n' || ch === '\r' || ch === '<' || ch === '>' || (ch === ']' && text[end + 1] === '(')) break;
+    if (ch === '\n' || ch === '\r' || ch === '<' || ch === '>') break;
     if (angled) continue;
+    if (ch === ']' && text[end + 1] === '(') break;
     if (ch === ' ' || ch === '\t' || (ch === ')' && depth === 0)) break;
     if (ch === '(') depth++;
     if (ch === ')') depth--;
@@ -125,14 +126,42 @@ function markdownPathEnd(text: string, start: number, angled: boolean): number {
   return end;
 }
 
+const markdownPrefixCache = new WeakMap<readonly string[], { value: string; windows: boolean }[]>();
+
+function* markdownWorkspacePaths(text: string, workspace: ExecutorWorkspace) {
+  if (!text.includes('](')) return;
+  const aliases = workspace.agentPathPrefixes();
+  let prefixes = markdownPrefixCache.get(aliases);
+  if (!prefixes) {
+    prefixes = aliases.flatMap(alias => {
+      const forward = alias.replace(/\\/g, '/').replace(/\/+$/, '');
+      const windows = /^[A-Za-z]:|^\/\//.test(forward);
+      return [...new Set([forward, forward.replaceAll(' ', '%20'), encodeURI(forward)])]
+        .map(value => ({ value: windows ? value.toLowerCase() : value, windows }));
+    });
+    markdownPrefixCache.set(aliases, prefixes);
+  }
+  const pattern = new RegExp(MARKDOWN_PATH_OPEN);
+  for (let match; (match = pattern.exec(text));) {
+    const start = pattern.lastIndex;
+    if (!prefixes.some(({ value, windows }) => {
+      const sample = text.slice(start, start + value.length).replace(/\\/g, '/');
+      const candidate = windows ? sample.toLowerCase() : sample;
+      return value.startsWith(candidate) && (candidate.length < value.length
+        || /^[\\/)>\s]?$/.test(text[start + value.length] ?? ''));
+    })) continue;
+    const end = markdownPathEnd(text, start, Boolean(match[1]));
+    yield { open: match.index, start, end, angled: Boolean(match[1]) };
+    pattern.lastIndex = end;
+  }
+}
+
 function replaceEncodedMarkdownPaths(text: string, workspace: ExecutorWorkspace): string {
-  if (!text.includes('%20') || !text.includes('](')) return text;
+  if (!text.includes('%20')) return text;
   let result = '';
   let last = 0;
-  for (const match of text.matchAll(MARKDOWN_PATH_OPEN)) {
-    const start = match.index! + match[0].length;
-    const end = markdownPathEnd(text, start, Boolean(match[1]));
-    if (match[1] ? text[end] !== '>' : !/[) \t]/.test(text[end] ?? '')) continue;
+  for (const { start, end, angled } of markdownWorkspacePaths(text, workspace)) {
+    if (angled ? text[end] !== '>' : !/[) \t]/.test(text[end] ?? '')) continue;
     const target = text.slice(start, end);
     const pathname = target.split(/[?#]/, 1)[0];
     if (!pathname.includes('%20') || /%(?:2f|5c|00)/i.test(pathname)) continue;
@@ -454,14 +483,11 @@ function pendingPathIndex(text: string, workspace: ExecutorWorkspace): number {
   let pending = text.length;
   const prefixes = pendingPrefixes(workspace);
   if (!prefixes.length) return pending;
-  const link = text.lastIndexOf('](');
-  if (link >= 0) {
-    MARKDOWN_PATH_OPEN.lastIndex = link;
-    const open = MARKDOWN_PATH_OPEN.exec(text);
-    if (open && markdownPathEnd(text, MARKDOWN_PATH_OPEN.lastIndex, Boolean(open[1])) === text.length) pending = link;
-    else if (/^\]\([ \t]*<?(?:[A-Za-z]:?)?$/.test(text.slice(link))) pending = link;
-    MARKDOWN_PATH_OPEN.lastIndex = 0;
+  for (const { open, end } of markdownWorkspacePaths(text, workspace)) {
+    if (end === text.length) pending = open;
   }
+  const link = text.lastIndexOf('](');
+  if (link >= 0 && /^\]\([ \t]*<?(?:[A-Za-z]:?)?$/.test(text.slice(link))) pending = Math.min(pending, link);
   let lowered: string | undefined;
   for (const { prefix, insensitive, target } of prefixes) {
     if (!target) continue;
