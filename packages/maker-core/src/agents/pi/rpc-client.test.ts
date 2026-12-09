@@ -355,7 +355,6 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     expect(result.message).toContain('write probe');
   });
 
-  // #14506: a remote error must not attribute the controller's disk state to the executor.
   it('does not add local filesystem diagnostics for a remote executor', async () => {
     const child = makeChild();
     mocks.spawn.mockReturnValue(child);

@@ -4925,14 +4925,6 @@ export class PiAgent extends BaseAgent {
         } : {}),
         PI_OFFLINE: '1',
         PI_CACHE_RETENTION: 'long',
-        // Pi 用 jiti 加载 .ts 扩展：转译结果默认写进 `<os.tmpdir()>/jiti` 的文件
-        // 缓存。系统临时目录常是带用户配额(usrquota)的 tmpfs，写满时 write 返回
-        // EDQUOT，Pi 加载扩展直接失败、退出 code=1，任务侧只显示「回复未完成」。
-        // 关掉 jiti 的文件缓存后扩展在内存里转译，不再依赖系统临时卷的剩余空间。
-        // 代价（PR #14506 评审实测，pi 1.5.2 + jiti 2.7.0，两个真实扩展约 400KB）：
-        // 冷缓存启动不变慢（省掉写盘），热缓存每次会话启动约 +1.6s（~2.9s vs ~1.3s，
-        // 重新内存转译）。这是为绕开配额硬失败付的固定成本；保留文件缓存的替代方案
-        // （把 TMPDIR 指到 Cindy 自管目录）会改变 Pi 全部临时写入语义，另行评估。
         JITI_FS_CACHE: '0',
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',

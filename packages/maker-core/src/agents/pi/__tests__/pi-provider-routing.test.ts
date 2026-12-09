@@ -442,9 +442,6 @@ describe("Pi provider-aware model routing", () => {
     const handle = await agent.startSession({ sessionId: 'jiti-cache-off-temp', workingDir: cwd,
       permissionMode: 'bypassPermissions', model: 'private-sol', providerId: 'relay' });
     try {
-      // Pi 用 jiti 加载 .ts 扩展，默认把转译结果写进 <os.tmpdir()>/jiti 的文件缓存。
-      // 系统临时卷带用户配额(usrquota)时写盘返回 EDQUOT，Pi 加载扩展直接失败并退出，
-      // 任务侧只显示「回复未完成」。关掉 jiti 文件缓存后扩展在内存里转译。
       expect(captured.env.JITI_FS_CACHE).toBe('0');
     } finally { await handle.close(); }
   });

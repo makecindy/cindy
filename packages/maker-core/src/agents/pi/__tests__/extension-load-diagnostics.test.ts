@@ -1,9 +1,3 @@
-/**
- * 扩展加载因写盘失败时的现场诊断：
- * Pi 把 `.ts` 扩展转译进 `<os.tmpdir()>/jiti` 的文件缓存，系统临时卷带用户配额时
- * 写盘返回 EDQUOT，Pi 加载扩展失败并退出。诊断要在错误里给出真实写入位置、
- * 剩余空间与写入探针结果；非写盘类失败不追加任何内容。
- */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -58,7 +52,6 @@ describe('pi extension load diagnostics', () => {
     expect(probe.code).toBeTruthy();
   });
 
-  // #14506: an existing probe name must not be deleted when exclusive creation fails.
   it('保留已有的同名探针文件', () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'cindy-diag-'));
     created.push(tempDir);
