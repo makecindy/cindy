@@ -65,6 +65,7 @@ import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../deskt
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { connectedProvidersForAgent, isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
+import { recoverHostCompanionInvitations } from './ipc-bindings/companion-profile.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
 import { createHostCompanionProjectNamer, type HostCompanionProfilePorts } from './agent/companion-local.js';
@@ -757,6 +758,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       publishMemorySettingsChanged();
       void agentGraph?.refreshNativeMemoryAfterHold().catch(error => hostLog.warn('native memory reapply postponed', { error }));
       refreshCompanionRuntime?.();
+      resumeCompanionInvitations();
       usageRecording.onProfileReleased();
       recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
       modelAccess?.resumeAfterProfileHold();
@@ -2042,6 +2044,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
+  resumeCompanionInvitations();
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -3233,6 +3236,12 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
 });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
+
+function resumeCompanionInvitations(): void {
+  if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
+  void recoverHostCompanionInvitations(profileDir, hostAssemblyContext.companionProfile).catch(error =>
+    companionLog.warn('companion invitation recovery postponed', { error: error instanceof Error ? error.name : typeof error }));
+}
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,

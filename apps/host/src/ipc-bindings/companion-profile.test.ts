@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { HOST_IPC_FAMILIES, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -16,7 +16,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { botProfileDir, migrateBotSkillsIntoProfileFolder, migrateLegacyBotProfileFolder, readBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { listBotSkillsForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { setBotSkillMigrationWriteAdmission } from '../../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
@@ -33,6 +33,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { recoverHostCompanionInvitations } from './companion-profile.js';
 
 const ownerId = 'companion-profile-fixture';
 const instanceId = 'companion-profile-instance';
@@ -264,7 +265,7 @@ async function prepareFixture(
     readOwner: () => ({ ...stamp(), canEnterApp: true }), applyAuthState() {},
   });
   return {
-    opened, workspace, profileDir, ownerRoot, previousId,
+    opened, workspace, profileDir, ownerRoot, previousId, ports,
     addCleanup: after,
     invoke: (channel: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry(channel)!, args),
     renew: () => proxy.invoke(findHostIpcEntry(canonical)!, [{
@@ -278,6 +279,52 @@ async function prepareFixture(
     switchOwner() { configureHostOwner({ userDataDir: profileDir, ownerId: 'other-owner' }); },
   };
 }
+
+for (const existingCanonical of [false, true]) test(
+  `resumes a persisted ordinary invitation with current write admission (session already saved: ${existingCanonical})`,
+  { timeout: 15_000 }, async t => {
+  const host = await fixture(t);
+  const client = getDbClient();
+  const writer = createHostCompanionProfileWriter({ ...host.ports, profileDir: host.profileDir,
+    captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
+    queueBotInvitation() {},
+  });
+  await writer.createBotProfile({ id: 'pending-invitation', name: 'Pending', prepareInvitation: true });
+  const readCanonical = async () => (await client.drizzle.select({ id: botProfiles.canonicalSessionId })
+    .from(botProfiles).where(eq(botProfiles.id, 'pending-invitation')))[0]?.id;
+  let previous: string | null = null;
+  if (existingCanonical) {
+    const version = and(eq(botProfileVersions.botId, 'pending-invitation'), eq(botProfileVersions.version, 1));
+    const [pending] = await client.drizzle.select({ json: botProfileVersions.capabilitiesJson }).from(botProfileVersions).where(version);
+    const config = JSON.parse(pending.json);
+    await client.drizzle.update(botProfileVersions).set({ capabilitiesJson: JSON.stringify({
+      ...config, invitation: { ...config.invitation, stage: 'welcome' },
+    }) }).where(version).run();
+    const open = createBotCanonicalSessionCore({
+      captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
+      readPrimaryRoute: async () => route, reconcileProfileFolder: async () => null,
+      closeSession: async () => {}, warn() {}, onChanged() {},
+    });
+    previous = (await open({ botId: 'pending-invitation', expectedCanonicalSessionId: null, expectedProfileVersion: 1 })).canonicalSessionId;
+  }
+  host.hold(true);
+  await assert.rejects(recoverHostCompanionInvitations(host.profileDir, host.ports), /Fixture hold/);
+  assert.equal(await readCanonical(), previous);
+  host.hold(false);
+  const welcomeStored = Promise.withResolvers<void>();
+  const ports = { ...host.ports, onChanged(id: string) {
+    if (id !== 'pending-invitation') return;
+    void readCanonical().then(async sessionId => {
+      if (!sessionId) return;
+      const rows = await client.drizzle.select({ role: messages.role }).from(messages).where(eq(messages.sessionId, sessionId));
+      if (rows.some(row => row.role === 'assistant')) welcomeStored.resolve();
+    }).catch(welcomeStored.reject);
+  } };
+  await recoverHostCompanionInvitations(host.profileDir, ports);
+  await welcomeStored.promise;
+  if (previous) assert.equal(await readCanonical(), previous);
+  else assert.ok(await readCanonical());
+});
 
 test('cancelling fixture setup prevents a late listener and removes the profile', { timeout: 12_000 }, async t => {
   const abort = new AbortController();

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, eq, notInArray, sql } from 'drizzle-orm';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -8,11 +8,11 @@ import { writeMessageRow } from '../../../desktop/src/main/localDb/messageWrite.
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { SUPPORTED_LOCALES } from '../../../desktop/src/shared/locale.js';
 import { queueBotInvitation, setBotInvitationRuntimeReady } from '../../../desktop/src/main/maker-ipc/botInvitationCore.js';
-import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
+import { createBotCanonicalSessionCore, reconcileBotCanonicalLink } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
 import { reconcileBotProfileFolderCore } from '../../../desktop/src/main/localDb/ipc/botProfileFromFolderCore.js';
 import { readText } from '../../../desktop/src/main/localDb/ipc/botProfileWriterCore.js';
 import { readCompanionHistory, searchCompanionHistory } from '../../../desktop/src/main/localDb/ipc/botHistoryCore.js';
-import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions } from '../../../desktop/src/main/localDb/schema.js';
 import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { ensureWorkspaceRepository, readWorkspaceRepositoryStatus } from '../../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { ownTeammateProjectState } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
@@ -56,8 +56,65 @@ function acquireOwner(ports: CompanionProfileIpcPorts, ctx: HostIpcHandlerContex
   return { client: snapshot.client, userDataDir: ownerScopedUserDataPath(), assertCurrent };
 }
 
-export function companionProfileIpcBindings(profileDir: string, ports: CompanionProfileIpcPorts): Record<string, HostIpcBinding> {
+function validateInvitationRoute(ports: CompanionProfileIpcPorts, config: Record<string, unknown>) {
+  return ports.readEffectiveBotModelChain(config).then(([route]) => !!route && ports.validateTaskModel(route));
+}
+
+function enqueueCompanionInvitation(profileDir: string, ports: CompanionProfileIpcPorts, botId: string,
+  owner: Pick<ReturnType<typeof acquireOwner>, 'client' | 'userDataDir'>, assertWritable: () => void) {
   const { t } = createMainI18n(() => []);
+  assertWritable();
+  const scope = { ...owner, assertCurrent: assertWritable, assertWritable };
+  const createCanonicalSession = createBotCanonicalSessionCore({
+    captureOwner: () => scope,
+    async readPrimaryRoute(config) { return (await ports.readEffectiveBotModelChain(config))[0] ?? null; },
+    reconcileProfileFolder: () => reconcileBotProfileFolderCore(botId, scope, profileDir, ports.log.warn),
+    closeSession: ports.closeSession, onChanged: ports.onChanged, warn: ports.log.warn,
+  });
+  queueBotInvitation(botId, { assertWritable,
+    async createCanonicalSession(input) {
+      if (input.expectedCanonicalSessionId) {
+        assertWritable();
+        const current = await reconcileBotCanonicalLink(botId, owner.client, ports.log.warn, assertWritable);
+        assertWritable();
+        if (current.canonicalSessionId === input.expectedCanonicalSessionId && current.status !== 'missing-session') {
+          return { canonicalSessionId: current.canonicalSessionId };
+        }
+        return createCanonicalSession({ ...input, recoverMissingOnly: true });
+      }
+      return createCanonicalSession(input);
+    },
+    canStartWelcome: config => validateInvitationRoute(ports, config),
+    broadcastProfileChanged: ({ botId: id }) => ports.onChanged(id),
+  }, false, { translate: t, insertOpening: (client, sessionId, message, assertCommit) =>
+    writeMessageRow(client, sessionId, message, { requireNoUserMessage: true, assertCommit }),
+  });
+}
+
+export async function recoverHostCompanionInvitations(profileDir: string, ports: CompanionProfileIpcPorts): Promise<void> {
+  const snapshot = getCurrentDbClientSnapshot();
+  const stamp = ports.readOwnerStamp();
+  if (!snapshot || snapshot.userId !== stamp.dataOwnerId || ports.isOwnerBoundaryPending()) return;
+  const admit = captureHostTaskWriteAdmission(ports, { owner: stamp });
+  const assertWritable = () => {
+    admit();
+    if (getCurrentDbClientSnapshot() !== snapshot) throw new HostIpcOwnerScopeChangedError();
+  };
+  assertWritable();
+  const owner = { client: snapshot.client, userDataDir: ownerScopedUserDataPath() };
+  const capabilities = sql`CASE WHEN json_valid(${botProfileVersions.capabilitiesJson}) THEN ${botProfileVersions.capabilitiesJson} ELSE '{}' END`;
+  const profiles = await owner.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
+    .innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)))
+    .where(and(notInArray(botProfiles.status, ['archived', 'deleting']),
+      sql`json_extract(${capabilities}, '$.invitation.stage') IN ('profile', 'skills', 'avatar', 'welcome')`,
+      sql`COALESCE(json_extract(${capabilities}, '$.invitation.avatarRequested'), 0) = 0`,
+      sql`json_extract(${capabilities}, '$.invitation.draft') IS NULL`,
+      sql`json_extract(${capabilities}, '$.invitation.welcomeClientId') IS NULL`));
+  assertWritable();
+  for (const { id } of profiles) enqueueCompanionInvitation(profileDir, ports, id, owner, assertWritable);
+}
+
+export function companionProfileIpcBindings(profileDir: string, ports: CompanionProfileIpcPorts): Record<string, HostIpcBinding> {
   setBotInvitationRuntimeReady({});
   return {
     async 'local-db:bots:create'([raw], ctx) {
@@ -69,14 +126,10 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
       const admit = captureHostTaskWriteAdmission(ports, ctx);
       const assertWritable = () => { owner.assertCurrent(); admit(); };
       assertWritable();
-      const validate = async (config: Record<string, unknown>) => {
-        const [route] = await ports.readEffectiveBotModelChain(config);
-        return !!route && await ports.validateTaskModel(route);
-      };
       if (body.prepareInvitation === true || body.welcomeMessage) {
         const config = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
           ? body.capabilities as Record<string, unknown> : {};
-        const valid = await validate(config);
+        const valid = await validateInvitationRoute(ports, config);
         assertWritable();
         if (!valid) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
       }
@@ -94,23 +147,13 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
           return SUPPORTED_LOCALES.find(locale => locale === raw) ?? 'zh-CN';
         },
         queueBotInvitation(botId) {
+          const database = getCurrentDbClientSnapshot();
           const backgroundAdmission = captureHostTaskWriteAdmission(ports, { owner: ctx.owner });
           const assertBackground = () => {
             backgroundAdmission();
-            if (getCurrentDbClientSnapshot()?.client !== owner.client) throw new HostIpcOwnerScopeChangedError();
+            if (database?.client !== owner.client || getCurrentDbClientSnapshot() !== database) throw new HostIpcOwnerScopeChangedError();
           };
-          const createCanonicalSession = createBotCanonicalSessionCore({
-            captureOwner: () => ({ ...owner, assertCurrent: assertBackground, assertWritable: assertBackground }),
-            async readPrimaryRoute(config) { return (await ports.readEffectiveBotModelChain(config))[0] ?? null; },
-            reconcileProfileFolder: () => reconcileBotProfileFolderCore(botId,
-              { ...owner, assertCurrent: assertBackground, assertWritable: assertBackground }, profileDir, ports.log.warn),
-            closeSession: ports.closeSession, onChanged: ports.onChanged, warn: ports.log.warn,
-          });
-          queueBotInvitation(botId, { assertWritable: assertBackground, createCanonicalSession,
-            canStartWelcome: validate, broadcastProfileChanged: ({ botId: id }) => ports.onChanged(id),
-          }, false, { translate: t, insertOpening: (client, sessionId, message, assertCommit) =>
-            writeMessageRow(client, sessionId, message, { requireNoUserMessage: true, assertCommit }),
-          });
+          enqueueCompanionInvitation(profileDir, ports, botId, owner, assertBackground);
         },
       });
       return writer.createBotProfile(body);
