@@ -33,7 +33,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
-import { recoverHostCompanionInvitations } from './companion-profile.js';
+import { companionProfileIpcBindings, recoverHostCompanionInvitations } from './companion-profile.js';
 import { createHostMessageStore } from '../message-store.js';
 
 const ownerId = 'companion-profile-fixture';
@@ -369,6 +369,33 @@ test('local companion creation writes on the Host and rejects drafts and profile
   assert.equal(Reflect.get(profile, 'name'), 'New companion');
   assert.equal(Reflect.get(profile, 'capabilities').projectMode, true);
   assert.equal(f.opened.db.prepare('SELECT COUNT(*) FROM bot_profiles WHERE id = ?').pluck().get('host-created'), 1);
+});
+
+test('Host continues a committed ordinary invitation after the renderer request is cancelled', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const abort = new AbortController();
+  const client = getDbClient();
+  const botId = 'cancelled-create';
+  const ready = Promise.withResolvers<void>();
+  const readProfile = async () => (await client.drizzle.select({ json: botProfileVersions.capabilitiesJson, sessionId: botProfiles.canonicalSessionId })
+    .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
+      eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, botId)))[0];
+  const ports = { ...host.ports,
+    onProjectAliasesChanged() { abort.abort(); },
+    onChanged(id: string) {
+      if (id !== botId) return;
+      void readProfile().then(profile => {
+        if (profile && JSON.parse(profile.json).invitation?.stage === 'ready') ready.resolve();
+      }).catch(ready.reject);
+    },
+  };
+  const create = companionProfileIpcBindings(host.profileDir, ports)['local-db:bots:create'];
+  await assert.rejects(async () => create([{ id: botId, name: 'Cancelled creation', prepareInvitation: true }], {
+    owner: ports.readOwnerStamp(), caller: 'local', signal: abort.signal,
+  }), { name: 'AbortError' });
+  await ready.promise;
+  assert.ok((await readProfile()).sessionId);
+  assert.equal(host.messageEvents.length, 1);
 });
 
 test('legacy teammate files, history and repository are readable in hold without writes', { timeout: 12_000 }, async t => {

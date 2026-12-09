@@ -297,6 +297,41 @@ describe('companion invitation with SQLite and real skill files', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['running', 'waiting'])('replaces a stale %s job without parallel writes for the same companion', async phase => {
+    vi.useFakeTimers();
+    const modelCheck = Promise.withResolvers<boolean>();
+    try {
+      seed({ stage: 'welcome' });
+      let generation = 0;
+      const canStartWelcome = vi.fn(() => phase === 'running' ? modelCheck.promise : Promise.resolve(false));
+      const createStaleSession = vi.fn(async () => ({ canonicalSessionId: 'chat-stale' }));
+      const createCurrentSession = vi.fn(async () => ({ canonicalSessionId: 'chat-1' }));
+      enqueueBotInvitation('bot-1', {
+        assertWritable() { if (generation !== 0) throw new Error('profile generation changed'); },
+        canStartWelcome, createCanonicalSession: createStaleSession, broadcastProfileChanged: h.broadcast,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(canStartWelcome).toHaveBeenCalledOnce();
+      generation++;
+      enqueueBotInvitation('bot-1', { createCanonicalSession: createCurrentSession, broadcastProfileChanged: h.broadcast });
+      if (phase === 'running') {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(createCurrentSession).not.toHaveBeenCalled();
+        modelCheck.resolve(false);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state().stage).toBe('ready');
+      expect(createStaleSession).not.toHaveBeenCalled();
+      expect(createCurrentSession).toHaveBeenCalledOnce();
+      expect(h.createMessage).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(h.createMessage).toHaveBeenCalledOnce();
+    } finally {
+      modelCheck.resolve(false);
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['zh-CN', 'Cindy', 'Chris', '嗨，Chris，我是 Cindy。有事直接跟我说。'],
     ['en', 'Cindy', 'Chris', 'Hi Chris, I’m Cindy. Just tell me what you need.'],

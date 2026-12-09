@@ -54,7 +54,16 @@ function acquireOwner(ports: CompanionProfileIpcPorts, ctx: HostIpcHandlerContex
   };
   assertCurrent();
   ctx.registerReplyCheck?.(isCurrent);
-  return { client: snapshot.client, userDataDir: ownerScopedUserDataPath(), assertCurrent };
+  return { snapshot, client: snapshot.client, userDataDir: ownerScopedUserDataPath(), assertCurrent };
+}
+
+function captureInvitationAdmission(ports: CompanionProfileIpcPorts, owner: HostIpcHandlerContext['owner'],
+  snapshot: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>) {
+  const admit = captureHostTaskWriteAdmission(ports, { owner });
+  return () => {
+    admit();
+    if (getCurrentDbClientSnapshot() !== snapshot) throw new HostIpcOwnerScopeChangedError();
+  };
 }
 
 function validateInvitationRoute(ports: CompanionProfileIpcPorts, config: Record<string, unknown>) {
@@ -98,11 +107,7 @@ export async function recoverHostCompanionInvitations(profileDir: string, ports:
   const snapshot = getCurrentDbClientSnapshot();
   const stamp = ports.readOwnerStamp();
   if (!snapshot || snapshot.userId !== stamp.dataOwnerId || ports.isOwnerBoundaryPending()) return;
-  const admit = captureHostTaskWriteAdmission(ports, { owner: stamp });
-  const assertWritable = () => {
-    admit();
-    if (getCurrentDbClientSnapshot() !== snapshot) throw new HostIpcOwnerScopeChangedError();
-  };
+  const assertWritable = captureInvitationAdmission(ports, stamp, snapshot);
   assertWritable();
   const owner = { client: snapshot.client, userDataDir: ownerScopedUserDataPath() };
   const capabilities = sql`CASE WHEN json_valid(${botProfileVersions.capabilitiesJson}) THEN ${botProfileVersions.capabilitiesJson} ELSE '{}' END`;
@@ -127,6 +132,7 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
       }
       const owner = acquireOwner(ports, ctx);
       const admit = captureHostTaskWriteAdmission(ports, ctx);
+      const assertBackground = captureInvitationAdmission(ports, ctx.owner, owner.snapshot);
       const assertWritable = () => { owner.assertCurrent(); admit(); };
       assertWritable();
       if (body.prepareInvitation === true || body.welcomeMessage) {
@@ -138,6 +144,7 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
       }
       const writer = createHostCompanionProfileWriter({
         ...ports, profileDir, captureOwner: () => ({ ...owner, assertCurrent: assertWritable }),
+        assertCommittedInvitationWritable: assertBackground,
         async readProfile(client, botId) {
           const [row] = await client.drizzle.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
           assertWritable();
@@ -150,12 +157,6 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
           return SUPPORTED_LOCALES.find(locale => locale === raw) ?? 'zh-CN';
         },
         queueBotInvitation(botId) {
-          const database = getCurrentDbClientSnapshot();
-          const backgroundAdmission = captureHostTaskWriteAdmission(ports, { owner: ctx.owner });
-          const assertBackground = () => {
-            backgroundAdmission();
-            if (database?.client !== owner.client || getCurrentDbClientSnapshot() !== database) throw new HostIpcOwnerScopeChangedError();
-          };
           enqueueCompanionInvitation(profileDir, ports, botId, owner, assertBackground);
         },
       });

@@ -66,6 +66,7 @@ export function setBotInvitationRuntimeReady(hooks: BotInvitationRuntimeHooks | 
 const log = createLogger('botInvitation');
 interface InvitationTask {
   retry: boolean;
+  isCurrent(): boolean;
   run(): Promise<void | 'waiting-for-model'>;
 }
 const pending = new Map<string, InvitationTask>();
@@ -148,7 +149,7 @@ export function queueBotInvitation(
   const client = getDbClient();
   const key = `${owner}:${botId}`;
   const existing = pending.get(key) ?? running.get(key) ?? waitingForModel.get(key);
-  if (existing) {
+  if (existing?.isCurrent()) {
     if (retry) existing.retry = true;
     return;
   }
@@ -161,7 +162,12 @@ export function queueBotInvitation(
       throw new Error('INVITATION_OWNER_CHANGED');
     callbacks.assertWritable?.();
   };
-  const task: InvitationTask = { retry, run };
+  const task: InvitationTask = { retry: retry || existing?.retry === true, run,
+    isCurrent() {
+      try { assertOwner(); return true; } catch { return false; }
+    },
+  };
+  waitingForModel.delete(key);
   pending.set(key, task);
   drainInvitations();
 
@@ -410,7 +416,9 @@ const openingWriteFailures = new Map<string, number>();
 function drainInvitations(): void {
   if (!runtimeHooks) return;
   while (running.size < MAX_RUNNING && pending.size) {
-    const [key, task] = pending.entries().next().value!;
+    const next = [...pending].find(([key]) => !running.has(key));
+    if (!next) return;
+    const [key, task] = next;
     pending.delete(key);
     running.set(key, task);
     let waiting = false;
@@ -421,7 +429,7 @@ function drainInvitations(): void {
       .catch(() => undefined)
       .finally(() => {
         running.delete(key);
-        if (waiting) retainModelWaiter(key, task);
+        if (waiting && !pending.has(key) && task.isCurrent()) retainModelWaiter(key, task);
         drainInvitations();
       });
   }

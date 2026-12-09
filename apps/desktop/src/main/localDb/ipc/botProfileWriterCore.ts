@@ -30,6 +30,7 @@ interface BotProfileWriterPorts<T> {
   readBotCreationDraft?: typeof import('../../maker-ipc/botCreationDraft.js').readBotCreationDraft;
   readBotInvitationLocale?: (value: unknown) => SupportedLocale;
   queueBotInvitation?: (id: string, retry?: boolean) => void;
+  assertCommittedInvitationWritable?: () => void;
   readDefaultTeammatePortrait?: typeof import('./botAvatarSelection.js').readDefaultTeammatePortrait;
   decodeBotAvatarImage?: typeof import('./botAvatarSelection.js').decodeBotAvatarImage;
   storeTeammateAvatarImage?: typeof import('./botAvatarSelection.js').storeTeammateAvatarImage;
@@ -281,17 +282,23 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       if ((error as { code?: string }).code === 'ALREADY_EXISTS') throwIpcError('ALREADY_EXISTS', '已有同名伙伴，请换一个名字');
       throw error;
     }
-    owner.assertCurrent();
+    const committedInvitation = prepareInvitation && ports.assertCommittedInvitationWritable;
+    const preparationOwner = committedInvitation ? { ...owner, assertCurrent: committedInvitation } : owner;
+    preparationOwner.assertCurrent();
     try {
-      await ports.onNewTeammate(id, owner);
+      await ports.onNewTeammate(id, preparationOwner);
     } catch (error) {
       ports.warn('new buddy V2 setup failed; retries on next start', { botId: id, error: String(error) });
     }
-    owner.assertCurrent();
+    preparationOwner.assertCurrent();
     if (prepareInvitation) {
       ports.queueBotInvitation?.(id);
+      if (committedInvitation) {
+        ports.onChanged(id, 'created');
+        owner.assertCurrent();
+      }
       const profile = await ports.readProfile(client, id);
-      ports.onChanged(id, 'created');
+      if (!committedInvitation) ports.onChanged(id, 'created');
       return profile;
     }
     await syncBotProfileFolder(

@@ -108,12 +108,14 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
   captureOwner(): BotDirectoryOwner;
   readProfile?(client: DbClient, botId: string): Promise<T>;
   queueBotInvitation?(botId: string): void;
+  assertCommittedInvitationWritable?: () => void;
   readBotInvitationLocale?(raw: unknown): SupportedLocale;
 }) {
   return createBotProfileWriter<T | undefined>({
     captureOwner: ports.captureOwner, legacyUserDataDir: () => ports.profileDir,
     readProfile: ports.readProfile ?? (async () => undefined),
     queueBotInvitation: ports.queueBotInvitation,
+    assertCommittedInvitationWritable: ports.assertCommittedInvitationWritable,
     readBotInvitationLocale: ports.readBotInvitationLocale,
     decodeBotAvatarImage, storeTeammateAvatarImage: storeAvatar,
     defaultNewBotCapabilities: async () => ({ projectMode: true }),
