@@ -89,6 +89,17 @@ function skipJsxOpeningTag(source, start, end, ranges) {
 
 /** Return the index of a template's matching closing backtick, skipping nested
  * `${...}` expressions (which may contain nested templates themselves). */
+function looksLikeGenericArrow(source, afterTag) {
+  let cursor = afterTag;
+  while (/\s/.test(source[cursor] ?? '')) cursor++;
+  if (source[cursor] !== '(') return false;
+  const close = closeParen(source, cursor);
+  if (close < 0) return false;
+  cursor = close + 1;
+  while (/\s/.test(source[cursor] ?? '')) cursor++;
+  return source.startsWith('=>', cursor);
+}
+
 function skipTemplateLiteral(source, start, end, ranges = []) {
   for (let cursor = start + 1; cursor < end;) {
     if (source[cursor] === '\\') { cursor += 2; continue; }
@@ -451,18 +462,36 @@ const CONTEXT_WINDOW = 1024;
  * each candidate. Labels never span lines, matching the inline syntax. Computed
  * property calls are excluded, nested label ranges are merged, and unmatched
  * brackets are discarded as they are seen instead of rescanning the tail. */
-function markdownLinkLabels(source) {
+function hasCallExpression(source) {
+  for (let i = 0; i < source.length;) {
+    if (!/[A-Za-z_$]/.test(source[i])) { i++; continue; }
+    i++;
+    while (/[A-Za-z0-9_$]/.test(source[i] ?? '')) i++;
+    while (source[i] === '.') {
+      if (!/[A-Za-z_$]/.test(source[i + 1] ?? '')) break;
+      i += 2;
+      while (/[A-Za-z0-9_$]/.test(source[i] ?? '')) i++;
+    }
+    while (/\s/.test(source[i] ?? '')) i++;
+    if (source[i] === '(') return true;
+  }
+  return false;
+}
+
+function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
   const ranges = [];
   // Bare Markdown input is also passed directly to this matcher. Avoid running
   // the prose parser over obvious program text; source strings are handled by
-  // the lexical loop below and JSX text by the markup branch.
-  const rawText = !/[;={}]/.test(source)
+  // the lexical loop below and JSX text by the markup branch. The call check
+  // consumes each identifier chain once to keep adversarial dotted input linear.
+  const rawText = plainMarkdown || (!/[;={}]/.test(source)
     && !/\b(?:const|let|var|function|class|import|export|return|interface|type)\b/.test(source)
-    && !/\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(source);
+    && !hasCallExpression(source));
   if (rawText) appendRanges(ranges, markdownLinksInText(source, 0, source.length));
   let i = 0;
   let previousToken = null;
   let jsxDepth = 0;
+  const controlParenStack = [];
 
   const setToken = (kind, text) => {
     previousToken = { kind, text };
@@ -496,8 +525,8 @@ function markdownLinkLabels(source) {
         // the parenthesized call immediately after `>` proves it is a type
         // argument list. Keep scanning as JavaScript so strings stay isolated.
         const looksLikeGenericCall = jsxDepth === 0
-          && previousToken?.kind === 'value'
-          && /^\s*\(/.test(source.slice(openingTagEnd));
+          && (looksLikeGenericArrow(source, openingTagEnd)
+            || (previousToken?.kind === 'value' && /^\s*\(/.test(source.slice(openingTagEnd))));
         if (looksLikeGenericCall) {
           i++;
           setToken('operator');
@@ -592,8 +621,16 @@ function markdownLinkLabels(source) {
       continue;
     }
 
+    if (ch === '(') {
+      controlParenStack.push(['if', 'while', 'for', 'with', 'switch', 'catch'].includes(previousToken?.text));
+      setToken('operator');
+      i++;
+      continue;
+    }
+
     if (ch === ')' || ch === ']' || ch === '}') {
-      setToken('value');
+      const closesControl = ch === ')' ? controlParenStack.pop() === true : false;
+      setToken(closesControl ? 'operator' : 'value');
       i++;
       continue;
     }
@@ -672,7 +709,7 @@ function stylePropContext(before) {
 }
 
 /** Traverse semantic wrappers too: var() must never hide a literal fallback. */
-export function findBareColors(text) {
+export function findBareColors(text, options = {}) {
   const source = maskColorComments(text);
   const hits = [];
   const firstContent = source.search(/\S|$/);
@@ -686,7 +723,7 @@ export function findBareColors(text) {
     return source[cursor] === '{';
   };
   const add = (value, index, end = index + value.length) => hits.push({ value, index, end });
-  const linkLabels = markdownLinkLabels(source);
+  const linkLabels = markdownLinkLabels(source, options);
   let labelCursor = 0;
   const inMarkdownLinkLabel = (index) => {
     while (labelCursor < linkLabels.length && linkLabels[labelCursor][1] <= index) labelCursor++;
