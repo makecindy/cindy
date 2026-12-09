@@ -1,4 +1,4 @@
-import { isSleepWorkHeld } from './sleepAware.js';
+import { holdSleepDecision, isSleepWorkHeld } from './sleepAware.js';
 import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -483,9 +483,16 @@ interface AutoRelaunchRequestResult {
 
 type AutoRelaunchPolicy = 'idle' | 'startup' | 'scheduled';
 
+function holdScheduledRelaunchForSleep(stage: 'due' | 'request' | 'apply'): boolean {
+  return holdSleepDecision('would-hold', { source: 'scheduled-relaunch', stage });
+}
+
 async function readAutoRelaunchBlockReason(policy: AutoRelaunchPolicy): Promise<AutoRelaunchBlockReason | null> {
   if (policy === 'startup') return getStartupRelaunchBlockReason();
-  if (policy === 'scheduled') return getScheduledRelaunchBlockReasonForCurrentState();
+  if (policy === 'scheduled') {
+    if (holdScheduledRelaunchForSleep('request')) return 'busy';
+    return getScheduledRelaunchBlockReasonForCurrentState();
+  }
   return getAutoRelaunchBlockReasonForCurrentState();
 }
 
@@ -531,7 +538,7 @@ async function requestAutoRelaunch(
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
-    const shouldProceed = () => !isSleepWorkHeld();
+    const shouldProceed = () => !(policy === 'scheduled' ? holdScheduledRelaunchForSleep('apply') : isSleepWorkHeld());
     if (policy === 'idle') {
       void executeRelaunch(theme, { deferIfSubagentActive: true, shouldProceed });
     } else {
@@ -629,7 +636,7 @@ function evaluateScheduledRelaunch(nowMs = Date.now()): void {
   if (step.arm && step.arm.dueAtMs !== previousArm?.dueAtMs) {
     log.info('scheduled relaunch armed for %s', new Date(step.arm.dueAtMs).toString());
   }
-  if (step.decision === 'missed') {
+  if (step.decision === 'missed' || (step.decision === 'fire' && holdScheduledRelaunchForSleep('due'))) {
     log.info('scheduled relaunch time passed while the computer was asleep or Cindy was not checking; waiting for the next selected day');
   } else if (step.decision === 'fire') {
     void runScheduledRelaunch();
