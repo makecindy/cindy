@@ -7,6 +7,7 @@ import {
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
 import { chatErrorDiagnostic } from './chatServerErrors.js';
 import type { ChatLiveTaskCardRecord } from './chatServerWorkspaces.js';
+import type { GroupTaskReturnTarget } from './groupTaskReturn.js';
 
 export interface GroupTaskCardsDeps {
   current: () => boolean;
@@ -60,14 +61,15 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     deps.store().save(cards);
   }
 
-  type PendingCard = { openerTaskId: string; turns: Array<[BotGroupLaneTerminal, boolean]>; answers: BotGroupLaneTerminal[] };
+  type PendingCard = { openerTaskId: string; deviceId: string | null; target: GroupTaskReturnTarget | null;
+    turns: Array<[BotGroupLaneTerminal, boolean]>; answers: BotGroupLaneTerminal[] };
   const posting = new Map<string, PendingCard>();
   const privateTaskOpeners = new Map<string, { openerTaskId: string; createdAt: number }>();
   const isRecent = (card: ChatLiveTaskCardRecord) => Date.now() - card.createdAt <= FOLLOW_MS;
 
-  function trackPending(taskId: string, openerTaskId: string) {
+  function trackPending(taskId: string, openerTaskId: string, deviceId: string | null, target: GroupTaskReturnTarget | null) {
     if (!deps.current() || posting.has(taskId)) return;
-    posting.set(taskId, { openerTaskId, turns: [], answers: [] });
+    posting.set(taskId, { openerTaskId, deviceId, target, turns: [], answers: [] });
   }
 
   function trackPrivateOpener(taskId: string, openerTaskId: string) {
@@ -99,10 +101,12 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     const pendingByTask = new Map<string, PendingCard>();
     for (const view of params.tasks) {
       const key = embeddedKey(params.messageId, view.taskId);
+      const pending = posting.get(view.taskId);
       cards[key] = {
         ...view,
         messageId: params.messageId,
         embedded: true,
+        allowsTaskReturn: pending?.openerTaskId === params.openerTaskId ? pending.target !== null : cards[key]?.allowsTaskReturn === true,
         roomId: params.roomId,
         botId: params.botId,
         threadRootId: params.threadRootId,
@@ -112,7 +116,6 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         revision: params.revision,
         createdAt: now,
       };
-      const pending = posting.get(view.taskId);
       if (pending) {
         pendingByTask.set(view.taskId, pending);
         posting.delete(view.taskId);
@@ -141,7 +144,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!deps.current()) return;
     const view: BotGroupLiveTaskView = { taskId: card.taskId, deviceId: card.deviceId ?? deps.deviceId() ?? null, title: card.title,
       state: 'running', requesterName: card.requesterName, botName: card.botName };
-    const pending: PendingCard = { openerTaskId: card.openerTaskId, turns: [], answers: [] };
+    const pending: PendingCard = { openerTaskId: card.openerTaskId, deviceId: view.deviceId,
+      target: { roomId: card.roomId, botId: card.botId, requesterId: card.requesterId }, turns: [], answers: [] };
     posting.set(card.taskId, pending);
     let saved = false;
     try {
@@ -406,6 +410,15 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     }
   }
 
+  function taskReturnTarget(taskId: string, openerTaskId: string): GroupTaskReturnTarget | null {
+    if (!deps.current()) return null;
+    const local = (deviceId: string | null) => deviceId === null || deviceId === deps.deviceId();
+    const pending = posting.get(taskId);
+    if (pending?.openerTaskId === openerTaskId && pending.target && local(pending.deviceId)) return pending.target;
+    return Object.values(deps.store().read()).find(card => card.taskId === taskId && card.openerTaskId === openerTaskId
+      && local(card.deviceId) && isRecent(card) && (card.allowsTaskReturn === true || !card.embedded)) ?? null;
+  }
+
   return {
     post, attach, trackPending, trackPrivateOpener, discardPending, cardBlock, noteTurn, sync, update,
     hasFollowedCards(): boolean {
@@ -417,10 +430,11 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     },
     isTaskCardOpener(taskId: string, openerTaskId: string): boolean {
       const privateOpener = privateTaskOpeners.get(taskId);
-      return deps.current() && (posting.get(taskId)?.openerTaskId === openerTaskId ||
+      return deps.current() && (
         (privateOpener?.openerTaskId === openerTaskId && Date.now() - privateOpener.createdAt <= FOLLOW_MS) ||
-        Object.values(deps.store().read()).some(card => card.taskId === taskId && card.openerTaskId === openerTaskId && mine(card) && isRecent(card)));
+        taskReturnTarget(taskId, openerTaskId) !== null);
     },
+    taskReturnTarget,
     ofThread(roomId: string, rootId: string): ChatLiveTaskCardRecord | null {
       const matches = Object.entries(deps.store().read())
         .filter(([key, card]) => messageIdOf(key, card) === rootId && card.roomId === roomId && mine(card))

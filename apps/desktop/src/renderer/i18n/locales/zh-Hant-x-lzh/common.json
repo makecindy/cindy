@@ -260,7 +260,8 @@
     "uploaded": "日誌已上呈，上傳編號：{{code}}。回報時請附此編號。",
     "close": "闔",
     "uploadDescription": "上呈之後，請於回報中附上傳編號。",
-    "uploadDetails": "察上呈之內容"
+    "uploadDetails": "察上呈之內容",
+    "openOfficialGroup": "赴議事群陳言"
   },
   "taskMove": {
     "sourceProjects": "差事所在之機上之案",
@@ -3098,7 +3099,10 @@
       "panelAriaLabel": "求助問答面板",
       "newSession": "新差事",
       "threadEmptyTitle": "有疑但問吾",
-      "threadEmptyHint": "君欲何為，但告吾知；未明之處，盡可追問。"
+      "threadEmptyHint": "君欲何為，但告吾知；未明之處，盡可追問。",
+      "communityTitle": "Cindy 議事群",
+      "communityDescription": "於 Cindy 中入官群，與同道商榷得失、陳言獻策、共論妙用。",
+      "joinCommunity": "入群論道"
     },
     "about": {
       "title": "關於",
@@ -13814,7 +13818,7 @@
         "hours": "代答時辰",
         "ownerOnly": "此處之設，唯君自見自改。"
       },
-      "migrationPending": "部分舊錄尚未上呈畢，將自行再試。今群議仍可照用。",
+      "migrationPending": "部分舊錄尚在同步上呈，稍後自當重試。\n今群議仍可照常。",
       "memberSeparator": "、",
       "ownerOf": "攜 {{name}}",
       "elapsed": {
@@ -14012,15 +14016,15 @@
           "copied": "已錄"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由該夥伴的所屬成員在目前群組重新發起。",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次工具呼叫未執行。請在連線恢復後重試。",
-          "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}（下載失敗或數量限制）。請重新傳送這次需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。請重新傳送需要的附件。",
-          "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。請分批傳送需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連君之 Cindy，而後 Cindy 可代君行事（君之電腦今無在線之 Cindy）。",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請擇本群執行之機，既擇即續此事。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 於本群所擇之機已離線。",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 未能行此舉，群中授權已逾或未許。\n請由攜該同伴之成員於群中重發。",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "暫未能核驗 {{name}} 之群議授權，此舉未行。\n俟連線復常後再試。",
+          "ATTACHMENTS_UNAVAILABLE": "部分附件未能遞予 {{name}}，或因取之未成，或因逾額。\n請重發此番所需之附件。",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件取之未成，未能遞予 {{name}}。\n請重發所需之附件。",
+          "ATTACHMENTS_LIMIT_REACHED": "本輪附件逾限，部分未能遞予 {{name}}。\n請分批遣之。",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件取之未成，餘者逾限，未能遞予 {{name}}。\n請分批重發所需之附件。",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之機今無在線之 Cindy，暫未能代君行事。\n請啟機上 Cindy 並連之，而後重試。",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未擇定本群執行之機。\n先擇一機，既擇即自續此事。",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為本群所擇之機已離線。\n請先確其機上 Cindy 已在線，或改擇他機。",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以唯讀觀專案，此番無以回應。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型。"
         }
       },
@@ -19522,6 +19526,9 @@
       "licenseRequired": "此差事所用 Google 帳號無此服務之許可。公司或學校之號，請告管理員分配許可；私人之號，請將 Antigravity 更至最新版並重新登入，再重試。亦可在模型供應商設定中改用他號。",
       "signingIn": "此差事所用訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
+      "providerGroupMemberPaused": "此差事所配之機已於所屬機組中暫停分配，且無可用替補。請察對應機組設定，或另選模型來源。",
+      "providerGroupMemberRemoved": "此差事所配之機已自所屬機組中移出，且無可用替補。請察對應機組設定，或另選模型來源。",
+      "providerGroupMemberUnavailable": "此差事所配之機於所屬機組中已暫停分配或不可再用。請察對應機組設定，或另選模型來源。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
     },
     "forkRecovery": {

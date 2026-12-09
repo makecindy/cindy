@@ -20,6 +20,7 @@ import { ShareSelectAllButton } from './ShareSelectAllButton';
 import { shareSelectionStore, useShareSelectionActive, useShareSelectionRevision } from './shareSelectionStore';
 import { pendingChatMessage } from '@/chat/chatOutbox';
 import { useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
+import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import type { DurableOutboxRecord } from './durableOutbox';
 import { BotGroupUnreadWindow, mergeBotGroupReadingFailures, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { useSyncExternalStore, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -1671,7 +1672,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       )}
     >
       {floatingHeader ? null : offlineNote}
-      {group.dissolvedAt || group.archived ? <Text style={styles.offline}>{t(group.dissolvedAt ? 'groupChat.lifecycle.dissolved' : 'groupChat.thread.archived')}</Text> : null}
+      {group.dissolvedAt || group.archived ? (
+        <View style={styles.statusBannerInset}>
+          <ErrorNotice
+            tone="neutral"
+            message={t(group.dissolvedAt ? 'groupChat.lifecycle.dissolved' : 'groupChat.thread.archived')}
+          />
+        </View>
+      ) : null}
       <View style={styles.flex}>
       <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
       <ChatMediaTintColor.Provider value={colors.textPrimary}>
@@ -2575,11 +2583,29 @@ function BotGroupTimelineItem({
   if (message.kind === 'plan-end') return <BotGroupPlanEndDivider stepCount={plan ? plan.steps.length : null} />;
   if (message.kind === 'notice' || (message.authorKind === 'system' && message.kind !== 'plan')) {
     const name = message.authorName.trim() || member?.name || '';
-    if (isBotGroupCapabilityNoticeCode(message.capabilityNoticeCode)) return <View>
-      <Text style={styles.capabilityNotice} testID="botGroup.notice">{t(`groupChat.notice.capability.${message.capabilityNoticeCode}`, { name })}</Text>
-      {message.canChooseAssistantDevice && onChooseComputer && interactive ? <MainWindowActionButton density="compact"
-        action={{ label: t('groupChat.groupSettings.chooseComputer'), onPress: onChooseComputer, testID: 'botGroup.notice.chooseComputer' }} /> : null}
-    </View>;
+    if (isBotGroupCapabilityNoticeCode(message.capabilityNoticeCode)) {
+      const fullText = t(`groupChat.notice.capability.${message.capabilityNoticeCode}`, { name });
+      const breakIndex = fullText.indexOf('\n');
+      const summary = breakIndex >= 0 ? fullText.slice(0, breakIndex).trim() : fullText;
+      const advice = breakIndex >= 0 ? fullText.slice(breakIndex + 1).trim() || undefined : undefined;
+      return (
+        <ErrorNotice
+          tone="warning"
+          testID="botGroup.notice"
+          message={summary}
+          description={advice}
+          actions={
+            message.canChooseAssistantDevice && onChooseComputer && interactive ? (
+              <ErrorNoticeAction
+                label={t('groupChat.groupSettings.chooseComputer')}
+                onPress={onChooseComputer}
+                testID="botGroup.notice.chooseComputer"
+              />
+            ) : undefined
+          }
+        />
+      );
+    }
     if (isBotGroupRuntimeFailureCode(message.runtimeFailureCode)) {
       return (
         <BotGroupRuntimeFailureNotice
@@ -2910,9 +2936,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   indented: { paddingLeft: BOT_GROUP_MESSAGE_AVATAR_SIZE + REPLY_AVATAR_GAP },
   offline: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center',
     paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
+  statusBannerInset: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
   olderNote: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center' },
   time: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, fontVariant: ['tabular-nums'], textAlign: 'center' },
-  capabilityNotice: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center' },
   notice: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center' },
   joinedNoticeButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', alignSelf: 'center', gap: spacing.xs, maxWidth: '88%', paddingHorizontal: spacing.sm, paddingVertical: 2 },
   joinedNoticeButtonExpanded: { flexDirection: 'column', gap: 2 },

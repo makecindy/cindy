@@ -431,7 +431,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const quote = readMessage(execution.conversation_id, execution.source_message_id).catch(() => undefined)
       .then(source => source && !source.deleted && source.origin !== 'system' ? botGroupQuoteFromMessage({
         ...messageView(source, s.members), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
-    taskCards.trackPending(task.taskId, run.sessionId);
     const nextEntry: ChatExecutionStartedTask = {
       taskId: task.taskId,
       deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
@@ -443,6 +442,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       threadRootId: threadRootId ?? null,
       quote,
     };
+    taskCards.trackPending(task.taskId, run.sessionId, nextEntry.deviceId, task.resumed ? null : {
+      roomId: execution.conversation_id, botId: execution.bot_id, requesterId: nextEntry.requesterId,
+    });
     if (existing) {
       Object.assign(existing, nextEntry);
       return;
@@ -1716,6 +1718,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     syncTaskCards: taskCards.sync,
     hasFollowedTaskCards: taskCards.hasFollowedCards,
     isTaskCardOpener: taskCards.isTaskCardOpener,
+    taskReturnTarget: taskCards.taskReturnTarget,
     heartbeat() {
       renewLeases();
       void taskCards.sync();

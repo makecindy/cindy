@@ -260,7 +260,8 @@
     "uploaded": "Log sudah diunggah. Kode unggahan: {{code}}. Sertakan kode itu saat melaporkan masalah.",
     "close": "Tutup",
     "uploadDescription": "Setelah diunggah, sertakan kode unggahan saat melaporkan masalah.",
-    "uploadDetails": "Lihat isi unggahan"
+    "uploadDetails": "Lihat isi unggahan",
+    "openOfficialGroup": "Buka Komunitas Cindy"
   },
   "taskMove": {
     "sourceProjects": "Proyek di komputer tempat tugas berada",
@@ -3133,7 +3134,10 @@
       "panelAriaLabel": "Panel Asisten bantuan",
       "newSession": "Sesi baru",
       "threadEmptyTitle": "Tanyakan apa saja",
-      "threadEmptyHint": "Beri tahu apa yang ingin dilakukan, atau ajukan pertanyaan lanjutan."
+      "threadEmptyHint": "Beri tahu apa yang ingin dilakukan, atau ajukan pertanyaan lanjutan.",
+      "communityTitle": "Komunitas Cindy",
+      "communityDescription": "Gabung grup obrolan resmi di Cindy untuk melaporkan masalah, berbagi saran, dan bertukar tips bersama tim serta pengguna lain.",
+      "joinCommunity": "Gabung grup"
     },
     "about": {
       "title": "Tentang",
@@ -13867,7 +13871,7 @@
         "hours": "Jam balasan",
         "ownerOnly": "Hanya kamu yang bisa melihat dan mengubah pengaturan di sini."
       },
-      "migrationPending": "Sebagian riwayat lama masih diunggah. Akan dicoba lagi secara otomatis; obrolan grup ini tetap bisa dipakai.",
+      "migrationPending": "Sebagian riwayat lama masih disinkronkan dan akan dicoba ulang otomatis.\nKamu tetap bisa mengobrol di grup ini.",
       "memberSeparator": ", ",
       "ownerOf": "Bersama {{name}}",
       "elapsed": {
@@ -14065,15 +14069,15 @@
           "copied": "Disalin"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "Panggilan alat {{name}} tidak dijalankan: otorisasi di grup sudah kedaluwarsa atau tidak mengizinkan tindakan ini. Minta pemilik Rekan mengajukannya lagi di grup ini.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Otorisasi obrolan grup untuk {{name}} belum bisa diverifikasi, jadi panggilan alat ini tidak dijalankan. Coba lagi setelah koneksi pulih.",
-          "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh atau melebihi batas jumlah. Kirim ulang lampiran yang dibutuhkan permintaan ini.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-          "ATTACHMENTS_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} tidak bisa menjalankan tindakan ini karena izin grup sudah kedaluwarsa atau tidak diizinkan.\nMinta pemilik rekan untuk mengirim ulang permintaan di grup ini.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Izin grup untuk {{name}} sementara belum bisa diverifikasi, jadi tindakan ini tidak dijalankan.\nCoba lagi setelah koneksi pulih.",
+          "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran gagal dikirim ke {{name}} karena gagal diunduh atau melewati batas jumlah.\nKirim ulang lampiran yang diperlukan.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran gagal diunduh sehingga tidak sampai ke {{name}}.\nKirim ulang lampiran yang diperlukan.",
+          "ATTACHMENTS_LIMIT_REACHED": "Jumlah lampiran melewati batas sehingga sebagian tidak sampai ke {{name}}.\nKirim sisanya secara bertahap.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran gagal diunduh dan lainnya melewati batas jumlah untuk {{name}}.\nKirim ulang secara bertahap.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "Saat ini belum ada Cindy yang online di komputer {{name}}.\nBuka dan sambungkan Cindy di komputermu, lalu coba lagi.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} belum memilih komputer untuk grup ini.\nPilih satu komputer dan permintaan ini akan dilanjutkan otomatis.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.\nPastikan Cindy di komputer itu online, atau pilih komputer lain.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
         }
       },
@@ -19615,6 +19619,9 @@
       "licenseRequired": "Akun Google yang dipakai tugas ini tidak punya lisensi untuk layanan ini. Untuk akun kantor atau sekolah, minta administrator memberikan lisensi. Untuk akun pribadi, perbarui Antigravity ke versi terbaru, masuk lagi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model.",
       "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
       "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
+      "providerGroupMemberPaused": "Komputer yang ditugaskan ke tugas ini sedang dijeda di grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
+      "providerGroupMemberRemoved": "Komputer yang ditugaskan ke tugas ini telah dihapus dari grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
+      "providerGroupMemberUnavailable": "Komputer yang ditugaskan ke tugas ini sedang dijeda atau tidak lagi tersedia di grup komputernya. Periksa pengaturan grup komputer atau pilih sumber model lain.",
       "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
     },
     "forkRecovery": {

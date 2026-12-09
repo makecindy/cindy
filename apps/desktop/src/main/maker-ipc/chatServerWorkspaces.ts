@@ -49,6 +49,7 @@ const quote = z.object({ messageId: z.string().uuid(), authorName: z.string(), a
 const liveTaskCard = z.object({
   messageId: z.string().uuid().optional(),
   embedded: z.boolean().optional(),
+  allowsTaskReturn: z.boolean().optional(),
   roomId: z.string().uuid(), botId: z.string().uuid(), threadRootId: z.string().uuid().nullable(),
   taskId: z.string(), deviceId: z.string().nullable(), title: z.string(), requesterName: z.string(), botName: z.string(),
   state: z.enum(['running', 'waiting', 'idle', 'failed']), prUrl: z.string().optional(), summary: z.string().optional(),

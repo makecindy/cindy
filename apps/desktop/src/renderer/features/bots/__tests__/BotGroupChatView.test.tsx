@@ -9037,7 +9037,7 @@ describe('sidebar topic reply navigation', () => {
     </RightSidebarHostProvider></FeatureSidebarSlotProvider></Tooltip.Provider>);
     const timeline = await screen.findByTestId('bot-group-timeline');
     const notice = await waitFor(() => {
-      const element = timeline.querySelector(`[data-render-item-key*="${id}"] p`);
+      const element = timeline.querySelector(`[data-render-item-key*="${id}"] [data-testid="bot-group-runtime-failure-notice"]`);
       expect(element).toBeTruthy();
       return element!;
     });
