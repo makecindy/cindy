@@ -2260,6 +2260,9 @@ describe('a plugin engine of another computer', () => {
       expect(ready.started).toHaveLength(1);
       expect(handle.agentKind).toBe('acp');
       expect(binding).toMatchObject({ providerId: ENGINE, memberKey: 'device:studio:' + ENGINE });
+      await handle.send({ type: 'user', content: 'group first message' });
+      expect(hostSends).toHaveLength(1);
+      expect(hostSends[0]?.message).toMatchObject({ type: 'user', content: 'group first message' });
     } finally {
       await handle?.close();
       await failed.host.dispose();
