@@ -321,6 +321,7 @@ import {
   activePinnedSidebarEntryIds,
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
+  pinnedProjectDisplaySessions,
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
@@ -1937,7 +1938,7 @@ function ExpandedView({
       return [
         {
           project,
-          displaySessions: project.sessions.filter((session) => session.pinnedAt == null),
+          displaySessions: pinnedProjectDisplaySessions(project.sessions, taskListMode),
         },
       ];
     });
@@ -1946,6 +1947,7 @@ function ExpandedView({
     hiddenProjectComparisonKeys,
     localPlatform,
     pinnedProjectComparisonKeys,
+    taskListMode,
   ]);
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
