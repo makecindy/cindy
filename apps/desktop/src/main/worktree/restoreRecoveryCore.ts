@@ -33,12 +33,7 @@ import {
   presentFilesMatchSnapshotTree, readWorktreeHeadRef, releaseSnapshotRef,
   restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
-import {
-  cleanupInterruptedLfsStagingFiles,
-  createMaterializedLfsMatcher,
-  materializeVerifiedLfsFiles,
-  verifyLosslessWorktreeCoverage,
-} from './hibernateWorktreeCore';
+import { verifyLosslessWorktreeCoverage } from './hibernateWorktreeCore';
 
 function restoreCheckoutPathIsSafe(value: string): boolean {
   if (!path.isAbsolute(value)) return false;
@@ -89,25 +84,11 @@ function restorableRecord(record: RecycleRecord | null): record is RecycleRecord
   return hasRecordedRecovery(record) && record.phase !== 'restored' && record.phase !== 'pending';
 }
 
-async function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promise<boolean> {
-  const allowExtra = record.multiboxRestore
-    ? (relative: string) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative)
-    : undefined;
-  let allowModified: ((relative: string) => Promise<boolean>) | undefined;
-  const lfsPaths = record.losslessVerify?.lfsMaterialized;
-  if (record.phase === 'restoring' && lfsPaths && lfsPaths.length > 0) {
-    const matcher = await createMaterializedLfsMatcher(
-      worktreePath,
-      record.meta.baseRepo,
-      record.snapshot!.tree,
-      lfsPaths,
-      record.snapshot!.head.length,
-      fs,
-    );
-    if (!matcher) return false;
-    allowModified = matcher;
-  }
-  return presentFilesMatchSnapshotTree(worktreePath, record.snapshot!.tree, allowExtra, allowModified);
+function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promise<boolean> {
+  return presentFilesMatchSnapshotTree(worktreePath, record.snapshot!.tree,
+    record.multiboxRestore
+      ? (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative)
+      : undefined);
 }
 
 function matchesLegacyRestoreIdentity(recorded: string, stat: BigIntStats): boolean {
@@ -252,18 +233,6 @@ export async function restoreRecordedWorktreeWith(
         return finishRestore(record, legacyGuardHeld);
       }
       await assertManagedResourcePath(record.meta, [worktreePath]);
-      if (record.phase === 'restoring' && record.restoredGeneration && record.losslessVerify?.lfsMaterialized?.length) {
-        const cleaned = await cleanupInterruptedLfsStagingFiles(
-          worktreePath,
-          record.meta.baseRepo,
-          record.snapshot!.tree,
-          record.losslessVerify.lfsMaterialized,
-          record.restoredGeneration,
-          fs,
-          legacyGuardHeld,
-        );
-        if (!cleaned) return false;
-      }
       if (record.archive) {
         if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
       } else if (await gitMetadataUsable(worktreePath)
@@ -369,29 +338,8 @@ export async function restoreRecordedWorktreeWith(
     } else {
       if (!(await recordedFilesMatch(record, worktreePath))) return false;
       if (!legacyGuardHeld()) return false;
-      await checkoutMissingSnapshotFiles(
-        worktreePath,
-        record.snapshot.tree,
-        record.losslessVerify ? { skipLfsSmudge: true } : undefined,
-      );
+      await checkoutMissingSnapshotFiles(worktreePath, record.snapshot.tree);
       if (record.losslessVerify) {
-        if (!legacyGuardHeld()) return false;
-        const lfsPaths = record.losslessVerify.lfsMaterialized ?? [];
-        if (lfsPaths.length > 0) {
-          if (!record.restoredGeneration) return false;
-          const materialized = await materializeVerifiedLfsFiles(
-            worktreePath,
-            record.meta.baseRepo,
-            record.snapshot.tree,
-            lfsPaths,
-            fs,
-            {
-              restoredGeneration: record.restoredGeneration,
-              guardHeld: legacyGuardHeld,
-            },
-          );
-          if (!materialized) return false;
-        }
         if (!legacyGuardHeld()) return false;
         const verified = await verifyLosslessWorktreeCoverage(
           worktreePath,
@@ -400,7 +348,7 @@ export async function restoreRecordedWorktreeWith(
           record.snapshot.head.length,
           fs,
           {
-            expectedLfsMaterialized: lfsPaths,
+            mode: 'restore',
             ...(record.multiboxRestore
               ? { allowExtraFile: (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative) }
               : {}),

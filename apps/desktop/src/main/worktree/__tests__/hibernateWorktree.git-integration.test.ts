@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,15 +23,14 @@ vi.mock('../liveSessionRefs', async () => {
 
 import { commitVolatileAppSession } from '../../appSessionState';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
-import { checkoutMissingSnapshotFiles, listSnapshotRefs } from '../contentSnapshot';
+import { captureWorktreeContent, listSnapshotRefs, SNAPSHOT_REF_PREFIX } from '../contentSnapshot';
 import {
   findAlreadyHibernatedWorktree,
   hibernateManagedWorktreeWith,
-  materializeVerifiedLfsFiles,
   preflightHibernateManagedWorktree,
+  residualFilesCovered,
 } from '../hibernateWorktreeCore';
-import { readRecycleRecord, writeRecycleRecord } from '../recycleJournal';
-import { formatDirectoryIdentity } from '../resourceSafety';
+import { readRecycleRecord } from '../recycleJournal';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import type { WorktreeMeta } from '../types';
 import * as store from '../worktreeStore';
@@ -240,70 +239,23 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
   });
 
-  it('deterministically materializes cached LFS files offline under skip-smudge and fails closed if LFS cache is corrupted', async () => {
-    const f = await createWorktreeFixture('lfs');
-    const binaryPayload = Buffer.from([0x00, 0x01, 0x02, 0xfe, 0xff, ...Buffer.from('cindy-lfs-payload-v1')]);
-    const sha256 = createHash('sha256').update(binaryPayload).digest('hex');
-    const pointerText = `version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize ${binaryPayload.length}\n`;
-
-    const gitCommonDir = git(f.repoDir, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-    const lfsObjPath = path.join(gitCommonDir, 'lfs', 'objects', sha256.slice(0, 2), sha256.slice(2, 4), sha256);
-    await fs.mkdir(path.dirname(lfsObjPath), { recursive: true });
-    await fs.writeFile(lfsObjPath, binaryPayload);
-
-    const cleanScript = path.join(root, 'fake-lfs-clean.mjs');
-    await fs.writeFile(
-      cleanScript,
-      [
-        "import { createHash } from 'node:crypto';",
-        "import fs from 'node:fs';",
-        'const chunks = [];',
-        'for await (const c of process.stdin) chunks.push(c);',
-        'const buf = Buffer.concat(chunks);',
-        "const text = buf.toString('utf8');",
-        "if (text.startsWith('version https://git-lfs.github.com/spec/v1\\n')) { process.stdout.write(buf); } else {",
-        "  const h = createHash('sha256').update(buf).digest('hex');",
-        '  process.stdout.write(`version https://git-lfs.github.com/spec/v1\\noid sha256:${h}\\nsize ${buf.length}\\n`);',
-        '}',
-      ].join('\n'),
-    );
-
-    git(f.repoDir, 'config', 'filter.lfs.clean', `${process.execPath} ${cleanScript}`);
-    git(f.repoDir, 'config', 'filter.lfs.smudge', 'cat');
-
+  it('fails closed on Git LFS tracked worktrees without deleting checkout or writing recovery journal', async () => {
+    const f = await createWorktreeFixture('lfs-reject');
     await fs.writeFile(path.join(f.worktreePath, '.gitattributes'), '*.bin filter=lfs\n');
-    await fs.writeFile(path.join(f.worktreePath, 'model.bin'), binaryPayload);
+    await fs.writeFile(path.join(f.worktreePath, 'model.bin'), Buffer.from([0x00, 0x01, 0x02, 0xfe, 0xff]));
     git(f.worktreePath, 'add', '.gitattributes', 'model.bin');
-    git(f.worktreePath, 'commit', '-m', 'add lfs asset');
-
-    expect(git(f.worktreePath, 'show', 'HEAD:model.bin')).toBe(pointerText.trim());
-    expect(Buffer.compare(await fs.readFile(path.join(f.worktreePath, 'model.bin')), binaryPayload)).toBe(0);
+    git(f.worktreePath, 'commit', '-m', 'add lfs attr');
 
     const res = await runHibernate(f.meta);
-    expect(res).toMatchObject({ ok: true, dirtyArchived: false, restorable: true });
-    const record = await readRecycleRecord(f.worktreePath, f.sessionId);
-    expect(record?.losslessVerify?.lfsMaterialized).toEqual(['model.bin']);
-
-    vi.stubEnv('GIT_LFS_SKIP_SMUDGE', '1');
-    try {
-      expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
-      const restoredBytes = await fs.readFile(path.join(f.worktreePath, 'model.bin'));
-      expect(Buffer.compare(restoredBytes, binaryPayload)).toBe(0);
-    } finally {
-      vi.stubEnv('GIT_LFS_SKIP_SMUDGE', '');
-    }
-
-    const restoredMeta = store.get(f.sessionId)!;
-    const res2 = await runHibernate(restoredMeta);
-    expect(res2.ok).toBe(true);
-    const refsBeforeFailedRestore = await listSnapshotRefs(f.repoDir);
-    expect(refsBeforeFailedRestore.size).toBeGreaterThan(0);
-
-    await fs.writeFile(lfsObjPath, Buffer.from('corrupted-cache'));
-    expect(await runRestore(f.sessionId, f.worktreePath)).toBe(false);
-    const failedRecord = await readRecycleRecord(f.worktreePath, f.sessionId);
-    expect(failedRecord?.phase).not.toBe('restored');
-    expect([...(await listSnapshotRefs(f.repoDir)).entries()]).toEqual([...refsBeforeFailedRestore.entries()]);
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'lfs-unsupported',
+    });
+    expect((await fs.lstat(f.worktreePath)).isDirectory()).toBe(true);
+    expect(await fs.readFile(path.join(f.worktreePath, 'model.bin'))).toEqual(Buffer.from([0x00, 0x01, 0x02, 0xfe, 0xff]));
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
   }, 20_000);
 
   it('fails closed on empty dirs, ignored files, nested git repos, unmerged index, and active git operations', async () => {
@@ -406,45 +358,6 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('base\n');
   }, 20_000);
 
-  it('rejects POSIX LFS filenames containing literal backslash before deletion so journal stays readable', async () => {
-    if (process.platform === 'win32') return;
-    const f = await createWorktreeFixture('lfs-backslash');
-    const payload = Buffer.from('lfs-backslash-payload');
-    const sha256 = createHash('sha256').update(payload).digest('hex');
-    const gitCommonDir = git(f.repoDir, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-    const lfsObjPath = path.join(gitCommonDir, 'lfs', 'objects', sha256.slice(0, 2), sha256.slice(2, 4), sha256);
-    await fs.mkdir(path.dirname(lfsObjPath), { recursive: true });
-    await fs.writeFile(lfsObjPath, payload);
-
-    const cleanScript = path.join(root, 'fake-lfs-clean-bs.mjs');
-    await fs.writeFile(
-      cleanScript,
-      [
-        "import { createHash } from 'node:crypto';",
-        'const chunks = [];',
-        'for await (const c of process.stdin) chunks.push(c);',
-        'const buf = Buffer.concat(chunks);',
-        "const text = buf.toString('utf8');",
-        "if (text.startsWith('version https://git-lfs.github.com/spec/v1\\n')) { process.stdout.write(buf); } else {",
-        "  const h = createHash('sha256').update(buf).digest('hex');",
-        '  process.stdout.write(`version https://git-lfs.github.com/spec/v1\\noid sha256:${h}\\nsize ${buf.length}\\n`);',
-        '}',
-      ].join('\n'),
-    );
-    git(f.repoDir, 'config', 'filter.lfs.clean', `${process.execPath} ${cleanScript}`);
-    git(f.repoDir, 'config', 'filter.lfs.smudge', 'cat');
-
-    await fs.writeFile(path.join(f.worktreePath, '.gitattributes'), '*.bin filter=lfs\n');
-    await fs.writeFile(path.join(f.worktreePath, 'bad\\name.bin'), payload);
-    git(f.worktreePath, 'add', '.gitattributes', 'bad\\name.bin');
-    git(f.worktreePath, 'commit', '-m', 'add backslash lfs');
-
-    const res = await runHibernate(f.meta);
-    expect(res).toMatchObject({ ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'unsupported-lfs-path' });
-    expect((await fs.lstat(f.worktreePath)).isDirectory()).toBe(true);
-    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
-  }, 20_000);
-
   it('rejects Windows native EOL conversion for LF files with text=auto before deletion, while allowing explicit core.eol=lf', async () => {
     const f = await createWorktreeFixture('win-native-eol');
     await fs.writeFile(path.join(f.worktreePath, '.gitattributes'), '* text=auto\n');
@@ -505,89 +418,204 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect((await fs.lstat(fLegacy.worktreePath)).isDirectory()).toBe(true);
   }, 20_000);
 
-  it('recovers from interrupted LFS materialization leaving a journal-owned staging file and already-materialized sibling, while failing closed on foreign files', async () => {
-    const f = await createWorktreeFixture('lfs-crash-resume');
-    const payloadA = Buffer.from('lfs-alpha-payload-1234567890');
-    const payloadB = Buffer.from('lfs-beta-payload-abcdefghij');
-    const shaA = createHash('sha256').update(payloadA).digest('hex');
-    const shaB = createHash('sha256').update(payloadB).digest('hex');
-    const gitCommonDir = git(f.repoDir, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-    for (const [sha, payload] of [[shaA, payloadA], [shaB, payloadB]] as const) {
-      const objPath = path.join(gitCommonDir, 'lfs', 'objects', sha.slice(0, 2), sha.slice(2, 4), sha);
-      await fs.mkdir(path.dirname(objPath), { recursive: true });
-      await fs.writeFile(objPath, payload);
-    }
+  it('fails closed on uncaptured per-worktree gitdir state (bisect, config.worktree, orphan REBASE_HEAD, private refs)', async () => {
+    const fBisect = await createWorktreeFixture('gitdir-bisect');
+    await fs.writeFile(path.join(fBisect.worktreePath, 'README.md'), 'second\n');
+    git(fBisect.worktreePath, 'commit', '-am', 'second');
+    git(fBisect.worktreePath, 'bisect', 'start', 'HEAD', 'HEAD~1');
+    const bisectGitDir = git(fBisect.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    expect(await runHibernate(fBisect.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect((await fs.lstat(path.join(bisectGitDir, 'BISECT_START'))).isFile()).toBe(true);
+    expect((await fs.lstat(fBisect.worktreePath)).isDirectory()).toBe(true);
+    git(fBisect.worktreePath, 'bisect', 'reset');
 
-    const cleanScript = path.join(root, 'fake-lfs-clean-resume.mjs');
-    await fs.writeFile(
-      cleanScript,
-      [
-        "import { createHash } from 'node:crypto';",
-        'const chunks = [];',
-        'for await (const c of process.stdin) chunks.push(c);',
-        'const buf = Buffer.concat(chunks);',
-        "const text = buf.toString('utf8');",
-        "if (text.startsWith('version https://git-lfs.github.com/spec/v1\\n')) { process.stdout.write(buf); } else {",
-        "  const h = createHash('sha256').update(buf).digest('hex');",
-        '  process.stdout.write(`version https://git-lfs.github.com/spec/v1\\noid sha256:${h}\\nsize ${buf.length}\\n`);',
-        '}',
-      ].join('\n'),
-    );
-    git(f.repoDir, 'config', 'filter.lfs.clean', `${process.execPath} ${cleanScript}`);
-    git(f.repoDir, 'config', 'filter.lfs.smudge', 'cat');
+    const fConfig = await createWorktreeFixture('gitdir-config-worktree');
+    git(fConfig.repoDir, 'config', 'extensions.worktreeConfig', 'true');
+    git(fConfig.worktreePath, 'config', '--worktree', 'user.name', 'Worktree Local');
+    const configGitDir = git(fConfig.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    expect(await runHibernate(fConfig.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect((await fs.lstat(path.join(configGitDir, 'config.worktree'))).isFile()).toBe(true);
+    expect((await fs.lstat(fConfig.worktreePath)).isDirectory()).toBe(true);
 
-    await fs.mkdir(path.join(f.worktreePath, 'assets'), { recursive: true });
-    await fs.writeFile(path.join(f.worktreePath, '.gitattributes'), '*.bin filter=lfs\n');
-    await fs.writeFile(path.join(f.worktreePath, '.gitignore'), '.cindy-lfs-restore-*\n');
-    await fs.writeFile(path.join(f.worktreePath, 'assets', 'a.bin'), payloadA);
-    await fs.writeFile(path.join(f.worktreePath, 'assets', 'b.bin'), payloadB);
-    git(f.worktreePath, 'add', '.gitattributes', '.gitignore', 'assets/a.bin', 'assets/b.bin');
-    git(f.worktreePath, 'commit', '-m', 'add two lfs assets');
+    const fOrphanRebase = await createWorktreeFixture('gitdir-orphan-rebase');
+    const orphanGitDir = git(fOrphanRebase.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const headOid = git(fOrphanRebase.worktreePath, 'rev-parse', 'HEAD');
+    await fs.writeFile(path.join(orphanGitDir, 'REBASE_HEAD'), `${headOid}\n`);
+    expect(await runHibernate(fOrphanRebase.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect(await fs.readFile(path.join(orphanGitDir, 'REBASE_HEAD'), 'utf8')).toBe(`${headOid}\n`);
+    expect((await fs.lstat(fOrphanRebase.worktreePath)).isDirectory()).toBe(true);
 
-    const hibernated = await runHibernate(f.meta);
-    expect(hibernated).toMatchObject({ ok: true, restorable: true });
+    const fPrivateRef = await createWorktreeFixture('gitdir-private-ref');
+    const refGitDir = git(fPrivateRef.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const privateRefFile = path.join(refGitDir, 'refs', 'worktree', 'pin');
+    await fs.mkdir(path.dirname(privateRefFile), { recursive: true });
+    await fs.writeFile(privateRefFile, `${git(fPrivateRef.worktreePath, 'rev-parse', 'HEAD')}\n`);
+    expect(await runHibernate(fPrivateRef.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect((await fs.lstat(privateRefFile)).isFile()).toBe(true);
 
-    const record = await readRecycleRecord(f.worktreePath, f.sessionId);
-    expect(record?.losslessVerify?.lfsMaterialized).toEqual(['assets/a.bin', 'assets/b.bin']);
+    const fSquash = await createWorktreeFixture('gitdir-squash-msg');
+    git(fSquash.repoDir, 'checkout', '-b', 'feature-squash');
+    await fs.writeFile(path.join(fSquash.repoDir, 'squash.txt'), 'from-squash\n');
+    git(fSquash.repoDir, 'add', 'squash.txt');
+    git(fSquash.repoDir, 'commit', '-m', 'squash commit');
+    git(fSquash.repoDir, 'checkout', 'main');
+    git(fSquash.worktreePath, 'merge', '--squash', 'feature-squash');
+    const squashGitDir = git(fSquash.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    expect((await fs.lstat(path.join(squashGitDir, 'SQUASH_MSG'))).isFile()).toBe(true);
+    expect(await runHibernate(fSquash.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect((await fs.lstat(path.join(squashGitDir, 'SQUASH_MSG'))).isFile()).toBe(true);
 
-    git(f.repoDir, 'config', '--unset', 'filter.lfs.clean');
-    git(f.repoDir, 'config', '--unset', 'filter.lfs.smudge');
+    const fOrphanMergeMsg = await createWorktreeFixture('gitdir-orphan-merge-msg');
+    const mergeMsgGitDir = git(fOrphanMergeMsg.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    await fs.writeFile(path.join(mergeMsgGitDir, 'MERGE_MSG'), 'prepared merge message\n');
+    expect(await runHibernate(fOrphanMergeMsg.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect(await fs.readFile(path.join(mergeMsgGitDir, 'MERGE_MSG'), 'utf8')).toBe('prepared merge message\n');
 
-    const restoredGeneration = randomUUID();
-    git(f.repoDir, 'worktree', 'add', '--no-checkout', f.worktreePath, f.branch);
-    await checkoutMissingSnapshotFiles(f.worktreePath, record!.snapshot!.tree, { skipLfsSmudge: true });
-    const partialMaterialized = await materializeVerifiedLfsFiles(
-      f.worktreePath,
-      f.repoDir,
-      record!.snapshot!.tree,
-      ['assets/a.bin'],
-      fs,
-      { restoredGeneration, guardHeld: () => true },
-    );
-    expect(partialMaterialized).toBe(true);
+    const fLocked = await createWorktreeFixture('gitdir-locked');
+    git(fLocked.repoDir, 'worktree', 'lock', fLocked.worktreePath);
+    expect(await runHibernate(fLocked.meta)).toMatchObject({ ok: false });
+    expect((await fs.lstat(fLocked.worktreePath)).isDirectory()).toBe(true);
+    git(fLocked.repoDir, 'worktree', 'unlock', fLocked.worktreePath);
 
-    const dirStat = await fs.lstat(f.worktreePath, { bigint: true });
-    await writeRecycleRecord({
-      ...record!,
-      phase: 'restoring',
-      restoredGeneration,
-      directoryIdentity: formatDirectoryIdentity(dirStat),
+    const fSparseInfo = await createWorktreeFixture('gitdir-info-sparse');
+    const sparseGitDir = git(fSparseInfo.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    await fs.mkdir(path.join(sparseGitDir, 'info'), { recursive: true });
+    await fs.writeFile(path.join(sparseGitDir, 'info', 'sparse-checkout'), '/*\n');
+    expect(await runHibernate(fSparseInfo.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
     });
 
-    const ownedStagingPath = path.join(f.worktreePath, 'assets', `.cindy-lfs-restore-${restoredGeneration}`);
-    const foreignStagingPath = path.join(f.worktreePath, 'assets', `.cindy-lfs-restore-${randomUUID()}`);
-    await fs.writeFile(ownedStagingPath, 'partial-bytes');
-    await fs.writeFile(foreignStagingPath, 'foreign-bytes');
+    const fNonEmptyRr = await createWorktreeFixture('gitdir-merge-rr');
+    const rrGitDir = git(fNonEmptyRr.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    await fs.writeFile(path.join(rrGitDir, 'MERGE_RR'), 'active-rerere-entry\n');
+    expect(await runHibernate(fNonEmptyRr.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+  }, 20_000);
 
-    expect(await runRestore(f.sessionId, f.worktreePath)).toBe(false);
-    expect(await fs.readFile(foreignStagingPath, 'utf8')).toBe('foreign-bytes');
-    await fs.unlink(foreignStagingPath);
+  it('aborts and preserves files when a new unsnapshotted file appears during final coverage hashing', async () => {
+    const f = await createWorktreeFixture('late-file-during-verify');
+    const lateFilePath = path.join(f.worktreePath, 'late-user-edit.txt');
+    let openCount = 0;
+    const wrappedFs = {
+      ...fs,
+      open: async (...args: Parameters<typeof fs.open>) => {
+        openCount += 1;
+        if (openCount === 2) {
+          await fs.writeFile(lateFilePath, 'created-mid-verify\n');
+        }
+        return fs.open(...args);
+      },
+    };
+    const res = await hibernateManagedWorktreeWith(f.meta, {
+      fsOps: wrappedFs,
+      ownerId: OWNER_ID,
+      assertAdmission: () => {},
+      withRuntimeGuard: (task) => task(() => true),
+      withScheduleFence: (task) => task(),
+      canHibernate: async () => ({ ok: true }),
+    });
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_BUSY',
+      reason: 'worktree-changed-during-verify',
+    });
+    expect(await fs.readFile(lateFilePath, 'utf8')).toBe('created-mid-verify\n');
+    expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('base\n');
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
 
-    await fs.writeFile(ownedStagingPath, 'partial-bytes-again');
-    expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
-    await expect(fs.lstat(ownedStagingPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await fs.readFile(path.join(f.worktreePath, 'assets', 'a.bin'))).toEqual(payloadA);
-    expect(await fs.readFile(path.join(f.worktreePath, 'assets', 'b.bin'))).toEqual(payloadB);
-    expect((await readRecycleRecord(f.worktreePath, f.sessionId))?.phase).toBe('restored');
+    const fMidGitdir = await createWorktreeFixture('late-gitdir-during-verify');
+    const midGitDir = git(fMidGitdir.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const lateMergeMsgPath = path.join(midGitDir, 'MERGE_MSG');
+    let gitdirOpenCount = 0;
+    const wrappedGitdirFs = {
+      ...fs,
+      open: async (...args: Parameters<typeof fs.open>) => {
+        gitdirOpenCount += 1;
+        if (gitdirOpenCount === 2) {
+          await fs.writeFile(lateMergeMsgPath, 'late-merge-msg\n');
+        }
+        return fs.open(...args);
+      },
+    };
+    const gitdirRes = await hibernateManagedWorktreeWith(fMidGitdir.meta, {
+      fsOps: wrappedGitdirFs,
+      ownerId: OWNER_ID,
+      assertAdmission: () => {},
+      withRuntimeGuard: (task) => task(() => true),
+      withScheduleFence: (task) => task(),
+      canHibernate: async () => ({ ok: true }),
+    });
+    expect(gitdirRes).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'uncaptured-git-state',
+    });
+    expect(await fs.readFile(lateMergeMsgPath, 'utf8')).toBe('late-merge-msg\n');
+    expect((await fs.lstat(fMidGitdir.worktreePath)).isDirectory()).toBe(true);
+    expect(await readRecycleRecord(fMidGitdir.worktreePath, fMidGitdir.sessionId)).toBeNull();
+  }, 20_000);
+
+  it('rejects fallback residual removal when file bytes changed even with backdated mtime, while accepting unmodified subsets', async () => {
+    const f = await createWorktreeFixture('residual-raw-oid');
+    await fs.writeFile(path.join(f.worktreePath, 'keep.txt'), 'original-bytes\n');
+    await fs.writeFile(path.join(f.worktreePath, 'gone.txt'), 'removed-by-git\n');
+    git(f.worktreePath, 'add', 'keep.txt', 'gone.txt');
+    git(f.worktreePath, 'commit', '-m', 'two files');
+
+    const snapshot = await captureWorktreeContent(
+      f.worktreePath,
+      `${SNAPSHOT_REF_PREFIX}test-residual/${randomUUID()}`,
+      { includeUntracked: true, captureConflictState: false },
+    );
+
+    await fs.unlink(path.join(f.worktreePath, 'gone.txt'));
+    expect(await residualFilesCovered(f.meta, snapshot, fs)).toBe(true);
+
+    const keepPath = path.join(f.worktreePath, 'keep.txt');
+    await fs.writeFile(keepPath, 'new-user-edit!\n');
+    const ancient = new Date(Date.now() - 60_000);
+    await fs.utimes(keepPath, ancient, ancient);
+    expect(await residualFilesCovered(f.meta, snapshot, fs)).toBe(false);
+    expect(await fs.readFile(keepPath, 'utf8')).toBe('new-user-edit!\n');
+
+    await fs.writeFile(keepPath, 'original-bytes\n');
+    await fs.writeFile(path.join(f.worktreePath, 'extra.txt'), 'not-in-snapshot\n');
+    expect(await residualFilesCovered(f.meta, snapshot, fs)).toBe(false);
+    await fs.unlink(path.join(f.worktreePath, 'extra.txt'));
+
+    await fs.mkdir(path.join(f.worktreePath, 'empty-subdir'));
+    expect(await residualFilesCovered(f.meta, snapshot, fs)).toBe(false);
+    await fs.rmdir(path.join(f.worktreePath, 'empty-subdir'));
+
+    expect(await residualFilesCovered(f.meta, snapshot, fs)).toBe(true);
   }, 20_000);
 });

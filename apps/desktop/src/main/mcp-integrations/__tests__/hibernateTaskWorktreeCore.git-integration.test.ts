@@ -43,9 +43,6 @@ vi.mock('../../worktree/restoreRecovery', async () => {
 import { commitVolatileAppSession } from '../../appSessionState';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
-import { runMigrations } from '../../localDb/migrate';
-import { configureMigrationRuntime } from '../../localDb/migrationRuntime';
-import { configureSqliteVecExtPath, loadSqliteVec } from '../../localDb/sqliteVecLoader';
 import * as schema from '../../localDb/schema';
 import { DrizzleScheduleStorage } from '../../scheduler-host/storage';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
@@ -195,6 +192,205 @@ function makeService(overrides: Partial<{
   });
 }
 
+const TEST_SCHEMA_DDL = [
+  `
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
+      working_dir TEXT,
+      project_dir TEXT,
+      workspace_kind TEXT NOT NULL DEFAULT 'project',
+      model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
+      scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
+      effort TEXT NOT NULL DEFAULT 'high',
+      permission_mode TEXT NOT NULL DEFAULT 'ask',
+      status TEXT NOT NULL DEFAULT 'active',
+      sdk_session_id TEXT,
+      total_token_usage INTEGER NOT NULL DEFAULT 0,
+      total_cost_usd REAL NOT NULL DEFAULT 0,
+      total_cost_usd_is_approximate INTEGER NOT NULL DEFAULT 0,
+      total_cost_amount REAL NOT NULL DEFAULT 0,
+      total_cost_currency TEXT,
+      total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
+      context_tokens INTEGER NOT NULL DEFAULT 0,
+      context_window INTEGER NOT NULL DEFAULT 0,
+      context_window_runtime INTEGER,
+      fast_mode INTEGER NOT NULL DEFAULT 0,
+      plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
+      cleared_at INTEGER,
+      pinned_at INTEGER,
+      snoozed_until INTEGER,
+      snoozed_at INTEGER,
+      archived_at INTEGER,
+      inbox_handled_at INTEGER,
+      hidden_at INTEGER,
+      notifications_muted INTEGER NOT NULL DEFAULT 0,
+      summary TEXT,
+      provider_id TEXT,
+      user_send_at INTEGER,
+      last_activity_at INTEGER,
+      agent_kind TEXT NOT NULL DEFAULT 'cc',
+      orca_role TEXT,
+      parent_session_id TEXT,
+      forked_at_message_id TEXT,
+      worktree_path TEXT,
+      source TEXT NOT NULL DEFAULT 'desktop',
+      im_channel TEXT,
+      side_chat_promoted INTEGER NOT NULL DEFAULT 0,
+      side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
+      feishu_open_id TEXT,
+      feishu_bot_app_id TEXT,
+      im_bot_context_id TEXT,
+      im_user_id TEXT,
+      im_default_route TEXT,
+      used_project_context INTEGER NOT NULL DEFAULT 0,
+      codex_history_has_product_prompt INTEGER,
+      codex_plan_json TEXT,
+      extra_dirs TEXT NOT NULL DEFAULT '[]',
+      writable_dirs TEXT NOT NULL DEFAULT '[]',
+      remote_host_id TEXT,
+      agent_device_id TEXT,
+      orca_remote_lead TEXT,
+      created_by_session TEXT,
+      active_turn_started_at INTEGER,
+      active_turn_pid INTEGER,
+      last_turn_ended_at INTEGER,
+      list_preview TEXT,
+      list_preview_role TEXT,
+      list_message_count INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `,
+  `
+    CREATE TABLE bot_session_links (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      profile_version INTEGER NOT NULL DEFAULT 1,
+      role TEXT NOT NULL,
+      route_key TEXT,
+      created_at INTEGER NOT NULL,
+      archived_at INTEGER
+    )
+  `,
+  `
+    CREATE TABLE orca_teams (
+      id TEXT PRIMARY KEY,
+      lead_session_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      worker_permission_mode TEXT,
+      completed_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `,
+  `
+    CREATE TABLE orca_workers (
+      id TEXT PRIMARY KEY,
+      team_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      label TEXT,
+      worktree_branch TEXT,
+      role TEXT NOT NULL DEFAULT 'developer',
+      focused INTEGER NOT NULL DEFAULT 0,
+      idle_since INTEGER,
+      execution_device_id TEXT,
+      remote_session_id TEXT,
+      last_bridged_message_id TEXT,
+      remote_released_at INTEGER,
+      pending_remote_report TEXT,
+      remote_stop_confirmed_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `,
+  `
+    CREATE TABLE schedules (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      job_type TEXT NOT NULL DEFAULT 'prompt',
+      job_config TEXT,
+      execution_mode TEXT NOT NULL DEFAULT 'agent',
+      script_config TEXT,
+      webhook_trigger TEXT,
+      pr_trigger TEXT,
+      source TEXT DEFAULT 'user',
+      project_config_id TEXT,
+      legacy_session_fallback INTEGER NOT NULL DEFAULT 0,
+      kind TEXT NOT NULL DEFAULT 'cron',
+      cron_expr TEXT NOT NULL,
+      timezone TEXT NOT NULL,
+      recurring INTEGER NOT NULL DEFAULT 1,
+      manual INTEGER NOT NULL DEFAULT 0,
+      interval_ms INTEGER,
+      agent_kind TEXT NOT NULL,
+      model_agent_kind TEXT,
+      model_agent_device_id TEXT,
+      inherited_project_dir TEXT,
+      model TEXT,
+      provider_id TEXT,
+      agent_device_id TEXT,
+      effort TEXT,
+      model_group TEXT,
+      fast_mode INTEGER NOT NULL DEFAULT 0,
+      working_dir TEXT,
+      workspace_kind TEXT NOT NULL DEFAULT 'project',
+      use_worktree INTEGER NOT NULL DEFAULT 0,
+      target_session_id TEXT,
+      persistent_session INTEGER NOT NULL DEFAULT 0,
+      silent_when_idle INTEGER NOT NULL DEFAULT 0,
+      pre_run_hook_command TEXT,
+      pre_run_hook_timeout_ms INTEGER,
+      pre_run_plugin_id TEXT,
+      primary_host_key TEXT,
+      pre_run_plugin_on_failure TEXT,
+      skip_log_session_id TEXT,
+      notify_desktop INTEGER NOT NULL DEFAULT 1,
+      notify_feishu INTEGER NOT NULL DEFAULT 0,
+      notify_wecom_group INTEGER NOT NULL DEFAULT 0,
+      group_delivery TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      schedule_revision INTEGER NOT NULL DEFAULT 0,
+      last_fired_at INTEGER,
+      last_finished_at INTEGER,
+      next_fire_at INTEGER,
+      expire_at INTEGER
+    )
+  `,
+  `
+    CREATE TABLE schedule_runs (
+      id TEXT PRIMARY KEY,
+      schedule_id TEXT NOT NULL,
+      session_id TEXT,
+      fired_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      status TEXT NOT NULL,
+      error_msg TEXT,
+      cost_usd REAL NOT NULL DEFAULT 0,
+      estimated_value_usd REAL NOT NULL DEFAULT 0,
+      cost_amount REAL NOT NULL DEFAULT 0,
+      estimated_value_amount REAL NOT NULL DEFAULT 0,
+      other_estimated_value_amount REAL NOT NULL DEFAULT 0,
+      cost_currency TEXT,
+      cost_is_approximate INTEGER NOT NULL DEFAULT 0,
+      cost_attribution TEXT NOT NULL DEFAULT 'legacy',
+      result_text TEXT,
+      pre_run_hook_result TEXT,
+      trigger_source TEXT,
+      mr_observation TEXT,
+      read_at INTEGER,
+      heartbeat_at INTEGER
+    )
+  `,
+];
+
 beforeAll(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hibernate-mcp-')));
   const userDataDir = path.join(root, 'user-data');
@@ -209,15 +405,8 @@ beforeAll(async () => {
   commitVolatileAppSession('cloud', OWNER_ID);
 
   dbPath = path.join(userDataDir, 'local.db');
-  const drizzleDir = path.resolve(__dirname, '../../../../drizzle');
-  const vecExt = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
-  configureSqliteVecExtPath(
-    path.resolve(drizzleDir, `../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${vecExt}`),
-  );
-  configureMigrationRuntime({ drizzleDir, isPackaged: false });
   sqlite = new Database(dbPath);
-  loadSqliteVec(sqlite);
-  await runMigrations(sqlite, dbPath);
+  for (const ddl of TEST_SCHEMA_DDL) sqlite.exec(ddl);
   const db = drizzle(sqlite, { schema });
   client = createDbClientForHandle({ db: sqlite, drizzle: db });
   setCurrentDbClient(client, OWNER_ID);

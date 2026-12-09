@@ -9,7 +9,6 @@ import {
   hasActiveGitOperation,
   releaseSnapshotRef,
   SNAPSHOT_REF_PREFIX,
-  snapshotTreePaths,
   worktreeContentMatches,
   worktreeStagedContentMatches,
   WorktreeUnmergedIndexError,
@@ -21,7 +20,6 @@ import { runWithLowPriorityGit } from './gitPriority';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, shouldUseMultibox } from './multibox';
 import {
-  isValidLosslessVerifyManifestPath,
   newRecycleRecord,
   readRecycleRecord,
   writeRecycleRecord,
@@ -49,7 +47,7 @@ import * as store from './worktreeStore';
 
 export type HibernateFsOps = Pick<
   typeof fsPromises,
-  'lstat' | 'readdir' | 'readlink' | 'open' | 'rename' | 'chmod' | 'rm' | 'unlink'
+  'lstat' | 'readdir' | 'readlink' | 'open' | 'rm'
 >;
 
 export type HibernateFailureCode =
@@ -85,7 +83,7 @@ export interface HibernateSuccessResult {
 export type HibernateWorktreeResult = HibernateSuccessResult | HibernateFailureResult;
 
 export type LosslessCoverageCheckResult =
-  | { ok: true; lfsMaterialized: string[] }
+  | { ok: true }
   | { ok: false; code: HibernateFailureCode; reason: string; message: string };
 
 export interface HibernateWorktreePorts {
@@ -126,16 +124,23 @@ interface GitPathAttributes {
   crlf?: string;
 }
 
-interface LfsPointer {
-  sha256: string;
-  size: number;
-}
-
 const STREAM_CHUNK_BYTES = 64 * 1024;
-const MAX_LFS_POINTER_BYTES = 1024;
-const LFS_VERSION_LINE = 'version https://git-lfs.github.com/spec/v1';
-const LFS_RESTORE_STAGING_PREFIX = '.cindy-lfs-restore-';
-const RESTORE_GENERATION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ALLOWED_WORKTREE_GITDIR_ENTRIES_LOWER = new Set([
+  'commondir',
+  'gitdir',
+  'head',
+  'index',
+  'logs',
+  'refs',
+  'info',
+  'commit_editmsg',
+  'fetch_head',
+  'orig_head',
+  'auto_merge',
+  'merge_rr',
+  'multibox.json',
+  'fsmonitor--daemon',
+]);
 
 function normalizePathForCompare(value: string): string {
   const resolved = path.resolve(value);
@@ -200,32 +205,6 @@ function fail(code: HibernateFailureCode, reason: string, message: string): Hibe
   return { ok: false, code, reason, message };
 }
 
-function parseLfsPointer(raw: string): LfsPointer | null {
-  if (raw.length === 0 || raw.length > MAX_LFS_POINTER_BYTES || raw.includes('\r')) return null;
-  const lines = raw.endsWith('\n') ? raw.slice(0, -1).split('\n') : raw.split('\n');
-  if (lines.length < 3 || lines[0] !== LFS_VERSION_LINE) return null;
-  let sha256: string | null = null;
-  let size: number | null = null;
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.startsWith('oid sha256:')) {
-      const digest = line.slice('oid sha256:'.length);
-      if (!/^[0-9a-f]{64}$/.test(digest)) return null;
-      sha256 = digest;
-    } else if (line.startsWith('size ')) {
-      const parsed = line.slice('size '.length);
-      if (!/^(?:0|[1-9][0-9]*)$/.test(parsed)) return null;
-      const numeric = Number(parsed);
-      if (!Number.isSafeInteger(numeric)) return null;
-      size = numeric;
-    } else if (!/^[a-z0-9.-]+ /.test(line)) {
-      return null;
-    }
-  }
-  if (!sha256 || size === null) return null;
-  return { sha256, size };
-}
-
 async function readGitConfigValue(worktreePath: string, key: string): Promise<string | null> {
   try {
     const { stdout } = await gitExec(['config', '--get', key], worktreePath);
@@ -236,22 +215,108 @@ async function readGitConfigValue(worktreePath: string, key: string): Promise<st
   }
 }
 
-async function isLfsDriverConfigured(worktreePath: string): Promise<boolean> {
-  const [processDriver, smudgeDriver] = await Promise.all([
-    readGitConfigValue(worktreePath, 'filter.lfs.process'),
-    readGitConfigValue(worktreePath, 'filter.lfs.smudge'),
-  ]);
-  return Boolean((processDriver && processDriver.length > 0) || (smudgeDriver && smudgeDriver.length > 0));
+export async function assertNoUncapturedWorktreeGitState(
+  worktreePath: string,
+  fsOps: HibernateFsOps,
+): Promise<HibernateFailureResult | null> {
+  let stdout: string;
+  try {
+    const res = await gitExec(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], worktreePath);
+    stdout = res.stdout;
+  } catch (error) {
+    return fail(
+      'WORKTREE_UNSUPPORTED_STATE',
+      'uncaptured-git-state',
+      error instanceof Error ? error.message : 'Unable to resolve worktree gitdir.',
+    );
+  }
+  const lines = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length !== 2) {
+    return fail('WORKTREE_UNSUPPORTED_STATE', 'uncaptured-git-state', 'Unable to resolve linked worktree gitdir.');
+  }
+  const [gitDir, gitCommonDir] = lines;
+  if (!path.isAbsolute(gitDir) || !path.isAbsolute(gitCommonDir)
+    || normalizePathForCompare(gitDir) === normalizePathForCompare(gitCommonDir)) {
+    return fail('WORKTREE_UNSUPPORTED_STATE', 'uncaptured-git-state', 'Worktree does not have an isolated linked gitdir.');
+  }
+
+  let gitDirStat: fsSync.Stats;
+  try {
+    gitDirStat = await fsOps.lstat(gitDir);
+  } catch (error) {
+    return fail(
+      'WORKTREE_UNSUPPORTED_STATE',
+      'uncaptured-git-state',
+      error instanceof Error ? error.message : 'Unable to inspect worktree gitdir.',
+    );
+  }
+  if (!gitDirStat.isDirectory() || gitDirStat.isSymbolicLink()) {
+    return fail('WORKTREE_UNSUPPORTED_STATE', 'uncaptured-git-state', 'Worktree gitdir is not a real directory.');
+  }
+
+  const topEntries = await fsOps.readdir(gitDir, { withFileTypes: true });
+  for (const entry of topEntries) {
+    const lower = entry.name.toLowerCase();
+    if (!ALLOWED_WORKTREE_GITDIR_ENTRIES_LOWER.has(lower)) {
+      return fail(
+        'WORKTREE_UNSUPPORTED_STATE',
+        'uncaptured-git-state',
+        `Worktree gitdir contains uncaptured per-worktree state ("${entry.name}") that hibernation would destroy.`,
+      );
+    }
+    if (lower === 'merge_rr') {
+      const rrStat = await fsOps.lstat(path.join(gitDir, entry.name));
+      if (!rrStat.isFile() || rrStat.isSymbolicLink() || rrStat.size !== 0) {
+        return fail(
+          'WORKTREE_UNSUPPORTED_STATE',
+          'uncaptured-git-state',
+          'Worktree gitdir contains non-empty MERGE_RR state that hibernation would destroy.',
+        );
+      }
+    }
+  }
+
+  for (const subdirName of ['refs', 'info'] as const) {
+    const subdirPath = path.join(gitDir, subdirName);
+    let subdirStat: fsSync.Stats | null = null;
+    try {
+      subdirStat = await fsOps.lstat(subdirPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return fail('WORKTREE_UNSUPPORTED_STATE', 'uncaptured-git-state', `Unable to inspect worktree private ${subdirName}.`);
+      }
+    }
+    if (!subdirStat) continue;
+    if (!subdirStat.isDirectory() || subdirStat.isSymbolicLink()) {
+      return fail('WORKTREE_UNSUPPORTED_STATE', 'uncaptured-git-state', `Worktree private ${subdirName} entry is not a directory.`);
+    }
+    const scanPrivateSubdir = async (dir: string, relPrefix: string): Promise<HibernateFailureResult | null> => {
+      const entries = await fsOps.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        const stat = await fsOps.lstat(full);
+        if (stat.isDirectory() && !stat.isSymbolicLink()) {
+          const nested = await scanPrivateSubdir(full, rel);
+          if (nested) return nested;
+          continue;
+        }
+        return fail(
+          'WORKTREE_UNSUPPORTED_STATE',
+          'uncaptured-git-state',
+          `Worktree gitdir contains private state "${subdirName}/${rel}" that hibernation would destroy.`,
+        );
+      }
+      return null;
+    };
+    const subdirFailure = await scanPrivateSubdir(subdirPath, '');
+    if (subdirFailure) return subdirFailure;
+  }
+
+  return null;
 }
 
-async function resolveGitCommonDirPath(baseRepo: string): Promise<string> {
-  const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-common-dir'], baseRepo);
-  const resolved = stdout.trim();
-  if (!resolved || !path.isAbsolute(resolved)) throw new Error('unable to resolve git common dir');
-  return resolved;
-}
-
-async function readTreeEntries(baseRepo: string, tree: string): Promise<Map<string, TreeEntry> | LosslessCoverageCheckResult> {
+async function readTreeEntries(baseRepo: string, tree: string): Promise<Map<string, TreeEntry> | HibernateFailureResult> {
   const { stdout } = await gitExec(['ls-tree', '-r', '-z', tree], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
   const entries = new Map<string, TreeEntry>();
   let scanned = 0;
@@ -313,6 +378,16 @@ async function walkWorktreeDisk(
     if (prefix !== '' && visibleCount === 0) {
       return fail('WORKTREE_UNSUPPORTED_STATE', 'empty-directory', `Empty directory "${prefix}" is not represented in Git trees and cannot be losslessly preserved.`);
     }
+    const afterNames = await fsOps.readdir(dir);
+    if (afterNames.length !== names.length) {
+      return fail('WORKTREE_BUSY', 'worktree-changed-during-verify', 'Worktree directory changed while scanning files.');
+    }
+    const nameSet = new Set(names);
+    for (const afterName of afterNames) {
+      if (!nameSet.has(afterName)) {
+        return fail('WORKTREE_BUSY', 'worktree-changed-during-verify', 'Worktree directory changed while scanning files.');
+      }
+    }
     return null;
   };
 
@@ -364,12 +439,10 @@ async function hashFileRaw(
   filePath: string,
   expectedSize: number,
   oidAlgorithm: 'sha1' | 'sha256',
-  includeSha256: boolean,
   fsOps: HibernateFsOps,
-): Promise<{ blobOid: string; sha256?: string; size: number }> {
+): Promise<{ blobOid: string; size: number }> {
   const blobHash = createHash(oidAlgorithm);
   blobHash.update(`blob ${expectedSize}\0`);
-  const sha256Hash = includeSha256 ? createHash('sha256') : null;
   const buffer = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
   const fh = await fsOps.open(filePath, 'r');
   let totalBytes = 0;
@@ -377,9 +450,7 @@ async function hashFileRaw(
     for (;;) {
       const { bytesRead } = await fh.read(buffer, 0, buffer.length, null);
       if (bytesRead === 0) break;
-      const chunk = buffer.subarray(0, bytesRead);
-      blobHash.update(chunk);
-      sha256Hash?.update(chunk);
+      blobHash.update(buffer.subarray(0, bytesRead));
       totalBytes += bytesRead;
     }
   } finally {
@@ -387,54 +458,8 @@ async function hashFileRaw(
   }
   return {
     blobOid: blobHash.digest('hex'),
-    ...(sha256Hash ? { sha256: sha256Hash.digest('hex') } : {}),
     size: totalBytes,
   };
-}
-
-async function verifyCachedLfsObject(
-  gitCommonDir: string,
-  pointer: LfsPointer,
-  fsOps: HibernateFsOps,
-): Promise<boolean> {
-  const objectPath = path.join(
-    gitCommonDir,
-    'lfs',
-    'objects',
-    pointer.sha256.slice(0, 2),
-    pointer.sha256.slice(2, 4),
-    pointer.sha256,
-  );
-  let stat: fsSync.Stats;
-  try {
-    stat = await fsOps.lstat(objectPath);
-  } catch {
-    return false;
-  }
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== pointer.size) return false;
-  const hash = createHash('sha256');
-  const buffer = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
-  const fh = await fsOps.open(objectPath, 'r');
-  let totalBytes = 0;
-  try {
-    for (;;) {
-      const { bytesRead } = await fh.read(buffer, 0, buffer.length, null);
-      if (bytesRead === 0) break;
-      hash.update(buffer.subarray(0, bytesRead));
-      totalBytes += bytesRead;
-    }
-  } finally {
-    await fh.close();
-  }
-  return totalBytes === pointer.size && hash.digest('hex') === pointer.sha256;
-}
-
-async function readLfsPointerFromTreeBlob(baseRepo: string, oid: string): Promise<LfsPointer | null> {
-  const { stdout: sizeOut } = await gitExec(['cat-file', '-s', oid], baseRepo);
-  const blobSize = Number(sizeOut.trim());
-  if (!Number.isSafeInteger(blobSize) || blobSize <= 0 || blobSize > MAX_LFS_POINTER_BYTES) return null;
-  const { stdout: content } = await gitExec(['cat-file', 'blob', oid], baseRepo, { maxBuffer: MAX_LFS_POINTER_BYTES * 2 });
-  return parseLfsPointer(content);
 }
 
 async function classifyUncoveredPaths(worktreePath: string, extraPaths: readonly string[]): Promise<'ignored-files' | 'uncovered-files'> {
@@ -453,18 +478,41 @@ async function classifyUncoveredPaths(worktreePath: string, extraPaths: readonly
   return 'uncovered-files';
 }
 
-export async function verifyLosslessWorktreeCoverage(
+function sameDiskEntryStat(before: fsSync.Stats, after: fsSync.Stats): boolean {
+  return before.mode === after.mode
+    && before.size === after.size
+    && before.mtimeMs === after.mtimeMs
+    && before.ctimeMs === after.ctimeMs
+    && before.ino === after.ino
+    && before.dev === after.dev;
+}
+
+async function verifyDiskInventoryUnchanged(
+  worktreePath: string,
+  beforeFiles: Map<string, DiskEntry>,
+  fsOps: HibernateFsOps,
+): Promise<boolean> {
+  const afterWalk = await walkWorktreeDisk(worktreePath, fsOps);
+  if (!afterWalk.ok || afterWalk.files.size !== beforeFiles.size) return false;
+  for (const [relPath, beforeEntry] of beforeFiles) {
+    const afterEntry = afterWalk.files.get(relPath);
+    if (!afterEntry || !sameDiskEntryStat(beforeEntry.stat, afterEntry.stat)) return false;
+  }
+  return true;
+}
+
+async function verifyLosslessWorktreeCoverageInternal(
   worktreePath: string,
   baseRepo: string,
   snapshotTree: string,
   oidLength: number,
   fsOps: HibernateFsOps,
   options?: {
-    expectedLfsMaterialized?: readonly string[];
+    mode?: 'pre-delete' | 'restore';
     allowExtraFile?: (relPath: string) => Promise<boolean>;
     platform?: NodeJS.Platform;
   },
-): Promise<LosslessCoverageCheckResult> {
+): Promise<{ ok: true; diskEntries: Map<string, DiskEntry> } | HibernateFailureResult> {
   const oidAlgorithm: 'sha1' | 'sha256' = oidLength === 64 ? 'sha256' : 'sha1';
   const [treeResult, diskResult] = await Promise.all([
     readTreeEntries(baseRepo, snapshotTree),
@@ -503,15 +551,6 @@ export async function verifyLosslessWorktreeCoverage(
     }
   }
 
-  const expectedLfsSet = options?.expectedLfsMaterialized ? new Set(options.expectedLfsMaterialized) : null;
-  if (expectedLfsSet) {
-    for (const relPath of expectedLfsSet) {
-      if (!treeEntries.has(relPath)) {
-        return fail('HIBERNATE_FAILED', 'lfs-manifest-mismatch', `Expected LFS path "${relPath}" is missing from snapshot tree.`);
-      }
-    }
-  }
-
   const regularPaths: string[] = [];
   for (const [relPath, treeEntry] of treeEntries) {
     const diskEntry = diskEntries.get(relPath)!;
@@ -546,368 +585,112 @@ export async function verifyLosslessWorktreeCoverage(
     regularPaths.push(relPath);
   }
 
-  const [attrs, autocrlfRaw, coreEolRaw] = await Promise.all([
-    readGitAttributesForPaths(worktreePath, regularPaths),
-    readGitConfigValue(worktreePath, 'core.autocrlf'),
-    readGitConfigValue(worktreePath, 'core.eol'),
-  ]);
+  const isRestoreMode = options?.mode === 'restore';
+  const [attrs, autocrlfRaw, coreEolRaw] = isRestoreMode
+    ? [new Map<string, GitPathAttributes>(), null, null]
+    : await Promise.all([
+        readGitAttributesForPaths(worktreePath, regularPaths),
+        readGitConfigValue(worktreePath, 'core.autocrlf'),
+        readGitConfigValue(worktreePath, 'core.eol'),
+      ]);
   const autocrlf = (autocrlfRaw ?? '').toLowerCase();
   const coreEol = (coreEolRaw ?? '').toLowerCase();
+  const nativeEolIsCrlf = (options?.platform ?? process.platform) === 'win32';
 
-  let gitCommonDir: string | null = null;
-  let lfsDriverConfigured: boolean | null = null;
-  const lfsMaterialized: string[] = [];
   let hashed = 0;
 
   for (const relPath of regularPaths) {
     if (++hashed % 256 === 0) await setImmediate();
     const treeEntry = treeEntries.get(relPath)!;
     const diskEntry = diskEntries.get(relPath)!;
-    const attr = attrs.get(relPath);
 
-    if (attr?.ident === 'set') {
-      return fail('WORKTREE_UNSUPPORTED_STATE', 'unsupported-transform', `File "${relPath}" uses Git ident expansion, which cannot be guaranteed lossless.`);
-    }
-    if (attr?.workingTreeEncoding && attr.workingTreeEncoding !== 'unspecified' && attr.workingTreeEncoding !== 'unset') {
-      return fail('WORKTREE_UNSUPPORTED_STATE', 'unsupported-transform', `File "${relPath}" uses working-tree-encoding="${attr.workingTreeEncoding}".`);
-    }
-    const filter = attr?.filter && attr.filter !== 'unspecified' && attr.filter !== 'unset' ? attr.filter : null;
-    if (filter && filter !== 'lfs') {
-      return fail('WORKTREE_UNSUPPORTED_STATE', 'unsupported-transform', `File "${relPath}" uses custom Git filter "${filter}".`);
-    }
-    const eol = attr?.eol && attr.eol !== 'unspecified' && attr.eol !== 'unset' ? attr.eol.toLowerCase() : null;
-    const textSpecified = Boolean(attr?.text && attr.text !== 'unspecified');
-    const legacyCrlf = !textSpecified ? attr?.crlf : undefined;
-    const textDisabled = attr?.text === 'unset' || legacyCrlf === 'unset';
-    const textEnabled = Boolean(
-      (attr?.text && attr.text !== 'unspecified' && attr.text !== 'unset')
-      || legacyCrlf === 'set',
-    );
-    const legacyCrlfInput = legacyCrlf === 'input';
-    const nativeEolIsCrlf = (options?.platform ?? process.platform) === 'win32';
-    const convertsToCrlfOnCheckout =
-      eol === 'crlf'
-      || (!legacyCrlfInput && eol !== 'lf' && (
-        autocrlf === 'true'
-        || coreEol === 'crlf'
-        || (textEnabled && nativeEolIsCrlf && coreEol !== 'lf')
-      ));
-    if (!expectedLfsSet && !textDisabled && convertsToCrlfOnCheckout) {
-      return fail(
-        'WORKTREE_UNSUPPORTED_STATE',
-        'unsupported-eol-transform',
-        `File "${relPath}" is subject to checkout-time CRLF line-ending conversion.`,
+    if (!isRestoreMode) {
+      const attr = attrs.get(relPath);
+      if (attr?.ident === 'set') {
+        return fail('WORKTREE_UNSUPPORTED_STATE', 'unsupported-transform', `File "${relPath}" uses Git ident expansion, which cannot be guaranteed lossless.`);
+      }
+      if (attr?.workingTreeEncoding && attr.workingTreeEncoding !== 'unspecified' && attr.workingTreeEncoding !== 'unset') {
+        return fail('WORKTREE_UNSUPPORTED_STATE', 'unsupported-transform', `File "${relPath}" uses working-tree-encoding="${attr.workingTreeEncoding}".`);
+      }
+      const filter = attr?.filter && attr.filter !== 'unspecified' && attr.filter !== 'unset' ? attr.filter : null;
+      if (filter === 'lfs') {
+        return fail('WORKTREE_UNSUPPORTED_STATE', 'lfs-unsupported', `File "${relPath}" uses Git LFS, which is not supported for hibernation.`);
+      }
+      if (filter) {
+        return fail('WORKTREE_UNSUPPORTED_STATE', 'unsupported-transform', `File "${relPath}" uses custom Git filter "${filter}".`);
+      }
+      const eol = attr?.eol && attr.eol !== 'unspecified' && attr.eol !== 'unset' ? attr.eol.toLowerCase() : null;
+      const textSpecified = Boolean(attr?.text && attr.text !== 'unspecified');
+      const legacyCrlf = !textSpecified ? attr?.crlf : undefined;
+      const textDisabled = attr?.text === 'unset' || legacyCrlf === 'unset';
+      const textEnabled = Boolean(
+        (attr?.text && attr.text !== 'unspecified' && attr.text !== 'unset')
+        || legacyCrlf === 'set',
       );
+      const legacyCrlfInput = legacyCrlf === 'input';
+      const convertsToCrlfOnCheckout =
+        eol === 'crlf'
+        || (!legacyCrlfInput && eol !== 'lf' && (
+          autocrlf === 'true'
+          || coreEol === 'crlf'
+          || (textEnabled && nativeEolIsCrlf && coreEol !== 'lf')
+        ));
+      if (!textDisabled && convertsToCrlfOnCheckout) {
+        return fail(
+          'WORKTREE_UNSUPPORTED_STATE',
+          'unsupported-eol-transform',
+          `File "${relPath}" is subject to checkout-time CRLF line-ending conversion.`,
+        );
+      }
     }
 
-    const isLfsPath = filter === 'lfs' || Boolean(expectedLfsSet?.has(relPath));
-    const digest = await hashFileRaw(diskEntry.fullPath, diskEntry.stat.size, oidAlgorithm, isLfsPath, fsOps);
+    const digest = await hashFileRaw(diskEntry.fullPath, diskEntry.stat.size, oidAlgorithm, fsOps);
     if (digest.size !== diskEntry.stat.size) {
       return fail('HIBERNATE_FAILED', 'file-changed-during-verify', `File "${relPath}" changed while verifying lossless snapshot coverage.`);
     }
-
-    if (expectedLfsSet) {
-      if (expectedLfsSet.has(relPath)) {
-        const pointer = await readLfsPointerFromTreeBlob(baseRepo, treeEntry.oid);
-        if (!pointer || digest.size !== pointer.size || digest.sha256 !== pointer.sha256) {
-          return fail('HIBERNATE_FAILED', 'lfs-restore-mismatch', `Restored LFS file "${relPath}" does not match expected raw bytes.`);
-        }
-        lfsMaterialized.push(relPath);
-        continue;
-      }
-      if (digest.blobOid !== treeEntry.oid) {
-        return fail('HIBERNATE_FAILED', 'restore-content-mismatch', `Restored file "${relPath}" raw bytes do not match snapshot.`);
-      }
-      continue;
-    }
-
-    if (filter === 'lfs') {
-      const pointer = await readLfsPointerFromTreeBlob(baseRepo, treeEntry.oid);
-      if (pointer && digest.size === pointer.size && digest.sha256 === pointer.sha256) {
-        if (!isValidLosslessVerifyManifestPath(relPath)) {
-          return fail(
-            'WORKTREE_UNSUPPORTED_STATE',
-            'unsupported-lfs-path',
-            `Git LFS file path "${relPath}" contains unsupported path characters for portable recovery manifests.`,
-          );
-        }
-        gitCommonDir ??= await resolveGitCommonDirPath(baseRepo);
-        if (!(await verifyCachedLfsObject(gitCommonDir, pointer, fsOps))) {
-          return fail(
-            'WORKTREE_UNSUPPORTED_STATE',
-            'lfs-object-uncached',
-            `Git LFS object for "${relPath}" is missing or invalid in the local repository cache.`,
-          );
-        }
-        lfsMaterialized.push(relPath);
-        continue;
-      }
-      if (digest.blobOid === treeEntry.oid) {
-        if (pointer) {
-          lfsDriverConfigured ??= await isLfsDriverConfigured(worktreePath);
-          if (lfsDriverConfigured) {
-            return fail(
-              'WORKTREE_UNSUPPORTED_STATE',
-              'lfs-pointer-conflict',
-              `File "${relPath}" is an unsmudged Git LFS pointer while an LFS filter driver is configured.`,
-            );
-          }
-        }
-        continue;
-      }
-      return fail(
-        'WORKTREE_UNSUPPORTED_STATE',
-        'content-transform-mismatch',
-        `Git LFS file "${relPath}" on disk does not match its snapshot blob or cached LFS pointer.`,
-      );
-    }
-
     if (digest.blobOid !== treeEntry.oid) {
       return fail(
-        'WORKTREE_UNSUPPORTED_STATE',
-        'content-transform-mismatch',
-        `File "${relPath}" raw bytes differ from Git snapshot blob (clean/normalization transform detected).`,
+        isRestoreMode ? 'HIBERNATE_FAILED' : 'WORKTREE_UNSUPPORTED_STATE',
+        isRestoreMode ? 'restore-content-mismatch' : 'content-transform-mismatch',
+        isRestoreMode
+          ? `Restored file "${relPath}" raw bytes do not match snapshot.`
+          : `File "${relPath}" raw bytes differ from Git snapshot blob (clean/normalization transform detected).`,
       );
     }
   }
 
-  return { ok: true, lfsMaterialized };
-}
-
-function resolveLfsStagingFileName(restoredGeneration: string): string | null {
-  if (!RESTORE_GENERATION_RE.test(restoredGeneration)) return null;
-  return `${LFS_RESTORE_STAGING_PREFIX}${restoredGeneration}`;
-}
-
-async function resolveSafeWorktreeSubdir(
-  worktreePath: string,
-  relDir: string,
-  fsOps: HibernateFsOps,
-): Promise<{ status: 'ok'; dirPath: string } | { status: 'missing' } | { status: 'unsafe' }> {
-  let current = worktreePath;
-  const rootStat = await fsOps.lstat(current).catch((error) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  });
-  if (!rootStat) return { status: 'missing' };
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { status: 'unsafe' };
-  if (!relDir) return { status: 'ok', dirPath: current };
-  for (const segment of relDir.split('/')) {
-    if (!segment || segment === '.' || segment === '..') return { status: 'unsafe' };
-    current = path.join(current, segment);
-    const stat = await fsOps.lstat(current).catch((error) => {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    });
-    if (!stat) return { status: 'missing' };
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return { status: 'unsafe' };
+  if (!(await verifyDiskInventoryUnchanged(worktreePath, diskEntries, fsOps))) {
+    return fail(
+      'WORKTREE_BUSY',
+      'worktree-changed-during-verify',
+      'Worktree files changed while verifying lossless snapshot coverage.',
+    );
   }
-  return { status: 'ok', dirPath: current };
+
+  return { ok: true, diskEntries };
 }
 
-export async function cleanupInterruptedLfsStagingFiles(
+export async function verifyLosslessWorktreeCoverage(
   worktreePath: string,
   baseRepo: string,
   snapshotTree: string,
-  relPaths: readonly string[],
-  restoredGeneration: string,
-  fsOps: HibernateFsOps,
-  guardHeld: () => boolean,
-): Promise<boolean> {
-  if (relPaths.length === 0) return true;
-  const stagingName = resolveLfsStagingFileName(restoredGeneration);
-  if (!stagingName) return false;
-  const treeResult = await readTreeEntries(baseRepo, snapshotTree);
-  if (!('size' in treeResult)) return false;
-
-  const uniqueDirs = new Set<string>();
-  for (const relPath of relPaths) {
-    if (!isValidLosslessVerifyManifestPath(relPath)) return false;
-    const slash = relPath.lastIndexOf('/');
-    uniqueDirs.add(slash >= 0 ? relPath.slice(0, slash) : '');
-  }
-
-  for (const relDir of uniqueDirs) {
-    const stagingRelPath = relDir ? `${relDir}/${stagingName}` : stagingName;
-    if (treeResult.has(stagingRelPath)) continue;
-    const resolvedDir = await resolveSafeWorktreeSubdir(worktreePath, relDir, fsOps);
-    if (resolvedDir.status === 'unsafe') return false;
-    if (resolvedDir.status === 'missing') continue;
-    const stagingFullPath = path.join(resolvedDir.dirPath, stagingName);
-    let stat: fsSync.Stats;
-    try {
-      stat = await fsOps.lstat(stagingFullPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
-    }
-    if (!stat.isFile() || stat.isSymbolicLink()) return false;
-    if (!guardHeld()) return false;
-    await fsOps.unlink(stagingFullPath);
-  }
-  return true;
-}
-
-export async function createMaterializedLfsMatcher(
-  worktreePath: string,
-  baseRepo: string,
-  snapshotTree: string,
-  lfsPaths: readonly string[],
   oidLength: number,
   fsOps: HibernateFsOps,
-): Promise<((relPath: string) => Promise<boolean>) | null> {
-  const treeResult = await readTreeEntries(baseRepo, snapshotTree);
-  if (!('size' in treeResult)) return null;
-  const oidAlgorithm: 'sha1' | 'sha256' = oidLength === 64 ? 'sha256' : 'sha1';
-  const lfsSet = new Set(lfsPaths);
-  return async (relPath: string) => {
-    if (!lfsSet.has(relPath) || !isValidLosslessVerifyManifestPath(relPath)) return false;
-    const treeEntry = treeResult.get(relPath);
-    if (!treeEntry || (treeEntry.mode !== '100644' && treeEntry.mode !== '100755')) return false;
-    const pointer = await readLfsPointerFromTreeBlob(baseRepo, treeEntry.oid);
-    if (!pointer) return false;
-    const slash = relPath.lastIndexOf('/');
-    const relDir = slash >= 0 ? relPath.slice(0, slash) : '';
-    const fileName = slash >= 0 ? relPath.slice(slash + 1) : relPath;
-    const resolvedDir = await resolveSafeWorktreeSubdir(worktreePath, relDir, fsOps);
-    if (resolvedDir.status !== 'ok') return false;
-    const targetPath = path.join(resolvedDir.dirPath, fileName);
-    let stat: fsSync.Stats;
-    try {
-      stat = await fsOps.lstat(targetPath);
-    } catch {
-      return false;
-    }
-    if (!stat.isFile() || stat.isSymbolicLink()) return false;
-    if (process.platform !== 'win32') {
-      const isExec = (stat.mode & 0o111) !== 0;
-      if (isExec !== (treeEntry.mode === '100755')) return false;
-    }
-    const digest = await hashFileRaw(targetPath, stat.size, oidAlgorithm, true, fsOps);
-    if (digest.size !== stat.size) return false;
-    return (digest.size === pointer.size && digest.sha256 === pointer.sha256)
-      || digest.blobOid === treeEntry.oid;
-  };
-}
-
-export async function materializeVerifiedLfsFiles(
-  worktreePath: string,
-  baseRepo: string,
-  snapshotTree: string,
-  relPaths: readonly string[],
-  fsOps: HibernateFsOps,
-  options: {
-    restoredGeneration: string;
-    guardHeld: () => boolean;
+  options?: {
+    mode?: 'pre-delete' | 'restore';
+    allowExtraFile?: (relPath: string) => Promise<boolean>;
+    platform?: NodeJS.Platform;
   },
-): Promise<boolean> {
-  if (relPaths.length === 0) return true;
-  const stagingName = resolveLfsStagingFileName(options.restoredGeneration);
-  if (!stagingName) return false;
-  const treeResult = await readTreeEntries(baseRepo, snapshotTree);
-  if (!('size' in treeResult)) return false;
-  const gitCommonDir = await resolveGitCommonDirPath(baseRepo);
-
-  for (const relPath of relPaths) {
-    if (!isValidLosslessVerifyManifestPath(relPath)) return false;
-    const treeEntry = treeResult.get(relPath);
-    if (!treeEntry || (treeEntry.mode !== '100644' && treeEntry.mode !== '100755')) return false;
-    const pointer = await readLfsPointerFromTreeBlob(baseRepo, treeEntry.oid);
-    if (!pointer) return false;
-
-    const slash = relPath.lastIndexOf('/');
-    const relDir = slash >= 0 ? relPath.slice(0, slash) : '';
-    const fileName = slash >= 0 ? relPath.slice(slash + 1) : relPath;
-    const stagingRelPath = relDir ? `${relDir}/${stagingName}` : stagingName;
-    if (treeResult.has(stagingRelPath)) return false;
-    const resolvedDir = await resolveSafeWorktreeSubdir(worktreePath, relDir, fsOps);
-    if (resolvedDir.status !== 'ok') return false;
-
-    const targetPath = path.join(resolvedDir.dirPath, fileName);
-    const targetMode = treeEntry.mode === '100755' ? 0o755 : 0o644;
-
-    let existingStat: fsSync.Stats | null = null;
-    try {
-      existingStat = await fsOps.lstat(targetPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
-    }
-    if (existingStat) {
-      if (!existingStat.isFile() || existingStat.isSymbolicLink()) return false;
-      if (existingStat.size === pointer.size) {
-        const existingDigest = await hashFileRaw(targetPath, existingStat.size, 'sha1', true, fsOps);
-        if (existingDigest.size === pointer.size && existingDigest.sha256 === pointer.sha256) {
-          if (process.platform !== 'win32') {
-            const isExec = (existingStat.mode & 0o111) !== 0;
-            if (isExec !== (treeEntry.mode === '100755')) {
-              if (!options.guardHeld()) return false;
-              await fsOps.chmod(targetPath, targetMode);
-            }
-          }
-          continue;
-        }
-      }
-    }
-
-    const objectPath = path.join(
-      gitCommonDir,
-      'lfs',
-      'objects',
-      pointer.sha256.slice(0, 2),
-      pointer.sha256.slice(2, 4),
-      pointer.sha256,
-    );
-    let cacheStat: fsSync.Stats;
-    try {
-      cacheStat = await fsOps.lstat(objectPath);
-    } catch {
-      return false;
-    }
-    if (!cacheStat.isFile() || cacheStat.isSymbolicLink() || cacheStat.size !== pointer.size) return false;
-
-    const tempPath = path.join(resolvedDir.dirPath, stagingName);
-    if (!options.guardHeld()) return false;
-    const src = await fsOps.open(objectPath, 'r');
-    let dst: Awaited<ReturnType<HibernateFsOps['open']>> | null = null;
-    let created = false;
-    let moved = false;
-    try {
-      dst = await fsOps.open(tempPath, 'wx', targetMode);
-      created = true;
-      const hash = createHash('sha256');
-      const buffer = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
-      let totalBytes = 0;
-      for (;;) {
-        const { bytesRead } = await src.read(buffer, 0, buffer.length, null);
-        if (bytesRead === 0) break;
-        const chunk = buffer.subarray(0, bytesRead);
-        hash.update(chunk);
-        let written = 0;
-        while (written < chunk.length) {
-          const res = await dst.write(chunk, written, chunk.length - written, null);
-          written += res.bytesWritten;
-        }
-        totalBytes += bytesRead;
-      }
-      await dst.close();
-      dst = null;
-      if (totalBytes !== pointer.size || hash.digest('hex') !== pointer.sha256) {
-        return false;
-      }
-      if (!options.guardHeld()) return false;
-      if (process.platform !== 'win32') {
-        await fsOps.chmod(tempPath, targetMode);
-      }
-      if (!options.guardHeld()) return false;
-      await fsOps.rename(tempPath, targetPath);
-      moved = true;
-    } finally {
-      await src.close().catch(() => undefined);
-      if (dst) await dst.close().catch(() => undefined);
-      if (created && !moved) await fsOps.unlink(tempPath).catch(() => undefined);
-    }
-  }
-  return true;
+): Promise<LosslessCoverageCheckResult> {
+  const result = await verifyLosslessWorktreeCoverageInternal(
+    worktreePath,
+    baseRepo,
+    snapshotTree,
+    oidLength,
+    fsOps,
+    options,
+  );
+  return result.ok ? { ok: true } : result;
 }
 
 async function directoryIdentity(value: string, fsOps: HibernateFsOps): Promise<string | null> {
@@ -955,43 +738,57 @@ async function isSnapshotClean(
   }
 }
 
-async function residualFilesCovered(
+export async function residualFilesCovered(
   meta: WorktreeMeta,
-  record: WorktreeRecycleRecord,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
   fsOps: HibernateFsOps,
 ): Promise<boolean> {
-  const since = record.removingSince;
-  if (typeof since !== 'number' || !Number.isFinite(since)) return false;
-  const saved = await snapshotTreePaths(meta.baseRepo, snapshot.tree);
-  const walk = async (directory: string, prefix: string): Promise<boolean> => {
-    let entries;
-    try { entries = await fsOps.readdir(directory, { withFileTypes: true }); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-      throw error;
+  const oidAlgorithm: 'sha1' | 'sha256' = snapshot.head.length === 64 ? 'sha256' : 'sha1';
+  try {
+    const stat = await fsOps.lstat(meta.path);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
+
+  const [treeResult, diskResult] = await Promise.all([
+    readTreeEntries(meta.baseRepo, snapshot.tree),
+    walkWorktreeDisk(meta.path, fsOps),
+  ]);
+  if (!('size' in treeResult)) return false;
+  if (!diskResult.ok) return false;
+
+  const treeEntries = treeResult;
+  let checked = 0;
+  for (const [relPath, diskEntry] of diskResult.files) {
+    if (++checked % 256 === 0) await setImmediate();
+    const treeEntry = treeEntries.get(relPath);
+    if (!treeEntry) return false;
+    if (treeEntry.mode === '120000') {
+      if (!diskEntry.stat.isSymbolicLink()) return false;
+      const targetBuf = await fsOps.readlink(diskEntry.fullPath, { encoding: 'buffer' });
+      const actualOid = createHash(oidAlgorithm)
+        .update(`blob ${targetBuf.length}\0`)
+        .update(targetBuf)
+        .digest('hex');
+      if (actualOid !== treeEntry.oid) return false;
+      continue;
     }
-    for (const entry of entries) {
-      const relative = `${prefix}${entry.name}`;
-      const entryPath = path.join(directory, entry.name);
-      if (relative === '.git') continue;
-      if (entry.isDirectory()) {
-        if (!(await walk(entryPath, `${relative}/`))) return false;
-        continue;
-      }
-      let stat;
-      try { stat = await fsOps.lstat(entryPath); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
-      }
-      if (Math.max(stat.mtimeMs, stat.birthtimeMs) > since) return false;
-      if (!saved.has(relative)) return false;
+    if (!diskEntry.stat.isFile() || diskEntry.stat.isSymbolicLink()) return false;
+    if (process.platform !== 'win32') {
+      const diskExec = (diskEntry.stat.mode & 0o111) !== 0;
+      if (diskExec !== (treeEntry.mode === '100755')) return false;
     }
-    return true;
-  };
-  if (!(await walk(meta.path, ''))) return false;
-  if (!(await gitMetadataUsable(meta.path))) return true;
-  await assertWorktreeGitIdentity(meta);
-  return worktreeStagedContentMatches(meta.path, snapshot);
+    const digest = await hashFileRaw(diskEntry.fullPath, diskEntry.stat.size, oidAlgorithm, fsOps);
+    if (digest.size !== diskEntry.stat.size || digest.blobOid !== treeEntry.oid) return false;
+  }
+
+  if (await gitMetadataUsable(meta.path)) {
+    await assertWorktreeGitIdentity(meta);
+    if (!(await worktreeStagedContentMatches(meta.path, snapshot))) return false;
+  }
+  return verifyDiskInventoryUnchanged(meta.path, diskResult.files, fsOps);
 }
 
 async function finishHibernationRemoval(
@@ -1119,6 +916,8 @@ export async function preflightHibernateManagedWorktree(
   if (await hasActiveGitOperation(meta.path)) {
     return fail('WORKTREE_UNSUPPORTED_STATE', 'active-git-operation', 'Worktree has an active Git operation (merge, rebase, cherry-pick, or revert).');
   }
+  const uncapturedPreflight = await assertNoUncapturedWorktreeGitState(meta.path, fsOps);
+  if (uncapturedPreflight) return uncapturedPreflight;
   const unmerged = await readUnmergedIndexEntries(meta.path, { GIT_OPTIONAL_LOCKS: '0' });
   if (unmerged.length > 0) {
     return fail('WORKTREE_UNSUPPORTED_STATE', 'unmerged-index', 'Worktree has unresolved merge conflicts.');
@@ -1186,6 +985,14 @@ export async function hibernateManagedWorktreeWith(
                   'Worktree is referenced by another live session, runtime lease, or subagent.',
                 );
               }
+              if (!guardHeld()) {
+                return fail('WORKTREE_BUSY', 'runtime-guard-lost', 'Worktree runtime guard was lost.');
+              }
+              try {
+                assertAdmission();
+              } catch (error) {
+                return fail('OWNER_CHANGED', 'admission-revoked', error instanceof Error ? error.message : String(error));
+              }
               return null;
             };
 
@@ -1248,12 +1055,19 @@ export async function hibernateManagedWorktreeWith(
               if (error instanceof WorktreeSubmoduleError) {
                 return fail('WORKTREE_UNSUPPORTED_STATE', 'submodule-unsupported', error.message);
               }
+              try {
+                assertBoundary();
+              } catch (boundaryError) {
+                return fail('OWNER_CHANGED', 'admission-revoked', boundaryError instanceof Error ? boundaryError.message : String(boundaryError));
+              }
               return fail('WORKTREE_NOT_MANAGED', 'managed-identity-check-failed', error instanceof Error ? error.message : String(error));
             }
 
             if (await hasActiveGitOperation(meta.path)) {
               return fail('WORKTREE_UNSUPPORTED_STATE', 'active-git-operation', 'Worktree has an active Git operation.');
             }
+            const uncapturedBefore = await assertNoUncapturedWorktreeGitState(meta.path, fsOps);
+            if (uncapturedBefore) return uncapturedBefore;
 
             const record = await newRecycleRecord(meta);
             record.directoryIdentity = identity;
@@ -1309,6 +1123,11 @@ export async function hibernateManagedWorktreeWith(
               ? buildMultiboxRemoveArgs(meta.path, { force: true })
               : ['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', meta.path];
 
+            const admittedBeforeRemove = await checkAdmitted();
+            if (admittedBeforeRemove) {
+              await releaseCapturedSnapshot();
+              return admittedBeforeRemove;
+            }
             if (await directoryIdentity(meta.path, fsOps) !== identity) {
               await releaseCapturedSnapshot();
               return fail('WORKTREE_BUSY', 'directory-replaced', 'Worktree directory changed before removal.');
@@ -1318,13 +1137,27 @@ export async function hibernateManagedWorktreeWith(
               await assertWorktreeGitIdentity(meta);
             } catch (error) {
               await releaseCapturedSnapshot();
+              try {
+                assertBoundary();
+              } catch (boundaryError) {
+                return fail('OWNER_CHANGED', 'admission-revoked', boundaryError instanceof Error ? boundaryError.message : String(boundaryError));
+              }
               return fail('WORKTREE_NOT_MANAGED', 'managed-identity-check-failed', error instanceof Error ? error.message : String(error));
+            }
+            if (await hasActiveGitOperation(meta.path)) {
+              await releaseCapturedSnapshot();
+              return fail('WORKTREE_UNSUPPORTED_STATE', 'active-git-operation', 'Worktree has an active Git operation.');
+            }
+            const uncapturedBeforeRemove = await assertNoUncapturedWorktreeGitState(meta.path, fsOps);
+            if (uncapturedBeforeRemove) {
+              await releaseCapturedSnapshot();
+              return uncapturedBeforeRemove;
             }
             if (!(await worktreeContentMatches(meta.path, snapshot))) {
               await releaseCapturedSnapshot();
               return fail('WORKTREE_BUSY', 'worktree-changed-before-removal', 'Worktree content changed while preparing hibernation.');
             }
-            const recheckCoverage = await verifyLosslessWorktreeCoverage(
+            const recheckCoverage = await verifyLosslessWorktreeCoverageInternal(
               meta.path,
               meta.baseRepo,
               snapshot.tree,
@@ -1336,10 +1169,14 @@ export async function hibernateManagedWorktreeWith(
               await releaseCapturedSnapshot();
               return recheckCoverage;
             }
-            const admittedBeforeRemove = await checkAdmitted();
-            if (admittedBeforeRemove) {
+            const uncapturedAfterRecheck = await assertNoUncapturedWorktreeGitState(meta.path, fsOps);
+            if (uncapturedAfterRecheck) {
               await releaseCapturedSnapshot();
-              return admittedBeforeRemove;
+              return uncapturedAfterRecheck;
+            }
+            if (!(await verifyDiskInventoryUnchanged(meta.path, recheckCoverage.diskEntries, fsOps))) {
+              await releaseCapturedSnapshot();
+              return fail('WORKTREE_BUSY', 'worktree-changed-during-verify', 'Worktree files changed right before removal.');
             }
             try {
               assertBoundary();
@@ -1349,12 +1186,7 @@ export async function hibernateManagedWorktreeWith(
             }
 
             record.snapshot = snapshot;
-            record.losslessVerify = {
-              preserveBranch: true,
-              ...(recheckCoverage.lfsMaterialized.length > 0
-                ? { lfsMaterialized: recheckCoverage.lfsMaterialized }
-                : {}),
-            };
+            record.losslessVerify = { preserveBranch: true };
             record.removalDiscardable = [];
             record.removingSince = Date.now();
             record.phase = 'removing';
@@ -1364,6 +1196,15 @@ export async function hibernateManagedWorktreeWith(
               assertBoundary();
             } catch (error) {
               return fail('OWNER_CHANGED', 'admission-revoked', error instanceof Error ? error.message : String(error));
+            }
+            const uncapturedRightBeforeExec = await assertNoUncapturedWorktreeGitState(meta.path, fsOps);
+            if (uncapturedRightBeforeExec) return uncapturedRightBeforeExec;
+            if (!(await verifyDiskInventoryUnchanged(meta.path, recheckCoverage.diskEntries, fsOps))) {
+              return fail(
+                'WORKTREE_BUSY',
+                'worktree-changed-before-removal',
+                'Worktree files changed right before removal; checkout preserved.',
+              );
             }
 
             try {
@@ -1387,7 +1228,7 @@ export async function hibernateManagedWorktreeWith(
               const admittedBeforeFallback = await checkAdmitted();
               if (admittedBeforeFallback) return admittedBeforeFallback;
               await assertManagedResourcePath(meta, store.getAllPaths());
-              if (!(await residualFilesCovered(meta, record, snapshot, fsOps))) {
+              if (!(await residualFilesCovered(meta, snapshot, fsOps))) {
                 return fail('HIBERNATE_FAILED', 'residual-files-changed', 'Worktree residual files changed before fallback removal; recovery journal preserved.');
               }
               if (await directoryIdentity(meta.path, fsOps) !== identity) {

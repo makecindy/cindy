@@ -57,7 +57,6 @@ export interface WorktreeRecycleRecord {
   removingSince?: number;
   removalDiscardable?: string[];
   losslessVerify?: {
-    lfsMaterialized?: string[];
     preserveBranch?: true;
   };
 }
@@ -92,23 +91,14 @@ function hasRestoredHeadPin(record: WorktreeRecycleRecord): boolean {
     && snapshot.ref === `${discardedSnapshot.ref}-head` && snapshot.commit === snapshot.head;
 }
 
-export function isValidLosslessVerifyManifestPath(entry: string): boolean {
-  return typeof entry === 'string'
-    && entry.length > 0
-    && !entry.includes('\0')
-    && !entry.startsWith('/')
-    && !entry.includes('\\')
-    && !entry.split('/').some((part) => part === '' || part === '.' || part === '..');
-}
-
 function isValidLosslessVerify(value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const { lfsMaterialized, preserveBranch } = value as { lfsMaterialized?: unknown; preserveBranch?: unknown };
-  if (preserveBranch !== undefined && preserveBranch !== true) return false;
-  if (lfsMaterialized === undefined) return true;
-  if (!Array.isArray(lfsMaterialized)) return false;
-  return lfsMaterialized.every((entry) => typeof entry === 'string' && isValidLosslessVerifyManifestPath(entry));
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== 'preserveBranch') return false;
+  }
+  return record.preserveBranch === undefined || record.preserveBranch === true;
 }
 
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
