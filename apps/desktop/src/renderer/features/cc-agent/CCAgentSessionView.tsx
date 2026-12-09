@@ -2685,7 +2685,7 @@ function CCAgentSessionContent({
 
   const unreadFailedScheduleRunIds =
     scheduleSessionInfo?.unreadFailedRunIds ?? EMPTY_UNREAD_FAILED_RUN_IDS;
-  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined);
+  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined, sessionId);
   const currentUnreadFailedRunId =
     scheduleSessionInfo?.latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
   const markCurrentUnreadFailedScheduleRun = useCallback(async (): Promise<boolean> => {
@@ -6120,6 +6120,10 @@ function CCAgentSessionContent({
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue);
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
+  const pendingAskUserRequestIds = useMemo(() => {
+    if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
+    return new Set(pendingAskUserQueue.map((question) => question.requestId));
+  }, [pendingAskUserQueue]);
   const pendingAskSourceTarget = useMemo(() => {
     if (!pendingAskUser) return null;
     return findAskQuestionContextTarget(toAskQuestionContextMessages(timelineMessages), {
@@ -6435,6 +6439,7 @@ function CCAgentSessionContent({
       focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
       onJumpToMessage={requestFocusMessage}
       pendingQueueClientIds={pendingQueueClientIds}
+      pendingAskUserRequestIds={pendingAskUserRequestIds}
       forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
       onOpenForkOrigin={handleOpenForkOrigin}
       isLocalUserSend={isLocalUserSend}

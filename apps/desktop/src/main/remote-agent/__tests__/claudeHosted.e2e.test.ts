@@ -339,6 +339,57 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
     expect(toolNames).toEqual(['Bash', 'Write', 'Read', 'Edit']);
   });
 
+  it.skipIf(process.platform === 'win32').each([true, false])(
+    'searches the controller project with forwarded Bash (rg on PATH: %s)', { timeout: 120_000 }, async (installed) => {
+      const project = path.join(root, 'project-bypassPermissions');
+      const marker = 'CINDY_RG_PROBE';
+      const src = path.join(project, 'search-fixture');
+      fs.mkdirSync(src, { recursive: true });
+      fs.writeFileSync(path.join(src, 'hit.txt'), marker);
+      const bin = fs.mkdtempSync(path.join(root, 'user-bin-'));
+      if (installed) fs.copyFileSync(RG, path.join(bin, 'rg'));
+      const expected = installed ? 'user-rg' : 'bundled-rg';
+      fs.symlinkSync(installed ? path.join(bin, 'rg') : RG, path.join(project, expected));
+
+      const previousPath = process.env.PATH!;
+      const withoutRg = previousPath.split(path.delimiter).filter(dir => dir && !fs.existsSync(path.join(dir, 'rg')));
+      const testPath = [bin, ...withoutRg].join(path.delimiter);
+      process.env.PATH = testPath;
+      const search = `command -v rg; rg -l -F ${marker} search-fixture && test "$(command -v rg)" -ef ${expected}`;
+      requests.length = 0;
+      steps = [
+        { name: 'mcp__cindy_exec__Bash', input: { command: search, run_in_background: true } },
+        { name: 'mcp__cindy_exec__Bash', input: { command: search } },
+        { name: 'mcp__cindy_exec__Bash', input: { command: 'rg -l -F ABSENT_MARKER search-fixture' } },
+        { name: 'mcp__cindy_exec__Bash', input: { command: 'cindy_absent_search_tool search-fixture' } },
+      ];
+      script = ({ results }) => {
+        if (results.length < steps.length) return steps[results.length]!;
+        if (results.length >= 12 || results.slice(steps.length).some(result => result.text.includes('<exit_code>'))) return null;
+        const id = /with ID: (bash_\w+)/.exec(results[0].text)?.[1];
+        return { name: 'mcp__cindy_exec__BashOutput', input: { bash_id: id } };
+      };
+      try {
+        await run('bypassPermissions');
+        const [job, foreground, noMatch, missing, ...background] = requests.at(-1)!.results;
+        expect(process.env.PATH).toBe(testPath);
+        expect(requests[0].system).toContain('grep -r');
+        expect(job.isError).toBe(false);
+        expect(foreground).toEqual({ isError: false, text: expect.stringMatching(/\/rg\nsearch-fixture\/hit\.txt(?:\n|$)/) });
+        expect(noMatch).toEqual({ isError: true, text: expect.stringMatching(/^Exit code 1(?:\n|$)/) });
+        expect(missing.isError).toBe(true);
+        expect(missing.text).toMatch(/cindy_absent_search_tool/);
+        expect(missing.text).toContain('Exit code 127');
+        const output = background.map(result => result.text).join('\n');
+        expect(output).toContain('<exit_code>0</exit_code>');
+        expect(output).toContain('search-fixture/hit.txt');
+      } finally {
+        script = null;
+        process.env.PATH = previousPath;
+      }
+    },
+  );
+
   it.skipIf(process.platform === 'win32')('honors switching an existing hosted session to Full access without a confirmation', { timeout: 120_000 }, async () => {
     steps = [{ name: 'mcp__cindy_exec__Bash', input: { command: 'printf switched > switched.txt' } }];
     requests.length = 0;
