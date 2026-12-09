@@ -18,6 +18,7 @@ import {
   isPreDispatchFallbackCandidateError,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
+import { remoteAgentLinkError } from '../../../remote-agent/controller/runClient';
 
 describe('overloadAutoRetry decision matrix', () => {
   let unbind: (() => void) | null = null;
@@ -639,6 +640,10 @@ describe('createChannelModelGroupOverloadFallback', () => {
     ['subscription limited', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'), true, true],
     ['subscription login required', new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login'), true, true],
     ['remote provider group exhausted', new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] group exhausted'), true, false],
+    ['coded remoteAgentLinkError DEVICE_OFFLINE', remoteAgentLinkError(Object.assign(new Error('target device offline'), { code: 'DEVICE_OFFLINE' }), 'peer-mac-mini'), true, false],
+    ['coded remoteAgentLinkError ACCESS_REVOKED', remoteAgentLinkError(Object.assign(new Error('access revoked'), { code: 'ACCESS_REVOKED' }), 'peer-mac-mini'), true, false],
+    ['coded remoteAgentLinkError TIMEOUT', remoteAgentLinkError(Object.assign(new Error('invoke timed out'), { code: 'TIMEOUT' }), 'peer-mac-mini'), false, false],
+    ['coded remoteAgentLinkError BACKPRESSURE', remoteAgentLinkError(Object.assign(new Error('queue full'), { code: 'BACKPRESSURE' }), 'peer-mac-mini'), false, false],
     ['plain unknown internal error', new Error('sqlite busy /private/path'), false, false],
     ['IPC PRECONDITION_FAILED', Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }), false, false],
     ['SESSION_CLOSED', Object.assign(new Error('session closed during prepare'), { code: 'SESSION_CLOSED' }), false, false],
@@ -648,5 +653,26 @@ describe('createChannelModelGroupOverloadFallback', () => {
   ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
     expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
     expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
+  });
+
+  it('switches Smart Routing for coded remoteAgentLinkError DEVICE_OFFLINE with locationUnavailable', () => {
+    const codedOffline = remoteAgentLinkError(
+      Object.assign(new Error('target device offline'), { code: 'DEVICE_OFFLINE' }),
+      'peer-mac-mini',
+    );
+    expect(decideChannelFallbackRecovery({
+      errorData: codedOffline,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      fromStartupFailure: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      accountUnavailable: true,
+      locationUnavailable: true,
+      cause: 'unavailable',
+    });
   });
 });

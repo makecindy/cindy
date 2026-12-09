@@ -9,7 +9,9 @@ import {
 import type { AgentKind } from '@cindy/maker-core';
 
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
+import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
 import type { ImSessionRow } from './sessionRepo';
+import { extractRemoteAgentErrorCode } from './turnRetryNoticeCore.js';
 
 type AnyAuthRow = Pick<ImSessionRow, 'agentKind' | 'model' | 'providerId' | 'agentDeviceId'>;
 type AuthRow = Omit<AnyAuthRow, 'agentKind'> & { agentKind: AgentKind };
@@ -140,19 +142,46 @@ export async function checkImRouteAuthDetailed(
   };
 }
 
+const NON_REMOTE_AUTH_ERROR_CODES = new Set([
+  'TURN_DISPATCH_UNCONFIRMED',
+  'SESSION_CLOSED',
+  'SESSION_CLOSING',
+  'SESSION_ERROR',
+  'SESSION_RUNNING',
+]);
+
+function normalizeRemoteAuthError(error: unknown, agentDeviceId: string): unknown {
+  if (error && typeof error === 'object') {
+    const rec = error as { name?: unknown; code?: unknown };
+    if (rec.name === 'AbortError' || rec.name === 'TurnDispatchUnconfirmedError') return error;
+    if (typeof rec.code === 'string' && NON_REMOTE_AUTH_ERROR_CODES.has(rec.code)) return error;
+  }
+  if (extractRemoteAgentErrorCode(error) !== null) return error;
+  return remoteAgentLinkError(error, agentDeviceId);
+}
+
 async function checkRemoteAuth(row: AuthRow, deps: ImAuthCheckDeps): Promise<ImAuthRouteStatus> {
-  try {
-    if (!row.agentDeviceId || !deps.checkRemoteRoute) throw new Error('Remote route checker unavailable');
-    const { provider } = await deps.checkRemoteRoute({ ...row, agentDeviceId: row.agentDeviceId });
-    return { ok: true, missing: null, providerId: row.providerId, providerLabel: provider.name };
-  } catch (error) {
-    deps.warn(`remote provider unavailable: ${error instanceof Error ? error.message : String(error)}`);
+  if (!row.agentDeviceId || !deps.checkRemoteRoute) {
+    deps.warn('remote provider unavailable: Remote route checker unavailable');
     return {
       ok: false,
       missing: 'provider-disconnected',
       providerId: row.providerId,
       providerLabel: null,
-      remoteError: error,
+    };
+  }
+  try {
+    const { provider } = await deps.checkRemoteRoute({ ...row, agentDeviceId: row.agentDeviceId });
+    return { ok: true, missing: null, providerId: row.providerId, providerLabel: provider.name };
+  } catch (error) {
+    const remoteError = normalizeRemoteAuthError(error, row.agentDeviceId);
+    deps.warn(`remote provider unavailable: ${remoteError instanceof Error ? remoteError.message : String(remoteError)}`);
+    return {
+      ok: false,
+      missing: 'provider-disconnected',
+      providerId: row.providerId,
+      providerLabel: null,
+      remoteError,
     };
   }
 }

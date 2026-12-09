@@ -23,6 +23,7 @@ import type { AgentInputToolLoopDetails } from '../../../shared/agentInputQueue.
 import { MODEL_GROUP_LIMITS } from '../../../shared/modelGroups.js';
 import type { ProviderGroupUsageLimit } from '../../../shared/providerGroup.js';
 import { imText } from './imText.js';
+import { extractRemoteAgentErrorCode } from './turnRetryNoticeCore.js';
 
 export const CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS = 4;
 
@@ -368,6 +369,7 @@ function isLocalControlPreDispatchError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const rec = err as { code?: unknown; name?: unknown };
   if (typeof rec.name === 'string' && PRE_DISPATCH_NON_FALLBACK_ERROR_NAMES.has(rec.name)) return true;
+  if (extractRemoteAgentErrorCode(err) !== null) return false;
   if (typeof rec.code === 'string' && rec.code.length > 0 && !PRE_DISPATCH_STARTUP_FAILURE_CODES.has(rec.code)) {
     return true;
   }
