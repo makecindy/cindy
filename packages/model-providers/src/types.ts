@@ -257,6 +257,7 @@ export interface ProviderMediaModel extends Pick<
 export interface Provider {
   byokPluginEngine?: import("./byok.js").ByokPluginEngineBinding;
   byokPluginModels?: CatalogModel[];
+  byokPluginBindingInvalid?: true;
   byokPluginInstallState?: "installing" | "failed" | "unsupported" | "installed";
   id: string;
   name: string;

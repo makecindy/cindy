@@ -179,7 +179,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
         return existing ? [{ provider, credential: existing.credential }] : [];
       });
       directoryCapabilities = capabilities;
-      liveDirectory = true;
+      liveDirectory = parsed.value.schemaVersion === 3 && capabilities.includes(BYOK_PLUGIN_ENGINES_CAPABILITY);
       publish(retained, nextCatalog.providers, false);
       catalog = nextCatalog;
       deps.onDirectoryAccepted?.();

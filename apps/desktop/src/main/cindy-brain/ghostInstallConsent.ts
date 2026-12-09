@@ -72,7 +72,7 @@ function consentBaseline(
 
 export function confirmedCindyModelActions(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest): GhostCindyModelsAction[] {
   const declared = declaredGhostCindyModelActions(next);
-  if (decision.mode === 'exempt') return declared;
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return declared;
   if (decision.mode !== 'confirmed') return [];
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
@@ -96,7 +96,7 @@ export function confirmedControlPoints(
   next: GhostManifest,
 ): GhostControlPointId[] {
   const declared = declaredGhostControlPoints(next);
-  if (decision.mode === 'exempt') return declared;
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return declared;
   if (decision.mode !== 'confirmed') return [];
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = new Set((facts?.kind === 'install' ? facts.permissions : facts?.added ?? []).map(item => item.key));
@@ -109,7 +109,8 @@ export function confirmedHarnesses(
   next: GhostManifest,
 ): string[] {
   const declared = declaredGhostHarnesses(next).map((harness) => harness.id);
-  if (decision.mode === 'exempt') return declared;
+  if (decision.mode === 'exempt' && decision.reason === 'byok-binding') return declaredGhostHarnesses(next).filter(harness => harness.byokModelRelay).map(harness => harness.id);
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return declared;
   if (decision.mode !== 'confirmed') return [];
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
@@ -147,7 +148,7 @@ export function confirmedFileOpenerExtensions(
   next: GhostManifest,
 ): string[] {
   const declared = next.fileOpener?.extensions ?? [];
-  if (decision.mode === 'exempt') return declared;
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return declared;
   if (decision.mode !== 'confirmed') return [];
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
@@ -160,7 +161,7 @@ export function confirmedAutoTools(
   next: GhostManifest,
 ): string[] {
   const declared = declaredAutoApproveTools(next);
-  if (decision.mode === 'exempt') return declared;
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return declared;
   if (decision.mode !== 'confirmed') return [];
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
   const shown = new Set((facts?.kind === 'install' ? facts.permissions : facts?.added ?? []).map(item => item.key));
@@ -224,13 +225,35 @@ function describeConsentUi(manifest: GhostManifest | undefined): GhostInstallUiP
   };
 }
 
+function assertByokBindingConsent(installed: InstalledGhost | null | undefined, manifest: GhostManifest): void {
+  const facts = evaluateGhostInstallConsent(installed, manifest);
+  if (!facts) return;
+  const permissions = facts.kind === 'install' ? facts.permissions : facts.added;
+  const separateApprovals = new Set([
+    'ui:pages', 'file-opener', 'runtime-default-on', 'agent:tasks', 'agent:targets',
+    'agent:delegation', 'agent:observe', 'agent:companions', 'agent:checks',
+    ...Object.values(GHOST_CONTROL_POINTS).map(point => point.permissionKey),
+  ]);
+  const enginePermissions = new Set(['code', 'resident', 'node:execute', 'harnesses', 'harnesses:byok-model-relay']);
+  const requiresConsent = permissions.some(item =>
+    !enginePermissions.has(item.key) && !separateApprovals.has(item.key)
+    && !item.key.startsWith('tool-auto:') && !item.key.startsWith('cindy:models.'));
+  if (requiresConsent || (facts.kind === 'update' && (facts.builtinOauthClientChanged
+    || (installed?.uiCapabilityApproved === true && facts.added.some(item => item.key === 'ui:pages'))))) {
+    throw new GhostInstallConsentRequiredError(facts);
+  }
+}
+
 export async function obtainGhostInstallConsent(
   policy: GhostInstallConsentPolicy,
   installed: InstalledGhost | null | undefined,
   manifest: GhostManifest,
   packageSha256: string,
 ): Promise<GhostInstallConsentDecision> {
-  if (policy.mode === 'exempt') return { mode: 'exempt', reason: policy.reason };
+  if (policy.mode === 'exempt') {
+    if (policy.reason === 'byok-binding') assertByokBindingConsent(installed, manifest);
+    return { mode: 'exempt', reason: policy.reason };
+  }
   const rawRunningEngineTurnCount = policy.mode === 'prompt' && installed
     ? (policy.runningEngineTurnCount ?? countRunningPluginEngineTurns(installedGhostStoragePart(installed)))
     : 0;
@@ -316,7 +339,10 @@ export function assertGhostInstallConsent(
   manifest: GhostManifest,
   packageSha256: string,
 ): void {
-  if (decision.mode === 'exempt') return;
+  if (decision.mode === 'exempt') {
+    if (decision.reason === 'byok-binding') assertByokBindingConsent(installedNow, manifest);
+    return;
+  }
   const facts = evaluateGhostInstallConsent(
     consentBaseline(decision, installedNow),
     manifest,
@@ -353,7 +379,7 @@ export function assertGhostEngineInterruptionConsent(
 }
 
 export function confirmedUiCapability(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest): boolean | undefined {
-  if (decision.mode === 'exempt') {
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') {
     return pluginHasToolUi(next) ? true : undefined;
   }
   if (decision.mode !== 'confirmed') return undefined;

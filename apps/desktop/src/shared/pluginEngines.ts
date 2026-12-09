@@ -356,7 +356,7 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null; wireModelId?: string | null }>>;
   },
   deviceId?: string | null,
-  provider?: { source?: string; auth?: { native?: string | null }; byokPluginModels?: readonly { id: string; byokPluginEngine?: { wireProtocol: string } }[] } | null,
+  provider?: { source?: string; auth?: { native?: string | null }; byokPluginBindingInvalid?: true; byokPluginModels?: readonly { id: string; byokPluginEngine?: { wireProtocol: string } }[] } | null,
 ): T[] {
   if (deviceId != null) return [];
   const isByok = entry.providerId.startsWith('byok-');
@@ -375,6 +375,7 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
     if (isByok) {
       if (engine.boundByokModels !== undefined) {
+        if (provider?.byokPluginBindingInvalid) return false;
         const modelId = entry.modelId ?? '';
         return provider?.byokPluginModels?.some(model => model.id === modelId && model.byokPluginEngine?.wireProtocol === 'anthropic-messages') === true
           && supportsPluginEngineHostModel(engine, entry.providerId, modelId);

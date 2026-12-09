@@ -24,6 +24,7 @@ import {
   notifyPluginEngineTurnActivity,
   recordPluginHarnessActivity,
   trackPluginEngineSession,
+  trackRevokedByokEngineStop,
   type PluginHarness,
   type PluginHarnessSpawnOptions,
 } from '../cindy-brain/pluginHarnesses.js';
@@ -218,8 +219,13 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           return proxyClosePromise;
         };
         const detachRevoked = activeProxy.onRevoked?.(() => {
-          if (activeProxy.byokRelay) proc.hostStopReason = 'byok-model-relay-revoked';
-          void transport.close().catch(() => {});
+          if (activeProxy.byokRelay) {
+            proc.hostStopReason = 'byok-model-relay-revoked';
+            const ref = parsePluginEngineProviderId(`acp-plugin:${key}`);
+            const stop = transport.close();
+            if (ref) trackRevokedByokEngineStop(ref.ghostId, stop);
+            void stop.catch(() => {});
+          } else void transport.close().catch(() => {});
         });
         transport.onClose(() => {
           detachRevoked?.();

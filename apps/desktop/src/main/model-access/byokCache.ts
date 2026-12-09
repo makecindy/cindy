@@ -92,7 +92,7 @@ export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
   )
     return null;
   const capabilities = Array.isArray(saved.capabilities) && saved.capabilities.every((item: unknown) => typeof item === "string") ? saved.capabilities as string[] : [];
-  const catalog = parseByokProvidersResponse(saved.catalog, capabilities);
+  const catalog = parseByokProvidersResponse(saved.catalog, capabilities, true);
   const credentials = parseByokCredentialsResponse(saved.credentials);
   if (
     !catalog.ok ||

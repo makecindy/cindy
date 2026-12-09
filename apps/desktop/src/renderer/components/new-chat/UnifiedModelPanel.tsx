@@ -2092,12 +2092,12 @@ function UnifiedModelPanelContent({
   const boundPluginUnavailable = (provider: ProviderView) => (
     <div className="flex items-center justify-between gap-2 px-2 py-1 text-12 text-[var(--text-secondary)]">
       <span className="min-w-0">
-        {provider.byokPluginEngine?.name} · {t(provider.byokPluginInstallState === 'installing'
+        {provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName')} · {t(provider.byokPluginBindingInvalid ? 'newChat.pluginEngines.unavailable' : provider.byokPluginInstallState === 'installing'
           ? 'newChat.pluginEngines.byokInstalling' : provider.byokPluginInstallState === 'unsupported'
             ? 'newChat.pluginEngines.byokUnsupported' : provider.byokPluginInstallState === 'failed'
               ? 'newChat.pluginEngines.byokInstallFailed' : 'newChat.pluginEngines.unavailable')}
       </span>
-      {provider.byokPluginInstallState !== 'installing' && provider.byokPluginInstallState !== 'installed' && (
+      {!provider.byokPluginBindingInvalid && provider.byokPluginInstallState !== 'installing' && provider.byokPluginInstallState !== 'installed' && (
         <Button size="sm" variant="secondary" disabled={interactionDisabled || actionPending}
           onClick={() => void runExternal(async () => { await window.electronAPI.modelAccess.retryByok(); return true; })}>
           {t('newChat.pluginEngines.byokRetryInstall')}

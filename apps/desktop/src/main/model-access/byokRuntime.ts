@@ -135,7 +135,7 @@ export function createByokRuntime(
     const connection = installed.find((entry) => entry.provider.id === providerId);
     if (!connection) return null;
     if (agent === 'byok-plugin') {
-      return liveDirectory && connection.provider.pluginEngine && connection.provider.models.some(model => model.pluginEngine?.wireProtocol === "anthropic-messages")
+      return liveDirectory && !connection.provider.invalidPluginEngine && connection.provider.pluginEngine && connection.provider.models.some(model => model.pluginEngine?.wireProtocol === "anthropic-messages")
         ? connection.credential.apiKey : null;
     }
     if (agent === 'image') {
@@ -213,8 +213,8 @@ export function createByokRuntime(
       return response;
     },
     replace: (owner, connections, directory = connections.map((entry) => entry.provider), live = false) => {
-      const bindings = (providers: readonly ByokProvider[]) => providers.filter(p => p.pluginEngine)
-        .map(p => [p.id, p.pluginEngine, p.models.filter(m => m.pluginEngine).map(m => m.id)]);
+      const bindings = (providers: readonly ByokProvider[]) => providers.filter(p => p.pluginEngine || p.invalidPluginEngine)
+        .map(p => [p.id, p.pluginEngine, p.invalidPluginEngine, p.models.filter(m => m.pluginEngine).map(m => m.id)]);
       const previousBindings = bindings(installedDirectory);
       const nextBindings = bindings(directory);
       const bindingStateChanged = (previousBindings.length > 0 || nextBindings.length > 0)
@@ -252,6 +252,7 @@ export function createByokRuntime(
       try {
         replaceInstalled(structuredClone(connections));
         installedDirectory = structuredClone(directory);
+        if (bindingStateChanged && directory.some(p => p.invalidPluginEngine)) log.warn('BYOK plugin binding rejected');
         setByokPricing(nextPricing);
         setManagedProviders(nextProviders);
         if (bindingStateChanged) reconcilePluginHarnesses();

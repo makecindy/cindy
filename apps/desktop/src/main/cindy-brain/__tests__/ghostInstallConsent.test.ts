@@ -309,6 +309,18 @@ it('asks for task engines as their own permission and records only the engines t
   });
   expect(verifyGhostPackageApproval(relayDecision, previouslyInstalled, legacyRelayManifest, reviewedDigest).approvedByokModelRelay).toEqual(['dsh']);
   expect(verifyGhostPackageApproval({ mode: 'exempt', reason: 'server-default-install' }, null, legacyRelayManifest, reviewedDigest).approvedByokModelRelay).toEqual([]);
+  const boundDecision = { mode: 'exempt' as const, reason: 'byok-binding' as const };
+  const boundManifest = { ...legacyRelayManifest, cindy: { models: ['rerank'] }, fileOpener: { extensions: ['.txt'] }, tools: [{ name: 'read', description: 'Read', approval: 'auto' }] } as unknown as GhostManifest;
+  const limited = verifyGhostPackageApproval(boundDecision, null, boundManifest, reviewedDigest);
+  expect(limited.approvedHarnesses).toEqual(['dsh']);
+  expect(limited.approvedByokModelRelay).toEqual([]);
+  expect(limited.approvedCindyModelActions).toEqual([]);
+  expect(limited.approvedFileOpenerExtensions).toEqual([]);
+  expect(limited.approvedControlPoints).toEqual([]);
+  expect(limited.approvedAutoTools).toEqual([]);
+  expect(limited.uiCapabilityApproved).toBeUndefined();
+  await expect(obtainGhostInstallConsent(boundDecision, null, { ...legacyRelayManifest, network: { hosts: ['example.invalid'] } }, reviewedDigest)).rejects.toMatchObject({ name: 'GhostInstallConsentRequiredError' });
+
 
 
   const next = withNode([dsh]);

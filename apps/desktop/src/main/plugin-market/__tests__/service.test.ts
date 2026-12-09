@@ -23,7 +23,7 @@ import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageF
 import { assertGhostInstallConsent, confirmedUiCapability, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
-import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
+import { trackPluginEngineSession, trackRevokedByokEngineStop } from '../../cindy-brain/pluginHarnesses.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -899,21 +899,32 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
     let live = false;
     let bound = true;
-    const binding = { market: 'organization' as const, pluginId: item.id, ghostId: item.ghostId, name: 'Droid' };
+    let invalid = false;
+    const canonicalId = 'c' + 'd'.repeat(24);
+    const binding = { market: 'organization' as const, pluginId: canonicalId, ghostId: item.ghostId, name: 'Droid' };
     setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live, providers: bound ? [{
-      id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, models: [], pluginEngine: binding,
+      id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, models: [], ...(invalid ? { invalidPluginEngine: { ghostId: 'wrong-ghost' } } : { pluginEngine: binding }),
     }] : [] }));
     try {
       await h.service.reconcileByokBindings();
       expect(h.api.detail).not.toHaveBeenCalled();
       live = true;
       await h.service.reconcileByokBindings();
-      expect(h.api.detail).toHaveBeenCalledWith(item.id, { usage: 'none' });
+      expect(h.api.detail).toHaveBeenCalledWith(canonicalId, { usage: 'none' });
       expect(h.api.catalog).not.toHaveBeenCalled();
       expect(h.api.resolve).not.toHaveBeenCalled();
       expect(h.api.download).toHaveBeenCalledWith(item.id, item.currentRelease.id);
       expect(runtime.install).toHaveBeenCalledOnce();
-      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true, byokManaged: true });
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true, byokManaged: true, pluginId: item.id, byokBindingId: canonicalId });
+      invalid = true;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(runtime.install).toHaveBeenCalledOnce();
+      invalid = false;
+      live = false;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      live = true;
       item.currentRelease = { ...item.currentRelease, id: RELEASE_ID, version: '1.1.0' };
       detailed = parsedDetail(item, { ...raw, version: '1.1.0' });
       const resolve = h.api.resolve.getMockImplementation()!;
@@ -929,22 +940,52 @@ describe('PluginMarketService migration and defaultInstall', () => {
         await h.service.snapshot();
       } else {
         bound = false;
-        await h.service.reconcileByokBindings();
+        const stopped = deferred();
+        const ghost = runtime.ghosts[0] as unknown as InstalledGhost;
+        trackRevokedByokEngineStop(installedGhostStoragePart(ghost), stopped.promise);
+        const reconcile = h.service.reconcileByokBindings();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        stopped.resolve();
+        await reconcile;
       }
       expect(runtime.uninstall).toHaveBeenCalledOnce();
       expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false });
       if (removalKind === 'purge') return;
       const removed = h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!;
-      const { byokManaged: _managed, ...manual } = removed;
+      const { byokManaged: _managed, byokBindingId: _binding, byokBindingProviderIds: _providers, ...manual } = removed;
       h.ledger.upsertInstallation({ ...manual, installed: true });
       bound = true;
       await h.service.reconcileByokBindings();
       expect(runtime.install).toHaveBeenCalledTimes(2);
       expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).not.toHaveProperty('byokManaged');
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ pluginId: item.id, byokBindingId: canonicalId });
       bound = false;
       await h.service.reconcileByokBindings();
       expect(runtime.uninstall).toHaveBeenCalledOnce();
       expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, providers: [] }));
+    }
+  });
+
+  it('backs off failed bound installations and reconsiders a changed binding without waiting on concurrent refreshes', async () => {
+    const h = harness([]);
+    const binding = { market: 'organization' as const, pluginId: PLUGIN_ID, ghostId: 'droid', name: 'Droid' };
+    let providerId = 'byok-a';
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, providers: [
+      { id: providerId, name: 'Supplier', connectionRevision: 1, models: [], pluginEngine: binding },
+    ] }));
+    try {
+      h.api.detail.mockRejectedValue(new Error('offline'));
+      await Promise.all([h.service.reconcileByokBindings(), h.service.reconcileByokBindings()]);
+      expect(h.api.detail).toHaveBeenCalledOnce();
+      await h.service.reconcileByokBindings();
+      expect(h.api.detail).toHaveBeenCalledOnce();
+      providerId = 'byok-b';
+      await h.service.reconcileByokBindings();
+      expect(h.api.detail).toHaveBeenCalledTimes(2);
     } finally {
       setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, providers: [] }));
     }

@@ -982,7 +982,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
-import { readByokCredential, readByokInferenceBase, readByokPluginDirectory } from '../model-access/byokCredentials.js';
+import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
 import { videoConnectionRevision } from '../cindy-media/customVideoProtocol.js';
@@ -1516,7 +1516,7 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
     const record = typeof ghost.namespace === 'string' && ghost.namespace !== 'local'
       ? getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace }) : null;
     const managedBy = record?.byokManaged && record.installed && record.sha256 === ghost.installedPackageSha256
-      ? readByokPluginDirectory().providers.filter(p => p.pluginEngine?.pluginId === record.pluginId
+      ? readByokPluginDirectory().providers.filter(p => p.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
         && p.pluginEngine.ghostId === record.ghostId).map(p => p.name) : undefined;
     return {
       ...ghost,
@@ -4589,12 +4589,7 @@ export function readBoundByokModels(ghostId: string): Record<string, string[]> |
     || record.sha256 !== result.facts.approvedPackageSha256) return undefined;
   if (!directory.organizationId || record.organizationId !== directory.organizationId
     || byokModelRelayOrganization(result.facts) !== directory.organizationId) return record.byokManaged ? {} : undefined;
-  const bound = directory.providers.filter(provider =>
-    provider.pluginEngine?.pluginId === record.pluginId && provider.pluginEngine.ghostId === record.ghostId);
-  if (!bound.length) return record.byokManaged ? {} : undefined;
-  return Object.fromEntries(bound.map(provider => [
-    provider.id, directory.live ? provider.models.filter(model => model.pluginEngine?.wireProtocol === "anthropic-messages").map(model => model.id) : [],
-  ]));
+  return boundByokModelsForRecord(record, directory);
 }
 
 function isGhostTokenBrokerAuthorized(

@@ -695,6 +695,23 @@ export interface PluginEngineTurnProbe {
   isTurnRunning?(): boolean;
 }
 
+const revokedByokStops = new Map<string, Set<Promise<void>>>();
+
+export function trackRevokedByokEngineStop(ghostId: string, stop: Promise<void>): void {
+  const pending = revokedByokStops.get(ghostId) ?? new Set<Promise<void>>();
+  revokedByokStops.set(ghostId, pending);
+  pending.add(stop);
+  void stop.finally(() => {
+    pending.delete(stop);
+    if (!pending.size && revokedByokStops.get(ghostId) === pending) revokedByokStops.delete(ghostId);
+  }).catch(() => {});
+}
+
+export async function waitForRevokedByokEngineStops(ghostId: string): Promise<void> {
+  const pending = revokedByokStops.get(ghostId);
+  if (pending) await Promise.all(pending);
+}
+
 const liveEngineSessions = new Map<string, Set<PluginEngineTurnProbe>>();
 const engineActivityListeners = new Set<(ghostId: string) => void>();
 const engineIdleListeners = new Set<(ghostId: string) => void>();

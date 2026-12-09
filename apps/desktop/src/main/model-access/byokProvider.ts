@@ -18,13 +18,16 @@ import { readByokPluginInstallState } from './byokCredentials.js';
 import type { ByokConnection } from './byokSync.js';
 
 export function byokProviderPresentation(provider: ByokConnection['provider']) {
+  const invalid = provider.invalidPluginEngine;
+  const displayBinding = provider.pluginEngine ?? (invalid ? { market: 'organization' as const, pluginId: invalid.pluginId ?? '', ghostId: invalid.ghostId ?? '', name: invalid.name ?? '' } : undefined);
   return {
     id: provider.id,
     name: provider.name,
-    ...(provider.pluginEngine ? {
-      byokPluginEngine: provider.pluginEngine,
-      byokPluginInstallState: readByokPluginInstallState(provider.pluginEngine.pluginId),
-      byokPluginModels: provider.models.flatMap((model): CatalogModel[] => model.pluginEngine ? [{
+    ...(displayBinding ? {
+      byokPluginEngine: displayBinding,
+      ...(invalid ? { byokPluginBindingInvalid: true as const } : {}),
+      byokPluginInstallState: readByokPluginInstallState(displayBinding.pluginId),
+      byokPluginModels: provider.models.flatMap((model): CatalogModel[] => (model.pluginEngine || model.invalidPluginEngineModel) ? [{
         id: model.id,
         name: model.name ?? model.id,
         byokPluginEngine: model.pluginEngine,

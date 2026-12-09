@@ -616,7 +616,7 @@ export function initModelAccess(): void {
     getStatus: () => byok.getStatus(),
     sync: () => {
       lastByokSyncStartedAt = Date.now();
-      return byok.sync().then(() => getPluginMarketService().waitForByokBindingReconciliation());
+      return byok.sync();
     },
   };
   registerByokIpc(ipcMain, byokControl, assertTrustedAppRendererEvent);
