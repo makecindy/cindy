@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek-Nutzungsübersicht öffnen",
     "deepSeek": {
+      "refresh": "Guthaben aktualisieren",
+      "lastSuccessfulRead": "Letzte erfolgreiche Abfrage: {{time}}",
+      "refreshFailed": "Aktualisierung fehlgeschlagen. Das bisherige Guthaben wird angezeigt.",
       "balanceLine": "Guthaben {{total}} (aufgeladen {{toppedUp}} / gewährt {{granted}})",
       "chipBalance": "Guthaben {{balance}}",
       "unavailable": "Dieses DeepSeek-Konto kann derzeit nicht für Ausgaben verwendet werden. Öffne die Nutzungsübersicht, um das Konto zu prüfen."

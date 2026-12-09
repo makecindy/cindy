@@ -8,10 +8,14 @@ import {
   type ScheduleMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
 
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import type { NewTaskNavigate } from '@/features/cc-agent/lib/newTaskEntry';
 import { getDraft, plainTextToTiptapDoc } from '@/lib/composerDraftStore';
 import { buildSessionDeepLink } from '@/lib/deepLink';
-import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
+import {
+  prefillErrorDiagnosisDraft,
+  resolveErrorDiagnosisTarget,
+  type ErrorDiagnosisTarget,
+} from '@/lib/errorDiagnosisPrompt';
 
 export interface AutomationFailureContext {
   deviceId?: string | null;
@@ -98,20 +102,51 @@ function extractPlainTextFromDoc(doc: JSONContent | null | undefined): string {
   return '';
 }
 
+function resolveAutomationFailuresTarget(
+  failures: readonly AutomationFailureContext[],
+): ErrorDiagnosisTarget | undefined {
+  if (failures.length === 0) return undefined;
+  let sharedDeviceId: string | null | undefined;
+  let sharedDeviceName: string | null | undefined;
+  for (const item of failures) {
+    if (item.deviceId === undefined) return undefined;
+    const normalizedId =
+      typeof item.deviceId === 'string' && item.deviceId.trim().length > 0
+        ? item.deviceId.trim()
+        : null;
+    if (sharedDeviceId === undefined) {
+      sharedDeviceId = normalizedId;
+      sharedDeviceName = normalizedId ? (item.deviceName ?? null) : null;
+    } else if (sharedDeviceId !== normalizedId) {
+      return undefined;
+    } else if (normalizedId && !sharedDeviceName && item.deviceName) {
+      sharedDeviceName = item.deviceName;
+    }
+  }
+  if (sharedDeviceId === undefined) return undefined;
+  return {
+    deviceId: sharedDeviceId,
+    ...(sharedDeviceId && sharedDeviceName ? { deviceName: sharedDeviceName } : {}),
+  };
+}
+
 export function openAutomationAiResolve(params: {
   failures: readonly AutomationFailureContext[];
   t: TFunction;
   locale?: string;
-  navigate: (path: string) => void;
+  navigate: NewTaskNavigate;
 }): boolean {
   const { failures, t, locale, navigate } = params;
   if (failures.length === 0) return false;
   const prompt = buildAutomationResolvePrompt(t, failures, locale);
+  const target = resolveAutomationFailuresTarget(failures);
+  const resolved = resolveErrorDiagnosisTarget(target);
   const normalizedPrompt = extractPlainTextFromDoc(plainTextToTiptapDoc(prompt)).trim();
-  const existingText = extractPlainTextFromDoc(getDraft(NEW_MAKER_DRAFT_KEY)?.text);
-  if (!normalizedPrompt || !existingText.includes(normalizedPrompt)) {
-    prefillErrorDiagnosisDraft(prompt);
-  }
-  navigate('/cc-agent/new');
+  const existingText = extractPlainTextFromDoc(getDraft(resolved.draftKey)?.text);
+  const state =
+    !normalizedPrompt || !existingText.includes(normalizedPrompt)
+      ? prefillErrorDiagnosisDraft(prompt, target)
+      : resolved.routeState;
+  navigate('/cc-agent/new', { state });
   return true;
 }

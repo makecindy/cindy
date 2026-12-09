@@ -936,7 +936,7 @@ describe('readProviderAccountUsage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('maps upstream failures to error codes and keeps stale snapshots', async () => {
+  it('clears the DeepSeek snapshot when its API key is rejected', async () => {
     let calls = 0;
     const fetchMock = vi.fn(async () => {
       calls += 1;
@@ -948,8 +948,88 @@ describe('readProviderAccountUsage', () => {
     expect(first.status).toBe('ready');
     nowMs += 31 * 60_000;
     const second = await readProviderAccountUsage({ providerId: 'deepseek' });
-    expect(second).toMatchObject({ status: 'ready', stale: true, error: 'auth' });
-    expect((second as { snapshot: { balances: unknown[] } }).snapshot.balances).toHaveLength(1);
+    expect(second).toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(second).not.toHaveProperty('snapshot');
+    await expect(readProviderAccountUsage({ providerId: 'deepseek', forceRefresh: true })).resolves.toEqual(second);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([200, 503])('handles a late DeepSeek auth rejection after a concurrent HTTP %s', async (status) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek' };
+    await readProviderAccountUsage(request);
+    nowMs += 31 * 60_000;
+    let finishAuth!: (response: Response) => void;
+    fetchMock
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishAuth = resolve; }))
+      .mockResolvedValueOnce(status === 200 ? jsonRes(DEEPSEEK_BALANCE) : jsonRes({}, status));
+    const auth = readProviderAccountUsage({ ...request, forceRefresh: true });
+    const settled = await readProviderAccountUsage({ ...request, forceRefresh: true });
+    finishAuth(jsonRes({}, 401));
+    if (status === 200) {
+      expect(settled).toMatchObject({ status: 'ready', stale: false, snapshot: { fetchedAt: nowMs } });
+      await expect(auth).resolves.toEqual(settled);
+    } else {
+      expect(settled).toMatchObject({ status: 'ready', stale: true, error: 'server' });
+      await expect(auth).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+      await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['success', 'auth'] as const)('keeps a newer DeepSeek auth rejection when the %s response settles last', async (settlesLast) => {
+    let finishLast!: (response: Response) => void;
+    const pending = () => new Promise<Response>(resolve => { finishLast = resolve; });
+    const immediate = async (response: Response) => response;
+    const unauthorized = jsonRes({}, 401);
+    const success = jsonRes(DEEPSEEK_BALANCE);
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(settlesLast === 'success' ? pending : () => immediate(success))
+      .mockImplementationOnce(settlesLast === 'auth' ? pending : () => immediate(unauthorized))
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek', forceRefresh: true };
+    const olderRead = readProviderAccountUsage(request);
+    const newerRead = readProviderAccountUsage(request);
+    if (settlesLast === 'success') {
+      await expect(newerRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+      finishLast(success);
+      await expect(olderRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    } else {
+      await expect(olderRead).resolves.toMatchObject({ status: 'ready', stale: false });
+      finishLast(unauthorized);
+      await expect(newerRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    }
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    nowMs += 16_000;
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'ready', stale: false, snapshot: { fetchedAt: nowMs } });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([503, 429])('keeps the last DeepSeek amount and timestamp when a manual read returns %s', async (status) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE))
+      .mockResolvedValueOnce(jsonRes({}, status, { 'retry-after': '60' }))
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek' };
+    const first = await readProviderAccountUsage(request);
+    expect(first).toMatchObject({ status: 'ready' });
+    if (first.status !== 'ready') throw new Error('Expected the original balance');
+    nowMs += 60_000;
+    const failed = await readProviderAccountUsage({ ...request, forceRefresh: true });
+    expect(failed).toMatchObject({ status: 'ready', stale: true, snapshot: first.snapshot });
+    await expect(readProviderAccountUsage({ ...request, forceRefresh: true })).resolves.toMatchObject({
+      status: 'ready', stale: true, snapshot: first.snapshot,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    nowMs += 61_000;
+    await expect(readProviderAccountUsage({ ...request, forceRefresh: true })).resolves.toMatchObject({
+      status: 'ready', stale: false, snapshot: { fetchedAt: nowMs },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('rate-limited manual refresh reports throttled', async () => {

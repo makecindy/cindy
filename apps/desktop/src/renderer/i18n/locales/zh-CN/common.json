@@ -114,6 +114,9 @@
     },
     "openDashboard": "打开 DeepSeek 用量页",
     "deepSeek": {
+      "refresh": "刷新余额",
+      "lastSuccessfulRead": "上次成功查询：{{time}}",
+      "refreshFailed": "刷新失败，当前显示上次查到的余额。",
       "balanceLine": "余额 {{total}}（充值 {{toppedUp}} / 赠送 {{granted}}）",
       "chipBalance": "余额 {{balance}}",
       "unavailable": "DeepSeek 账户当前无法用于消费，请打开用量页确认账户状态。"
