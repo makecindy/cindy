@@ -1,4 +1,5 @@
-import { getPluginToolUi, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { NAV_ICON_INPUT_BYTES, sanitizeNavIconFile } from '@cindy/plugin-protocol/nav-icon';
+import { getPluginToolUi, hasInvalidGhostNavIcon, pluginHasToolUi } from '@cindy/plugin-protocol';
 import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import { FeatureRetirementStore } from './featureRetirementStore.js';
@@ -655,6 +656,7 @@ function canTakeBareKey(
 }
 
 export class GhostManager {
+  private readonly navIcons = new Map<string, string | null>();
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
     scan: () => this.listAsync(),
@@ -3162,6 +3164,7 @@ export class GhostManager {
         }
         result.push({
           manifest: localizedManifest,
+          ...this.readNavIcon(dir, localizedManifest),
           dir,
           ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
           enabled: !retired && enabled,
@@ -3244,6 +3247,7 @@ export class GhostManager {
       const localizedManifest = this.readInstalledLocalizedManifest(dir, v.manifest);
       result.push({
         manifest: localizedManifest,
+        ...this.readNavIcon(dir, localizedManifest),
         dir,
         ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources),
         enabled: false,
@@ -3546,6 +3550,29 @@ export class GhostManager {
     return { ok: true };
   }
 
+  private readNavIcon(dir: string, manifest: GhostManifest): Pick<InstalledGhost, 'navIconDataUrl'> {
+    const file = manifest.mainView?.navIcon;
+    if (!file) return {};
+    try {
+      const target = resolveGhostContentPathSync(dir, file, { expect: 'file', label: 'navigation icon' });
+      const bytes = readBoundedFileNoFollowSync(target, NAV_ICON_INPUT_BYTES, { containWithin: fs.realpathSync(dir) });
+      if (!bytes) throw new Error('missing or oversized');
+      const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+      let url = this.navIcons.get(digest);
+      if (url === undefined) {
+        const result = sanitizeNavIconFile(bytes, file);
+        url = result.ok ? 'data:image/svg+xml;base64,' + Buffer.from(result.svg).toString('base64') : null;
+        if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
+        if (this.navIcons.size >= 256) this.navIcons.delete(this.navIcons.keys().next().value!);
+        this.navIcons.set(digest, url);
+      }
+      return url ? { navIconDataUrl: url } : {};
+    } catch {
+      this.options.log?.warn('ghost navigation icon unavailable', { id: manifest.id });
+      return {};
+    }
+  }
+
   private readInstalledIconDataUrl(dir: string, manifest: GhostManifest): string | null {
     if (manifest.icon === undefined) return null;
     try {
@@ -3720,6 +3747,9 @@ export class GhostManager {
     const v = manifestSource === 'stored-release' ? validateStoredGhostManifest(manifestRaw) : validateGhostManifest(manifestRaw);
     if (!v.ok) {
       return { rejection: { code: 'file-invalid', reason: `清单不合格:${v.reason}` } };
+    }
+    if (hasInvalidGhostNavIcon(manifestRaw)) {
+      this.options.log?.warn('ghost navigation icon path ignored', { id: v.manifest.id });
     }
     const transportError = ghostDeclaredNetworkTransportRejection(v.manifest);
     if (transportError) return { rejection: { code: 'file-invalid', reason: `NETWORK_INSECURE_ORIGIN: ${transportError}` } };
@@ -4334,6 +4364,7 @@ export class GhostManager {
     });
     const ghost: InstalledGhost = {
       manifest,
+      ...this.readNavIcon(finalDir, manifest),
       dir: finalDir,
       instanceKey,
       enabled: initiallyEnabled,
@@ -4833,6 +4864,7 @@ export class GhostManager {
 
     const ghost: InstalledGhost = {
       manifest,
+      ...this.readNavIcon(finalDir, manifest),
       dir: finalDir,
       enabled,
       approval: { state: 'approved', revision: receipt.revision },

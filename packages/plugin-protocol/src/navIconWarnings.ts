@@ -66,7 +66,7 @@ function readRules(elements: Element[]) {
 export function navIconWarnings(elements: Element[], file: string, changes: Set<string>) {
   const warnings: NavIconWarning[] = [];
   const { hasDark, rules } = readRules(elements);
-  if (!hasDark) warnings.push({ code: 'NAV_ICON_NO_DARK_SCHEME', file, message: file + ' 没有设置深色配色，深色模式会沿用相同颜色。请在 <style> 中添加 @media (prefers-color-scheme: dark)，为图形指定深色背景下清晰的 fill 或 stroke。' });
+  if (!hasDark) warnings.push({ code: 'NAV_ICON_NO_DARK_SCHEME', file, message: file + ' 没有设置深色配色，深色模式会沿用浅色配色。给需要变色的图形加上 class="nav-mark"，再在 SVG 的 <style> 中加入：@media (prefers-color-scheme: dark) { .nav-mark { fill: #e5e7eb; } }。如果图标靠描边绘制，把示例中的 fill 换成 stroke。' });
   for (const scheme of ['light', 'dark'] as const) {
     const values = new Set<string>();
     const inherited = new Map<Element, Map<string, string>>();
@@ -129,8 +129,14 @@ function contrastWarning(value: string, scheme: Scheme, file: string): NavIconWa
   const a = luminance([blend('r'), blend('g'), blend('b')]);
   const b = luminance([bg.r, bg.g, bg.b]);
   const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  if (ratio < 3) return {
+  if (ratio >= 3 || !Number.isFinite(ratio)) return;
+  const mode = scheme === 'dark' ? '深色' : '浅色';
+  const visibility = ratio < 1.5 ? '几乎看不见' : '可能看不清';
+  const adjustment = scheme === 'dark'
+    ? '请在 <style> 的 @media (prefers-color-scheme: dark) 规则里把它换成更亮的颜色'
+    : '请把 SVG 默认配色里的这个颜色换成更暗的颜色，修改图形的 fill、stroke 或渐变 <stop> 的 stop-color';
+  return {
     code: 'NAV_ICON_LOW_CONTRAST', file, color: value, ratio, scheme, background: backgrounds[scheme],
-    message: `${file} 中的 ${value} 在${scheme === 'dark' ? '深色' : '浅色'}侧栏背景 ${backgrounds[scheme]} 上的对比度仅为 ${ratio.toFixed(2)}:1，图形可能看不清。请为该模式换用更${scheme === 'dark' ? '亮' : '暗'}的颜色，使对比度达到 3:1。`,
+    message: `${file} 中的 ${value} 在${mode}侧栏背景 ${backgrounds[scheme]} 上的对比度只有 ${ratio.toFixed(2)}:1，${mode}模式下${visibility}。${adjustment}，对比度至少要达到 3:1。`,
   };
 }

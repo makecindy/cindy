@@ -656,6 +656,30 @@ describe('packGhostDir', () => {
     });
   });
 
+  it('packs the clean navigation icon and reports changes without rewriting the source', async () => {
+    const manifest = { ...GOOD_MANIFEST, slots: ['tool', 'main-view'], minCindyVersion: '0.1.92',
+      mainView: { html: 'view.html', navIcon: 'nav.svg' } };
+    const svg = '<svg width="8" height="8"><metadata>export</metadata><circle r="4" fill="#181818"/></svg>';
+    const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(manifest), 'main.js': '', 'view.html': '', 'nav.svg': svg });
+    const packed = await packGhostDir(dir);
+    if (!packed.ok) throw new Error(packed.message);
+    const zip = await JSZip.loadAsync(packed.buf);
+    expect(await zip.file('nav.svg')!.async('text')).toContain('viewBox="0 0 8 8"');
+    expect(packed.navIcon?.changes).toContain('已移除 metadata');
+    expect(packed.navIcon?.warnings.map(w => w.message).join(' ')).toContain('1.00:1');
+    expect(await fs.promises.readFile(path.join(dir, 'nav.svg'), 'utf8')).toBe(svg);
+    await fs.promises.writeFile(path.join(dir, 'nav.svg'), '<svg/>');
+    expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('nav.svg') });
+    for (const minCindyVersion of [undefined, '0.1.91']) {
+      await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({ ...manifest, minCindyVersion }));
+      expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('minCindyVersion 为 0.1.92') });
+    }
+    for (const navIcon of [1, '../x.svg', 'photo.png']) {
+      await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({ ...manifest, mainView: { ...manifest.mainView, navIcon } }));
+      expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('mainView.navIcon') });
+    }
+  });
+
   it('requires and packs the declared main-view HTML entry', async () => {
     const manifest = {
       ...GOOD_MANIFEST,

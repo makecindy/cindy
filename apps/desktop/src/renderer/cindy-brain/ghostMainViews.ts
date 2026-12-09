@@ -18,6 +18,7 @@ export interface GhostMainViewItem {
   defaultAtTop: boolean;
   title: string;
   icon: MainViewIconName;
+  navIconDataUrl?: string;
   manifest: GhostManifest;
   installedGhost: InstalledGhost;
 }
@@ -52,6 +53,7 @@ export function projectGhostMainViews(
         instanceId: installedGhostStoragePart(installedGhost),
         title: manifest.mainView?.title ?? manifest.name,
         icon: mainViewIconName(manifest.mainView),
+        ...(installedGhost.navIconDataUrl ? { navIconDataUrl: installedGhost.navIconDataUrl } : {}),
         manifest,
         installedGhost,
       };

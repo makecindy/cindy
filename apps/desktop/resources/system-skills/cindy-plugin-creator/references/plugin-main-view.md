@@ -49,3 +49,25 @@
   partition、CSP 和导航守门不变。`mainView` 本身不附赠联网、文件、凭证或其它能力；
 - 页面需要电子脑逻辑时仍先 `fetch('/wake')`，通信和媒体协议与 §5 完全相同。插件停用、
   卸载或失去批准后，Host 会卸载页面并退出该路由。
+
+### 可选的导航图标
+
+在 `mainView` 中写 `"navIcon": "assets/nav.svg"`，同时保留 `icon` 或 `preferredIcon` 作为后备。展开侧栏按 15 px、窄栏按 18 px 显示；「更多」、自定义导航和「＋」页签菜单也使用这张图。根级 `icon` 继续用于品牌展示。声明 `navIcon` 时，`minCindyVersion` 至少填 `0.1.92`。更早的客户端会拒绝未知的主视图字段。从 0.1.92 起，尚未支持自定义图标的客户端会显示系统图标。
+
+使用透明背景，在实际大小下检查轮廓。颜色由作者选择，彩色图标也可以使用。下面的示例用 `viewBox` 声明画布，分别为浅色与深色背景指定描边颜色：
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <style>
+    .mark { stroke: #245766 }
+    @media (prefers-color-scheme: dark) { .mark { stroke: #8cdae8 } }
+  </style>
+  <path class="mark" d="M4 12l5 5L20 6" fill="none" stroke-width="3"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+```
+
+- 文件须为包内安全相对路径的 SVG。源文件最多 65536 字节，清洗后的 UTF-8 文本最多 6144 字节。请提供有效的 `viewBox` 或正数宽高。Forge 会将宽高转为可缩放的画布，并压缩路径空白。
+- 请将渐变颜色直接写为 `<stop offset="0" stop-color="#245766"/>`。脚本、事件属性、外部图片、`foreignObject` 和 `feImage` 会被移除。`href` 和 `url()` 只允许引用文件内的 `#id`，样式中禁止 `@import`。
+- Forge 会把干净副本写进安装包，保留作者的源文件。打包结果的 `navIcon.changes` 列出改动，`navIcon.warnings` 给出深色配色及对比度提醒。每条提醒都有稳定的 `code` 和中文 `message`；对比度提醒还包含 `color`、`ratio`、`scheme` 和 `background`。按提示调整颜色，使图形与背景的对比度至少为 3:1，再预览两种主题。清洗后缺少图形、画布无效或仍超限时，请根据错误修改源文件后重试。
+- 安装或读取已安装的插件时，图标损坏或加载失败会回退到系统图标。导航图标不增加权限。

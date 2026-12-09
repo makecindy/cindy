@@ -8,7 +8,7 @@ export type { NavIconWarning } from './navIconWarnings.js';
 
 export const NAV_ICON_INPUT_BYTES = 64 * 1024;
 const namespace = 'http://www.w3.org/2000/svg';
-const graphics = new Set('path rect circle ellipse line polyline polygon text use'.split(' '));
+const graphics = new Set('path rect circle ellipse line polyline polygon text'.split(' '));
 const numberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 export type NavIconResult =
@@ -29,6 +29,32 @@ function unsafeCss(css: string): boolean {
   });
 }
 
+function containsGraphic(root: Element, elements: Element[]): boolean {
+  const byId = new Map<string, Element>();
+  for (const el of elements) {
+    const id = el.getAttribute('id');
+    if (id && !byId.has(id)) byId.set(id, el);
+  }
+  const pending = [root];
+  const seen = new Set<Element>();
+  while (pending.length) {
+    const el = pending.pop()!;
+    if (seen.has(el)) continue;
+    seen.add(el);
+    if (graphics.has(el.tagName)) return true;
+    if (el.tagName === 'use') {
+      const href = el.getAttribute('href') ?? el.getAttribute('xlink:href');
+      const target = href?.startsWith('#') ? byId.get(href.slice(1)) : undefined;
+      if (target) pending.push(target);
+    } else if (['svg', 'a', 'g', 'switch', 'symbol'].includes(el.tagName)) {
+      for (const node of Array.from(el.childNodes)) {
+        if (node.nodeType === 1 && node.nodeName !== 'symbol') pending.push(node as Element);
+      }
+    }
+  }
+  return false;
+}
+
 function normalizeDimensions(root: Element, changes: Set<string>): boolean {
   if (!root.hasAttribute('viewBox')) {
     const size = ['width', 'height'].map(key => root.getAttribute(key)?.trim().replace(/px$/i, '') ?? '');
@@ -47,7 +73,14 @@ function normalizeDimensions(root: Element, changes: Set<string>): boolean {
 function moveStopStyle(el: Element, changes: Set<string>) {
   const inline = el.getAttribute('style');
   if (!inline) return;
-  const declarations = postcss.parse(inline);
+  let declarations;
+  try {
+    declarations = postcss.parse(inline);
+  } catch {
+    el.removeAttribute('style');
+    changes.add('已移除无效的 <stop> 行内样式');
+    return;
+  }
   declarations.walkDecls(/^stop-(color|opacity)$/i, decl => {
     if (decl.important) return;
     el.setAttribute(decl.prop.toLowerCase(), decl.value);
@@ -57,6 +90,15 @@ function moveStopStyle(el: Element, changes: Set<string>) {
   const rest = declarations.toString().trim();
   if (rest) el.setAttribute('style', rest);
   else el.removeAttribute('style');
+}
+
+export function sanitizeNavIconFile(bytes: Uint8Array, file: string): NavIconResult {
+  if (bytes.byteLength > NAV_ICON_INPUT_BYTES) return { ok: false, code: 'NAV_ICON_INPUT_TOO_LARGE', reason: 'SVG 源文件超过 64 KiB，请先精简文件' };
+  try {
+    return sanitizeNavIcon(new TextDecoder('utf-8', { fatal: true }).decode(bytes), file);
+  } catch {
+    return { ok: false, code: 'NAV_ICON_MALFORMED', reason: '请将 SVG 保存为 UTF-8 编码' };
+  }
 }
 
 export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIconResult {
@@ -76,7 +118,7 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
         if (attr.name === 'xmlns:xlink' && attr.value === 'http://www.w3.org/1999/xlink') continue;
         const allowedNamespace = !attr.namespaceURI ||
           (attr.name === 'xlink:href' && attr.namespaceURI === 'http://www.w3.org/1999/xlink') ||
-          (attr.prefix === 'NAV_ICON_MALFORMED' && attr.namespaceURI === 'http://www.w3.org/XML/1998/namespace');
+          (attr.prefix === 'xml' && attr.namespaceURI === 'http://www.w3.org/XML/1998/namespace');
         if (!allowedNamespace || !svgAttributes.has(name) || /^(?:xlink:)?href$/.test(name) && !/^#[^\s]+$/.test(attr.value) || unsafeCss(attr.value)) {
           el.removeAttributeNode(attr);
           changes.add('已移除属性 ' + attr.name);
@@ -108,7 +150,7 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
     };
     visit(root, false);
     if (!normalizeDimensions(root, changes)) return { ok: false, code: 'NAV_ICON_INVALID_VIEWBOX', reason: '请提供有效的 viewBox，或正数宽高' };
-    if (!elements.some(el => graphics.has(el.tagName))) return { ok: false, code: 'NAV_ICON_NO_GRAPHICS', reason: '清洗后没有图形，请添加路径或形状' };
+    if (!containsGraphic(root, elements)) return { ok: false, code: 'NAV_ICON_NO_GRAPHICS', reason: '清洗后没有图形，请添加路径或形状' };
     const serializer = new XMLSerializer();
     const oversize = { ok: false, code: 'NAV_ICON_TOO_LARGE', reason: '清洗后的 SVG 仍超过 6144 字节，请精简路径' } as const;
     if (Buffer.byteLength(serializer.serializeToString(root)) > 6144) return oversize;

@@ -21,7 +21,7 @@ export {
 import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
-import { isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
+import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -1063,6 +1063,7 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
 }
 
 export interface InstalledGhost {
+  navIconDataUrl?: string;
   defaultSidebarPlacement?: 'top';
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
   publishingSource?:
@@ -3767,7 +3768,7 @@ function validateGhostManifestInput(
     }
     mainView = {
       ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'navIcon', 'open', 'side', 'multiple']),
-      ...(isSafeGhostRelativePath(raw.mainView.navIcon) && /\.svg$/i.test(raw.mainView.navIcon) ? { navIcon: raw.mainView.navIcon } : {}),
+      ...(isGhostNavIconPath(raw.mainView.navIcon) ? { navIcon: raw.mainView.navIcon } : {}),
       ...(typeof raw.mainView.preferredIcon === 'string' ? { preferredIcon: raw.mainView.preferredIcon } : {}),
       ...(raw.mainView.title !== undefined ? { title: raw.mainView.title } : {}),
       ...(raw.mainView.icon !== undefined ? { icon: raw.mainView.icon as GhostMainViewIcon } : {}),

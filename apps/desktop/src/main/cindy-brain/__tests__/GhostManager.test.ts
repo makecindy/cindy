@@ -753,6 +753,27 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     expect(result).not.toHaveProperty('ghost.companionsCapabilityApproved');
   });
 
+  it('keeps approval when a navigation SVG is added and falls back after file damage', async () => {
+    const mainView = { html: 'view.html', icon: 'globe' };
+    const manifest = { ...goodManifest(), slots: ['tool', 'main-view'], mainView };
+    const files = { 'main.js': '', 'view.html': '' };
+    await manager.install(await makeCindy('original.cindy', manifest, files));
+    const [original] = manager.list();
+    const source = '<svg width="8" height="8"><metadata>export</metadata><circle r="3"/></svg>';
+    const update = await makeCindy('update.cindy', { ...manifest, version: '1.0.1', mainView: { ...mainView, navIcon: 'nav.svg' } },
+      { ...files, 'nav.svg': source });
+    const updated = await manager.update(update, { expectedInstalledApproval: ghostInstallApprovalToken(original.approval) });
+    if (!('ghost' in updated)) throw new Error(JSON.stringify(updated));
+    const [ghost] = manager.list();
+    expect(ghost.approval.state).toBe('approved');
+    expect(Buffer.from(ghost.navIconDataUrl!.split(',')[1], 'base64').toString()).not.toContain('metadata');
+    const svgFile = path.join(ghost.dir, 'nav.svg');
+    expect(fs.readFileSync(svgFile, 'utf8')).toBe(source);
+    fs.writeFileSync(svgFile, '<svg/>');
+    expect(manager.list()[0]).not.toHaveProperty('navIconDataUrl');
+    expect(manager.list()[0].approval.state).toBe('approved');
+  });
+
   it('enables installed Host tool declarations through update and reinstall without group grants', async () => {
     const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { hostTools: ['history', 'control'] } };
     const pkg = await makeCindy('host-tools.cindy', manifest, { 'main.js': '// plugin' });

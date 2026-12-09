@@ -74,5 +74,15 @@
       "stop-color=\"#767676\"",
       "url(#g)"
     ]
+  },
+  "use.svg": {
+    "ok": true,
+    "contains": [
+      "href=\"#dot\""
+    ]
+  },
+  "missing-use.svg": {
+    "ok": false,
+    "code": "NAV_ICON_NO_GRAPHICS"
   }
 }
