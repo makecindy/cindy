@@ -6343,7 +6343,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
   return { release: lease.release, selection: lease.selection };
 }
 
-async function pinRoutedLocalSource(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
+async function pinRoutedLocalAccount(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
   if (accountId) {
     if (pluginEngineKeyFromProviderId(providerId)) {
       await bindSessionPluginEngineAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
@@ -6351,7 +6351,16 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
     }
   }
+}
+
+async function releaseRoutedLocalProviderGroup(sessionId: string, providerId: string): Promise<void> {
+  if (readProviderGroupBinding(sessionId)) await writeProviderGroupBinding(sessionId, null).catch(() => undefined);
   if (readProviderGroup(providerId)) await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
+}
+
+async function pinRoutedLocalSource(sessionId: string, providerId: string, accountId: string | undefined, replace = false): Promise<void> {
+  await pinRoutedLocalAccount(sessionId, providerId, accountId, replace);
+  await releaseRoutedLocalProviderGroup(sessionId, providerId);
 }
 
 function routedLocalAccountStep(
@@ -12717,10 +12726,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     relocateNativeHistory: createNativeHistoryRelocator(app.getPath('userData'), remoteBackgroundInvoke),
     resolveProviderGroupTarget: (sessionId, target) =>
       providerGroupService ? providerGroupService.resolveSwitchTarget(sessionId, target) : Promise.resolve(null),
-    clearProviderGroupBinding: async (sessionId) => {
-      if (readProviderGroupBinding(sessionId)) {
-        await writeProviderGroupBinding(sessionId, null);
+    clearProviderGroupBinding: async (sessionId, options) => {
+      const binding = readProviderGroupBinding(sessionId);
+      if (!binding) return;
+      const keep = options?.keepLocalBinding;
+      if (
+        keep
+        && binding.memberKey === 'local'
+        && binding.providerId === keep.providerId
+        && (binding.groupDeviceId ?? null) === keep.agentDeviceId
+      ) {
+        return;
       }
+      await writeProviderGroupBinding(sessionId, null);
     },
     withSessionLock: withSendToSessionLock,
     canSwitchCompletedAutomationSession: async (sessionId, returningToBuiltin) => {
@@ -20265,7 +20283,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true, commitLocalRoute),
             } : {}),
           }),
-        pinLocalSource: (sid, { providerId, accountId }) => pinRoutedLocalSource(sid, providerId, accountId),
+        pinLocalSource: (sid, { providerId, accountId }) => pinRoutedLocalAccount(sid, providerId, accountId),
+        releaseLocalProviderGroup: releaseRoutedLocalProviderGroup,
         writeSwitchNote: async (sid, note, clientId) => {
           await createDbMessage(sid, {
             clientId,
