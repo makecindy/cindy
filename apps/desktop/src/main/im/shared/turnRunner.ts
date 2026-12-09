@@ -2032,7 +2032,7 @@ export function createTurnRunner(
       releaseTurnInteractionRoute(item.turn, 'overload_retry');
       item.turn.releaseHeadlessSetupTurn?.();
       item.turn.releaseHeadlessSetupTurn = null;
-      showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(
+      updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(
         decision.turnPolicyUnsupported ? undefined : fallbackResult.sourceSwitch, decision.cause,
       ));
       const idx = state.queue.indexOf(item.turn);
@@ -2490,7 +2490,9 @@ export function createTurnRunner(
           fromStartupFailure: true,
         });
         if (decision.action !== 'switch-model-group') return false;
-        showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
+        if (!item.turn.preWireSourceSwitchNotice) {
+          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
+        }
         return switchBeforeDispatch(decision);
       };
       if (!outcome.dispatched) {
@@ -2696,7 +2698,9 @@ export function createTurnRunner(
             })
           : { action: 'stop' as const };
         if (decision.action === 'switch-model-group' && deps.tryModelGroupOverloadFallback) {
-          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
+          if (!item.turn.preWireSourceSwitchNotice) {
+            showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
+          }
           if (await switchBeforeDispatch(decision)) {
             return await dispatchQueuedSend(state, userId, item);
           }
@@ -3829,6 +3833,14 @@ export function createTurnRunner(
     void ensureStreamingHandle(turn).then((h) => {
       if (!turn.done) replaceTurnStream(h, turn);
     });
+  }
+
+  function updateStartupSourceSwitchNotice(turn: TurnState, notice: string): void {
+    if (turn.preWireSourceSwitchNotice) {
+      turn.preWireSourceSwitchNotice = notice;
+    } else {
+      showRecoveryNotice(turn, notice);
+    }
   }
 
   function flushPreWireSourceSwitchNotice(turn: TurnState): void {
