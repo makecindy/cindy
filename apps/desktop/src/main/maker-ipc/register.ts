@@ -12168,11 +12168,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ) {
         deferPendingApply = true;
       }
+      const pendingBeforeApply = agentSwitchPending.get(sessionId);
       if (!deferPendingApply) {
         await applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, {
           bootstrapAfterSwitch: true,
           signal,
         });
+      }
+      // A Cindy Auto provider relocation is temporary. When this ordinary send
+      // consumed that intent, retry the owner baseline now that the pending
+      // route no longer makes the scope busy. If the saved owner route is
+      // unavailable, reject this send instead of silently using automation's
+      // Auto route. Scheduled sends keep the relocation for their own turn.
+      if (
+        !selection && !scheduledModelOverride &&
+        pendingBeforeApply?.cindyAutoRelocation !== undefined &&
+        !agentSwitchPending.get(sessionId)
+      ) {
+        await scheduledModelScope.restore(sessionId);
       }
       // 预算对账的重放：回合中登记的预算重建意图可能被「重选当前模型」清掉，而预算
       // 变更通知只来一次 —— 不在这里补一次，活实例会一直按旧窗口跑（Greptile P1）。
