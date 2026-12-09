@@ -51,26 +51,40 @@ export interface PlanCleanupPorts {
   cancel(sourceId: string, beforeDispatch: () => void): Promise<void>;
 }
 
-function capturePlanSource(ports: PlanCleanupPorts, admitted: () => boolean, planId: string, sourceId: string) {
+const claimedCancellations = new WeakSet<object>();
+
+function capturePlanSource(ports: PlanCleanupPorts, admitted: () => boolean, planId: string) {
   const room = ports.room();
   const source = room?.active;
-  if (!room || !source || source.planId !== planId || source.sourceId !== sourceId) return;
-  const controller = source.controller;
+  if (!room || !source || source.planId !== planId) return;
+  const { sourceId, controller } = source;
   const entries = room.cancellations;
   const entry = entries.get(sourceId);
   const current = () => admitted() && ports.current() && ports.room() === room && room.active === source
     && source.planId === planId && source.sourceId === sourceId && source.controller === controller;
   const entryCurrent = () => current() && room.cancellations === entries && entries.get(sourceId) === entry;
-  return async () => {
-    if (!current()) return;
+  return async (confirmedSourceId: string) => {
+    if (confirmedSourceId !== sourceId || !entryCurrent()) return;
+    if (entry && claimedCancellations.has(entry)) return;
+    if (entry) claimedCancellations.add(entry);
     controller.abort();
-    if (entry && entryCurrent()) {
-      await ports.cancel(sourceId, () => {
-        if (!entryCurrent()) throw new Error('STALE_SOURCE');
-      });
-      if (entryCurrent()) entries.delete(sourceId);
+    if (entry) {
+      let dispatched = false;
+      try {
+        if (!entryCurrent()) return;
+        await ports.cancel(sourceId, () => {
+          if (!entryCurrent() || dispatched) throw new Error('STALE_SOURCE');
+          dispatched = true;
+        });
+      } finally {
+        if (!dispatched) claimedCancellations.delete(entry);
+      }
+      if (!dispatched) return;
     }
-    if (current()) room.active = undefined;
+    if (entryCurrent()) {
+      if (entry) entries.delete(sourceId);
+      room.active = undefined;
+    }
   };
 }
 
@@ -115,14 +129,14 @@ export function createPlanCommandGate(expected: Readonly<Record<Channel, string>
     const admitted = () => connection === c && c.ready && c.current() && scope.writable();
     const check = () => { if (!admitted()) throw new Error('PRECONDITION_FAILED'); };
     check();
+    const cleanup = capturePlanSource(ports.cleanup(groupId), admitted, planId);
     const plan = await ports.read(groupId, planId);
     check();
     if (!plan || plan.id !== planId) throw new Error('PLAN_CLOSED');
     if (plan.revision !== expectedRevision) throw new Error('REVISION_CONFLICT');
+    const confirmedSourceId = plan.source_message_id;
     const actor = await ports.authorize(command, plan);
     check();
-    const source = ports.cleanup(groupId);
-    const cleanup = capturePlanSource(source, admitted, planId, plan.source_message_id);
     const action = command.action === 'dismiss' && plan.status === 'waiting' ? 'stop' : command.action;
     const body: WriteBody = { operationId, expectedRevision, action };
     if ('position' in command) body.position = command.position;
@@ -141,7 +155,11 @@ export function createPlanCommandGate(expected: Readonly<Record<Channel, string>
     }
     if (!dispatched) throw new Error('Plan transport returned before dispatch');
     if (admitted() && cleanup) {
-      try { await cleanup(); } catch (error) { ports.cleanupFailed(error); }
+      try {
+        await cleanup(confirmedSourceId);
+      } catch (error) {
+        void Promise.resolve().then(() => ports.cleanupFailed(error)).catch(() => {});
+      }
     }
     return { operationId, status: 'committed' };
   }
@@ -164,10 +182,13 @@ export function createPlanCommandGate(expected: Readonly<Record<Channel, string>
       const key = 'position' in command ? 'edit' : command.action;
       if (planChannels[key] !== channel) throw new Error('INVALID_PARAMS');
       const c = connection;
-      if (!c || command.attachment !== c.ticket) return unknown(command.operationId);
+      const scope = ports.captureScope(command.groupId);
+      if (!c || command.attachment !== c.ticket) {
+        if (!scope.canDeliver()) throw new Error('OWNER_CHANGED');
+        return unknown(command.operationId);
+      }
       if (!c.current()) throw new Error('PRECONDITION_FAILED');
       if (!c.ready) throw new Error('UNSUPPORTED_CAPABILITY');
-      const scope = ports.captureScope(command.groupId);
       if (!scope.writable()) throw new Error('PRECONDITION_FAILED');
       const signature = JSON.stringify(command);
       const known = c.attempts.get(command.operationId);

@@ -182,15 +182,20 @@ test('only the confirmed source is cleaned, without consuming a later cancellati
     const other = source(randomUUID());
     const next = {};
     const room = f.state.planning;
-    if (replacement === 'already changed') room.active = other;
+    if (replacement === 'already changed') {
+      room.active = other;
+      room.cancellations.set(other.sourceId, next);
+    }
     f.ports.cleanup = () => ({
       room: () => room, current: () => true,
       cancel: async (id, check) => {
         check();
         assert.equal(f.state.accepted.length, 1);
         f.state.cancelled.push(id);
-        entered.release();
-        await resume.opened;
+        if (replacement !== 'already changed') {
+          entered.release();
+          await resume.opened;
+        }
       },
     });
     const command = f.click({ action: 'start' });
@@ -205,14 +210,92 @@ test('only the confirmed source is cleaned, without consuming a later cancellati
       resume.release();
     }
     assert.equal((await result).status, 'committed');
+    assert.deepEqual(f.state.cancelled, replacement === 'already changed' ? [] : [sourceId]);
     assert.equal(f.original.controller.signal.aborted, replacement !== 'already changed');
     assert.equal(other.controller.signal.aborted, false);
-    assert.deepEqual(f.state.cancelled, replacement === 'already changed' ? [] : [sourceId]);
     if (replacement === 'none') assert.equal(room.cancellations.size, 0);
     if (replacement === 'same key in flight') assert.equal(room.cancellations.get(sourceId), next);
     if (replacement.includes('source') || replacement === 'already changed') assert.equal(room.active, other);
     if (replacement === 'new source in flight') assert.equal(room.cancellations.get(other.sourceId), next);
   }
+});
+
+test('an edit cleans only the planner and entry observed before the read and authorization', { timeout: 5000 }, async () => {
+  for (const boundary of ['authorize', 'read'] as const) {
+    for (const change of ['none', 'rebuild', 'controller', 'entry']) {
+      const f = fixture();
+      f.enable();
+      const entered = latch(), release = latch();
+      const pause = async () => { entered.release(); await release.opened; };
+      if (boundary === 'read') {
+        const read = f.ports.read;
+        f.ports.read = async (...args) => { const plan = await read(...args); await pause(); return plan; };
+      } else {
+        const authorize = f.ports.authorize;
+        f.ports.authorize = async (...args) => { await pause(); return authorize(...args); };
+      }
+      const a = f.click({ action: 'remove', position: 0 });
+      const pending = f.gate.invoke(planChannels.edit, a);
+      await entered.opened;
+      const room = f.state.planning;
+      const original = f.original.controller;
+      if (change === 'rebuild') room.active = source();
+      if (change === 'controller') f.original.controller = new AbortController();
+      if (change === 'rebuild' || change === 'entry') room.cancellations.set(sourceId, {});
+      const planner = room.active!, entry = room.cancellations.get(sourceId);
+      release.release();
+      assert.deepEqual(await pending, { operationId: a.operationId, status: 'committed' });
+      assert.deepEqual(f.state.accepted, [a.operationId]);
+      assert.deepEqual(f.state.cancelled, change === 'none' ? [sourceId] : [], boundary + '/' + change);
+      assert.equal(original.signal.aborted, change === 'none');
+      assert.equal(planner.controller.signal.aborted, change === 'none');
+      assert.equal(room.active, change === 'none' ? undefined : planner);
+      assert.equal(room.cancellations.get(sourceId), change === 'none' ? undefined : entry);
+    }
+  }
+});
+
+test('two accepted revisions claim a cancellation once per original entry', { timeout: 5000 }, async () => {
+  for (const replace of [false, true]) {
+    const f = fixture();
+    f.enable();
+    const room = f.state.planning;
+    const firstCancel = latch(), settle = latch();
+    f.ports.cleanup = () => ({
+      room: () => room, current: () => true,
+      cancel: async (id, check) => {
+        check();
+        f.state.cancelled.push(id);
+        if (f.state.cancelled.length === 1) { firstCancel.release(); await settle.opened; }
+      },
+    });
+    const a = f.click({ action: 'remove', position: 0 });
+    const first = f.gate.invoke(planChannels.edit, a);
+    await firstCancel.opened;
+    if (replace) { room.active = source(); room.cancellations.set(sourceId, {}); }
+    const b = capturePlanCard(f.ticket, { groupId, planId, revision: 2 }, { action: 'remove', position: 1 })();
+    try {
+      assert.deepEqual(await f.gate.invoke(planChannels.edit, b), { operationId: b.operationId, status: 'committed' });
+      assert.deepEqual(f.state.accepted, [a.operationId, b.operationId]);
+      assert.deepEqual(f.state.cancelled, replace ? [sourceId, sourceId] : [sourceId]);
+    } finally { settle.release(); }
+    assert.deepEqual(await first, { operationId: a.operationId, status: 'committed' });
+    assert.equal(room.cancellations.size, 0);
+    assert.equal(room.active, undefined);
+  }
+});
+
+test('old ticket verification respects delivery authority without requiring a new write', async () => {
+  const f = fixture();
+  const a = f.click({ action: 'start' });
+  f.gate.attach('H1');
+  let allowed = false;
+  f.ports.captureScope = () => ({ writable: () => false, canDeliver: () => allowed });
+  await assert.rejects(f.gate.invoke(planChannels.start, a), /OWNER_CHANGED/);
+  allowed = true;
+  assert.deepEqual(await f.gate.invoke(planChannels.start, a), { operationId: a.operationId, status: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.reads, 0);
+  assert.equal(f.state.sent.length, 0);
 });
 
 test('identical snapshots after restart cannot attribute a missing receipt to A', async () => {
@@ -308,6 +391,7 @@ test('an accepted edit keeps its receipt if original source cleanup fails', asyn
     room: () => f.state.planning, current: () => true,
     cancel: async () => { throw new Error('cancel unavailable'); },
   });
+  f.ports.cleanupFailed = error => { f.state.cleanupErrors.push(error); throw new Error('diagnostics unavailable'); };
   const command = f.click({ action: 'remove', position: 0 });
   for (let i = 0; i < 2; i++) assert.equal((await f.gate.invoke(planChannels.edit, command)).status, 'committed');
   assert.equal(f.state.cleanupErrors.length, 1);
