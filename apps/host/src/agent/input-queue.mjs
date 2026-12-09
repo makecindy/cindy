@@ -35,7 +35,8 @@ import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorke
 import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
-import { readQueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, readQueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
@@ -67,6 +68,12 @@ export function holdTaskForProfile(coordinator, id) {
 }
 const errorText = error => error instanceof Error ? error.message : String(error);
 const NEEDS_ARCHIVE_RESTORE_LOCK = Symbol('needs archive restore lock');
+
+function canSteerStoredRow(row) {
+  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope) return false;
+  if (row.origin?.kind !== 'orca' && row.sourcePlugin?.pluginId) return false;
+  return !row.text.startsWith(UI_ACTION_TRIGGER_PREFIX) && !isHiddenPendingQueueClientId(row.clientId);
+}
 
 function supportsInputDelivery(stored) {
   if (!stored) return false;
@@ -1433,8 +1440,13 @@ export function createInputQueue(deps) {
         });
       }),
       clearError: id => command(id, () => coordinator.clearError(id)),
-      steer(id, item, control) {
+      steer(id, item, control, options) {
         assertLearnRevisionAvailable(id);
+        const expectedClearBoundary = readExpectedClearBoundary(options);
+        const steerOptions = {
+          ...(options?.removeFromQueue === true ? { removeFromQueue: true } : {}),
+          ...(options?.touchUserSend === true ? { touchUserSend: true } : {}),
+        };
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           assertLearnRevisionAvailable(id);
@@ -1442,23 +1454,40 @@ export function createInputQueue(deps) {
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
+          assertExpectedClearBoundary(id, expectedClearBoundary);
           const stored = await deps.readSession(id);
           if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
-          const prepared = await prepareAttachments(id, composeInput(item, stored, control?.handoff), admission);
+          const composed = composeInput(item, stored, control?.handoff);
+          const storedRow = () => coordinator.getQueueControlSnapshot(id).pendingQueue.find(row => row.clientId === item.clientId);
+          const missingRowDelivered = async () => coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)
+            || (await deps.getPersistedClientIds?.(id, [item.clientId]))?.has(item.clientId) === true;
+          const steersStoredRow = steerOptions.removeFromQueue === true;
+          const row = steersStoredRow ? storedRow() : undefined;
+          const rowSteerable = () => storedRow() === row && !coordinator.getProjection(id).queueEditLocks.includes(item.clientId);
+          if (steersStoredRow) {
+            if (!row) return missingRowDelivered();
+            if (!canSteerStoredRow(row) || !rowSteerable()) return false;
+            await coordinatorDeps.assertQueuedOrcaAuthority(id, row);
+            assertCurrent();
+            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+            if (row.origin?.kind === 'orca') steerOptions.beforeMutation = () => coordinatorDeps.assertQueuedOrcaAuthority(id, row);
+          }
+          const prepared = steersStoredRow ? { item: composed, ownerId: null } : await prepareAttachments(id, composed, admission);
           if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
-          const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
+          const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, row ?? prepared.item);
           const previous = prepared.ownerId
             ? attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId) : null;
           let accepted = false;
           try {
             await control?.beforeMutation?.();
+            if (steersStoredRow && !rowSteerable()) return storedRow() ? false : await missingRowDelivered();
             accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
               expectedTurnSession: control.expectedTurn.session,
               expectedTurnGeneration: control.expectedTurn.turnGeneration,
               beforeMutation: control.beforeMutation,
               touchUserSend: true,
               fallbackToTurn: false,
-            } : undefined);
+            } : Object.keys(steerOptions).length > 0 ? steerOptions : undefined);
             if (accepted) {
               await flushed(id);
               await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);

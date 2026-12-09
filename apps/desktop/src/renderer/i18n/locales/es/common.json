@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Cambiar a {{label}} y continuar",
+    "pluginSwitchUnavailable": "Este ordenador ya no está disponible. Inténtalo de nuevo.",
     "management": {
       "note": "Gestionando el grupo de equipos en {{device}}. Los cambios se guardan en esa computadora; mantenla en línea.",
       "unsupported": "La versión de Cindy en la computadora que tiene este grupo aún no admite la administración remota. Actualiza primero Cindy en esa computadora."
@@ -3286,8 +3288,8 @@
       },
       "social": {
         "title": "Conéctate con Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Únete a la comunidad",
+        "officialGroupLabel": "Comunidad de Cindy",
+        "officialGroupDescription": "Únete al grupo oficial en Cindy",
         "xLabel": "X",
         "xDescription": "Seguir actualizaciones",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -13071,7 +13073,11 @@
       "collapseAllAria": "Contraer todos los archivos",
       "fileCount_many": "{{count}} archivos",
       "unmodifiedLines_many": "{{count}} líneas sin cambios",
-      "touchCountAria_many": "Editado {{count}} veces"
+      "touchCountAria_many": "Editado {{count}} veces",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "Aún no se ha confirmado la huella digital de este servidor. Conéctate una vez desde Conexión remota en Configuración y confirma la huella digital; después vuelve aquí para revisar los cambios.",
+        "SSH_PASSPHRASE_REQUIRED": "La clave de este servidor necesita su frase de contraseña. Conéctate una vez desde Conexión remota en Configuración y escribe la frase de contraseña; después vuelve aquí para revisar los cambios."
+      }
     },
     "subagents": {
       "running": "En ejecución",

@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Passer à {{label}} et continuer",
+    "pluginSwitchUnavailable": "Cet ordinateur n’est plus disponible. Réessaie.",
     "management": {
       "note": "Gestion du groupe d'ordinateurs sur {{device}}. Les modifications sont enregistrées sur cet ordinateur ; gardez-le en ligne.",
       "unsupported": "La version de Cindy sur l'ordinateur qui héberge ce groupe ne prend pas encore en charge la gestion à distance. Mettez d'abord à jour Cindy sur cet ordinateur."
@@ -3286,8 +3288,8 @@
       },
       "social": {
         "title": "Suivre Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Rejoindre la communauté",
+        "officialGroupLabel": "Communauté Cindy",
+        "officialGroupDescription": "Rejoindre le groupe officiel dans Cindy",
         "xLabel": "X",
         "xDescription": "Suivre l'actualité",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -13071,7 +13073,11 @@
       "collapseAllAria": "Réduire tous les fichiers",
       "fileCount_many": "{{count}} de fichiers",
       "unmodifiedLines_many": "{{count}} de lignes non modifiées",
-      "touchCountAria_many": "Modifié {{count}} fois"
+      "touchCountAria_many": "Modifié {{count}} fois",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "L’empreinte de ce serveur n’a pas encore été confirmée. Connectez-vous une fois depuis Connexion à distance dans les paramètres et confirmez l’empreinte, puis revenez ici pour consulter les modifications.",
+        "SSH_PASSPHRASE_REQUIRED": "La clé de ce serveur nécessite sa phrase secrète. Connectez-vous une fois depuis Connexion à distance dans les paramètres et saisissez la phrase secrète, puis revenez ici pour consulter les modifications."
+      }
     },
     "subagents": {
       "running": "En cours",
