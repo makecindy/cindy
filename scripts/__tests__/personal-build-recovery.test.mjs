@@ -41,6 +41,89 @@ test('retention inventory protects recovery versions and never deletes data', as
   assert.equal(retentionPlan(c).entries.every(e=>e.keep),true);
 });
 
+test('guarded prune supports standalone configs and removes only clean detached obsolete builds', async t => {
+  const { retentionConfig, prunePersonalBuilds } = await import('../personal-build/retention.mjs');
+  const f = fixture(t);
+  const repo = path.join(f.dir, 'source');
+  const state = path.join(f.dir, 'state');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(state, { recursive: true });
+  const git = (args, cwd = repo) => spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(git(['init', '-b', 'main']).status, 0);
+  assert.equal(git(['config', 'user.email', 'test@example.invalid']).status, 0);
+  assert.equal(git(['config', 'user.name', 'Test']).status, 0);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
+  assert.equal(git(['add', 'README.md']).status, 0);
+  assert.equal(git(['commit', '-m', 'init']).status, 0);
+
+  const cfgPath = path.join(state, 'config.json');
+  durableWrite(cfgPath, {
+    version: 1, name: 'personal', region: 'global',
+    app: { checkout: repo, repository: 'makecindy/cindy', exclude: [] },
+    localPlugins: {},
+  });
+
+  const makeBuild = (dirName, createdAt, opts = {}) => {
+    const dir = path.join(state, dirName);
+    const appDir = path.join(dir, 'app');
+    fs.mkdirSync(dir, { recursive: true });
+    if (opts.branch) {
+      assert.equal(git(['worktree', 'add', '-b', opts.branch, appDir, 'HEAD']).status, 0);
+    } else {
+      assert.equal(git(['worktree', 'add', '--detach', appDir, 'HEAD']).status, 0);
+    }
+    if (opts.trackedDirty) fs.writeFileSync(path.join(appDir, 'README.md'), 'edited\n');
+    if (opts.untrackedArtifact) fs.writeFileSync(path.join(appDir, 'personal-native.json'), '{}\n');
+    durableWrite(path.join(dir, 'report.json'), {
+      version: 1, name: 'personal', region: 'global', state: 'checked', createdAt, directory: appDir,
+    });
+    fs.writeFileSync(`${dir}.config.json`, '{}\n');
+    fs.writeFileSync(`${dir}.prepare.log`, 'ok\n');
+    return { dir, appDir };
+  };
+
+  const launcherTarget = makeBuild('v1', '2026-01-01T00:00:00Z');
+  const liveBuild = makeBuild('v2', '2026-01-02T00:00:00Z');
+  const cleanOld = makeBuild('v20', '2026-01-03T00:00:00Z', { untrackedArtifact: true });
+  const dirtyOld = makeBuild('v3', '2026-01-04T00:00:00Z', { trackedDirty: true });
+  const branchOld = makeBuild('v4', '2026-01-05T00:00:00Z', { branch: 'feat/keep-me' });
+  const latestA = makeBuild('v5', '2026-01-06T00:00:00Z');
+  const latestB = makeBuild('v6', '2026-01-07T00:00:00Z');
+  const unrecognized = path.join(state, 'manual-folder');
+  fs.mkdirSync(unrecognized, { recursive: true });
+  fs.writeFileSync(path.join(state, 'launch.command'), `#!/bin/zsh\ncd "${launcherTarget.appDir}"\n`);
+
+  const cfg = await retentionConfig(cfgPath);
+  assert.equal(cfg.standalone, true);
+  assert.equal(path.resolve(cfg.runtime.stateDir), path.resolve(state));
+
+  const liveList = () => [`/usr/bin/node ${liveBuild.appDir}/scripts/dev.mjs`];
+  const dry = prunePersonalBuilds(cfg, { apply: false, listProcesses: liveList });
+  assert.equal(dry.dryRun, true);
+  assert.deepEqual(dry.removed.map(r => path.basename(r.directory)), ['v20']);
+  assert.equal(fs.existsSync(cleanOld.dir), true);
+
+  const failedScan = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => { throw new Error('ps unavailable'); } });
+  assert.equal(failedScan.removed.length, 0);
+  assert.equal(fs.existsSync(cleanOld.dir), true);
+
+  const applied = prunePersonalBuilds(cfg, { apply: true, listProcesses: liveList });
+  assert.equal(applied.dryRun, false);
+  assert.deepEqual(applied.removed.map(r => path.basename(r.directory)), ['v20']);
+  assert.equal(fs.existsSync(cleanOld.dir), false);
+  assert.equal(fs.existsSync(`${cleanOld.dir}.config.json`), false);
+  assert.equal(fs.existsSync(`${cleanOld.dir}.prepare.log`), false);
+  for (const preserved of [launcherTarget.dir, liveBuild.dir, dirtyOld.dir, branchOld.dir, latestA.dir, latestB.dir, unrecognized]) {
+    assert.equal(fs.existsSync(preserved), true, preserved);
+  }
+  const skippedReasons = new Map(applied.skipped.map(s => [path.basename(s.directory), s.reason]));
+  assert.equal(skippedReasons.get('v2'), 'referenced by live process');
+  assert.equal(skippedReasons.get('v3'), 'worktree has tracked changes');
+  assert.equal(skippedReasons.get('v4'), 'branch worktree is not detached');
+  const wtList = git(['worktree', 'list', '--porcelain']).stdout;
+  assert.equal(wtList.includes(path.basename(cleanOld.dir)), false);
+});
+
 test('full handoff retains its lock through install and probation, and distinguishes recovery from promotion', async t => {
   const {prepareRuntime} = await import('../personal-build/runtime-store.mjs');
   const {installFixedRuntime,verifyInstalledRuntime} = await import('../personal-build/fixed-install.mjs');
