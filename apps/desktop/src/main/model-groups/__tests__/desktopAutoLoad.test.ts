@@ -1337,7 +1337,8 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
         quota: usedPercent === null ? null : { usedPercent },
       });
       const start = createModelGroupSessionStart({ resolve: resolver.resolve, commit: resolver.commit, bind: vi.fn(), writeNote: vi.fn(), t: key => key,
-        locale: () => 'en', locationName: id => id, now: () => now, createToken: () => 'qa' });
+        locale: () => 'en', locationName: id => id, now: () => now, createToken: () => 'qa',
+        readBoundAccount: () => undefined, sourceNameFor: () => undefined });
       const prepared = await start.prepare(selection.id, { keptModelName: 'fallback', throwOnResolveError: true });
       expect(prepared?.route).toMatchObject(expected);
       start.attach('qa-task', prepared!.token);
