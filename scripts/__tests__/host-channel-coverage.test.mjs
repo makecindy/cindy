@@ -6,9 +6,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 import {
-  HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, SYNC_LOCAL_DOMAINS,
+  HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
   checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
-  moduleGroup, owningFile, rankUsage, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
+  moduleGroup, owningFile, rankUsage, readContract, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
 } from '../host-channel-coverage.mjs';
 
 const main = (file) => `apps/desktop/src/main/${file}`;
@@ -320,6 +320,78 @@ test('every Host IPC registry entry resolves to a literal channel the contract c
   assert.ok(values.includes('invoke:ghosts:workdir-prefs'));
   assert.ok(values.includes('event:ghosts:session-focused'));
   assert.ok(!values.includes('invoke:ghosts:session-focused'));
+});
+
+test('counts exactly the plugin sync mirrors whose Host reads and writers are all in the real contract', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const contractFile = path.join(root, 'packages/maker-shared/src/hostChannelContract.ts');
+  const dir = path.join(root, HOST_IPC_ENTRIES_PREFIX);
+  const registryFiles = fs.readdirSync(dir).filter((name) => name.endsWith('.ts')).map((name) => path.join(dir, name));
+  const mirrorsFile = path.join(root, 'apps/desktop/src/main', HOST_GHOST_MIRRORS_FILE);
+  const program = ts.createProgram([contractFile, ...registryFiles, mirrorsFile],
+    { noResolve: true, lib: ['lib.es2022.d.ts'], types: [], target: ts.ScriptTarget.ESNext });
+  const checker = program.getTypeChecker();
+  const { constValues } = createConstResolver(checker);
+  const contract = new Set([
+    ...collectContractChannels(program.getSourceFile(contractFile), 'desktopChannel', constValues).values,
+    ...registryFiles.flatMap((file) => collectContractChannels(program.getSourceFile(file), 'channel', constValues).values),
+  ]);
+  const { values, unresolved } = hostGhostMirrorChannels(program.getSourceFile(mirrorsFile), checker, contract);
+  assert.deepEqual(unresolved, []);
+  assert.deepEqual(values.sort(), [
+    'sync:ghosts:errand-prefs', 'sync:ghosts:recent-usage', 'sync:ghosts:recommendations', 'sync:ghosts:workdir-prefs',
+  ]);
+  for (const channel of ['ghosts:unread', 'ghosts:builtin-status']) {
+    assert.equal(owner({ channel, sync: true, file: main('cindy-brain/index.ts') }, new Set([...contract, ...values])), 'S:mirror');
+  }
+});
+
+test('the generated contract counts the Host-served plugin mirrors and leaves the roster-gated ones out', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const mainDir = path.join(root, 'apps/desktop/src/main');
+  const dir = path.join(root, HOST_IPC_ENTRIES_PREFIX);
+  const files = [
+    path.join(root, 'packages/maker-shared/src/hostChannelContract.ts'),
+    ...['host-delegation.ts', 'bootstrap-electron.ts', HOST_GHOST_MIRRORS_FILE].map((name) => path.join(mainDir, name)),
+    ...fs.readdirSync(dir).filter((name) => name.endsWith('.ts')).map((name) => path.join(dir, name)),
+  ];
+  const program = ts.createProgram(files, { noResolve: true, lib: ['lib.es2022.d.ts'], types: [], target: ts.ScriptTarget.ESNext });
+  const checker = program.getTypeChecker();
+  const contract = readContract(program, checker, createConstResolver(checker).constValues);
+  for (const channel of ['ghosts:recommendations', 'ghosts:recent-usage', 'ghosts:workdir-prefs', 'ghosts:errand-prefs']) {
+    assert.ok(contract.has(`sync:${channel}`), channel);
+  }
+  for (const channel of ['ghosts:unread', 'ghosts:builtin-status']) assert.ok(!contract.has(`sync:${channel}`), channel);
+});
+
+test('a mirror counts only when every required channel is in the contract, and an unreadable requirement fails generation', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const name = path.join(root, 'virtual-mirrors.ts');
+  const program = virtualProgram(ts, { [name]: [
+    "declare function pick(): string[];",
+    "const ROSTER = ['w:install', 'w:remove'] as const;",
+    "export const HOST_GHOST_MIRROR_REQUIREMENTS = {",
+    "  'm:narrow': { hostReads: ['r:list'], hostWriters: ['w:toggle'] },",
+    "  'm:roster': { hostReads: [], hostWriters: [...ROSTER, 'w:toggle'] },",
+    "  'm:missing-read': { hostReads: ['r:other'], hostWriters: ['w:toggle'] },",
+    "  'm:dynamic': { hostReads: [], hostWriters: pick() },",
+    "} as const;",
+  ].join('\n') });
+  const checker = program.getTypeChecker();
+  const sf = program.getSourceFile(name);
+  const narrow = hostGhostMirrorChannels(sf, checker, new Set(['sync:r:list', 'invoke:w:toggle', 'invoke:w:install']));
+  assert.deepEqual(narrow.values, ['sync:m:narrow']);
+  assert.deepEqual(narrow.unresolved.map((entry) => [entry.line, entry.expression]), [[7, "hostWriters: pick()"]]);
+  assert.throws(() => requireResolvedContract(narrow.unresolved), /virtual-mirrors\.ts:7/);
+  const all = hostGhostMirrorChannels(sf, checker, new Set(['sync:r:list', 'invoke:w:toggle', 'invoke:w:install', 'event:w:remove']));
+  assert.deepEqual(all.values, ['sync:m:narrow', 'sync:m:roster']);
+  const missing = path.join(root, 'virtual-no-mirrors.ts');
+  const empty = virtualProgram(ts, { [missing]: 'export const OTHER = {};' });
+  assert.throws(() => hostGhostMirrorChannels(empty.getSourceFile(missing), empty.getTypeChecker(), new Set()),
+    /HOST_GHOST_MIRROR_REQUIREMENTS must be an object literal/);
 });
 
 test('keeps same-name invoke and event calls separate in totals and ranking', () => {
