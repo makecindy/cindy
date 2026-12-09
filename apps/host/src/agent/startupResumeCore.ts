@@ -42,7 +42,9 @@ export interface StartupResumeCorePorts {
   holdGeneration(): number;
   isEnabled(): boolean;
   isDeclared(): boolean;
+  canStart(): boolean;
   listCandidates(): Promise<StartupResumeCandidate[]>;
+  listStartupCandidates(isCurrent: () => boolean): Promise<StartupResumeCandidate[]>;
   readInterruption(sessionId: string): Promise<number | null>;
   publishPatch(sessionId: string, patch: Record<string, unknown>): void;
   setTimer(fn: () => void, delayMs: number): unknown;
@@ -56,7 +58,9 @@ export interface HostStartupResumeSources {
   isHeld(): boolean;
   holdGeneration(): number;
   isDeclared(): boolean;
+  canStart(): boolean;
   companionShadow(): ((botId: string) => boolean) | null;
+  waitForCompanionShadow(): Promise<((botId: string) => boolean) | null>;
   publish(event: { type: 'session_changed'; sessionId: string; patch: Record<string, unknown> }): void;
   log: { info(message: string, fields?: Record<string, unknown>): void };
 }
@@ -86,9 +90,10 @@ const NONE: StartupResumeSummary = { mode: 'none', count: 0 };
 
 export async function listHostInterruptedCandidates(
   isShadowed: ((botId: string) => boolean) | null,
+  includeBots = true,
 ): Promise<StartupResumeCandidate[]> {
   const rows = await listInterruptedResumeCandidateRows(({ botId, role, profileStatus }) =>
-    botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
+    includeBots && botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
     && !(isShadowed && isShadowedCompanionSession({ role, botId }, isShadowed)));
   return rows.map(row => ({
     sessionId: row.sessionId,
@@ -106,7 +111,15 @@ export function hostStartupResumePorts(sources: HostStartupResumeSources): Start
     holdGeneration: () => sources.holdGeneration(),
     isEnabled: () => readInterruptedTurnAutoResumeSettingsFrom(sources.profileDir).enabled,
     isDeclared: () => sources.isDeclared(),
+    canStart: () => sources.canStart(),
     listCandidates: () => listHostInterruptedCandidates(sources.companionShadow()),
+    async listStartupCandidates(isCurrent) {
+      const pending = await listInterruptedPendingRows({ includeBotTasks: true });
+      if (!isCurrent()) return [];
+      if (!pending.some(row => row.botTask)) return listHostInterruptedCandidates(null, false);
+      const shadow = await sources.waitForCompanionShadow();
+      return isCurrent() ? listHostInterruptedCandidates(shadow, shadow !== null) : [];
+    },
     readInterruption: async sessionId => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
     publishPatch: (sessionId, patch) => sources.publish({ type: 'session_changed', sessionId, patch }),
     setTimer: (fn, delayMs) => {
@@ -232,8 +245,16 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
   };
 
   const reconcile = async (b: Batch): Promise<StartupResumeCandidate[]> => {
+    let candidates: StartupResumeCandidate[] = [];
+    while (await writable(b)) {
+      const generation = ports.holdGeneration();
+      const canRead = () => isCurrent(b) && !ports.isHeld() && ports.holdGeneration() === generation;
+      candidates = await ports.listStartupCandidates(canRead);
+      if (canRead()) break;
+    }
     const fresh: StartupResumeCandidate[] = [];
-    for (const row of await ports.listCandidates()) {
+    for (const row of candidates) {
+      if (!isCurrent(b)) break;
       try {
         const receipt = await dispatcher!.receipt(row.sessionId);
         if (!receipt) fresh.push(row);
@@ -339,7 +360,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
   };
 
   const start = (): void => {
-    if (!enabled() || !ports.isDeclared() || latched.has(ports.scope()) || current()) return;
+    if (!enabled() || !ports.isDeclared() || !ports.canStart() || latched.has(ports.scope()) || current()) return;
     cancel();
     const b: Batch = {
       scope: ports.scope(), db: ports.db(), deciding: true, runner: null,

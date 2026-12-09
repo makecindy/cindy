@@ -1956,7 +1956,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         log: (message, fields) => hostLog.info(message, fields),
       });
       startupQueuedResumeRunner = runner;
-      startupResume.start();
       void runner.run().catch((error: unknown) => {
         hostLog.warn('startup queued input auto-resume failed', {
           error: error instanceof Error ? error.message : String(error),
@@ -2606,13 +2605,21 @@ const startupResume = createStartupResumeCore(hostStartupResumePorts({
     log: (message, fields) => hostLog.info(message, fields),
   }),
   profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
-  isDeclared: () => startupResumeDeclared, companionShadow: hostCompanionShadow,
+  isDeclared: () => startupResumeDeclared,
+  canStart: () => startupQueuedResumeRunner !== null && deviceLink !== null && runtime.state === 'ready',
+  companionShadow: hostCompanionShadow,
+  async waitForCompanionShadow() {
+    const companion = companionAssembly?.runtime();
+    if (!companion) return null;
+    await companion.refresh();
+    return companionAssembly?.runtime() === companion && companion.ready() ? companion.shadowCheck() : null;
+  },
   publish: event => eventHub.publish(event), log: hostLog,
 }));
 const declareStartupResume = (): void => {
   if (startupResumeDeclared) return;
   startupResumeDeclared = true;
-  if (startupQueuedResumeRunner) startupResume.start();
+  startupResume.start();
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
@@ -5433,6 +5440,7 @@ function startDeviceLink(): void {
   });
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
+  startupResume.start();
 }
 
 async function disableShareAvailability(shareId: string) {

@@ -203,6 +203,9 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
 function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   const state = {
     scope: 'owner-a:1', held: false, holdGeneration: 0, declared: true,
+    runtimeReady: true,
+    companionShadow: (): ((botId: string) => boolean) | null => null,
+    waitForCompanionShadow: async (): Promise<((botId: string) => boolean) | null> => null,
     heldSeen: Promise.withResolvers<void>(),
     interruptionGates: new Map<string, { reached: PromiseWithResolvers<void>; release: Promise<void> }>(),
     failDispatchTimer: false,
@@ -222,7 +225,9 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
       },
       holdGeneration: () => state.holdGeneration,
       isDeclared: () => state.declared,
-      companionShadow: () => null,
+      canStart: () => state.runtimeReady,
+      companionShadow: () => state.companionShadow(),
+      waitForCompanionShadow: () => state.waitForCompanionShadow(),
       publish: (event) => {
         if (state.publishFaults.has(event.sessionId)) throw new Error('session patch publish failed');
         patches.push(event);
@@ -261,6 +266,7 @@ test('production assembly leaves candidates and the summary as on main and dispa
   const published: unknown[] = [];
   const core = createStartupResumeCore(hostStartupResumePorts({
     dispatcher: null, profileDir: root, isHeld: () => false, holdGeneration: () => 0, isDeclared: () => true, companionShadow: () => null,
+    canStart: () => true, waitForCompanionShadow: async () => null,
     publish: event => published.push(event), log: quiet,
   }));
   core.start();
@@ -542,6 +548,7 @@ test('a declared Host answers the summary from the batch once it starts, within 
   const { root, open } = await fixture(t);
   seed(await open('owner-a'), 'task', 1_000);
   const h = harness(root, new Map());
+  h.state.waitForCompanionShadow = () => assert.fail('desktop-only recovery must not wait for companion authority');
   const core = h.create();
   const early = core.summary();
   await drain();
@@ -707,6 +714,51 @@ test('manual candidates keep bot tasks the user can still continue and drop shad
 
   assert.deepEqual(await ids(botId => shadowed.has(botId)), ['canonical', 'delegation-shadowed', 'desktop-task']);
   assert.deepEqual(await ids(null), ['canonical', 'canonical-shadowed', 'delegation-shadowed', 'desktop-task']);
+});
+
+test('an early declaration waits for the companion authority before dispatch or persisted release', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  for (const sessionId of ['eligible', 'shadowed', 'unavailable']) {
+    const botId = 'bot-' + sessionId;
+    seed(client, sessionId, 1_000);
+    client.drizzle.update(sessions).set({ source: 'bot' }).where(eq(sessions.id, sessionId)).run();
+    client.drizzle.insert(botProfiles).values({ id: botId, displayName: sessionId, status: 'active', createdAt: 1, updatedAt: 1 }).run();
+    client.drizzle.insert(botSessionLinks).values({ id: botId, botId, sessionId, role: 'canonical', createdAt: 1 }).run();
+  }
+  const store = new Map<string, StartupResumeReceipt>([['shadowed', { kind: 'queued', id: 'queued-shadowed' }]]);
+  const unavailable = harness(root, store);
+  const withoutAuthority = unavailable.create();
+  withoutAuthority.start();
+  assert.deepEqual(await withoutAuthority.summary(), { mode: 'none', count: 0 });
+  assert.deepEqual(unavailable.calls.released, []);
+  assert.deepEqual((await withoutAuthority.candidates()).map(row => row.sessionId).sort(), ['eligible', 'shadowed', 'unavailable']);
+
+  const h = harness(root, store);
+  const refreshing = Promise.withResolvers<void>();
+  const shadow = Promise.withResolvers<(botId: string) => boolean>();
+  h.state.runtimeReady = false;
+  h.state.waitForCompanionShadow = () => {
+    refreshing.resolve();
+    return shadow.promise;
+  };
+  const core = h.create();
+  core.start();
+  const summary = core.summary();
+  assert.equal((await core.candidates()).length, 3);
+
+  h.state.runtimeReady = true;
+  core.start();
+  await refreshing.promise;
+  assert.equal(h.calls.receipt, 0);
+  h.state.companionShadow = () => botId => botId !== 'bot-eligible';
+  shadow.resolve(h.state.companionShadow()!);
+  assert.deepEqual(await summary, { mode: 'resumed', count: 1 });
+  h.timers.flushStagger();
+  await core.settled();
+  assert.deepEqual(h.calls.resume, ['eligible:' + core.receiptId('eligible')]);
+  assert.deepEqual(h.calls.released, []);
+  assert.equal(core.receiptId('shadowed'), null);
 });
 
 test('a restored continuation whose interruption ends before its marker is read leaves no lasting pending marker', async (t) => {
