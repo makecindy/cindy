@@ -1,8 +1,9 @@
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { listReusableAccounts } from '../../../desktop/src/main/cindy-brain/listReusableAccounts.js';
-import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import { verifiedHandoffDirectory } from '../../../desktop/src/main/cindy-brain/handoffFolder.js';
+import { listReusableAccounts } from '../../../desktop/src/main/cindy-brain/listReusableAccounts.js';
 
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
 import type { HostIpcFocusRequest, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -15,7 +16,7 @@ import type {
   GhostSetupStatus,
   InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
-import { isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
+import { ghostInstallApprovalToken, ghostRequiresCindyAccount, isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
 import { modernLocaleOf, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   projectGhostComposerEntries,
@@ -615,6 +616,22 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         runtime.readPublishedModels,
         resourceLocale ?? uiLocaleOf(runtime),
       );
+    },
+
+    handoffFolder(id: string, key: string, identity: string, owner: HostIpcOwnerStamp,
+      checkBeforeReply?: (check: () => boolean) => void) {
+      if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
+      const runtime = deps.getPlugins();
+      if (!runtime) return null;
+      const read = () => {
+        if (deps.getPlugins() !== runtime || !runtime.current() || deps.isOwnerBoundaryPending() || !deps.isOwnerCurrent(owner)) return null;
+        if (runtime.manager.readHandoffStorageKey(id, manifest =>
+          getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(manifest)) !== key) return null;
+        return verifiedHandoffDirectory(runtime.handoff.currentRoot(), key, identity);
+      };
+      const folder = read();
+      if (folder) checkBeforeReply?.(() => read() === folder);
+      return folder;
     },
 
     async readReadme(

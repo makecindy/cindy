@@ -267,6 +267,7 @@ export function mergePendingSendItems(
   rendered: readonly MobileMessageRenderItem[],
   pending: readonly MobilePendingSendItem[],
   optimisticClientIds: ReadonlySet<string>,
+  confirmedViewUserClientIds?: ReadonlySet<string>,
 ): readonly MobileMessageRenderItem[] {
   if (pending.length === 0) return rendered;
   const byKey = new Map(pending.map((item) => [item.key, item]));
@@ -275,7 +276,7 @@ export function mergePendingSendItems(
     : rendered.map((item) => {
       if (item.type !== 'message' || item.message.kind !== 'user') return item;
       const entry = byKey.get(item.key);
-      if (!entry) return item;
+      if (!entry || (entry.historyConfirmation && confirmedViewUserClientIds?.has(item.message.source.clientId))) return item;
       if (optimisticClientIds.has(item.message.source.clientId)) return entry;
       return entry.historyConfirmation ? { ...item, historyConfirmation: entry.historyConfirmation } : item;
     });
