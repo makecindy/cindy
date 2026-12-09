@@ -53,10 +53,15 @@ export function commitGoalEdit(
 
 // One instance belongs to the captured reservation. The worker transaction and
 // its receipt may be asynchronous; event delivery never waits inside SQLite.
-export function createGoalEditBoundary(isCurrent: () => boolean, retire: () => void) {
+export function createGoalEditBoundary(
+  isGoalCurrent: () => boolean,
+  ownsOriginalTurn: () => boolean,
+  retire: () => void,
+) {
   let tail = Promise.resolve();
   let retired = false;
   let settled = false;
+  let failure: { cause: unknown } | undefined;
   function order<T>(work: () => Promise<T>) {
     const result = tail.then(work);
     tail = result.then(() => {}, () => {});
@@ -65,9 +70,10 @@ export function createGoalEditBoundary(isCurrent: () => boolean, retire: () => v
   return {
     edit(commit: () => Promise<CommittedGoalEdit>) {
       return order(async () => {
-        if (retired || !isCurrent()) throw new Error('Goal turn was superseded');
+        if (retired || !isGoalCurrent()) throw new Error('Goal was superseded');
+        if (failure) throw failure.cause;
         const result = await commit();
-        if (result.retireTurn && isCurrent()) {
+        if (result.retireTurn && isGoalCurrent() && ownsOriginalTurn()) {
           retired = true;
           retire();
         }
@@ -76,9 +82,25 @@ export function createGoalEditBoundary(isCurrent: () => boolean, retire: () => v
     },
     done(finish: () => Promise<void>) {
       return order(async () => {
-        if (retired || settled || !isCurrent()) return;
+        if (retired || settled || !isGoalCurrent() || !ownsOriginalTurn()) return;
+        if (failure) throw failure.cause;
+        try {
+          await finish();
+          settled = true;
+        } catch (cause) {
+          failure = { cause };
+          throw cause;
+        }
+      });
+    },
+    // The owner supplies an idempotent check/repair of this specific done receipt.
+    // A duplicate event cannot establish whether a previously failed write committed.
+    reconcileDone(confirm: () => Promise<void>) {
+      return order(async () => {
+        if (!failure || retired || !isGoalCurrent()) return;
+        await confirm();
         settled = true;
-        await finish();
+        failure = undefined;
       });
     },
   };

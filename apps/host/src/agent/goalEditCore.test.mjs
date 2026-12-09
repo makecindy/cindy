@@ -33,12 +33,14 @@ async function fixture(t) {
   const session = await maker.createSession({ id, agentKind: 'claude-code', workingDir: root });
   let reservation;
   let original;
+  let goal;
   let observe;
   let finishing;
   let retired = 0;
   let held = false;
   const boundary = createGoalEditBoundary(
-    () => original === reservation,
+    () => controller.turns.get(id) === goal,
+    () => controller.turns.get(id)?.reservation === original,
     () => { retired++; observe = undefined; },
   );
   const defaults = { maxTurns: 10, budgetTokens: null, noProgressLimit: null };
@@ -62,6 +64,8 @@ async function fixture(t) {
   await controller.startGoal({ sessionId: id, objective: 'old objective', agentKind: 'claude-code' },
     new AbortController().signal);
   original = reservation;
+  goal = controller.turns.get(id);
+  assert.equal(goal.reservation, original);
   await storage.update(id, { turnsUsed: 3, tokensUsed: 11 });
   const read = () => drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, id)).get();
   const tx = {
@@ -203,4 +207,56 @@ test('an earlier terminal write settles once before a lower limit is evaluated',
   assert.equal(f.read().turnsUsed, 4);
   assert.equal(f.read().status, 'budgetLimited');
   assert.equal(f.history().length, 0);
+});
+
+test('a real done releases its reservation before an edit of the same goal commits', async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const first = f.done();
+  const edit = f.boundary.edit(async () => f.edit({ objective: 'after done', maxTurns: 4 }));
+  await Promise.all([first, edit]);
+  assert.equal(f.controller.turns.get('task')?.reservation, undefined);
+  assert.equal(f.retirementCount(), 0);
+  assert.deepEqual([f.read().objective, f.read().turnsUsed, f.read().tokensUsed, f.read().status],
+    ['after done', 4, 18, 'budgetLimited']);
+  assert.equal(f.history().length, 1);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.session.sent.length, 1);
+  await f.controller.clearGoal('task');
+  await assert.rejects(f.boundary.edit(async () => assert.fail('retired goal edited')), /superseded/);
+});
+
+test('a refused real done fences edits and duplicate events until its accounting is reconciled', async t => {
+  const f = await fixture(t);
+  f.db.exec("CREATE TRIGGER refuse_done BEFORE UPDATE OF turns_used ON session_goals WHEN new.turns_used=4 BEGIN SELECT RAISE(ABORT, 'accounting refused'); END");
+  const startedAt = f.read().startedAt;
+  const done = f.done();
+  const edit = () => f.boundary.edit(async () => f.edit({ objective: 'after repair', maxTurns: 4 }));
+  const results = await Promise.allSettled([done, edit()]);
+  for (const result of results) {
+    assert.equal(result.status, 'rejected');
+    assert.match(result.reason.message, /accounting refused/);
+  }
+  const confirm = () => {
+    const row = f.read();
+    assert.equal(row.startedAt, startedAt);
+    if (row.turnsUsed === 4 && row.tokensUsed === 18) return;
+    assert.equal(row.turnsUsed, 3);
+    const receipt = f.db.prepare('UPDATE session_goals SET turns_used=4,tokens_used=18 WHERE session_id=? AND started_at=? AND turns_used=3 AND tokens_used=11')
+      .run('task', startedAt);
+    assert.equal(receipt.changes, 1);
+  };
+  await assert.rejects(f.boundary.reconcileDone(confirm), /accounting refused/);
+  await assert.rejects(f.boundary.done(async () => assert.fail('duplicate done replayed')), /accounting refused/);
+  await assert.rejects(edit(), /accounting refused/);
+  assert.deepEqual([f.read().objective, f.read().status, f.read().turnsUsed, f.history().length],
+    ['old objective', 'active', 3, 0]);
+  f.db.exec('DROP TRIGGER refuse_done');
+  let repairs = 0;
+  const repair = async () => { repairs++; confirm(); };
+  await Promise.all([f.boundary.reconcileDone(repair), f.boundary.reconcileDone(repair), edit()]);
+  assert.equal(repairs, 1);
+  assert.deepEqual([f.read().objective, f.read().status, f.read().turnsUsed, f.read().tokensUsed, f.history().length],
+    ['after repair', 'budgetLimited', 4, 18, 1]);
 });

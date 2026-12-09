@@ -19,9 +19,14 @@ const attempt = {
 
 test('two restarts reconcile the receipt independently of whether the vendor saw the send', () => {
   const worker = fileURLToPath(new URL('../test-support/goal-attempt-process.mjs', import.meta.url));
-  for (const [point, exit, sends, status] of [
-    ['before-send', 71, [], 'paused'], ['after-send', 72, ['goal'], 'paused'],
-    ['after-receipt', 73, ['goal'], 'active'], ['untouched', 0, ['ordinary'], 'active'],
+  for (const [point, exit, sends, status, writes, retained, error] of [
+    ['before-send', 71, [], 'paused', [], 'edit-1'], ['after-send', 72, ['goal'], 'paused', [], 'edit-1'],
+    ['after-receipt', 73, ['goal'], 'active', ['activated', 'cleaned'], null],
+    ['after-activation', 74, ['goal'], 'active', ['activated', 'cleaned'], null],
+    ['untouched', 0, ['ordinary'], 'active', ['activated'], null],
+    ['replace-before-receipt', 1, ['goal'], 'paused', [], 'new-operation', /Error: receipt lost ownership/],
+    ['replace-before-cleanup', 1, ['goal'], 'paused', ['activated'], 'new-operation', /Error: cleanup lost ownership/],
+    ['replace-before-active', 1, ['goal'], 'paused', [], 'edit-1', /Error: activation lost ownership/],
   ]) {
     const root = mkdtempSync(path.join(tmpdir(), 'goal-cold-'));
     try {
@@ -29,11 +34,14 @@ test('two restarts reconcile the receipt independently of whether the vendor saw
         const run = spawnSync(process.execPath, ['--experimental-strip-types', worker, root, phase],
           { encoding: 'utf8', timeout: 5000 });
         assert.equal(run.status, expected, run.error?.message ?? run.stderr);
+        if (phase === point && error) assert.match(run.stderr, error);
       }
       const db = new Database(path.join(root, 'owner.db'), { readonly: true });
       const vendor = new Database(path.join(root, 'vendor.db'), { readonly: true });
       try {
         assert.equal(db.prepare('SELECT status FROM goal').pluck().get(), status, point);
+        assert.deepEqual(db.prepare('SELECT action FROM audit ORDER BY rowid').pluck().all(), writes, point);
+        assert.equal(db.prepare("SELECT json_extract(record,'$.operationId') FROM goal").pluck().get(), retained, point);
         assert.deepEqual(vendor.prepare('SELECT kind FROM sends').pluck().all(), sends, point);
       } finally { db.close(); vendor.close(); }
     } finally { rmSync(root, { recursive: true, force: true }); }
