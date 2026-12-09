@@ -1384,7 +1384,7 @@ export function normalizedOidcTokenHosts(hosts: readonly string[] | undefined): 
   return [...new Set((hosts ?? []).map((host) => host.trim().toLowerCase()).filter(Boolean))].sort();
 }
 
-function isOidcTokenPermissionItem(item: GhostPermissionItem): boolean {
+export function isOidcTokenPermissionItem(item: GhostPermissionItem): boolean {
   return item.key.startsWith('network:secret:') && item.key.endsWith(':oidc-token');
 }
 
