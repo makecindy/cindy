@@ -55,6 +55,7 @@ import {
   type ModelGroupSource,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
@@ -347,9 +348,9 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
   }, [focusRouteAt, loaded, focusRoute, userRoutes, sourceRoutes, config.routes]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
-  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit) => {
     try {
-      await saveModelGroups(change);
+      await saveModelGroups(change, rowEdit);
       return true;
     } catch (error) {
       log.warn('save failed', error);

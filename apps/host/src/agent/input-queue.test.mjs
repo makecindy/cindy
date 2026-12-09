@@ -8133,6 +8133,7 @@ const taskListUpdate = r => {
     restoreTaskToActive: taskRestore.restoreTaskToActive,
     persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
     publish: event => r.h.events.push(event),
+    onPinned: () => {},
     setModel: (...args) => r.selection.setModel(...args),
     move: async () => { throw new Error('Unexpected move'); },
   }));

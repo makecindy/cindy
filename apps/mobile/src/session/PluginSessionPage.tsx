@@ -5,6 +5,7 @@ import { useIsFocused } from 'expo-router/react-navigation';
 import { AppState, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useSharedTaskAccess } from '@/device-link/useSharedTaskAccess';
@@ -122,7 +123,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
         })
         .catch((err) => {
           if (!isCurrent()) return;
-          if (isTransientRemoteError(err)) {
+          if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
             enqueueMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch, receiptVersion);
             return;
           }
