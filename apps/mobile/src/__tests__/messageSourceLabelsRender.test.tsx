@@ -1742,6 +1742,44 @@ it('renders scheduled automation requests as a collapsible left-aligned pill in 
   }
 });
 
+it('keeps the model fallback notice visible when a scheduled request is collapsed or expanded', () => {
+  const warning = '本次使用 Codex · openai · gpt-6-astra，Antigravity · gemini-4-neon 尚未就绪';
+  const mounted = mount([msg('scheduled-fallback', '汇总构建结果', {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+    dispatchRoute: {
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: 'openai',
+      agentDeviceId: null,
+      selected: {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: null,
+        engineName: 'Antigravity',
+      },
+      switchError: '[DEVICE_LINK_TIMEOUT] Target preparation timed out',
+    },
+  })], { companion: true });
+  try {
+    const row = mounted.host.querySelector('[data-testid="message.automationRequestRow"]')!;
+    const caption = row.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    expect(row.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+    expect(row.textContent).toContain(warning);
+    const details = [...row.querySelectorAll<HTMLElement>('div')].find(
+      (node) => node.textContent === i18n.t('session.tail.showErrorDetails') && node.onclick,
+    );
+    expect(details).toBeDefined();
+    act(() => details!.click());
+    expect(row.textContent).toContain('Target preparation timed out');
+    act(() => caption.click());
+    expect(row.textContent).toContain(warning);
+    expect(row.querySelector('[data-testid="message.automationRequestBody"]')?.textContent).toContain('汇总构建结果');
+  } finally {
+    mounted.unmount();
+  }
+});
+
 it('renders companion started tasks in the reply footer and standalone card with live status', () => {
   const onOpenOriginSession = vi.fn();
   const onOpenSessionLink = vi.fn();

@@ -51,7 +51,7 @@ import type {
   MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
 import { isRealAutomationOrigin, orcaMessageSender } from '@/lib/messageAutomationOrigin';
-import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
+import { SHARE_SOURCE_ATTR, SHARE_STRIP_CLASS_ATTR } from '@/lib/shareConversationImage';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
 import {
@@ -1287,20 +1287,24 @@ export function UserMessage({
               expanded={automationExpanded}
               onToggle={() => setAutomationExpanded((value) => !value)}
             />
-            {automationExpanded && (
+            {(automationExpanded || displayBubbleBody.trim()) && (
               <div
                 data-testid="automation-request-body"
-                className="flex w-full flex-col items-start gap-1.5 border-l border-[var(--border-default)] pl-2.5"
+                {...{ [SHARE_STRIP_CLASS_ATTR]: 'hidden' }}
+                className={cn(
+                  'w-full flex-col items-start gap-1.5 border-l border-[var(--border-default)] pl-2.5',
+                  automationExpanded ? 'flex' : 'hidden',
+                )}
               >
                 {displayBubbleBody.trim() && (
                   <div
-                    data-selection-quote-body=""
+                    data-selection-quote-body={automationExpanded ? '' : undefined}
                     className="chat-content-text w-full select-text whitespace-pre-wrap text-12 leading-[1.55] text-[var(--text-secondary)] [overflow-wrap:anywhere]"
                   >
                     {displayBubbleBody}
                   </div>
                 )}
-                <AutomationRequestOpen automationOrigin={automationOrigin} />
+                {automationExpanded && <AutomationRequestOpen automationOrigin={automationOrigin} />}
               </div>
             )}
             {imageAttachmentNodes}

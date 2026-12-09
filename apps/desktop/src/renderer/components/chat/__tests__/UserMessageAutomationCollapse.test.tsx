@@ -24,6 +24,8 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
 import type { MessageAutomationOrigin } from '@/lib/ccAgent.types';
 
+import { prepareShareMessageClone } from '@/lib/shareConversationImage';
+
 function renderMessage(options: {
   content: string;
   automationOrigin?: MessageAutomationOrigin;
@@ -84,12 +86,12 @@ describe('UserMessage scheduled automation collapse', () => {
     const pill = screen.getByTestId('automation-request-pill');
     expect(pill.getAttribute('aria-expanded')).toBe('false');
     expect(pill.textContent).toContain('由自动化「晨间日报」发送');
-    expect(screen.queryByTestId('automation-request-body')).toBeNull();
-    expect(screen.queryByText(promptText)).toBeNull();
+    expect(screen.getByTestId('automation-request-body').classList.contains('hidden')).toBe(true);
 
     fireEvent.click(pill);
     expect(pill.getAttribute('aria-expanded')).toBe('true');
     const body = screen.getByTestId('automation-request-body');
+    expect(body.classList.contains('hidden')).toBe(false);
     expect(body.textContent).toContain(promptText);
 
     const openBtn = screen.getByTestId('automation-request-open');
@@ -98,7 +100,32 @@ describe('UserMessage scheduled automation collapse', () => {
 
     fireEvent.click(pill);
     expect(pill.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByTestId('automation-request-body')).toBeNull();
+    expect(screen.getByTestId('automation-request-body').classList.contains('hidden')).toBe(true);
+  });
+
+  it('exports a selected automation request while the chat row is still collapsed', () => {
+    const promptText = '汇总最近一次构建的结果';
+    const { container } = renderMessage({
+      content: promptText,
+      automationOrigin: { kind: 'scheduler', scheduleId: 'sched-build' },
+      simplifiedBotConversation: true,
+    });
+
+    const row = container.firstElementChild as HTMLElement;
+    const caption = screen.getByTestId('automation-request-pill');
+    expect(caption.getAttribute('aria-expanded')).toBe('false');
+
+    const clone = prepareShareMessageClone(row);
+    const exportBody = clone?.querySelector('[data-testid="automation-request-body"]');
+    expect(exportBody?.textContent).toBe(promptText);
+    expect(exportBody?.classList.contains('hidden')).toBe(false);
+    expect(clone?.querySelector('[data-testid="automation-request-pill"]')).toBeNull();
+    expect(screen.getByTestId('automation-request-body').classList.contains('hidden')).toBe(true);
+
+    fireEvent.click(caption);
+    const expandedClone = prepareShareMessageClone(row);
+    expect(expandedClone?.querySelector('[data-testid="automation-request-open"]')).toBeNull();
+    expect(expandedClone?.querySelector('[data-testid="automation-request-body"]')?.textContent).toBe(promptText);
   });
 
   it('collapses scheduled automation requests in regular task sessions without companion avatar inset', () => {
@@ -117,7 +144,7 @@ describe('UserMessage scheduled automation collapse', () => {
 
     const pill = screen.getByTestId('automation-request-pill');
     expect(pill.textContent).toContain('由自动化发送');
-    expect(screen.queryByTestId('automation-request-body')).toBeNull();
+    expect(screen.getByTestId('automation-request-body').classList.contains('hidden')).toBe(true);
   });
 
   it('hides the open-automation link inside sidebar-embedded session views', () => {

@@ -4626,6 +4626,22 @@ function MessageBubble({
   );
 
   const dispatchRoute = item.message.kind === 'user' ? readMessageDispatchRoute(item.message.source.agentMeta) : undefined;
+  const dispatchRouteNotice = dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
+    <ErrorNotice message={t('session.screen.modelSwitchPreparation.usingPrevious', {
+      actual: messageDispatchRouteLabel(
+        dispatchRoute,
+        t('models.pluginEngines.genericName'),
+        t('models.pluginEngines.defaultModel'),
+      ),
+      target: messageDispatchRouteLabel(
+        dispatchRoute.selected,
+        t('models.pluginEngines.genericName'),
+        t('models.pluginEngines.defaultModel'),
+      ),
+    })}>
+      {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
+    </ErrorNotice>
+  ) : null;
   const companionActionsNode = hasActions && actions.companion ? (
     <CompanionMessageActions user={isUser && !isBotLetter && !isCollapsedAutomation} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
       onCopy={canCopy ? copyMessage : undefined}
@@ -4700,7 +4716,7 @@ function MessageBubble({
         label={automationOriginLabel(automationOrigin)}
         expanded={automationExpanded}
         idText={automationOrigin.scheduleId ? t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId }) : undefined}
-        onLongPress={automationOrigin.scheduleId ? () => setAutomationIdVisible((visible) => !visible) : undefined}
+        onToggleId={automationOrigin.scheduleId ? () => setAutomationIdVisible((visible) => !visible) : undefined}
         onToggle={() => setAutomationExpanded((value) => !value)}
       />
       {!automationExpanded && automationIdVisible && automationOrigin.scheduleId ? (
@@ -4721,6 +4737,7 @@ function MessageBubble({
         </View>
       ) : null}
       {attachmentStripNode}
+      {dispatchRouteNotice}
       {automationExpanded ? (
         companionActionsNode ?? (hasActions ? (
           <View
@@ -4849,22 +4866,7 @@ function MessageBubble({
         />
       ) : null}
       {attachmentStripNode}
-      {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected ? (
-        <ErrorNotice message={t('session.screen.modelSwitchPreparation.usingPrevious', {
-          actual: messageDispatchRouteLabel(
-            dispatchRoute,
-            t('models.pluginEngines.genericName'),
-            t('models.pluginEngines.defaultModel'),
-          ),
-          target: messageDispatchRouteLabel(
-            dispatchRoute.selected,
-            t('models.pluginEngines.genericName'),
-            t('models.pluginEngines.defaultModel'),
-          ),
-        })}>
-          {dispatchRoute.switchError ? <AgentErrorDetails message={dispatchRoute.switchError} /> : null}
-        </ErrorNotice>
-      ) : null}
+      {dispatchRouteNotice}
       {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
       {item.message.role === 'error' ? (
         <ErrorNotice message={showErrorRetry && item.message.rawError

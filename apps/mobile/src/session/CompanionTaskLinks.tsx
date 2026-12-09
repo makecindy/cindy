@@ -272,13 +272,13 @@ export function AutomationRequestPill({
   expanded,
   idText,
   onToggle,
-  onLongPress,
+  onToggleId,
 }: {
   label: string;
   expanded: boolean;
   idText?: string;
   onToggle: () => void;
-  onLongPress?: () => void;
+  onToggleId?: () => void;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -292,7 +292,7 @@ export function AutomationRequestPill({
       accessibilityRole="button"
       accessibilityState={{ expanded }}
       hitSlop={ROW_HIT_SLOP}
-      onLongPress={onLongPress}
+      onLongPress={onToggleId}
       onPress={onToggle}
       style={({ pressed }) => [
         styles.automationTrigger,

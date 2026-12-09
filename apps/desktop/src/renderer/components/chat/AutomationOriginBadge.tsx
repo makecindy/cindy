@@ -23,6 +23,7 @@ import {
 import { botGroupSourcePath, joinSourceTooltip } from '@/lib/messageSourceLabel';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 
@@ -300,7 +301,7 @@ export function AutomationRequestPill({
       onClick={onToggle}
       className={cn(
         sourceLabelClassName,
-        '-mx-1 min-w-0 cursor-pointer rounded-[5px] px-1 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]',
+        '-mx-1 min-w-0 cursor-pointer rounded px-1 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]',
         CHAT_FOCUS_CLASS,
         CHAT_COLOR_TRANSITION_CLASS,
       )}
@@ -329,6 +330,7 @@ export function AutomationRequestOpen({
       type="button"
       data-split-pane-route-action=""
       data-testid="automation-request-open"
+      {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       onClick={() => navigate(scheduleFocusPath(scheduleId))}
       className={cn(
         'inline-flex cursor-pointer items-center gap-0.5 rounded-[4px] text-12 text-[var(--text-secondary)] hover:text-[var(--msg-assistant-text)]',
