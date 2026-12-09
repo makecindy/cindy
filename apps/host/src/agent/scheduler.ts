@@ -1,4 +1,5 @@
-import { scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
+import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { localFeishuDeliveryStatus, scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
   authorizeSavedCindyGroupSchedule,
   beginScheduledCindyGroupDelivery,
@@ -654,6 +655,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     return {
       ...local,
       ...groupDeliveryUi,
+      'maker:schedule:feishu-delivery': (id: unknown, registerReplyCheck: unknown) => withScheduler(async ({ scheduler }) => {
+        const schedule = await scheduler.get(requireString(id, 'id'));
+        return schedule ? localFeishuDeliveryStatus(schedule, check => {
+          if (typeof registerReplyCheck === 'function') registerReplyCheck(check);
+        }) : null;
+      }),
       'maker:schedule:list-templates': () => withScheduler(async () => [...BUILTIN_TEMPLATES]),
       'maker:schedule:create': async (input: unknown) => {
         const schedule = input as Partial<CreateScheduleInput> & Pick<Schedule, 'source'> | null;

@@ -1173,7 +1173,7 @@
 | `maker:schedule:create-from-template` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:delete` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:delete-run` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
-| `maker:schedule:feishu-delivery` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:feishu-delivery` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:generate-pre-run-hook` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:get` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:get-inflight-count` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
