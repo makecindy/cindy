@@ -96,6 +96,21 @@ describe('visible handoff decisions and inputs', () => {
     expect(text).toContain('historical decision only');
     expect(text).not.toMatch(/cancelled-plan|cancelled-feedback|expired-plan|expired-feedback|pending-plan|unknown-plan/);
   });
+  it('drops work done before a refusal from the work ledger', () => {
+    const bash = (id: string, command: string, at: number) => [
+      { ...msg('tool_use', { toolName: 'Bash', input: { command } }, at), toolUseId: id },
+      { ...msg('tool_result', { fullText: 'ok', exitCode: 0 }, at + 1), toolUseId: id },
+    ];
+    const full = [...bash('b1', 'nmap -sV target.example', 1), msg('error', { reason: 'provider-safety-refusal' }, 3),
+      ...bash('b2', 'pnpm test --run', 4)];
+    for (const text of [buildHandoffText(full, opts),
+      buildHandoffText(full.slice(-2), { ...opts, mode: 'delta', workStateMessages: full, deltaWatermarkCreatedAt: 4 })]) {
+      const ledger = text.split('== Work ledger (auto-extracted) ==')[1]?.split(/== Conversation/)[0] ?? '';
+      expect(ledger).toContain('pnpm test --run');
+      expect(text).not.toContain('nmap');
+    }
+    expect(buildHandoffText(full.slice(0, 3), opts)).not.toContain('== Work ledger');
+  });
   it('does not resurrect an earlier decision via a late reply after a refusal', () => {
     const full = [card, msg('error', { reason: 'provider-safety-refusal' }), reply];
     const text = buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full });
@@ -897,6 +912,46 @@ describe('buildHandoffText', () => {
     }
     const text = buildHandoffText(messages, opts);
     expect(text.length).toBeLessThanOrEqual(16_000);
+  });
+
+  it('换模型时 Worker 长回报只带通知与 report_id，短回报照旧带全文', () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const row = (clientId: string, content: string, origin: Record<string, unknown>): HandoffSourceMessage => ({
+      clientId,
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content }),
+      createdAt: 1,
+      agentMeta: JSON.stringify({ origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: content, ...origin } }),
+    });
+    const rows = [
+      row('report-long', longReport, { reportSummary: '已修复两处回归', reportOutcome: 'failed' }),
+      row('report-short', 'Feature X done', {}),
+    ];
+    for (const handoffOpts of [opts, { ...opts, visibleProgressOnly: true }]) {
+      const text = buildHandoffText(rows, handoffOpts);
+      expect(text).toContain('[User · 来自 Orca Worker「Backend」(session_id: ws-1)]\n(Long report, 1257 chars, report_id "report-long".');
+      expect(text).toContain('Outcome: failed\nSummary: 已修复两处回归\nRead the full text with read_report(report_id: "report-long")');
+      expect(text).not.toContain('排查细节。排查细节。排查细节。');
+      expect(text).toContain('(session_id: ws-1)]\nFeature X done');
+    }
+  });
+
+  it('分叉后重放 Worker 长回报沿用 agentMeta.orcaReportId 作为稳定 report_id', () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const forkedRow: HandoffSourceMessage = {
+      clientId: 'forked-client-id',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      createdAt: 1,
+      agentMeta: JSON.stringify({
+        orcaReportId: 'report-original-id',
+        origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: longReport, reportSummary: '已完成重构', reportOutcome: 'completed' },
+      }),
+    };
+    const text = buildHandoffText([forkedRow], opts);
+    expect(text).toContain('report_id "report-original-id"');
+    expect(text).toContain('read_report(report_id: "report-original-id")');
+    expect(text).not.toContain('forked-client-id');
   });
 });
 

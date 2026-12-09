@@ -104,6 +104,7 @@ export interface MailCardData {
   state: 'draft' | 'syncing' | 'sending' | 'sent' | 'error' | 'unconfirmed' | 'deleting' | 'deleted';
   status: string;
   sendLabel: string;
+  sendingLabel?: string;
   fromLabel: string;
   continueLabel?: string;
   deleteLabel?: string;
@@ -130,6 +131,7 @@ export function parseMailCard(value: unknown): MailCardData | null {
       (p.continueLabel !== undefined && (typeof p.continueLabel !== 'string' || p.continueLabel.length > 128)) ||
       (p.addQuoteLabel !== undefined && (typeof p.addQuoteLabel !== 'string' || p.addQuoteLabel.length > 128)) ||
       (p.deleteLabel !== undefined && (typeof p.deleteLabel !== 'string' || p.deleteLabel.length > 128)) ||
+      (p.sendingLabel !== undefined && (typeof p.sendingLabel !== 'string' || p.sendingLabel.length > 128)) ||
       (p.supersededBy !== undefined && (typeof p.supersededBy !== 'string' || p.supersededBy.length > 128))) return null;
   const pending = p.pendingSend as MailCardData['pendingSend'];
   const images = p.images as MailCardData['images'];
@@ -147,6 +149,7 @@ export function parseMailCard(value: unknown): MailCardData | null {
     ...(p.continueLabel ? { continueLabel: p.continueLabel as string } : {}),
     ...(p.addQuoteLabel ? { addQuoteLabel: p.addQuoteLabel as string } : {}),
     ...(p.deleteLabel ? { deleteLabel: p.deleteLabel as string } : {}),
+    ...(p.sendingLabel ? { sendingLabel: p.sendingLabel as string } : {}),
     ...(p.cancelLabel ? { cancelLabel: p.cancelLabel as string } : {}),
     ...(pending ? { pendingSend: { deadline: pending.deadline, label: pending.label, cancelLabel: pending.cancelLabel, sendNowLabel: pending.sendNowLabel } } : {}),
     ...(p.supersededBy ? { supersededBy: p.supersededBy as string } : {}) };

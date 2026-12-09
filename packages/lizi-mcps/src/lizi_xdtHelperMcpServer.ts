@@ -84,6 +84,7 @@ import {
   registerSetSessionContextWindowTool,
   registerGetChatHistoryTool,
   registerGetTaskDigestTool,
+  registerListDispatchedTasksTool,
   registerSearchChatHistoryTool,
   registerSubmitGithubIssueTool,
   registerStartSkillLearningTool,
@@ -736,6 +737,7 @@ function createXdtHelperCore(
     registerSharedTaskProgressTool(registry, historyDeps);
     registerSearchChatHistoryTool(registry, historyDeps);
     registerGetTaskDigestTool(registry, historyDeps);
+    registerListDispatchedTasksTool(registry, historyDeps);
   }
   if (deps.sessionQueue) {
     registerListSessionQueueTool(registry, deps.sessionQueue, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -965,7 +967,11 @@ export function createXdtHelperMcpServer(
       const definition = questions.get(name);
       if (!definition || (!pi && (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)
         : !['codex', 'claude-code', 'pi'].includes(context.agentKind ?? '')))) return [];
-      return [directListing(name, definition.description, definition.inputShape)];
+      return [{
+        ...directListing(name, definition.description, definition.inputShape),
+        ...(name === 'ask_user_question_async' && context.agentKind === 'claude-code'
+          ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
+      }];
     });
   };
 

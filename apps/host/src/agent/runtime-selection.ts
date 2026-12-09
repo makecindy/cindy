@@ -155,7 +155,7 @@ import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/ma
 import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
-import { getPluginEngineHandoffWindow } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
+import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
@@ -440,6 +440,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       return deps.resolveConfiguredContextWindow(getActiveCatalog(), agent, providerId, model, budget, 'required');
     },
     resolveLocalPluginHandoffWindow: (providerId, modelId) => getPluginEngineHandoffWindow(providerId, modelId),
+    resolveLocalPluginResumeSupport: (providerId) => getPluginEngineResumeSupport(providerId),
     listCompanionSessionIds: async (sessionId) => {
       const row = await readContextRecoverySessionWithPorts({
         getDbClient,
@@ -480,8 +481,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       });
       return { messages: page.messages, truncated: !page.complete, overflowCursor: page.overflowCursor };
     },
-    findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
-      findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),
+    findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId, targetProviderId) =>
+      findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId, targetProviderId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(
       (sessionId, patch) => applyAgentSwitchToSessionRowWithPorts(sessionId, patch,
         { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }),

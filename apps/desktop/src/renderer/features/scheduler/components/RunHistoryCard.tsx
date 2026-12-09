@@ -253,13 +253,16 @@ export function RunHistoryCard({
     ) {
       return null;
     }
-    if (costMoney.amount > 0 || run.costAttribution === 'zero') {
+    if (costMoney.amount > 0) {
       return t('scheduler.runs.runCost', { cost: formatTurnCostMoney(costMoney) });
     }
     if (typeof run.totalTokens === 'number' && run.totalTokens > 0) {
       return t('scheduler.runs.runTokens', {
         tokens: formatCompactTokens(run.totalTokens),
       });
+    }
+    if (run.costAttribution === 'zero') {
+      return t('scheduler.runs.runCost', { cost: formatTurnCostMoney(costMoney) });
     }
     if (run.costAttribution) return t('scheduler.runs.costUnavailable');
     return null;
@@ -527,6 +530,11 @@ export function RunHistoryCard({
           {skippedResultText.startsWith('[QUEUE_WAIT_TIMEOUT] ') && (
             <span className="mb-1 block font-sans">
               {t('scheduler.runs.queueWaitTimeoutRecovery', { action: t('scheduler.button.runNow') })}
+            </span>
+          )}
+          {skippedResultText.startsWith('[PR_HOOK_STATUS_ONLY] ') && (
+            <span className="mb-1 block font-sans">
+              {t('scheduler.runs.prHookStatusOnlyRecovery')}
             </span>
           )}
           {skippedResultText}

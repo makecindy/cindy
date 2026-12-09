@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
@@ -78,9 +78,9 @@ async function resolveBotTaskCreator(callerSessionId: string): Promise<string | 
     .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(and(
       eq(botSessionLinks.sessionId, callerSessionId),
-      inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine']),
+      inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
       isNull(botSessionLinks.archivedAt),
-      eq(sessions.source, 'bot'),
+      or(eq(sessions.source, 'bot'), eq(botSessionLinks.role, 'collab')),
       eq(sessions.status, 'active'),
       isNull(sessions.remoteHostId),
       eq(botProfiles.status, 'active'),

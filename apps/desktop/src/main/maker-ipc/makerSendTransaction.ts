@@ -70,7 +70,7 @@ import {
   prependNoteToWireUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import type { MessageSourceDevice, MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
+import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
@@ -100,6 +100,16 @@ import {
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
+import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
+import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
+import {
+  SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
+  SharedMemoryScrubBlockedError,
+  noteSharedChannelSession,
+  sharedNativeSessionNeedsAccountIndexScrub,
+  sharedSessionCarriesAccountIndex,
+} from '../im/shared/channelSessionLanes.js';
+import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
 import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
@@ -211,6 +221,7 @@ type MakerSendOptions = {
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     silentInput?: unknown;
     sourcePlugin?: unknown;
+    voiceDictation?: unknown;
     clientId?: unknown;
     content?: unknown;
     agentFacingWireContent?: unknown;
@@ -265,9 +276,12 @@ function isSessionUnavailableError(err: unknown): boolean {
 
 export interface MakerSendTransactionSession {
   readonly agentDeviceId?: string | null;
+  readonly capabilities?: Session['capabilities'];
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
   readonly sendToSessionHint?: AgentSendToSessionHint;
+  readonly sendToSessionInitiatorId?: string;
+  readSendToSessionHint?(): Promise<AgentSendToSessionHint | undefined>;
   readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
   id: string;
@@ -498,6 +512,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
   silentInput?: true;
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
+  voiceDictation?: true;
   clientId: string;
   content: unknown;
   agentFacingWireContent?: IpcUserMessage;
@@ -524,6 +539,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
     ...(persist.sharedTaskAuthor ? { sharedTaskAuthor: persist.sharedTaskAuthor } : {}),
     ...(persist.silentInput === true ? { silentInput: true as const } : {}),
     ...(sourcePlugin ? { sourcePlugin } : {}),
+    ...(persist.voiceDictation === true ? { voiceDictation: true as const } : {}),
     clientId: persist.clientId,
     content: persist.content,
     ...(persist.agentFacingWireContent && typeof persist.agentFacingWireContent === 'object'
@@ -807,6 +823,21 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     }
   }
 
+  function checkSharedNativeResume(sessionId: string, opts: CreateOpts): Extract<ResolveSessionResult, { kind: 'failure' }> | undefined {
+    if (sharedNativeSessionNeedsAccountIndexScrub(sessionId, {
+      agentKind: opts.agentKind,
+      sdkSessionId: opts.resumeSessionId,
+      remoteHostId: opts.remoteHostId,
+    }, isSessionSharedTaskActive(sessionId))) {
+      return {
+        kind: 'failure',
+        result: toCompatibleMakerSendResult(
+          createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+        ),
+      };
+    }
+  }
+
   async function rehydrateActiveSession(
     sessionId: string,
     createOpts: CreateOpts,
@@ -844,6 +875,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           evidence: 'no-provider-turn-accepted',
         });
       }
+      const blocked = checkSharedNativeResume(sessionId, createOpts);
+      if (blocked) return blocked;
       const session = await deps.withRehydrateCloseSuppressed(sessionId, async () => {
         await deps.closeSession(sessionId);
         createOpts.preserveStartupStoppedError = true;
@@ -968,6 +1001,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, createOpts);
     await loadExtraDirsIfNeeded(sessionId, createOpts, 'lazy-create');
     assertStartupCurrent?.();
+    const blocked = checkSharedNativeResume(sessionId, createOpts);
+    if (blocked) return blocked;
     try {
       createOpts.preserveStartupStoppedError = true;
       const {
@@ -1186,12 +1221,22 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         );
       }
+      const sharedTaskGuestTurn = Boolean(requestedSendOpts.persistUserMessage?.sharedTaskAuthor);
+      const isSharedTask = sharedTaskGuestTurn || isSessionSharedTaskActive(sessionId);
+      if (isSharedTask) {
+        await noteSharedChannelSession(sessionId);
+      }
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
-      await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
-        userClientId: retrySource,
-        onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-      } : undefined);
+      try {
+        await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
+          userClientId: retrySource,
+          onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
+        } : undefined);
+      } catch (error) {
+        if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
+        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));
+      }
       let sess = deps.getSession(sessionId);
       let awaitingExistingClose = false;
       if (sess?.getStatus?.() === 'error') {
@@ -1202,6 +1247,40 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         deps.log.info('send: closing session requires rebuild before dispatch', { sessionId });
         sess = undefined;
         awaitingExistingClose = true;
+      }
+      if (sess && !sess.isTurnRunning() && sharedSessionCarriesAccountIndex(sessionId, isSharedTask)) {
+        if (!createOpts) {
+          return toCompatibleMakerSendResult(
+            createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+          );
+        }
+        try {
+          const replacement = { ...(createOpts as CreateOpts), id: sessionId };
+          await deps.reconcileCreateOptsWithDb?.(sessionId, replacement);
+          const blocked = checkSharedNativeResume(sessionId, replacement);
+          if (blocked) return blocked.result;
+          if (deps.getSession(sessionId) !== sess || sess.isTurnRunning()) {
+            return toCompatibleMakerSendResult(
+              createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+            );
+          }
+          await deps.closeSessionIfCurrent(sessionId);
+        } catch (error) {
+          deps.log.warn('send: could not restart shared task without the account memory index; pausing send', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return toCompatibleMakerSendResult(
+            createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+          );
+        }
+        if (deps.getSession(sessionId) === sess) {
+          return toCompatibleMakerSendResult(
+            createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+          );
+        }
+        deps.log.info('send: restarted shared task without the account memory index before dispatch', { sessionId });
+        sess = undefined;
       }
       if (createOpts && sess?.hasRecyclableProjectResourceDrift?.()) {
         await deps.closeSessionIfCurrent(sessionId);
@@ -1388,10 +1467,24 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let outgoingMessage = message;
       let outgoingSendOpts: unknown = requestedSendOpts;
+      const attachInitiator = (hint: AgentSendToSessionHint | undefined): AgentSendToSessionHint | undefined => {
+        const initiatorSessionId = sess.sendToSessionInitiatorId ?? sess.sendToSessionHint?.initiatorSessionId;
+        return hint && initiatorSessionId && !hint.initiatorSessionId
+          ? { ...hint, initiatorSessionId }
+          : hint;
+      };
+      let dynamicSendToSessionHint: AgentSendToSessionHint | undefined;
+      let hasDynamicSendToSessionHint = false;
       const projectQueuedMessage = requestedSendOpts[QUEUED_MESSAGE_PROJECTION];
       if (projectQueuedMessage) {
+        dynamicSendToSessionHint = requestedSendOpts.toolsDisabled
+          ? undefined
+          : attachInitiator(sess.readSendToSessionHint ? await sess.readSendToSessionHint() : sess.sendToSessionHint);
+        hasDynamicSendToSessionHint = true;
+        if (sess.readSendToSessionHint && deps.getSession(sessionId) !== sess)
+          throwIpcError('PRECONDITION_FAILED', 'Task runtime changed while reading message delivery capability');
         const projected = projectQueuedMessage({
-          sendToSession: requestedSendOpts.toolsDisabled ? undefined : sess.sendToSessionHint,
+          sendToSession: dynamicSendToSessionHint,
           sessionRead: requestedSendOpts.toolsDisabled ? undefined : sess.sessionReadHint,
         });
         outgoingMessage = projected.message;
@@ -1540,7 +1633,33 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? prependNoteToWireUserMessage(withPlanReconcile as HandoffWireMessage, goalInactiveNote)
         : withPlanReconcile;
       const so = (outgoingSendOpts ?? {}) as MakerSendOptions;
-      const messageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const allowsMessageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
+      const needsMessageSourceNote =
+        allowsMessageSourceNote &&
+        soForReconcile.persistUserMessage?.autoResume !== true &&
+        Boolean(
+          soForReconcile.persistUserMessage?.origin ||
+          soForReconcile.persistUserMessage?.sourcePlugin ||
+          soForReconcile.persistUserMessage?.sharedTaskAuthor ||
+          soForReconcile.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT] ||
+          soForReconcile.persistUserMessage?.silentInput === true,
+        );
+      let sourceSendToSessionHint = dynamicSendToSessionHint;
+      if (needsMessageSourceNote && !hasDynamicSendToSessionHint) {
+        if (requestedSendOpts.toolsDisabled) {
+          sourceSendToSessionHint = undefined;
+        } else if (sess.readSendToSessionHint) {
+          const freshHint = await sess.readSendToSessionHint();
+          if (deps.getSession(sessionId) !== sess) {
+            await cleanupRejectedMaterialization();
+            throwIpcError('PRECONDITION_FAILED', 'Task runtime changed while reading message delivery capability');
+          }
+          sourceSendToSessionHint = attachInitiator(freshHint);
+        } else {
+          sourceSendToSessionHint = attachInitiator(sess.sendToSessionHint);
+        }
+      }
+      const messageSourceNote = allowsMessageSourceNote
         ? buildWireMessageSourceNote(
             {
               origin: soForReconcile.persistUserMessage?.origin,
@@ -1552,7 +1671,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               visibleText: reconcilePersistText,
               autoResume: soForReconcile.persistUserMessage?.autoResume === true,
               silentTurn: soForReconcile.persistUserMessage?.silentInput === true,
-              sendToSession: sess.sendToSessionHint,
+              sendToSession: sourceSendToSessionHint,
             },
           )
         : null;
@@ -1601,9 +1720,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached }) ?? null)
         : null;
       const plannedNotes = wireNotePlan?.notes ?? repeatableNotes;
-      const withMobileNote = plannedNotes['client-environment']
-        ? prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, plannedNotes['client-environment'])
+      const voiceDictationNote = allowsEnvironmentNotes
+        ? buildVoiceDictationInputNote(so.persistUserMessage?.voiceDictation)
+        : null;
+      const withVoiceDictationNote = voiceDictationNote
+        ? prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, voiceDictationNote)
         : withSourceNote;
+      const withMobileNote = plannedNotes['client-environment']
+        ? prependNoteToWireUserMessage(withVoiceDictationNote as HandoffWireMessage, plannedNotes['client-environment'])
+        : withVoiceDictationNote;
       const withCindyMakeNote = plannedNotes['cindy-make']
         ? prependNoteToWireUserMessage(withMobileNote as HandoffWireMessage, plannedNotes['cindy-make'])
         : withMobileNote;
@@ -1865,11 +1990,35 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
           : assertAppCurrent;
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
-          if (!so.feishuGuestScope) return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
-          const imSession = getImMaker().getSession(sessionId);
-          if (!imSession || imSession !== sess) throw new Error('CARD_SESSION_UNAVAILABLE');
-          const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
-          return withImTurnPermissions({ session: imSession, policy }, dispatch);
+          if (so.feishuGuestScope) {
+            const imSession = getImMaker().getSession(sessionId);
+            if (!imSession || imSession !== sess) throw new Error('CARD_SESSION_UNAVAILABLE');
+            const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
+            return withImTurnPermissions({ session: imSession, policy }, dispatch);
+          }
+          if (persistUserMessage?.sharedTaskAuthor) {
+            const tpCap = sess.capabilities?.turnPermissionPolicy;
+            const currentMode = sess.stablePermissionModeState?.mode;
+            const canDowngradeBypass = currentMode === 'bypassPermissions'
+              && sess.capabilities?.setPermissionModeMidSession?.supported === true
+              && sess.capabilities?.permissionModes?.some(m => m.id === 'auto') === true
+              && !tpCap?.unsupportedPermissionModes?.includes('auto');
+            const modeSupported = !currentMode
+              || !tpCap?.unsupportedPermissionModes?.includes(currentMode)
+              || canDowngradeBypass;
+            if (
+              tpCap?.supported?.supported === true
+              && modeSupported
+              && typeof (sess as Partial<Session>).onEvent === 'function'
+            ) {
+              return withImTurnPermissions(
+                { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
+                dispatch,
+              );
+            }
+            return withBlockedSharedGuestMemory(sess, dispatch);
+          }
+          return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
         };
         const send = () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
           ...questionOptions,
@@ -1996,6 +2145,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
+                        ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true
+                          ? { voiceDictation: true }
+                          : {}),
                         ...(sourceDevice ? { sourceDevice } : {}),
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
                         ...(additionalPersistRows.includes(row) ? {} : { uuid: so.messageUuid }),

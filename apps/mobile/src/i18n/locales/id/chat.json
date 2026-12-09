@@ -248,6 +248,9 @@
     "licenseRequired": "Akun Google yang dipakai tugas ini tidak punya lisensi untuk layanan ini. Untuk akun kantor atau sekolah, minta administrator memberikan lisensi. Untuk akun pribadi, perbarui Antigravity ke versi terbaru, masuk lagi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model.",
     "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
     "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
+    "providerGroupMemberPaused": "Komputer yang ditugaskan ke tugas ini sedang dijeda di grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
+    "providerGroupMemberRemoved": "Komputer yang ditugaskan ke tugas ini telah dihapus dari grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
+    "providerGroupMemberUnavailable": "Komputer yang ditugaskan ke tugas ini sedang dijeda atau tidak lagi tersedia di grup komputernya. Periksa pengaturan grup komputer atau pilih sumber model lain.",
     "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
   }
 }

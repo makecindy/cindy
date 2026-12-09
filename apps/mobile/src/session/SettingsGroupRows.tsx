@@ -47,7 +47,7 @@ export function SettingsGroup({
   return (
     <DisclosureItem style={styles.group} testID={testID}>
       {title ? (
-        <View style={[styles.groupTitleRow, cardFill && { backgroundColor: cardFill }]}>
+        <View style={styles.groupTitleRow}>
           <Text accessibilityRole="header" style={styles.groupTitle}>{title}</Text>
           {titleAccessory}
         </View>
@@ -86,11 +86,10 @@ function SettingsGroupFooter({
   testID?: string;
 }) {
   const styles = useSettingsRowStyles();
-  const cardFill = useContext(SettingsCardFill);
   const lines = messages?.filter((message): message is { text: string; testID?: string } => Boolean(message)) ?? [];
   if (!footer && lines.length === 0 && !footerAction) return null;
   return (
-    <View style={[styles.groupFooterStack, cardFill && { backgroundColor: cardFill }]}>
+    <View style={styles.groupFooterStack}>
       {footer ? <Text style={styles.groupFooter} testID={testID}>{footer}</Text> : null}
       {lines.map((message, index) => (
         <Text accessibilityLiveRegion="polite" key={message.testID ?? index} style={styles.groupFooter} testID={message.testID}>

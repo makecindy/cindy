@@ -407,4 +407,26 @@ describe('sharedTask dispatch scope', () => {
       })?.(),
     ).toBe(true);
   });
+
+  it('rejects shared-task guests resolving owner-only cindy_memory confirmation cards', () => {
+    setSharedTaskInteractionReader(() => ({
+      sessionId: 'task',
+      kind: 'permission',
+      toolName: 'mcp__cindy_memory__call_tool',
+    }));
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['mem-1', { kind: 'permission', behavior: 'allow' }],
+    })).toThrow('PERMISSION_DENIED');
+
+    setSharedTaskInteractionReader(() => ({
+      sessionId: 'task',
+      kind: 'permission',
+      toolName: 'mcp:cindy_memory',
+    }));
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['mem-2', { kind: 'permission', behavior: 'allow' }],
+    })).toThrow('PERMISSION_DENIED');
+  });
 });

@@ -49,12 +49,13 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   subscribeDataOwnerGeneration: () => () => {},
 }));
 
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [], useRemoteCindyIds: () => new Set() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [],
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
+  useLocalTurnInboxPolicies: () => new Map(),
 }));
 vi.mock('react-router-dom', async importOriginal => ({
   ...await importOriginal<typeof import('react-router-dom')>(),
@@ -78,9 +79,10 @@ vi.mock('../botGroupStore', () => ({
   useBotGroupList: () => ({ groups: mocks.groups, loaded: true }),
   refreshBotGroups: mocks.refreshGroups,
 }));
-vi.mock('@/lib/makerChatStore', () => ({
-  makerChatStore: { ensureInitialMessages: vi.fn() },
-}));
+vi.mock('@/lib/makerChatStore', () => {
+  const running = new Map();
+  return { makerChatStore: { ensureInitialMessages: vi.fn(), getRunningSnapshot: () => running, subscribeAll: () => () => {} } };
+});
 vi.mock('../BotDeleteDialog', () => ({ BotDeleteDialog: () => null }));
 vi.mock('../BotGroupCreateDialog', () => ({
   BotGroupCreateDialog: () => <div role="dialog">create-group-dialog</div>,

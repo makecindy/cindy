@@ -5,11 +5,14 @@ import {
   buildPinnedSidebarRank,
   isPinnedProjectEntryId,
   pinnedProjectEntryId,
+  pinnedProjectDisplaySessions,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
   sortPinnedSidebarEntries,
   type PinnedSidebarEntry,
 } from '@/features/cc-agent/lib/pinnedSidebarOrder';
+import { groupSessions } from '@/features/cc-agent/lib/projectGrouping';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   mergeVisibleReorder,
@@ -17,6 +20,40 @@ import {
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
 describe('pinned sidebar mixed project/conversation order', () => {
+  it('shows only active non-Worker project children in inbox mode without losing archived history or explicit pins', () => {
+    const task = (id: string, patch: Partial<Session> = {}): Session => ({
+      id,
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      status: 'active',
+      updatedAt: '2026-12-09T00:00:00Z',
+      _count: { messages: 1 },
+      ...patch,
+    }) as Session;
+    const sessions = [
+      task('ordinary'),
+      task('lead', { orcaRole: 'lead' }),
+      task('archived', { status: 'archived' }),
+      task('archived-worker', { status: 'archived', orcaRole: 'worker' }),
+      task('live-worker', { orcaRole: 'worker' }),
+      task('explicit-pin', { pinnedAt: '2026-12-09T00:00:00Z' }),
+      task('archived-pin', { status: 'archived', pinnedAt: '2026-12-09T00:00:00Z' }),
+    ];
+    const groups = groupSessions(sessions.filter(isTaskListSession), { includePinnedInProjects: true });
+    const project = groups.projects[0];
+    const ids = (rows: readonly Session[]) => rows.map(({ id }) => id).sort();
+
+    expect(ids(pinnedProjectDisplaySessions(project.sessions, 'inbox'))).toEqual(['lead', 'ordinary']);
+    expect(ids(pinnedProjectDisplaySessions(project.sessions, 'tasks'))).toEqual(['archived', 'archived-worker', 'lead', 'ordinary']);
+    expect(ids(groups.pinned)).toEqual(['archived-pin', 'explicit-pin']);
+    expect(ids(project.sessions)).toEqual(['archived', 'archived-pin', 'archived-worker', 'explicit-pin', 'lead', 'ordinary']);
+  });
+
+  it('excludes a live Worker from pinned project children even if supplied directly', () => {
+    const worker = { id: 'worker', status: 'active', orcaRole: 'worker' } as Session;
+    expect(pinnedProjectDisplaySessions([worker], 'inbox')).toEqual([]);
+  });
+
   it('sorts mixed pins by task activity and restores the untouched manual order', () => {
     const task = (id: string, lastActivityAt: string, updatedAt = lastActivityAt) =>
       ({ id, lastActivityAt, updatedAt }) as Session;
