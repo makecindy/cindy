@@ -160,7 +160,7 @@ test('manual resume and startup release the same restored queue head once in eit
     assert.equal(resumeCount, 0);
     idle = true;
     listener!();
-    idle = false; // Another user input wins before the deferred callback runs.
+    idle = false;
     await Promise.resolve();
     assert.equal(resumeCount, 0);
     idle = true;

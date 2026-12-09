@@ -1,5 +1,3 @@
-// Each invocation is a separate Host lifetime. The vendor database is only an
-// observer of calls; the recovering process never uses it to decide what to do.
 import Database from 'better-sqlite3';
 import path from 'node:path';
 import { dispatchGoalAttempt, recoverGoalAttempt } from '../../../desktop/src/main/goal-host/goalRecoveryCore.ts';

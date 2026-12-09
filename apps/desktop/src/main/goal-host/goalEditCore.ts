@@ -4,7 +4,6 @@ export interface GoalEditTransaction {
   read(sessionId: string): GoalState | null;
   write(state: GoalState): undefined;
   insertUpdatedObjective(sessionId: string, clientId: string, objective: string, at: number): undefined;
-  // Checks the captured DB, owner, migration/hold and goal lifecycle in this transaction.
   assertWritable(): undefined;
 }
 
@@ -51,8 +50,6 @@ export function commitGoalEdit(
   });
 }
 
-// One instance belongs to the captured reservation. The worker transaction and
-// its receipt may be asynchronous; event delivery never waits inside SQLite.
 export function createGoalEditBoundary(
   isGoalCurrent: () => boolean,
   ownsOriginalTurn: () => boolean,
@@ -93,8 +90,6 @@ export function createGoalEditBoundary(
         }
       });
     },
-    // The owner supplies an idempotent check/repair of this specific done receipt.
-    // A duplicate event cannot establish whether a previously failed write committed.
     reconcileDone(confirm: () => Promise<void>) {
       return order(async () => {
         if (!failure || retired || !isGoalCurrent()) return;

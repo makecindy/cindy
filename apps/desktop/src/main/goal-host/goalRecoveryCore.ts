@@ -26,7 +26,6 @@ export function recoverGoalAttempt(current: GoalInterruption, record: unknown): 
       || (r.phase !== 'attempting' && r.phase !== 'accepted')) return 'manual';
   if (r.databaseId !== current.databaseId || r.sessionId !== current.sessionId
       || r.lifecycleId !== current.lifecycleId) return 'obsolete';
-  // beginHostTurn may already have replaced the interrupted turn's marker.
   if (current.interruptedAt !== r.interruptedAt && current.interruptedAt !== r.turnStartedAt) return 'obsolete';
   return r.phase === 'accepted' ? 'settle-accepted' : 'manual';
 }
@@ -40,8 +39,6 @@ export interface GoalAttemptPorts {
   remove(operationId: string): Promise<void>;
 }
 
-// The owner serializes claim and send with ordinary startup dispatch. Storage
-// mutations compare operationId, including removal after a confirmed refusal.
 export async function dispatchGoalAttempt(
   attempt: Omit<GoalAttempt, 'phase' | 'version'>, ports: GoalAttemptPorts,
 ) {
@@ -73,8 +70,6 @@ export interface RestoredGoalQueue {
   onChange(listener: () => void): () => void;
 }
 
-// Shared by the two callers for one specific owner, queue, interruption and
-// receipt. release runs in the queue command; the deferred resume runs outside.
 export function createRestoredGoalHandoff(
   clientId: string, queue: RestoredGoalQueue, isCurrent: () => boolean,
 ) {
