@@ -5,6 +5,7 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { useNavigate } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { Square } from 'lucide-react';
 import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { useTranslation } from 'react-i18next';
 
@@ -251,7 +252,7 @@ function BotGroupSingleProgressStrip({
     <span className="font-medium text-[var(--text-primary)]">{name}</span>
     <span>{isStopping ? t('bots.groupChat.progress.stopping')
       : lead?.executionStatus === 'queued' ? t('bots.groupChat.progress.queued')
-      : waiting ? t('bots.groupChat.waitingConfirm', { name: '' })
+      : waiting ? t('bots.groupChat.waitingConfirm', { name: '' }).trim()
       : since !== undefined ? t('chat.teammateProcess.elapsed', { duration: formatBotGroupElapsed(Math.max(0, now - since), t) })
       : t('chat.teammateProcess.processing')}</span>
     {lead?.executor ? <span data-testid="bot-group-executor" className="min-w-0 text-[var(--text-secondary)]">
@@ -295,9 +296,9 @@ function BotGroupSingleProgressStrip({
           {sessionId && processSince !== undefined ? lead?.target ? <BotGroupRemoteProcessNotes sessionId={sessionId} executionId={lead?.executionId} deviceId={lead.target.deviceId} since={processSince} />
             : <BotGroupProcessNotes sessionId={sessionId} executionId={lead?.executionId} since={processSince} /> : action ? <p className="break-words text-13 text-[var(--text-secondary)]">{action}</p> : null}
         </> }]} />
-          <span className="flex shrink-0 items-center gap-1">
+          <span className="mt-1 flex shrink-0 flex-wrap items-center gap-1.5">
             {canView ? (
-              <Button type="button" variant="secondary" tone="quiet" size="sm" compact onClick={() => {
+              <Button type="button" variant="secondary" tone="quiet" size="sm" compact className="-ml-3" onClick={() => {
                 if (!sessionId) return;
                 const deviceId = lead?.target?.deviceId ?? undefined;
                 if (onViewSession) onViewSession(sessionId, deviceId);
@@ -310,13 +311,13 @@ function BotGroupSingleProgressStrip({
               <Button
                 type="button"
                 variant="secondary"
-                tone="danger"
                 size="sm"
                 compact
                 loading={buttonPending}
                 onClick={() => onStop?.()}
                 title={t('bots.groupChat.progress.stop')}
               >
+                <Square size={10} aria-hidden className="fill-current text-[var(--text-secondary)]" />
                 {t('bots.groupChat.progress.stop')}
               </Button>
             )}

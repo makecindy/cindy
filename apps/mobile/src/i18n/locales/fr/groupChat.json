@@ -148,6 +148,16 @@
         "details": "Une fois Cindy et le réseau rétablis, renvoyez le message."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Vérifiez dans les paramètres du groupe sur quel ordinateur fonctionne l’assistant.",
+        "details": "Si vous avez envoyé la demande, vérifiez dans les paramètres du groupe quel ordinateur vous avez choisi pour l’assistant. Sur cet ordinateur, choisissez un modèle disponible ou un routage intelligent dans Nouvelle tâche, puis réessayez dans un nouveau sujet."
+      },
+      "unknown": {
+        "advice": "Vérifiez quel membre devait répondre.",
+        "details": "Vérifiez quel membre devait répondre et si son modèle est disponible, puis renvoyez le message."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} ne peut pas répondre : l'appareil de l’ami a atteint sa limite de sessions à distance.",
@@ -207,15 +217,15 @@
     },
     "runtimeFailureSetupHint": "Pour changer le modèle ou les paramètres, utilisez l'ordinateur sur lequel cet ami s'exécute.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} n’a pas pu exécuter cet outil : l’autorisation du groupe a expiré ou ne permet pas cette action. Le propriétaire de l’ami peut renouveler la demande dans ce groupe.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "L’autorisation de groupe de {{name}} n’a pas pu être vérifiée ; cet outil n’a donc pas été exécuté. Réessayez une fois la connexion rétablie.",
-      "ATTACHMENTS_UNAVAILABLE": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement ou de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement. Renvoyez celles nécessaires à cette demande.",
-      "ATTACHMENTS_LIMIT_REACHED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement et de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connectez votre Cindy pour que Cindy puisse travailler pour vous (aucun de vos Cindy n'est en ligne pour le moment).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, choisissez un ordinateur pour ce groupe afin de poursuivre cette demande.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne.",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} n’a pas pu exécuter cette action, car l’autorisation du groupe a expiré ou ne le permet pas.\nLa personne propriétaire du compagnon peut relancer la demande dans ce groupe.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "Impossible de vérifier l’autorisation du groupe pour {{name}} ; cette action n’a pas été exécutée.\nRéessayez une fois la connexion rétablie.",
+      "ATTACHMENTS_UNAVAILABLE": "Certaines pièces jointes n’ont pas été transmises à {{name}} suite à un échec de téléchargement ou à la limite atteinte.\nRenvoyez les fichiers nécessaires.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Certaines pièces jointes n’ont pas pu être téléchargées pour {{name}}.\nRenvoyez les fichiers nécessaires.",
+      "ATTACHMENTS_LIMIT_REACHED": "La limite de pièces jointes a été dépassée et certaines n’ont pas été transmises à {{name}}.\nEnvoyez les fichiers restants en plusieurs fois.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Certaines pièces jointes n’ont pas pu être téléchargées et d’autres dépassaient la limite pour {{name}}.\nRenvoyez-les en plus petits lots.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} n’a aucun Cindy en ligne sur un ordinateur pour le moment.\nOuvrez et connectez Cindy sur votre ordinateur, puis réessayez.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} n’a pas encore choisi d’ordinateur pour ce groupe.\nSélectionnez un ordinateur pour poursuivre automatiquement cette demande.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne.\nReconnectez Cindy sur cet ordinateur ou choisissez-en un autre.",
       "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} ne peut pas répondre ici : son modèle actuel ne permet pas d’ouvrir le projet en lecture seule. Le propriétaire de l’ami peut, pour ce groupe, passer à un modèle Codex, Claude Code ou Pi sur son ordinateur."
     }
   },

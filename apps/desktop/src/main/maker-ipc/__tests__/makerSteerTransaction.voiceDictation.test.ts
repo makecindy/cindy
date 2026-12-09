@@ -79,4 +79,38 @@ describe('voice dictation note on steered input', () => {
     await steer('session-1', '换成周五', { voiceDictation: true, onVoiceDictationNoteApplied: applied });
     expect(applied).toHaveBeenCalledTimes(1);
   });
+
+  it('dynamically reads ACP sendToSessionHint with initiatorSessionId on sourced steers and rejects stale turns', async () => {
+    const { session, steer } = setup('acp');
+    let helperEnabled = true;
+    const readHint = vi.fn(async () => (helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined));
+    Object.assign(session, {
+      sendToSessionInitiatorId: 'initiator-1',
+      sendToSessionHint: undefined,
+      readSendToSessionHint: readHint,
+    });
+
+    await steer('session-1', '继续检查日志', {
+      sourceOrigin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Initiator' },
+    });
+    expect(readHint).toHaveBeenCalledTimes(1);
+    expect(String(steeredAt(session, 0))).toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    helperEnabled = false;
+    await steer('session-1', '再看一次', {
+      sourceOrigin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Initiator' },
+    });
+    expect(readHint).toHaveBeenCalledTimes(2);
+    expect(String(steeredAt(session, 1))).not.toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    let turnGen = 1;
+    session.getTurnGeneration = () => turnGen;
+    readHint.mockImplementationOnce(async () => {
+      turnGen = 2;
+      return { agentKind: 'acp' as const, supportsRemote: false };
+    });
+    await expect(steer('session-1', '过期的插话', {
+      sourceOrigin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Initiator' },
+    })).rejects.toThrow('[STALE_TURN]');
+  });
 });

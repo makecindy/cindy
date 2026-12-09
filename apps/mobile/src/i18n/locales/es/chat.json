@@ -265,6 +265,9 @@
     "licenseRequired": "La cuenta de Google de esta tarea no tiene licencia para este servicio. Si es una cuenta de trabajo o de centro educativo, pide a tu administrador que te asigne una licencia. Si es una cuenta personal, actualiza Antigravity a la última versión, vuelve a iniciar sesión y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
     "signingIn": "Se está iniciando sesión en la cuenta de suscripción de esta tarea. Vuelve a intentarlo cuando termine.",
     "unavailable": "La cuenta de suscripción asignada a esta tarea no se puede usar para esta solicitud. Revisa la cuenta en los ajustes del proveedor de modelos del ordenador que ejecuta la tarea o elige otra fuente de modelos.",
+    "providerGroupMemberPaused": "El ordenador asignado a esta tarea está pausado en su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+    "providerGroupMemberRemoved": "El ordenador asignado a esta tarea se eliminó de su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+    "providerGroupMemberUnavailable": "El ordenador asignado a esta tarea está pausado o ya no está disponible en su grupo de equipos. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
     "legacy": "La cuenta de suscripción asignada a esta tarea no está disponible. Revisa el inicio de sesión y el uso en el ordenador que ejecuta la tarea o elige otra fuente de modelos. La cuenta no cambia automáticamente."
   }
 }

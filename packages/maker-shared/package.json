@@ -23,6 +23,7 @@
     "./teammate-project": "./src/teammateProject.ts",
     "./classical-reply": "./src/classicalReply.ts",
     "./brand-identity": "./src/brandIdentity.ts",
+    "./official-community-group": "./src/officialCommunityGroup.ts",
     "./chat-quotes": "./src/chatQuotes.ts",
     "./bot-group-unread-window": "./src/botGroupUnreadWindow.ts",
     "./chat-history": "./src/chatHistory.ts",
@@ -184,6 +185,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
+    "@cindy/device-link": "workspace:*",
     "marked": "^16.4.2",
     "parse5": "8.0.1",
     "pinyin-pro": "3.29.5"

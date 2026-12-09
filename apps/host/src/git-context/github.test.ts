@@ -41,6 +41,7 @@ import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
 import { createHostGithubService, type GithubHostDeps } from './github.js';
+import { createHostPullRequestReader } from './github-pr-read.js';
 
 const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'fixture-b', ownerGeneration: 2 };
@@ -1395,4 +1396,148 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   assert.deepEqual(tokens.slice(-2), ['Bearer fixture-replaced', 'Bearer fixture-replaced']);
   beforeReply = async () => { await fs.writeFile(path.join(ghost.dir, '.disabled'), ''); };
   assert.equal((await read()).status, 409);
+});
+
+test('GitLab reads fall back to glab when the optional plugin credential source throws', async t => {
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
+  const cliToken = 'fixture-cli-token';
+  const fail = (): never => { throw new Error('fixture plugin credential read error'); };
+  for (const [source, plugin] of Object.entries({
+    capture: { captureGitlabCredentialReader: fail },
+    read: { captureGitlabCredentialReader: () => fail },
+    legacy: { readGitlabToken: fail },
+  })) {
+    await t.test(source, async () => {
+      const hostReads: string[] = [];
+      const authHeaders: (string | null)[] = [];
+      const reader = createHostPullRequestReader({
+        ...plugin,
+        deviceId: () => 'fixture-host',
+        createGlabTokenSource: () => ({
+          async readTokenDetailed(host) {
+            hostReads.push(host);
+            return { ok: true, token: cliToken };
+          },
+          rejectToken: () => assert.fail('unexpected token rejection'),
+          invalidateNegativeCache: () => assert.fail('unexpected invalidation'),
+        }),
+        capture: () => ({
+          key: 'fixture-scope', held: false, holdGeneration: 0,
+          check() {}, checkGithub() {}, checkWrite() {},
+          readToken: async () => ({ ok: false, reason: 'gh-not-logged-in' }),
+          fetchGithub: async () => assert.fail('unexpected GitHub fetch'),
+          fetchGitlab: () => async (url, init) => {
+            authHeaders.push(new Headers(init?.headers).get('authorization'));
+            const pathname = new URL(String(url)).pathname;
+            return Response.json(pathname === '/api/graphql' ? { data: {} }
+              : { iid: 2, title: 'MR read via glab', state: 'opened', source_branch: 'fix/cli' });
+          },
+        }),
+      });
+      const rows = await reader.statuses({ owner: ownerA, signal: new AbortController().signal }, [query], {});
+      const [row] = rows;
+      assert.ok(row?.ok);
+      assert.equal(row.title, 'MR read via glab');
+      assert.deepEqual(hostReads, [query.host]);
+      assert.deepEqual(authHeaders, [`Bearer ${cliToken}`, `Bearer ${cliToken}`]);
+    });
+  }
+});
+
+test('GitLab 401 backs off unchanged plugin token and recovers immediately on rotation or refresh', deadline, async t => {
+  let activeToken = 'fixture-gitlab-v1';
+  let acceptedToken = 'fixture-gitlab-v2';
+  let upstreamCalls = 0;
+  const host = await fixture(t, {
+    github: {
+      readGitlabToken: hostName => (hostName === 'git.fixture.invalid' ? activeToken : null),
+      outbound: {
+        ...emptyInstallations,
+        async outboundFetch(url, init, gate) {
+          gate?.();
+          upstreamCalls++;
+          const auth = new Headers(init?.headers).get('authorization');
+          if (auth !== `Bearer ${acceptedToken}`) {
+            return new Response('Unauthorized', { status: 401 });
+          }
+          const pathname = new URL(String(url)).pathname;
+          return Response.json(pathname === '/api/graphql' ? { data: {} }
+            : { iid: 2, title: 'Recovered MR', state: 'opened', source_branch: 'fix/rotated' });
+        },
+      },
+    },
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
+
+  const first = await host.invoke('git-context:mr-status', [[query]]);
+  assert.equal(first.status, 200);
+  assert.equal(first.result[0].ok, false);
+  assert.equal(first.result[0].authExpired, true);
+  const callsAfterFirst401 = upstreamCalls;
+  assert.ok(callsAfterFirst401 >= 1);
+
+  const backedOff = await host.invoke('git-context:mr-status', [[query]]);
+  assert.equal(backedOff.status, 200);
+  assert.equal(backedOff.result[0].ok, false);
+  assert.equal(backedOff.result[0].authExpired, true);
+  assert.equal(upstreamCalls, callsAfterFirst401);
+
+  activeToken = 'fixture-gitlab-v2';
+  const rotated = await host.invoke('git-context:mr-status', [[query]]);
+  assert.equal(rotated.status, 200);
+  assert.equal(rotated.result[0].ok, true);
+  assert.equal(rotated.result[0].title, 'Recovered MR');
+
+  acceptedToken = 'fixture-gitlab-v3';
+  const expiredAgain = await host.invoke('git-context:mr-status', [[query], { refresh: true }]);
+  assert.equal(expiredAgain.status, 200);
+  assert.equal(expiredAgain.result[0].ok, false);
+  assert.equal(expiredAgain.result[0].authExpired, true);
+
+  acceptedToken = 'fixture-gitlab-v2';
+  const refreshedSameToken = await host.invoke('git-context:mr-status', [[query], { refresh: true }]);
+  assert.equal(refreshedSameToken.status, 200);
+  assert.equal(refreshedSameToken.result[0].ok, true);
+  assert.equal(refreshedSameToken.result[0].title, 'Recovered MR');
+});
+
+test('GitLab 401 rejection is scoped per owner and does not poison another owner', deadline, async t => {
+  let rejectNext = true;
+  const host = await fixture(t, {
+    initialOwner: ownerA,
+    github: {
+      readGitlabToken: hostName => (hostName === 'git.fixture.invalid' ? 'fixture-shared-gitlab' : null),
+      outbound: {
+        ...emptyInstallations,
+        async outboundFetch(url, _init, gate) {
+          gate?.();
+          if (rejectNext) {
+            return new Response('Unauthorized', { status: 401 });
+          }
+          const pathname = new URL(String(url)).pathname;
+          return Response.json(pathname === '/api/graphql' ? { data: {} }
+            : { iid: 9, title: 'Owner B MR', state: 'opened', source_branch: 'feat/owner-b' });
+        },
+      },
+    },
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 9 };
+
+  const ownerAFail = await host.invoke('git-context:mr-status', [[query]], ownerA);
+  assert.equal(ownerAFail.status, 200);
+  assert.equal(ownerAFail.result[0].ok, false);
+  assert.equal(ownerAFail.result[0].authExpired, true);
+
+  rejectNext = false;
+  host.setOwner(ownerB);
+  const ownerBOk = await host.invoke('git-context:mr-status', [[query]], ownerB);
+  assert.equal(ownerBOk.status, 200);
+  assert.equal(ownerBOk.result[0].ok, true);
+  assert.equal(ownerBOk.result[0].title, 'Owner B MR');
+
+  host.setOwner(ownerA);
+  const ownerAStillBackedOff = await host.invoke('git-context:mr-status', [[query]], ownerA);
+  assert.equal(ownerAStillBackedOff.status, 200);
+  assert.equal(ownerAStillBackedOff.result[0].ok, false);
+  assert.equal(ownerAStillBackedOff.result[0].authExpired, true);
 });

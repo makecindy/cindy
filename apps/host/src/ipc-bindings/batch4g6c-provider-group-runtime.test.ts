@@ -744,6 +744,8 @@ test('plugin computer groups with local engine facts have the same read-only vie
     { kind: 'device', agentDeviceId: 'mini', providerId: remoteProviderId }] } } });
   f.hold();
   const before = f.snapshot();
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-plugin' }), { groupDeviceId: null, providerId });
+  await assert.rejects(f.command({ action: 'rebalance-suggestion', sessionId: 's-plugin' }), /UNSUPPORTED_CAPABILITY/);
   const host = await f.command({ action: 'get', providerId });
   const desktop = wire(await f.desktopRuntime().router.view(providerId, { includeGuestSupport: true }));
   assert.deepEqual(host, desktop);
