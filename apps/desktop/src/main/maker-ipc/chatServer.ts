@@ -2655,9 +2655,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       && !missingFailureSources.has(row.source_message_id) && !deferredFailureSources.has(row.source_message_id)
       ? [row.source_message_id] : []);
     const failureSources = threads.sources(roomId, failureSourceIds, [...s.messages, ...mainChat, ...page, ...resolvedFailureSources], { cacheOnly: true });
+    const activeGroupFailures = new Set(ownFailedExecutions.map(({ execution }) => execution));
     const teammateActivity = teammateChatActivity({
       executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)
-        && (e.status !== 'failed' || e.plan_id || (!missingFailureSources.has(e.source_message_id)
+        && (e.status !== 'failed' || e.plan_id || ((direct || activeGroupFailures.has(e)) && !missingFailureSources.has(e.source_message_id)
           && sourceMessages.get(e.source_message_id)?.deleted !== true && failureSources.get(e.source_message_id)?.deleted !== true))),
       plans: serverPlans,
       planning: !!deciding,

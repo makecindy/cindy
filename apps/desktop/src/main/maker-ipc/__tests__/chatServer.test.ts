@@ -481,6 +481,22 @@ describe('Chat Server result delivery and refresh', () => {
     expect(reads).toEqual(failures.map(row => row.source_message_id));
   });
 
+  it('omits a superseded failure from the group and sidebar when its source is outside the page', async () => {
+    const sourceId = '30000000-0000-4000-8000-000000000022';
+    const failed = { ...execution, source_message_id: sourceId, requester_id: selfId, status: 'failed',
+      updated_at: '2026-10-03T00:02:00Z', failure_code: 'RUNTIME_TIMEOUT' };
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
+      if (route.endsWith('/executions')) return { body: [failed, { ...execution, source_message_id: sourceId,
+        id: '40000000-0000-4000-8000-000000000096', status: 'succeeded', updated_at: '2026-10-03T00:03:00Z' }] };
+      if (route.endsWith(`/messages/${sourceId}`)) return { status: 404, body: { error: { code: 'NOT_FOUND' } } };
+      return response(route);
+    });
+    const expected = { teammateActivity: { phase: 'completed' }, failureAlerts: [] };
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: expected });
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [expected] });
+  });
+
   it.each([403, 404, 410])('omits an inaccessible failure source (%i) from both the sidebar and the group', async status => {
     const sourceId = '30000000-0000-4000-8000-000000000022';
     const sourceRoute = `/conversations/${roomId}/messages/${sourceId}`;
