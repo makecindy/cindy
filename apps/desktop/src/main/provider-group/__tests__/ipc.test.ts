@@ -1107,3 +1107,16 @@ it('admits only local plugin group management and checks new remote members befo
   expect(() => parseProviderManagementRequest({ action: 'manage-group', command: { action: 'get', providerId } })).toThrow('UNSUPPORTED_CAPABILITY');
   await expect(executeProviderGroupCommand(f, { ...command, config: { ...command.config, allowFast: true } })).rejects.toThrow('INVALID_PARAMS');
 });
+
+it('deletes a plugin group with the same compare-and-delete guard as ordinary groups', async () => {
+  const providerId = 'acp-plugin:example:engine';
+  const expectedConfig = { strategy: 'order', autoSwitch: true, members: [{ kind: 'local' }] };
+  const command = parseProviderGroupCommand({ action: 'delete-if-current', providerId, expectedConfig });
+  if (command.action !== 'delete-if-current') throw new Error('expected a delete command');
+  const f = deps([]);
+  f.syncFastPolicy = vi.fn(async () => {});
+  await executeProviderGroupCommand(f, command);
+  expect(f.writeGroup).toHaveBeenCalledWith(providerId, null, expect.objectContaining({ members: [expect.objectContaining({ kind: 'local' })] }));
+  expect(f.syncFastPolicy).not.toHaveBeenCalled();
+  expect(f.pruneBindings).toHaveBeenCalledWith(providerId, null);
+});
