@@ -2802,7 +2802,7 @@ it('adds the roster to an idle Lead’s direct report without changing the saved
   });
   await expect(dispatch('report-1')).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
   const [message, options] = h.liveSession.send.mock.lastCall!;
-  expect(JSON.stringify(message)).toContain('当前名单快照');
+  expect(JSON.stringify(message)).toContain('当前名单（尚未完整确认）及已确认成员的变化');
   expect(JSON.stringify(message)).toContain('new-worker');
   expect(options?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe('');
   expect(options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);

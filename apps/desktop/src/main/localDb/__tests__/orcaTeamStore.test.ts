@@ -115,7 +115,7 @@ describe('orcaTeamStore', () => {
     setCurrentDbClient(client, 'old-account');
     await seedOrcaWorkers(client);
     const initial = await orcaTeamRosterNotes.plan('lead-session-1');
-    expect(initial?.note).toContain('当前名单快照');
+    expect(initial?.note).toContain('当前名单（尚未完整确认）及已确认成员的变化');
     setCurrentDbClient(client, 'new-account');
     initial!.accept();
     const restored = await orcaTeamRosterNotes.plan('lead-session-1');

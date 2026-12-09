@@ -666,7 +666,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       leadSessionId: id, agent: 'codex', model: model.id, providerId: provider.id, role: 'tester', label: 'new-team-worker',
     });
     const reopened = await send('roster-three', 'Check the new team');
-    assert.match(reopened, /当前名单快照/);
+    assert.match(reopened, /当前名单（尚未完整确认）及已确认成员的变化/);
     assert.ok(reopened.includes(afterRestart.workerId));
     assert.ok(!reopened.includes(byPhone.workerId));
     assert.doesNotMatch(reopened, /不在名单里了/);

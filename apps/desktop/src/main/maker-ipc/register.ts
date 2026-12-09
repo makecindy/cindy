@@ -1420,6 +1420,7 @@ import {
   knownNonOrcaSessionIds,
   markOrcaMcpHydratedIfNeeded,
   markKnownNonOrcaIfApplicable,
+  rememberOrcaSessionRole,
 } from './orcaMcpHydrationCache.js';
 import {
   applyOrcaInstructions,
@@ -18514,6 +18515,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await assertCurrent?.();
     if (persistRole) await setSessionOrcaRole(leadSessionId, null);
     knownNonOrcaSessionIds.delete(leadSessionId);
+    rememberOrcaSessionRole(leadSessionId, null);
     acpLeadBriefings.revoke(leadSessionId);
 
     const leadSess = maker.getSession(leadSessionId);
@@ -19270,6 +19272,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await applyLeadVendorOptions(acpLeadBriefings, input, live, clearOrcaMcpHydrated);
     },
     clearLeadVendorOptions: async (leadSessionId) => {
+      rememberOrcaSessionRole(leadSessionId, null);
       acpLeadBriefings.revoke(leadSessionId);
       const leadSess = maker.getSession(leadSessionId);
       if (!leadSess) return;

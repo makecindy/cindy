@@ -7,6 +7,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { okPayload, errorPayload, type ToolPayloadResult } from './_payload.js';
 import {
   createWorkerSpecSchema,
+  createdWorkerRosterMember,
   validateCreateWorkerModelGroup,
   workerCreationRoutePayload,
   workerHandoffPayload,
@@ -337,11 +338,12 @@ export function registerCreateWorkersTool(
 
       const lead = ctx.sessionId;
       const receipt = await deps.captureRosterReceipt?.(lead);
-      const createdMembers = () => results.flatMap(result => result.status === 'created'
-        ? [{ workerId: result.worker_id, label: result.label, role: result.role.trim() }] : []);
+
       const slowBatches = deps.getWorkerBatchStore?.();
       const holdCall = deps.requiresActiveBatchTurn?.();
       const results: BatchWorkerResult[] = [];
+      const createdMembers = () => results.flatMap(result => result.status === 'created'
+        ? [createdWorkerRosterMember(result.worker_id, result.label, result.role)] : []);
       const batchId = randomUUID();
       const progress = (interrupted = false): BatchReceipt => ({
         batch_id: batchId,
@@ -374,13 +376,14 @@ export function registerCreateWorkersTool(
       const completion = runBatch(deps, lead, workers, results).then(payload => {
         const final = { ...payload, batch_id: batchId, status: 'completed' };
         receipts?.set(batchId, final);
+        const members = createdMembers();
         return payload.stop_reason === 'HOST_NOT_READY'
-          ? { result: errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`, payload), members: [] }
-          : { result: okPayload(payload), members: createdMembers() };
+          ? { result: errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`, payload), members }
+          : { result: okPayload(payload), members };
       }, () => {
         const snapshot = progress(true);
         receipts?.set(batchId, snapshot);
-        return { result: errorPayload('INTERNAL', snapshot.user_report, { ...snapshot }), members: [] };
+        return { result: errorPayload('INTERNAL', snapshot.user_report, { ...snapshot }), members: createdMembers() };
       }).finally(() => {
         settled.abort();
         clearTimeout(timer);

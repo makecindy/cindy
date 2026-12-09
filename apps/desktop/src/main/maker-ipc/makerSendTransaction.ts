@@ -1,4 +1,5 @@
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
+import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
@@ -2022,7 +2023,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }
           return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
         };
-        const rosterNote = allowsEnvironmentNotes && !startsWithSlashCommand &&
+        const rosterNote = readKnownOrcaSessionRole(sess.id) === 'lead' && allowsEnvironmentNotes && !startsWithSlashCommand &&
           !isPureControlSlashCommand(normalized as HandoffWireMessage) &&
           !persistUserMessage?.autoResume && !so.persistUserMessage?.automaticReplaySourceClientId &&
           !recovery && !so.retryUserClientId && !persistUserMessage?.sharedTaskAuthor &&

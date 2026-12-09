@@ -67,9 +67,11 @@ describe('create_workers tool', () => {
         sessionId: 'lead-1', createWorker, getWorkerBatchStore: createWorkerBatchStore(() => createWorker),
         captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
       });
-      const call = registry.call('create_workers', { workers: [worker(1), worker(2)] });
+      const call = registry.call('create_workers', { workers: [{ ...worker(1), label: 'Worker_1' }, worker(2)] });
       await vi.advanceTimersByTimeAsync(15_000);
-      expect(parse(await call)).toMatchObject({ status: 'in_progress', results: [{ status: 'created' }, { status: 'creating' }] });
+      expect(parse(await call)).toMatchObject({
+        status: 'in_progress', results: [{ status: 'created', label: 'Worker_1' }, { status: 'creating' }],
+      });
       expect(confirmMembers).toHaveBeenCalledExactlyOnceWith([{ workerId: 'worker-id-1', label: 'worker_1', role: 'developer' }]);
       second.resolve(created(2, 16));
       await vi.advanceTimersByTimeAsync(0);
@@ -77,6 +79,33 @@ describe('create_workers tool', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(['HOST_NOT_READY', 'INTERNAL'] as const)('only confirms the created Worker in a %s error receipt', async errorCode => {
+    const confirmMembers = vi.fn();
+    const createWorker = vi.fn<CreateWorkerDeps['createWorker']>()
+      .mockResolvedValueOnce(created(1, 16))
+      .mockResolvedValueOnce({ ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'unconfirmed' });
+    if (errorCode === 'HOST_NOT_READY') {
+      createWorker.mockResolvedValueOnce({ ok: false, errorCode, message: 'host not ready' });
+    } else {
+      createWorker.mockRejectedValueOnce(new Error('host disconnected'));
+    }
+    const registry = new XdtHelperToolRegistry();
+    registerCreateWorkersTool(registry, {
+      sessionId: 'lead-1', createWorker,
+      captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
+    });
+    const response = await registry.call('create_workers', { workers: [worker(1), worker(2), worker(3), worker(4)] });
+    expect(response.isError).toBe(true);
+    expect(parse(response)).toMatchObject({
+      ok: false, errorCode,
+      data: { results: [
+        { status: 'created', worker_id: 'worker-id-1' }, { status: 'unknown' },
+        { status: errorCode === 'HOST_NOT_READY' ? 'failed' : 'unknown' }, { status: 'skipped' },
+      ] },
+    });
+    expect(confirmMembers).toHaveBeenCalledExactlyOnceWith([{ workerId: 'worker-id-1', label: 'worker_1', role: 'developer' }]);
   });
 
   it('recovers a slow batch through list_workers after the caller times out', async () => {

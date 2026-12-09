@@ -1,5 +1,6 @@
 import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -288,6 +289,11 @@ const DESCRIPTION = [
   '- 指定的运行设备或 agent_device_id 那台离线 / 未开启远程控制 → 返 REMOTE_AGENT_DEVICE_UNREACHABLE(分享来的供应商不可用 → REMOTE_AGENT_SHARE_*)；运行设备版本过旧 → 返 UNSUPPORTED_CAPABILITY。都不会改在本机创建：如实告知用户，由用户决定换设备或改在本机。',
 ].join('\n');
 
+export function createdWorkerRosterMember(workerId: string, label: string, role: string) {
+  const normalizedLabel = normalizeOrcaWorkerLabel(label);
+  return { workerId, label: normalizedLabel.ok ? normalizedLabel.value : label, role: role.trim() };
+}
+
 export function registerCreateWorkerTool(
   registry: XdtHelperToolRegistry,
   deps: CreateWorkerDeps,
@@ -352,7 +358,7 @@ export function registerCreateWorkerTool(
             : {}),
         });
       }
-      receipt?.confirmMembers([{ workerId: result.workerId, label, role: role.trim() }]);
+      receipt?.confirmMembers([createdWorkerRosterMember(result.workerId, label, role)]);
       return okPayload({
         worker_id: result.workerId,
         worker_session_id: result.workerSessionId,
