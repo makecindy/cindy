@@ -136,6 +136,21 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
     } finally { await handle.close(); }
   });
 
+  it('reasserts once if an accepted follow-up is dropped without a user message event', async () => {
+    const handle = await start();
+    try {
+      await deliver(handle);
+      knobs.onEvent!({ type: 'agent_start' });
+      await handle.setExtraDirs!(['/queued']);
+      expect(await deliver(handle)).toContain('- /queued');
+      await handle.setExtraDirs!([]);
+      expect(await deliver(handle, 'steer')).toContain('Disregard all earlier extra directory grants.');
+      knobs.onEvent!({ type: 'agent_settled' });
+      expect(await deliver(handle)).toContain('Disregard all earlier extra directory grants.');
+      expect(await deliver(handle)).toBe('next');
+    } finally { await handle.close(); }
+  });
+
   it('replaces changed grants, ignores reorder and duplicates, and explicitly revokes the final grant once', async () => {
     const handle = await start();
     try {

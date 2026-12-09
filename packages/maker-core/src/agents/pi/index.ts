@@ -3020,6 +3020,7 @@ export class PiAgent extends BaseAgent {
     let hasDirectoryGrantHistory = Boolean(opts.resumeSessionId || startupDirectoryFingerprint);
     let deliveredDirectoryFingerprint = hasDirectoryGrantHistory ? undefined : '';
     let directoryContextGeneration = 0;
+    let queuedDirectoryDeclaration = false;
     const invalidateDirectoryContext = () => {
       if (!hasDirectoryGrantHistory) return;
       directoryContextGeneration++;
@@ -3045,6 +3046,7 @@ export class PiAgent extends BaseAgent {
       if (library) sections.push(library);
       return {
         text: [...sections, text].join('\n\n'),
+        declaresDirectories: fingerprint !== deliveredDirectoryFingerprint,
         accept: () => {
           if (generation === directoryContextGeneration) deliveredDirectoryFingerprint = fingerprint;
         },
@@ -5094,6 +5096,10 @@ export class PiAgent extends BaseAgent {
         transport,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          if (event.type === 'agent_settled' && queuedDirectoryDeclaration) {
+            queuedDirectoryDeclaration = false;
+            invalidateDirectoryContext();
+          }
           if (ctx.turnSettled && (event.type === 'agent_settled' || event.type === 'auto_retry_end')) return;
           if (event.type === 'extension_ui_request' && event.method === 'notify'
             && typeof event.message === 'string' && event.message.startsWith(CINDY_PI_RESPONSES_COMPLETION_PREFIX)) {
@@ -7188,7 +7194,13 @@ export class PiAgent extends BaseAgent {
                   PI_PROMPT_ACCEPTANCE_PROGRESS_EVENTS.has(event.type),
               }).then(response => {
                 logPromptResponse(response.success);
-                if (response.success) delivery.accept?.();
+                if (response.success) {
+                  delivery.accept?.();
+                  if (command.streamingBehavior === 'followUp' && delivery.declaresDirectories) {
+                    if (ctx.turnSettled) invalidateDirectoryContext();
+                    else queuedDirectoryDeclaration = true;
+                  }
+                }
                 return response;
               }, error => {
                 logPromptResponse(false);

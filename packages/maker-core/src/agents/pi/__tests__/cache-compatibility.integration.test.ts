@@ -454,10 +454,12 @@ export default function(pi) {
     { api, mode: 'queued', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
     { api, mode: 'steer', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
     { api, mode: 'mixed', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
+    ...(api === 'openai-completions' ? [{ api, mode: 'directory-order', rejection: {} }] : []),
   ]))('preserves bounded recovery and native caching: $api / $mode', async ({ api, mode, rejection }) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-cache-integration-'));
     const received: Array<Record<string, unknown>> = [];
-    let rejectCache = mode !== 'supported';
+    const directoryOrder = mode === 'directory-order';
+    let rejectCache = mode !== 'supported' && !directoryOrder;
     let persistentFailure = mode.startsWith('always-fails');
     let firstArrived!: () => void;
     const firstRequest = new Promise<void>(resolve => { firstArrived = resolve; });
@@ -467,7 +469,7 @@ export default function(pi) {
       expect(req.headers.authorization).toBe('Bearer fixture-key');
       let body = ''; for await (const chunk of req) body += chunk;
       const data = JSON.parse(body); received.push(data);
-      const held = ['queued', 'steer', 'mixed'].includes(mode) && received.length === 1;
+      const held = (directoryOrder || ['queued', 'steer', 'mixed'].includes(mode)) && received.length === 1;
       if (held) { firstArrived(); await firstReleased; }
       const successfulSteer = mode === 'mixed' && received.length === 2;
       if (!held && !successfulSteer && (persistentFailure || rejectCache && ('prompt_cache_key' in data || 'prompt_cache_retention' in data))) {
@@ -494,13 +496,16 @@ export default function(pi) {
       };
       const workingDir = path.join(root, 'work'); mkdirSync(workingDir);
       const opts = { workingDir, model: 'fixture-alias', providerId: 'strict', permissionMode: 'bypassPermissions' as const };
-      const run = async () => {
+      const grant = path.join(root, 'A');
+      const run = async (content = 'Reply OK') => {
         const events: AgentEvent[] = [];
         const finish = (async () => { for await (const event of handle!.events()) { events.push(event); if (event.type === 'done') break; } })();
-        await handle!.send({ type: 'user', content: 'Reply OK' });
-        if (['queued', 'steer', 'mixed'].includes(mode) && received.length <= 1) {
+        await handle!.send({ type: 'user', content });
+        if ((directoryOrder || ['queued', 'steer', 'mixed'].includes(mode)) && received.length <= 1) {
           await firstRequest;
+          if (directoryOrder) { mkdirSync(grant); await handle!.setExtraDirs!([grant]); }
           if (mode !== 'steer') await handle!.send({ type: 'user', content: 'Reply OK to the queued message' });
+          if (directoryOrder) await handle!.setExtraDirs!([]);
           if (mode !== 'queued') await handle!.steer({ type: 'user', content: 'Reply OK to the inserted steer' });
           releaseFirst();
         }
@@ -509,6 +514,18 @@ export default function(pi) {
       const agent = new PiAgent(deps);
       handle = await agent.startSession({ ...opts, sessionId: 'first' });
       const first = await run();
+      if (directoryOrder) {
+        for (const events of [first, await run('Ordinary one'), await run('Ordinary two')]) {
+          expect(events.some(event => event.type === 'error')).toBe(false);
+        }
+        const cleared = 'No extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.\n\n';
+        const users = received.map(payload => (payload.messages as { role: string; content: { text: string }[] }[])
+          .filter(message => message.role === 'user').map(message => message.content.map(part => part.text).join('')));
+        const order = ['Reply OK', cleared + 'Reply OK to the inserted steer', expect.stringContaining('- ' + grant), cleared + 'Ordinary one', 'Ordinary two'];
+        expect(users).toEqual(order.map((_, index) => order.slice(0, index + 1)));
+        expect(users[2][2]).toMatch(/<\/cindy-extra-reference-directories>\n\nReply OK to the queued message$/);
+        return;
+      }
       expect(received).toHaveLength(mode === 'supported' ? 1 : mode === 'queued' ? 3 : mode === 'mixed' ? 4 : 2);
       expect(received[0]).toHaveProperty('prompt_cache_key');
       expect(received[0]).toHaveProperty('prompt_cache_retention', '24h');
