@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -79,6 +79,10 @@ interface Props {
   copy: ReactNode | ((shortcut: string | undefined) => ReactNode);
   exportShare: ReactNode;
   statusNotice?: ReactNode;
+  teammateTask?: boolean;
+  contextItems?: ReactNode;
+  contextMenuEvents?: Pick<ComponentProps<typeof DropdownMenuContent>,
+    'onPointerDownCapture' | 'onPointerUpCapture' | 'onClickCapture' | 'onCloseAutoFocus'>;
 }
 
 type TaskMenuDialog =
@@ -121,6 +125,9 @@ function ActiveSessionTaskMenu({
   copy,
   exportShare,
   statusNotice,
+  teammateTask = false,
+  contextItems,
+  contextMenuEvents,
   dialog,
   setDialog,
 }: Props & {
@@ -257,7 +264,7 @@ function ActiveSessionTaskMenu({
   const taskProjectInfo = session.deviceLinkDeviceId
     ? remoteProjectInfo.get(session.deviceLinkDeviceId)
     : localProjectInfo;
-  const showProjectSettings = session.workspaceKind === 'project' && !peer &&
+  const showProjectSettings = !teammateTask && session.workspaceKind === 'project' && !peer &&
     (taskProjectInfo?.settingsVersion ?? 0) >= 6;
   const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
   const snoozeShortcut = useAppShortcutDisplay('snooze-task');
@@ -323,6 +330,8 @@ function ActiveSessionTaskMenu({
       onContextMenu={(event) => event.stopPropagation()}
     >
       <DropdownMenuContent
+        {...contextMenuEvents}
+        data-testid={teammateTask && contextMenuEvents ? 'bot-nested-task-context-menu' : undefined}
         align="start"
         sideOffset={sideOffset}
         collisionPadding={TASK_MENU_COLLISION_PADDING}
@@ -332,14 +341,17 @@ function ActiveSessionTaskMenu({
           if (dialog || suppressCloseAutoFocusRef.current) {
             event.preventDefault();
             suppressCloseAutoFocusRef.current = false;
+          } else {
+            contextMenuEvents?.onCloseAutoFocus?.(event);
           }
         }}
       >
         <div className="-mx-1 min-h-0 overflow-x-hidden overflow-y-auto px-1" data-task-menu-scroll>
           {statusNotice}
+          {contextItems}
           {!guest && (
             <>
-              {!empty && (!archived || pinned) &&
+              {!teammateTask && !empty && (!archived || pinned) &&
                 item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
@@ -378,7 +390,7 @@ function ActiveSessionTaskMenu({
                   ) : null}
                 </DropdownMenuItem>
               )}
-              {typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags}
+              {!teammateTask && (typeof tags === 'function' ? tags(effectiveTagsShortcut) : tags)}
               {showRuntimePlugins && <DropdownMenuItem className={MENU_ITEM_CLASS}
                 disabled={ownerActionsBlocked} onSelect={() => setDialog({ kind: 'runtime-plugins' })}>
                 {t('runtimePlugins.title')}
