@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { REMOTE_IMAGE_MAX_BYTES } from '../lightboxMediaActions.js';
@@ -25,30 +26,68 @@ async function transferDirectory(profileDir: string, create: boolean) {
     try { await fs.mkdir(directory, { mode: 0o700 }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   }
-  if (!(await fs.lstat(directory)).isDirectory() || await fs.realpath(directory) !== directory) {
+  const stat = await fs.lstat(directory, { bigint: true });
+  if (!stat.isDirectory() || await fs.realpath(directory) !== directory) {
     throwIpcError('PRECONDITION_FAILED', 'Image transfer directory unavailable');
   }
-  return directory;
+  return { path: directory, stat };
 }
 
-async function removeTransfer(file: string) {
-  try { await fs.unlink(file); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('Image transfer cleanup deferred'); }
+type TransferDirectory = Awaited<ReturnType<typeof transferDirectory>>;
+
+function privateToCurrentUser(stat: BigIntStats) {
+  const uid = process.getuid?.();
+  return uid !== undefined && stat.uid === BigInt(uid) && (stat.mode & 0o7077n) === 0n;
+}
+
+function sameIdentity(first: BigIntStats, second: BigIntStats) {
+  return first.ino !== 0n && first.ino === second.ino && first.dev === second.dev;
+}
+
+async function removeTransfer(directory: TransferDirectory, file: string, expected: BigIntStats, kind: 'created' | 'expired') {
+  const requirePrivate = kind === 'expired' || typeof process.getuid === 'function';
+  try {
+    const parent = await fs.lstat(directory.path, { bigint: true });
+    if (!parent.isDirectory() || !sameIdentity(directory.stat, parent)
+      || (requirePrivate && !privateToCurrentUser(parent))) {
+      log.warn('Image transfer directory changed; cleanup deferred');
+      return false;
+    }
+  } catch {
+    log.warn('Image transfer directory unavailable; cleanup deferred');
+    return false;
+  }
+  try {
+    const current = await fs.lstat(file, { bigint: true });
+    if (current.isFile() && current.nlink === 1n && sameIdentity(expected, current)
+      && (kind === 'created' || (expected.size === current.size && expected.mtimeNs === current.mtimeNs))) {
+      await fs.unlink(file);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('Image transfer cleanup deferred');
+  }
+  return true;
 }
 
 export async function cleanExpiredSessionImageTransfers(profileDir: string) {
-  let directory: string;
+  let directory: TransferDirectory;
   try { directory = await transferDirectory(profileDir, false); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-  const cutoff = Date.now() - maxAgeMs;
-  for await (const entry of await fs.opendir(directory)) {
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('Image transfer directory unavailable; cleanup deferred');
+    return;
+  }
+  if (!privateToCurrentUser(directory.stat) || directory.stat.ino === 0n) {
+    log.warn('Cannot confirm private image transfer directory; cleanup deferred');
+    return;
+  }
+  const cutoff = BigInt(Date.now() - maxAgeMs);
+  for await (const entry of await fs.opendir(directory.path)) {
     if (!entry.isFile() || !transferIdPattern.test(entry.name)) continue;
-    const file = path.join(directory, entry.name);
+    const file = path.join(directory.path, entry.name);
     try {
-      const stat = await fs.lstat(file);
-      if (stat.isFile() && stat.nlink === 1 && stat.mtimeMs < cutoff && await fs.realpath(directory) === directory) {
-        await removeTransfer(file);
-      }
+      const stat = await fs.lstat(file, { bigint: true });
+      if (stat.isFile() && stat.nlink === 1n && stat.mtimeMs < cutoff
+        && !await removeTransfer(directory, file, stat, 'expired')) return;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
 }
@@ -57,27 +96,31 @@ export async function withSessionImageTransfer<T>(profileDir: string, image: { b
   sessionId: string, invoke: (transfer: SessionImageTransfer) => Promise<T>): Promise<T> {
   const transferId = randomUUID();
   const directory = await transferDirectory(profileDir, true);
-  const file = path.join(directory, transferId);
+  const file = path.join(directory.path, transferId);
   const handle = await fs.open(file, 'wx', 0o600);
+  let created: BigIntStats | undefined;
   try {
-    try { await handle.writeFile(image.buffer); } finally { await handle.close(); }
+    created = await handle.stat({ bigint: true });
+    await handle.writeFile(image.buffer);
     const digest = createHash('sha256').update(image.buffer).digest('hex');
     return await invoke({ sessionId, transferId, digest, name: image.name, ext: image.ext, mimeType: image.mimeType });
   } finally {
-    await removeTransfer(file);
+    try {
+      if (created) await removeTransfer(directory, file, created, 'created');
+    } finally { await handle.close(); }
   }
 }
 
 export async function readSessionImageTransfer(profileDir: string, transfer: SessionImageTransfer): Promise<Buffer> {
   if (!transferIdPattern.test(transfer.transferId)) throwIpcError('INVALID_PARAMS', 'Invalid image transfer');
-  let directory: string;
+  let directory: TransferDirectory;
   try { directory = await transferDirectory(profileDir, false); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throwIpcError('PRECONDITION_FAILED', 'Image transfer unavailable');
     throw error;
   }
-  const bytes = await readBoundedFileNoFollow(path.join(directory, transfer.transferId), REMOTE_IMAGE_MAX_BYTES, {
-    nonBlocking: true, rejectHardLinks: true, containWithin: directory,
+  const bytes = await readBoundedFileNoFollow(path.join(directory.path, transfer.transferId), REMOTE_IMAGE_MAX_BYTES, {
+    nonBlocking: true, rejectHardLinks: true, containWithin: directory.path,
   });
   if (!bytes || createHash('sha256').update(bytes).digest('hex') !== transfer.digest) {
     throwIpcError('PRECONDITION_FAILED', 'Image transfer changed');

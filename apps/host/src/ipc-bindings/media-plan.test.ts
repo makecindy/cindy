@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
-import { cleanExpiredSessionImageTransfers, type SessionImageTransfer } from '../../../desktop/src/main/cindy-media/sessionImageTransferCore.js';
+import { cleanExpiredSessionImageTransfers, withSessionImageTransfer, type SessionImageTransfer } from '../../../desktop/src/main/cindy-media/sessionImageTransferCore.js';
 import { captureSessionImageOwner, forwardSessionImage } from '../../../desktop/src/main/cindy-media/sessionImageClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -219,7 +219,8 @@ test('the shared profile holds exact image bytes only until success or error, an
   for (const item of [stale, fresh, 'keep']) await fs.writeFile(path.join(directory, item), 'fixture');
   for (const item of [stale, 'keep']) await fs.utimes(path.join(directory, item), 1, 1);
   await cleanExpiredSessionImageTransfers(profile);
-  assert.deepEqual((await fs.readdir(directory)).sort(), [fresh, 'keep'].sort());
+  const survivors = process.getuid ? [fresh, 'keep'] : [stale, fresh, 'keep'];
+  assert.deepEqual((await fs.readdir(directory)).sort(), survivors.sort());
 });
 
 test('Desktop captures the owner before fetching and refuses to hand over after an account switch', async t => {
@@ -240,4 +241,48 @@ test('Desktop captures the owner before fetching and refuses to hand over after 
   await assert.rejects(sending, { code: 'OWNER_CHANGED' });
   assert.equal(invoked, 0);
   await assert.rejects(fs.stat(path.join(profile, 'media-handover')), { code: 'ENOENT' });
+});
+
+test('startup cleanup preserves entries when directory or file identity changes', { skip: !process.getuid }, async t => {
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'transfer-identity-')));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const directory = path.join(profile, 'media-handover');
+  await fs.mkdir(directory, { mode: 0o700 });
+  const file = path.join(directory, randomUUID());
+  await fs.writeFile(file, 'keep');
+  await fs.utimes(file, 1, 1);
+  const lstat = fs.lstat;
+  for (const [target, field] of [[directory, 'ino'], [file, 'ino'], [file, 'dev'], [file, 'size'], [file, 'mtimeNs']] as const) {
+    let observed = 0;
+    const probe = t.mock.method(fs, 'lstat', async (name: string, options?: { bigint?: boolean }) => {
+      if (!options?.bigint) return lstat(name, options);
+      const stat = await lstat(name, { bigint: true });
+      if (name === target && ++observed === 2) {
+        return Object.assign(stat, { [field]: stat[field] + 1n });
+      }
+      return stat;
+    });
+    try {
+      await cleanExpiredSessionImageTransfers(profile);
+      assert.equal(await fs.readFile(file, 'utf8'), 'keep', field);
+      assert.equal(observed, 2);
+    } finally { probe.mock.restore(); }
+  }
+  await fs.chmod(directory, 0o750);
+  await cleanExpiredSessionImageTransfers(profile);
+  assert.equal(await fs.readFile(file, 'utf8'), 'keep');
+});
+
+test('handover completion retains a replacement at its former filename', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'handover-complete-'));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const image = { buffer: Buffer.from('first'), mimeType: 'image/png', name: 'image.png', ext: '.png' };
+  const file = await withSessionImageTransfer(profile, image, 'task', async transfer => {
+    const file = path.join(profile, 'media-handover', transfer.transferId);
+    await fs.rename(file, file + '.original');
+    await fs.writeFile(file, 'replacement', { flag: 'wx' });
+    return file;
+  });
+  assert.equal(await fs.readFile(file, 'utf8'), 'replacement');
+  assert.deepEqual(await fs.readFile(file + '.original'), image.buffer);
 });
