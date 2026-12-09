@@ -684,6 +684,7 @@ interface AuthStateChangePayload {
   accountDeletionRestored: boolean;
   /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687);旧版 main 不带此字段。 */
   credentialStoreUnavailable?: boolean;
+  recoveringSession?: boolean;
 }
 
 /**
@@ -2566,6 +2567,7 @@ interface ElectronAPI {
     accountDeletionRestored: boolean;
     /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687)。 */
     credentialStoreUnavailable?: boolean;
+    recoveringSession?: boolean;
     /** Client mode only: why the Host serving this window did not start (shared/hostStartFailure.ts). */
     hostUnavailable?: { reason: string } | null;
   }>;

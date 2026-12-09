@@ -8,6 +8,7 @@ import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { PluginPermissionList, usePluginConsentPermissionFacts, type PluginPermissionFact } from '@/features/plugin/PluginPermissionList';
 import { permissionItemIcon } from '@/features/plugin/lib/permissionItemIcon';
+import { pageBrowserFeatureLines, pageBrowserFeatureSummary } from '../../shared/ghostPermissionDetail';
 import type { GhostPermissionItem } from '../../shared/ghost';
 import {
   ghostInstallConsentOriginSourceText,
@@ -293,7 +294,9 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
     replacement ? sourceChanged ? 'settings.ghosts.installConsent.sourceChanged' : 'sharing.localReplaceRetainsState' : undefined,
     capabilityOnly && updating && facts.builtinOauthClientChanged ? 'settings.ghosts.installConsent.oauthClientChanged' : undefined,
   ].filter((key): key is string => !!key);
-  const hasPermissionChanges = items.length > 0 || (updating && facts.removed.length > 0);
+  const unchangedPages = updating ? facts.unchangedPageBrowserFeatures : undefined;
+  const unchangedPageSummary = pageBrowserFeatureSummary(unchangedPages, t);
+  const hasPermissions = items.length > 0 || (updating && facts.removed.length > 0) || Boolean(unchangedPageSummary);
   return (
     <div className="space-y-4">
       {activeEngineTurns > 0 ? (
@@ -316,7 +319,8 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
           {notices.map(key => <p key={key} className="text-13 leading-5 text-[var(--confirm-desc)]">{t(key)}</p>)}
         </div>
       ) : null}
-      {hasPermissionChanges ? (
+      {unchangedPageSummary && <p className="text-13 leading-[1.54] text-[var(--confirm-desc)]">{unchangedPageSummary}</p>}
+      {hasPermissions ? (
         <details open={expanded}>
           <summary onClick={event => { event.preventDefault(); setExpanded(value => !value); }} className="cursor-pointer rounded-sm text-13 font-medium leading-5 text-[var(--text-primary)]">
             {t('settings.ghosts.detail.permissionsTitle')}
@@ -329,6 +333,11 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
               fullSubjectDetails={capabilityOnly} /> : null}
             {updating && facts.removed.length ? <ConsentSection title={t('settings.ghosts.installConsent.removedTitle')}
               items={facts.removed} ui={facts.uiPresentation?.previous} change="removed" fullSubjectDetails={capabilityOnly} /> : null}
+            {unchangedPageSummary && <PluginPermissionList compact items={[{
+              key: 'ui:pages', title: t('settings.ghosts.perm.mcpUi'),
+              descriptions: pageBrowserFeatureLines(unchangedPages, t),
+              technicalDetails: [t('settings.ghosts.perm.pageBrowserFeatureDetail')],
+            }]} />}
             {updating && facts.unchangedCount > 0 ? <p className="mt-3 text-12 leading-5 text-[var(--text-secondary)]">
               {t('settings.ghosts.installConsent.unchangedCount', { count: facts.unchangedCount })}
             </p> : null}

@@ -19,6 +19,7 @@ import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
 import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
+import { MAKER_BACKGROUND_TASK_CONTROL_IPC } from './hostIpcEntries/makerBackgroundTaskControl.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
@@ -54,6 +55,7 @@ import { PROFILE_IPC } from './hostIpcEntries/profile.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
+import { SESSION_READS_IPC } from './hostIpcEntries/sessionReads.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
 export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
@@ -212,6 +214,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,
+  'maker-background-task-control': MAKER_BACKGROUND_TASK_CONTROL_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-bot-group-outbox': MAKER_BOT_GROUP_OUTBOX_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
@@ -247,6 +250,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
+  'session-reads': SESSION_READS_IPC,
   'skillhub': SKILLHUB_IPC,
   'worktree-lifecycle': WORKTREE_LIFECYCLE_IPC,
 };

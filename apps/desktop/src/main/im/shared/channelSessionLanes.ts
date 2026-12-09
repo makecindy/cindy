@@ -82,7 +82,9 @@ function enqueueLedgerWrite(task: () => Promise<void>): Promise<void> {
 
 function readState(): SharedSessionsFile {
   store.invalidateIfChanged();
-  return store.read();
+  const state = store.read();
+  if (store.isUnreadable()) throw new Error('channel shared sessions file is unreadable');
+  return state;
 }
 
 function readSessions(): string[] {

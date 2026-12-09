@@ -17,6 +17,7 @@ import { localDbRecordsAssembly } from './local-db-records.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
+import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
@@ -27,6 +28,7 @@ import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
+import { sessionReadsAssembly } from './session-reads.js';
 import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
 const families = [
@@ -43,6 +45,7 @@ const families = [
   makerAgentBinariesFamily,
   makerAgentResourceSettingsFamily,
   makerAuxiliaryModelsFamily,
+  makerBackgroundTaskControlAssembly,
   makerGoalAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
@@ -53,6 +56,7 @@ const families = [
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
+  sessionReadsAssembly,
   worktreeLifecycleFamily,
 ] as const satisfies readonly HostFamilyAssembly[];
 

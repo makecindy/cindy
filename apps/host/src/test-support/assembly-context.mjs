@@ -44,6 +44,10 @@ export function testAssemblyContext(sources = {}) {
       onChanged() {},
       log: { warn() {} },
     },
+    sessionReads: {
+      startupResumeSummary: async () => { throw new Error('No startup resume configured for this test'); },
+      resolveContextWindow: () => null,
+    },
     github: {
       owner: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       isBoundaryPending: () => false,

@@ -111,6 +111,14 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
   allowance: PluginConsentAllowance = pluginConsentAllowance(null, declaredPluginConsent(consent, ""))) {
   const sourceChanged = !allowance.allow && allowance.reason === "source-changed";
   const facts = consent.facts;
+  const pageFeatureLines = (pages: PluginPermissionItem["pageBrowserFeatures"]) =>
+    (pages ?? []).flatMap(({ uri, features }) => {
+      const names = features.flatMap(feature => feature === "worker" ? [t("plugins.management.permissions.pageWorker")]
+        : feature === "wasm" ? [t("plugins.management.permissions.pageWasm")] : []);
+      return names.length ? [t("plugins.management.permissions.pageBrowserFeatures", {
+        page: uri, features: names.join(t("message.listSeparator")),
+      })] : [];
+    });
   const detailOf = (item: PluginPermissionItem) =>
     [
       item.detailKey
@@ -120,6 +128,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
           })
         : "",
       item.detail,
+      ...pageFeatureLines(item.pageBrowserFeatures),
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -197,9 +206,8 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
       count: highRiskLines.length }), lines: highRiskLines } : undefined,
     unchanged:
       facts.kind === "update"
-        ? t("plugins.management.permissions.unchanged", {
-            count: facts.unchangedCount,
-          })
+        ? [t("plugins.management.permissions.unchanged", { count: facts.unchangedCount }),
+            ...pageFeatureLines(facts.unchangedPageBrowserFeatures)].join("\n")
         : undefined,
     oauth:
       facts.kind === "update" && facts.builtinOauthClientChanged

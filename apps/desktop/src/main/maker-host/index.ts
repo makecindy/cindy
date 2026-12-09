@@ -12,6 +12,7 @@ import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
 import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
 import { applyBotRuntimeToolPolicy } from './botRuntimeToolPolicy.js';
 import { readAgentCapabilityCatalog, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
+import { readAcpSendToSessionHint } from './acpSendToSessionHint.js';
 import { listCindyManagedSkills, prepareCindyCodexSkills, markCindyOfficialSkills } from './managed-skills.js';
 import { scanLocalCustomizations } from '../skillhub/customizationScanHost';
 import { createCompanionImportProvider } from '../bot-import/importProvider.js';
@@ -863,6 +864,22 @@ export async function listBotRuntimeMcpServers({ agentKind, remoteHostId }: { ag
 
 function companionToolAgentKind(kind: EngineKind): AgentKind {
   return kind === 'acp' ? 'pi' : kind;
+}
+
+export async function readSessionAcpSendToSessionHint(session: Session, reviewMode?: boolean) {
+  const owner = getCurrentDbClientSnapshot();
+  return readAcpSendToSessionHint({
+    agentKind: session.agentKind,
+    providers: (_mcpProviders.pi ?? []).filter(provider => provider.name === 'cindy_helper').map(provider => ({
+      ...provider, capability: { title: provider.name, description: '', source: 'builtin' as const },
+    })),
+    context: { agentKind: 'pi', workingDir: session.workDir, sessionId: session.id,
+      sessionInstanceId: session.instanceId, remoteHostId: session.remoteHostId },
+    reviewMode,
+    hasAcceptedHelper: () => session.hasAcceptedMcpServer('cindy_helper') === true,
+    isCurrent: () => !!owner && owner === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending()
+      && _maker?.getSession(session.id) === session && !session.hasStartedClosing(),
+  });
 }
 
 function createDesktopBotCapabilityService() {
