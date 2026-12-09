@@ -300,17 +300,14 @@ export class AwayGuardController {
       return;
     }
     if (Number.isFinite(since)) this.ownerInputAt = Math.max(this.ownerInputAt, now - since);
-    if (now < this.retryAt) {
-      deps.keepDisplayAwake(false);
-      return;
-    }
-    deps.keepDisplayAwake(true);
+    const inRetryBackoff = now < this.retryAt;
+    deps.keepDisplayAwake(!inRetryBackoff);
     const awayAfter = deps.awayAfterMs();
     const dueToCover = now - this.ownerInputAt >= awayAfter;
     if (deps.externalDisplaySleepPrevented) {
       const checkInterval = Math.min(AWAY_GUARD_ASSERTION_CHECK_MS, Math.max(1, awayAfter));
       const shouldProbe =
-        dueToCover ||
+        (!inRetryBackoff && dueToCover) ||
         (now - this.ownerInputAt >= checkInterval && now - this.assertionCheckedAt >= checkInterval);
       if (shouldProbe) {
         this.assertionCheckedAt = now;
@@ -320,27 +317,22 @@ export class AwayGuardController {
         this.assertionCheckedAt = postProbeNow;
         if (deps.screenLocked()) {
           this.ownerInputAt = postProbeNow;
-          this.externalAssertionActive = false;
           return this.standDown('locked');
         }
         if (!deps.enabled()) {
           this.lastFailure = undefined;
-          this.externalAssertionActive = false;
           return this.standDown('disabled');
         }
         const postProbeSince = deps.msSinceOwnerInput();
         if (postProbeSince === null) {
-          this.externalAssertionActive = false;
           deps.keepDisplayAwake(false);
           return;
         }
         if (Number.isFinite(postProbeSince)) {
           this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow - postProbeSince);
         }
-        if (postProbeNow < this.retryAt) {
-          deps.keepDisplayAwake(false);
-          return;
-        }
+        const postProbeInRetryBackoff = postProbeNow < this.retryAt;
+        deps.keepDisplayAwake(!postProbeInRetryBackoff);
         if (prevented) {
           this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow);
           if (!this.externalAssertionActive) {
@@ -354,9 +346,15 @@ export class AwayGuardController {
           this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow);
           deps.log('external display assertion ended');
         }
+        if (postProbeInRetryBackoff) return;
       }
     }
-    if (deps.now() - this.ownerInputAt < deps.awayAfterMs()) return;
+    const coverNow = deps.now();
+    if (coverNow < this.retryAt) {
+      deps.keepDisplayAwake(false);
+      return;
+    }
+    if (coverNow - this.ownerInputAt < deps.awayAfterMs()) return;
     try {
       if (await this.show()) deps.log('masks shown');
     } catch (error) {

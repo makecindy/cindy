@@ -542,6 +542,80 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(false);
   });
 
+  it('preserves active assertion state when post-probe owner input is unreadable alongside a failed probe', async () => {
+    let resolveProbe!: (value: boolean | null) => void;
+    let mode: 'active' | 'pending' | 'ended' = 'active';
+    const { state, guard, away } = setup({
+      externalDisplaySleepPrevented: () => {
+        if (mode === 'active') return true;
+        if (mode === 'ended') return false;
+        return new Promise<boolean | null>((resolve) => {
+          resolveProbe = resolve;
+        });
+      },
+    });
+    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    expect(state.events).toEqual([]);
+
+    mode = 'pending';
+    const inFlight = away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    state.now += 1_000;
+    state.sinceOwner = null;
+    resolveProbe(null);
+    await inFlight;
+    expect(state.awake).toBe(false);
+    expect(state.events).toEqual([]);
+
+    mode = 'ended';
+    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    expect(state.awake).toBe(true);
+    expect(state.events).toEqual([]);
+    await away(AWAY_MS - 1_000);
+    expect(state.events).toEqual([]);
+    await away(1_000);
+    expect(state.events).toEqual(['show']);
+    expect(guard.masked).toBe(true);
+  });
+
+  it('keeps updating external assertion baseline during cover retry backoff without holding the display awake', async () => {
+    let external = false;
+    const probe = vi.fn(async () => external);
+    const { state, guard, away } = setup({
+      externalDisplaySleepPrevented: probe,
+    });
+    state.showFails = true;
+    await away(AWAY_MS);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(false);
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    state.showFails = false;
+    external = true;
+    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    expect(state.awake).toBe(false);
+    expect(probe).toHaveBeenCalledTimes(2);
+
+    await away(2_000);
+    expect(state.awake).toBe(false);
+    expect(probe).toHaveBeenCalledTimes(2);
+
+    external = false;
+    await away(AWAY_GUARD_ASSERTION_CHECK_MS);
+    expect(state.awake).toBe(false);
+    expect(probe).toHaveBeenCalledTimes(3);
+
+    await away(AWAY_GUARD_RETRY_MS);
+    expect(state.events).toEqual([]);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(true);
+
+    await away(AWAY_MS - AWAY_GUARD_RETRY_MS - 1_000);
+    expect(state.events).toEqual([]);
+    await away(1_000);
+    expect(state.events).toEqual(['show']);
+    expect(guard.masked).toBe(true);
+  });
+
   it('keeps preview and remote-exit covers unaffected by external display-sleep assertions', async () => {
     const external = setup({ externalDisplaySleepPrevented: () => true });
     await external.guard.preview();
