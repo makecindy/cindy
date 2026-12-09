@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useRef, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Button } from '@/components/ui/button';
 import { SessionRenameInput } from '@/features/cc-agent/SessionRenameInput';
 import { SessionTaskMenuBody } from '@/features/cc-agent/sidebar/SearchResultTaskMenu';
 import { useRegisteredSessionMenuActions } from '@/features/cc-agent/sidebar/sessionMenuActionsStore';
@@ -57,8 +58,17 @@ export function TeammateSessionMenu({ fallbackAction, onStartRename, ...props }:
                 onValueChange={setRenameValue}
                 onCancel={() => finishRename()}
                 onCommit={finishRename}
+                commitOnOutsideInteraction={false}
                 inputClassName="w-full"
               />
+              <div className="mt-4 flex justify-end gap-2">
+                <Button type="button" variant="secondary" size="sm" onClick={() => finishRename()}>
+                  {t('bots.cancel')}
+                </Button>
+                <Button type="button" variant="cta" size="sm" onClick={() => finishRename(renameValue)}>
+                  {t('bots.save')}
+                </Button>
+              </div>
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>

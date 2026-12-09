@@ -99,9 +99,6 @@ vi.mock('@/features/cc-agent/hooks/useProjectInfo', async (importOriginal) => ({
 vi.mock('@/features/cc-agent/lib/sessionBindingAction', () => ({
   readBindingActionState: h.bindingState,
 }));
-vi.mock('@/features/cc-agent/SessionRenameInput', () => ({
-  SessionRenameInput: () => null,
-}));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => h.remoteSessions,
   remoteProjectsStore: {
@@ -604,6 +601,72 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 });
 
 describe('BotSidebarNestedTasks', () => {
+  it.each(['title', 'panel', 'scrim', 'blur'] as const)('does not commit the modal rename draft on %s', async (gesture) => {
+    const session = makeSession({
+      id: 'rename-modal-task',
+      title: 'Original title',
+      userSendAt: '2026-12-06T09:40:00Z',
+    });
+    const summary = classifyBotWorkspaceTasks(
+      [session], new Set(), new Map([[session.id, 'done']]), new Map(), () => null,
+    );
+    const onRename = vi.fn();
+    const unregister = registerSessionMenuActions({
+      MenuComponent: () => null,
+      resolveSession: () => null,
+      onAction: vi.fn(),
+      onRename,
+      onTogglePin: vi.fn(),
+      onMoveSession: vi.fn(),
+    });
+    try {
+      render(<BotSidebarNestedTasks
+        partnerRoute={null}
+        partnerSelected={false}
+        cloudHome={false}
+        summary={summary}
+        expanded
+        activeTaskId={null}
+        now={Date.now()}
+      />);
+      const row = screen.getByText(session.title!);
+      const openRename = () => {
+        fireEvent.contextMenu(row);
+        fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.rename' }));
+        const dialog = screen.getByRole('dialog');
+        const input = within(dialog).getByRole('textbox');
+        return { dialog, input };
+      };
+
+      const { dialog, input } = openRename();
+      fireEvent.change(input, { target: { value: 'Edited title' } });
+      if (gesture === 'blur') {
+        fireEvent.blur(input, { relatedTarget: null });
+      } else {
+        const target = gesture === 'title'
+          ? within(dialog).getByRole('heading')
+          : gesture === 'scrim' ? document.querySelector('.modal-scrim')! : dialog;
+        fireEvent.pointerDown(target, { pointerType: 'mouse', button: 0 });
+      }
+      expect(onRename).not.toHaveBeenCalled();
+      expect(within(screen.getByRole('dialog')).getByRole('textbox')).toHaveProperty('value', 'Edited title');
+      if (gesture === 'blur') fireEvent.click(within(dialog).getByRole('button', { name: 'bots.save' }));
+      else fireEvent.keyDown(input, { key: 'Enter' });
+      expect(onRename).toHaveBeenCalledExactlyOnceWith(session.id, 'Edited title', session);
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      const { dialog: reopenedDialog, input: reopened } = openRename();
+      fireEvent.change(reopened, { target: { value: 'Discarded title' } });
+      if (gesture === 'blur') fireEvent.click(within(reopenedDialog).getByRole('button', { name: 'bots.cancel' }));
+      else fireEvent.keyDown(reopened, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(onRename).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      unregister();
+    }
+  });
+
   it.each(['list', 'avatar'] as const)('restores inbox actions in %s mode without opening the task or affecting working rows', (mode) => {
     const pending = makeSession({ id: 'pending', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z', deviceLinkDeviceId: 'other-device', deviceLinkConnectionStatus: 'disconnected' });
     const running = makeSession({ id: 'running', title: 'Working report', userSendAt: '2026-12-06T09:40:00Z' });
