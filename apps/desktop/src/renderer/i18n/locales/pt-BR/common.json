@@ -15706,6 +15706,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Os tópicos das conversas privadas com amigos estão indisponíveis no modo cliente.",
       "newReply": "Nova resposta",
       "you": "Você",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",
@@ -18852,6 +18853,7 @@
       "failures": {
         "gone": "A branch de restauração não existe mais, então não é possível restaurar pelo aplicativo",
         "noWorktree": "Esta sessão não tem um worktree restaurável",
+        "referencesUnverified": "Não foi possível verificar se outra tarefa ainda usa este worktree",
         "gitError": "O Git não conseguiu recriar este worktree",
         "unknown": "Erro desconhecido"
       },

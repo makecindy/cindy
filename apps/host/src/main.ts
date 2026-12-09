@@ -253,6 +253,7 @@ import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.
 import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/git-github.js';
 import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
+import { assembleProjectSearch } from './assembly/project-search.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
@@ -422,6 +423,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
 import { setBotSkillMigrationWriteAdmission } from '../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
+import { createHostMessageTurn } from './assembly/maker-message-turn.js';
 import { createHostSessionStop } from './assembly/maker-session-stop.js';
 import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
@@ -2050,6 +2052,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 }
 
 const eventHub = createEventHub();
+const projectSearch = assembleProjectSearch({
+  currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
+  held: () => inputQueue.isHeldForDesktop(),
+  onHold: profileHolds.subscribe,
+  session: getSessionRowSnapshot,
+  localDevice: id => id === 'local' || id === currentDeviceId,
+  binary: () => {
+    if (!agentGraph) throw new Error('Host agent runtime unavailable');
+    return agentGraph.getRipgrepBinaryPath();
+  },
+  logger: hostLog,
+});
 const windowTerminalAssembly = assembleWindowTerminal({
   profileDir,
   readOwnerStamp: getActiveDataOwnerPushStamp,
@@ -2639,6 +2653,7 @@ const declareStartupResume = (): void => {
 };
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
@@ -2977,6 +2992,14 @@ const hostSessionStop = createHostSessionStop({
   drafts: sessionDraftPorts,
   forgetRuntimeIntent: id => runtimeSelection.clearIntent(id),
 });
+const messageTurn = createHostMessageTurn({
+  admission: taskWriteAdmission, stop: hostSessionStop, pending: pendingHandoff, log: hostLog,
+  getLive: id => agentGraph?.maker.getSession(id), drain: () => inputQueue.drainHistories(),
+  suspend: (id, work) => inputQueue.withTaskInputSuspended([id], work),
+  window: async (id, route) => agentGraph?.contextRecovery.resolveHandoffWindow(id, route) ?? null,
+  publish: event => eventHub.publish(event),
+});
+profileWritableListeners.add(messageTurn.sweep);
 const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
@@ -3173,6 +3196,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     }),
     logPersistError: (message, error) => hostLog.error(message, { error: error instanceof Error ? error.message : String(error) }),
   },
+  messageTurn,
   claudeOAuth: hostClaudeOAuthPorts({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
@@ -3535,6 +3559,7 @@ const serverDeps = {
   ipcRoute,
   requiresNativeOwnerEvent, workerChangeOwner,
   readSessionOwnerStamp,
+  connectProjectSearch: projectSearch.connect,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,
@@ -3551,6 +3576,7 @@ const serverDeps = {
     getDb: () => getDbClient().drizzle,
     changed: sessionId => { eventHub.publish({ type: 'right_sidebar_tabs_changed', sessionId }); },
   }),
+  projectSearch,
   ...windowTerminalAssembly,
   instanceId,
   isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
@@ -4138,6 +4164,7 @@ function projectAuthState() {
 }
 
 async function disposeOwnerRuntime(): Promise<void> {
+  projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
@@ -5431,6 +5458,7 @@ function startDeviceLink(): void {
       && (inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true)
     ),
     hasPendingInteraction: hostHasPendingInteraction,
+    deleteMessage: (sid, cid, access) => messageTurn.erase(sid, cid, undefined, access),
     abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
     closeRuntimeSession: (id, rawOpts) => hostSessionStop.close(id, rawOpts),
     onProjectTaskStatus: (sessionId, status) => {

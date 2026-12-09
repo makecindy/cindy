@@ -15706,6 +15706,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Les fils de discussion des conversations privées avec des amis sont indisponibles en mode client.",
       "newReply": "Nouvelle réponse",
       "you": "Vous",
       "rootNotLoaded": "Le message d'origine ne figure pas dans l'historique chargé",
@@ -18852,6 +18853,7 @@
       "failures": {
         "gone": "La branche de restauration n'existe plus : la restauration est donc impossible dans l'application",
         "noWorktree": "Cette session n'a aucun worktree restaurable",
+        "referencesUnverified": "Impossible de vérifier si une autre tâche utilise encore ce worktree",
         "gitError": "Git n'a pas pu recréer ce worktree",
         "unknown": "Erreur inconnue"
       },

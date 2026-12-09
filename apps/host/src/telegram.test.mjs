@@ -12,6 +12,7 @@ import { eq } from 'drizzle-orm';
 import { WebSocketServer } from 'ws';
 import {
   HOOK_FEATURE_FEISHU_CARDS, HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+  HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2,
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_DISCORD, HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER, makePing, makeProviderBindSelection, makeProviderBindState, makeProviderBindUpdate,
@@ -296,6 +297,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const discordRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/discord' });
   await once(discordRelay, 'listening');
   const discordFeatures = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DISCORD];
+  const discordHelloFeatures = [...discordFeatures, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2];
   const discordAppId = '555555555555555555';
   const discordCode = 'FIXT-DCRD';
   const discordLink = `https://discord.com/oauth2/authorize?client_id=${discordAppId}`;
@@ -327,7 +329,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       discordRelay.emit('fixture-frame', frame);
       if (frame.type === 'hello') {
         assert.equal(frame.payload.deviceId, 'fixture-host');
-        assert.deepEqual([...frame.payload.features].sort(), [...discordFeatures].sort());
+        assert.deepEqual([...frame.payload.features].sort(), [...discordHelloFeatures].sort());
         if (discordRelayMode === 'reject-hello') {
           socket.close(4001, discordCode);
           return;

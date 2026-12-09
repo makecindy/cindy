@@ -15498,6 +15498,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客端之下，同伴私谈话题不可用。",
       "newReply": "有新答",
       "you": "君",
       "rootNotLoaded": "原讯不在已载之录中",
@@ -18586,6 +18587,7 @@
       "failures": {
         "gone": "所复之分支已不存，不能于产品内复之",
         "noWorktree": "此差事无可复之 worktree",
+        "referencesUnverified": "未能查明他务是否仍用此 worktree",
         "gitError": "Git 不能重建此 worktree",
         "unknown": "未知之谬"
       },
