@@ -60,6 +60,7 @@ import {
 } from '@/session/newSessionForm';
 import {
   useNewSessionStashedDraft,
+  useStableNewSessionDefaultDeviceOptions,
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
@@ -718,7 +719,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
   const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
-  const defaultDeviceOptions = routeDeviceOptions.length > 0 ? routeDeviceOptions : deviceOptions;
+  const defaultDeviceScopeKey = [
+    auth.deviceId ?? '',
+    routeDeviceId,
+    routeDeviceName,
+    initialWorkingDir ?? '',
+    routeDeviceExplicit ? 'explicit' : 'default',
+  ].join('|');
+  const defaultDeviceOptions = useStableNewSessionDefaultDeviceOptions({
+    routeDeviceOptions,
+    deviceOptions,
+    newSessionPreferencesLoaded,
+    scopeKey: defaultDeviceScopeKey,
+  });
   const preferredDefaultDevice = useMemo(
     () => pickNewSessionDefaultDevice({
       deviceOptions: defaultDeviceOptions,
