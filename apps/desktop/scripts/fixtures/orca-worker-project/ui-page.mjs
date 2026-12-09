@@ -623,6 +623,7 @@ async function checkWorkerInformation(page, ui) {
     }
     const running = menu.getByRole('button', { name: /^model-routing-regression-review/ });
     await running.getByText('Mac mini', { exact: true }).waitFor();
+    await running.getByText('model-routing', { exact: true }).waitFor();
     assert.equal(await running.getByText('#regression', { exact: true }).count(), 0);
     assert.equal(await running.locator('.session-status-breathing').count(), 1);
     const runningLines = await running.locator('[data-worker-metadata] > *').allTextContents();
@@ -789,7 +790,7 @@ async function checkUnavailableWorker(page, ui) {
   assert.equal((await status.locator('..').textContent()).trim(), unavailable);
   assert.equal(await details.getByText(running, { exact: true }).count(), 0);
   await details.getByText('Mac mini', { exact: true }).waitFor();
-  await details.getByText('model-routing', { exact: true }).waitFor();
+  assert.equal(await details.getByText('model-routing', { exact: true }).count(), 0);
   assert.equal(await details.getByText(await t('modelLabel'), { exact: true }).count(), 0);
   assert.equal(await details.getByText('gpt-6.2-astra', { exact: true }).count(), 0);
   assert.equal(await details.locator('.session-status-breathing').count(), 0);
@@ -801,7 +802,7 @@ async function checkUnavailableWorker(page, ui) {
     const message = panel.getByText(unavailable, { exact: true });
     await message.waitFor();
     const row = message.locator('xpath=ancestor::button');
-    assert.deepEqual(await row.locator('[data-worker-metadata] > *').allTextContents(), ['model-routing', 'Mac mini', unavailable]);
+    assert.deepEqual(await row.locator('[data-worker-metadata] > *').allTextContents(), ['Mac mini', unavailable]);
     assert.equal(await panel.getByText(await ui.t('orca.rolePill.workerCountSummary', {
       count: 3, totalCount: 3, activeCount: 0,
     }), { exact: true }).count(), 1);

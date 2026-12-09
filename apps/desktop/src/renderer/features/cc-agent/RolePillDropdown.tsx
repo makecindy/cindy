@@ -103,11 +103,7 @@ function useWorkerProjectLabel(worker: WorkerInfo): WorkerProjectLabel | null {
   const { executionDevice } = worker;
   const sessionId = executionDevice?.remoteSessionId ?? worker.sessionId;
   const deviceId = executionDevice?.deviceId ?? getStickySessionDeviceId(sessionId);
-  const workingDir = executionDevice?.workingDir;
-  const projectedProject = workingDir && projectDirectoryName(workingDir) !== sessionId
-    ? workerProjectFromDirectory(sessionTaskProjectIconDirectory({ workingDir }))
-    : null;
-  const readProject = !projectedProject && executionDevice?.reachable !== false;
+  const readProject = executionDevice?.reachable !== false;
   const [resolved, setResolved] = useState<{
     deviceId: string | undefined;
     sessionId: string;
@@ -138,7 +134,7 @@ function useWorkerProjectLabel(worker: WorkerInfo): WorkerProjectLabel | null {
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [deviceId, readProject, sessionId]);
-  return projectedProject ?? (resolved?.deviceId === deviceId && resolved?.sessionId === sessionId ? resolved.project : null);
+  return resolved?.deviceId === deviceId && resolved?.sessionId === sessionId ? resolved.project : null;
 }
 
 function useWorkerMetadata(worker: WorkerInfo) {
