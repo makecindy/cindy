@@ -109,7 +109,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         }, { isManagedScheduledTarget, restoreScheduledTarget: unexpected }),
       };
     },
-    isPassive: () => false, dialogueWorkspaceRoots: () => [], onStarted() {}, async beforeReset() {},
+    isPassive: () => false, dialogueWorkspaceRoots: () => [], onStarted() {}, runInBackground: work => work(), async beforeReset() {},
   });
   const deps = { maker: {}, getDb: () => database.drizzle, logger: {} };
   host = create();
