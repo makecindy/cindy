@@ -11,7 +11,9 @@ import { app } from 'electron';
 import { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
-import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { deviceAccessGeneration, remoteControlAccessGeneration, isControllerAccessAllowed, noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import { dispatchLocalInvoke } from './invoke-registry';
 import {
@@ -121,6 +123,16 @@ export const {
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({
+  captureMemberAccess(peer) {
+    const owner = getCurrentDbClientSnapshot();
+    const globalGeneration = remoteControlAccessGeneration();
+    const deviceGeneration = deviceAccessGeneration(peer);
+    return () => {
+      if (!owner || owner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending() ||
+        globalGeneration !== remoteControlAccessGeneration() || deviceGeneration !== deviceAccessGeneration(peer) ||
+        !isControllerAccessAllowed(peer)) throw new Error('[PERMISSION_DENIED] Member authority changed');
+    };
+  },
   readUsageWidgetSnapshot: () => {
     if (!usageWidgetReader) throw new Error('Usage overview is not initialized');
     return usageWidgetReader();

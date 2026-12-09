@@ -299,6 +299,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('commits embedded member writes only on the admitted controller and worker transaction', async () => {
+  vi.useRealTimers();
+  const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
+  await runEmbeddedMemberLoopback();
+}, 30000);
+
 describe('daemon business dispatch', () => {
   it('preserves the verified controller for remote resources and blocks revoked controllers (#15119)', async () => {
     const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };

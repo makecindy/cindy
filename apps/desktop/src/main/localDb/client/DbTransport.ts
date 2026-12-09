@@ -48,7 +48,14 @@ export function startDbRequest(state?: Int32Array): void {
   }
 }
 
+export function admitWorkerTransaction(state: Int32Array, requestAdmission: () => void) {
+  requestAdmission();
+  Atomics.wait(state, 0, 0, 5000);
+  if (Atomics.load(state, 0) !== 1) throw new Error('[PERMISSION_DENIED] Member transaction expired');
+}
+
 export interface RpcRequest {
+  memberAdmission?: Int32Array;
   startState?: Int32Array;
   id: number;
   op: string;
@@ -64,7 +71,7 @@ export type RpcResponse = (
 export type WorkerEvent =
   { event: 'log'; payload: LogEvent } | { event: 'vec-status'; payload: VecStatusEvent };
 
-export type WorkerMessage = RpcResponse | WorkerEvent;
+export type WorkerMessage = RpcResponse | WorkerEvent | { memberAdmission: number };
 
 export type LogEvent = {
   level: 'debug' | 'info' | 'warn' | 'error';

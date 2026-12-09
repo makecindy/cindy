@@ -10692,7 +10692,7 @@ app.on('ready', async () => {
   if (isIndependentRemoteDaemonOptIn()) {
     setRemoteDesktopDelegatedCheck(isRemoteDesktopDelegatedToDaemon);
     void ensureAndAttachIndependentRemoteDaemon({
-      capabilities: sameAccountCapabilities(),
+      capabilities: sameAccountCapabilities(false),
       onInvoke: dispatchDaemonBusinessInvoke,
       loadDesktopVideoIce: (peer) => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
       getSettings: () => {

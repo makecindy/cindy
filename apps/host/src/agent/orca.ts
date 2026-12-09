@@ -855,10 +855,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
     if (target.status === 'idle') controllerAuthority.exit(() => resume.requestInBackground(target, err =>
       log.warn('Worker focus resume failed', { err: String(err) }), { assertCurrent: async () => { assertCurrent(); } }));
   }
-  const readProjects = createMemberProjectReader(ports.profileDir, owner);
+
   function projectContext(id: unknown, directory?: unknown,
     request?: Pick<import('@cindy/maker-shared/host-ipc-registry').HostIpcHandlerContext, 'pickedProject' | 'checkBeforeReply'>) {
     const controller = controllerAuthority.getStore();
+    const generation = ports.input.profileHoldGeneration();
+    const readProjects = createMemberProjectReader(ports.profileDir, owner, { checkMigration() {
+      assertOwner();
+      if (generation !== ports.input.profileHoldGeneration()) throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
+    } });
     return readProjects(id, directory, !!getDeviceLinkInvokeContext(), () => {
       if (!current()) throwIpcError('OWNER_CHANGED', 'Member project account changed');
       controller?.();
@@ -1132,12 +1137,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
       clearOrcaMcpHydrated(id);
     },
     captureDetach(id: string) {
-      const claims = focusClaims.get(id);
       const scope = pendingTeamStarts.get(id);
       const cleanup = confirm.captureCleanupForSession(id, 'session_closed');
       return () => {
         if (!current()) return;
-        claims?.clear();
+        focusClaims.get(id)?.clear();
         if (pendingTeamStarts.get(id) !== scope) return;
         pendingTeamStarts.delete(id);
         cleanup();

@@ -1,11 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { assertProjectRoot, assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { readAtResourceRootGrants } from '../projectDirectoryStore.js';
 import { listAtResourceProjectRoots } from './atResourceProjectRoots.js';
 import { eq } from 'drizzle-orm';
 import type { CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
-import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
+import { listRegisteredProjectPaths, registrationGeneration } from '../localDb/ipc/recentWorkdirsCore.js';
 import { normalizedProjectPath, readWorkerProjectContextCore } from './orcaWorkerProjectContextCore.js';
 import { probeWorkerProject } from './orcaWorkerWorktreeCore.js';
 import { resolveWorkerInheritedDirectory, resolveSessionGitDirLive } from '../git-context/sessionDirResolver.js';
@@ -24,7 +25,7 @@ function ownerRecents(profile: string, owner: string): string[] {
   }
 }
 
-export function createMemberProjectReader(profileDir: string, owner: CurrentDbClientSnapshot | null) {
+export function createMemberProjectReader(profileDir: string, owner: CurrentDbClientSnapshot | null, host?: { checkMigration(): void }) {
   return async (id: unknown, directory: unknown, remote: boolean, check: () => void,
     picked?: ProjectRootIdentity, deliver?: (prepare: () => Promise<() => void>) => void) => {
     check();
@@ -56,7 +57,7 @@ export function createMemberProjectReader(profileDir: string, owner: CurrentDbCl
       if (!dir) return probeWorkerProject('');
       const inherited = allowed(dir, [], lead);
       const pickedHere = !remote && picked?.path === dir ? picked : undefined;
-      const grant = inherited || pickedHere ? undefined : (await listAtResourceProjectRoots(dir, check))[0];
+      const grant = inherited || pickedHere ? undefined : (await listAtResourceProjectRoots(dir, check, host?.checkMigration))[0];
       check();
       if (!inherited && !pickedHere && !grant) throwIpcError('PERMISSION_DENIED', 'Select a registered project');
       let root: ProjectRootIdentity;
@@ -77,7 +78,7 @@ export function createMemberProjectReader(profileDir: string, owner: CurrentDbCl
         return () => { check(); verifyGrant?.(); assertProjectRootSync(root); };
       };
       (await prepare())();
-      const result = await probeWorkerProject(root.canonical, true, () => { check(); assertProjectRootSync(root); });
+      const result = await probeWorkerProject(root.canonical, true, () => { check(); assertProjectRootSync(root); }, !!host);
       (await prepare())();
       preparations.push(prepare);
       return { ...result, directory: dir };
@@ -89,13 +90,35 @@ export function createMemberProjectReader(profileDir: string, owner: CurrentDbCl
           check();
           return resolveSessionGitDirLive(input, { authorizeDir: async dir => { check(); return allowed(dir, roots, lead); },
             detect: async dir => { check(); if (!allowed(dir, roots, lead)) throwIpcError('PERMISSION_DENIED', 'Unknown worktree');
-              return (await import('../worktree/detectCwd.js')).detectCwd(dir); } });
+              const detector = await import('../worktree/detectCwd.js');
+              return host ? detector.detectCwdForHostRead(dir, {}) : detector.detectCwd(dir); } });
         }, probe,
       }),
       recentDirectories: async limit => [...ownerRecents(profileDir, owner.userId), ...roots.slice(0, limit)],
       realpath: dir => fs.realpath(dir),
       isDirectory: dir => fs.stat(dir).then(stat => stat.isDirectory(), () => false),
     }, remote);
+    const listedRoots = new Set(result.projects.map(project => normalizedProjectPath(project.path)));
+    const included = roots.filter(root => listedRoots.has(normalizedProjectPath(root)));
+    const granted = readAtResourceRootGrants(included).filter(grant => !grant.attachmentScope);
+    preparations.push(async () => {
+      const generation = registrationGeneration(db);
+      const current = new Set((await listRegisteredProjectPaths(db)).map(normalizedProjectPath));
+      check();
+      if (included.some(root => !current.has(normalizedProjectPath(root))))
+        throwIpcError('PERMISSION_DENIED', 'Project registration changed');
+      return () => {
+        check();
+        if (included.length && generation !== registrationGeneration(db)) throwIpcError('PERMISSION_DENIED', 'Project registration changed');
+        const currentGrants = readAtResourceRootGrants(included);
+        for (const grant of granted) {
+          if (!currentGrants.some(item => item.project === grant.project && !item.attachmentScope &&
+            item.root.canonical === grant.root.canonical && item.root.ancestors.length === grant.root.ancestors.length &&
+            item.root.ancestors.every((part, i) => part === grant.root.ancestors[i])))
+            throwIpcError('PERMISSION_DENIED', 'Project registration changed');
+        }
+      };
+    });
     check();
     return result;
   };

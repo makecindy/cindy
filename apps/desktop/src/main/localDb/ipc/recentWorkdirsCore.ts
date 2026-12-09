@@ -195,6 +195,12 @@ export async function hasRecentWorkdir(
   return rows.length > 0;
 }
 
+const registrationGenerations = new WeakMap<DbClient, number>();
+
+export function registrationGeneration(client: DbClient): number {
+  return registrationGenerations.get(client) ?? 0;
+}
+
 export async function removeRecentWorkdir(
   rawPath: string,
   localPlatform: NodeJS.Platform = process.platform,
@@ -218,10 +224,15 @@ export async function removeRecentWorkdir(
     const result = (await remove.run()) as { changes?: number } | undefined;
     return { deleted: (result?.changes ?? 0) > 0, normalizedPath: normalized };
   };
-  if (!peekCommittedAppSession()?.dataOwnerId) return removeRow();
+  const removeRegistration = async () => {
+    const result = await removeRow();
+    if (result.deleted) registrationGenerations.set(client, registrationGeneration(client) + 1);
+    return result;
+  };
+  if (!peekCommittedAppSession()?.dataOwnerId) return removeRegistration();
   const check = projectOwnerCheck(client, preSend);
   return withProjectRootLock(check, async () => {
-    const result = await removeRow();
+    const result = await removeRegistration();
     await forgetProjectRoot(normalized, check);
     return result;
   });

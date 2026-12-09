@@ -31,6 +31,7 @@ import {
   DB_TRANSPORT_NOT_SENT,
   DB_TRANSPORT_OUTCOME_UNKNOWN,
   DB_RPC_CANCELLED,
+  admitWorkerTransaction,
   startDbRequest,
   type DbTransport,
   type DbTransportTerminationInfo,
@@ -47,6 +48,7 @@ const WORKER_CODE = `
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
 const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
+const admitWorkerTransaction = ${admitWorkerTransaction.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
@@ -2693,7 +2695,10 @@ parentPort.on('message', async (req) => {
   try {
     if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
-    const result = await dispatch(req.op, req.args);
+    const result = req.memberAdmission ? requireReadyDb().transaction(() => {
+      admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({memberAdmission: req.id}));
+      return dispatchTx(requireReadyDb(), req.args);
+    }).immediate() : await dispatch(req.op, req.args);
     parentPort.postMessage({ id: req.id, ok: true, result, timing: timing() });
   } catch (err) {
     if (isSqliteCorruption(err)) corruptionError = err;
@@ -2709,6 +2714,7 @@ interface RpcDispatch {
 }
 
 interface PendingRpc extends RpcDispatch {
+  admitMember?: () => void;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -3032,7 +3038,18 @@ export class WorkerThreadTransport implements DbTransport {
     const budgetElapsedMs = Date.now() - item.budgetStartedAtMs;
     const remainingBudgetMs = Math.max(1, this.rpcTimeoutMs - budgetElapsedMs);
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
+    const transaction = (item.req.args as { name?: string } | undefined)?.name;
+    const member = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
+      transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole');
+    const state = member ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+    if (state) item.req.memberAdmission = state;
     this.pending.set(id, {
+      admitMember: state && (() => {
+        let admitted = -1;
+        try { item.preSend!(); admitted = 1; } catch {}
+        Atomics.store(state, 0, admitted);
+        Atomics.notify(state, 0);
+      }),
       op,
       enqueuedAt: item.enqueuedAt,
       dispatchedAt: performance.timeOrigin + performance.now(),
@@ -3141,6 +3158,7 @@ export class WorkerThreadTransport implements DbTransport {
   }
 
   private handleMessage(msg: WorkerMessage): void {
+    if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(); return; }
     if ('id' in msg) {
       this.releaseReplan(msg.id);
       if (!msg.ok && isSqliteCorruption(msg.error) && !this.corruptionError) {

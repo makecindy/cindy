@@ -1,3 +1,4 @@
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import type { OrcaWorkerRecord } from '../localDb/orcaTeamStore.js';
@@ -25,7 +26,7 @@ interface OrcaTeamUiDeps {
   sendToWorker: OrcaTeamService['sendToWorker'];
   listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerRecord[]>;
   switchFocus?(leadId: string, workerIdOrLabel: string): Promise<{ ok: true; workerId: string } | { ok: false; errorCode: string; message: string }>;
-  setWorkerFocus(teamId: string, workerId: string): Promise<void>;
+  setWorkerFocus(teamId: string, workerId: string, leadId?: string, check?: () => void): Promise<void>;
   resumeFocusedWorker(worker: OrcaWorkerRecord): void;
   broadcastWorkerChanged(leadSessionId: string): void;
   captureAuthority(): Promise<{ assertCurrent(): Promise<void> }>;
@@ -343,13 +344,18 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
     const target = findFocusTargetWorker(workers, b.workerIdOrLabel);
     if (!target) throwIpcError('WORKER_NOT_FOUND', `no worker matching "${b.workerIdOrLabel}"`);
 
-    await deps.setWorkerFocus(target.teamId, target.id);
+    const access = getDeviceLinkInvokeContext()?.assertOrcaMemberAccess;
+    if (access) {
+      await deps.setWorkerFocus(target.teamId, target.id, b.leadSessionId, access);
+      deps.broadcastWorkerChanged(b.leadSessionId);
+      access();
+    } else await deps.setWorkerFocus(target.teamId, target.id);
 
     if (target.status === 'idle') {
       deps.resumeFocusedWorker(target);
     }
 
-    deps.broadcastWorkerChanged(b.leadSessionId);
+    if (!access) deps.broadcastWorkerChanged(b.leadSessionId);
     return { ok: true, workerId: target.id };
   });
 

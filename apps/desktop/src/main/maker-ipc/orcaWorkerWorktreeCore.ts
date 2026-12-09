@@ -1,3 +1,4 @@
+import { readOnlyGitExec } from '../worktree/readOnlyGit.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { WorkerProjectProbe } from '../git-context/sessionDirResolver.js';
@@ -15,6 +16,7 @@ export async function probeWorkerProject(
   directory: string,
   details = true,
   assertCurrent?: () => void,
+  readOnly = false,
 ): Promise<WorkerProjectProbe> {
   const result: WorkerProjectProbe = {
     directory,
@@ -36,9 +38,10 @@ export async function probeWorkerProject(
   }
   if (!result.exists) return result;
   try {
+    const runGit = readOnly ? readOnlyGitExec : gitExec;
     const options = { timeoutMs: 5000 };
     assertCurrent?.();
-    const { stdout } = await gitExec(
+    const { stdout } = await runGit(
       ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--git-dir'],
       directory,
       options,
@@ -49,7 +52,7 @@ export async function probeWorkerProject(
     result.isWorktree = identity(await fs.realpath(gitDir)) !== identity(result.commonDir);
     if (result.isWorktree) result.worktreeName = path.basename(root);
     assertCurrent?.();
-    const { stdout: list } = await gitExec(
+    const { stdout: list } = await runGit(
       ['worktree', 'list', '--porcelain', '-z'],
       directory,
       options,
@@ -58,7 +61,7 @@ export async function probeWorkerProject(
     result.baseRepo = first ? first.slice(9) : root;
     if (!details) return result;
     assertCurrent?.();
-    const { stdout: status } = await gitExec(
+    const { stdout: status } = await runGit(
       ['status', '--porcelain=v2', '--branch', '--untracked-files=normal'],
       directory,
       options,

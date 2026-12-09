@@ -3,7 +3,8 @@ import { parentPort, workerData } from 'node:worker_threads';
 import type Database from 'better-sqlite3';
 
 import { isSqliteCorruption, createCorruptDbUnavailableError } from '../client/sqliteCorruption.js';
-import { startDbRequest } from '../client/DbTransport.js';
+import { tx } from './opHandlers/tx.js';
+import { admitWorkerTransaction, startDbRequest } from '../client/DbTransport.js';
 import type { RpcRequest, RpcResponse, WorkerEvent } from '../client/DbTransport.js';
 import { dispatch, serializeWorkerError } from './dispatcher.js';
 import { readLocalWorktreeReferences } from './worktreeReferences.js';
@@ -36,7 +37,12 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
   const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
   try {
     startDbRequest(req.startState);
-    const result = await dispatchRequest(req);
+    const state = req.memberAdmission;
+    const result = state ? requireReadyDb().transaction(() => {
+      if (corruptionError) throw createCorruptDbUnavailableError(corruptionError);
+      admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id }));
+      return tx(requireReadyDb(), req.args);
+    }).immediate() : await dispatchRequest(req);
     activeWorkerPort.postMessage({ id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse);
   } catch (err) {
     if (isSqliteCorruption(err)) corruptionError = err;

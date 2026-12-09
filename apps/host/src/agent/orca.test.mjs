@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { AsyncResource } from 'node:async_hooks';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
@@ -375,7 +377,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         lastSeenAt: new Date().toISOString(), online: true, busy: false, remoteControlEnabled: true, isSelf: id === 'host',
       })) }),
       version: 'test', sessionInTurn: input.isTurnRunning, hasPendingInteraction: () => false, getWsUrl: () => url,
-      profileHold: input.profileHoldReason,
+      profileHold: input.profileHoldReason, profileHoldGeneration: input.profileHoldGeneration,
       getToken: async () => 'orca-fixture-host', canRegister: () => true, invoke: service, subscribe: hub.subscribe,
     });
     await host.setEnabled(true);
@@ -484,7 +486,36 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await fs.mkdir(dir);
     db.drizzle.insert(recentWorkdirs).values({ path: dir, lastUsedAt: Date.now() }).run();
     const query = () => call(desktop, 'maker:worker:project-context', id, dir);
+    const grantFile = ownerScopedUserDataPath('project-directories.json');
+    const bytes = () => fs.readFile(grantFile).catch(err => { if (err.code === 'ENOENT') return null; throw err; });
+    const contents = await bytes();
+    const row = () => sql.prepare('SELECT * FROM recent_workdirs WHERE path=?').get(dir);
+    const original = row();
+    runtime.input.holdForDesktop('Cold project');
+    try {
+      assert.equal((await desktop.invoke('maker:worker:project-context', id, dir)).ok, false);
+      assert.deepEqual(await bytes(), contents);
+      assert.deepEqual(row(), original);
+    } finally { await runtime.input.releaseDesktopHold(); }
     assert.equal((await query()).exists, true);
+    execFileSync('git', ['-C', dir, 'init', '-b', 'member-test']);
+    await fs.writeFile(path.join(dir, 'example'), 'working tree');
+    execFileSync('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'fixture']);
+    assert.equal((await query()).branch, 'member-test');
+    assert.equal((await query()).dirty, true);
+    const trustFile = path.join(profile, 'gitconfig');
+    await fs.writeFile(trustFile, '[user]\n    name = Member Test\n');
+    const before = await fs.readFile(trustFile);
+    const oldTrust = process.env.GIT_CONFIG_GLOBAL, oldOwner = process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+    try {
+      process.env.GIT_CONFIG_GLOBAL = trustFile;
+      process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+      await query();
+      assert.deepEqual(await fs.readFile(trustFile), before);
+    } finally {
+      if (oldTrust === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = oldTrust;
+      if (oldOwner === undefined) delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER; else process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = oldOwner;
+    }
     await fs.rename(dir, renamed);
     await fs.mkdir(dir);
     assert.equal((await desktop.invoke('maker:worker:project-context', id, dir)).ok, false);
@@ -502,8 +533,15 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     let prepare;
     await runtime.orca.projectContext(id, dir, { checkBeforeReply: callback => { prepare = callback; } });
     const deliver = await prepare();
+    let prepareList;
+    const listed = await runtime.orca.projectContext(id, undefined, { checkBeforeReply: cb => { prepareList = cb; } });
+    assert.ok(listed.projects.some(project => project.path === dir));
+    const deliverList = await prepareList();
     assert.equal((await removeRecentWorkdir(dir)).deleted, true);
     assert.throws(deliver, /registration changed/);
+    assert.throws(deliverList, /registration changed/);
+    await assert.rejects(prepareList(), /registration changed/);
+    assert.equal((await call(desktop, 'maker:worker:project-context', id, profile)).exists, true);
     const pickedProject = await captureProjectRoot(dir);
     assert.equal((await runtime.orca.projectContext(id, dir, { pickedProject })).directory, dir);
     assert.equal((await desktop.invoke('maker:worker:project-context', id, dir, { pickedProject })).ok, false);
@@ -549,7 +587,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const focus = () => runtime.orca.switchFocus('member-test-lead', 'member-worker');
     const starts = t.mock.method(runtime.maker, 'createSession');
     const count = () => starts.mock.calls.filter(c => c.arguments[0].id === session).length;
-    for (const busy of [false, true]) {
+    for (const [busy, closeFirst] of [[false, false], [true, false], [false, true]]) {
       await runtime.maker.closeSession(session);
       db.drizzle.update(orcaWorkers).set({ status: 'idle' }).where(eq(orcaWorkers.id, 'member-worker')).run();
       const before = count();
@@ -560,11 +598,23 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         if (name === 'orca.setWorkerFocus') { entered.resolve(); await release.promise; }
         return result;
       });
+      const captured = Promise.withResolvers();
+      const allowClose = Promise.withResolvers();
+      const close = createHostSessionClose({ maker: () => ({ closeSession: async id => {
+        if (closeFirst) await allowClose.promise;
+        await runtime.maker.closeSession(id);
+      } }), captureCurrent: () => () => {}, captureInteractionCleanup: id => {
+        const cleanup = runtime.orca.captureDetach(id);
+        captured.resolve();
+        return cleanup;
+      }, isBusyForIdleClose: () => busy });
+      const closing = closeFirst && close(session, { onlyIfIdle: true });
+      if (closeFirst) await captured.promise;
       const pending = focus();
       try {
         await Promise.race([entered.promise, pending.then(result => assert.fail(JSON.stringify(result)))]);
-        await createHostSessionClose({ maker: () => runtime.maker, captureCurrent: () => () => {},
-          captureInteractionCleanup: runtime.orca.captureDetach, isBusyForIdleClose: () => busy })(session, { onlyIfIdle: true });
+        allowClose.resolve();
+        await (closing || close(session, { onlyIfIdle: true }));
         await until(() => !hasSendToSessionLock(session));
       } finally { release.resolve(); gate.mock.restore(); }
       assert.equal((await pending).ok, true);
@@ -576,6 +626,27 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       await until(() => count() === before + 1);
       await until(() => runtime.maker.getSession(session) && !hasSendToSessionLock(session));
     }
+  });
+  await t.test('a pending successful member receipt expires across hold and release', async t => {
+    const original = DeviceLinkClient.prototype.sendInvokeResult;
+    const entered = Promise.withResolvers();
+    const gate = t.mock.method(DeviceLinkClient.prototype, 'sendInvokeResult', function (...args) {
+      if (args[0] !== 'desktop' || !args[2].ok || !args[3]) return original.apply(this, args);
+      entered.resolve({ guard: args[3], release: () => original.apply(this, args), id: args[1] });
+      gate.mock.restore();
+    });
+    const pending = desktop.invoke('maker:mark-orca-role', 'member-test-worker', 'worker').catch(() => ({ ok: false }));
+    const { guard, release, id } = await entered.promise;
+    assert.equal(guard.isAuthorized(), true);
+    runtime.input.holdForDesktop('Hold after SQLite commit');
+    await runtime.input.releaseDesktopHold();
+    release();
+    assert.equal(guard.isAuthorized(), false);
+    desktop.client.closeLink('host', 'user', 'outbound');
+    assert.equal((await pending).ok, false);
+    assert.equal(server.invokes.findLast(frame => frame.id === id).replied, false);
+    await desktop.client.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
+    await call(desktop, 'device-link:subscribe', { topics: ['sessions', 'session:lead'] });
   });
   const sidebar = (...ids) => call(phone, 'local-db:sessions:get-many', { projection: 'sidebar-status', ids });
   await t.test('desktop Lead opens, dispatches to, and releases a cloud Worker', async t => {

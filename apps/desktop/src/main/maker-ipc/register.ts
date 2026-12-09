@@ -108,6 +108,7 @@ import {
 } from './voiceSessionController.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
+import { persistEmbeddedMemberRole } from './orcaEmbeddedMemberRole.js';
 import { createMemberProjectReader } from './orcaMemberProjectsCore.js';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
@@ -9898,7 +9899,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): Promise<void> {
     if (orcaRole !== 'lead' && orcaRole !== 'worker') return;
     const owner = getCurrentDbClientSnapshot();
+    const memberAccess = getDeviceLinkInvokeContext()?.channel === MAKER_INVOKE.MARK_ORCA_ROLE
+      ? getDeviceLinkInvokeContext()?.assertOrcaMemberAccess : undefined;
     const assertCurrent = () => {
+      memberAccess?.();
       assertSessionCreationCurrent();
       if (!owner || getCurrentDbClientSnapshot() !== owner) {
         throw new Error('[REMOTE_AGENT_EXPIRED] The task owner has changed.');
@@ -9907,6 +9911,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertCurrent();
     await assertReviewSettingsUnlocked(sessionId);
     assertCurrent();
+    if (memberAccess) {
+      await persistEmbeddedMemberRole(owner!, sessionId, orcaRole, assertCurrent, result => {
+        if (orcaRole === 'worker') {
+          markKnownOrcaWorkerSession(sessionId);
+          getAgentIslandService()?.handleNotificationMuteChanged();
+        }
+        if (result.changed) {
+          broadcastSessionPatched(sessionId, { orcaRole });
+          broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: result.lead });
+        }
+      });
+      return;
+    }
     if (orcaRole === 'worker') {
       markKnownOrcaWorkerSession(sessionId);
       try {
@@ -18497,7 +18514,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sessionId: target.sessionId,
         err: err instanceof Error ? err.message : String(err),
       });
-    }),
+    }, { assertCurrent: async () => { getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.(); } }),
     broadcastWorkerChanged: leadSessionId =>
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }),
     captureAuthority: () => captureOrcaTaskAuthority(),
@@ -18578,7 +18595,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   registerOrcaWorkerControlHandlers(createElectronIpcHandlerRegistry(), {
     idleWorker: (params) => orcaTeamService.idleWorker(params),
     archiveWorker: (params) => orcaTeamService.archiveWorker(params),
-    updateWorker: (params) => orcaTeamService.updateWorker(params),
+    updateWorker: (params) => orcaTeamService.updateWorker(params, getDeviceLinkInvokeContext()?.assertOrcaMemberAccess),
     logInfo: (message, fields) => log.info(message, fields),
   });
 

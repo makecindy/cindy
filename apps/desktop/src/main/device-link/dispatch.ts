@@ -189,7 +189,7 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
-import { ORCA_WORKER_PERMISSION_PREFERENCE, isOrcaMemberWrite } from '@cindy/device-link';
+import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
@@ -3692,10 +3692,11 @@ async function handleInvoke(
       throw new Error('[PERMISSION_DENIED] Team member access changed');
   };
   let prepareMemberReply: (() => Promise<() => void>) | undefined;
+  let successfulWrite = false;
   let checkProject: (() => void) | undefined;
   const memberGuard: OutboundSendGuard | undefined = member ? {
     isAuthorized: () => {
-      try { assertMemberAccess(); checkProject?.(); return true; }
+      try { assertMemberAccess(); if (successfulWrite && assertMemberWrite) assertMemberWrite(); checkProject?.(); return true; }
       catch { return false; }
     },
   } : undefined;
@@ -3964,7 +3965,7 @@ async function handleInvoke(
     }, async () => {
       assertMemberAccess();
       const result = await executeInvoke(src, payload, timing);
-      if (result.ok && assertMemberWrite) assertMemberWrite();
+      if (result.ok && assertMemberWrite) { assertMemberWrite(); successfulWrite = true; }
       if (result.ok && prepareMemberReply) {
         checkProject = await prepareMemberReply();
         checkProject();
@@ -5467,8 +5468,9 @@ function noteDaemonEdgeOffline(): void {
   deactivateAllControllers('relay-disconnected', 'all');
 }
 
-function sameAccountCapabilities(): string[] {
+function sameAccountCapabilities(embeddedLink = true): string[] {
   return ports.sameAccountCapabilities?.() ?? [
+    ...(embeddedLink && ports.captureMemberAccess ? [ORCA_MEMBER_WRITE_V1] : []),
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
     DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
@@ -6052,7 +6054,7 @@ async function abortProviderShareReshareRuns(
 async function runAuthorizedInvoke(
   src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming,
 ): Promise<InvokeResultPayload> {
-  if (payload && isOrcaMemberWrite(payload.channel) && !ports.captureMemberAccess)
+  if (payload && isOrcaMemberWrite(payload.channel) && (!ports.captureMemberAccess || !getDeviceLinkInvokeContext()?.assertOrcaMemberAccess))
     return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Team member write admission is unavailable' } };
   return withRemoteDbAdmission(payload?.channel, () => executeRemoteInvoke(src, payload, timing));
 }
