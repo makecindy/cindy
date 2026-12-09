@@ -26,7 +26,7 @@ import { isImSubagentEvent } from './agentEventScope';
 import { isExpiredPermissionDecision, type SharedPermission } from '../../maker-ipc/sharedPermission';
 import { permissionExpiredText, presentSharedPermissionCard } from './permissionPresentation';
 import { describeInteractionSource } from './interactionSource';
-import { hasSessionPermissionUpdates, SESSION_UNAVAILABLE_CODES } from '@cindy/maker-core';
+import { hasSessionPermissionUpdates, SESSION_UNAVAILABLE_CODES, type MakerSessionCloseReason } from '@cindy/maker-core';
 
 function groupApprovalOwnerDmOptions(sourceMessageId?: string) {
   return {
@@ -583,6 +583,7 @@ export function createTurnRunner(
   async function sendWithDirectTurn<T extends { accepted: boolean }>(
     item: QueuedSend,
     send: (prepare: () => Promise<void>) => Promise<T>,
+    failOnWriterLock?: boolean,
   ): Promise<T> {
     const prepared: { abandon?: (dispatched?: boolean) => Promise<void> } = {};
     let accepted = false;
@@ -590,7 +591,7 @@ export function createTurnRunner(
       const result = await send(async () => {
         const claim = item.claim;
         prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
-          claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined)) || undefined;
+          claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
       });
       accepted = result.accepted;
       return result;
@@ -625,6 +626,8 @@ export function createTurnRunner(
   const preWireTurns = new Set<{ sessionId: string; userId: string; scopeKey?: string; attached: boolean; cancelled: boolean }>();
   const runtimePreparations = new Map<string, Promise<void>>();
   const rebuildingRuntimeCloses = new WeakSet<MakerSession>();
+  const observedCloses = new WeakMap<MakerSession, MakerSessionCloseReason>();
+  const runtimeReplacements = new WeakMap<MakerSession, { next: MakerSession; account: number; reason: MakerSessionCloseReason }>();
   const sessionsWithUnpersistedInput = new Set<string>();
   const liveUnpersistedMakerSessions = new WeakSet<MakerSession>();
   const coldWiringVendorOptions = new Map<string, Record<string, unknown>>();
@@ -642,8 +645,13 @@ export function createTurnRunner(
     subscribedMaker = maker;
     unsubscribeMakerEvents = maker.on((event) => {
       if (event.type !== 'session:closed') return;
-      if (rebuildingRuntimeCloses.delete(event.session)) return;
       const state = sessionStates.get(event.sessionId);
+      observedCloses.set(event.session, event.reason);
+      if (runtime.claimQueuedInput && state?.makerSession === event.session && event.reason === 'requested') {
+        forgetClosedSession(event.sessionId, 'maker session retired');
+        return;
+      }
+      if (rebuildingRuntimeCloses.delete(event.session)) return;
       if (
         state && state.makerSession !== event.session &&
         maker.getSession(event.sessionId) === state.makerSession
@@ -2797,13 +2805,10 @@ export function createTurnRunner(
     if (current === previous) return;
 
     const account = captureImAccountGeneration();
-    if (account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current) {
-      const transfer = (item: QueuedSend) => {
-        const binding = item.queuedFor;
-        if (binding?.session === previous && binding.account === account) binding.session = current;
-      };
-      for (const item of state.sendQueue) transfer(item);
-      for (const [item, owner] of claimedInputs) if (owner === state) transfer(item);
+    const reason = observedCloses.get(previous);
+    if (runtime.claimQueuedInput && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
+        (reason === 'agent-switch' || reason === 'runtime-refresh') && maker.getSessionCloseReason(previous) === reason) {
+      runtimeReplacements.set(previous, { next: current, account, reason });
     }
     rebindSessionOutput(state, current, userId);
     wireSessionToIpcExternal(current);
@@ -2925,7 +2930,12 @@ export function createTurnRunner(
       next.checkNew = () => {
         if (claim.phase === 'settled') throw new Error('SESSION_CLOSED');
         const binding = next.queuedFor;
-        if (binding?.session !== state.makerSession || binding.account === null ||
+        const replacement = binding && runtimeReplacements.get(binding.session);
+        const maker = getMaker();
+        const matchesReplacement = binding && replacement && replacement.next === state.makerSession && replacement.account === binding.account &&
+          observedCloses.get(binding.session) === replacement.reason && maker.getSessionCloseReason(binding.session) === replacement.reason;
+        if (!binding || (binding.session !== state.makerSession && !matchesReplacement) || binding.account === null ||
+            maker !== subscribedMaker || maker.getSession(next.rowId) !== state.makerSession ||
             !isImAccountGenerationCurrent(binding.account) || sessionStates.get(next.rowId) !== state) {
           void rejectRetiredInput(next);
           throw new Error('SESSION_CLOSED');
@@ -5130,7 +5140,7 @@ export function createTurnRunner(
             retryTurnChangeSetStarted = true;
           }
         },
-      }));
+      }), plan.mode === 'retry-same-source' || undefined);
       if (sendResult.accepted) {
         retryAutoReviewSend.markSeededIfAccepted?.();
       }

@@ -24,7 +24,7 @@ export interface ImRuntimePorts {
   rejectClaimedInput?(sessionId: string, clientId: string, startedAt: number | undefined, failure: { code: string; message: string }, notify?: boolean): void;
   claimQueuedInput?(): (() => boolean) | undefined;
   captureNewInput?: () => (() => void) | undefined;
-  prepareDirectTurn?(sessionId: string, checkNew?: () => void, markerWritten?: (startedAt: number) => void): Promise<((dispatched?: boolean) => Promise<void>) | void>;
+  prepareDirectTurn?(sessionId: string, checkNew?: () => void, markerWritten?: (startedAt: number) => void, failOnWriterLock?: boolean): Promise<((dispatched?: boolean) => Promise<void>) | void>;
   listProviders(allowSideEffects: boolean): Promise<ProviderView[]>;
   prepareModelVisibility(): Promise<typeof getModelVisibilityOverride>;
   readDefaults(channel?: ImDefaultSettingsChannel): ImDefaultSettings;

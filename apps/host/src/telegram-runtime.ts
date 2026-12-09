@@ -217,9 +217,9 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     persistQueuedClaim: claims.claim,
     rejectClaimedInput: claims.reject,
     captureNewInput: input.captureNewInput,
-    async prepareDirectTurn(id, checkNew, markerWritten) {
+    async prepareDirectTurn(id, checkNew, markerWritten, failOnWriterLock) {
       assertCurrent();
-      const abandon = await input.beginImTurnUnderSendLock(id, checkNew, markerWritten);
+      const abandon = await input.beginImTurnUnderSendLock(id, checkNew, markerWritten, failOnWriterLock);
       try {
         assertCurrent();
         return abandon;

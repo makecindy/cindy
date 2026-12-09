@@ -4717,7 +4717,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     );
   });
 
-  it.each(['normal replacement', 'retirement', 'account switch', 'maintenance fence'] as const)(
+  it.each(['normal replacement', 'retirement', 'account switch', 'maintenance fence', 'unrecorded replacement', 'mismatched close reason'] as const)(
     'honors queued IM admission across %s', async scenario => {
       vi.useFakeTimers();
       const runtime = readImRuntimePorts();
@@ -4736,7 +4736,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         provider(message);
         return { accepted: true };
       });
-      const maker = createMakerHarness(previous.session);
+      const maker = {
+        ...createMakerHarness(previous.session),
+        getSessionCloseReason: vi.fn(() => scenario === 'mismatched close reason' ? 'requested' : 'agent-switch'),
+      };
       mocks.getMaker.mockReturnValue(maker);
       let replace = false;
       runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
@@ -4749,6 +4752,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
               activateImAccountBoundary();
             } else if (scenario === 'maintenance fence') {
               canDispatch = false;
+            }
+            if (scenario !== 'retirement' && scenario !== 'unrecorded replacement') {
+              emitMakerEvent({ type: 'session:closed', sessionId: previous.session.id, session: previous.session, reason: 'agent-switch' });
             }
             maker.getSession.mockReturnValue(replacement.session);
           }
@@ -4786,11 +4792,13 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     const runtime = readImRuntimePorts();
     let durable: number | null = null;
     let startedAt = 0;
+    const lockPolicies: Array<boolean | undefined> = [];
     runtime.claimQueuedInput = () => () => true;
     const dispatch = vi.fn((time?: number) => { durable = time ?? null; });
     runtime.persistQueuedClaim = () => dispatch;
-    runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
+    runtime.prepareDirectTurn = async (_id, check, markerWritten, failOnWriterLock) => {
       check?.();
+      lockPolicies.push(failOnWriterLock);
       startedAt++;
       durable = markerWritten ? null : startedAt;
       markerWritten?.(startedAt);
@@ -4818,6 +4826,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect(atProvider).toHaveLength(3);
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(atProvider[2]).toEqual(expect.any(Number));
+      expect(lockPolicies).toEqual([undefined, undefined, true]);
     } finally {
       await getRunner().disposeAllSessions();
       delete runtime.claimQueuedInput;
