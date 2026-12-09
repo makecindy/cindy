@@ -27,6 +27,14 @@ export interface InstalledGhostRef {
   approval: string;
 }
 
+export function hostSetupPluginEnable(client: { request(path: string, body: unknown): Promise<unknown> }) {
+  return async (ghost: InstalledGhostRef, enabled: boolean) => {
+    await client.request('/api/ghosts/set-enabled', {
+      id: ghost.instanceKey, enabled, expectedInstalledApproval: ghost.approval,
+    });
+  };
+}
+
 export interface SetupApplyDeps {
   marketNames(): Promise<Set<string>>;
   addMarketSource(source: SetupSnapshotMarketSource): Promise<void>;

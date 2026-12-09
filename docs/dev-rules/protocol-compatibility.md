@@ -144,6 +144,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
 - 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
 
+### 本机 Host 的插件名册通知
+
+Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插件变更后，经受信回环 POST `/api/ghosts/roster-changed`，携带当前数据所有者和代次。Host 按盘上的安装回执重新加载。旧客户端继续使用原有通道。新客户端连接旧 Host 时保留待通知记录，旧 Host 在启动时扫描安装目录；Desktop 在客户端模式下始终由 Host 拉起常驻插件。
+
+安装事务尚未结算时，Host 可返回 HTTP 202 和 `{ deferred: true, updating: true }`。Desktop 保留待通知记录，5 秒后用当前连接重试。只返回 `deferred` 的持有状态仍按原重连流程补发。
+
 ## 插件交互视图代码包
 
 - 执行端在同账号建链回执追加 `view-package-v1`。查看端仅在收到此能力且自身可以挂载代码包时，才在既有 `maker:mcp-apps:v1` 的 `open` 或 `open-session` 请求追加 `viewPackage: 1`。旧端、缺能力和未开启时沿用原请求与 `MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY` 提示；单文件和自定义 MCP 沿用原文档格式。
