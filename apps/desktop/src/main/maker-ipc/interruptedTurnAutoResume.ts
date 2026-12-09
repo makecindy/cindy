@@ -24,6 +24,7 @@ export interface InterruptedTurnErrorSignals {
   usageLimit?: boolean;
   usageResetAt?: number;
   providerGroupUsageLimit?: ProviderGroupUsageLimit;
+  providerGroupMemberBlocked?: 'paused' | 'removed';
   codexErrorInfo?: string;
   providerId?: string | null;
   hasRecoverableSessionContext?: boolean;

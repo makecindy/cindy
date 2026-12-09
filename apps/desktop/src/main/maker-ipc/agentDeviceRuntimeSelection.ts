@@ -362,6 +362,21 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       if (current) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(current, 'runtime-refresh'));
       throw error;
     }
+    if (targetProviderId !== currentProviderId) {
+      const keepLocalBinding =
+        currentProviderId === null && typeof targetProviderId === 'string'
+          ? { agentDeviceId: runtimeStatus.agentDeviceId ?? null, providerId: targetProviderId }
+          : undefined;
+      try {
+        if (keepLocalBinding) await agentSwitchDeps.clearProviderGroupBinding?.(sessionId, { keepLocalBinding });
+        else await agentSwitchDeps.clearProviderGroupBinding?.(sessionId);
+      } catch (error) {
+        log.warn('agent-device-selection: provider group binding clear failed after selection committed', {
+          sessionId,
+          err: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     if (internalOptions.source === 'user' && !internalOptions.configStaged) {
       await updateScheduledPreference(sessionId, null);
       await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
