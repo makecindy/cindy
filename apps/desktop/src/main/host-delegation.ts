@@ -5,8 +5,8 @@ import path from 'node:path';
 import type { IpcMainInvokeEvent } from 'electron';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
-import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
-import { HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
+import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -75,6 +75,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === HOST_PROJECT_SEARCH.start.path && (response.status === 404 || response.status === 501)) {
+          throw createIpcError('UNSUPPORTED_CAPABILITY', 'This Host does not support project search');
+        }
         if (path === '/api/ghosts/roster-changed') {
           throw Object.assign(new Error('Host refused the roster change'), { status: response.status });
         }
@@ -650,6 +653,7 @@ export interface HostEventBridgeInput {
   readonly onMessageCreated?: (event: unknown) => void;
   readonly onMessageDeleted?: (event: unknown) => void;
   readonly onErrorPersisted?: (event: unknown) => void;
+  readonly orcaMemberRefresh?: ReturnType<typeof import('./orcaMemberReadCore.js').createOrcaMemberRefresh>;
   readonly onRightSidebarTabsChanged?: (event: unknown) => void;
   readonly onSubagentRunsChanged?: (event: unknown) => void;
   readonly onProjectAliasesChanged?: (event: { catalogChanged?: boolean }) => void;
@@ -658,12 +662,13 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onProjectSearch?: (id: string, batch: { searchId: string; events: import('@cindy/file-browser-core').SearchEvent[] }) => void;
   readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
-  readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal }) => void;
+  readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal; client: HostClient }) => void;
   readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
 }
 
@@ -692,6 +697,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     }
   };
   const connection = startHostEventStream({
+    projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
     open: async (query, signal) => {
@@ -702,10 +708,13 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       signal.throwIfAborted();
       const owner = input.owner?.();
       subscribedOwner = owner;
-      gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? { id: randomUUID(), owner, signal } : undefined;
+      gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? {
+        id: randomUUID(), owner, signal, client: createHostClient({ ...input, instanceId: instance }),
+      } : undefined;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
           ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(input.orcaMemberRefresh ? { 'x-cindy-orca-index': '1' } : {}),
           ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
           ...(owner ? {
             'x-cindy-host-owner': owner.dataOwnerId ?? '',
@@ -719,12 +728,23 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       if (!signal.aborted) refreshOwner();
     },
     onState: state => {
+      input.orcaMemberRefresh?.state(state, subscribedOwner);
       input.onGitWatchStream?.(state.status === 'connected' ? gitWatchStream : undefined);
       input.onConnectionState?.(state);
     },
     onError: input.onError,
     onEvent: payload => {
-      if (payload?.type === 'input_projection') {
+      if (payload?.type === 'project_search') {
+        input.onProjectSearch?.(payload.streamId, payload.batch);
+      } else if (payload?.type === 'orca_worker_changed') {
+        const { type, seq, leadSessionId, sessionId, ownerStamp } = payload;
+        const active = input.owner?.();
+        if (ownerStamp !== undefined && (!subscribedOwner || !active || !matchesHostIpcOwnerStamp(ownerStamp, active)
+          || !matchesHostIpcOwnerStamp(ownerStamp, subscribedOwner))) return;
+        if (ownerStamp !== undefined && (typeof leadSessionId !== 'string'
+          || !input.orcaMemberRefresh?.event(leadSessionId, ownerStamp))) return;
+        input.broadcast({ type, seq, leadSessionId, sessionId });
+      } else if (payload?.type === 'input_projection') {
         input.onInputProjection?.(payload.projection);
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });

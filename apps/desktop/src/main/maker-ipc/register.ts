@@ -323,6 +323,7 @@ import { clearXaiRateLimitSnapshot } from '../usageBroadcaster.js';
 import { subscriptionAccountKind, subscriptionAccountState, loginSubscriptionAccount, logoutSubscriptionAccount, cancelSubscriptionAccountLogin, removeSubscriptionAccountCredentialsReversibly } from '../maker-host/subscription-account-auth.js';
 import { isCodexAccountProvider, codexAccountState, codexAccountLoginName, loginCodexAccount, logoutCodexAccount, cancelCodexAccountLogin, removeCodexAccountCredentialsReversibly, retireCodexAccount } from '../maker-host/codex-account-auth.desktop.js';
 import { projectRemoteBotDelegations } from './remoteBotDelegations.js';
+import { registerRetiredBotDelegationIpc } from './retiredBotDelegationIpc.js';
 import { hasExplicitSessionTaskModel, listBotDelegationHistory } from './botDelegationHistory.js';
 import { ensureBotCanonicalSession } from './botCanonicalSessionEnsure.js';
 
@@ -459,6 +460,7 @@ import { accessBotGroupOutbox, commandBotGroupOutbox, sendCoordinatedBotGroupMes
 import { createBotReadStateIpc, createBotWindowAccess } from './botReadStateLocalIpc.js';
 import { createBotReadStateStorage } from './botReadStateStorage.js';
 import { createMakerMemoryEntriesService, registerMakerMemoryEntriesIpc } from './makerMemoryEntriesService.js';
+import { registerMakerMemoryRemoteResource } from './makerMemoryRemoteResource.js';
 import { isSecondaryAppWindow } from '../secondary-windows.js';
 import { createBotGroupOutboxIpc } from './botGroupOutboxIpc.js';
 import {
@@ -1602,6 +1604,11 @@ import {
 import { StartupAutoContinuePending } from './startupAutoContinuePending.js';
 import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
+import {
+  createImSessionBootstrap,
+  runDirectSendProviderGroupBeforeSend,
+  type ImSessionBootstrap,
+} from './imSessionBootstrap.js';
 import {
   hydrateProviderIdBeforeSessionStart as restoreProviderIdBeforeSessionStart,
   persistAndHydrateSessionProvider,
@@ -5931,11 +5938,17 @@ export const resolveScheduledBillingFallback: ScheduledBillingFallback = async (
 
 let prepareScheduledModelPreferencesHolder: ((sessionId: string, override: boolean) => Promise<void>) | null = null;
 let scheduledSessionBootstrapHolder: ScheduledSessionBootstrap | null = null;
+let imSessionBootstrapHolder: ImSessionBootstrap | null = null;
 let recordDispatchedModelHolder: ((sessionId: string, clientId: string) => void) | null = null;
 
 export function bootstrapScheduledSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
   if (!scheduledSessionBootstrapHolder) throw new Error('Scheduled session startup is not initialized');
   return scheduledSessionBootstrapHolder(options, signal, assertOwner);
+}
+
+export function bootstrapImSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
+  if (!imSessionBootstrapHolder) throw new Error('IM session startup is not initialized');
+  return imSessionBootstrapHolder(options, signal, assertOwner);
 }
 
 function withModelGroupStartSettlement(record: (sessionId: string, clientId: string) => void) {
@@ -13245,6 +13258,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return await prepareSubscriptionAccountForSend(options.id, deps)
         || await prepareSubscriptionAccountFailover(options.id, deps);
     });
+  imSessionBootstrapHolder = createImSessionBootstrap({
+    getLiveSession: sessionId => maker.getSession(sessionId),
+    wireLiveSession: session => wireSessionToIpc(session),
+    bootstrap: scheduledSessionBootstrapHolder,
+  });
   let recoverRenamedSessionModelOnSend: (sessionId: string) => Promise<void> = async () => {
     throw new Error('session model recovery is not ready');
   };
@@ -13298,15 +13316,34 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await scheduledModelScope.begin(sessionId);
         resolvedSelection = await applyScheduledProfile(sessionId, selection, signal, assertModelCurrent);
       }
+      let providerGroupChecked = false;
+      if (!deferPendingApply && !skipPrepareUnhealthySession && !signal?.aborted) {
+        stage = 'direct-send:providerGroupBeforeSend';
+        providerGroupChecked = await runDirectSendProviderGroupBeforeSend({
+          providerGroupService,
+          sessionId,
+          signal,
+          scheduled: scheduledInput,
+          log,
+        });
+      }
       stage = 'direct-send:prepareUnhealthySession';
       const recovered = skipPrepareUnhealthySession ? false : await prepareUnhealthySessionForSend(sessionId);
-      if (recovered && resolvedSelection) {
+      if ((recovered || providerGroupChecked) && resolvedSelection) {
         const row = await getSessionRowSnapshotStrict(sessionId);
         if (!row) throw new Error('The task route changed');
-        if (row.providerId && resolvedSelection.providerId !== row.providerId
-          && row.model === resolvedSelection.model && dbToMakerAgentKind(row.agentKind) === resolvedSelection.agentKind
-          && (row.agentDeviceId ?? null) === (resolvedSelection.agentDeviceId ?? null))
-          resolvedSelection = { ...resolvedSelection, providerId: row.providerId };
+        if (row.model === resolvedSelection.model && dbToMakerEngineKind(row.agentKind) === resolvedSelection.agentKind) {
+          const nextDeviceId = row.agentDeviceId ?? null;
+          const deviceChanged = nextDeviceId !== (resolvedSelection.agentDeviceId ?? null);
+          const nextProviderId = deviceChanged ? (row.providerId ?? null) : (row.providerId ?? resolvedSelection.providerId);
+          if (deviceChanged || nextProviderId !== resolvedSelection.providerId) {
+            resolvedSelection = {
+              ...resolvedSelection,
+              providerId: nextProviderId,
+              agentDeviceId: nextDeviceId,
+            };
+          }
+        }
       }
       stage = 'direct-send:caller-dispatch';
       signal?.throwIfAborted();
@@ -16440,10 +16477,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     return botGroupChatServiceHolder ? botGroupChatServiceHolder.editPlanStep(input) : botGroupNotReady;
   });
-  ipcMain.handle(MAKER_INVOKE.BOT_DELEGATION_CANCEL, async (event) => {
-    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
-    return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Buddy background tasks were retired' };
-  });
+  registerRetiredBotDelegationIpc();
   const captureSessionOwner = () => {
     const owner = getCurrentDbClientSnapshot();
     return () => {
@@ -26777,27 +26811,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return getGlobalMemoryTidyCoordinator().run({ manual: true });
   });
 
+  const makerMemoryEntriesService = createMakerMemoryEntriesService({
+    getManager: () => {
+      if (!maker.makerMemory) throwIpcError('MAKER_MEMORY_NOT_READY', 'maker memory not initialized');
+      return maker.makerMemory;
+    },
+    resolveTaskScopeKey: async (workingDir, remoteHostId) =>
+      maker.makerMemory?.memoryScopesFor(await resolveMemoryScopeKey(workingDir, remoteHostId)).project ?? null,
+    captureOwner: () => {
+      const scope = activeOwnerScopeKey();
+      const assertCurrent = () => {
+        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) {
+          throwIpcError('PRECONDITION_FAILED', '账号已切换，请在当前账号重试');
+        }
+      };
+      assertCurrent();
+      return { assertCurrent };
+    },
+  });
   registerMakerMemoryEntriesIpc(ipcMain, {
-    service: createMakerMemoryEntriesService({
-      getManager: () => {
-        if (!maker.makerMemory) throwIpcError('MAKER_MEMORY_NOT_READY', 'maker memory not initialized');
-        return maker.makerMemory;
-      },
-      resolveTaskScopeKey: async (workingDir, remoteHostId) =>
-        maker.makerMemory?.memoryScopesFor(await resolveMemoryScopeKey(workingDir, remoteHostId)).project ?? null,
-      captureOwner: () => {
-        const scope = activeOwnerScopeKey();
-        const assertCurrent = () => {
-          if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) {
-            throwIpcError('PRECONDITION_FAILED', '账号已切换，请在当前账号重试');
-          }
-        };
-        assertCurrent();
-        return { assertCurrent };
-      },
-    }),
+    service: makerMemoryEntriesService,
     assertTrustedSender: assertTrustedAppRendererEvent,
   });
+  registerMakerMemoryRemoteResource(makerMemoryEntriesService);
 
   ipcMain.handle(MAKER_INVOKE.RUN, () => {
     throwIpcError('INTERNAL', `${MAKER_INVOKE.RUN} reserved for future MetaAgent feature`);

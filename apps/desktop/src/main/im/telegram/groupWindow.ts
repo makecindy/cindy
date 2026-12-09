@@ -77,3 +77,12 @@ export async function listTelegramKnownGroups(
 ): Promise<Array<{ chatId: string; chatName: string | null }>> {
   return telegramWindow.listKnownGroups(botId);
 }
+
+export async function readTelegramLocalMessages(args: {
+  botId: string;
+  chatId: string;
+  threadId?: string | null;
+  limit?: number;
+}) {
+  return telegramWindow.readRecentMessages(args);
+}

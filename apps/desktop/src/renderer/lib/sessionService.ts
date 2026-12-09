@@ -1,3 +1,4 @@
+import { isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type {
   OrcaRole,
   Session,
@@ -245,12 +246,12 @@ export async function setStatus(
   ));
 }
 
-export async function touchUserSend(id: string, atMs?: number): Promise<void> {
+export async function touchUserSend(id: string, atMs: number, owner: DataOwnerGeneration): Promise<void> {
   invalidateLocalSessionReadFlight(id);
   try {
-    return await wrap(window.electronAPI.localDb.sessions.touchUserSend(id, atMs));
+    return await wrap(window.electronAPI.localDb.sessions.touchUserSend(id, atMs, { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation }));
   } finally {
-    invalidateLocalSessionReadFlight(id);
+    if (isDataOwnerGenerationCurrent(owner)) invalidateLocalSessionReadFlight(id);
   }
 }
 
