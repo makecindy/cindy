@@ -65,7 +65,8 @@ function fakeHost(offered: ReadonlyMap<string, string>, answer?: (path: string) 
 
 function attachClientMode(
   offered: ReadonlyMap<string, string>,
-  open?: { answer: (path: string) => unknown; openPath: (target: string) => Promise<string>; readOwner?: () => typeof OWNER; windowGone?: () => boolean },
+  open?: { answer: (path: string) => unknown; openPath: (target: string) => Promise<string>; readOwner?: () => typeof OWNER; windowGone?: () => boolean;
+    isFile?: (target: string) => Promise<boolean>; },
 ) {
   const host = fakeHost(offered, open?.answer);
   const admit = () => {};
@@ -84,6 +85,7 @@ function attachClientMode(
       boundaryPending: () => false,
       windowOf: () => ({ isDestroyed: () => open.windowGone?.() ?? false }),
       openPath: open.openPath,
+      isFile: open.isFile,
     }),
   });
   return host;
@@ -204,6 +206,35 @@ describe('git review open-file in Host client mode', () => {
     let gone = false;
     attachClientMode(OFFER_ALL(), { answer: hostPath => { gone = true; return targetAt(file)(hostPath); }, openPath, windowGone: () => gone });
     await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow(/^\[PRECONDITION_FAILED\] Open file request expired/);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  const canSymlink = (() => {
+    try {
+      fs.symlinkSync(file, path.join(dir, 'probe-link'), 'file');
+      fs.unlinkSync(path.join(dir, 'probe-link'));
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  it.skipIf(!canSymlink)('opens nothing when the Host answer is a symlink to a local file', async () => {
+    const link = path.join(dir, 'guide-link.md');
+    fs.symlinkSync(file, link, 'file');
+    const openPath = vi.fn(async () => '');
+    attachClientMode(OFFER_ALL(), { answer: targetAt(link), openPath });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow(/^\[PRECONDITION_FAILED\] Path is not a file/);
+    expect(openPath).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing when the account changes while the local file check runs', async () => {
+    const openPath = vi.fn(async () => '');
+    let owner = OWNER;
+    const isFile = vi.fn(async () => { owner = { ...OWNER, ownerGeneration: 2 }; return true; });
+    attachClientMode(OFFER_ALL(), { answer: targetAt(file), openPath, readOwner: () => owner, isFile });
+    await expect(invoke(GIT_REVIEW_INVOKE.OPEN_FILE, request)).rejects.toThrow(/^\[OWNER_CHANGED\]/);
+    expect(isFile).toHaveBeenCalledWith(file);
     expect(openPath).not.toHaveBeenCalled();
   });
 
