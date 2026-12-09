@@ -240,6 +240,26 @@ describe('refreshCustomMcpProviders', () => {
     expect(stale.appServerConfig().generation).toBe(2);
   });
 
+  it('refuses to build facades for a registration that was deleted', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {},
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [];
+    registry.registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('gone')]);
+    await registry.refreshCustomMcpProviders();
+    const stale = providers[0] as CustomMcpProvider;
+
+    registry.noteCustomMcpRemoval('gone');
+
+    expect(() => stale.appServerConfig()).toThrow('MCP_APP_SERVER_REMOVED');
+  });
+
   it('rejects an unread registry and retries on the next explicit startup', async () => {
     registerCustomMcpArrays([]);
     storeMock.listCustomMcpServers.mockRejectedValueOnce(new Error('read failed'));
