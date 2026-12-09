@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { JSONContent } from '@tiptap/core';
 import {
   COMPOSER_DRAFT_CHANGED_CHANNEL,
@@ -19,7 +22,9 @@ import {
   writePersistedComposerDraft,
   readPersistedComposerDrafts,
   readPersistedRemoteComposerDrafts,
+  writePersistedLocalComposerDraftReplay,
 } from '@/lib/composerDraftPersistence';
+import { createComposerDraftStore } from '../../main/maker-host/composerDraftsCore';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import {
   composerDocumentToPlainText,
@@ -451,6 +456,90 @@ describe('composerDraftSyncBridge', () => {
     expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: key, baseRevision: 2, text: 'new' }));
     expect(remoteInvoke).not.toHaveBeenCalled();
     expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+    bridge.resetForTest();
+  });
+
+  it('sends a remote edit once and only replays the captured local text on return', async () => {
+    const { bridge, notify, key, text } = await prepareLocalReplay();
+    localMutate.mockRejectedValueOnce(new Error('write did not commit'));
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledOnce());
+    resolveRemoteDevice = () => 'mac-mini';
+    bridge.recheckLocalReplayRoutes();
+    const remoteText = plainTextToComposerDocument('remote edit');
+    activeText.set(key, remoteText);
+    bridge.markLocalTextEdit(key);
+    remoteInvoke.mockResolvedValue({ applied: true, revision: 4, draft: null });
+    await bridge.pushText(key, remoteText);
+    resolveRemoteDevice = () => null;
+    bridge.recheckLocalReplayRoutes();
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+    expect([remoteInvoke.mock.calls, localMutate.mock.calls.map(([mutation]) => mutation.text)]).toEqual([
+      [['mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ op: 'setText', text: 'remote edit' })]]],
+      ['new', 'new'],
+    ]);
+    expect(activeText.get(key)).toEqual(text);
+    bridge.resetForTest();
+  });
+
+  it('restores the pending edit without clearing the cold Host draft when initial composition is cancelled', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-drafts-core-ime-'));
+    const bridge = createBridge();
+    try {
+      const makeStore = () => createComposerDraftStore({
+        resolveOwnerScope: () => ownerId, resolveFilePath: () => path.join(dir, 'composer-drafts.json'),
+      });
+      const store = makeStore();
+      const key = 'local-session';
+      const context = { caller: 'local' } as const;
+      await store.mutate({ op: 'setText', sessionKey: key, text: 'A' }, context);
+      await store.clearForLifecycle(key, 'sent');
+      const base = await store.mutate({ op: 'setText', sessionKey: key, text: 'B' }, context);
+      const newer = plainTextToComposerDocument('C');
+      expect(writePersistedLocalComposerDraftReplay(currentOwnerPrefix(), currentOwnerPrefix() + key, {
+        v: 1, text: newer!, revision: base.revision - 1, confirmedRevision: base.revision,
+        clearedAt: Date.now(), updatedAt: Date.now(),
+      })).toBe(true);
+      const firstList = Promise.withResolvers<Awaited<ReturnType<typeof store.list>>>();
+      localList.mockReturnValueOnce(firstList.promise).mockImplementation(() => store.list());
+      localMutate.mockImplementation((mutation) => mutation.text === 'C'
+        ? Promise.resolve(null) : store.mutate(mutation, context));
+      const hydrating = bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      bridge.setImeComposing(true, key);
+      activeText.set(key, plainTextToComposerDocument('pinyin'));
+      bridge.markLocalTextEdit(key);
+      firstList.resolve(await store.list());
+      await hydrating;
+      expect(activeText.get(key)).toEqual(plainTextToComposerDocument('pinyin'));
+      activeText.set(key, plainTextToComposerDocument(''));
+      bridge.markLocalTextEdit(key);
+      bridge.setImeComposing(false);
+      bridge.flushImeDeferredText();
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalled());
+      await Promise.all(localMutate.mock.results.map(result => result.value));
+      const cold = await makeStore().list();
+      expect({ draft: cold.drafts[0]?.text, tombstone: cold.clearedBySessionKey?.[key], editor: activeText.get(key) }).toEqual({
+        draft: 'B', tombstone: undefined, editor: newer,
+      });
+      expect(localMutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'C', baseRevision: base.revision }));
+    } finally {
+      bridge.resetForTest();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not defer the new account’s recovery behind the old account’s composition', async () => {
+    const notify = observeHostConnection();
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    bridge.setImeComposing(true, 'old-session');
+    ownerId = 'user-2';
+    bridge.resetOwnerState();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const key = 'new-session';
+    localList.mockResolvedValue({ drafts: [{ sessionKey: key, text: 'B', revision: 3, updatedAt: 2000, attachments: [] }], revision: 3 });
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(activeText.get(key)).toEqual(plainTextToComposerDocument('B')));
     bridge.resetForTest();
   });
 
