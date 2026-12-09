@@ -125,20 +125,16 @@ it('admits up to 10 guests per shared task, rejects the 11th, and frees slots af
     joinedMembers.push(joined.memberId);
   }
 
-  // An already-joined guest can still attach another device while at capacity.
   const extraDevice = await service.join({ accountId: 'guest-1', deviceId: 'dev-1-phone' }, invitation, 'Guest 1');
   expect(extraDevice).toMatchObject({ memberId: joinedMembers[0], status: 'joined', created: false });
 
-  // The 11th distinct guest is rejected with SHARED_TASK_GUEST_LIMIT.
   await expect(service.join({ accountId: 'guest-11', deviceId: 'dev-11' }, invitation, 'Guest 11'))
     .rejects.toMatchObject({ code: 'SHARED_TASK_GUEST_LIMIT', statusCode: 409, message: 'Shared task guest limit reached' });
 
-  // Leaving frees a slot for a new guest.
   await service.depart({ accountId: 'guest-10', deviceId: 'dev-10' }, created.sharedTaskId);
   const eleventh = await service.join({ accountId: 'guest-11', deviceId: 'dev-11' }, invitation, 'Guest 11');
   expect(eleventh).toMatchObject({ status: 'joined', created: true });
 
-  // Removing a guest frees a slot for another new guest.
   await service.depart(owner, created.sharedTaskId, joinedMembers[0]);
   const twelfth = await service.join({ accountId: 'guest-12', deviceId: 'dev-12' }, invitation, 'Guest 12');
   expect(twelfth).toMatchObject({ status: 'joined', created: true });
