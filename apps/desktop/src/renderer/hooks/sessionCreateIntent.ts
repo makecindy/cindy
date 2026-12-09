@@ -7,6 +7,7 @@ interface CreateIntent {
 }
 
 const storageKey = 'maker.experimental.pending-create';
+const maxPendingIntents = 8;
 
 export function sessionCreateIntent<T>(ports: {
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -18,9 +19,18 @@ export function sessionCreateIntent<T>(ports: {
 }) {
   let pending: { isScopeCurrent: () => boolean; params: string; promise: Promise<T> } | undefined;
 
-  function read(): Partial<CreateIntent> {
-    try { return JSON.parse(ports.storage.getItem(storageKey) ?? '{}') ?? {}; }
-    catch { return {}; }
+  function read(): CreateIntent[] {
+    try {
+      const saved = JSON.parse(ports.storage.getItem(storageKey) ?? 'null');
+      return (Array.isArray(saved) ? saved : [saved]).filter((entry): entry is CreateIntent =>
+        typeof entry?.scope === 'string' && typeof entry.digest === 'string' &&
+        typeof entry.id === 'string' && typeof entry.startedAt === 'number');
+    } catch { return []; }
+  }
+
+  function write(entries: CreateIntent[]) {
+    if (entries.length) ports.storage.setItem(storageKey, JSON.stringify(entries));
+    else ports.storage.removeItem(storageKey);
   }
 
   return (params: { workingDir: string }, send: (id: string, startedAt: number, workspaceKind: CreateIntent['workspaceKind']) => Promise<T>): Promise<T> => {
@@ -38,16 +48,18 @@ export function sessionCreateIntent<T>(ports: {
     };
     const promise: Promise<T> = ports.digest(serialized).then(async digest => {
       assertCurrent();
-      const saved = read();
-      const reuse = saved.scope === scope && saved.digest === digest && typeof saved.id === 'string' && typeof saved.startedAt === 'number';
-      const id = reuse ? saved.id! : ports.newId();
-      const startedAt = reuse ? saved.startedAt! : Date.now();
-      const workspaceKind = reuse ? saved.workspaceKind : await ports.workspaceKind(params.workingDir);
+      const matches = (entry: CreateIntent) => entry.scope === scope && entry.digest === digest;
+      const saved = read().find(matches);
+      const id = saved?.id ?? ports.newId();
+      const startedAt = saved?.startedAt ?? Date.now();
+      const workspaceKind = saved ? saved.workspaceKind : await ports.workspaceKind(params.workingDir);
       assertCurrent();
-      ports.storage.setItem(storageKey, JSON.stringify({ scope, digest, id, startedAt, workspaceKind } satisfies CreateIntent));
+      if (!saved) write([...read(), { scope, digest, id, startedAt, workspaceKind }].slice(-maxPendingIntents));
       const result = await send(id, startedAt, workspaceKind);
       assertScope();
-      if (read().id === id) ports.storage.removeItem(storageKey);
+      const entries = read();
+      const remaining = entries.filter(entry => !matches(entry) || entry.id !== id);
+      if (remaining.length !== entries.length) write(remaining);
       return result;
     }).finally(() => {
       if (pending?.promise === promise) pending = undefined;
