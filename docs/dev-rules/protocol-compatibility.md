@@ -107,6 +107,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- Antigravity 好友分享额度的 `quota.accounts[]` 追加可选 `routing: { models: string[], coolingScopes: Record<string, number> }`，仅在原额度阅读授权下发送。模型限于同次已披露额度窗口的模型 ID（最多 200 项），并经宿主账号准入及模型目录校验；冷却只保留账号级及这些模型对应的作用域和截止时刻（最多 64 项）。不附带账号标识、身份或错误详情。旧接收端忽略字段并保留额度展示；新接收端在任一可读账号缺失或无法解析该信息、或仍含旧版仅标签分池窗时，沿用原代表账号选路。默认模型及没有目标模型额度证据时仍沿用原处理。无需新通道、往返或存量插件迁移。
 
 ## Lead 所在电脑的独立 Worker 对话目录
 
@@ -129,3 +130,10 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 被控端在同账号 `link-accept.capabilities` 追加 `agent-status-binary-only-v1`，表示 `maker:agent:status` 的 `[agentKind, { binaryOnly: true }]` 走只读主体：只读二进制路径，不查认证、不做恢复写。Node Host 声明该位；Desktop 的状态主体已支持该参数，但同账号入站路径未经验证，暂不声明。
 - Node 映射仅在第二参数显式为 `{ binaryOnly: true }` 时向 `/api/agents/status` 转交 `binaryOnly: true`；旧调用、缺参或异型参数照旧取得完整状态。旧 Node 会丢弃该参数，因此控制端只认能力位，不凭 relay `hello-ack` 放行。
 - 控制端按目标 peer、连接与链路代次保存声明；旧端、缺位、异型或未知版本都视为未知，不发状态查询。无新通道、无新 frame，relay 原样透传。
+
+## 任务轮次的实时状态归属
+
+- `maker:event` 的前台 `status`、`done`、`error` 事件在事件根上追加可选字段 `hostTurn: { runtime: string; seq: number }`。`runtime` 是宿主由内部会话实例派生的不透明标识（1–64 位 URL 安全字符），不外露原值，会话实例重建后改变；`seq` 是该实例内单调递增的轮次代次（正整数）。字段在 `redactEventForRenderer` 边界标注，Desktop 与 Node Host 共用该边界；后台事件、无轮次代次的事件及宿主合成事件不带该字段。自建中转按原通道透传。
+- 客户端用 `@cindy/maker-shared` 的 `createHostTurnTracker` 判断，只看这三类事件上的字段：同一 `runtime` 内按 `seq` 排序，较小的是旧轮次，其读数、结束与错误一律忽略，不改变运行状态，不推进活动时间，也不修改未指明轮次的计划卡片；较大的是新轮次，清零 token 用量与生成速度，可直接打开运行状态。客户端仍认为上一轮在运行（漏收结束）时重新计时，否则保留已有起始时间；流式回复与子任务卡片只在确实收到上一轮结束时才按轮次开始收尾，漏收时保持原样，以免误收新轮次先到的内容。`runtime` 变化时只有运行中的 `status` 才切换，之后该任务所有旧 `runtime` 的事件按旧轮次处理；其余无法排序的事件按原规则处理。同一轮次结束后补发的最终用量照常接收。
+- `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
+- 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。

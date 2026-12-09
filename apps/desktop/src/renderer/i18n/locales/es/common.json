@@ -262,7 +262,8 @@
     "uploaded": "Registros subidos. Código de carga: {{code}}. Incluye este código al informar del problema.",
     "close": "Cerrar",
     "uploadDescription": "Incluye el código de carga al informar del problema.",
-    "uploadDetails": "Qué se sube"
+    "uploadDetails": "Qué se sube",
+    "openOfficialGroup": "Abrir comunidad de Cindy"
   },
   "taskMove": {
     "sourceProjects": "Proyectos en la computadora de la tarea",
@@ -449,7 +450,7 @@
     "title": "Compartir tarea",
     "hostLimit": "Has alcanzado el límite actual de tareas compartidas alojadas. Cierra las tareas compartidas hasta que estés por debajo del límite y vuelve a intentarlo.",
     "joinLimit": "Has alcanzado el límite actual de tareas compartidas a las que te has unido. Sal de algunas tareas compartidas hasta estar por debajo del límite y vuelve a intentarlo.",
-    "guestLimit": "Esta tarea compartida ya tiene 2 invitados. Todavía no puedes unirte a ella.",
+    "guestLimit": "Esta tarea compartida ha alcanzado el límite actual de invitados. Todavía no puedes unirte a ella.",
     "invitationUnavailable": "Este enlace de invitación no es válido o ha caducado. Pídele al anfitrión un nuevo enlace.",
     "invitationRenew": "Este enlace de invitación no se puede utilizar para volver a unirse. Pídele al anfitrión un nuevo enlace.",
     "unavailable": "El uso compartido ha finalizado o ya no tienes acceso. Pídele al anfitrión un nuevo enlace de invitación.",
@@ -470,7 +471,7 @@
     "offlineAutoClose": "El uso compartido finaliza automáticamente si la computadora host permanece desconectada.",
     "inviteBoxHint": "Envía el enlace a tu compañero de equipo. Puede abrirlo para unirse o pegarlo en “Unirse a una tarea compartida” en Cindy.",
     "invitationMessage": "Estás invitado a unirte a “{{title}}”\n{{link}}\nAbre el enlace para unirte. Si Cindy no se abre, elige “Unirse a una tarea compartida” en Cindy y pega este enlace.",
-    "membersWithLimit": "Miembros · {{count}} (hasta 2 invitados)",
+    "members": "Miembros · {{count}}",
     "me": "Yo",
     "thisDevice": "Este dispositivo",
     "roleHost": "Anfitrión",
@@ -2869,10 +2870,10 @@
       "macRestartNote": "En macOS, reinicia la aplicación para que los cambios surtan efecto.",
       "awayGuard": {
         "label": "Usar pantalla de privacidad en lugar de bloquear",
-        "hint": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Touch ID o tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
+        "hint": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "permission": "Permite a Cindy en Ajustes del Sistema > Privacidad y seguridad > Accesibilidad para que pueda bloquear la pantalla en cuanto alguien toque esta Mac. Hasta entonces, la pantalla se apaga y se bloquea como siempre.",
         "preview": "Probar ahora",
-        "previewStarting": "Preparando la pantalla de privacidad. Suelta el ratón y el teclado. Cuando la pantalla quede cubierta, pulsa una tecla para probar el bloqueo.",
+        "previewStarting": "Abriendo la pantalla de privacidad. Cuando cubra la pantalla, pulsa cualquier tecla para probar el bloqueo.",
         "previewUnavailable": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible.",
         "delay": {
           "30": "30 s",
@@ -2881,13 +2882,22 @@
           "300": "5 min",
           "label": "Mostrar pantalla de privacidad después de",
           "hint": "Tiempo sin tocar el teclado ni el mouse antes de mostrar la pantalla de privacidad. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
-          "system": "Sistema"
+          "system": "Tiempo de apagado"
         },
-        "hintWindows": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Windows Hello o tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
-        "hintLinux": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
+        "hintWindows": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
+        "hintLinux": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",
         "checkFailed": "Cindy no pudo comprobar los permisos de la pantalla de privacidad en este equipo.",
-        "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad."
+        "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad.",
+        "shortcut": {
+          "label": "Atajo de la pantalla de privacidad",
+          "hint": "El botón Touch ID y ⌃⌘Q también abren primero la pantalla de privacidad. Vuelve a pulsar para bloquear.",
+          "change": "Cambiar",
+          "set": "Configurar atajo",
+          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad.",
+          "grant": "Dar acceso",
+          "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado."
+        }
       }
     },
     "agentIsland": {
@@ -3184,7 +3194,10 @@
       "panelAriaLabel": "Panel del asistente de ayuda",
       "newSession": "Nueva sesión",
       "threadEmptyTitle": "Pregúntame cualquier cosa",
-      "threadEmptyHint": "Dime qué quieres hacer. Puedes hacer preguntas de seguimiento."
+      "threadEmptyHint": "Dime qué quieres hacer. Puedes hacer preguntas de seguimiento.",
+      "communityTitle": "Comunidad de Cindy",
+      "communityDescription": "Únete al grupo oficial en Cindy para reportar problemas, compartir sugerencias e intercambiar consejos con el equipo y otros usuarios.",
+      "joinCommunity": "Unirse al grupo"
     },
     "about": {
       "title": "Acerca de",
@@ -8277,7 +8290,6 @@
       "allowControl": "Permitir que los dispositivos de la misma cuenta controlen esta computadora",
       "allowControlHint": "Cuando está activado, otros dispositivos con la misma cuenta pueden controlar esta computadora sin aprobación por conexión. Se muestra un indicador visible mientras se controla y puedes desconectarla en cualquier momento.",
       "keepAwake": "Mantener la computadora activa",
-      "keepAwakeHint": "Cuando está activado, esta computadora no entra en suspensión. Los Agents en segundo plano y las tareas programadas siguen ejecutándose. Puedes apagar la pantalla o bloquearla.",
       "linkStatus": {
         "stopped": "No conectado",
         "connecting": "Conectando…",
@@ -8366,7 +8378,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Incluido en la pantalla de privacidad: esta computadora no entrará en reposo.",
       "localNetwork": {
         "label": "Red local",
         "deniedHint": "Sin este permiso, los ordenadores y teléfonos de la misma red no pueden conectarse directamente a este ordenador. Pasan por el relé, que es más lento.",
@@ -8453,7 +8464,7 @@
         }
       },
       "remotePowerControl": "Permitir suspensión y reinicio remotos",
-      "remotePowerControlHint": "Desactivado de forma predeterminada para evitar cortes de energía accidentales. Si lo activas, otros dispositivos de tu cuenta podrán solicitar que este equipo entre en suspensión o se reinicie tras confirmar. Wake-on-LAN funciona sin activar esta opción.",
+      "remotePowerControlHint": "Otros dispositivos de tu cuenta pueden suspender o reiniciar este equipo tras confirmar. Wake-on-LAN no necesita esta opción.",
       "wol": {
         "wakeButton": "Activar",
         "wakeAria": "Activar {{name}} por LAN",
@@ -9170,7 +9181,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir pantalla de privacidad",
-          "description": "Cubre las pantallas tras 3 segundos para seguir trabajando en tu ausencia. La entrada local bloquea el Mac. Requiere macOS 14 o posterior."
+          "description": "Cubre al instante todas las pantallas. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac."
         },
         "region-screenshot": {
           "label": "Captura de pantalla",
@@ -11590,7 +11601,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Cuando no estás"
+      "title": "Cuando no estás",
+      "mode": {
+        "system": {
+          "label": "Según el sistema",
+          "hint": "La pantalla se apaga, se bloquea y el equipo entra en suspensión según la configuración del sistema. Las tareas de IA se pausan durante la suspensión."
+        },
+        "awake": {
+          "label": "Pantalla apagada, sin suspender",
+          "hint": "El equipo no entra en suspensión, así que la IA sigue en segundo plano. La pantalla se apaga y se bloquea igual, y la IA no puede usarla mientras está bloqueada."
+        }
+      }
     },
     "navigation": {
       "unavailable": "No se pudo abrir la configuración del equipo de destino. Comprueba que esté conectado y permita el control remoto; actualiza Cindy si usa una versión antigua."
@@ -14004,7 +14025,7 @@
         "hours": "Horario de respuesta",
         "ownerOnly": "Solo tú puedes ver y cambiar esta configuración."
       },
-      "migrationPending": "Parte del historial anterior aún se está subiendo. Se reintentará automáticamente; este chat sigue disponible.",
+      "migrationPending": "Parte del historial anterior sigue sincronizándose y se reintentará automáticamente.\nPuedes seguir chateando en este grupo.",
       "memberSeparator": ", ",
       "ownerOf": "Con {{name}}",
       "elapsed": {
@@ -14180,11 +14201,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} no empezó a procesar dentro del plazo de espera. Esta solicitud ha finalizado.\nPide al propietario del amigo que compruebe que Cindy está funcionando y que su ordenador tiene conexión de red."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Si enviaste la solicitud, comprueba en los ajustes del grupo qué equipo elegiste para el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo.",
+          "buddy": "Elige un modelo conectado y disponible en la configuración del amigo y vuelve a enviar tu mensaje.",
+          "unknown": "Comprueba qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} no puede responder: el dispositivo del amigo alcanzó su límite de sesiones remotas.\nPídele al propietario del amigo que archive las sesiones sin usar o al propietario de la computadora remota que aumente el límite en Acceso remoto y uso compartido.",
           "REMOTE_TOTAL_LIMIT": "{{name}} no puede responder: la computadora remota alcanzó su límite total de sesiones remotas.\nPídele al propietario de esa computadora que libere las sesiones sin usar o aumente el límite en Acceso remoto y uso compartido.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} no pudo responder: el modelo actual no admite imágenes.\nElige un modelo compatible con imágenes.",
-          "MODEL_UNAVAILABLE": "{{name}} no pudo responder: no hay ningún modelo disponible.\nElige un modelo conectado y disponible en la configuración del amigo y vuelve a enviar tu mensaje.",
+          "MODEL_UNAVAILABLE": "{{name}} no pudo responder: no hay ningún modelo disponible.",
           "AUTH_REQUIRED": "{{name}} no pudo responder: la conexión del modelo requiere autenticación.\nVuelve a conectar el proveedor del modelo en Configuración y vuelve a enviar tu mensaje.",
           "RATE_LIMITED": "{{name}} no pudo responder: hay demasiadas solicitudes al modelo.\nVuelve a enviar tu mensaje más tarde o elige otro modelo disponible.",
           "UPSTREAM_OVERLOADED": "{{name}} no pudo responder: el servicio del modelo está sobrecargado temporalmente.\nIntenta enviarlo de nuevo más tarde o elige otro modelo disponible.",
@@ -14200,15 +14226,15 @@
           "copied": "Copiado"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} no pudo ejecutar la herramienta: la autorización del grupo ha caducado o no permite esta acción. La persona propietaria del amigo puede volver a solicitarla en este grupo.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "No se pudo verificar la autorización de grupo de {{name}}, por lo que la herramienta no se ejecutó. Vuelve a intentarlo cuando se restablezca la conexión.",
-          "ATTACHMENTS_UNAVAILABLE": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga o por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga. Vuelve a enviar los archivos necesarios para esta solicitud.",
-          "ATTACHMENTS_LIMIT_REACHED": "Algunos adjuntos no llegaron a {{name}} por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga y por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecta tu Cindy para que Cindy pueda trabajar por ti (ahora no tienes ningún Cindy conectado).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, elige un equipo para este grupo para continuar con la solicitud.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "El equipo que {{name}} eligió para este grupo está desconectado.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} no pudo ejecutar esta acción porque el permiso del grupo venció o no está permitido.\nPide a la persona propietaria del amigo que vuelva a enviarla en este grupo.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "No se pudo verificar el permiso del grupo para {{name}}, así que la acción no se ejecutó.\nVuelve a intentarlo cuando se recupere la conexión.",
+          "ATTACHMENTS_UNAVAILABLE": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga o el límite de adjuntos.\nVuelve a enviar los archivos necesarios.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Algunos adjuntos no se pudieron descargar y no llegaron a {{name}}.\nVuelve a enviar los archivos necesarios.",
+          "ATTACHMENTS_LIMIT_REACHED": "Se superó el límite de adjuntos en este turno y algunos no llegaron a {{name}}.\nEnvía el resto en tandas más pequeñas.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Algunos adjuntos fallaron al descargarse y otros superaron el límite para {{name}}.\nVuelve a enviarlos en tandas más pequeñas.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} no tiene ningún Cindy en línea en una computadora ahora mismo.\nAbre y conecta Cindy en tu computadora y vuelve a intentarlo.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} aún no ha elegido una computadora para este grupo.\nElige una computadora y esta solicitud continuará automáticamente.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "La computadora que {{name}} eligió para este grupo está desconectada.\nConecta Cindy en esa computadora o elige otra.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo."
         }
       },
@@ -19840,6 +19866,9 @@
       "licenseRequired": "La cuenta de Google de esta tarea no tiene licencia para este servicio. Si es una cuenta de trabajo o de centro educativo, pide a tu administrador que te asigne una licencia. Si es una cuenta personal, actualiza Antigravity a la última versión, vuelve a iniciar sesión y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
       "signingIn": "Se está iniciando sesión en la cuenta de suscripción de esta tarea. Vuelve a intentarlo cuando termine.",
       "unavailable": "La cuenta de suscripción asignada a esta tarea no se puede usar para esta solicitud. Revisa la cuenta en los ajustes del proveedor de modelos del ordenador que ejecuta la tarea o elige otra fuente de modelos.",
+      "providerGroupMemberPaused": "El ordenador asignado a esta tarea está pausado en su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+      "providerGroupMemberRemoved": "El ordenador asignado a esta tarea se eliminó de su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+      "providerGroupMemberUnavailable": "El ordenador asignado a esta tarea está pausado o ya no está disponible en su grupo de equipos. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
       "legacy": "La cuenta de suscripción asignada a esta tarea no está disponible. Revisa el inicio de sesión y el uso en el ordenador que ejecuta la tarea o elige otra fuente de modelos. La cuenta no cambia automáticamente."
     },
     "forkRecovery": {
