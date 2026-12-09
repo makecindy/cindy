@@ -314,6 +314,33 @@ describe('sidebar inbox Done with a bound automation', () => {
 
 describe('explicit read of a remote automation result', () => {
   const readCallback = callbacksFromSessionModule('hooks/useMarkSessionsRead.ts');
+  it('keeps a newer account generation’s reminder when an earlier local acknowledgement arrives', async () => {
+    const waiting = deferred<{ processed: string[]; failed: string[] }>();
+    const dismissPendingAlerts = vi.fn(() => waiting.promise);
+    const clearSessionAttentionMany = vi.fn();
+    const refreshPendingAlerts = vi.fn();
+    const invalidateSessionScrollBookmark = vi.fn();
+    const original = { dataOwnerId: 'alice', generation: 1 };
+    let current = original;
+    const read = readCallback('markSessionsRead', {
+      getDataOwnerGeneration: () => current,
+      isDataOwnerGenerationCurrent: (stamp: typeof original) => stamp.generation === current.generation
+        && stamp.dataOwnerId === current.dataOwnerId,
+      window: { electronAPI: { localDb: { sessions: { dismissPendingAlerts } } } },
+      clearSessionAttentionMany, refreshPendingAlerts, invalidateSessionScrollBookmark,
+      invalidateLocalSessionReadFlight: vi.fn(), getPublishedAutomationScheduleSessionIndex: () => new Map(),
+    });
+    const action = read(['same-task'], undefined, { announce: true });
+    expect(dismissPendingAlerts).toHaveBeenCalledWith(['same-task'], { dataOwnerId: 'alice', ownerGeneration: 1 });
+    current = { dataOwnerId: 'bob', generation: 2 };
+    current = { dataOwnerId: 'alice', generation: 3 };
+    waiting.resolve({ processed: ['same-task'], failed: [] });
+    expect(await action).toBe(false);
+    expect(clearSessionAttentionMany).toHaveBeenCalledTimes(1);
+    expect(refreshPendingAlerts).not.toHaveBeenCalled();
+    expect(invalidateSessionScrollBookmark).not.toHaveBeenCalled();
+  });
+
   function remoteRead(announce = false) {
     const remoteIndex = new Map([
       ['task', { unreadRunIds: ['current-run'] }],
