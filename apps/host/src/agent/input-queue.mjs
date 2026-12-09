@@ -162,6 +162,7 @@ export function createInputQueue(deps) {
     const routeStartup = new AbortController();
     if (profileHold) routeStartup.abort(holdError(profileHold.reason));
     const states = new Map();
+    const companionResourceRefreshes = new Map();
     const schedulePreparations = new Map();
     const scheduleDiscardWatchers = new Map();
     const scheduleAdmissions = new Map();
@@ -445,12 +446,19 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: deps.createContextRecoveryRollover ? async id => {
+      prepareUnhealthySession: async id => {
         assertCurrent();
-        const rebuilt = await rollover.prepareUnhealthySession(id);
+        const refresh = companionResourceRefreshes.get(id);
+        if (refresh) {
+          refuseWhileHeld();
+          const refreshed = await executor.refreshRuntimeIfIdle(id);
+          assertCurrent();
+          if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
+        }
+        const rebuilt = await rollover?.prepareUnhealthySession(id);
         assertCurrent();
         return rebuilt;
-      } : undefined,
+      },
       getRecoveryRollover: deps.createContextRecoveryRollover ? () => rollover : deps.getRecoveryRollover,
       prepareUserMessage: attachments?.prepareUserMessage,
       isClearBoundaryCurrent: (id, boundary, generation) => coordinator.getClearBoundaryMs(id) === boundary
@@ -836,6 +844,10 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      refreshCompanionResources(id) {
+        assertCurrent();
+        companionResourceRefreshes.set(id, {});
+      },
       async withTaskInputSuspended(ids, work) {
         assertCurrent();
         const targets = ids.map(stateFor);

@@ -3,6 +3,7 @@
   "maker:schedule:create:v2": "085f2245eac16a6e",
   "maker:schedule:delete": "24b20d52f7849809",
   "maker:schedule:delete-run": "cb3562fcf3d63489",
+  "maker:schedule:feishu-delivery": "f43a545f38578aac",
   "maker:schedule:get": "3d0eb3f60b0459ff",
   "maker:schedule:get-inflight-count": "1da2f1576b62440f",
   "maker:schedule:get-runtime-state": "89a69e4e87330873",

@@ -5981,6 +5981,17 @@
       "migrationPending": "Pengaturan memori sedang menunggu migrasi.",
       "title": "Memori",
       "description": "Menyediakan memori per ruang kerja. Setelah mengubah pengaturan, biasanya perlu sesi Agent baru agar berlaku; kalau memori tidak normal, klik “Reset” atau matikan.",
+      "entries": {
+        "open": "Lihat Memori",
+        "title": "Memori Tersimpan",
+        "description": "Memori di bagian “Tentangmu” berlaku di semua proyek. Memori proyek hanya berlaku di repositori atau folder proyek tersebut. Perubahan dan penghapusan berlaku pada sesi Agent berikutnya.",
+        "disabledNotice": "Memori Cindy dinonaktifkan sehingga memori tidak dibaca atau disimpan. Kamu tetap bisa melihat, mengedit, dan menghapus memori yang tersimpan.",
+        "scope": "Pilih memori yang ingin dilihat",
+        "userScope": "Tentangmu",
+        "userScopeNote": "Berlaku di semua proyek",
+        "deleteConfirm": "Cindy tidak akan lagi merujuk ke “{{title}}”.",
+        "changed": "Cindy baru saja memperbarui memori ini"
+      },
       "maker": {
         "label": "Cindy",
         "description": "Memori dikelola per entri Agent, bukan per model; dalam direktori kerja yang sama, sesi Claude Code dan Codex dapat berbagi memori.",
@@ -6010,10 +6021,6 @@
         "codex": {
           "label": "Codex",
           "description": "Semua model yang dipakai lewat entri Codex berbagi memori yang sama."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Menyimpan ringkasan kompresi sesi panjang ke memori Cindy untuk dipakai sesi Pi berikutnya."
         }
       },
       "agent": {
@@ -7902,8 +7909,8 @@
             "selfTitle": "Perbarui Cindy di komputer ini?",
             "description": "Cindy akan diperbarui dari {{from}} ke {{to}} lalu dimulai ulang di perangkat itu. Koneksi jarak jauh akan terputus sebentar.",
             "selfDescription": "Cindy akan diperbarui dari {{from}} ke {{to}} lalu dimulai ulang di komputer ini.",
-            "busyWarning": "Tugas atau pekerjaan latar yang berjalan di perangkat itu akan terputus karena mulai ulang.",
-            "selfBusyWarning": "Tugas atau pekerjaan latar yang berjalan di komputer ini akan terputus karena mulai ulang.",
+            "busyWarning": "Ada tugas atau pekerjaan latar belakang yang sedang berjalan di perangkat tersebut. Tugas percakapan yang memenuhi syarat akan berlanjut otomatis setelah mulai ulang, sedangkan perintah latar belakang dan pembuatan yang sedang berlangsung akan dihentikan.",
+            "selfBusyWarning": "Ada tugas atau pekerjaan latar belakang yang sedang berjalan di komputer ini. Tugas percakapan yang memenuhi syarat akan berlanjut otomatis setelah mulai ulang, sedangkan perintah latar belakang dan pembuatan yang sedang berlangsung akan dihentikan.",
             "linuxPermissionHint": "Instalasi Linux terkelola mungkin meminta kata sandi sistem di komputer tujuan.",
             "windowsPermissionHint": "Instalasi di folder terlindungi mungkin meminta izin sistem di komputer tujuan.",
             "action": "Perbarui sekarang"
@@ -8291,7 +8298,7 @@
         "hostNote": "Perbarui layanan latar belakang Cindy melalui pengelola paket atau baris perintah komputer. Untuk memperbarui kernel Pi, buka Pengaturan jarak jauh.",
         "openRemoteSettings": "Buka pengaturan jarak jauh",
         "availableNote": "Perbarui dari {{current}} ke {{target}}. Memperbarui sekarang akan mengunduh rilis di perangkat ini dan memulai ulang Cindy.",
-        "busyHint": "Perangkat ini sedang menjalankan tugas atau proses latar belakang. Memperbarui sekarang akan menjedanya; tugas percakapan dapat dilanjutkan setelah pembaruan dengan “Lanjutkan tugas”.",
+        "busyHint": "Perangkat ini memiliki tugas atau pekerjaan latar belakang yang aktif. Tugas percakapan yang memenuhi syarat akan berlanjut otomatis setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berlangsung akan dihentikan.",
         "downloadingNote": "Mengunduh {{version}} di perangkat ini. Cindy akan memulai ulang otomatis setelah siap. Anda dapat menutup dialog ini.",
         "relaunchingNote": "Memulai ulang untuk menerapkan {{version}}. Koneksi akan terputus sebentar.",
         "upToDateNote": "Versi {{version}} sudah merupakan rilis terbaru di kanal perangkat ini.",
@@ -8306,11 +8313,11 @@
         "installNow": "Perbarui sekarang ke {{version}}",
         "done": "Selesai",
         "activityIdle": "Tidak ada tugas yang sedang berlangsung. Siap diperbarui.",
-        "activityTasksOnly_one": "Saat ini ada {{count}} tugas yang sedang berlangsung. Mulai ulang untuk pembaruan akan menjedanya sementara, dan Anda dapat mengklik “Lanjutkan tugas” setelah selesai.",
-        "activityTasksOnly_other": "Saat ini ada {{count}} tugas yang sedang berlangsung. Mulai ulang untuk pembaruan akan menjedanya sementara, dan Anda dapat mengklik “Lanjutkan tugas” di tiap tugas setelah selesai.",
-        "activityTasksAndBackground_one": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
-        "activityTasksAndBackground_other": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
-        "activityBackgroundOnly": "Tidak ada tugas percakapan yang berlangsung, tetapi perintah latar belakang, pembuatan, atau tugas terjadwal sedang aktif dan akan dihentikan saat mulai ulang.",
+        "activityTasksOnly_one": "Ada {{count}} tugas aktif. Tugas yang memenuhi syarat berlanjut otomatis setelah mulai ulang.",
+        "activityTasksOnly_other": "Ada {{count}} tugas aktif. Tugas yang memenuhi syarat berlanjut otomatis setelah mulai ulang.",
+        "activityTasksAndBackground_one": "{{count}} tugas serta pekerjaan latar belakang (perintah, pembuatan, atau skrip latar belakang) sedang aktif. Tugas percakapan yang memenuhi syarat akan berlanjut otomatis setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berlangsung akan dihentikan.",
+        "activityTasksAndBackground_other": "{{count}} tugas serta pekerjaan latar belakang (perintah, pembuatan, atau skrip latar belakang) sedang aktif. Tugas percakapan yang memenuhi syarat akan berlanjut otomatis setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berlangsung akan dihentikan.",
+        "activityBackgroundOnly": "Tidak ada tugas percakapan yang berjalan, tetapi perintah latar belakang, pembuatan yang sedang berlangsung, atau skrip latar belakang sedang aktif dan akan dihentikan saat mulai ulang.",
         "cloudHost": {
           "statusUpdating": "Memperbarui",
           "statusBlocked": "Belum bisa diperbarui",
@@ -10285,6 +10292,11 @@
         "mcpUi": "Dapat menampilkan halaman interaktif di obrolan",
         "mcpUiDomains": "Domain yang bisa dihubungi halaman: {{domains}}",
         "mcpAppOnly": "Hanya halaman",
+        "pageBrowserFeatureSummary": "Beberapa halaman menggunakan fitur berikut: {{features}}.",
+        "pageBrowserFeatureDetail": "Fitur ini mempercepat perhitungan di halaman. Izin yang sudah ada tetap menentukan file yang dapat dibaca dan situs yang dapat diakses oleh plugin.",
+        "pageBrowserFeatures": "{{page}}: {{features}}",
+        "pageWorker": "Thread latar belakang",
+        "pageWasm": "WASM",
         "uiPageAccess": "Halaman: {{pages}}; domain: {{domains}}; tool yang tersedia untuk halaman: {{tools}}",
         "uiHost": "Menyediakan antarmuka dan aksi Host di Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
@@ -11820,6 +11832,9 @@
     "completeSignIn": "Selesaikan login",
     "preparing": "Menghubungkan ke layanan login",
     "preparingSubtitle": "Memuat cara login yang tersedia untuk wilayah ini",
+    "recoveringTitle": "Memulihkan status masuk",
+    "recoveringSubtitle": "Status masuk tersimpan tetap dijaga dan akan dilanjutkan otomatis saat terhubung",
+    "signInAnotherWay": "Gunakan akun lain",
     "unavailable": "Login sementara tidak tersedia",
     "hostUnavailable": {
       "title": "Layanan latar Cindy tidak mulai",
@@ -13141,8 +13156,10 @@
       "preparingTooltip": "Menyiapkan versi baru…",
       "preparingAria": "Menyiapkan versi baru, mohon tunggu",
       "confirmTitle": "Masih ada tugas yang berjalan",
-      "confirmBusyHint": "Mulai ulang akan menghentikan tugas yang berjalan",
+      "confirmBusyHint": "Tugas percakapan yang memenuhi syarat akan berlanjut otomatis; perintah latar belakang dan pembuatan yang sedang berlangsung akan dihentikan",
       "confirmBusyActivities": "Mulai ulang akan menghentikan {{activities}}.",
+      "confirmBusyResumable": "Setelah mulai ulang, aktivitas yang memenuhi syarat akan berlanjut otomatis: {{activities}}.",
+      "confirmBusyMixed": "Setelah mulai ulang, aktivitas yang memenuhi syarat akan berlanjut otomatis: {{resumable}}. Aktivitas yang dihentikan: {{nonResumable}}.",
       "activityJoiner": ", ",
       "activityJoinerPair": " dan ",
       "activityJoinerLast": ", dan ",
@@ -13161,9 +13178,9 @@
       },
       "confirmButton": "Tetap mulai ulang aplikasi",
       "cancel": "Batal",
-      "confirmTooltip": "Masih ada tugas yang berjalan; mulai ulang akan menghentikannya",
+      "confirmTooltip": "Masih ada tugas berjalan — tugas percakapan yang memenuhi syarat akan berlanjut otomatis setelah mulai ulang, sedangkan pekerjaan latar belakang akan dihentikan",
       "cancelTooltip": "Batal",
-      "confirmAria": "Tetap mulai ulang dan terapkan pembaruan; tugas yang berjalan akan terhenti",
+      "confirmAria": "Mulai ulang dan terapkan pembaruan; tugas percakapan yang memenuhi syarat akan berlanjut otomatis, sedangkan pekerjaan latar belakang akan dihentikan",
       "cancelAria": "Batalkan pembaruan",
       "dismiss": "Nanti saja",
       "dismissAria": "Tutup pemberitahuan pembaruan untuk sekarang"
@@ -13211,8 +13228,8 @@
     "agentInstall": {
       "title": "Perbarui {{appName}} ke {{version}}?",
       "versions": "Perbarui dari {{from}} ke {{to}}. Setelah dikonfirmasi, {{appName}} akan mengunduh dan memasangnya dengan program pembaruan bawaan, lalu mulai ulang otomatis.",
-      "otherTasks": "Ada {{count}} tugas lain yang sedang berjalan dan akan terhenti saat mulai ulang. Setelah mulai ulang, klik “Lanjutkan” di tugas terkait untuk melanjutkan.",
-      "backgroundWork": "Masih ada pekerjaan latar belakang yang berjalan (seperti perintah latar belakang, pembuatan media, Subagent, atau Otomasi) yang juga akan terhenti saat mulai ulang.",
+      "otherTasks": "Ada {{count}} tugas lain yang aktif. Tugas yang memenuhi syarat berlanjut otomatis setelah mulai ulang.",
+      "backgroundWork": "Mulai ulang menghentikan pekerjaan latar belakang seperti perintah, pembuatan media, Subagent, dan skrip Otomasi.",
       "noOtherTasks": "Tidak ada tugas lain yang sedang berjalan.",
       "thisTask": "Tugas ini akan mulai ulang bersama {{appName}} setelah balasan ini selesai.",
       "remote": "Koneksi jarak jauh seperti ponsel akan terputus sementara selama mulai ulang. Setelah tersambung lagi, hasil pembaruan bisa dilihat di tugas ini.",
@@ -14872,7 +14889,9 @@
     "learning": {
       "memory": "Diingat: {{title}}",
       "skillCreated": "Skill dibuat: {{title}}",
-      "skillUpdated": "Skill diperbarui: {{title}}"
+      "skillUpdated": "Skill diperbarui: {{title}}",
+      "memoryReads_other": "Membaca {{count}} memori",
+      "memoryScopeProject": "Proyek"
     },
     "cloud": {
       "homeLabel": "Komputer utama",
@@ -25794,8 +25813,8 @@
     "sharedTaskReadOnly": "Hanya pemilik tugas yang bisa berinteraksi dengan kartu ini.",
     "retry": "Muat ulang",
     "loadFailed": "Aplikasi gagal dimuat. Periksa koneksi lalu muat ulang.",
-    "updateRequired": "Komputer ini belum mendukung MCP Apps. Perbarui Cindy di komputer ini lalu coba lagi.",
-    "appName": "MCP App",
+    "updateRequired": "Komputer ini belum mendukung tampilan interaktif. Perbarui Cindy di komputer ini lalu coba lagi.",
+    "appName": "Tampilan interaktif",
     "cardTitle": "{{title}} · $t(mcpApps.appName)",
     "messageSource": "Dikirim oleh $t(mcpApps.appName) “{{name}}”",
     "serverId": "ID Server MCP: {{id}}",

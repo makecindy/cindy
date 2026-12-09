@@ -123,3 +123,9 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 同账号 Device Link 开放 `maker:composer-draft:get`、`maker:composer-draft:list`、`maker:composer-draft:mutate`（超时覆盖 30s），推送事件 `maker:composer-draft:changed` 归属 `sessions` 主题；严格拒绝跨账号 scoped peer 与共享任务访客。
 - 写操作采用细粒度语义（`setText` / `addAttachment` / `removeAttachment` / `clear` / `importLegacy`）与宿主单调 `revision`：图片与 ≤ 20 MiB 非图片文件可在草稿阶段以 `remoteRef`（`oss-attachment://` 或 `peer-attachment://`）预上传并在目标电脑落盘为 `cindy-media://blobs/` 或受控 `chat-attachments/drafts/`；> 20 MiB 非图片文件留在本地直到发送。
 - 真实发送时若附件已落盘于目标电脑（Desktop 侧标记仅本地使用的 `remoteMaterializedOnTarget` 并在出站剥离，Mobile 侧直接携带目标 `cindy-media://` 或 `stagedPath`），出站跳过二次上传。旧宿主返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级为纯本地草稿持久化，不影响发送与既有协议；无新 relay frame 或数据库迁移。
+
+## 同账号 Harness 只读状态
+
+- 被控端在同账号 `link-accept.capabilities` 追加 `agent-status-binary-only-v1`，表示 `maker:agent:status` 的 `[agentKind, { binaryOnly: true }]` 走只读主体：只读二进制路径，不查认证、不做恢复写。Node Host 声明该位；Desktop 的状态主体已支持该参数，但同账号入站路径未经验证，暂不声明。
+- Node 映射仅在第二参数显式为 `{ binaryOnly: true }` 时向 `/api/agents/status` 转交 `binaryOnly: true`；旧调用、缺参或异型参数照旧取得完整状态。旧 Node 会丢弃该参数，因此控制端只认能力位，不凭 relay `hello-ack` 放行。
+- 控制端按目标 peer、连接与链路代次保存声明；旧端、缺位、异型或未知版本都视为未知，不发状态查询。无新通道、无新 frame，relay 原样透传。

@@ -43,7 +43,7 @@ test('the registry answers each claimed channel with its own captured scope and 
   }
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
     ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store',
-      'maker:schedule:list-cost-summaries', 'maker:schedule:list-templates', 'maker:schedule:script-capability-status',
+      'maker:schedule:feishu-delivery', 'maker:schedule:list-cost-summaries', 'maker:schedule:list-templates', 'maker:schedule:script-capability-status',
       'skillhub:delete-published', 'skillhub:set-published-visibility']);
 });
 
@@ -65,6 +65,17 @@ test('the production manifest registers SSH install and prepare replies and trac
 test('every git-github channel is registered with the GitHub family scope', () => {
   const github = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'git-github')!;
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
+});
+
+test('all companion skill channels register one reply scope', () => {
+  const resources = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'bot-resources');
+  assert.ok(resources);
+  const channels = HOST_IPC_FAMILIES['bot-resources'].map(entry => entry.channel).sort();
+  assert.deepEqual([...(resources.replyChannels ?? [])].sort(), channels);
+  const ctx = testAssemblyContext();
+  const scopes = createHostReplyScopes(ctx);
+  for (const channel of channels) assert.equal(typeof scopes(channel), 'function', channel);
+  assert.throws(() => createHostReplyScopes(ctx, [...HOST_FAMILY_ASSEMBLY, resources]), /has two reply scopes/);
 });
 
 test('each directory write is claimed only by the owner-location-resets family', () => {

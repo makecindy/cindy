@@ -2,6 +2,7 @@ import { BILLING_IPC } from './hostIpcEntries/billing.js';
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
+import { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
 import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
 import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
@@ -9,6 +10,7 @@ import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
+import { GIT_REVIEW_IPC } from './hostIpcEntries/gitReview.js';
 import { GIT_WORKTREE_IPC, WORKTREE_LIFECYCLE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
 import { LEARN_IPC } from './hostIpcEntries/learn.js';
@@ -16,6 +18,7 @@ import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
 import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
+import { MAKER_BACKGROUND_TASK_CONTROL_IPC } from './hostIpcEntries/makerBackgroundTaskControl.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
@@ -25,6 +28,7 @@ import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
 import { MAKER_GOAL_IPC } from './hostIpcEntries/makerGoal.js';
 import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
 import { MAKER_MEMORY_IPC } from './hostIpcEntries/makerMemory.js';
+import { MAKER_MEMORY_ENTRIES_IPC } from './hostIpcEntries/makerMemoryEntries.js';
 import { MAKER_MEMORY_SETTINGS_IPC } from './hostIpcEntries/makerMemorySettings.js';
 import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
 import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
@@ -50,8 +54,10 @@ import { PROFILE_IPC } from './hostIpcEntries/profile.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
+import { SESSION_READS_IPC } from './hostIpcEntries/sessionReads.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
+export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
 export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
@@ -189,6 +195,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'bot-profiles': BOT_PROFILES_IPC,
+  'bot-resources': BOT_RESOURCES_IPC,
   'builtin-api-key': BUILTIN_API_KEY_IPC,
   'cindy-media': CINDY_MEDIA_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
@@ -196,6 +203,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'ghosts': GHOSTS_IPC,
   'git-github': GIT_GITHUB_IPC,
+  'git-review': GIT_REVIEW_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
   'im-bindings': IM_BINDINGS_IPC,
   'learn': LEARN_IPC,
@@ -203,6 +211,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,
+  'maker-background-task-control': MAKER_BACKGROUND_TASK_CONTROL_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-bot-group-outbox': MAKER_BOT_GROUP_OUTBOX_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
@@ -212,6 +221,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-goal': MAKER_GOAL_IPC,
   'maker-mcp': MAKER_MCP_IPC,
   'maker-memory': MAKER_MEMORY_IPC,
+  'maker-memory-entries': MAKER_MEMORY_ENTRIES_IPC,
   'maker-memory-settings': MAKER_MEMORY_SETTINGS_IPC,
   'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
   'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
@@ -237,6 +247,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
+  'session-reads': SESSION_READS_IPC,
   'skillhub': SKILLHUB_IPC,
   'worktree-lifecycle': WORKTREE_LIFECYCLE_IPC,
 };

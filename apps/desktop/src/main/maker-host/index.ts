@@ -12,6 +12,7 @@ import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
 import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
 import { applyBotRuntimeToolPolicy } from './botRuntimeToolPolicy.js';
 import { readAgentCapabilityCatalog, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
+import { readAcpSendToSessionHint } from './acpSendToSessionHint.js';
 import { listCindyManagedSkills, prepareCindyCodexSkills, markCindyOfficialSkills } from './managed-skills.js';
 import { scanLocalCustomizations } from '../skillhub/customizationScanHost';
 import { createCompanionImportProvider } from '../bot-import/importProvider.js';
@@ -316,6 +317,9 @@ import { ensureCurrentAccountProviderReadiness } from './account-provider-readin
 import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../shared/accountProviderReadiness.js';
 import { listBotImConnectionsForBot } from '../im/shared/botImConnectionStore.js';
 import { listPersonalChannelsForCompanion } from '../im/shared/personalChannelStore.js';
+import { isSharedChannelSession, noteSessionStartAccountIndex } from '../im/shared/channelSessionLanes.js';
+import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
+import { withholdAccountMemoryIndexInSharedConversation } from './shared-conversation-memory.js';
 import {
   hasCodexUpstreamServerError,
   getRejectedCodexDownshiftModel,
@@ -865,6 +869,22 @@ export async function listBotRuntimeMcpServers({ agentKind, remoteHostId }: { ag
 
 function companionToolAgentKind(kind: EngineKind): AgentKind {
   return kind === 'acp' ? 'pi' : kind;
+}
+
+export async function readSessionAcpSendToSessionHint(session: Session, reviewMode?: boolean) {
+  const owner = getCurrentDbClientSnapshot();
+  return readAcpSendToSessionHint({
+    agentKind: session.agentKind,
+    providers: (_mcpProviders.pi ?? []).filter(provider => provider.name === 'cindy_helper').map(provider => ({
+      ...provider, capability: { title: provider.name, description: '', source: 'builtin' as const },
+    })),
+    context: { agentKind: 'pi', workingDir: session.workDir, sessionId: session.id,
+      sessionInstanceId: session.instanceId, remoteHostId: session.remoteHostId },
+    reviewMode,
+    hasAcceptedHelper: () => session.hasAcceptedMcpServer('cindy_helper') === true,
+    isCurrent: () => !!owner && owner === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending()
+      && _maker?.getSession(session.id) === session && !session.hasStartedClosing(),
+  });
 }
 
 function createDesktopBotCapabilityService() {
@@ -2391,6 +2411,12 @@ export function getMaker(): Maker {
             });
             if (mount) createOpts.hostSkills = [mount];
           }
+          await withholdAccountMemoryIndexInSharedConversation(sessionId, createOpts, {
+            isSharedSession: (id) => isSharedChannelSession(id) || isSessionSharedTaskActive(id),
+            noteStart: noteSessionStartAccountIndex,
+            manager: makerMemoryManager,
+            warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+          });
           if (botRuntimeSnapshot?.unavailableSkills.length) {
             desktopMakerLogger.warn('Bot configured Skills unavailable for runtime', {
               botId: botRuntimeSnapshot.botId,

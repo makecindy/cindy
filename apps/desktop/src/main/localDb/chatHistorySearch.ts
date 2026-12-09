@@ -285,8 +285,9 @@ async function runFtsArm(
       JOIN messages m ON m.id = messages_fts.message_id
       JOIN sessions s ON s.id = m.session_id
      WHERE messages_fts MATCH ?
+       AND messages_fts.rank MATCH 'bm25()'
        AND ${clause}
-     ORDER BY bm25(messages_fts)
+     ORDER BY messages_fts.rank
      LIMIT ?`;
   const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
   try {

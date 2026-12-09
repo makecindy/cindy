@@ -3,6 +3,20 @@ import { describe, expect, it } from 'vitest';
 import { UsageTracker } from './usage-tracker';
 
 describe('UsageTracker.getTurnUsage', () => {
+  it('completes context cache buckets without changing request metering or the known prompt input', () => {
+    const tracker = new UsageTracker();
+    tracker.ingestApiCallUsage({ inputTokens: 277, outputTokens: 1, cacheCreateTokens: 100 });
+    const metering = tracker.getRequestMetering();
+    const snapshot = tracker.endTurn({
+      inputTokens: 999999, outputTokens: 10, cacheReadTokens: 800000, cacheCreateTokens: 200,
+      replaceLastApi: false,
+      lastApiCacheCompletion: { inputTokens: 277, cacheReadTokens: 497792, cacheCreateTokens: 100 },
+    });
+    expect(snapshot.contextTokens).toBe(498169);
+    expect(snapshot.tokenUsage).toBe(1000009);
+    expect(tracker.getRequestMetering()).toEqual(metering);
+  });
+
   it('accumulates across multiple API calls within a turn', () => {
     const tracker = new UsageTracker();
     tracker.ingestApiCallUsage({ inputTokens: 100, outputTokens: 50, cacheReadTokens: 1000, cacheCreateTokens: 0 });

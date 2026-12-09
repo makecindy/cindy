@@ -1449,7 +1449,51 @@ it('defers local tools and resource reads, pauses poll reads, and executes each 
   expect(f.methods.callTool).toHaveBeenCalledOnce();
 });
 
-it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
+it('evicts the least recently visible plugin across windows and forgets a resumed or closed view', async () => {
+  const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
+  const offscreenSince = Date.now() - 100;
+  const retain = async (caller: string, id: string, since: number) => {
+    await host.setSuspended(caller, 'task', id, true);
+    return { evict: host.waitForRetentionRelease(caller, 'task', id, since) };
+  };
+  const first = await retain('renderer:1', viewId, offscreenSince);
+  await host.setSuspended('renderer:1', 'task', viewId, false);
+  await expect(first.evict).resolves.toBe(false);
+  const others = [];
+  for (const caller of ['renderer:2', 'renderer:2', 'renderer:3', 'renderer:3']) {
+    const doc = await host.open(caller, 'task', 'card', {});
+    others.push(await retain(caller, doc.viewId, offscreenSince + others.length));
+  }
+  const returned = await retain('renderer:1', viewId, offscreenSince + 4);
+  await expect(others[0].evict).resolves.toBe(true);
+  await host.releaseCaller('renderer:2');
+  await expect(others[1].evict).resolves.toBe(false);
+  await host.revokePluginConnections('fixture');
+  await expect(Promise.all([others[2].evict, others[3].evict, returned.evict])).resolves.toEqual([false, false, false]);
+});
+
+it('a foreground plugin waits for actual teardown in its own full window even when suspension comes later', async () => {
+  const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
+  const caller = 'renderer:1';
+  const offscreenSince = Date.now() - 100;
+  const other = await host.open('renderer:2', 'task', 'card', {});
+  await host.setSuspended('renderer:2', 'task', other.viewId, true);
+  const otherEvicted = host.waitForRetentionRelease('renderer:2', 'task', other.viewId, offscreenSince);
+  for (let i = 1; i < 16; i++) await host.open(caller, 'task', String(i), {});
+  const open = () => host.open(caller, 'task', 'foreground', {});
+  await expect(open()).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  const stop = host.requestRetainedViewSlot(caller);
+  await host.setSuspended(caller, 'task', viewId, true);
+  await expect(host.waitForRetentionRelease(caller, 'task', viewId, offscreenSince)).resolves.toBe(true);
+  await expect(open()).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+  await host.teardown(caller, 'task', viewId);
+  await expect(open()).resolves.toHaveProperty('viewId');
+  stop();
+  await host.setSuspended('renderer:2', 'task', other.viewId, false);
+  await expect(otherEvicted).resolves.toBe(false);
+});
+
+it.each(['teardown', 'revoked-before-close', 'account', 'disabled', 'revision', 'permission'] as const)(
   'drops retained requests on %s without affecting another caller', async reason => {
     const f = await fixture('renderer:1', true);
     const runtime = createMcpAppsRuntime();
@@ -1458,9 +1502,14 @@ it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
     runtime.replacePluginAppServers(new Map([[f.config.id, () => original]]));
     const peer = await f.host.open('device:healthy', 'task', 'other-card', {});
     await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+    const retention = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now());
     await f.dispatch({ jsonrpc: '2.0', id: 401, method: 'tools/call', params: { name: 'form' } });
     if (reason === 'teardown') await f.host.teardown('renderer:1', 'task', f.viewId, true);
-    else if (reason === 'account') { f.revoke('owner'); runtime.resetAppServers(); }
+    else if (reason === 'revoked-before-close') {
+      f.revoke('server');
+      await expect(f.host.teardown('renderer:1', 'task', f.viewId)).rejects.toThrow('MCP_APP_SERVER_CHANGED');
+      await expect(f.poll(0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    } else if (reason === 'account') { f.revoke('owner'); runtime.resetAppServers(); }
     else {
       if (reason === 'revision') f.config.plugin!.revision = 'two';
       if (reason === 'disabled') f.revoke('server');
@@ -1469,6 +1518,7 @@ it.each(['teardown', 'account', 'disabled', 'revision', 'permission'] as const)(
     }
     expect(f.methods.callTool).not.toHaveBeenCalled();
     await expect(f.host.setSuspended('renderer:1', 'task', f.viewId, false)).rejects.toThrow();
+    await expect(retention).resolves.toBe(false);
     if (reason === 'teardown') await expect(f.host.assertViewAuthorized('device:healthy', 'task', peer.viewId)).resolves.toBeUndefined();
   },
 );
@@ -1478,6 +1528,7 @@ it('bounds deferred page messages and denies nonlocal and foreign View suspensio
   await expect(f.host.setSuspended('device:phone', 'task', f.viewId, true)).rejects.toThrow('MCP_APP_OWNER_ONLY');
   await expect(f.host.setSuspended('renderer:other', 'task', f.viewId, true)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
   await f.host.setSuspended('renderer:1', 'task', f.viewId, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now())).resolves.toBe(false);
   for (let i = 0; i < 32; i++) await f.dispatch({ jsonrpc: '2.0', id: 500 + i, method: 'tools/list' });
   await expect(f.dispatch({ jsonrpc: '2.0', id: 600, method: 'tools/list' })).rejects.toThrow('MCP_APP_BACKPRESSURE');
   await expect(f.poll(0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');

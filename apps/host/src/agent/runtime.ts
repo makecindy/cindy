@@ -17,6 +17,9 @@ import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending }
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { readHostMemorySettings } from './memory-settings.js';
+import { withholdAccountMemoryIndexInSharedConversation } from '../../../desktop/src/main/maker-host/shared-conversation-memory.js';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
+import { isSharedChannelSession, noteSessionStartAccountIndex } from '../../../desktop/src/main/im/shared/channelSessionLanes.js';
 import { ClaudeCodeAgent } from '@cindy/maker-core/agents/claude-code';
 import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
@@ -545,6 +548,14 @@ export function createHostMakerLifecycleHooks(
         opts.makerMemoryEnabled = !opts.reviewMode && (local || opts.makerMemoryEnabled !== false)
           && options.makerMemory.isEnabled();
       }
+      if (options.makerMemory) {
+        await withholdAccountMemoryIndexInSharedConversation(id, opts, {
+          isSharedSession: (sessionId) => isSharedChannelSession(sessionId) || isSessionSharedTaskActive(sessionId),
+          noteStart: noteSessionStartAccountIndex,
+          manager: options.makerMemory,
+          warn: (message, fields) => LOGGER.warn(message, fields),
+        });
+      }
     },
     onBeforeStart: startOptions.onBeforeStart,
     onStartFailed: startOptions.onStartFailed,
@@ -636,9 +647,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() &&
       memoryRoot && memoryOwner && readHostMemorySettings(memoryRoot, memoryOwner)) ||
     { maker: false, claudeCode: false, codex: false, pi: false };
-  const nativeMemory = (kind: 'claudeCode' | 'codex' | 'pi') => () => {
+  const nativeMemory = (kind: 'claudeCode' | 'codex' | 'pi') => (): boolean => {
+    if (kind === 'pi') return false;
     const settings = readMemorySettings();
-    return settings[kind] && (kind === 'pi' || !settings.maker);
+    return Boolean(settings[kind] && !settings.maker);
   };
   const runtimeConfigs = createAgentRuntimeConfigs({
     readMemorySettings,
