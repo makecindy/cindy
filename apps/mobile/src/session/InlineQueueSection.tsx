@@ -103,8 +103,11 @@ export function InlineQueueSection({
   const controlsDisabled = busy || !!readOnlyReason;
   const errorDisabledReason = readOnlyReason
     || (busy ? t('message.queuePresentation.row.busy') : null);
-  const retryable = !requiresAgentErrorConfigurationChange(projection.error ?? '')
-    && (!!projection.errorRetryText || describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null);
+  const retryable = projection.tailRecovery
+    ? projection.tailRecovery.action === 'retry'
+      || (projection.tailRecovery.action === 'continue' && describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null)
+    : !requiresAgentErrorConfigurationChange(projection.error ?? '')
+      && (!!projection.errorRetryText || describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null);
   const retryDisabledReason = errorDisabledReason
     || (!projection.errorRetryText && !onContinueAfterError ? t('message.queue.noRetryContent') : null);
   const localizedAgentError = localizeAgentError(

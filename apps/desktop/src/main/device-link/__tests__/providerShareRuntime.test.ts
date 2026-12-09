@@ -2015,6 +2015,46 @@ describe('provider share guest routing', () => {
     await vi.waitFor(() => expect(changed.mock.calls.at(-1)?.[0]).toEqual([]));
   });
 
+  it('requires a current same-source removal receipt and discards it when the share returns', async () => {
+    const row = received('active');
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () =>
+      Object.assign([row], { authoritySource: () => 'original' }));
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('initial-grant');
+      const confirmedAt = { wall: Date.now(), mono: performance.now() };
+      const snapshot = (sourceKey: string, shares: typeof row[], isCurrent = () => true, known = true) =>
+        publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent,
+          receivedList: { sourceKey, previousShareIds: new Set(known ? [row.shareId] : []), shares,
+            confirmedAt, previouslyListedShareIds: new Set(known ? [row.shareId] : []),
+            previousConfirmation: known ? confirmedAt : undefined } });
+      const target = providerShareAgentDeviceId(row.shareId);
+      snapshot('unrelated', []);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      let current = true;
+      snapshot('original', [], () => current);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      current = false;
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: true,
+        unavailableSources: new Set(['unrelated']), isCurrent: () => true });
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent: () => true,
+        receivedList: { sourceKey: 'original', shares: [], previousShareIds: new Set(), previouslyListedShareIds: new Set(),
+          previousConfirmation: confirmedAt, confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      snapshot('original', [], () => true, false);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      snapshot('original', []);
+      snapshot('replacement', [{ ...row, memberId: 'new-member' }]);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      snapshot('original', [{ ...row, memberId: 'new-member' }]);
+      list.mockResolvedValue(Object.assign([{ ...row, memberId: 'new-member' }], { authoritySource: () => 'original' }));
+      await refreshReceivedShares('reapproved');
+      expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+    } finally { stopProviderShareGuest(); list.mockRestore(); }
+  });
+
   it('retains a signed standby directory only for the affected share’s original budget', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
