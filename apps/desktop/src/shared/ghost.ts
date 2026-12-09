@@ -1063,6 +1063,7 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
 
 export interface InstalledGhost {
   defaultSidebarPlacement?: 'top';
+  organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
   publishingSource?:
     | { kind: 'local'; source: 'manual' | 'agent-forge' }

@@ -1348,7 +1348,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           liveness?.ready(event.heartbeatSeconds);
           notificationBaselines.clear();
           messageReaders.clear(); messageReadersEpoch++; othersRead.clear();
-          triggerClaim(undefined, 'reconnect');
+          workPolling.reset(!connected);
           for (const cache of histories.values()) cache.reconnect();
           reconnectDelay = 500; connected = true;
           threads.reset();
