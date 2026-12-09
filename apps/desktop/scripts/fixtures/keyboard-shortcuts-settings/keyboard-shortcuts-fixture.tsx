@@ -21,7 +21,7 @@ mountPage({
       ...(ctx.case === 'privacy-screen' ? {
         osRelease: '24.0.0',
         windowBehavior: {
-          getAwayGuardState: async () => ({ available: true, enabled: true, delaySeconds: null, permission: 'missing' }),
+          getAwayGuardState: async () => ({ available: true, enabled: false, delaySeconds: null, permission: 'granted' }),
         },
       } : {}),
       localDb: { projectAliases: { list: async () => [], onChanged: () => noop } },

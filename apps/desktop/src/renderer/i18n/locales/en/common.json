@@ -2819,7 +2819,7 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hint": "While you’re away, a privacy screen covers the display and AI keeps working behind it. A key press or click locks it right away.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
         "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
@@ -2833,20 +2833,19 @@
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "System"
         },
-        "hintWindows": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. After a remote session ends, the privacy screen protects this computer too.",
-        "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hintWindows": "While you’re away, a privacy screen covers the display and AI keeps working behind it. A key press or click locks it right away.",
+        "hintLinux": "While you’re away, a privacy screen covers the display and AI keeps working behind it. A key press or click locks it right away.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
         "saveFailed": "Could not save the privacy screen setting.",
         "shortcut": {
-          "label": "Open privacy screen with a shortcut",
-          "hint": "Press it to cover every display right away. AI keeps working; a key press or click locks the Mac.",
+          "label": "Privacy screen shortcut",
+          "hint": "The Touch ID button and ⌃⌘Q also open the privacy screen first. Press again to lock.",
           "change": "Change",
           "set": "Set shortcut",
-          "lockKeys": "When this is on, the Touch ID button and ⌃⌘Q open the privacy screen first. Press again to lock.",
-          "lockKeysOn": "“Use privacy screen instead of locking” is on, so the Touch ID button and ⌃⌘Q also open the privacy screen.",
           "permissionMissing": "The privacy screen needs Accessibility permission.",
-          "grant": "Grant access"
+          "grant": "Grant access",
+          "inactive": "Works while “Use privacy screen instead of locking” is on."
         }
       }
     },
@@ -8189,7 +8188,7 @@
       "allowControl": "Allow same-account devices to control this machine",
       "allowControlHint": "When enabled, other devices signed in with the same account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
       "keepAwake": "Keep computer awake",
-      "keepAwakeHint": "When enabled, this machine won't go to sleep, so background agents and scheduled tasks keep running (you can still turn off the display or lock the screen).",
+      "keepAwakeHint": "This computer won’t sleep, so background agents and scheduled tasks keep running. The display can still turn off and lock.",
       "linkStatus": {
         "stopped": "Not connected",
         "connecting": "Connecting…",
@@ -8363,7 +8362,7 @@
         }
       },
       "remotePowerControl": "Allow remote sleep and restart",
-      "remotePowerControlHint": "Off by default to prevent accidental power interruption. When enabled, other devices on your account can request this computer to sleep or restart after confirmation. Wake-on-LAN works without enabling this.",
+      "remotePowerControlHint": "Other devices on your account can put this computer to sleep or restart it after confirmation. Wake-on-LAN doesn’t need this.",
       "wol": {
         "wakeButton": "Wake",
         "wakeAria": "Wake {{name}} over LAN",

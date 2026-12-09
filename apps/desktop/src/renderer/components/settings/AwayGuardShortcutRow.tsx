@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 
@@ -40,7 +40,7 @@ export function useAwayGuardShortcutAvailable(): boolean {
   return isAppShortcutAvailableOnPlatform(ID, platform, getAppShortcutLinuxX11(), window.electronAPI?.osRelease);
 }
 
-export function AwayGuardShortcutRow({ notice }: { notice?: ReactNode }) {
+export function AwayGuardShortcutRow() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const platform = useSyncExternalStore(subscribeAppShortcuts, getAppShortcutPlatform);
@@ -83,7 +83,6 @@ export function AwayGuardShortcutRow({ notice }: { notice?: ReactNode }) {
         <span className="flex flex-col gap-1">
           <span>{t(setting.descriptionKey)}</span>
           {status && <span>{status}</span>}
-          {notice && <span className="flex flex-col items-start pt-1">{notice}</span>}
         </span>
       }
       trailing={
@@ -132,32 +131,16 @@ export function AwayGuardShortcutNotes() {
   const awayGuard = useAwayGuardSetting();
   const state = awayGuard.available ? awayGuard.state : null;
   if (!state) return null;
-  const notes: { key: string; text: string; section: string; action: string }[] = [];
-  if (state.permission === 'missing') {
-    notes.push({
-      key: 'permission',
-      text: t('settings.windowBehavior.awayGuard.shortcut.permissionMissing'),
-      section: awayFromComputerSettings.awayGuardShortcut.id,
-      action: t('settings.windowBehavior.awayGuard.shortcut.grant'),
-    });
-  }
-  if (state.enabled) {
-    notes.push({
-      key: 'lock-keys',
-      text: t('settings.windowBehavior.awayGuard.shortcut.lockKeysOn'),
-      section: awayFromComputerSettings.awayGuard.id,
-      action: t('settings.awayFromComputer.title'),
-    });
-  }
-  if (notes.length === 0) return null;
+  const toggle = awayFromComputerSettings.awayGuard.id;
+  const note = !state.enabled
+    ? { key: 'inactive', text: t('settings.windowBehavior.awayGuard.shortcut.inactive'), action: t('settings.awayFromComputer.title') }
+    : state.permission === 'missing'
+      ? { key: 'permission', text: t('settings.windowBehavior.awayGuard.shortcut.permissionMissing'), action: t('settings.windowBehavior.awayGuard.shortcut.grant') }
+      : { key: 'lock-keys', text: t(awayFromComputerSettings.awayGuardShortcut.descriptionKey), action: null };
   return (
-    <div className="mt-1.5 flex flex-col gap-1.5">
-      {notes.map((note) => (
-        <div key={note.key} data-away-guard-note={note.key} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{note.text}</p>
-          {routed && <AwayGuardNoteLink section={note.section} label={note.action} />}
-        </div>
-      ))}
+    <div data-away-guard-note={note.key} className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+      <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{note.text}</p>
+      {routed && note.action && <AwayGuardNoteLink section={toggle} label={note.action} />}
     </div>
   );
 }

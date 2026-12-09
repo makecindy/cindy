@@ -14,16 +14,23 @@ const state: AwayGuardState = {
 subscription('systemGrant')(() => { state.permission = 'granted'; });
 
 void mountPage({
-  cases: ['default', 'shortcut', 'shortcut-permission'],
+  cases: ['default', 'shortcut'],
   host: (ctx) => {
     if (ctx.case === 'shortcut') Object.assign(state, { enabled: true, permission: 'granted' });
-    if (ctx.case === 'shortcut-permission') Object.assign(state, { shortcutNeedsPermission: true });
     return {
       platform: 'darwin',
       osRelease: '27.3.0',
       deviceLink: { getState: async () => ({ keepAwake: false }) },
       windowBehavior: {
         getAwayGuardState: async () => ({ ...state }),
+        setAwayGuardEnabled: async (enabled: boolean) => {
+          state.enabled = enabled;
+          return { ...state };
+        },
+        setAwayGuardDelay: async (delaySeconds: AwayGuardState['delaySeconds']) => {
+          state.delaySeconds = delaySeconds;
+          return { ...state };
+        },
         previewAwayGuard: async () => ({ ok: false, reason: 'permission' }),
       },
       remoteDesktop: {

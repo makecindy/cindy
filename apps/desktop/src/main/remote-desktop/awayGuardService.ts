@@ -20,7 +20,7 @@ import {
 import { watchAwayGuardInput, type AwayGuardInputMonitor } from './privacyInput';
 import { keepAwakeController } from '../device-link/power-blocker';
 import { PrivacyScreen } from './privacyScreen';
-import { installAwayGuardShortcut } from './awayGuardShortcut';
+import { installAwayGuardShortcut, type AwayGuardShortcut } from './awayGuardShortcut';
 import { answerLockKey, installAwayGuardLockKeys, type AwayGuardLockKeys } from './awayGuardLockKeys';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
@@ -46,7 +46,7 @@ const LOCK_SCREEN_SETTLE_MS = 1500;
 
 export interface AwayGuardServiceDeps {
   excludedWindows(ids: number[]): void;
-  notifyFailure(reason: AwayGuardFailure, origin?: 'shortcut'): void;
+  notifyFailure(reason: AwayGuardFailure): void;
   enabled(): boolean;
   delaySeconds(): AwayGuardDelaySeconds | null;
   screenLocked(): boolean;
@@ -120,7 +120,7 @@ export async function coverRemoteDesktopExit(): Promise<void> {
 }
 
 let lockKeys: AwayGuardLockKeys | null = null;
-let shortcutNeedsPermission = false;
+let shortcut: AwayGuardShortcut | null = null;
 let holdLockFailure: (() => void) | null = null;
 export async function coverDesktopLockFailure(): Promise<void> {
   const target = controller;
@@ -388,21 +388,17 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     const target = controller;
     if (!target || target.masked || deps.screenLocked()) return;
     if ((await prepareAwayGuardPermission()) !== 'granted') {
-      shortcutNeedsPermission = true;
-      deps.notifyFailure('permission', 'shortcut');
+      deps.notifyFailure('permission');
       return;
     }
-    shortcutNeedsPermission = false;
     try {
       await target.activate();
     } catch (error) {
       log.warn('manual away cover failed', error);
-      const failure = awayGuardFailure(error);
-      shortcutNeedsPermission = failure === 'permission';
-      deps.notifyFailure(failure, 'shortcut');
+      deps.notifyFailure(awayGuardFailure(error));
     }
   };
-  const stopShortcut = installAwayGuardShortcut(coverNow);
+  shortcut = installAwayGuardShortcut(() => supportsAwayGuard() && deps.enabled(), coverNow);
 
   lockKeys = installAwayGuardLockKeys(
     () => process.platform === 'darwin' && supportsAwayGuard() && deps.enabled(),
@@ -428,11 +424,13 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   screen.on('display-added', () => void controller?.displaysChanged());
   const timer = setInterval(() => {
     void controller?.tick();
+    shortcut?.sync();
     lockKeys?.sync();
   }, TICK_MS);
   timer.unref();
   onQuit('away-guard', () => {
-    stopShortcut();
+    shortcut?.stop();
+    shortcut = null;
     lockKeys?.stop();
     lockKeys = null;
     clearInterval(timer);
@@ -454,13 +452,11 @@ export async function readAwayGuardState(
   if (!privacyScreenAvailable())
     return { available: false, enabled: false, delaySeconds: null, permission: 'unknown' };
   const status = knownPermission ?? await readDesktopInputPermission();
-  if (status === 'granted' || status === 'notRequired') shortcutNeedsPermission = false;
   return {
     available: true,
     enabled: settings.enabled,
     permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
     backgroundFailure: settings.enabled ? controller?.backgroundFailure : undefined,
-    shortcutNeedsPermission: shortcutNeedsPermission && status === 'missing',
     delaySeconds: settings.delaySeconds,
     permission:
       status === 'granted' || status === 'notRequired'
@@ -497,6 +493,7 @@ export function registerAwayGuardIpc(settings: {
     settings.writeEnabled(next);
     keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
     void controller?.tick();
+    shortcut?.sync();
     lockKeys?.sync();
     return readAwayGuardState(settings.read(), permission);
   });

@@ -2816,7 +2816,7 @@
       "macRestartNote": "Di macOS, mulai ulang aplikasi agar berlaku.",
       "awayGuard": {
         "label": "Pakai penutup layar alih-alih mengunci",
-        "hint": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan Touch ID atau kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
+        "hint": "Saat kamu pergi, penutup layar menutupi layar dan AI tetap bekerja di belakangnya. Menekan tombol atau mengeklik langsung mengunci komputer.",
         "permission": "Izinkan Cindy di “Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas” agar layar langsung terkunci begitu ada yang menyentuh komputer. Sebelum diizinkan, layar tetap akan mati dan terkunci seperti biasa.",
         "preview": "Coba sekarang",
         "previewStarting": "Membuka penutup layar. Setelah layar tertutup, tekan tombol apa saja untuk menguji penguncian.",
@@ -2830,20 +2830,19 @@
           "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
           "system": "Ikuti sistem"
         },
-        "hintWindows": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan Windows Hello atau kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
-        "hintLinux": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
+        "hintWindows": "Saat kamu pergi, penutup layar menutupi layar dan AI tetap bekerja di belakangnya. Menekan tombol atau mengeklik langsung mengunci komputer.",
+        "hintLinux": "Saat kamu pergi, penutup layar menutupi layar dan AI tetap bekerja di belakangnya. Menekan tombol atau mengeklik langsung mengunci komputer.",
         "permissionMissing": "Layar privasi belum aktif. Cindy butuh izin sistem untuk mengunci Mac saat ada orang menekan tombol atau mengklik.",
         "checkFailed": "Belum bisa memastikan izin Layar privasi di komputer ini.",
         "saveFailed": "Pengaturan Layar privasi gagal disimpan.",
         "shortcut": {
-          "label": "Buka penutup layar dengan pintasan",
-          "hint": "Tekan untuk langsung menutupi semua layar. AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac.",
+          "label": "Pintasan penutup layar",
+          "hint": "Tombol Touch ID dan ⌃⌘Q juga membuka penutup layar terlebih dahulu. Tekan lagi untuk mengunci.",
           "change": "Ubah",
           "set": "Atur pintasan",
-          "lockKeys": "Jika ini aktif, tombol Touch ID dan ⌃⌘Q membuka penutup layar terlebih dahulu. Tekan sekali lagi untuk mengunci.",
-          "lockKeysOn": "“Pakai penutup layar alih-alih mengunci” aktif: tombol Touch ID dan ⌃⌘Q juga membuka penutup layar.",
           "permissionMissing": "Penutup layar memerlukan izin Aksesibilitas.",
-          "grant": "Beri izin"
+          "grant": "Beri izin",
+          "inactive": "Aktif saat “Pakai penutup layar alih-alih mengunci” menyala."
         }
       }
     },
@@ -8175,7 +8174,7 @@
       "allowControl": "Izinkan perangkat dengan akun sama mengendalikan komputer ini",
       "allowControlHint": "Setelah diaktifkan, perangkat lain yang masuk dengan akun yang sama bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
       "keepAwake": "Jaga komputer tetap bangun",
-      "keepAwakeHint": "Saat aktif, komputer ini tidak masuk mode tidur, sehingga Agent dan tugas terjadwal di latar belakang tetap berjalan (layar tetap bisa dimatikan atau dikunci).",
+      "keepAwakeHint": "Komputer ini tidak masuk mode tidur, sehingga Agent dan tugas terjadwal di latar belakang tetap berjalan. Layar tetap bisa mati dan terkunci.",
       "linkStatus": {
         "stopped": "Tidak tersambung",
         "connecting": "Menyambungkan…",
@@ -8349,7 +8348,7 @@
         }
       },
       "remotePowerControl": "Izinkan tidur dan mulai ulang jarak jauh",
-      "remotePowerControlHint": "Nonaktif secara default untuk mencegah gangguan daya yang tidak disengaja. Jika diaktifkan, perangkat lain di akun Anda dapat meminta komputer ini masuk mode tidur atau mulai ulang setelah konfirmasi. Wake-on-LAN tetap berfungsi tanpa mengaktifkan ini.",
+      "remotePowerControlHint": "Perangkat lain di akun Anda dapat membuat komputer ini tidur atau mulai ulang setelah konfirmasi. Wake-on-LAN tidak memerlukan ini.",
       "wol": {
         "wakeButton": "Bangunkan",
         "wakeAria": "Bangunkan {{name}} melalui LAN",

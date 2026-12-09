@@ -33,7 +33,7 @@ export default {
       viewport: { width: 620, height: 640 },
     },
     'privacy-screen': {
-      about: 'Open privacy screen row on macOS 15 with the automatic privacy screen on and Accessibility missing: Touch ID and ⌃⌘Q note plus a grant link',
+      about: 'Open privacy screen row on macOS 15 while the privacy screen switch is off: the shortcut waits for it, with a link to When You’re Away',
     },
   },
   async check(page, ui) {
@@ -67,9 +67,7 @@ export default {
     }
     if (ui.case === 'privacy-screen') {
       const row = page.locator('#settings-shortcut-away-guard');
-      await row.locator('[data-away-guard-note="permission"]').waitFor();
-      await row.locator('[data-away-guard-note="lock-keys"]').waitFor();
-      await row.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.shortcut.grant') }).waitFor();
+      await row.locator('[data-away-guard-note="inactive"]').waitFor();
       await row.getByRole('button', { name: await ui.t('settings.awayFromComputer.title') }).waitFor();
       await row.scrollIntoViewIfNeeded();
       await ui.capture('privacy-screen-row', { locator: row });

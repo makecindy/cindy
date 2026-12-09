@@ -453,7 +453,7 @@ describe('voice input global shortcut registration', () => {
     registerGlobalVoiceInputIpc(mocks.ipcDeps);
     mocks.registerShortcut.mockImplementation((key: string) => !mocks.registeredShortcuts.has(key));
     const activate = vi.fn(async () => {});
-    const dispose = installAwayGuardShortcut(activate);
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
     try {
       const originalCallback = mocks.registeredShortcuts.get('Ctrl+Command+L');
       expect(originalCallback).toBeTypeOf('function');
@@ -479,7 +479,7 @@ describe('voice input global shortcut registration', () => {
     registerGlobalVoiceInputIpc(mocks.ipcDeps);
     mocks.registerShortcut.mockImplementation((key: string) => !mocks.registeredShortcuts.has(key));
     const activate = vi.fn(async () => {});
-    const dispose = installAwayGuardShortcut(activate);
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
     try {
       const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
       const update = mocks.handlers.get('voice-input:settings:update-shortcut');
@@ -511,7 +511,7 @@ describe('voice input global shortcut registration', () => {
     await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, shortcut);
     const originalCallback = mocks.registeredShortcuts.get('Ctrl+Command+L');
     const activate = vi.fn(async () => {});
-    const dispose = installAwayGuardShortcut(activate);
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
     try {
       mocks.updateSettings.mockImplementationOnce(() => { throw new Error('disk full'); });
       await expect(mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, null)).rejects.toThrow('disk full');

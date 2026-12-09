@@ -14,8 +14,16 @@ import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore';
 const log = createLogger('remote-desktop:away-shortcut');
 const ID = 'away-guard';
 
-export function installAwayGuardShortcut(activate: () => Promise<void>): () => void {
-  if (process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1') return () => {};
+export interface AwayGuardShortcut {
+  sync(): void;
+  stop(): void;
+}
+
+export function installAwayGuardShortcut(
+  enabled: () => boolean,
+  activate: () => Promise<void>,
+): AwayGuardShortcut {
+  if (process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1') return { sync: () => {}, stop: () => {} };
   const store = getAppShortcutStore();
   let registered: string | null = null;
   let starting = false;
@@ -29,7 +37,7 @@ export function installAwayGuardShortcut(activate: () => Promise<void>): () => v
     const voiceCombo = voiceShortcut ? voiceInputShortcutToAppShortcutCombo(voiceShortcut) : null;
     const combo = store.getEffectiveMap(voiceCombo ? [voiceCombo] : []).get(ID)?.[0];
     const recording = isAppShortcutRecordingActive();
-    const desired = !recording && combo ? comboToElectronAccelerator(combo, process.platform) : null;
+    const desired = !recording && combo && enabled() ? comboToElectronAccelerator(combo, process.platform) : null;
     if (desired !== null && desired === registered) return;
     if (registered) globalShortcut.unregister(registered);
     registered = null;
@@ -59,16 +67,25 @@ export function installAwayGuardShortcut(activate: () => Promise<void>): () => v
   const unsubscribeVoice = voiceInputDataStore.subscribeShortcut(changed);
   const unsubscribeOwner = onAppSessionCommitted(changed);
   const unsubscribeVoiceRegistration = onVoiceShortcutRegistrationChanged(changed);
+  let wasEnabled = enabled();
   sync();
-  return () => {
-    generation++;
-    unsubscribeOwner();
-    unsubscribeVoiceRegistration();
-    unsubscribeVoice();
-    unsubscribe();
-    unsubscribeRecording();
-    if (registered) globalShortcut.unregister(registered);
-    registered = null;
-    report(false);
+  return {
+    sync: () => {
+      const now = enabled();
+      if (now === wasEnabled) return;
+      wasEnabled = now;
+      sync();
+    },
+    stop: () => {
+      generation++;
+      unsubscribeOwner();
+      unsubscribeVoiceRegistration();
+      unsubscribeVoice();
+      unsubscribe();
+      unsubscribeRecording();
+      if (registered) globalShortcut.unregister(registered);
+      registered = null;
+      report(false);
+    },
   };
 }

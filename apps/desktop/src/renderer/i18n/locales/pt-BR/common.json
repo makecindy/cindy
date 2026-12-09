@@ -2867,7 +2867,7 @@
       "macRestartNote": "No macOS, reinicie o app para aplicar as alterações.",
       "awayGuard": {
         "label": "Usar tela de privacidade em vez de bloquear",
-        "hint": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com Touch ID ou sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
+        "hint": "Quando você sai, uma tela de privacidade cobre o que está na tela e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora.",
         "permission": "Permita o Cindy em Ajustes do Sistema > Privacidade e Segurança > Acessibilidade para que ele bloqueie a tela assim que alguém tocar neste Mac. Até lá, a tela apaga e é bloqueada normalmente.",
         "preview": "Testar agora",
         "previewStarting": "Abrindo a tela de privacidade. Quando a tela estiver coberta, pressione qualquer tecla para testar o bloqueio.",
@@ -2881,20 +2881,19 @@
           "hint": "Tempo sem tocar no teclado ou no mouse antes de mostrar a tela de privacidade. Por padrão, o tempo em que o sistema desliga a tela.",
           "system": "Sistema"
         },
-        "hintWindows": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com o Windows Hello ou sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
-        "hintLinux": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
+        "hintWindows": "Quando você sai, uma tela de privacidade cobre o que está na tela e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora.",
+        "hintLinux": "Quando você sai, uma tela de privacidade cobre o que está na tela e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora.",
         "permissionMissing": "A tela de privacidade está desativada. A Cindy precisa de permissão para bloquear o Mac quando alguém clicar ou pressionar uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões da tela de privacidade neste computador.",
         "saveFailed": "Não foi possível salvar a configuração da tela de privacidade.",
         "shortcut": {
-          "label": "Abrir a tela de privacidade com um atalho",
-          "hint": "Ao pressionar, cobre todas as telas na hora. A IA continua trabalhando; pressionar uma tecla ou clicar bloqueia o Mac.",
+          "label": "Atalho da tela de privacidade",
+          "hint": "O botão Touch ID e ⌃⌘Q também abrem primeiro a tela de privacidade. Pressione de novo para bloquear.",
           "change": "Alterar",
           "set": "Definir atalho",
-          "lockKeys": "Com isso ativado, o botão Touch ID e ⌃⌘Q abrem primeiro a tela de privacidade. Pressione de novo para bloquear.",
-          "lockKeysOn": "“Usar tela de privacidade em vez de bloquear” está ativado: o botão Touch ID e ⌃⌘Q também abrem a tela de privacidade.",
           "permissionMissing": "A tela de privacidade precisa da permissão de Acessibilidade.",
-          "grant": "Permitir acesso"
+          "grant": "Permitir acesso",
+          "inactive": "Funciona enquanto “Usar tela de privacidade em vez de bloquear” estiver ativado."
         }
       }
     },
@@ -8278,7 +8277,7 @@
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
       "allowControlHint": "Quando ativado, outros dispositivos conectados à mesma conta podem controlar esta máquina sem aprovação por conexão. Um indicador visível é exibido durante o controle, e você pode desconectar a qualquer momento.",
       "keepAwake": "Manter computador ativo",
-      "keepAwakeHint": "Quando ativado, esta máquina não entrará em suspensão, para que Agents em segundo plano e tarefas agendadas continuem em execução (você ainda pode desligar o monitor ou bloquear a tela).",
+      "keepAwakeHint": "Este computador não entra em suspensão, para que Agents em segundo plano e tarefas agendadas continuem em execução. A tela ainda pode desligar e bloquear.",
       "linkStatus": {
         "stopped": "Não conectado",
         "connecting": "Conectando…",
@@ -8454,7 +8453,7 @@
         }
       },
       "remotePowerControl": "Permitir suspensão e reinicialização remotas",
-      "remotePowerControlHint": "Desativado por padrão para evitar interrupções acidentais. Quando ativado, outros dispositivos da sua conta podem solicitar a suspensão ou reinicialização deste computador após confirmação. O Wake-on-LAN funciona sem ativar esta opção.",
+      "remotePowerControlHint": "Outros dispositivos da sua conta podem suspender ou reiniciar este computador após confirmação. O Wake-on-LAN não precisa desta opção.",
       "wol": {
         "wakeButton": "Acordar",
         "wakeAria": "Acordar {{name}} pela LAN",

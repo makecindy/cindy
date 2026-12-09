@@ -24,11 +24,13 @@ const away = vi.hoisted(() => ({
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
   shortcut: async () => {},
+  shortcutEnabled: (() => false) as () => boolean,
 }));
 vi.mock('../awayGuardShortcut', () => ({
-  installAwayGuardShortcut: (activate: () => Promise<void>) => {
+  installAwayGuardShortcut: (enabled: () => boolean, activate: () => Promise<void>) => {
+    away.shortcutEnabled = enabled;
     away.shortcut = activate;
-    return () => {};
+    return { sync: () => {}, stop: () => {} };
   },
 }));
 vi.mock('../awayGuardLockKeys', () => ({ installAwayGuardLockKeys: () => ({ sync: () => {}, stop: () => {} }) }));
@@ -732,7 +734,7 @@ it('retries from a held mask click when the native watcher cannot re-arm', async
   expect(retry).toHaveBeenCalledOnce();
 });
 
-it('routes a shortcut refused for access to its row and recovers failure masks after OS unlock, including late lock failures', async () => {
+it('ties the shortcut to the toggle, reports refused access, and recovers failure masks after OS unlock, including late lock failures', async () => {
   vi.useFakeTimers();
   vi.stubGlobal(
     'process',
@@ -763,15 +765,14 @@ it('routes a shortcut refused for access to its row and recovers failure masks a
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
     const event = {} as Electron.IpcMainInvokeEvent;
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
+    expect(away.shortcutEnabled()).toBe(true);
+    enabled = false;
+    expect(away.shortcutEnabled()).toBe(false);
+    enabled = true;
     away.permission.mockResolvedValue('missing');
-    await expect(readState(event)).resolves.toMatchObject({ shortcutNeedsPermission: false });
     await away.shortcut();
-    expect(notifyFailure.mock.calls).toEqual([['permission', 'shortcut']]);
-    await expect(readState(event)).resolves.toMatchObject({ shortcutNeedsPermission: true });
-    away.permission.mockResolvedValue('granted');
-    await expect(readState(event)).resolves.toMatchObject({ shortcutNeedsPermission: false });
-    away.permission.mockResolvedValue('missing');
-    await expect(readState(event)).resolves.toMatchObject({ shortcutNeedsPermission: false });
+    expect(notifyFailure.mock.calls).toEqual([['permission']]);
+    expect(state.windows.filter((window) => !window.destroyed)).toHaveLength(0);
     away.permission.mockResolvedValue('unknown');
     await expect(readState(event)).resolves.toMatchObject({
       permission: 'unknown', permissionAppPath: '/Applications/Cindy Personal.app',

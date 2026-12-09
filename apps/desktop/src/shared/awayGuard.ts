@@ -7,7 +7,6 @@ export interface AwayGuardState {
   permission: 'granted' | 'missing' | 'unknown';
   permissionAppPath?: string;
   backgroundFailure?: AwayGuardFailure;
-  shortcutNeedsPermission?: boolean;
 }
 
 export const AWAY_GUARD_DELAY_OPTIONS = [30, 60, 120, 300] as const;

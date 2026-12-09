@@ -414,28 +414,28 @@ describe('KeyboardShortcutsSection redesign', () => {
       expect(document.getElementById('settings-shortcut-away-guard')?.querySelector('[role="status"]')).toBeNull();
     });
 
-    it('notes the Touch ID and ⌃⌘Q takeover and links back while the automatic privacy screen is on', async () => {
-      installAwayGuard({ enabled: true });
+    it('says the shortcut waits for the privacy screen switch and links to it while off', async () => {
+      installAwayGuard({});
       renderAt(appShortcutSettings['toggle-sidebar']);
-      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.lockKeysOn')).toBeTruthy();
+      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.inactive')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'settings.awayFromComputer.title' }));
       expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.label');
     });
 
-    it('asks for permission and lands on the shortcut row in When You\'re Away', async () => {
-      installAwayGuard({ permission: 'missing' });
+    it('notes the Touch ID and ⌃⌘Q takeover while on', async () => {
+      installAwayGuard({ enabled: true });
       renderAt(appShortcutSettings['toggle-sidebar']);
-      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.permissionMissing')).toBeTruthy();
-      expect(screen.queryByText('settings.windowBehavior.awayGuard.shortcut.lockKeysOn')).toBeNull();
-      fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.grant' }));
-      expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.shortcut.label');
+      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.hint')).toBeTruthy();
+      expect(document.querySelectorAll('[data-away-guard-note]')).toHaveLength(1);
+      expect(document.querySelector('[data-away-guard-note] button')).toBeNull();
     });
 
-    it('shows no notes when the privacy screen is ready and the automatic one is off', async () => {
-      installAwayGuard({});
+    it('asks for permission while on and lands on the switch in When You\'re Away', async () => {
+      installAwayGuard({ enabled: true, permission: 'missing' });
       renderAt(appShortcutSettings['toggle-sidebar']);
-      await waitFor(() => expect(window.electronAPI.windowBehavior.getAwayGuardState).toHaveBeenCalled());
-      expect(document.querySelector('[data-away-guard-note]')).toBeNull();
+      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.permissionMissing')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.grant' }));
+      expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.label');
     });
   });
 
