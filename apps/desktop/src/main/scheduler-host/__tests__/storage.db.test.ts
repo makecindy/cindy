@@ -3514,6 +3514,34 @@ it('rechecks compact legacy bindings after restore, archive and deletion without
   }
 });
 
+it('limits legacy archive binding candidates and aliases to the requested page keys', async () => {
+  const queries: { query: string; params: unknown[] }[] = [];
+  const harness = createStorageHarness(queries);
+  try {
+    await harness.storage.insert(baseSchedule({ id: 'renamed', name: 'New name', workingDir: '/qa' }));
+    enableLegacySessionFallback(harness, 'renamed');
+    const insert = harness.sqlite.prepare(
+      "INSERT INTO sessions (id,title,source,status,workspace_kind,working_dir,created_at,updated_at) VALUES (?,?,'scheduler','archived','project','/qa',1,2)",
+    );
+    for (let i = 0; i < 100; i++) {
+      const id = `prior-${i}`;
+      insert.run(id, i === 0 ? '[Schedule] Old name' : `[Schedule] Unrelated ${i}`);
+      await harness.storage.insertRun({ id: `run-${i}`, scheduleId: 'renamed', sessionId: id, status: 'success', firedAt: i+1 });
+    }
+    queries.length = 0;
+    const row = { id: 'unbound', workspaceKind: 'project' as const, workingDir: '/qa', source: 'scheduler' as const, title: '[Schedule] Old name' };
+    const bindings = await DrizzleScheduleStorage.archivedPageBindings(harness.db, [
+      row, { ...row, id: 'different-dir', workingDir: '/elsewhere' },
+    ]);
+    expect([...bindings]).toEqual([['unbound', { id: 'renamed', name: 'New name' }]]);
+    const legacyQueries = queries.filter(entry => entry.query.includes('order by'));
+    expect(legacyQueries).toHaveLength(3);
+    for (const query of legacyQueries) expect(query.params).toEqual(expect.arrayContaining(['Old name', '/qa', '/elsewhere']));
+  } finally {
+    harness.close();
+  }
+});
+
 it('slims listSidebarIndexRuns({ compact: true }) while preserving active badges, failure notices, and archive-driven cache invalidation', async () => {
   const harness = createStorageHarness();
   try {

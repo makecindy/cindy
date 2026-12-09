@@ -23,7 +23,7 @@ import type {
 } from '@/device-link/mobileMakerTransport';
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import type { MobileModelOption } from './agentCapabilities';
-import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
+import { isCindyAutoModelId, providerCatalogId } from '@cindy/model-providers/provider-identity';
 import { effectiveSourceIdForModel, movedCindyAutoSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { reconcileEffortForModel, type ProviderModelRow } from './providerModelSections';
 import type { RemoteSession } from './types';
@@ -551,6 +551,25 @@ function isNewSessionDefaultForAgent(
   return model.newSessionDefault?.includes(agentKind) === true;
 }
 
+function isFallbackOnlyDefaultProvider(provider: ProviderView | null | undefined): boolean {
+  if (!provider) return false;
+  return provider.auth ? providerCatalogId(provider) === 'xai' : provider.id === 'xai';
+}
+
+function pickPreferredDefaultModelRow(
+  modelRows: readonly ProviderModelRow[],
+  agentKind?: NewSessionAgentKind,
+): ProviderModelRow | undefined {
+  if (modelRows.length === 0) return undefined;
+  const preferredRows = modelRows.filter((row) => !isFallbackOnlyDefaultProvider(row.provider));
+  const pool = preferredRows.length > 0 ? preferredRows : modelRows;
+  if (agentKind) {
+    const marked = pool.find((row) => isNewSessionDefaultForAgent(row.model, agentKind));
+    if (marked) return marked;
+  }
+  return pool[0];
+}
+
 function pickRegionalNewSessionDefault<T extends NewSessionDefaultModel>(
   models: readonly T[],
   agentKind: NewSessionAgentKind,
@@ -620,7 +639,7 @@ export function resolveRecentModelAndProvider(
     );
     if (defaultSourceId) return { model: recent.model, providerId: defaultSourceId };
   }
-  const top = modelRows[0];
+  const top = pickPreferredDefaultModelRow(modelRows);
   if (top) return { model: top.model.id, providerId: top.provider.id };
   return { model: '', providerId: null };
 }
@@ -823,8 +842,7 @@ export function pickAgentDefaultRuntime(args: {
       args.visibilityOverrides,
     ));
   } else if (catalogReady && modelRows[0]) {
-    const chosenRow = modelRows.find((row) => isNewSessionDefaultForAgent(row.model, agentKind))
-      ?? modelRows[0];
+    const chosenRow = pickPreferredDefaultModelRow(modelRows, agentKind)!;
     model = chosenRow.model.id;
     providerId = chosenRow.provider.id;
   } else if (args.flatModels?.length) {
@@ -954,10 +972,7 @@ export function resolveNewSessionAutoDefault(input: {
     };
   }
   if (!catalogReady && !providersUnsupported) return null;
-  const providerRow = modelRows.length > 0
-    ? modelRows.find((row) => isNewSessionDefaultForAgent(row.model, rowsAgentKind))
-      ?? modelRows[0]
-    : undefined;
+  const providerRow = pickPreferredDefaultModelRow(modelRows, rowsAgentKind);
   const flatDefault = providerRow
     ? undefined
     : providersUnsupported ? pickRegionalNewSessionDefault(availableModels, rowsAgentKind) : undefined;
