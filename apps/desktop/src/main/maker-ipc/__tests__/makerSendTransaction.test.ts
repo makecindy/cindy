@@ -6503,7 +6503,8 @@ describe('session-agent-switch handoff injection', () => {
     },
   );
 
-  it('recovers the original failed input by picking its source and dispatches a verified target once', async () => {
+  it.each(['local', 'owner'] as const)('recovers the original failed input after selection from %s and dispatches a verified target once', async origin => {
+    const { runDeviceLinkInvokeContext } = await import('../../device-link/invoke-context');
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -6547,6 +6548,7 @@ describe('session-agent-switch handoff injection', () => {
         closeSession: vi.fn(async () => { live = undefined; }),
       },
       agentSwitchPending: pending, agentSwitchDeps: {}, log,
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
       assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
@@ -6566,9 +6568,14 @@ describe('session-agent-switch handoff injection', () => {
       selectSameAgentModel: createSelectSameAgentModel({ applySessionRuntimeSelection: (id, model, provider, selection, options) =>
         selector(id, model, provider, undefined, selection, options) }),
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
-    const pick = (model: string, providerId: string) => performSessionAgentSwitch(switchDeps, {
-      sessionId: id, model, providerId, targetAgentKind: 'pi', effort: 'high', fastMode: false,
-    });
+    const pick = (model: string, providerId: string) => {
+      const select = () => performSessionAgentSwitch(switchDeps, {
+        sessionId: id, model, providerId, targetAgentKind: 'pi', effort: 'high', fastMode: false,
+      });
+      return origin === 'owner'
+        ? runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'maker:switch-agent' }, select)
+        : select();
+    };
     const { deps } = createDeps({
       getSession: () => live,
       bootstrapSession: vi.fn(async () => {
@@ -6586,6 +6593,7 @@ describe('session-agent-switch handoff injection', () => {
     setSessionProvider(id, row.providerId);
     try {
       await pick('next', 'target');
+      expect(pending.get(id)?.deviceLinkModelSelectionOrigin).toBe(origin === 'owner' ? 'owner' : undefined);
       await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
       const previewsAfterFirstFailure = runtime.previewModelSwitch.mock.calls.length;
       await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');

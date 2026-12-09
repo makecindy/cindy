@@ -114,6 +114,7 @@ export function useProviderAccountUsage(
   const kimi = isKimiCodingProviderView(provider, agent);
   const opencodeGo = isOpenCodeGoProviderView(provider, agent);
   const commandCode = isCommandCodeProviderView(provider, agent);
+  const deepSeek = hasDeepSeekOfficialRouteView(provider);
   const qianfan = !deviceId && !reader && isQianfanPersonalProviderView(provider, agent);
   const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || isBailianCodingProviderView(provider, agent));
   const structuredQuota = kimi || opencodeGo;
@@ -125,7 +126,7 @@ export function useProviderAccountUsage(
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (copilot || structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -158,7 +159,7 @@ export function useProviderAccountUsage(
   const load = useCallback(
     async (forceRefresh: boolean, scheduling?: { background?: boolean }): Promise<void> => {
       if (!supported || !provider?.id || !isDataOwnerGenerationCurrent(owner)) return;
-      if (live && !forceRefresh && lifecycle.pending > 0) return;
+      if (!forceRefresh && lifecycle.pending > 0 && (live || (deepSeek && scheduling?.background))) return;
       if (forceRefresh) lifecycle.liveRefreshes.clear();
       const id = ++requestId.current;
       lifecycle.pending++;
@@ -214,7 +215,9 @@ export function useProviderAccountUsage(
             result:
               previous.identity === identity && previous.result?.status === 'ready'
                 ? { ...previous.result, stale: true, error: 'unknown' }
-                : { status: 'unavailable', error: 'unknown' },
+                : previous.identity === identity && previous.result?.status === 'unavailable' && previous.result.usageKind
+                  ? { status: 'unavailable', error: 'unknown', usageKind: previous.result.usageKind, dashboardUrl: previous.result.dashboardUrl }
+                  : { status: 'unavailable', error: 'unknown' },
             busy: false,
           }));
       } finally {
@@ -225,7 +228,7 @@ export function useProviderAccountUsage(
         }
       }
     },
-    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, live, lifecycle, reader, fallbackAgents],
+    [provider?.id, agent, identity, queryIdentity, supported, deviceId, owner, opencodeGo, deepSeek, live, lifecycle, reader, fallbackAgents],
   );
 
   useEffect(() => {

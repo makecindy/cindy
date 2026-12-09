@@ -1,4 +1,5 @@
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
+import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
@@ -7980,6 +7981,46 @@ describe('AgentInputCoordinator send transaction', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps a late startup refusal on its moved task and dispatches its continuation once after a source change', async () => {
+    const h = createHarness();
+    const refusal = deferred<AgentInputSendResult>();
+    h.sendToAgent.mockImplementationOnce(() => refusal.promise);
+    const continuation = (id: string) => {
+      const item = makeItem(`task-move-continue:${id}`, UI_ACTION_TRIGGER_PREFIX + 'Continue the moved task', {
+        agentOmitsTriggerPrefix: true,
+      });
+      item.createOpts.agentKind = 'pi';
+      item.createOpts.providerId = null;
+      return item;
+    };
+    const waiting = continuation('waiting');
+    const ready = continuation('ready');
+    h.coordinator.enqueue('waiting', waiting);
+    await flush();
+    h.coordinator.enqueue('ready', ready);
+    await flush();
+    expect(h.onDispatchedUserTurn.mock.calls.map(([id]) => id)).toEqual(['ready']);
+    refusal.resolve(hostSendFailure('LAZY_CREATE_FAILED', 'pi not authenticated: cindy_gateway_key_unavailable'));
+    await flush();
+    expect(h.coordinator.getProjection('waiting')).toMatchObject({
+      pendingQueue: [{ clientId: waiting.clientId }],
+      recovery: { kind: 'queue-head', clientId: waiting.clientId },
+      error: 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable',
+    });
+    expect(h.coordinator.getProjection('ready').error).toBeNull();
+    h.setRunning(false);
+    h.coordinator.refreshQueuedRoute('waiting', { model: waiting.model, providerId: 'connected-source' });
+    await Promise.all([
+      h.coordinator.retryLastError('waiting', waiting.clientId),
+      h.coordinator.retryLastError('waiting', waiting.clientId),
+    ]);
+    await flush();
+    expect(h.sendToAgent.mock.calls[2]?.[2]).toMatchObject({ providerId: 'connected-source' });
+    expect(h.onDispatchedUserTurn.mock.calls.map(([id, item]) => [id, item.clientId]))
+      .toEqual([['ready', ready.clientId], ['waiting', waiting.clientId]]);
+    expect(h.coordinator.getProjection('waiting').pendingQueue).toEqual([]);
   });
 
   it('retries the failed subscription queue head once before the next assignment', async () => {
@@ -16904,7 +16945,7 @@ describe('Bot subscription startup admission', () => {
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string | Error; failingSources?: number; byokRelay?: boolean }) {
+    routed?: { failure: string | Error; failingSources?: number; byokRelay?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void> }) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
@@ -16950,6 +16991,8 @@ describe('Bot subscription startup admission', () => {
       readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/repo',
       readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-5-5' }),
       withRehydrateCloseSuppressed: async (_id, fn) => fn(), bootstrapSession: bootstrap,
+      restoreArchivedSessionForSend: routed?.restoreBeforeSend,
+      beforeProviderStart: routed?.beforeProviderStart,
       markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {},
       prepareSendUserMessage: async (_id, message) => message as string,
       createDbMessage: async (id, row) => { await mocks.createMessage(id, row); },
@@ -17002,6 +17045,80 @@ describe('Bot subscription startup admission', () => {
     return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction,
       setAvailable: () => { backup = true; } };
   }
+
+  it.each(['recover', 'exhaust', 'stop', 'withdraw', 'switch', 'edit', 'remote', 'unknown-exit', 'cleanup-pending', 'switch-during-preparation', 'switch-before-provider', 'send-after-edit', 'send-after-edited-wait'] as const)(
+    'restores the original local ACP shared-service startup input: %s', async mode => {
+      vi.useFakeTimers();
+      try {
+        const cause = new AcpConnectionClosedError({
+          reason: 'peer-exited', detail: 'exit 3', ...(mode === 'unknown-exit' ? {} : { startupFailure: 'shared-service-timeout' }),
+        });
+        const failure = mode === 'cleanup-pending'
+          ? new AgentStartupCleanupPendingError(cause.message, { cause, whenStopped: Promise.resolve() })
+          : new AgentStartupStoppedError(cause);
+        const entered = deferred<void>(), release = deferred<void>();
+        const waitForSwitch = async () => { entered.resolve(); await release.promise; };
+        const h = startupHarness(false, false, false, false, {
+          failure, byokRelay: true, failingSources: mode === 'exhaust' ? 2 : 1,
+          restoreBeforeSend: mode === 'switch-during-preparation' ? vi.fn(waitForSwitch).mockResolvedValueOnce(undefined) : undefined,
+          beforeProviderStart: mode === 'switch-before-provider' ? waitForSwitch : undefined,
+        });
+        h.item.fromDeviceLinkClient = true;
+        if (mode === 'remote') h.item.createOpts.agentDeviceId = 'peer-device';
+        h.coordinator.enqueue(h.sid, h.item);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.coordinator.getProjection(h.sid).pendingQueue.map(i => i.clientId)).toEqual([h.item.clientId]);
+        expect(h.session.send).not.toHaveBeenCalled();
+        if (mode === 'stop') h.coordinator.stop(h.sid, { keepQueue: true, pauseQueue: true });
+        if (mode === 'withdraw') h.coordinator.remove(h.sid, h.item.clientId);
+        if (mode === 'switch') recordUserSessionRuntimeMutation(h.sid);
+        if (mode === 'edit') h.coordinator.setInteractionLock(h.sid, 'editing', true);
+        if (mode === 'send-after-edit' || mode === 'send-after-edited-wait') {
+          h.coordinator.updateText(h.sid, h.item.clientId, 'edited original');
+          if (mode === 'send-after-edited-wait') await vi.advanceTimersByTimeAsync(2_000);
+          expect(h.session.send).not.toHaveBeenCalled();
+          h.coordinator.enqueue(h.sid, makeItem('next', 'next message'));
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(h.onAcceptedQueuedMessage.mock.calls.map(([, item]) => item.clientId)).toEqual(['next']);
+          expect(h.session.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: 'next message' }), expect.anything());
+          return;
+        }
+        if (mode === 'recover') h.coordinator.enqueue(h.sid, makeItem('next', 'next message'));
+        await vi.advanceTimersByTimeAsync(20_000);
+        if (mode === 'switch-during-preparation' || mode === 'switch-before-provider') {
+          await entered.promise;
+          recordUserSessionRuntimeMutation(h.sid);
+          release.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(h.onAcceptedQueuedMessage).not.toHaveBeenCalled();
+          expect(mocks.createMessage).not.toHaveBeenCalled();
+          expect(h.coordinator.getProjection(h.sid)).toMatchObject({ recovery: { kind: 'queue-head', clientId: h.item.clientId } });
+          await h.coordinator.retryLastError(h.sid, h.item.clientId);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(h.onAcceptedQueuedMessage.mock.calls.map(([, item]) => item.clientId)).toEqual([h.item.clientId]);
+          return;
+        }
+        if (mode === 'exhaust') {
+          expect(h.bootstrap).toHaveBeenCalledTimes(2);
+          expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+            recovery: { kind: 'queue-head', clientId: h.item.clientId }, errorRetryText: h.item.text,
+          });
+          await h.coordinator.retryLastError(h.sid, h.item.clientId);
+          await vi.advanceTimersByTimeAsync(0);
+        } else if (mode !== 'recover') {
+          expect(h.bootstrap).toHaveBeenCalledTimes(1);
+          expect(h.session.send).not.toHaveBeenCalled();
+          return;
+        }
+        expect(h.session.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: h.item.text }), expect.anything());
+        expect(h.onAcceptedQueuedMessage.mock.calls.map(([, item]) => item.clientId)).toEqual([h.item.clientId]);
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        expect(h.coordinator.getProjection(h.sid).pendingQueue.map(i => i.clientId)).toEqual(mode === 'recover' ? ['next'] : []);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([false, true])('publishes terminal BYOK relay startup revocation (rehydrate=%s)', async rehydrate => {
     const cause = new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked' });

@@ -44,7 +44,6 @@ interface OrcaMcpPorts {
   persistUserMessage(id: string, message: { clientId: string; content: string }): Promise<void>;
   wireSession: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['wireSession'];
   forwardRemoteWorkerTool?: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['forwardRemoteWorkerTool'];
-  broadcastWorkerChanged(id: string): void;
 }
 
 const log = createMakerLogger('host-orca-mcp');
@@ -127,7 +126,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     updateWorker: params => fromLead(params.callerLeadSessionId, () => team.updateWorker(params)),
     endTeam: ({ leadSessionId }) => fromLead(leadSessionId, async () => {
       const result = await orca.endTeam(leadSessionId);
-      ports.broadcastWorkerChanged(leadSessionId);
+      orca.publishWorkerChanged(leadSessionId);
       return result;
     }),
     setWorkerRuntime: ({ callerLeadSessionId, workerId, expectedGeneration, patch }) =>
@@ -313,7 +312,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       getWorkerLink: store.getWorkerLink,
       updateWorkerStatus: store.updateWorkerStatus,
       markKnownOrcaWorkerSession,
-      broadcastOrcaWorkerChanged: ports.broadcastWorkerChanged,
+      broadcastOrcaWorkerChanged: orca.publishWorkerChanged,
       logger: log,
     }),
     captureLocalWorkerReport: team.captureLocalWorkerReport,

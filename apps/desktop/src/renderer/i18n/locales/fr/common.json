@@ -114,6 +114,9 @@
     },
     "openDashboard": "Ouvrir le tableau de bord de consommation DeepSeek",
     "deepSeek": {
+      "refresh": "Actualiser le solde",
+      "lastSuccessfulRead": "Dernière consultation réussie : {{time}}",
+      "refreshFailed": "L’actualisation a échoué. Le solde précédent reste affiché.",
       "balanceLine": "Solde {{total}} (rechargé {{toppedUp}} / offert {{granted}})",
       "chipBalance": "Solde {{balance}}",
       "unavailable": "Ce compte DeepSeek ne peut actuellement pas être débité. Ouvrez le tableau de bord de consommation pour vérifier le compte."
@@ -3510,7 +3513,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Selon l'heure locale ({{timeZone}}). Appliqué uniquement sur cette plage en cas d'inactivité et sans tâche en cours.",
       "autoUpdateWindowAnytime": "À tout moment d'inactivité",
       "autoUpdateWindowDailyRange": "Tous les jours {{range}}",
-      "autoUpdateWindowSavedToast": "Plage de mise à jour automatique enregistrée"
+      "autoUpdateWindowSavedToast": "Plage de mise à jour automatique enregistrée",
+      "scheduledRelaunchConfirm": "Activer",
+      "scheduledRelaunchLabel": "Forcer l’installation des mises à jour à heure fixe",
+      "scheduledRelaunchDescription": "À l’heure définie, si une mise à jour a été téléchargée, {{appName}} redémarre pour l’installer après un préavis d’1 minute, sans attendre que l’ordinateur soit inactif ni que les tâches se terminent.",
+      "scheduledRelaunchEnabledToast": "Installation forcée planifiée activée",
+      "scheduledRelaunchDisabledToast": "Installation forcée planifiée désactivée",
+      "scheduledRelaunchConfirmTitle": "Forcer l’installation des mises à jour à heure fixe ?",
+      "scheduledRelaunchConfirmDescription": "À l’heure définie (chaque jour à {{time}} par défaut, modifiable), si une mise à jour a été téléchargée, {{appName}} redémarrera pour l’installer après un préavis d’1 minute, même si vous utilisez l’ordinateur ou que des tâches sont en cours. Le préavis permet d’ignorer ce jour-là. Les tâches en cours reprennent automatiquement après le redémarrage, mais les commandes en arrière-plan et les contenus en cours de génération seront interrompus. Cette option ne peut être désactivée que dans les réglages de cet ordinateur.",
+      "scheduledRelaunchTimeLabel": "Heure d’installation",
+      "scheduledRelaunchTimeSavedToast": "Heure d’installation enregistrée",
+      "scheduledRelaunchDaysLabel": "Répéter",
+      "scheduledRelaunchDaysDescription": "Choisissez au moins un jour.",
+      "scheduledRelaunchDaysSavedToast": "Jours de répétition enregistrés",
+      "scheduledRelaunchTimeDescription": "Utilise l’heure locale. Choisissez au moins un jour. Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le prochain jour choisi.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Utilise l’heure locale ({{timeZone}}). Choisissez au moins un jour. Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le prochain jour choisi."
     },
     "apiKey": {
       "showKey": "Afficher la clé",
@@ -6095,7 +6112,11 @@
         "userScope": "À votre sujet",
         "userScopeNote": "S'applique à tous les projets",
         "deleteConfirm": "Cindy ne fera plus référence à « {{title}} ».",
-        "changed": "Cindy vient de mettre à jour cette mémoire"
+        "changed": "Cindy vient de mettre à jour cette mémoire",
+        "openInSettings": "Ouvrir dans Souvenirs enregistrés",
+        "missing": "Ce souvenir a été supprimé ou n’existe plus.",
+        "remoteUnsupported": "Cindy sur cet ordinateur ne prend pas encore en charge l’affichage à distance des souvenirs enregistrés. Mettez-le à jour pour les consulter et les modifier ici.",
+        "remoteScopeNote": "Enregistré sur un autre ordinateur"
       },
       "maker": {
         "label": "Cindy",
@@ -6498,6 +6519,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "L’indexation sémantique des conversations est indisponible dans ce mode. Votre préférence est conservée.",
         "label": "Activer l'indexation sémantique des conversations",
         "description": "Les nouveaux messages et les requêtes de recherche sémantique sont envoyés au modèle vectoriel (voyage-4) pour créer des vecteurs. Les vecteurs des messages sont stockés dans un index local. Seuls les messages créés après l'activation de ce paramètre sont indexés ; l'historique des conversations existant n'est pas indexé rétroactivement."
       },
@@ -11639,6 +11661,8 @@
       "cleanedToast": "{{count}} worktree(s) nettoyé(s), ~{{size}} libérés",
       "nothingCleanedToast": "Aucun worktree sûr à nettoyer",
       "cleanFailed": "Échec du nettoyage des worktrees",
+      "cleanFailedFileLocked": "Impossible de nettoyer le worktree : des fichiers sont utilisés par une autre application. Fermez-la et réessayez.",
+      "cleanFailedBusy": "Ce worktree est déjà en cours de nettoyage en arrière-plan. Réessayez dans un instant.",
       "policySaveFailed": "Impossible d’enregistrer le réglage de nettoyage automatique"
     }
   },
@@ -12505,6 +12529,7 @@
         "hook-generation": "Scripts d’automatisation",
         "automation-verification": "Vérification des imports",
         "plugin-text": "Texte des plugins",
+        "decisions": "Modèles de décision",
         "voice-dialogue": "Conversations vocales",
         "voice-exit": "Décisions de fin d’appel",
         "voice-refinement": "Amélioration du texte vocal",
@@ -13417,6 +13442,12 @@
       "enableDescription": "Une fois une mise à jour téléchargée, {{appName}} redémarre pour l'installer dès que cet ordinateur est inactif depuis 10 minutes et qu'aucune tâche n'est en cours.",
       "disableDescription": "Les mises à jour téléchargées attendront que vous redémarriez manuellement.",
       "settingsHint": "Vous pouvez modifier ce choix à tout moment dans Paramètres → À propos."
+    },
+    "scheduledRelaunch": {
+      "title": "Redémarrage pour installer la mise à jour",
+      "message": "{{appName}} va redémarrer dans 1 minute pour installer une mise à jour. Les tâches en cours reprennent automatiquement après le redémarrage.",
+      "restartNow": "Redémarrer maintenant",
+      "skipToday": "Ignorer aujourd’hui"
     }
   },
   "sidebar": {
@@ -14144,7 +14175,15 @@
         "placeholderQueueRunning": "Ce que vous dites est transmis à {{name}}, qui a la parole…",
         "tooManyAttachments": "Trop de pièces jointes. La limite est de {{max}} par message.",
         "attachmentsFailed": "Pièces jointes non envoyées. Vérifiez que les fichiers existent toujours, ou retirez-les et réessayez.",
-        "folderNotSupported": "Impossible de joindre des dossiers. Choisissez plutôt les fichiers qu'ils contiennent."
+        "folderNotSupported": "Impossible de joindre des dossiers. Choisissez plutôt les fichiers qu'ils contiennent.",
+        "topicPlaceholder": "Lancer un nouveau sujet…",
+        "topicTitlePlaceholder": "Titre du sujet (facultatif)",
+        "topicTitleLabel": "Titre du sujet",
+        "addTopicTitle": "Ajouter un titre de sujet",
+        "removeTopicTitle": "Retirer le titre du sujet",
+        "topicPostManagersOnly": "Seuls le propriétaire et les administrateurs peuvent lancer un nouveau sujet. Ouvrez un sujet existant pour participer.",
+        "newTopic": "Nouveau sujet",
+        "closeNewTopic": "Fermer la zone de saisie"
       },
       "outbox": {
         "sending": "Envoi…",
@@ -14183,7 +14222,11 @@
         "planDone_other": "Les {{count}} étapes sont terminées",
         "planDoneGeneric": "Répartition du travail terminée",
         "endTalk": "Terminer",
-        "planDone_many": "Les {{count}} étapes sont terminées"
+        "planDone_many": "Les {{count}} étapes sont terminées",
+        "deleteMessage": "Supprimer",
+        "deleteMessageTitle": "Supprimer ce message ?",
+        "deleteMessageHint": "Ce message sera retiré pour tous les membres du groupe.",
+        "deleteMessageFailed": "Impossible de supprimer le message."
       },
       "notice": {
         "memberJoined": "{{name}} a rejoint le groupe",
@@ -14313,7 +14356,11 @@
         "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter.",
         "allBotsMentionDisabled": "Le propriétaire du groupe n’a pas encore activé @Tous les amis.",
         "allHumansMentionForbidden": "Seuls le propriétaire du groupe et les administrateurs peuvent utiliser @tous.",
-        "turnAlreadyStarted": "Cet ami a déjà commencé et ne peut plus être ignoré"
+        "turnAlreadyStarted": "Cet ami a déjà commencé et ne peut plus être ignoré",
+        "topicPostForbidden": "Seuls le propriétaire et les administrateurs peuvent créer de nouveaux sujets.",
+        "threadShareForbidden": "En mode sujet, les réponses ne peuvent pas être partagées dans le fil principal.",
+        "topicRootDeleted": "Ce sujet a été supprimé. Les nouvelles réponses sont désactivées.",
+        "messageDeleteForbidden": "Vous ne pouvez pas supprimer ce message."
       },
       "organizer": "Organisateur",
       "plan": {
@@ -14792,7 +14839,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Mode sujet",
+          "topicMode": "Mode sujet",
+          "topicModeHint": "Chaque publication principale crée un sujet et les réponses restent à l’intérieur. Le propriétaire et les administrateurs peuvent changer de mode à tout moment.",
+          "topicModeSwitchTitle": "Passer en mode sujet ?",
+          "topicModeSwitchHint": "Pour éviter trop de réponses automatiques dans les grands groupes, les réponses sans @mention passeront à « Uniquement si @mentionné ». Modifiable à tout moment.",
+          "topicModeSwitchConfirm": "Passer en mode sujet",
+          "topicPostPermission": "Qui peut lancer de nouveaux sujets",
+          "topicPostPermissionAll": "Tous les membres",
+          "topicPostPermissionManagers": "Propriétaire et administrateurs uniquement",
+          "topicPostPermissionAllHint": "Tous les membres du groupe peuvent lancer de nouveaux sujets.",
+          "topicPostPermissionManagersHint": "Seuls le propriétaire et les administrateurs peuvent lancer de nouveaux sujets ; les autres membres peuvent répondre dans les sujets existants.",
+          "replyModeTopicAllNote": "En mode sujet, les réponses automatiques sans @mention s’appliquent uniquement aux nouveaux sujets ; dans un sujet, une @mention ou citation reste nécessaire."
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
@@ -14804,6 +14863,8 @@
         "hide": "Retirer de ma liste",
         "hiddenGroups": "Discussions de groupe masquées",
         "hiddenGroupsEmpty": "Aucune discussion de groupe masquée",
+        "checkingRestore": "La discussion de groupe a peut-être déjà été restaurée. Vérification de la liste en cours…",
+        "restoreUnverified": "Impossible de vérifier si la discussion de groupe a été restaurée. Réessayez pour actualiser la liste.",
         "unhide": "Afficher",
         "hideNote": "Retire cette conversation de votre liste sur tous vos appareils. Cela ne modifie pas l'appartenance au groupe, ne supprime pas l'historique, n'arrête pas le travail en cours et n'affecte pas les autres membres.",
         "leave": "Quitter le groupe",
@@ -14836,6 +14897,11 @@
         "many_other": "{{count}} réponses échouées",
         "inlineMany": "{{names}} et {{count}} compagnons n’ont pas pu répondre",
         "dismissAll": "Tout effacer"
+      },
+      "topicCard": {
+        "replyTopic": "Répondre au sujet",
+        "expand": "Déplier",
+        "collapse": "Replier"
       }
     },
     "joined": {
@@ -15641,6 +15707,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Les fils de discussion des conversations privées avec des amis sont indisponibles en mode client.",
       "newReply": "Nouvelle réponse",
       "you": "Vous",
       "rootNotLoaded": "Le message d'origine ne figure pas dans l'historique chargé",
@@ -16251,6 +16318,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Une tâche dans une discussion de groupe nécessite votre autorisation. La carte d'autorisation n'est pas publiée dans le groupe : confirmez ici.",
+          "dispatchFailed": "Impossible de démarrer l’Agent ({{reason}}). Renvoyez le message. Si le problème persiste, ouvrez la tâche dans Cindy pour consulter l’erreur.",
           "agentStartFailed": "❌ Impossible de démarrer l'Agent : {{reason}}",
           "personalBotLabel": "bot personnel {{channel}}",
           "error": "❌ Erreur : {{message}}"
@@ -16318,7 +16386,9 @@
           "telegramOfficialBot": "bot officiel Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "Le répertoire de cette tâche n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez son répertoire comme projet dans la barre latérale, puis renvoyez-le."
+          "dirUnmapped": "Le répertoire de cette tâche n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez son répertoire comme projet dans la barre latérale, puis renvoyez-le.",
+          "preparingWorktree": "Préparation du worktree…",
+          "preparingWorktreeProgress": "Préparation du worktree ({{percent}} %)…"
         }
       },
       "wecom": {
@@ -18784,6 +18854,7 @@
       "failures": {
         "gone": "La branche de restauration n'existe plus : la restauration est donc impossible dans l'application",
         "noWorktree": "Cette session n'a aucun worktree restaurable",
+        "referencesUnverified": "Impossible de vérifier si une autre tâche utilise encore ce worktree",
         "gitError": "Git n'a pas pu recréer ce worktree",
         "unknown": "Erreur inconnue"
       },
@@ -20763,15 +20834,15 @@
         "removedArchived": "Tâches à déplacer vers les archives : {{count}}.",
         "removeAndArchive": "Retirer le projet et archiver les tâches",
         "removeKeepFiles": "L’épinglage, le nom personnalisé et l’icône du projet seront effacés. Les fichiers et dossiers seront conservés.",
-        "showFiles": "Afficher les fichiers de la tâche dans la barre latérale",
+        "showFiles": "Afficher les fichiers de la tâche",
         "archivedAll": "Archiver toutes les tâches",
         "unarchiveAll": "Restaurer toutes les tâches",
-        "openInFinder": "Ouvrir le dossier du projet dans le Finder",
-        "openInExplorer": "Ouvrir le dossier du projet dans l’Explorateur de fichiers",
-        "openInFileManager": "Ouvrir le dossier du projet dans le gestionnaire de fichiers",
+        "openInFinder": "Ouvrir dans le Finder",
+        "openInExplorer": "Ouvrir dans l’Explorateur de fichiers",
+        "openInFileManager": "Ouvrir dans le gestionnaire de fichiers",
         "newInDirectory": "Nouvelle session dans ce répertoire",
         "copyDeepLink": "Copier le lien du projet",
-        "search": "Rechercher des sessions dans ce projet"
+        "search": "Rechercher des sessions"
       },
       "deepLink": {
         "copied": "Lien copié",
@@ -21512,6 +21583,102 @@
         "help": "Choisissez tous les mots-clés et séparez-les par des espaces pour les exiger dans un même message. “Expression exacte” recherche du texte consécutif. Les titres sont comparés séparément.",
         "partial": "Les résultats peuvent être incomplets. Précisez les mots-clés ou limitez la recherche à un projet."
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "Voir l’espace disque des worktrees",
+      "currentSummary": "Actuel {{name}} occupe {{size}}",
+      "repoCountSummary": "{{count}} worktrees au total",
+      "openDir": "Ouvrir le dossier",
+      "tabInUse": "En cours ({{count}})",
+      "tabReclaimable": "Nettoyables ({{count}})",
+      "currentBadge": "Actuel",
+      "cleanOne": "Nettoyer",
+      "emptyReclaimable": "Aucun worktree inactif à nettoyer",
+      "emptyInUse": "Aucun worktree actif",
+      "archiveRelease": "Archiver et nettoyer le worktree",
+      "cleanedDone": "{{count}} worktree(s) nettoyé(s), {{size}} libérés",
+      "archivedDone": "Archivé et libération de {{size}} planifiée (discussion conservée)",
+      "reasonMerged": "Fusionné",
+      "reasonPushed": "Poussé",
+      "reasonClean": "Archivé",
+      "reasonResidual": "Nettoyage en attente",
+      "daysAgo": "il y a {{days}} j",
+      "inactiveDays": "Inactif {{days}} j",
+      "activeRecently": "Aujourd’hui",
+      "statusRunning": "En cours d'exécution",
+      "lockRunning": "Protégé pendant qu'une tâche est en cours d'exécution",
+      "lockDirty": "Protégé : {{count}} modification(s) non enregistrées",
+      "lockUnpushed": "Protégé : {{count}} commit(s) locaux non envoyés",
+      "lockLocked": "Worktree verrouillé, ignoré",
+      "lockKeep": "Marqué à conserver, ignoré",
+      "lockUnmanaged": "Worktree externe, protégé",
+      "lockUnavailable": "État illisible, protégé",
+      "autoCleanPrefix": "Nettoyer après",
+      "autoCleanSuffix": "d’inactivité",
+      "infoAria": "Détails sur l’espace et le nettoyage",
+      "infoMultibox": "Compatible avec git multibox (utilise multibox remove). Les caches partagés sont estimés ; seuls les worktrees inactifs fusionnés ou poussés sans modification sont supprimés.",
+      "infoGit": "Supprime uniquement les worktrees inactifs fusionnés ou poussés sans modification locale. Les tâches actives restent protégées.",
+      "infoMacOsNote": "Sous macOS APFS, les tailles sont des estimations maximales liées aux blocs partagés.",
+      "loadingTip": "Analyse de l’espace worktree…",
+      "diskLowSummary": "Espace libre : {{free}} ({{percent}} %)",
+      "shortDirty": "{{count}} modification(s) non enregistrées",
+      "shortUnpushed": "{{count}} commit(s) locaux non envoyés",
+      "shortLocked": "Verrouillé",
+      "shortKeep": "Conservé",
+      "shortUnmanaged": "Worktree externe",
+      "shortUnavailable": "État illisible",
+      "confirmUnpushedSingle": "{{name}} contient des commits locaux non envoyés (sans risque si le code est déjà fusionné). Une sauvegarde de récupération est enregistrée avant suppression.",
+      "confirmUnpushedBatch": "Ces {{count}} anciennes copies n’ont ni tâche en cours d'exécution ni fichier modifié, seulement des commits locaux non envoyés (courant après une fusion). Une sauvegarde est enregistrée avant de libérer {{size}}.",
+      "confirmUnpushedAction": "Nettoyer quand même",
+      "tipCurrent": "Worktree actuel : {{size}}",
+      "tipProjectTotal": "Worktrees utilisés : {{size}} ({{count}})",
+      "tipReclaimable": "Nettoyable : {{size}} ({{count}})",
+      "tipDiskLow": "Espace libre : {{free}} ({{percent}} %)",
+      "riskLinkedTask": "Lié à la tâche {{title}}",
+      "lockClickForceHint": "Cliquer pour forcer la suppression",
+      "forceConfirmTitle": "Forcer la suppression · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}. Ce dossier sera supprimé (une sauvegarde de récupération sera tentée avant ; les branches locales sont conservées).",
+      "forceConfirmWarningNote": "{{reasons}}. Ce dossier sera supprimé définitivement.",
+      "forceDeleteAction": "Forcer la suppression",
+      "runningBlockedNotice": "{{name}} est en cours d'exécution. Arrêtez la tâche avant de supprimer le dossier.",
+      "cleanUnpushedTip": "Nettoyer (confirmation requise)",
+      "confirmUnpushedTitleSingle": "Nettoyer le worktree · {{name}}",
+      "confirmUnpushedTitleBatch": "Nettoyer {{count}} anciennes copies",
+      "runningBlockedTitle": "Tâche en cours d'exécution",
+      "jumpSessionTip": "Cliquer pour ouvrir cette tâche",
+      "jumpSessionTitle": "Ouvrir la tâche · {{title}}",
+      "jumpSessionDesc": "Basculer vers la tâche {{title}} associée à ce worktree ?",
+      "jumpSessionAction": "Ouvrir la tâche",
+      "batchSafeSummary": "Tout nettoyer · {{size}}",
+      "cleanAllTip": "Nettoyer toutes les copies inactives",
+      "confirmSafeBatchTitle": "Nettoyer {{count}} worktrees inactifs",
+      "confirmSafeBatchDesc": "Supprimer ces {{count}} anciennes copies inutilisées et libérer {{size}} ?",
+      "confirmMixedBatchDesc": "Supprimer ces {{count}} copies inutilisées et libérer {{size}} ? ({{unpushedCount}} contiennent des commits locaux non envoyés et seront sauvegardées automatiquement avant suppression.)",
+      "cleaning": "Nettoyage…",
+      "archiveCurrentTip": "Archiver la tâche actuelle et nettoyer le worktree",
+      "archiveReleaseConfirmDesc": "La tâche sera retirée de la liste et son worktree nettoyé automatiquement ({{size}} libérés).",
+      "archiveReleaseConfirmDescPlain": "La tâche sera retirée de la liste et son worktree nettoyé automatiquement.",
+      "openMultiboxUiTip": "Ouvrir la fenêtre Multibox",
+      "openMultiboxUiMissing": "La fenêtre Multibox n’est pas encore installée. Mets à jour Multibox puis réessaie.",
+      "openMultiboxUiFailed": "Impossible d’ouvrir la fenêtre Multibox",
+      "mainBranchSummary": "Dossier principal sur {{branch}}",
+      "cleanResidualTip": "Nettoyer la copie résiduelle (avec confirmation)",
+      "confirmResidualTitleSingle": "Nettoyer la copie résiduelle · {{name}}",
+      "confirmResidualSingle": "{{name}} est un dossier restant d’un archivage précédent (une sauvegarde existe et sera retentée avant suppression). Confirme pour supprimer ce dossier.",
+      "confirmResidualBatchDesc": "Ces {{count}} dossiers proviennent d’archivages précédents (sauvegarde tentée avant suppression). Confirmer la suppression pour libérer {{size}} ?",
+      "confirmMixedResidualBatchDesc": "Supprimer ces {{count}} copies inactives (dont {{residualCount}} résidu(s) d’archivage ; sauvegarde tentée) et libérer {{size}} ?",
+      "archiveMainBranchTip": "Archiver la tâche actuelle et revenir sur {{branch}}",
+      "archiveMainAutoDesc": "La tâche sera retirée de la liste et le dossier principal passera automatiquement de {{current}} à {{branch}}.",
+      "archiveMainOptionalCarryDesc": "Le dossier principal contient {{count}} modification(s) non validée(s). Par défaut, la branche actuelle est conservée et seule la tâche est archivée.",
+      "archiveMainCarrySwitchCheckbox": "Conserver les modifications et revenir sur {{branch}}",
+      "archiveMainCarrySwitchDesc": "Conserver ces {{count}} modification(s), basculer le dossier principal sur {{branch}} et archiver cette tâche.",
+      "archiveMainBlockedSessionsDesc": "Une autre tâche non archivée utilise le dossier principal. La branche actuelle sera conservée et seule cette tâche sera archivée.",
+      "archiveMainBlockedOccupiedDesc": "La branche {{branch}} est utilisée par un autre worktree. Seule cette tâche sera archivée.",
+      "archiveMainBlockedDirtyDesc": "Le dossier principal a {{count}} modification(s) en conflit avec {{branch}}. La branche actuelle sera conservée et seule cette tâche sera archivée.",
+      "archiveMainBlockedOtherDesc": "Impossible de revenir automatiquement sur {{branch}} pour le moment. Seule cette tâche sera archivée.",
+      "archiveMainConfirmSwitch": "Archiver et revenir sur {{branch}}",
+      "archiveMainConfirmOnly": "Archiver uniquement la tâche",
+      "archiveMainSwitchFallback": "Tâche archivée, mais le dossier principal n’a pas pu revenir sur {{branch}}"
     }
   },
   "effortLevels": {

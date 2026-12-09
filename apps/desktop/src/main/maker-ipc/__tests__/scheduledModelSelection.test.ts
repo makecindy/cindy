@@ -8,6 +8,7 @@ import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import {
   applyScheduledModelSelection,
   assertScheduledHarnessSupported,
+  assertScheduledCompanionModelSupported,
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
   reconcileScheduledModelRouteBeforeBaseline,
@@ -22,6 +23,21 @@ import { createDeviceUnresponsiveError } from '../../device-link/responsivenessT
 const selection: ScheduledModelSelection = {
   agentKind: 'pi', model: 'test-model', providerId: 'custom', effort: null, fastMode: false,
 };
+
+describe('ACP companion scheduled model admission', () => {
+  it.each(['codex', 'acp'] as const)('rejects an explicit %s route', (agentKind) => {
+    const target = { agentKind: 'acp' as const, source: 'bot', status: 'active', providerId: 'acp-plugin:fixture:engine' };
+    const route = { ...selection, agentKind, providerId: target.providerId };
+    expect(() => assertScheduledCompanionModelSupported(target, { modelAgentKind: route.agentKind, model: route.model }))
+      .toThrow('Clear the model override');
+  });
+
+  it('admits inherited companion models and explicit routes for ordinary ACP tasks', () => {
+    const target = { agentKind: 'acp' as const, source: 'bot', status: 'active' };
+    expect(() => assertScheduledCompanionModelSupported(target, { fastMode: false })).not.toThrow();
+    expect(() => assertScheduledCompanionModelSupported({ ...target, source: 'desktop' }, { fastMode: 'ultrafast' })).not.toThrow();
+  });
+});
 
 describe('one-run automation model preferences', () => {
   function scopeFixture(

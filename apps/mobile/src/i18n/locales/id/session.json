@@ -795,6 +795,7 @@
     "taskAlreadyCreated": "Sesi ini sudah ada di komputer. Pesan tersimpan akan dilanjutkan di sesi itu."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Pilih model dengan jendela konteks yang sudah diketahui, atau atur jendela model ini di komputer tempat tugas berjalan lalu pilih kembali modelnya. Setelah itu, kirim ulang pesan.",
     "REMOTE_AGENT_GROUP_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Tugas SSH ini belum bisa mengganti Harness. Pilih model di Harness-nya saat ini, atau buat tugas SSH baru dengan Harness yang dibutuhkan.",
@@ -1089,6 +1090,7 @@
     "failures": {
       "gone": "Branch pemulihan tidak lagi ada sehingga tidak dapat dipulihkan di aplikasi",
       "noWorktree": "Tugas ini tidak memiliki worktree yang dapat dipulihkan",
+      "referencesUnverified": "Tidak dapat memastikan apakah tugas lain masih menggunakan worktree ini",
       "gitError": "Git tidak dapat membuat ulang worktree ini",
       "unknown": "Kesalahan tidak diketahui"
     },

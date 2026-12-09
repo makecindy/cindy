@@ -242,6 +242,17 @@ export function createTurnExecutor(deps) {
     }
   }
 
+  async function settleDoneTurn(sessionId) {
+    await refreshListPreview(sessionId);
+    if (!deps.isCurrent()) return;
+    try {
+      void Promise.resolve(deps.onTurnDone(sessionId)).catch(error =>
+        log.warn('turn-done follow-up failed (swallowed)', { sessionId, error: String(error) }));
+    } catch (error) {
+      log.warn('turn-done follow-up failed (swallowed)', { sessionId, error: String(error) });
+    }
+  }
+
   function sealLastReply(sessionId, history, failed, event) {
     const sealId = history.consumeLastTopLevelAssistantPersistId(sessionId);
     if (!sealId || (!failed && !event)) return;
@@ -268,7 +279,7 @@ export function createTurnExecutor(deps) {
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
-      void history.drain().then(() => { if (deps.isCurrent()) return refreshListPreview(sessionId); }, () => {});
+      void history.drain().then(() => { if (deps.isCurrent()) return settleDoneTurn(sessionId); }, () => {});
     }
   }
 
@@ -327,7 +338,7 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      if (event?.type === 'done' && deps.isCurrent()) void refreshListPreview(sessionId);
+      if (event?.type === 'done' && deps.isCurrent()) void settleDoneTurn(sessionId);
       turn.running = false;
       if (turns.get(sessionId) === turn) {
         if (!event && turn.abortRequested && typeof turn.clientId === 'string'
@@ -1539,6 +1550,7 @@ export function createTurnExecutor(deps) {
       });
     },
     recordRuntimeControlError(id, data) { historyFor(id).onTurnErrorEvent(id, data, null); },
+    recordStartupError(id, message, requestId, category) { historyFor(id).recordStartupError(id, message, requestId, category); },
     isRunning(id) { return turns.get(id)?.running === true; },
     isSettling(id) { const turn = turns.get(id); return turn?.terminal === true && turn.running === true; },
     isInputRunning(id, clientId) {

@@ -54,24 +54,28 @@ const MAX_CACHE_ENTRIES = 256;
 const MAX_ACTIVITY_ENTRIES = 128;
 
 const INTEGRATIONS = {
-  'copilot-quota-v1': { origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
-  'kimi-coding-quota-v1': { origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
+  'copilot-quota-v1': { kind: 'copilot-quota', origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
+  'kimi-coding-quota-v1': { kind: 'kimi-coding-quota', origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
   'opencode-go-quota-v1': {
+    kind: 'opencode-go-quota',
     origins: ['https://opencode.ai'],
     pathPrefixes: ['/zen/go'],
     endpoint: 'https://opencode.ai/zen/go/v1/usage',
   },
-  'stepfun-plan-quota-v1': { origins: [STEP_FUN_ORIGIN], endpoint: STEP_FUN_PLAN_USAGE_ENDPOINT },
+  'stepfun-plan-quota-v1': { kind: 'stepfun-plan-quota', origins: [STEP_FUN_ORIGIN], endpoint: STEP_FUN_PLAN_USAGE_ENDPOINT },
   'command-code-quota-v1': {
+    kind: 'command-code-quota',
     origins: [COMMAND_CODE_API_ORIGIN],
     pathPrefixes: ['/provider'],
     endpoint: COMMAND_CODE_CREDITS_ENDPOINT,
   },
   'deepseek-balance-v1': {
+    kind: 'deepseek-balance',
     origins: ['https://api.deepseek.com'],
     endpoint: 'https://api.deepseek.com/user/balance',
   },
   'zhipu-coding-plan-quota-v1': {
+    kind: 'zhipu-coding-plan-quota',
     origins: ZHIPU_CODING_PLAN_ORIGINS,
     endpointFor: (origin: string) =>
       origin === 'https://api.z.ai'
@@ -80,6 +84,7 @@ const INTEGRATIONS = {
     matchesPath: isZhipuCodingPlanPath,
   },
   'mimo-token-plan-quota-v1': {
+    kind: 'mimo-token-plan-quota',
     origins: MIMO_TOKEN_PLAN_ORIGINS,
     endpointFor: (origin: string) => `${origin}/v1/platform/token_plan`,
     matchesPath: isMimoTokenPlanPath,
@@ -367,6 +372,7 @@ export function setAccountUsageNow(now: () => number): void {
 interface CacheRecord {
   snapshot?: ProviderAccountUsageSnapshot;
   checkedAfterGoLimit?: boolean;
+  deepSeekOrder?: number;
   fetchedAt: number;
   resetsAtMs: number[];
   refreshedActivitySeq: number;
@@ -378,6 +384,7 @@ interface CacheRecord {
 const cache = new Map<string, CacheRecord>();
 const providerActivitySeq = new Map<string, number>();
 let activitySequence = 0;
+let deepSeekReadOrder = 0;
 const commandCodeSubscriptionRetryAt = new Map<string, number>();
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
@@ -414,6 +421,30 @@ function isCacheRecordFresh(record: CacheRecord, now: number, currentActivitySeq
     timing: ADAPTIVE_QUOTA_TIERS.officialProviderApi,
   });
 }
+function readConcurrentCacheOutcome(
+  record: CacheRecord,
+  now: number,
+  activitySeq: number,
+  agent: AgentKind,
+  fallbackError: ProviderAccountUsageError,
+): ProviderAccountUsageResult {
+  const waiting = record.retryAt > now;
+  const error = waiting ? 'rate-limited' : record.lastError;
+  if (record.snapshot) {
+    return {
+      status: 'ready', snapshot: record.snapshot,
+      stale: !isCacheRecordFresh(record, now, activitySeq) || error !== undefined,
+      ...(error ? { error } : {}),
+      ...(waiting ? { retryAt: record.retryAt } : {}),
+      agent,
+    };
+  }
+  return {
+    status: 'unavailable', error: waiting ? 'throttled' : error ?? fallbackError,
+    ...(waiting ? { retryAt: record.retryAt } : {}),
+  };
+}
+
 let kimiMutationEpoch = 0;
 const kimiIdentities = new Map<string, { identity: string }>();
 export function invalidateKimiAccountUsage(): void {
@@ -869,7 +900,8 @@ export async function readProviderAccountUsage(
   if (!current()) return { status: 'unavailable', error: 'updating' };
   return {
     ...result,
-    ...(result.status === 'ready' ? { agent: resolution.agent } : {}),
+    ...(result.status === 'ready' ? { agent: resolution.agent }
+      : result.status === 'unavailable' ? { usageKind: INTEGRATIONS[integrationId].kind } : {}),
     dashboardUrl: getProviderAccountUsageDashboardUrl(resolution.endpoint),
   };
 }
@@ -894,7 +926,8 @@ async function readResolvedAccountUsage(
     || resolution.integrationId === 'mimo-token-plan-quota-v1'
     || resolution.integrationId === 'copilot-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
-  if (record?.lastError && !(resolution.integrationId === 'copilot-quota-v1' && record.retryAt > now) && (structuredQuota || (zhipu && record.retryAt <= now))
+  const deepSeek = resolution.integrationId === 'deepseek-balance-v1';
+  if (record?.lastError && !(resolution.integrationId === 'copilot-quota-v1' && record.retryAt > now) && (structuredQuota || ((zhipu || deepSeek) && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
     return record.snapshot ? { status: 'ready', snapshot: record.snapshot, stale: true, error: record.lastError, agent: resolution.agent } : { status: 'unavailable', error: record.lastError };
   }
@@ -929,6 +962,7 @@ async function readResolvedAccountUsage(
   ) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
   }
+  const deepSeekOrder = deepSeek ? ++deepSeekReadOrder : undefined;
   try {
     const snapshot =
       resolution.integrationId === 'copilot-quota-v1'
@@ -948,6 +982,12 @@ async function readResolvedAccountUsage(
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();
+    if (deepSeekOrder !== undefined) {
+      const latest = cache.get(cacheKey);
+      if (latest?.deepSeekOrder !== undefined && latest.deepSeekOrder > deepSeekOrder) {
+        return readConcurrentCacheOutcome(latest, fetchedAt, currentActivitySeq(), resolution.agent, 'unknown');
+      }
+    }
     const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
       ? snapshot.windows.map(window => window.resetsAt)
       : snapshot.kind === 'stepfun-plan-quota'
@@ -960,6 +1000,7 @@ async function readResolvedAccountUsage(
     setCacheRecord(cacheKey, {
       snapshot,
       checkedAfterGoLimit: afterGoLimit,
+      ...(deepSeekOrder !== undefined ? { deepSeekOrder } : {}),
       fetchedAt,
       resetsAtMs: resetTimes.filter((time): time is number => time != null && Number.isFinite(time) && time > 0),
       refreshedActivitySeq: activitySeqBefore,
@@ -970,14 +1011,17 @@ async function readResolvedAccountUsage(
   } catch (err) {
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const code = err instanceof AccountUsageRequestError ? err.code : 'unknown';
-    if (structuredQuota && code === 'auth') {
+    let latest = cache.get(cacheKey);
+    const newestDeepSeekOutcome = deepSeekOrder !== undefined && (latest?.deepSeekOrder ?? 0) <= deepSeekOrder;
+    if ((structuredQuota || newestDeepSeekOutcome) && code === 'auth') {
       setCacheRecord(cacheKey, {
         fetchedAt: 0,
         resetsAtMs: [],
         refreshedActivitySeq: 0,
-        lastAttemptAt: now,
+        lastAttemptAt: newestDeepSeekOutcome ? Math.max(now, latest?.lastAttemptAt ?? 0) : now,
         lastError: code,
-        retryAt: 0,
+        retryAt: newestDeepSeekOutcome ? latest?.retryAt ?? 0 : 0,
+        ...(newestDeepSeekOutcome ? { deepSeekOrder } : {}),
       });
       return { status: 'unavailable', error: code };
     }
@@ -985,7 +1029,6 @@ async function readResolvedAccountUsage(
       'provider account usage fetch failed',
       { providerId: request.providerId, integrationId: resolution.integrationId, code },
     );
-    let latest = cache.get(cacheKey);
     const retryAt = Math.max(
       latest?.retryAt ?? 0,
       err instanceof AccountUsageRequestError ? err.retryAt ?? 0 : 0,
@@ -995,22 +1038,11 @@ async function readResolvedAccountUsage(
         latest = { ...latest, retryAt };
         setCacheRecord(cacheKey, latest);
       }
-      const settledNow = accountUsageNow();
-      const waiting = retryAt > settledNow;
-      const error = waiting ? 'rate-limited' : latest.lastError;
-      if (latest.snapshot) {
-        return {
-          status: 'ready', snapshot: latest.snapshot,
-          stale: !isCacheRecordFresh(latest, settledNow, currentActivitySeq()) || error !== undefined,
-          ...(error ? { error } : {}),
-          ...(waiting ? { retryAt } : {}),
-          agent: resolution.agent,
-        };
-      }
-      return { status: 'unavailable', error: waiting ? 'throttled' : error ?? code, ...(waiting ? { retryAt } : {}) };
+      return readConcurrentCacheOutcome(latest, accountUsageNow(), currentActivitySeq(), resolution.agent, code);
     }
     setCacheRecord(cacheKey, {
       snapshot: record?.snapshot,
+      ...(record?.deepSeekOrder !== undefined ? { deepSeekOrder: record.deepSeekOrder } : {}),
       fetchedAt: record?.fetchedAt ?? 0,
       resetsAtMs: record?.resetsAtMs ?? [],
       refreshedActivitySeq: record?.refreshedActivitySeq ?? 0,
@@ -1022,12 +1054,17 @@ async function readResolvedAccountUsage(
       err instanceof AccountUsageRequestError
       && err.code === 'rate-limited'
       && refresh
+      && !(deepSeek && record?.snapshot)
     ) {
       return { status: 'unavailable', error: 'throttled', retryAt: err.retryAt };
     }
     const fallback = record?.snapshot;
     if (fallback) {
-      return { status: 'ready', snapshot: fallback, stale: true, error: code, agent: resolution.agent };
+      return {
+        status: 'ready', snapshot: fallback, stale: true, error: code,
+        ...(deepSeek && retryAt > now ? { retryAt } : {}),
+        agent: resolution.agent,
+      };
     }
     return { status: 'unavailable', error: code, ...(resolution.integrationId === 'copilot-quota-v1' && retryAt > now ? { retryAt } : {}) };
   }
@@ -1037,6 +1074,7 @@ export function resetProviderAccountUsageForTest(): void {
   cache.clear();
   providerActivitySeq.clear();
   activitySequence = 0;
+  deepSeekReadOrder = 0;
   commandCodeSubscriptionRetryAt.clear();
   kimiIdentities.clear();
   quotaInFlight.clear();

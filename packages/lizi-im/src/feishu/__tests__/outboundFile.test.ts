@@ -143,6 +143,30 @@ describe('Feishu parent-chat file reuse', () => {
     );
   });
 
+  it.each([
+    ['report.txt', undefined],
+    ['image.png', undefined],
+    ['report.txt', 'om_original'],
+    ['image.png', 'om_original'],
+  ] as const)('blocks delivery of %s to %s when the caller is revoked during upload', async (filename, replyToMessageId) => {
+    const absPath = await fileFixture(filename, 'attachment body');
+    stubWindowsPathHelper(fsSync.realpathSync.native(absPath));
+    const upload = filename.endsWith('.png') ? mocks.createImage : mocks.createFile;
+    let revoked = false;
+    upload.mockImplementationOnce(async () => {
+      revoked = true;
+      return { file_key: 'file-key', image_key: 'image-key' };
+    });
+    const result = await outbound.sendFile('ou_owner', absPath, filename, {
+      ...(replyToMessageId ? { replyToMessageId } : {}),
+      assertCurrent: () => { if (revoked) throw new Error('Task stopped during upload'); },
+    });
+    expect(upload).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ ok: false, reason: 'UPLOAD_FAIL' });
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    expect(mocks.replyMessage).not.toHaveBeenCalled();
+  });
+
   it('background file is delivered to the original group once and rejects escaped paths', async () => {
     const secrets = new Map<string, string>();
     const scope = createFeishuScope({ host: { secrets: {

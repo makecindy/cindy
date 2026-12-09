@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
+import { planMessageDelete } from './messageDeletePlan.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
@@ -161,6 +164,11 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return messageRewindUserAfterClear(db, txArgs);
     case 'message.purgeRewoundSchedulerPrompts':
       return messagePurgeRewoundSchedulerPrompts(db, txArgs);
+    case 'message.deleteTarget': {
+      const req = asRecord(txArgs, 'message.deleteTarget');
+      return planMessageDelete(db, expectString(req.sessionId, 'sessionId'), expectString(req.clientId, 'clientId'),
+        tool => createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX)?.target ?? null;
+    }
     case 'message.delete':
       return messageDelete(db, txArgs);
     case 'im.deleteBindings':
@@ -929,6 +937,11 @@ function botsCreateChannelLane(db: Database.Database, args: BotsCreateChannelLan
         AND s.source = 'bot' AND s.status = 'active'
       LIMIT 1`).get(botId, role, routeKey) as { sessionId: string } | undefined;
     if (existing) return { sessionId: existing.sessionId, created: false };
+    db.prepare(`UPDATE bot_session_links
+      SET archived_at = ?
+      WHERE bot_id = ? AND role = ? AND route_key = ? AND archived_at IS NULL
+        AND session_id IN (SELECT id FROM sessions WHERE status != 'active')`)
+      .run(createdAt, botId, role, routeKey);
     insertBotSession(db, s);
     db.prepare(`INSERT INTO bot_session_links
       (id, bot_id, session_id, profile_version, role, route_key, created_at, archived_at)
@@ -1949,6 +1962,13 @@ function messageDelete(
       })();
 
   const transaction = db.transaction(() => {
+    const scoped = payload.requestedClientId !== undefined;
+    const proof = scoped ? planMessageDelete(db, sessionId, expectString(payload.requestedClientId, 'requestedClientId'),
+      tool => createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX) : null;
+    if (scoped && (!proof || subagentTurnWindow || proof.target.deletedClientIds.length !== clientIds.length
+      || proof.target.deletedClientIds.some((id, index) => id !== clientIds[index]))) {
+      throw Object.assign(new Error('Deletion targets changed'), { code: 'PRECONDITION_FAILED' });
+    }
     const selectTarget = db.prepare(
       "SELECT id, client_id AS clientId, tool_use_id AS toolUseId FROM messages WHERE session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL LIMIT 1",
     );
@@ -2003,6 +2023,7 @@ function messageDelete(
         targets.flatMap((target) => (target.toolUseId ? [target.toolUseId] : [])),
       );
       for (const toolUseId of parentToolUseIds) {
+        if (proof && !proof.allowedTools.has(toolUseId)) continue;
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId) as Array<{ id: string }>;
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
@@ -2067,10 +2088,10 @@ function messageDelete(
     );
     const deleteState = db.prepare('DELETE FROM mcp_app_view_states WHERE message_id = ?');
     const scrubTarget = db.prepare(
-      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
+      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = ?, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
     );
     for (const target of targets) {
-      const scrubbed = scrubTarget.run(updatedAt, target.id, sessionId, target.clientId);
+      const scrubbed = scrubTarget.run(proof?.evidence.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
       deleteState.run(target.id);
       if (scrubbed.changes !== 1) {
         throw Object.assign(new Error(`Message 删除竞态: ${target.clientId}`), {
@@ -2448,19 +2469,28 @@ function imRotateSession(
     ? null
     : asRecord(payload.detachBinding, 'im.rotateSession detachBinding');
   const now = expectNumber(payload.now, 'now');
+  const imBotContextId = nullableString(session.imBotContextId);
+  const imUserId = nullableString(session.imUserId);
+  const feishuBotAppId = nullableString(session.feishuBotAppId);
+  const feishuOpenId = nullableString(session.feishuOpenId);
+  if (!(imBotContextId && imUserId) && !(feishuBotAppId && feishuOpenId)) {
+    throw new Error('im.rotateSession requires routing markers');
+  }
   const readPrevious = db.prepare('SELECT status FROM sessions WHERE id = ? LIMIT 1');
   const insertCurrent = db.prepare(
     `INSERT INTO sessions (
       id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode,
       fast_mode, status, agent_kind, provider_id, source, im_bot_context_id,
-      im_user_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
-    ) VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      im_user_id, feishu_bot_app_id, feishu_open_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
+    ) VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const retirePrevious = db.prepare(
     `UPDATE sessions
      SET status = CASE WHEN status = 'deleted' THEN 'deleted' ELSE 'archived' END,
          im_bot_context_id = NULL,
          im_user_id = NULL,
+         feishu_bot_app_id = NULL,
+         feishu_open_id = NULL,
          updated_at = ?
      WHERE id = ?`,
   );
@@ -2485,8 +2515,10 @@ function imRotateSession(
       expectString(session.agentKind, 'session.agentKind'),
       nullableString(session.providerId),
       expectString(session.source, 'session.source'),
-      expectString(session.imBotContextId, 'session.imBotContextId'),
-      expectString(session.imUserId, 'session.imUserId'),
+      imBotContextId,
+      imUserId,
+      feishuBotAppId,
+      feishuOpenId,
       nullableString(session.imDefaultRoute),
       nullableString(session.agentDeviceId),
       now,

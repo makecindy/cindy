@@ -103,6 +103,7 @@ export const {
   releaseReservedTurnErrorPersistId,
   whenTurnErrorPersisted,
   onTurnErrorEvent,
+  recordStartupError,
   captureDeferredTurnError,
   persistDeferredTurnError,
   clearCodexPlanRowsForSession,
