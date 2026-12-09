@@ -22,6 +22,18 @@ export const computerUseSettings = defineSettings({
       'settings.computerUse.browser.toggleHint',
     ],
   },
+  customBrowser: {
+    id: 'settings.computerUse.customBrowser.title',
+    tab: 'computer-use',
+    targetId: 'settings-search-settings-computerUse-customBrowser-title',
+    fallbackTargetId: 'settings-search-settings-computerUse-browser-title',
+    sectionKey: 'settings.tabs.computerUse',
+    titleKey: 'settings.computerUse.customBrowser.title',
+    descriptionKey: 'settings.computerUse.customBrowser.description',
+    keywordKeys: ['settings.computerUse.customBrowser.choose', 'settings.computerUse.customBrowser.reset'],
+    aliases: ['Chromium'],
+    isVisible: ({ hostClientMode }) => !hostClientMode,
+  },
   directControlTitle: {
     id: 'settings.computerUse.directControl.title',
     fallbackTargetId: 'settings-panel-computer-use',

@@ -1113,10 +1113,10 @@ export async function launchOpenClawChrome(
     // Cast to ChildProcessWithoutNullStreams so callers can use .stderr safely;
     // the tuple overload resolution varies across @types/node versions.
     while (true) {
-      // Bootstrap, the launch, and the one ENOENT rediscovery retry all
-      // pass here: refuse every new process when the host guard was revoked.
       assertManagedLaunchAllowed();
-      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });
+      const preparedSpawn = resolved.spawnWithoutShell
+        ? { command: exe.path, args, env, wrapped: false }
+        : prepareOomScoreAdjustedSpawn(exe.path, args, { env });
       let proc: ChildProcess | undefined;
       let stderrOutput = "";
       try {

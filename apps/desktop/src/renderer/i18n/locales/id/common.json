@@ -6669,6 +6669,16 @@
           "failed": "Gagal memperbarui pengaturan login browser"
         }
       },
+      "customBrowser": {
+        "title": "Browser pilihan",
+        "description": "Pilih browser Chromium terpasang yang kamu percayai. Jika tidak dipilih, Cindy akan mendeteksinya secara otomatis.",
+        "choose": "Pilih browser",
+        "reset": "Pulihkan deteksi browser otomatis",
+        "isolated": "Memakai profil terpisah. Login dari browser sehari-hari tidak disalin.",
+        "invalid": "Aplikasi yang dipilih bukan browser Chromium yang tersedia. Pilih browser lain atau pulihkan deteksi otomatis.",
+        "startFailed": "Cindy tidak dapat membuka browser yang dipilih. Browser harus mendukung debugging jarak jauh Chromium.",
+        "saveFailed": "Gagal mengubah pilihan browser"
+      },
       "browserBackend": {
         "title": "Target browser otomasi",
         "defaultTag": "Default",

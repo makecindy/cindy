@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BrowserExtensionBridge, type BrowserExtensionRelayNotice, type BrowserLaunchHint } from '../bridge';
 import { createBrowserRuntime } from '../../mcp-integrations/browser.js';
+import { createCustomBrowserStore } from '../../mcp-integrations/browser-backend/custom-browser.js';
 import * as browserLaunch from '../../mcp-integrations/browser-backend/open-extension-store.js';
 import { createBrowserBackendSettingsStore } from '../../browser-backend-settings-store.js';
 import { createUserRecipeLoader } from '../../browser-recipes/loader.js';
@@ -209,6 +210,7 @@ it('cold starts the authenticated Edge installation through the user-browser run
     const loader = createUserRecipeLoader(() => dir);
     const runtime = createBrowserRuntime({
       tempDir: () => dir, settings, secretIo: { readStrict: () => null, write: () => true },
+      customBrowserStore: createCustomBrowserStore(dir),
       recipes: { ...loader, ...createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir, openPath: vi.fn() }) },
       createEmbeddedBackend: () => { throw new Error('unexpected embedded backend'); },
     });

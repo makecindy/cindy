@@ -1,6 +1,6 @@
 import './browser-runtime-env.js';
 import nodePath from 'node:path';
-import { app, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { createBrowserRuntime } from './browser.js';
 import { genericOAuthSecretIo } from '../secrets/providerSecretStore.js';
 import * as settings from '../browser-backend-settings-store.desktop.js';
@@ -11,9 +11,12 @@ import { getRsbBrowserBridge } from '../rsb-browser-bridge/index.js';
 import { getActiveRsbSessionId, setActiveRsbSessionId } from '../rsb-browser-bridge/active-session.js';
 import type { AdditionalListHost } from '../rsb-browser-bridge/renderer-bridge.js';
 import type { RsbBrowserBridgeTabOp } from '../../shared/rsbBrowserBridge.js';
-import { requireObject, optionalNullableString } from '../utils/ipcValidate.js';
+import { requireObject, optionalNullableString, throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { createLogger } from '../logger.js';
+import { uiText } from '../uiText.js';
+import { createCustomBrowserStore, resolvePickedCustomBrowserExecutable } from './browser-backend/custom-browser.js';
 export { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
 const logger = createLogger('mcp/cindy_browser');
 let mainWindowAccessor: (op?: RsbBrowserBridgeTabOp) => Electron.WebContents | null = () => null;
@@ -32,16 +35,43 @@ export function createDesktopEmbeddedBackend(resolveUploadRoots: (sessionId: str
 const runtime = createBrowserRuntime({ tempDir: () => app.getPath('temp'), settings,
   recipes: { ...loader, ...writer }, secretIo: genericOAuthSecretIo,
   createEmbeddedBackend: createDesktopEmbeddedBackend,
+  customBrowserStore: app?.getPath ? createCustomBrowserStore(app.getPath('userData')) : null,
 });
 export const { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind } = runtime;
+
+async function pickCustomBrowser(event: IpcMainInvokeEvent): Promise<string | null> {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  if (!owner || owner.isDestroyed()) throwIpcError('PERMISSION_DENIED', 'The browser picker needs a local window.');
+  const title = uiText('settings.computerUse.customBrowser.choose', 'Choose browser');
+  const extension = process.platform === 'darwin' ? 'app' : process.platform === 'win32' ? 'exe' : null;
+  const result = await dialog.showOpenDialog(owner, {
+    title,
+    buttonLabel: title,
+    properties: ['openFile', 'dontAddToRecent'],
+    ...(extension ? { filters: [{ name: `Chromium (.${extension})`, extensions: [extension] }] } : {}),
+  }).catch(() => throwIpcError('INTERNAL', 'Could not open the browser picker.'));
+  if (result.canceled) return null;
+  const executable = result.filePaths.length === 1
+    ? await resolvePickedCustomBrowserExecutable(result.filePaths[0]!)
+    : null;
+  if (!executable) throwIpcError('CUSTOM_BROWSER_INVALID', 'Select an installed Chromium browser application.');
+  return executable;
+}
 let registered = false;
 export function registerBrowserBackendIpc() {
   if (registered) return;
   registered = true;
-  const handlers = runtime.createBrowserSettingsHandlers(assertTrustedAppRendererEvent);
+  const handlers = runtime.createBrowserSettingsHandlers((event: IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    if (isHostClientMode()) {
+      throwIpcError('PERMISSION_DENIED', 'Local browser settings are unavailable in Host client mode.');
+    }
+  }, pickCustomBrowser);
   ipcMain.handle('browser-backend:get-state', handlers.getState);
   ipcMain.handle('browser-backend:set-kind', handlers.setKind);
   ipcMain.handle('browser-backend:set-use-real-profile', handlers.setUseRealProfile);
+  ipcMain.handle('browser-backend:pick-custom-browser', handlers.pickCustomBrowser);
+  ipcMain.handle('browser-backend:reset-custom-browser', handlers.resetCustomBrowser);
   ipcMain.handle('browser-backend:reset', handlers.reset);
   ipcMain.handle('browser-backend:get-health', handlers.getHealth);
   ipcMain.handle('browser-backend:recover', handlers.recover);

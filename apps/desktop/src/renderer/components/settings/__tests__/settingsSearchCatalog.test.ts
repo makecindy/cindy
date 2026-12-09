@@ -115,6 +115,14 @@ describe('settings discoverability regressions', () => {
     }
     expect(searchSettings(documents, 'with your existing sign-ins').some(({ entry }) => entry.id === 'computerUse.browserTarget')).toBe(true);
   });
+  it('finds the custom Chromium setting only when Desktop owns automation', () => {
+    for (const hostClientMode of [false, true]) {
+      const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, hostClientMode });
+      expect(searchSettings(documents, 'Chromium').some(
+        ({ entry }) => entry.id === 'settings.computerUse.customBrowser.title',
+      )).toBe(!hostClientMode);
+    }
+  });
   it('finds the Browser automation switch by both scope hints', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
