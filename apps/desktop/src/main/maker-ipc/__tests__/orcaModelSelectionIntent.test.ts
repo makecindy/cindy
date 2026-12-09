@@ -10,7 +10,7 @@ import { resolveSessionRuntimeAxes } from '../sessionRuntimeControl';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
-import { applyScheduledModelSelection, createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { applyScheduledModelSelection, createScheduledModelScope, ScheduledModelSelectionBusyError, type ScheduledModelSelection } from '../scheduledModelSelection';
 
 // Execute the actual picker admission branches (local and agent-device), with
 // everything after admission represented by applyLive. No Electron bootstrap.
@@ -710,14 +710,13 @@ describe('system route apply failure', () => {
 });
 
 describe('recovered baseline route idle boundary', () => {
-  it('keeps a recovered baseline route staged during native background work on a direct-send retry', async () => {
+  it('blocks first send and busy retry until baseline recovery is idle', async () => {
     const sessionId = 'baseline-recovery-background-work';
     const pending = createPendingAgentSwitchRegistry();
     const intent: PendingAgentSwitchIntent = {
       configStaged: true, preserveScheduledBaseline: true,
       targetAgentKind: 'pi', model: 'owner-model', providerId: 'owner-provider',
     };
-    pending.set(sessionId, intent);
     let backgroundTasks = 1;
     const live = {
       isTurnRunning: () => false,
@@ -725,9 +724,17 @@ describe('recovered baseline route idle boundary', () => {
     };
     const release = vi.fn();
     const apply = vi.fn(async (_deps: unknown, id: string) => { pending.clear(id); });
+    const restore = vi.fn(async () => {
+      if (!pending.get(sessionId)) {
+        pending.set(sessionId, intent);
+        throw new ScheduledModelSelectionBusyError('baseline recovery deferred');
+      }
+      // The pending recovery intent makes restore wait until the next idle retry.
+    });
     const adapter = compile(directSendAdapter, {
+      ScheduledModelSelectionBusyError,
       takeOverLocalAgentVisibleSession, acquireSendToSessionLock: vi.fn(async () => release),
-      scheduledModelScope: { restore: vi.fn(async () => {}) },
+      scheduledModelScope: { restore },
       agentSwitchPending: pending, isUserPendingAgentSwitchIntent,
       restoreArchivedSessionForSend: vi.fn(), reconcileBotModelRoute: vi.fn(async () => {}),
       applyPendingAgentSwitchIfIdle: apply,
@@ -737,18 +744,30 @@ describe('recovered baseline route idle boundary', () => {
     });
     const directSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: adapter });
 
-    const deferredLease = await directSend(sessionId, undefined, undefined, async () => false);
-    expect(apply).not.toHaveBeenCalled();
+    // The initial baseline recovery fails while native work is active and leaves
+    // its intent staged. No lease means the ordinary caller cannot dispatch.
+    await expect(directSend(sessionId, undefined, undefined, async () => false))
+      .rejects.toThrow('baseline recovery deferred');
     expect(pending.get(sessionId)).toBe(intent);
+    expect(apply).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+
+    // On retry the pending intent suppresses restore; it must still block the
+    // caller until the same full idle boundary allows recovery to be applied.
+    await expect(directSend(sessionId, undefined, undefined, async () => false))
+      .rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(pending.get(sessionId)).toBe(intent);
+    expect(apply).not.toHaveBeenCalled();
     expect(live.listBackgroundTasks()).toHaveLength(1);
-    deferredLease.release();
+    expect(release).toHaveBeenCalledTimes(2);
 
     backgroundTasks = 0;
     const idleLease = await directSend(sessionId, undefined, undefined, async () => false);
     expect(apply).toHaveBeenCalledOnce();
     expect(pending.get(sessionId)).toBeUndefined();
-    expect(live).toBeDefined();
     idleLease.release();
+    expect(release).toHaveBeenCalledTimes(2);
   });
 });
 
