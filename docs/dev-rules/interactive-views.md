@@ -11,8 +11,6 @@
 - **存量批准。** 旧记录缺字段仍可读，不推断新授权、不重批原有能力。新增声明不等于扩权；新增域名、可调用工具等扩权按[批准差异](plugin-security-and-authoring.md)处理。
 - **作者契约。** 作者声明和 Schema 须符合已发布修订的公开字段，不原地改版。宿主 SDK 与执行端 AppBridge 用同版本 `@modelcontextprotocol/ext-apps`，保留作者映射；缺可选 SDK 仍可打开自带 SDK 的页面。见[手册](../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md)。
 
-新增可由清单识别的页面能力时，同一 PR 在 plugin-protocol 的 `viewCompatibility.ts` 登记判定条件。没有发行标签时保留待发布状态；发版时用含该实现的首个发行标签核对版本并更新表。运行时上下文由页面自己探测。
-
 ## 改名约束
 
 清单 `mcpApps`、作者契约字段、SDK 导入名和 Cindy 能力键可随新作者契约修订改名，旧名永久兼容。已装版本按批准记录还原的清单与候选清单，均先归一别名再计算权限指纹和授权差异，不能因改名要求重新批准。

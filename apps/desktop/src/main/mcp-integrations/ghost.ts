@@ -596,8 +596,7 @@ async function packForgeSource(
     }
   }
   if (!packed.ok) return { ok: false as const, result: packed };
-  const packNote = [iconNote, ...(packed.notices ?? [])].filter(Boolean).join('\n');
-  return { ok: true as const, packed, packNote };
+  return { ok: true as const, packed, iconNote };
 }
 
 
@@ -3038,7 +3037,7 @@ function getCindyGhostsMcpDeps(
         if (!attempt.ok) return attempt.result;
         const stillGranted = assertForgeGrantCurrent(currentAccess);
         if (!stillGranted.ok) return stillGranted;
-        const { packed, packNote } = attempt;
+        const { packed, iconNote } = attempt;
         if (intent === 'publish') {
           const alreadyInstalled = getGhostManager()
             .list()
@@ -3068,7 +3067,7 @@ function getCindyGhostsMcpDeps(
             version: packed.manifest.version,
             publishToken: staged.ticket,
             publishTargets: forgePublishTargets(),
-            note: `${packNote}已打包为待发布产物。仅企业组织成员可用 ghost_forge_publish 提交;个人账号不可用。`,
+            note: `${iconNote}已打包为待发布产物。仅企业组织成员可用 ghost_forge_publish 提交;个人账号不可用。`,
           };
         }
         log.info('ghost forge packed', { dir, cindyPath: packed.cindyPath, id: packed.manifest.id });
@@ -3079,7 +3078,7 @@ function getCindyGhostsMcpDeps(
           name: packed.manifest.name,
           version: packed.manifest.version,
           publishTargets: forgePublishTargets(),
-          note: `${packNote}已完成校验和打包；本工具不会安装或更新插件。`,
+          note: `${iconNote}已完成校验和打包；本工具不会安装或更新插件。`,
         };
       });
     },
@@ -3106,7 +3105,7 @@ function getCindyGhostsMcpDeps(
         return {
           ok: true as const,
           packed: attempt.packed,
-          packNote: attempt.packNote,
+          iconNote: attempt.iconNote,
           mutationOwner,
           ...(stillGranted.isCurrent
             ? { isCurrent: stillGranted.isCurrent }
@@ -3146,10 +3145,10 @@ function getCindyGhostsMcpDeps(
           publishTargets: forgePublishTargets(),
           note:
             installed.action === 'installed'
-              ? `${packedAttempt.packNote}插件已完成校验、打包和安装，并已启用。`
+              ? `${packedAttempt.iconNote}插件已完成校验、打包和安装，并已启用。`
               : installed.sourceChanged
-                ? `${packedAttempt.packNote}插件已换为本地来源；旧账号与数据已隔离保存，需要在当前插件中重新连接账号。`
-                : `${packedAttempt.packNote}插件已完成校验、打包和原位更新；原有启用状态、配置与数据保持不变。`,
+                ? `${packedAttempt.iconNote}插件已换为本地来源；旧账号与数据已隔离保存，需要在当前插件中重新连接账号。`
+                : `${packedAttempt.iconNote}插件已完成校验、打包和原位更新；原有启用状态、配置与数据保持不变。`,
         };
       } catch (err) {
         if (err instanceof GhostInstallTargetRequiredError) return {
