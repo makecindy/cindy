@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: mocks.fromWebContents },
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
-vi.mock('../../maker-orchestration/fork.js', () => ({
+vi.mock('../../maker-orchestration/fork.desktop.js', () => ({
   createSideChat: mocks.create, listSideChats: mocks.list,
   forkSessionAtMessage: vi.fn(), forkSessionStripEncrypted: vi.fn(),
 }));

@@ -49,6 +49,7 @@ import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjection
 import { MAKER_TITLE_PROMPT_IPC } from './hostIpcEntries/makerTitlePrompt.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { MAKER_WORKER_PERMISSION_IPC } from './hostIpcEntries/makerWorkerPermission.js';
+import { MEDIA_PLAN_IPC } from './hostIpcEntries/mediaPlan.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
@@ -247,6 +248,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-title-prompt': MAKER_TITLE_PROMPT_IPC,
   'maker-usage': MAKER_USAGE_IPC,
   'maker-worker-permission': MAKER_WORKER_PERMISSION_IPC,
+  'media-plan': MEDIA_PLAN_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,

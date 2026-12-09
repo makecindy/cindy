@@ -3082,6 +3082,7 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
           legacyTranscriptParentUuids,
           toolParentUuids,
           nativeForkAnchorSessionMap,
+          message,
         ),
         message.agent_kind,
         message.created_at - historyTimeOffset,
@@ -3668,21 +3669,46 @@ function orcaReleaseWorkerCreationReservation(db: Database.Database, args: unkno
   );
 }
 
+function forkedOrcaReportId(
+  message: { client_id: string; role: string; content: string },
+  parsedMeta: Record<string, unknown> | null,
+): string | null {
+  if (message.role !== 'user') return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(message.content);
+  } catch {
+    return null;
+  }
+  if (!isRecord(body) || body.orcaSource !== 'worker' || typeof body.content !== 'string') return null;
+  const origin = parsedMeta?.origin;
+  if (isRecord(origin) && origin.kind !== 'orca') return null;
+  const existing = typeof parsedMeta?.orcaReportId === 'string' ? parsedMeta.orcaReportId.trim() : '';
+  if (existing) return existing;
+  const clientId = message.client_id.trim();
+  return clientId || null;
+}
+
 function remapForkedAgentMeta(
   raw: string | null,
   map: Map<string, string>,
   legacyTranscriptParentUuids: Set<string> = new Set(),
   toolParentUuids: Set<string> = new Set(),
   nativeForkAnchorSessionMap: Map<string, string> = new Map(),
+  message?: { client_id: string; role: string; content: string },
 ): string | null {
-  if (!raw || raw === 'null') return raw;
-  let parsed: Record<string, unknown>;
+  if (!raw || raw === 'null') {
+    const reportId = message ? forkedOrcaReportId(message, null) : null;
+    return reportId ? JSON.stringify({ orcaReportId: reportId }) : raw;
+  }
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as Record<string, unknown>;
+    parsed = JSON.parse(raw);
   } catch {
     return raw;
   }
-  const next = { ...parsed };
+  if (!isRecord(parsed)) return raw;
+  const next: Record<string, unknown> = { ...parsed };
   if (
     typeof next.uuid === 'string' &&
     legacyTranscriptParentUuids.has(next.uuid) &&
@@ -3720,6 +3746,8 @@ function remapForkedAgentMeta(
     const mapped = nativeForkAnchorSessionMap.get(nativeForkAnchor.sdkSessionId);
     if (mapped) next.nativeForkAnchor = { ...nativeForkAnchor, sdkSessionId: mapped };
   }
+  const reportId = message ? forkedOrcaReportId(message, next) : null;
+  if (reportId) next.orcaReportId = reportId;
   return JSON.stringify(next);
 }
 

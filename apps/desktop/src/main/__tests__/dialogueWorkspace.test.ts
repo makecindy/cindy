@@ -45,6 +45,64 @@ describe('dialogue workspace directory', () => {
     );
   });
 
+  it('classifies only managed sessions and their children across current and previous roots', async () => {
+    const { writeDialogueWorkspaceDirectory, isDialogueWorkdir } = await import('../dialogue-workspace-settings');
+    const previous = path.join(userDataDir, 'old');
+    const current = path.join(userDataDir, 'current');
+    await writeDialogueWorkspaceDirectory(previous);
+    await writeDialogueWorkspaceDirectory(current);
+    for (const root of [previous, current, path.join(userDataDir, 'dialogues')]) {
+      for (const segments of [['2026-12-09', 'session'], ['dialogue-recovery', 'a'.repeat(64)]]) {
+        const dir = path.join(root, ...segments);
+        expect(isDialogueWorkdir(dir)).toBe(true);
+        expect(isDialogueWorkdir(path.join(dir, 'sub'))).toBe(true);
+      }
+      for (const relative of ['', 'my-project', 'my-project/src', '2026-12-09', 'dialogue-recovery/short']) {
+        expect(isDialogueWorkdir(path.join(root, relative))).toBe(false);
+      }
+    }
+  });
+
+  it('migrates legacy dialogue shards but keeps an adjacent real project in project memory', async () => {
+    const { MakerMemoryManager, USER_MEMORY_SCOPE_KEY } = await import('@cindy/maker-core');
+    const { default: Database } = await import('better-sqlite3');
+    const { isDialogueWorkdir, writeDialogueWorkspaceDirectory } = await import('../dialogue-workspace-settings');
+    const root = path.join(userDataDir, 'documents');
+    await writeDialogueWorkspaceDirectory(root);
+    const project = path.join(root, 'my-project');
+    const dialogue = path.join(root, '2026-12-09', 'session');
+    const { allocateDialogueRecoveryWorkspace } = await import('../maker-ipc/dialogueRecoveryWorkspace');
+    const recovered = await allocateDialogueRecoveryWorkspace('session', project, 'unrestored-worktree');
+    const logger = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger };
+    const deps = {
+      logger, basePath: userDataDir, sqliteFactory: (file: string) => new Database(file),
+      agents: {}, initialEnabled: true,
+    };
+    const legacy = new MakerMemoryManager(deps);
+    try {
+      for (const [dir, name] of [[project, 'private'], [dialogue, 'dialogue'], [recovered, 'recovered']]) {
+        await legacy.write(dir, { type: 'project', name, title: name, description: name, body: name });
+      }
+    } finally {
+      legacy.dispose();
+    }
+    const current = new MakerMemoryManager({ ...deps, isProjectlessScope: isDialogueWorkdir });
+    try {
+      await current.listScopes();
+      expect(current.memoryScopesFor(project).project).toBe(project);
+      for (const dir of [recovered, path.join(recovered, 'child')]) {
+        expect(current.memoryScopesFor(dir)).toEqual({ user: USER_MEMORY_SCOPE_KEY, project: null });
+      }
+      expect(isDialogueWorkdir(path.join(path.dirname(recovered), 'ordinary-project'))).toBe(false);
+      expect(isDialogueWorkdir(path.join(root, 'worktree-recovery', path.basename(recovered)))).toBe(false);
+      expect((await (await current.getStore(USER_MEMORY_SCOPE_KEY)).list()).map(row => row.filename))
+        .toEqual(['project_dialogue.md', 'project_recovered.md']);
+      expect((await (await current.getStore(project)).read('project_private.md')).body).toContain('private');
+    } finally {
+      current.dispose();
+    }
+  });
+
   it('creates the managed dialogue directory when requested', async () => {
     const { ensureDialogueWorkspaceDir } = await import('../localDb/dialogueWorkspace');
     const now = new Date(2026, 4, 20, 12, 0, 0).getTime();

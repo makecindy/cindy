@@ -44,6 +44,7 @@ import {
   readWindowsDesktopSupport,
   type WindowsDesktopConnection,
 } from './windowsHost';
+import { holdSystemLockShortcut } from './systemLockShortcut';
 
 const exec = promisify(execFile);
 const log = createLogger('remote-desktop:input');
@@ -265,11 +266,14 @@ export async function lockDesktopScreen(
     throw new Error('DESKTOP_LOCK_UNAVAILABLE');
   const binary = await resolveBinary();
   if (signal.aborted || !isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+  const releaseLockShortcut = process.platform === 'darwin' ? holdSystemLockShortcut() : null;
   let stdout = '';
   try {
     ({ stdout } = await exec(binary, ['--lock-screen'], { timeout: 7000, maxBuffer: 1024, signal }));
   } catch (error) {
     stdout = String((error as { stdout?: unknown }).stdout ?? '');
+  } finally {
+    releaseLockShortcut?.();
   }
   if (stdout.trim() === 'locked') return;
   const reason = /^lock-failed ([a-z-]{1,16})$/m.exec(stdout)?.[1] ?? (signal.aborted ? 'aborted' : 'unknown');
