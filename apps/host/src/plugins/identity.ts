@@ -92,20 +92,19 @@ export function createHostPluginIdentity(options: {
     },
     recoverMarketLedger() {
       assertCurrent();
-      ledger.recoverInterruptedWrite();
+      return ledger.recoverInterruptedWriteAsync(assertCurrent);
     },
     prepareLocalUninstall(ghost: InstalledGhost, ownerId: string) {
       assertCurrent();
-      const record = ledger.installationForLocalUninstall({ ghostId: ghost.manifest.id, version: ghost.manifest.version, ...deliveryNamespaceFields(ghost) });
+      const ownerLedger = ledger.bind(root('plugin-market', 'ledger.v1.json'));
+      const record = ownerLedger.installationForLocalUninstall({ ghostId: ghost.manifest.id, version: ghost.manifest.version, ...deliveryNamespaceFields(ghost) });
       if (!record) return;
       const manifest = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
       if (!manifest.ok || manifest.snapshot.manifest.id !== record.ghostId ||
           manifest.snapshot.manifest.version !== record.version || !verifyInstalledMarketManifest(record, installedMarketManifestIdentity(manifest.snapshot),
         { allowLegacyRecordWithoutDigest: true })) return;
-      return () => {
-        assertCurrent();
-        ledger.markRemovedRecordIfUnchanged(record, ownerId);
-      };
+      return (check: () => void, remove: (commit: () => void) => Promise<void>) =>
+        ownerLedger.removeWithInstallation(record, ownerId, check, remove);
     },
     brokerAuthorized(id: string) {
       assertCurrent();

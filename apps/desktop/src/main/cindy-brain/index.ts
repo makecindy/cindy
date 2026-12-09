@@ -8938,7 +8938,7 @@ async function installOrUpdateMarketGhostPackageLocked(
   }
 }
 
-type GhostUninstallLedgerCompletion = () => Promise<void>;
+type GhostUninstallLedgerCompletion = (remove: (commit: () => void) => Promise<void>) => Promise<void>;
 type GhostUninstallLedgerPreparer = (target: string | InstalledGhost) => GhostUninstallLedgerCompletion | null;
 
 let prepareGhostUninstallLedgerCompletion: GhostUninstallLedgerPreparer | null = null;
@@ -8950,6 +8950,7 @@ export function setGhostUninstallLedgerPreparer(preparer: GhostUninstallLedgerPr
 export async function uninstallGhostAndCleanup(
   id: string,
   options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
+  withMarketRemoval?: GhostUninstallLedgerCompletion,
 ): Promise<void> {
   const identity = parsePluginInstanceId(id);
   if (!identity) {
@@ -8967,7 +8968,7 @@ export async function uninstallGhostAndCleanup(
     }
     const release = beginGhostMutation();
     try {
-      await uninstallGhostAndCleanupLocked(id, options);
+      await uninstallGhostAndCleanupLocked(id, options, withMarketRemoval);
     } finally { release(); }
   });
 }
@@ -8995,6 +8996,7 @@ const cleanupUninstalledGhostData = createDesktopGhostUninstallDataCleanup({
 async function uninstallGhostAndCleanupLocked(
   id: string,
   options?: { skipMarketLedger?: boolean; assertCurrent?: () => void },
+  withMarketRemoval?: GhostUninstallLedgerCompletion,
 ): Promise<void> {
   const releaseMutation = beginGhostMutation();
   let releaseSync: (() => void) | undefined;
@@ -9006,30 +9008,35 @@ async function uninstallGhostAndCleanupLocked(
     const relId = installedGhostPhysicalRelId(ghost);
     const storagePart = installedGhostStoragePart(ghost);
     const reportRemoval = captureManagedPluginOperation(ghost);
-    getBotAuthorizationService()?.invalidatePlugin(storagePart);
-    const completeLedger =
-      options?.skipMarketLedger === true
-        ? null
-        : (prepareGhostUninstallLedgerCompletion?.(ghost) ?? null);
+    const withLedger = withMarketRemoval ?? (options?.skipMarketLedger ? null : prepareGhostUninstallLedgerCompletion?.(ghost));
     const manager = getGhostManager();
     const runtime = getGhostRuntime();
     const libraryDisplayName = ghost.manifest.name;
-    releaseSync = pluginDeviceSync.beginMutation(storagePart);
-    runtime.stop(storagePart);
-    await stopPluginAppInstance(storagePart);
-    await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
-    getGhostAgentSlot().clearGhost(storagePart);
-    getGhostErrandSlot().clearGhost(storagePart);
-    getGhostSubscriptionGateway().dropGhost(storagePart);
-    const uninstallTasks = pluginTaskUninstaller;
-    if (!uninstallTasks) throw new Error('Plugin task storage is not ready for uninstall');
-    const pageSourceKey = getPluginSessionCleanupKey(ghost);
-    await manager.runExclusiveMutation(mutation => uninstallTasks(storagePart, async () => {
-      options?.assertCurrent?.();
-      const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
-      if ('rejection' in result) throwUninstallError(result.rejection);
-      reportRemoval?.({ kind: 'uninstall' });
-    }, pageSourceKey));
+    await manager.runExclusiveMutation(async mutation => {
+      const remove = async (commitMarketRemoval?: () => void) => {
+        options?.assertCurrent?.();
+        getBotAuthorizationService()?.invalidatePlugin(storagePart);
+        releaseSync = pluginDeviceSync.beginMutation(storagePart);
+        runtime.stop(storagePart);
+        await stopPluginAppInstance(storagePart);
+        await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
+        getGhostAgentSlot().clearGhost(storagePart);
+        getGhostErrandSlot().clearGhost(storagePart);
+        getGhostSubscriptionGateway().dropGhost(storagePart);
+        const uninstallTasks = pluginTaskUninstaller;
+        if (!uninstallTasks) throw new Error('Plugin task storage is not ready for uninstall');
+        const pageSourceKey = getPluginSessionCleanupKey(ghost);
+        await uninstallTasks(storagePart, async () => {
+          options?.assertCurrent?.();
+          const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
+          if ('rejection' in result) throwUninstallError(result.rejection);
+          commitMarketRemoval?.();
+        }, pageSourceKey);
+      };
+      if (withLedger) await withLedger(remove);
+      else await remove();
+    });
+    reportRemoval?.({ kind: 'uninstall' });
     try { await currentPluginUsageService()?.detach(storagePart); }
     catch { log.warn('plugin usage uninstall binding unavailable'); }
     try {
@@ -9078,14 +9085,6 @@ async function uninstallGhostAndCleanupLocked(
     badgeSlotSingleton?.forget(storagePart);
     broadcastGhostsChanged(manager.list(), true);
     if (recentIds) broadcastGhostRecentUsageChanged(recentIds);
-    try {
-      await completeLedger?.();
-    } catch (error) {
-      log.warn('market ledger uninstall reconciliation deferred', {
-        id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
   } finally {
     releaseSync?.();
     releaseMutation();

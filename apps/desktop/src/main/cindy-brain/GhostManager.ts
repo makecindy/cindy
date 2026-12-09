@@ -654,6 +654,8 @@ function canTakeBareKey(
   return allowInactiveRootHolder && holders.every((record) => !record.active && record.namespace === null);
 }
 
+const rosterSnapshot = Symbol();
+
 export class GhostManager {
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
@@ -753,7 +755,14 @@ export class GhostManager {
     }
   }
 
-  constructor(private readonly options: GhostManagerOptions) {
+  static readUninstallRoster(contentRoot: string, stateRoot: string): InstalledGhost[] {
+    const manager = new GhostManager({ getRootDir: () => contentRoot, getStateDir: () => stateRoot }, rosterSnapshot);
+    const { ghosts, registryBlocked } = manager.scanInstalled(true);
+    if (registryBlocked || !manager.isInstallationScanComplete()) throw new Error('Plugin installation scan is unavailable');
+    return ghosts;
+  }
+
+  constructor(private readonly options: GhostManagerOptions, snapshot?: typeof rosterSnapshot) {
     this.receiptStore = new GhostInstallReceiptStore(
       () => this.stateRootDir(),
       this.options.mutateSnapshot,
@@ -761,7 +770,7 @@ export class GhostManager {
     const { contentRoot, stateRoot } = this.resolvePhysicalRoots();
     this.assertDisjointRoots(contentRoot, stateRoot);
     this.ownerContextKey = this.ownerContextKeyForRoots(contentRoot, stateRoot);
-    this.recoverInterruptedMutationsSync();
+    if (snapshot !== rosterSnapshot) this.recoverInterruptedMutationsSync();
   }
 
   private resolveContentRoot(): string {
@@ -2645,6 +2654,10 @@ export class GhostManager {
     return true;
   }
 
+  notifyRosterChanged(): void {
+    this.options.onChanged?.(this.list());
+  }
+
   list(): InstalledGhost[] {
     return this.scanInstalled().ghosts;
   }
@@ -3327,7 +3340,7 @@ export class GhostManager {
       result.push({
         manifest: localizedManifest,
         dir,
-        ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources),
+        ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
         enabled: false,
         approval: { state: approvalResult.state },
         ...(retired ? { retirement: { id: retired.id, eligible: false, unread: false } } : {}),
@@ -5506,7 +5519,7 @@ export class GhostManager {
       this.options.log?.warn('ghost uninstall left journal for approval cleanup', { id: relId });
     }
     this.options.log?.info('ghost uninstalled', { id: relId });
-    if (options.notify !== false) this.options.onChanged?.(this.list());
+    if (options.notify !== false) this.notifyRosterChanged();
     return { ok: true };
   }
 }

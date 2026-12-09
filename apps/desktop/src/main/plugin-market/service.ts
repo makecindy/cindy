@@ -1,3 +1,5 @@
+import { GhostManager } from '../cindy-brain/GhostManager.js';
+import { retryLedgerAdmission } from './ledgerWriteLock.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -2291,7 +2293,7 @@ export class PluginMarketService {
       }
       return this.snapshotPublicCatalogWithoutOwner();
     }
-    if (!options.discoveryOnly) this.ledgerForOwner(owner).recoverInterruptedWrite();
+    if (!options.discoveryOnly) await this.ledgerForOwner(owner).recoverInterruptedWriteAsync(() => requireSameMarketOwner(owner));
     const refresh: PluginMarketRefreshContext = {
       installed: createMarketBackgroundRefresh(),
     };
@@ -2420,7 +2422,7 @@ export class PluginMarketService {
       await yieldMarketReconciliation(owner);
       await this.clearStaleDefaultInstallOptOuts(ledger, owner, refresh);
       await yieldMarketReconciliation(owner);
-      ledger.backfillMissingNamespacesFromCatalog(plugins);
+      await this.withLedgerMutation(owner, () => ledger.backfillMissingNamespacesFromCatalog(plugins));
       try {
         await getGhostManager().reconcilePendingRootNamespaces?.(true, refresh.installed);
       } catch (error) {
@@ -3103,10 +3105,18 @@ export class PluginMarketService {
       requireSameMarketOwner(owner);
       if (confirmed) assertConfirmedGhostUninstallOwner(confirmed);
       const candidates = Object.values(ledger.read().installations).filter(
-        candidate => candidate.pluginId === pluginId && candidate.installed,
+        candidate => candidate.pluginId === pluginId && candidate.installed && (!confirmed || candidate.version === confirmed.version),
       );
+      const check = () => requireSameMarketOwner(owner);
+      if (!candidates.length || (!confirmed && candidates.length > 1)) {
+        throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
+      }
+      const root = ownerScopedUserDataPath('cindy-brain');
+      const legacy = ownerScopedUserDataPath('brain');
+      const roster = GhostManager.readUninstallRoster(!fs.existsSync(root) && fs.existsSync(legacy) ? legacy : root,
+        ownerScopedUserDataPath('ghost-install-state'));
       const matching = confirmed && candidates.length > 1 ? candidates.filter(candidate => {
-        const installed = installedGhostMatchingMarketPluginNow(candidate);
+        const installed = installedGhostMatchingMarketPlugin(candidate, roster);
         return installed && installedGhostPhysicalRelId(installed) === confirmed.physicalId;
       }) : candidates;
       const record = matching.length === 1 ? ledger.installationForLocalUninstall({
@@ -3117,24 +3127,19 @@ export class PluginMarketService {
       }
       const installSubject = defaultInstallSubject(owner);
       requireSameMarketOwner(owner);
-      const installed = installedGhostMatchingMarketPluginNow(record);
-      if (installed) {
-        await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), {
-          skipMarketLedger: true,
-          ...(confirmed ? { confirmed } : {}),
-        });
-      } else if (confirmed) {
+      const installed = installedGhostMatchingMarketPlugin(record, roster);
+      const withMarketRemoval = (remove: (commit: () => void) => Promise<void>) =>
+        ledger.removeWithInstallation(record, installSubject, check, remove);
+      if (confirmed && (!installed || installedGhostPhysicalRelId(installed) !== confirmed.physicalId ||
+          installed.manifest.version !== confirmed.version || ghostInstallApprovalToken(installed.approval) !== confirmed.approval)) {
         throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
       }
-      try {
-        await this.withCapturedLedgerMutation(ledger, () => {
-          ledger.markRemovedRecordIfUnchanged(record, installSubject);
-        });
-      } catch (error) {
-        log.warn('market uninstall ledger reconciliation deferred', {
-          ghostId: record.ghostId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+      if (installed) {
+        await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), {
+          skipMarketLedger: true, ...(confirmed ? { confirmed } : {}),
+        }, withMarketRemoval);
+      } else {
+        await withMarketRemoval(async commit => commit());
       }
       this.clearDeferredManualUpgradeForPlugin(pluginId);
       this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
@@ -3142,7 +3147,7 @@ export class PluginMarketService {
     });
   }
 
-  prepareLocalUninstallTracking(target: string | InstalledGhost): (() => Promise<void>) | null {
+  prepareLocalUninstallTracking(target: string | InstalledGhost): ((remove: (commit: () => void) => Promise<void>) => Promise<void>) | null {
     let owner: ActiveAppSession;
     try {
       owner = captureMarketOwner();
@@ -3165,10 +3170,8 @@ export class PluginMarketService {
       allowLegacyRecordWithoutDigest: true,
     })) return null;
     const installSubject = defaultInstallSubject(owner);
-    return async () => {
-      await this.withCapturedLedgerMutation(ledger, () => {
-        ledger.markRemovedRecordIfUnchanged(record, installSubject);
-      });
+    return async remove => {
+      await ledger.removeWithInstallation(record, installSubject, () => requireSameMarketOwner(owner), remove);
       this.clearDeferredManualUpgradeForPlugin(record.pluginId);
       this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === record.pluginId);
     };
@@ -5080,9 +5083,8 @@ export class PluginMarketService {
             installedGhostPhysicalRelId(installed),
             { skipMarketLedger: true },
           );
-          await this.withCapturedLedgerMutation(ledger, () => {
-            if (record) ledger.markRemovedRecord(record, null);
-          });
+          const removed = await this.withCapturedLedgerMutation(ledger, () => ledger.markRemovedRecordIfUnchanged(record, null));
+          if (!removed) return skip(removal, 'installation-changed');
           log.info('server plugin removal applied', {
             pluginId: removal.pluginId,
             ghostId: removal.ghostId,
@@ -5987,10 +5989,10 @@ export class PluginMarketService {
     owner: ActiveAppSession,
     operation: () => T | Promise<T>,
   ): Promise<T> {
-    const current = this.ledgerMutation.then(() => {
+    const current = this.ledgerMutation.then(() => retryLedgerAdmission(() => {
       requireSameMarketOwner(owner);
       return operation();
-    });
+    }));
     this.ledgerMutation = current.then(
       () => undefined,
       () => undefined,
@@ -6002,9 +6004,7 @@ export class PluginMarketService {
     _ledger: PluginMarketLedger,
     operation: () => T | Promise<T>,
   ): Promise<T> {
-    const current = this.ledgerMutation.then(() => {
-      return operation();
-    });
+    const current = this.ledgerMutation.then(() => retryLedgerAdmission(operation));
     this.ledgerMutation = current.then(
       () => undefined,
       () => undefined,

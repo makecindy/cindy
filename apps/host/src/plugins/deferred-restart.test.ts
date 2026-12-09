@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -853,7 +855,43 @@ test('an approved legacy market installation keeps its worker, receipt and setti
   } } as unknown as Parameters<typeof setCurrentDbClient>[0];
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
   t.after(() => clearCurrentDbClient(db));
-  await f.runtime.uninstall(installedGhostStoragePart(other.ghost), ghostInstallApprovalToken(other.ghost.approval), () => {});
+  const uninstall = () => f.runtime.uninstall(installedGhostStoragePart(other.ghost),
+    ghostInstallApprovalToken(other.ghost.approval), () => {});
+  const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec('BEGIN IMMEDIATE');
+    process.send('locked');
+    process.once('disconnect', () => db.close());
+  `, path.join(path.dirname(marketFile), 'ledger-write-lock.sqlite')], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const closed = once(holder, 'exit');
+  try {
+    await Promise.race([once(holder, 'message'), closed.then(() => { throw new Error('Lock holder exited'); })]);
+    const siblingsBefore = await fs.readdir(path.dirname(marketFile));
+    const stops = t.mock.method(f.runtime.node, 'stopAndWait');
+    const start = performance.now();
+    let last = start;
+    let largestGap = 0;
+    const sample = () => { const now = performance.now(); largestGap = Math.max(largestGap, now - last); last = now; };
+    const pulse = setInterval(sample, 5);
+    try {
+      await assert.rejects(uninstall(), /market ledger is busy/);
+      sample();
+    } finally { clearInterval(pulse); }
+    t.diagnostic(`contention ${Math.round(last - start)} ms, largest Host event-loop gap ${largestGap.toFixed(2)} ms`);
+    assert.ok(last - start >= 3000);
+    assert.equal(stops.mock.callCount(), 0);
+    assert.deepEqual((await fs.readdir(path.dirname(marketFile))).sort(), siblingsBefore.sort());
+    assert.ok(largestGap < 50, `Host event-loop delay ${largestGap} ms`);
+    assert.ok((await fs.stat(other.ghost.dir)).isDirectory());
+    assert.equal(await fs.readFile(marketFile, 'utf8'), initial);
+    assert.equal(ledger.isDefaultInstallSuppressed(LOCAL_DATA_OWNER_ID, rows[1]!.pluginId), false);
+  } finally {
+    if (holder.connected) holder.disconnect();
+    await closed;
+  }
+  await uninstall();
+  assert.equal(ledger.isDefaultInstallSuppressed(LOCAL_DATA_OWNER_ID, rows[1]!.pluginId), true);
   assert.equal(ledger.installationForGhost(other.ghost.manifest.id)?.installed, false);
   assert.deepEqual(ledger.installationForGhost(original.manifest.id), rows[0]);
   assert.equal(f.current().enabled, true);

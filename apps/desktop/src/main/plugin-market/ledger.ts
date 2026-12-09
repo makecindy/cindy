@@ -17,7 +17,8 @@ import {
   atomicWriteFileSync,
   readAtomicFileSync,
 } from '../utils/atomicWriteFile.js';
-import { acquireLedgerWriteLock } from './ledgerWriteLock.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { acquireLedgerWriteLock, acquireLedgerWriteLockAsync } from './ledgerWriteLock.js';
 
 const LEDGER_SCHEMA_VERSION = 1;
 export const LEDGER_PENDING_FILE = 'ledger.v1.pending.json';
@@ -463,6 +464,13 @@ export class PluginMarketLedger {
     using lock = this.beginWrite();
   }
 
+  async recoverInterruptedWriteAsync(check: () => void): Promise<void> {
+    if (readAtomicFileSync(this.pendingFilePath(), { repair: false }) === null) return;
+    using lock = await acquireLedgerWriteLockAsync(this.filePath(), check);
+    check();
+    this.recoverPendingWrite();
+  }
+
   private readFiles(): LedgerFiles {
     const files = this.readFilesReadOnly();
     if (!files) throw new Error('Plugin market ledger pending write is unreadable');
@@ -622,6 +630,30 @@ export class PluginMarketLedger {
       ? { ...record, serverRoot: current.serverRoot } : record;
     return sameInstallationRecord(current, withOrganizationAdopted(
       { ...expected, defaultInstall: current.defaultInstall }, current.organizationAdopted === true)) ? current : null;
+  }
+
+  async removeWithInstallation(
+    record: PluginMarketInstallationRecord, userId: string | null,
+    check: () => void, remove: (commit: () => void) => Promise<void>,
+  ): Promise<void> {
+    const requireTarget = () => {
+      const current = this.unchangedRemovalTarget(record);
+      if (!current) throwIpcError('PRECONDITION_FAILED', 'The market installation changed');
+      return current;
+    };
+    check();
+    requireTarget();
+    using lock = await acquireLedgerWriteLockAsync(this.filePath(), check);
+    check();
+    requireTarget();
+    this.recoverPendingWrite();
+    requireTarget();
+    let published = false;
+    await remove(() => {
+      this.publishRemoval(requireTarget(), userId);
+      published = true;
+    });
+    if (!published) throwIpcError('PRECONDITION_FAILED', 'The market uninstall did not commit');
   }
 
   markRemovedRecordIfUnchanged(record: PluginMarketInstallationRecord, userId: string | null): boolean {
