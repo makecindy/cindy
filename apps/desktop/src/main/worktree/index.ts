@@ -17,6 +17,7 @@ import {
   scheduleIdleWorktreeAutoCleanupAfterPolicyChange,
   setWorktreeAutoCleanupPolicy,
 } from './idleWorktreeCleanup';
+import { openMultiboxUi } from './multibox';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
   WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
@@ -134,6 +135,19 @@ export function registerWorktreeIpc(
     return readWorkspaceClutterSummary(baseRepo);
   });
 
+  ipcMain.handle('worktree:open-multibox-ui', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:open-multibox-ui is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return openMultiboxUi(baseRepo);
+  });
+
   ipcMain.handle('worktree:cleanup-candidates', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-candidates is local only');
     assertTrustedAppRendererEvent(event);
@@ -165,8 +179,9 @@ export function registerWorktreeIpc(
       paths.push(p);
     }
     const allowUnpushed = body.allowUnpushed === true;
+    const force = body.force === true;
     const deleteMergedBranches = body.deleteMergedBranches !== false;
-    return cleanupIdleWorktrees({ baseRepo, paths, allowUnpushed, deleteMergedBranches });
+    return cleanupIdleWorktrees({ baseRepo, paths, allowUnpushed, force, deleteMergedBranches });
   });
 
   ipcMain.handle('worktree:get-auto-cleanup-policy', (event) => {

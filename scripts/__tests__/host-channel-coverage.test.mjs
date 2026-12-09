@@ -126,6 +126,7 @@ test('distinguishes same-name invoke, one-way event, and synchronous mirror regi
 
 test('B rules are final; A rules turn into two-phase C when the handler uses a window API', () => {
   assert.equal(owner({ channel: 'clipboard:copy-text', file: main('bootstrap-electron.ts'), gui: ['clipboard'] }), 'B');
+  assert.equal(owner({ channel: 'worktree:open-multibox-ui', file: main('worktree/index.ts') }), 'B');
   assert.equal(owner({ channel: 'anything', file: main('voice-input/index.ts') }), 'B');
   assert.equal(owner({ channel: 'ghost-page:pick-model', file: main('cindy-brain/x.ts'), perWebContents: true }), 'B');
   const plain = classify({ channel: 'maker:schedule:list', file: main('maker-ipc/register.ts'), gui: [] }, contract);

@@ -21,6 +21,8 @@ import {
   newRecycleRecord, readRecycleRecord, writeRecycleRecord, worktreeGeneration, type WorktreeRecycleRecord,
 } from './recycleJournal';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
+import { removeDirectoryWithBoundedRetries } from './removeDirectory';
+import { reapAbandonedWorktreeRuntimeLeases } from './runtimeLeases';
 import { isManagedWorktreePath } from './safety';
 import {
   assertManagedResourcePath, assertWorktreeGitIdentity, formatDirectoryIdentity,
@@ -100,6 +102,25 @@ async function hasGitLink(worktreePath: string): Promise<boolean> {
   }
 }
 
+function collectParentDirs(saved: ReadonlySet<string> | null): ReadonlySet<string> | null {
+  if (!saved) return null;
+  const dirs = new Set<string>();
+  for (const file of saved) {
+    let slash = file.indexOf('/');
+    while (slash !== -1) {
+      dirs.add(file.slice(0, slash));
+      slash = file.indexOf('/', slash + 1);
+    }
+  }
+  return dirs;
+}
+
+function isPathInsideRoot(rootReal: string, candidateReal: string): boolean {
+  const norm = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
+  const rel = path.relative(norm(rootReal), norm(candidateReal));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 async function residualFilesAllowed(
   root: string,
   sinceMs: number,
@@ -109,6 +130,9 @@ async function residualFilesAllowed(
   const discarded = (relative: string): boolean => discardable!.some((entry) => (
     entry.endsWith('/') ? `${relative}/` === entry || relative.startsWith(entry) : relative === entry
   ));
+  const savedDirs = collectParentDirs(saved);
+  const rootReal = await fs.realpath(root).catch(() => null);
+  const activeDirs = new Set<string>(rootReal ? [rootReal] : []);
   const walk = async (directory: string, prefix: string): Promise<boolean> => {
     let entries;
     try { entries = await fs.readdir(directory, { withFileTypes: true }); } catch (error) {
@@ -130,7 +154,24 @@ async function residualFilesAllowed(
         throw error;
       }
       if (Math.max(stat.mtimeMs, stat.birthtimeMs) > sinceMs) return false;
-      if (saved && !saved.has(relative) && !discarded(relative)) return false;
+      if (!saved || saved.has(relative) || discarded(relative)) continue;
+      if (!stat.isSymbolicLink() || !savedDirs?.has(relative) || !rootReal) return false;
+      let targetStat;
+      let targetReal;
+      try {
+        [targetStat, targetReal] = await Promise.all([fs.stat(entryPath), fs.realpath(entryPath)]);
+      } catch {
+        return false;
+      }
+      if (!targetStat.isDirectory() || !isPathInsideRoot(rootReal, targetReal) || activeDirs.has(targetReal)) {
+        return false;
+      }
+      activeDirs.add(targetReal);
+      try {
+        if (!(await walk(entryPath, `${relative}/`))) return false;
+      } finally {
+        activeDirs.delete(targetReal);
+      }
     }
     return true;
   };
@@ -408,6 +449,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       }
       try {
         if (useMultiboxForRemove) {
+          await reapAbandonedWorktreeRuntimeLeases(meta.path);
           await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
         } else {
           await gitExec(removeArgs, meta.baseRepo);
@@ -418,7 +460,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
         await assertManagedResourcePath(meta, store.getAllPaths());
         if (!(await verifyResidualFiles())) return defer('residual-files-changed');
         if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
-        await fs.rm(meta.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        await removeDirectoryWithBoundedRetries(fs.rm, meta.path);
       }
       if (await directoryIdentity(meta.path) !== null) return defer('directory-still-present');
       await gitExec(['worktree', 'prune'], meta.baseRepo);
