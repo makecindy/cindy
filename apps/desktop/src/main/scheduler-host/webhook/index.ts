@@ -5,10 +5,12 @@ import path from 'node:path';
 import { safeStorage } from 'electron';
 import {
   ScheduleWebhookQueue,
+  isGithubPrTriggerUrl,
   isManagedWebhookSource,
   sameManagedWebhookScope,
   pluginEventSubscriptions,
   type PluginPublishedEvent,
+  schedulePrTriggers,
   scheduleWebhookEventMatches,
   isValidWebhookSecret,
   resolveScheduleWebhookFormat,
@@ -137,6 +139,9 @@ export class ScheduleWebhookHost {
   private readonly deliver: ReturnType<typeof createWebhookIngress>;
   private readonly remote: ScheduleWebhookRemote | null;
   private byEndpoint = new Map<string, Schedule>();
+  private trackedGithubPrUrls = new Set<string>();
+  private healthyGithubPrUrls = new Set<string>();
+  private githubHealthTimer: ReturnType<typeof setInterval> | undefined;
   private server: Server | null = null;
   private port: number | undefined;
   private stopped = false;
@@ -160,7 +165,10 @@ export class ScheduleWebhookHost {
           onBatch: (batch) => this.acceptBatch(batch),
           onGithubBatch: (batch, isCurrent) => this.acceptGithubBatch(batch, isCurrent),
           onInvalidated: (id) => this.queue.forget(id),
-          ...(options.onStatusChanged ? { onChanged: options.onStatusChanged } : {}),
+          onChanged: () => {
+            this.reconcileGithubPrHealth();
+            options.onStatusChanged?.();
+          },
           ...(options.onQuotaExhausted ? { onQuotaExhausted: options.onQuotaExhausted } : {}),
         })
       : null;
@@ -234,6 +242,10 @@ export class ScheduleWebhookHost {
     this.releasePluginEvents = setPluginEventSink((plugin, event) => this.acceptPluginEvent(plugin, event));
     this.scheduler.on('changed', this.onChanged);
     await this.refresh();
+    if (!this.stopped && this.remote && !this.options.local) {
+      this.githubHealthTimer = setInterval(() => this.reconcileGithubPrHealth(true), 30_000);
+      this.githubHealthTimer.unref?.();
+    }
     if (!this.stopped) await this.sweepOrphans();
   }
 
@@ -253,6 +265,10 @@ export class ScheduleWebhookHost {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    clearInterval(this.githubHealthTimer);
+    const previouslyHealthy = [...this.healthyGithubPrUrls];
+    this.trackedGithubPrUrls.clear();
+    this.healthyGithubPrUrls.clear();
     this.releasePluginEvents?.();
     this.releasePluginEvents = null;
     this.scheduler.off('changed', this.onChanged);
@@ -260,6 +276,9 @@ export class ScheduleWebhookHost {
     this.queue.stop();
     this.secrets.clear();
     await this.closeServer();
+    if (previouslyHealthy.length > 0) {
+      void this.scheduler.rearmDeferredPrSchedules(previouslyHealthy).catch(() => undefined);
+    }
   }
 
   receiver(): ScheduleWebhookReceiver {
@@ -280,7 +299,12 @@ export class ScheduleWebhookHost {
   }
 
   githubEventsHealthy(url: string): boolean {
-    return this.remote?.githubEventsHealthy(url) ?? false;
+    const healthy = this.remote?.githubEventsHealthy(url) ?? false;
+    const normalized = url.toLowerCase();
+    if (healthy && !this.stopped && this.trackedGithubPrUrls.has(normalized)) {
+      this.healthyGithubPrUrls.add(normalized);
+    }
+    return healthy;
   }
 
   async connectGithub(): Promise<string> {
@@ -474,6 +498,14 @@ export class ScheduleWebhookHost {
       }
     }
     this.byEndpoint = next;
+    const trackedPrs = new Set<string>();
+    for (const schedule of schedules) {
+      if (schedule.status !== 'active') continue;
+      for (const rule of schedulePrTriggers(schedule)) {
+        if (isGithubPrTriggerUrl(rule.url)) trackedPrs.add(rule.url.toLowerCase());
+      }
+    }
+    this.trackedGithubPrUrls = trackedPrs;
     if (this.releasePluginEvents) setPluginEventSubscriptions(pluginEventSubscriptions(schedules));
     if (this.options.local) {
       const addressable = [...next.values()].some((schedule) => !isManagedWebhookSource(schedule.webhookTrigger?.source));
@@ -483,6 +515,23 @@ export class ScheduleWebhookHost {
     }
     if (this.receiver() === 'cloud') await this.remote?.sync(schedules);
     else this.remote?.pause();
+    this.reconcileGithubPrHealth();
+  }
+
+  private reconcileGithubPrHealth(checkUnverified = false): void {
+    if (this.stopped) return;
+    const nextHealthy = new Set<string>();
+    const degraded: string[] = [];
+    for (const url of this.trackedGithubPrUrls) {
+      if (this.githubEventsHealthy(url)) nextHealthy.add(url);
+      else if (checkUnverified || this.healthyGithubPrUrls.has(url)) degraded.push(url);
+    }
+    this.healthyGithubPrUrls = nextHealthy;
+    if (degraded.length > 0) {
+      void this.scheduler.rearmDeferredPrSchedules(degraded).catch((error) => {
+        this.logger.warn?.('[schedule-webhook] failed to rearm deferred PR schedules', { error: String(error) });
+      });
+    }
   }
 
   async acceptPluginEvent(plugin: string, published: PluginPublishedEvent): Promise<PluginEventPublishResult> {

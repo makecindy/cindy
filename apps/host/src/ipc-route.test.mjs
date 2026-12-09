@@ -418,6 +418,14 @@ const STUB_BINDINGS_DEPS = {
   invalidatePiEnvironment: () => {},
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
+  memoryEntries: {
+    getManager: () => null,
+    profileHold: () => null,
+    readOwnerStamp: () => OWNER,
+    isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => {},
+  },
 };
 
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {

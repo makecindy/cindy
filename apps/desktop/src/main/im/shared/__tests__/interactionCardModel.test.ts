@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 
 import { SESSION_PERMISSION_DESTINATION, type InteractionRequest } from '@cindy/maker-core';
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+} from '../../../../shared/providerShareCredentialConsent';
 
 import { composeInteractionCard } from '../../../hook-control/interactions';
 import { ui } from '../../feishu/uiText';
@@ -264,19 +267,22 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
   it('本机凭证卡回传专用授权标记，普通卡不采信孤立的标记或 metadata', () => {
     const req: PermissionRequest = {
       ...PERMISSION_RICH,
-      metadata: { hostOwnedConfirmation: 'shared_provider_credential' },
-      suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+      metadata: { hostOwnedConfirmation: 'shared_provider_credential', sharedProviderOwnerName: 'Li Yi' },
+      suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
     };
     const expected = {
       kind: 'permission', behavior: 'allow',
       permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
     };
-    expect(composeInteractionModel(req).choices[1].decision).toEqual(expected);
+    const model = composeInteractionModel(req);
+    expect(model.choices).toHaveLength(3);
+    expect(model.choices[1].decision).toEqual(expected);
     const hook = composeInteractionCard(req)!;
     expect(hook.decisions.get(hook.card.buttons[1].id)).toEqual(expected);
     const ordinary = buildPermissionAllowAlwaysDecision({ toolName: req.toolName });
     expect(buildPermissionAllowAlwaysDecision({ ...req, metadata: undefined })).toEqual(ordinary);
     expect(buildPermissionAllowAlwaysDecision({ ...req, suggestions: undefined })).toEqual(ordinary);
+    expect(buildPermissionAllowAlwaysDecision({ ...req, suggestions: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE] })).toEqual(ordinary);
   });
 
   it('ask(多问 / 多选 / 超长 label): 两侧选项集与决策逐项对齐', () => {

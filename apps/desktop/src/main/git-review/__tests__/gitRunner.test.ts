@@ -73,6 +73,26 @@ describe('git-review gitRunner', () => {
     expect(spawnedArgs().some((args) => args.includes('--global') || args.includes('safe.directory'))).toBe(false);
   });
 
+  it('adds lock-free read flags only when a caller asks for a read-only run', async () => {
+    vi.mocked(spawn).mockImplementation(() => failedGitChild('') as never);
+
+    await expect(runGit(['status', '--porcelain=v2'], { cwd: '/tmp/repo', readOnly: true })).rejects.toBeInstanceOf(GitRunError);
+    await expect(runGitBuffer(['cat-file', 'blob', 'HEAD:a'], { cwd: '/tmp/repo', readOnly: true })).rejects.toBeInstanceOf(GitRunError);
+    await expect(runGit(['status', '--porcelain=v2'], { cwd: '/tmp/repo', readOnly: false })).rejects.toBeInstanceOf(GitRunError);
+
+    expect(spawnedArgs()).toEqual([
+      ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.splitIndex=false', 'status', '--porcelain=v2'],
+      ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.splitIndex=false', 'cat-file', 'blob', 'HEAD:a'],
+      ['status', '--porcelain=v2'],
+    ]);
+    const envs = vi.mocked(spawn).mock.calls.map((call) => (call[2] as { env: NodeJS.ProcessEnv }).env);
+    expect(envs.map(env => [env.GIT_OPTIONAL_LOCKS, env.GIT_NO_LAZY_FETCH, env.LC_ALL])).toEqual([
+      ['0', '1', 'C'],
+      ['0', '1', 'C'],
+      [process.env.GIT_OPTIONAL_LOCKS, process.env.GIT_NO_LAZY_FETCH, 'C'],
+    ]);
+  });
+
   it('settles a timeout at once and ends the process group', async () => {
     vi.useFakeTimers();
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);

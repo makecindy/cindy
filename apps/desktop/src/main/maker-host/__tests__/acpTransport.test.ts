@@ -84,6 +84,32 @@ describe('createAcpProcessTransport', () => {
     expect(() => transport.write('{}')).toThrow('not running');
   });
 
+  it.each([
+    ['timeout', 'service_unavailable: 连接共享服务超时，请稍后重试', 3, true],
+    ['unknown exit 3', '', 3, false],
+    ['permissions', 'service_unavailable: permission denied', 3, false],
+    ['working directory', 'working directory is missing', 3, false],
+    ['stale diagnostic', 'service_unavailable: 连接共享服务超时，请稍后重试\npermission denied', 3, false],
+    ['ordinary exit', 'service_unavailable: 连接共享服务超时，请稍后重试', 0, false],
+    ['plugin update', 'service_unavailable: 连接共享服务超时，请稍后重试', 3, false],
+    ['another harness', 'service_unavailable: 连接共享服务超时，请稍后重试', 3, false],
+    ['redacted', 'service_unavailable: 连接共享服务超时，请稍后重试', 3, false],
+  ] as const)('classifies the terminating Doubao shared-service diagnostic: %s', async (mode, line, code, marked) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fake = fakeProcess();
+    if (mode === 'plugin update') fake.proc.hostStopReason = 'plugin-update';
+    fake.proc.redactStderr = mode === 'redacted';
+    const key = mode === 'another harness' ? 'other:acp' : '_root__doubao-cindy-acp:doubao';
+    const transport = createAcpProcessTransport(fake.proc, logger, key);
+    const closed = vi.fn();
+    transport.onClose(closed);
+    const bytes = Buffer.from(line + '\r\n');
+    fake.stderr.emit('data', bytes.subarray(0, 22));
+    fake.stderr.emit('data', bytes.subarray(22));
+    fake.exit(code);
+    expect(closed.mock.calls[0]?.[0]?.startupFailure).toBe(marked ? 'shared-service-timeout' : undefined);
+  });
+
   it('close() ends stdin and resolves only after the endpoint exited', async () => {
     const fake = fakeProcess({ exitOnStdinEnd: true });
     fake.proc.hostStopReason = 'plugin-update';

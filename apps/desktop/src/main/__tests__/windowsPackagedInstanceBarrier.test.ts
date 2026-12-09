@@ -231,6 +231,19 @@ public static class CindyBarrierWindowFixture {
         } finally {
           await ownWindow.release();
         }
+        const verifiedClient = await acquireWindowsPackagedInstanceBarrier({
+          ...options,
+          verifyClientOwner: async pid => pid === ownerPid,
+        });
+        try {
+          expect(verifiedClient.isHeld()).toBe(true);
+          await expect(acquireWindowsPackagedInstanceBarrier({ ...options, timeoutMs: 100 }))
+            .rejects.toThrow('startup barrier is busy');
+        } finally {
+          await verifiedClient.release();
+        }
+        await expect(acquireWindowsPackagedInstanceBarrier({ ...options, verifyClientOwner: async () => false }))
+          .rejects.toThrow(`legacy packaged instance ${ownerPid} is using shared userData`);
         await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(
           `legacy packaged instance ${ownerPid} is using shared userData`,
         );

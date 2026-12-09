@@ -26,6 +26,7 @@ export {
   isBotGroupDivisionBlocked,
   isRunningBotGroupSidebarPreview,
   mergeBotGroupMessages,
+  groupOwnBotGroupMessageFailures,
   projectBotGroupExecutionFailures,
   mergeBotGroupPlans,
   openBotGroupPlan,

@@ -1,4 +1,6 @@
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
+import type { RemoteSession } from '@/session/types';
 import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { createMobileMakerTransport, type MobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
@@ -346,7 +348,17 @@ export function isSessionBoundToScheduleInIndexCache(
   return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
 }
 
-type ScheduleIndexReadOptions = { explicitRefresh?: boolean; run?: ScheduleIndexTaskRunner };
+export function archivedPageNeedsScheduleHistory(
+  deviceId: string,
+  sessionIds: readonly string[],
+  sessions: readonly RemoteSession[],
+): boolean {
+  const page = new Set(sessionIds);
+  return sessions.some(session => session.deviceLinkDeviceId === deviceId && page.has(session.id)
+    && isAutomationGeneratedSession(session) && session.archivedSchedule === undefined);
+}
+
+type ScheduleIndexReadOptions = { includeHistory?: boolean; explicitRefresh?: boolean; run?: ScheduleIndexTaskRunner };
 
 export function loadDeviceSessionScheduleIndex(
   deviceId: string,
@@ -366,7 +378,7 @@ export async function loadSharedSessionScheduleIndex(
   deviceId: string,
   maker: Pick<MobileMakerTransport, 'schedule'>,
   canStart: () => boolean = () => true,
-  { includeHistory = false, coalesceEvents = includeHistory, explicitRefresh = false, run }: ScheduleIndexReadOptions & { includeHistory?: boolean; coalesceEvents?: boolean } = {},
+  { includeHistory = false, coalesceEvents = includeHistory, explicitRefresh = false, run }: ScheduleIndexReadOptions & { coalesceEvents?: boolean } = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
   const cache = scheduleIndexCache(includeHistory);
   const cacheGeneration = scheduleIndexCacheGeneration;
@@ -474,6 +486,13 @@ export function invalidateRunningSessionScheduleEntries(
     next.set(sessionId, { ...info, running: false });
   }
   return next ?? current;
+}
+
+export function scheduleIndexSessionIdsForDevice(
+  sessions: readonly { id: string; deviceLinkDeviceId?: string | null }[],
+  deviceId: string,
+): string[] {
+  return sessions.filter(session => session.deviceLinkDeviceId === deviceId).map(session => session.id);
 }
 
 export function replaceSessionScheduleIndexEntries(

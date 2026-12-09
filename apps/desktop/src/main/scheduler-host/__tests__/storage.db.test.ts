@@ -105,6 +105,7 @@ const SCHEDULER_DDL = [
       model TEXT,
       provider_id TEXT,
       sdk_session_id TEXT,
+      context_tokens INTEGER NOT NULL DEFAULT 0,
       agent_device_id TEXT,
       effort TEXT,
       fast_mode INTEGER,
@@ -293,7 +294,7 @@ const SCHEDULER_DDL = [
   `,
 ];
 
-function createStorageHarness(queries?: { query: string; params: unknown[] }[], dbPath = ':memory:') {
+function createStorageHarness(queries?: { query: string; params: unknown[] }[], dbPath = ':memory:', groupExists?: (id: string) => boolean) {
   const sqlite = new Database(dbPath);
   sqlite.pragma('foreign_keys = ON');
   for (const statement of SCHEDULER_DDL) sqlite.exec(statement);
@@ -306,7 +307,7 @@ function createStorageHarness(queries?: { query: string; params: unknown[] }[], 
     close: () => sqlite.close(),
     sqlite,
     db,
-    storage: new DrizzleScheduleStorage(() => db),
+    storage: new DrizzleScheduleStorage(() => db, groupExists),
   };
 }
 
@@ -640,6 +641,76 @@ function enableLegacySessionFallback(
 }
 
 describe('DrizzleScheduleStorage (in-memory)', () => {
+  it('diagnoses grouped fallbacks only while their group is missing, without changing definitions', async () => {
+    const groups = new Set(['daily']);
+    const queries: { query: string; params: unknown[] }[] = [];
+    const h = createStorageHarness(queries, ':memory:', id => groups.has(id));
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'acp')");
+      await h.storage.insert(baseSchedule({ targetSessionId: 'companion', modelGroup: ' daily ',
+        modelAgentKind: 'codex', model: 'fallback', modelAgentDeviceId: 'fallback-device', fastMode: 'ultrafast' }));
+      const before = h.sqlite.prepare('SELECT * FROM schedules').all();
+      queries.length = 0;
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.not.objectContaining({ modelSelectionWarning: expect.anything() })]);
+      expect(queries).toHaveLength(2);
+      expect(queries.every(({ query }) => query.startsWith('select '))).toBe(true);
+      groups.clear();
+      expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+      groups.add('daily');
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(h.sqlite.prepare('SELECT * FROM schedules').all()).toEqual(before);
+    } finally { h.close(); }
+  });
+
+  it.each([{ fastMode: true }, { fastMode: 'ultrafast' }, { modelAgentDeviceId: 'retained-device' }] as const)(
+    'warns about a standalone retained companion override %j until cleared', async override => {
+      const h = createStorageHarness();
+      try {
+        h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'acp')");
+        await h.storage.insert(baseSchedule({ targetSessionId: 'companion', ...override }));
+        expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
+        expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+        await h.storage.update('sch-1', { fastMode: false, modelAgentDeviceId: undefined });
+        expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      } finally { h.close(); }
+    },
+  );
+
+  it('does not warn for unused model fields on ACP companion script schedules', async () => {
+    const h = createStorageHarness();
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'acp')");
+      await h.storage.insert(baseSchedule({ targetSessionId: 'companion', executionMode: 'script',
+        modelAgentKind: 'codex', model: 'retained-model' }));
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.not.objectContaining({ modelSelectionWarning: expect.anything() })]);
+      await h.storage.update('sch-1', { executionMode: 'agent' });
+      expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
+    } finally { h.close(); }
+  });
+
+  it('reports stale ACP companion overrides on reads without writing definitions, and clears the warning after repair', async () => {
+    const queries: { query: string; params: unknown[] }[] = [];
+    const h = createStorageHarness(queries);
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'codex')");
+      await h.storage.insert(baseSchedule({ targetSessionId: 'companion', modelAgentKind: 'codex', model: 'fixture-model' }));
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      h.sqlite.exec("UPDATE sessions SET agent_kind = 'acp' WHERE id = 'companion'");
+      const before = h.sqlite.prepare('SELECT * FROM schedules').all();
+      queries.length = 0;
+      expect(await h.storage.get('sch-1')).toMatchObject({ modelSelectionWarning: expect.stringContaining('Clear the model override') });
+      expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+      expect(queries).toHaveLength(2);
+      expect(queries.every(({ query }) => query.startsWith('select '))).toBe(true);
+      expect(h.sqlite.prepare('SELECT * FROM schedules').all()).toEqual(before);
+      await h.storage.update('sch-1', { modelAgentKind: undefined, model: undefined, providerId: undefined, effort: undefined, fastMode: false });
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+    } finally { h.close(); }
+  });
+
   it('round-trips edited Fast and Ultrafast speeds through scheduler storage', async () => {
     const harness = createStorageHarness();
     try {
@@ -1293,6 +1364,11 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(afterRestartCheck.find((r) => r.runId === 'restart-script')).toMatchObject({ status: 'interrupted', failureRecovered: false });
       expect(afterRestartCheck.find((r) => r.runId === 'restart-post-check')).toMatchObject({ status: 'interrupted', failureRecovered: false });
       expect(afterRestartCheck.find((r) => r.runId === 'restart-in-session')).toMatchObject({ status: 'interrupted', failureRecovered: false });
+      await insert('latest-backoff-b', 'recovery-b', 12, 'skipped');
+      expect(await harness.storage.pruneOldSkippedRuns(13, 1)).toBe(2);
+      const afterPrune = await harness.storage.listRuns('recovery-b', 50);
+      expect(afterPrune.find((run) => run.id === 'check-b')).toMatchObject({ failureRecovered: true });
+      expect(afterPrune.find((run) => run.id === 'restart-pre-session')).toMatchObject({ failureRecovered: true });
     } finally { harness.close(); }
   });
 
@@ -1720,6 +1796,17 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(await harness.storage.hasRunningRuns('sch-x')).toBe(true);
       expect(await harness.storage.hasRunningRuns('sch-y')).toBe(false);
       expect(await harness.storage.hasRunningRuns()).toBe(true);
+      expect(await harness.storage.listRunningRunSessionIds()).toEqual([null]);
+      harness.sqlite.prepare("INSERT INTO sessions (id, title) VALUES ('sched-sess', 'scheduled')").run();
+      await harness.storage.insertRun({
+        id: 'run-session',
+        scheduleId: 'sch-y',
+        sessionId: 'sched-sess',
+        firedAt: now - 10_000,
+        status: 'running',
+        heartbeatAt: now,
+      });
+      expect((await harness.storage.listRunningRunSessionIds()).sort()).toEqual(['sched-sess', null].sort());
     } finally {
       harness.close();
     }
@@ -3234,6 +3321,64 @@ it('round-trips schedule groupDelivery through SQLite and clears it on update', 
   }
 });
 
+it('pruneOldSkippedRuns preserves all skipped runs within the retention window and trims older rows beyond keepPerSchedule', async () => {
+  const h = createStorageHarness();
+  try {
+    const storage = h.storage;
+    const now = Date.UTC(2026, 6, 10, 12, 0, 0);
+    const cutoff = now - 8 * 24 * 3_600_000;
+    await storage.insert(baseSchedule({ id: 'sch-a', createdAt: now - 30 * 24 * 3_600_000, updatedAt: now }));
+    await storage.insert(baseSchedule({ id: 'sch-b', createdAt: now - 30 * 24 * 3_600_000, updatedAt: now }));
+
+    for (let i = 1; i <= 4; i++) {
+      await storage.insertRun({
+        id: `a-old-skip-${i}`,
+        scheduleId: 'sch-a',
+        firedAt: cutoff - (5 - i) * 3_600_000,
+        finishedAt: cutoff - (5 - i) * 3_600_000 + 50,
+        status: 'skipped',
+      });
+    }
+    for (let i = 1; i <= 3; i++) {
+      await storage.insertRun({
+        id: `a-recent-skip-${i}`,
+        scheduleId: 'sch-a',
+        firedAt: cutoff + i * 60_000,
+        finishedAt: cutoff + i * 60_000 + 50,
+        status: 'skipped',
+      });
+    }
+    await storage.insertRun({
+      id: 'a-old-success',
+      scheduleId: 'sch-a',
+      firedAt: cutoff - 10 * 3_600_000,
+      finishedAt: cutoff - 10 * 3_600_000 + 500,
+      status: 'success',
+    });
+
+    for (let i = 1; i <= 3; i++) {
+      await storage.insertRun({
+        id: `b-old-skip-${i}`,
+        scheduleId: 'sch-b',
+        firedAt: cutoff - (4 - i) * 3_600_000,
+        finishedAt: cutoff - (4 - i) * 3_600_000 + 50,
+        status: 'skipped',
+      });
+    }
+
+    const removed = await storage.pruneOldSkippedRuns(cutoff, 2);
+    expect(removed).toBe(5);
+
+    const aRuns = (await storage.listRuns('sch-a', 20)).map((r) => r.id).sort();
+    expect(aRuns).toEqual(['a-old-success', 'a-recent-skip-1', 'a-recent-skip-2', 'a-recent-skip-3']);
+
+    const bRuns = (await storage.listRuns('sch-b', 20)).map((r) => r.id).sort();
+    expect(bRuns).toEqual(['b-old-skip-2', 'b-old-skip-3']);
+  } finally {
+    h.close();
+  }
+});
+
 it('rechecks compact legacy bindings after restore, archive and deletion without a schedule write', async () => {
   const harness = createStorageHarness();
   try {
@@ -3258,6 +3403,34 @@ it('rechecks compact legacy bindings after restore, archive and deletion without
     expect(await load()).toEqual(restored);
     harness.db.run(sql`DELETE FROM sessions WHERE id = 'legacy-task'`);
     expect(await load()).toEqual([]);
+  } finally {
+    harness.close();
+  }
+});
+
+it('limits legacy archive binding candidates and aliases to the requested page keys', async () => {
+  const queries: { query: string; params: unknown[] }[] = [];
+  const harness = createStorageHarness(queries);
+  try {
+    await harness.storage.insert(baseSchedule({ id: 'renamed', name: 'New name', workingDir: '/qa' }));
+    enableLegacySessionFallback(harness, 'renamed');
+    const insert = harness.sqlite.prepare(
+      "INSERT INTO sessions (id,title,source,status,workspace_kind,working_dir,created_at,updated_at) VALUES (?,?,'scheduler','archived','project','/qa',1,2)",
+    );
+    for (let i = 0; i < 100; i++) {
+      const id = `prior-${i}`;
+      insert.run(id, i === 0 ? '[Schedule] Old name' : `[Schedule] Unrelated ${i}`);
+      await harness.storage.insertRun({ id: `run-${i}`, scheduleId: 'renamed', sessionId: id, status: 'success', firedAt: i+1 });
+    }
+    queries.length = 0;
+    const row = { id: 'unbound', workspaceKind: 'project' as const, workingDir: '/qa', source: 'scheduler' as const, title: '[Schedule] Old name' };
+    const bindings = await DrizzleScheduleStorage.archivedPageBindings(harness.db, [
+      row, { ...row, id: 'different-dir', workingDir: '/elsewhere' },
+    ]);
+    expect([...bindings]).toEqual([['unbound', { id: 'renamed', name: 'New name' }]]);
+    const legacyQueries = queries.filter(entry => entry.query.includes('order by'));
+    expect(legacyQueries).toHaveLength(3);
+    for (const query of legacyQueries) expect(query.params).toEqual(expect.arrayContaining(['Old name', '/qa', '/elsewhere']));
   } finally {
     harness.close();
   }

@@ -1,4 +1,5 @@
 import { McpAppViewSlots } from '@cindy/maker-shared/mcp-app-controller';
+import { localPluginEnvironment } from './pluginWindowContext.desktop.js';
 import { createMcpAppsService } from './service.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { pagePermissionGrants, onPagePermissionSessionChanged } from './pagePermissions.js';
@@ -118,6 +119,7 @@ export function registerMcpAppsIpc(
         saving = false;
       }
     },
+    localPluginEnvironment: caller => localPluginEnvironment(caller),
     composerDrag: supportsComposerDrag(process.platform, process.versions.electron),
     composerCaller: (caller) => {
       const match = /^renderer:(\d+)$/.exec(caller);
@@ -414,7 +416,7 @@ export function registerMcpAppsIpc(
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         openMcpAppCindyLink(target);
                       } },
-                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
+                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId)),
               },
           async id => {
             const { bindPluginSessionPage } = await import('./pluginSession.js');
@@ -437,7 +439,8 @@ export function registerMcpAppsIpc(
           const unwatch = onRemoteLinkClosed(peer, closed);
           if (getRemoteLinkCloseEpoch(peer) !== linkEpoch) closed();
           return unwatch;
-        } : undefined);
+        } : !('deviceId' in input) && input.yieldRetainedPluginView === true
+          ? () => host.requestRetainedViewSlot(caller) : undefined);
     } catch (error) {
       const message = error instanceof Error
         ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';

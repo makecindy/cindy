@@ -123,6 +123,8 @@ const state = vi.hoisted(() => ({
   showSessionOptions: vi.fn(),
   taskAction: vi.fn(),
   pageActivity: { attention: true },
+  pageActivityEpoch: 0,
+  pageActivityListeners: new Set<() => void>(),
   mode: 'light',
   platform: 'android',
   prepare: vi.fn(),
@@ -267,7 +269,22 @@ vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null
 vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
-    subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity,
+    subscribe: (listener: () => void) => {
+      state.pageActivityListeners.add(listener);
+      return () => { state.pageActivityListeners.delete(listener); };
+    },
+    getSessionLiveActivity: () => state.pageActivity,
+    getSessionActivityIncomingEpoch: () => state.pageActivityEpoch,
+    acknowledgeSessionAttentionOptimistically: () => {
+      state.pageActivity = { attention: false };
+      for (const listener of state.pageActivityListeners) listener();
+      return { cleared: true, incomingEpoch: state.pageActivityEpoch };
+    },
+    revertOptimisticSessionAttention: (_sessionId: string, epoch: number) => {
+      if (epoch !== state.pageActivityEpoch) return;
+      state.pageActivity = { attention: true };
+      for (const listener of state.pageActivityListeners) listener();
+    },
     getSessions: () => state.cachedSessions, getSessionDeviceId: () => undefined,
   },
 }));
@@ -332,6 +349,8 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.invoke.mockReset();
   state.cachedSessions = [];
+  state.pageActivity = { attention: true };
+  state.pageActivityEpoch = 0;
   state.maker.clearSessionAttention.mockClear();
   state.inject.mockReset();
   state.props = {};
@@ -966,7 +985,7 @@ it.each([undefined, 'document-load'] as const)('uses the bound native Session re
   }
 });
 
-it('marks a loaded static Session only in the foreground and fences its released View', async () => {
+it.each(['success', 'background', 'permanent'] as const)('settles the eligible receipt for a loaded static Session (%s)', async outcome => {
   state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
     if (input.op === 'open-session') return id === 'static'
       ? { ...doc, viewId: id, readyWhen: 'document-load' } : { ...doc, viewId: id };
@@ -988,9 +1007,35 @@ it('marks a loaded static Session only in the foreground and fences its released
   expect(state.maker.clearSessionAttention).not.toHaveBeenCalled();
   await act(async () => changeAppState('active'));
   await act(async () => load());
+  if (outcome === 'background') state.maker.clearSessionAttention.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+  let reject!: (error: Error) => void;
+  if (outcome === 'permanent') state.maker.clearSessionAttention.mockImplementationOnce(
+    () => new Promise((_resolve, fail) => { reject = fail; }),
+  );
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
   expect(container.textContent).not.toContain('Provider identity');
+  if (outcome === 'permanent') {
+    expect(state.pageActivity.attention).toBe(false);
+    await act(async () => reject(new Error('PERMISSION_DENIED')));
+    expect(state.pageActivity.attention).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      state.pageActivityEpoch++;
+      state.pageActivity = { attention: true };
+      for (const listener of state.pageActivityListeners) listener();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(2);
+    return;
+  }
+  if (outcome === 'background') {
+    await act(async () => changeAppState('background'));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(state.maker.clearSessionAttention.mock.calls).toEqual([['static', 'passive'], ['static', 'passive']]);
+    return;
+  }
 
   const oldMessage = state.props.onMessage;
   const oldKey = state.prepare.mock.calls.at(-1)![1];
@@ -1113,10 +1158,14 @@ it.each(['cindy-media://blobs/file.png', 'library:reports/one.pdf', 'handoff:000
     expect(container.querySelector('[data-slot]') === null).toBe(local);
   },
 );
-it.each(['MCP_APP_FILES_LOCAL_ONLY', '[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY'])('renders a local-files Host refusal without a retry error (%s)', async message => {
+it.each([
+  ['MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['[PRECONDITION_FAILED] MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'mcpApps.openOnPluginComputer'],
+])('keeps the saved summary on an execution-computer-only refusal (%s)', async (message, key) => {
   state.invoke.mockRejectedValueOnce(new Error(message));
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Report" />));
-  expect(container.textContent).toContain('mcpApps.filesOnExecutionComputer');
+  expect(container.textContent).toContain(key);
   expect(container.textContent).toContain('Report');
   expect(container.querySelector('button, [data-testid="mcp-webview"]')).toBeNull();
 });

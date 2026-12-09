@@ -1,4 +1,5 @@
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   effectivePluginWindowMinutes,
@@ -19,6 +20,7 @@ import {
   createWarmingCapacityEstimate,
   selectCodexCapacityWindow,
   type SubscriptionCapacityEstimate,
+  type CodexCapacitySource,
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   isXaiWeeklyUsageCurrent,
@@ -40,6 +42,7 @@ const WEEK_MINUTES = 10_080;
 const FIVE_HOUR_MINUTES = 300;
 
 export interface LiveCapacityWindow {
+  quotaSource?: CodexCapacitySource;
   poolKey: string;
   poolLabel?: string;
   windowMinutes: number;
@@ -282,6 +285,14 @@ export function getSubscriptionCapacityStore(): SubscriptionCapacityStore {
   return defaultStore;
 }
 
+function isAntigravityPluginCapacityScope(scopeKey: string): boolean {
+  if (!scopeKey.startsWith('plugin:')) return false;
+  const rest = scopeKey.slice('plugin:'.length);
+  const lastColon = rest.lastIndexOf(':');
+  if (lastColon <= 0) return false;
+  return isAntigravityProviderId(`acp-plugin:${rest.slice(0, lastColon)}`);
+}
+
 export function resolveObservedPluginCapacityPool(
   scopeKey: string,
   model: string,
@@ -292,7 +303,10 @@ export function resolveObservedPluginCapacityPool(
   if (!cached) return undefined;
   const live = livePluginCapacityWindows(cached, nowMs);
   const pools = pluginCapacityWindows(live);
-  const selected = selectPluginWindowsForModel(live, { id: model }, nowMs, { strictModelMatch: true });
+  const selected = selectPluginWindowsForModel(live, { id: model }, nowMs, {
+    strictModelMatch: true,
+    ...(isAntigravityPluginCapacityScope(scopeKey) ? { knownMultiPool: true } : {}),
+  });
   if (selected.windows.length === 0) return null;
   const groupKey = selected.groupName ? capacityGroupPoolKey(selected.groupName) : null;
   const pool = pools.length === 1 ? pools[0] : pools.find((entry) => entry.poolKey === groupKey);
@@ -514,12 +528,14 @@ export function extractCodexCapacityWindows(
   const genericBucket = buckets && Object.keys(buckets).length > 0
     ? selectCodexGenericCapacityBucket(codex, null, nowMs)
     : codex;
-  const primaryBucket = genericBucket ?? codex.webSnapshot;
-  const chosen = selectCodexCapacityWindow(genericBucket, nowMs)
-    ?? selectCodexCapacityWindow(codex.webSnapshot, nowMs);
+  const genericWindow = selectCodexCapacityWindow(genericBucket, nowMs);
+  const primaryBucket = genericWindow ? genericBucket : codex.webSnapshot;
+  const chosen = genericWindow ?? selectCodexCapacityWindow(codex.webSnapshot, nowMs);
   if (!chosen) return [];
   const { poolKey, windowMinutes, usedPercent, resetsAtMs } = chosen;
-  const out: LiveCapacityWindow[] = [{ poolKey, windowMinutes, usedPercent, resetsAtMs, percentPrecision: 'integer' }];
+  const quotaSource: CodexCapacitySource = !genericWindow || primaryBucket?.source === 'openai-web'
+    ? 'openai-web' : 'codex-app-server';
+  const out: LiveCapacityWindow[] = [{ poolKey, windowMinutes, usedPercent, resetsAtMs, percentPrecision: 'integer', quotaSource }];
   if (options?.includeShort && poolKey !== CAPACITY_FIVE_HOUR_POOL_KEY && primaryBucket) {
     for (const slot of ['primary', 'secondary'] as const) {
       const win = primaryBucket[slot];
@@ -535,6 +551,7 @@ export function extractCodexCapacityWindows(
         windowMinutes: mins,
         usedPercent: win.usedPercent,
         resetsAtMs: shortResetMs,
+        quotaSource,
         percentPrecision: 'integer',
       });
       break;
@@ -705,6 +722,7 @@ function observeLiveWindows(
       resetsAtMs: w.resetsAtMs,
       windowMinutes: w.windowMinutes,
       atMs,
+      ...(w.quotaSource && { quotaSource: w.quotaSource }),
       ...(w.percentPrecision ? { percentPrecision: w.percentPrecision } : {}),
       ...(localTurnInFlight ? { localTurnInFlight } : {}),
     });
@@ -761,20 +779,24 @@ export function observeCodexProviderCapacityQuota(
   }
 }
 
+function codexCapacityProviderAccount(providerId: string): string | null {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  return ref ? resolveLocalSubscriptionAccountId(ref) : providerId === 'openai' ? 'default' : null;
+}
+
+export function reconcileCodexProviderCapacityAccount(providerId: string | undefined, accountId: string | null, cachedAccountId: string | null): boolean {
+  if (isAppSessionBoundaryPending()) return false;
+  const id = codexCapacityProviderAccount(providerId ?? 'openai');
+  return !!id && defaultStore.reconcileCodexAccount(codexCapacityAccountKey(id), accountId, cachedAccountId);
+}
+
 export function clearCodexProviderCapacityQuota(
   providerId: string | null | undefined,
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   const effectiveProvider = providerId?.trim() || 'openai';
-  const poolRef = resolveSubscriptionPoolProvider(effectiveProvider);
-  if (poolRef) {
-    const accountId = resolveLocalSubscriptionAccountId(poolRef);
-    if (accountId) clearCodexAccountCapacity(accountId, store);
-    return;
-  }
-  if (effectiveProvider === 'openai') {
-    clearCodexAccountCapacity('default', store);
-  }
+  const accountId = codexCapacityProviderAccount(effectiveProvider);
+  if (accountId) clearCodexAccountCapacity(accountId, store);
 }
 
 export function observePluginEngineCapacityQuota(

@@ -300,6 +300,10 @@ export function getDesktopMcpToolApprovalPolicy(
       return 'prompt-each-time';
     }
   }
+  if (serverName === 'cindy_memory' && (toolName === 'call_tool' || !toolName)) {
+    const args = readJsonObject(readJsonObject(toolParams)?.args);
+    if (args && args.project !== undefined && args.project !== null) return 'prompt-each-time';
+  }
   if (serverName === 'cindy_telegram_bot' && (!toolName || toolName === 'call_api' || toolName === 'delete_message')) {
     return 'prompt-each-time';
   }

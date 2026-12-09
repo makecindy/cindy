@@ -60,6 +60,7 @@ export function BotCapabilitySettings({
   const [localOpen, setOpen] = useState(false);
   const open = expanded ?? localOpen;
   const [revision, setRevision] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
   const requestRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -140,7 +141,7 @@ export function BotCapabilitySettings({
     return () => {
       requestRef.current += 1;
     };
-  }, [open, catalogKey, bot.id, bot.canonicalSessionId, modelChainKey, target]);
+  }, [open, catalogKey, bot.id, bot.canonicalSessionId, modelChainKey, target, retryCount]);
 
   const setLearnedEnabled = async (slug: string, enabled: boolean) => {
     if (!target.skills || pendingSkill) return;
@@ -210,6 +211,19 @@ export function BotCapabilitySettings({
   const groups: ReactNode[] = [];
 
   const projectMode = capabilities.projectMode === true;
+  const mcpFailed = error && target.kind === 'local' && catalog.key === catalogKey && !entries.mcp;
+  const retryButton = (
+    <Button variant="secondary" size="md" tone="danger" compact type="button"
+      onClick={mcpFailed ? () => setRetryCount(count => count + 1) : refresh}>
+      {t('bots.retry')}
+    </Button>
+  );
+  const mcpError = mcpFailed && (
+    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+      <span role="alert" className="text-12 text-[var(--text-secondary)]">{t('bots.capabilities.mcpLoadFailed')}</span>
+      {retryButton}
+    </div>
+  );
   if (!projectMode && matches(t('bots.capabilities.core.name'), t('bots.capabilities.core.hint'), 'teammate-guide')) {
     groups.push(
       <Group key="core" title={t('bots.capabilities.core.group')}>
@@ -247,9 +261,12 @@ export function BotCapabilitySettings({
     );
   }
 
+  if (projectMode && mcpFailed)
+    groups.push(<Group key="mcp-error" title={t('bots.capabilities.mcp')}>{mcpError}</Group>);
+
   for (const kind of projectMode ? [] : ['skill', 'toolset', 'mcp'] as const) {
     const data = rowsOf(kind, false);
-    if (!data.rows.length && (needle || !entries[kind])) continue;
+    if (!data.rows.length && (needle || !entries[kind]) && !(kind === 'mcp' && mcpFailed)) continue;
     const key = `shared-${kind}`;
     const fold = folded(data.rows, Boolean(unfolded[key]), Boolean(needle));
     const checkedCount = data.rows.filter((item) => item.checked).length;
@@ -280,6 +297,7 @@ export function BotCapabilitySettings({
           label: t(kind === 'toolset' ? 'bots.capabilities.toolSettings' : 'bots.capabilities.manage'),
           onClick: () => onConfigure(kind),
         } : undefined}>
+        {kind === 'mcp' && mcpError}
         {fold.shown.map(row)}
         <Fold hidden={fold.hidden.map(row)} count={fold.hidden.length} open={Boolean(unfolded[key])}
           onToggle={() => setUnfolded((value) => ({ ...value, [key]: !value[key] }))} />
@@ -332,11 +350,7 @@ export function BotCapabilitySettings({
             onChange={setQuery}
           />
           {busy ? <p className="text-12 text-[var(--text-secondary)]">{t('bots.capabilities.loading')}</p> : null}
-          {error ? (
-            <Button variant="secondary" size="md" tone="danger" compact type="button" onClick={refresh}>
-              {t('bots.retry')}
-            </Button>
-          ) : null}
+          {error && !mcpFailed && retryButton}
         </div>
         {groups}
         {showPayloadPlugins ? (

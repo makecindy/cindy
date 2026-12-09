@@ -2184,6 +2184,27 @@
       "note": "Agent 遇到需要用户填写的界面（选择、文本、密码、验证码、授权）时，由宿主读出当前一步，用户在本机或远程设备上填写，值只交给宿主、不进模型与记录。不是远程控制。"
     },
     {
+      "id": "interactive-view",
+      "status": "decided",
+      "en": "Interactive view",
+      "translations": {
+        "zh-CN": "交互视图",
+        "zh-TW": "互動視圖",
+        "ja": "インタラクティブビュー",
+        "ko": "대화형 보기",
+        "fr": "Vue interactive",
+        "es": "Vista interactiva",
+        "de": "Interaktive Ansicht",
+        "pt-PT": "Vista interativa",
+        "pt-BR": "Visualização interativa",
+        "zh-Hant-x-lzh": "互動視圖",
+        "zh-Hans-x-lzh": "交互视图",
+        "id": "Tampilan interaktif"
+      },
+      "note": "插件和自定义 MCP 都可提供交互视图。卡片默认标题、版本提示等两种来源共用的界面文案用此词。",
+      "checkCase": false
+    },
+    {
       "id": "invitation-code",
       "status": "proposed",
       "en": "Invitation Code",
@@ -2510,24 +2531,6 @@
         "zh-Hans-x-lzh": "Erika"
       },
       "note": "灵动岛角色皮肤名(设置页「图标皮肤」列表)。角色专名,四语统一保留拉丁原词,不做音译(避免「艾莉卡 / エリカ / 에리카」多套写法)。",
-      "checkCase": false
-    },
-    {
-      "id": "mcp-app",
-      "status": "proposed",
-      "en": "MCP App",
-      "translations": {
-        "zh-CN": "MCP App",
-        "zh-TW": "MCP App",
-        "ja": "MCP App",
-        "ko": "MCP App",
-        "id": "MCP App",
-        "fr": "MCP App",
-        "de": "MCP App",
-        "zh-Hant-x-lzh": "MCP App",
-        "zh-Hans-x-lzh": "MCP App"
-      },
-      "note": "标准 MCP Apps 协议提供的交互应用；卡片标题与消息来源沿用协议名称，各语言保留 MCP App，待术语评审后固化。",
       "checkCase": false
     },
     {
@@ -3256,6 +3259,27 @@
       },
       "checkCase": false,
       "note": "插件安装来源的展示文案，独立于签名与运行权限；由宿主安装事实生成。"
+    },
+    {
+      "id": "plugin-view",
+      "status": "decided",
+      "en": "Plugin view",
+      "translations": {
+        "zh-CN": "插件交互视图",
+        "zh-TW": "插件互動視圖",
+        "ja": "プラグインビュー",
+        "ko": "플러그인 보기",
+        "fr": "Vue de plugin",
+        "es": "Vista de complemento",
+        "de": "Plugin-Ansicht",
+        "pt-PT": "Vista de plugin",
+        "pt-BR": "Visualização de plugin",
+        "zh-Hant-x-lzh": "法器互動視圖",
+        "zh-Hans-x-lzh": "法器交互视图",
+        "id": "Tampilan plugin"
+      },
+      "note": "仅指插件提供的交互视图。适用于能确定来源是插件的文案；与自定义 MCP 共用的文案用 Interactive view。",
+      "checkCase": false
     },
     {
       "id": "plugin-visibility-audience",
@@ -4369,6 +4393,7 @@
         "desktop:settings.computerUse.directControl.toggleHint",
         "desktop:settings.lspMode.toast.disabled",
         "desktop:settings.memory.agent.toast.takesEffectSuffix",
+        "desktop:settings.memory.entries.description",
         "desktop:settings.sessionImport.description",
         "desktop:settings.sessionImport.summary.filteredHint",
         "desktop:settings.mcp.dialog.desc",

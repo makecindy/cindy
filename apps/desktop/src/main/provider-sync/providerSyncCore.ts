@@ -1,19 +1,28 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   PROVIDER_LIST_INDEX_KEY,
   PROVIDER_SYNC_VALUE_MAX_BYTES,
   PROVIDER_USE_HEADER_KEY,
+  applyProviderDefinitionChange,
   applyProviderSyncIntent,
   assembleProviderUseTable,
+  isProviderEntryKey,
+  parseProviderDefinition,
+  parseProviderDeviceStatus,
   parseProviderListIndex,
   parseProviderSyncIntent,
   parseProviderSyncKey,
   parseProviderUseColumn,
   parseProviderUseHeader,
+  providerDefinitionKey,
+  providerDeviceStatusKey,
   providerSyncIntentKey,
   providerSyncValueBytes,
   providerUseColumnKey,
   stampProviderSyncChange,
+  type ProviderDefinition,
+  type ProviderDeviceStatusCode,
   type ProviderListIndex,
   type ProviderSyncChange,
   type ProviderSyncIntent,
@@ -29,6 +38,10 @@ import {
 
 export const PROVIDER_SYNC_CHANGE_DEBOUNCE_MS = 2_000;
 export const PROVIDER_SYNC_MAX_QUEUED_CHANGES = 256;
+export const PROVIDER_SYNC_STATUS_DEBOUNCE_MS = 30_000;
+export const PROVIDER_SYNC_RESUME_BACKOFF_MS = 2_000;
+export const PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS = 60_000;
+export const PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS = 10 * 60_000;
 const MAX_WRITE_ATTEMPTS = 4;
 const MAX_TRACKED_DEVICES = 64;
 const READ_BATCH = 4;
@@ -43,6 +56,7 @@ export interface ProviderSyncPorts {
   storage: ProviderSyncStorage;
   account(): string | null;
   deviceId(): string | null;
+  appVersion(): string;
   now(): number;
   log: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -74,6 +88,17 @@ export type ProviderSyncSubmitResult =
   | { status: 'queued' }
   | { status: 'rejected'; reason: ProviderSyncRejection };
 
+export type ProviderDefinitionRead =
+  | { status: 'ok'; definition: ProviderDefinition | null }
+  | { status: 'unsupported' }
+  | { status: 'unavailable' };
+
+export type ProviderDefinitionWrite =
+  | { status: 'saved'; updatedAt: number }
+  | { status: 'unchanged'; updatedAt: number }
+  | { status: 'superseded'; updatedAt: number }
+  | { status: 'rejected'; reason: 'signed-out' | 'invalid' | 'unsupported' | 'too-large' | 'unavailable' };
+
 export interface ProviderSync {
   start(): void;
   stop(): void;
@@ -82,6 +107,13 @@ export interface ProviderSync {
   submit(change: ProviderSyncChange): Promise<ProviderSyncSubmitResult>;
   notifyPreferenceChanged(key: string): void;
   sync(): Promise<void>;
+  resumed(missed: boolean): void;
+  readDefinition(entryKey: string): Promise<ProviderDefinitionRead>;
+  writeDefinition(
+    entryKey: string,
+    change: { fingerprint: string; at: number; base?: number; ifAbsent?: true },
+  ): Promise<ProviderDefinitionWrite>;
+  reportStatus(entries: Readonly<Record<string, ProviderDeviceStatusCode>>): void;
 }
 
 interface QueuedChange {
@@ -199,6 +231,11 @@ function errorCode(error: unknown): string {
   return name === 'TimeoutError' || name === 'AbortError' ? 'REQUEST_TIMEOUT' : 'UNREACHABLE';
 }
 
+function declinedByServer(error: unknown): boolean {
+  const status = error instanceof AccountPreferenceError ? error.status : undefined;
+  return status !== undefined && status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
+}
+
 export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   let started = false;
   let epoch = 0;
@@ -206,6 +243,15 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   let rows = new Map<string, AccountPreferenceRow>();
   let fresh = new Set<string>();
   let fullyRead = false;
+  let behind = false;
+  let resumeFailures = 0;
+  let resumeAfter = 0;
+  let retryAfter = 0;
+  let resuming = false;
+  let resumeAgain = false;
+  let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+  let declined = false;
+  let lastFailure: string | null = null;
   let queue: QueuedChange[] = [];
   let stored = new Set<string>();
   let finished = new Set<string>();
@@ -222,6 +268,10 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   const waiting = new Set<string>();
   const rejections = new Map<string, ProviderSyncRejection>();
   const unstored = new Map<string, 'backlog' | 'storage-failed'>();
+  let statusWanted: Record<string, ProviderDeviceStatusCode> | null = null;
+  let statusTimer: ReturnType<typeof setTimeout> | null = null;
+  let statusRow: AccountPreferenceRow | null = null;
+  let statusWriting: Promise<void> | null = null;
 
   function emit(): void {
     cached = null;
@@ -235,6 +285,15 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     rows = new Map();
     fresh = new Set();
     fullyRead = false;
+    behind = false;
+    resumeFailures = 0;
+    resumeAfter = 0;
+    resuming = false;
+    resumeAgain = false;
+    if (resumeTimer) clearTimeout(resumeTimer);
+    resumeTimer = null;
+    declined = false;
+    lastFailure = null;
     queue = [];
     stored = new Set();
     finished = new Set();
@@ -249,6 +308,11 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     reading.clear();
     rejections.clear();
     unstored.clear();
+    statusWanted = null;
+    if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = null;
+    statusRow = null;
+    statusWriting = null;
   }
 
   function adopt(): boolean {
@@ -257,8 +321,9 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     reset();
     account = now;
     if (account !== null) {
-      loaded = loadStored(account, epoch);
-      void refresh().then(() => flush());
+      const at = epoch;
+      loaded = loadStored(account, at);
+      void refresh().then(() => flush()).then(() => followUp(at));
     }
     emit();
     return account !== null;
@@ -344,7 +409,9 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
 
   function acceptRow(key: string, row: AccountPreferenceRow): boolean {
     const known = rows.get(key);
-    const newer = !known || (fresh.has(key) ? row.revision > known.revision : row.revision !== known.revision);
+    const newer = !known || (fresh.has(key)
+      ? row.revision > known.revision
+      : row.revision !== known.revision || !isDeepStrictEqual(row.value, known.value));
     fresh.add(key);
     if (!newer) return false;
     rows.set(key, row);
@@ -383,6 +450,7 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     const task = (async () => {
       await loaded;
       if (!current(at)) return;
+      behind = false;
       try {
         await readRows([PROVIDER_LIST_INDEX_KEY, PROVIDER_USE_HEADER_KEY]);
         if (!current(at)) return;
@@ -401,7 +469,10 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
           emit();
         }
       } catch (error) {
-        if (current(at)) ports.log.warn('provider sync read failed', { code: errorCode(error) });
+        if (current(at)) {
+          behind = true;
+          noteFailure('provider sync read failed', error);
+        }
       } finally {
         if (at === epoch) void persist();
       }
@@ -420,11 +491,16 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
       if (!current(at)) return;
       if (key === PROVIDER_USE_HEADER_KEY) await readRows(trackedColumnKeys().filter((column) => !fresh.has(column)));
     } catch (error) {
-      if (current(at)) ports.log.warn('provider sync read failed', { code: errorCode(error) });
+      if (current(at)) {
+        behind = true;
+        noteFailure('provider sync read failed', error);
+      }
       if (at === epoch) void persist();
+      followUp(at);
       return;
     }
     if (current(at)) await flush();
+    followUp(at);
   }
 
   function applyQueued(value: unknown, items: readonly QueuedChange[], fit: boolean) {
@@ -494,10 +570,11 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
           conflicts += 1;
           continue;
         }
-        ports.log.warn('provider sync send failed', { record, code: errorCode(error) });
+        noteFailure('provider sync send failed', error, { record });
         return false;
       }
     }
+    declined = false;
     ports.log.warn('provider sync send kept conflicting', { record });
     return false;
   }
@@ -520,6 +597,7 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
             if (!current(at) || !(await flushKey(key, at))) return;
           }
         } while (flushAgain && current(at));
+        if (at === epoch) flushing = null;
       } finally {
         if (at === epoch) void persist();
       }
@@ -638,7 +716,191 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
       waiting.delete(id);
       rejections.delete(id);
       unstored.delete(id);
+      followUp(at);
     }
+  }
+
+  async function readDefinition(entryKey: string): Promise<ProviderDefinitionRead> {
+    if (!isProviderEntryKey(entryKey) || !adopt()) return { status: 'unavailable' };
+    const at = epoch;
+    try {
+      const row = await ports.preferences.read(providerDefinitionKey(entryKey), guard(at));
+      if (!current(at)) return { status: 'unavailable' };
+      const parsed = parseProviderDefinition(row.value);
+      return parsed.status === 'ok' ? { status: 'ok', definition: parsed.value } : { status: 'unsupported' };
+    } catch (error) {
+      if (current(at)) ports.log.warn('provider sync definition read failed', { code: errorCode(error) });
+      return { status: 'unavailable' };
+    }
+  }
+
+  async function writeDefinition(
+    entryKey: string,
+    change: { fingerprint: string; at: number; base?: number; ifAbsent?: true },
+  ): Promise<ProviderDefinitionWrite> {
+    const rejected = (reason: Extract<ProviderDefinitionWrite, { status: 'rejected' }>['reason']): ProviderDefinitionWrite =>
+      ({ status: 'rejected', reason });
+    if (!isProviderEntryKey(entryKey)) return rejected('invalid');
+    if (!adopt()) return rejected('signed-out');
+    const at = epoch;
+    const deviceId = ports.deviceId();
+    if (!deviceId) return rejected('signed-out');
+    const key = providerDefinitionKey(entryKey);
+    for (let conflicts = 0; conflicts < MAX_WRITE_ATTEMPTS; conflicts += 1) {
+      try {
+        const row = await ports.preferences.read(key, guard(at));
+        if (!current(at)) return rejected('signed-out');
+        const result = applyProviderDefinitionChange(row.value, { ...change, by: deviceId });
+        if (result.status === 'invalid' || result.status === 'unsupported') return rejected(result.status);
+        if (result.status !== 'changed') {
+          const stored = parseProviderDefinition(row.value);
+          return { status: result.status, updatedAt: stored.status === 'ok' && stored.value ? stored.value.updatedAt : 0 };
+        }
+        if (outgrows(row.value, result.value)) return rejected('too-large');
+        await ports.preferences.write(key, result.value, row.revision, guard(at));
+        if (!current(at)) return rejected('signed-out');
+        return { status: 'saved', updatedAt: result.value.updatedAt as number };
+      } catch (error) {
+        if (!current(at)) return rejected('signed-out');
+        if (isAccountPreferenceConflict(error)) continue;
+        ports.log.warn('provider sync definition write failed', { code: errorCode(error) });
+        return rejected('unavailable');
+      }
+    }
+    ports.log.warn('provider sync definition write kept conflicting');
+    return rejected('unavailable');
+  }
+
+  function writeStatus(at: number): Promise<void> {
+    if (statusWriting) return statusWriting.then(() => (at === epoch ? writeStatus(at) : undefined));
+    const task: Promise<void> = (async () => {
+      const deviceId = ports.deviceId();
+      if (!deviceId) return;
+      const key = providerDeviceStatusKey(deviceId);
+      for (let conflicts = 0; conflicts < MAX_WRITE_ATTEMPTS; conflicts += 1) {
+        try {
+          if (!statusRow) {
+            const row = await ports.preferences.read(key, guard(at));
+            if (!current(at)) return;
+            statusRow = row;
+          }
+          const wanted = statusWanted;
+          if (!wanted) return;
+          const row = statusRow;
+          if (isRecord(row.value) && typeof row.value.v === 'number' && row.value.v > 1) return;
+          const appVersion = ports.appVersion();
+          const known = parseProviderDeviceStatus(row.value);
+          const codes = Object.keys(wanted);
+          if (known && known.appVersion === appVersion && Object.keys(known.entries).length === codes.length
+            && codes.every((entryKey) => known.entries[entryKey] === wanted[entryKey])) return;
+          const value = { ...(isRecord(row.value) ? row.value : {}), v: 1, appVersion, entries: wanted, updatedAt: ports.now() };
+          if (providerSyncValueBytes(value) > PROVIDER_SYNC_VALUE_MAX_BYTES) {
+            ports.log.warn('provider sync status too large', { count: codes.length });
+            return;
+          }
+          const revision = await ports.preferences.write(key, value, row.revision, guard(at));
+          if (!current(at)) return;
+          statusRow = { value, revision };
+          return;
+        } catch (error) {
+          if (!current(at)) return;
+          if (isAccountPreferenceConflict(error)) {
+            statusRow = null;
+            continue;
+          }
+          ports.log.warn('provider sync status write failed', { code: errorCode(error) });
+          return;
+        }
+      }
+    })().finally(() => {
+      if (statusWriting === task) statusWriting = null;
+    });
+    if (at === epoch) statusWriting = task;
+    return task;
+  }
+
+  function reportStatus(entries: Readonly<Record<string, ProviderDeviceStatusCode>>): void {
+    if (!adopt()) return;
+    statusWanted = parseProviderDeviceStatus({ v: 1, entries, updatedAt: 1 })?.entries ?? {};
+    if (statusTimer) return;
+    const at = epoch;
+    statusTimer = setTimeout(() => {
+      statusTimer = null;
+      if (current(at)) void writeStatus(at);
+    }, PROVIDER_SYNC_STATUS_DEBOUNCE_MS);
+  }
+
+  function owing(): boolean {
+    return behind || queue.length > 0;
+  }
+
+  function noteFailure(message: string, error: unknown, meta: Record<string, unknown> = {}): void {
+    declined = declinedByServer(error);
+    const code = errorCode(error);
+    const mark = `${message}\n${code}`;
+    if (mark !== lastFailure) ports.log.warn(message, { ...meta, code });
+    lastFailure = mark;
+  }
+
+  function backOff(): void {
+    resumeFailures += 1;
+    const wait = PROVIDER_SYNC_RESUME_BACKOFF_MS * 2 ** Math.min(resumeFailures - 1, 16);
+    resumeAfter = ports.now() + Math.min(PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS, wait);
+    retryAfter = ports.now() + Math.min(PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS, wait);
+  }
+
+  function resumeAt(due: number, at: number): void {
+    if (resumeTimer) clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => {
+      resumeTimer = null;
+      if (current(at)) tryResume();
+    }, due - ports.now());
+  }
+
+  function tryResume(): void {
+    if (resuming || !owing()) return;
+    const at = epoch;
+    if (resumeAfter > ports.now()) {
+      resumeAt(resumeAfter, at);
+      return;
+    }
+    if (resumeTimer) clearTimeout(resumeTimer);
+    resumeTimer = null;
+    resume(at);
+  }
+
+  function followUp(at: number, asked = false): void {
+    if (at !== epoch || resuming) return;
+    if (!owing()) {
+      resumeFailures = 0;
+      lastFailure = null;
+      return;
+    }
+    if (resumeTimer) return;
+    backOff();
+    if (asked) tryResume();
+    else if (!declined) resumeAt(retryAfter, at);
+  }
+
+  function resume(at: number): void {
+    resuming = true;
+    resumeAgain = false;
+    const done = () => {
+      if (at !== epoch) return;
+      resuming = false;
+      followUp(at, resumeAgain);
+    };
+    void refresh().then(() => flush()).then(done, done);
+  }
+
+  function resumed(missed: boolean): void {
+    if (!adopt()) return;
+    if (missed) {
+      behind = true;
+      declined = false;
+    }
+    if (resuming) resumeAgain = true;
+    else tryResume();
   }
 
   function notifyPreferenceChanged(key: string): void {
@@ -673,8 +935,14 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     notifyPreferenceChanged,
     async sync() {
       if (!adopt()) return;
+      const at = epoch;
       await refresh();
       await flush();
+      followUp(at);
     },
+    resumed,
+    readDefinition,
+    writeDefinition,
+    reportStatus,
   };
 }

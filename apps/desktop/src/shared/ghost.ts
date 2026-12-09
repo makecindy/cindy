@@ -22,7 +22,7 @@ import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCi
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
-import { pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
+import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
@@ -1063,6 +1063,7 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
 
 export interface InstalledGhost {
   defaultSidebarPlacement?: 'top';
+  organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
   publishingSource?:
     | { kind: 'local'; source: 'manual' | 'agent-forge' }
@@ -1215,6 +1216,7 @@ export interface GhostPermissionItem {
   detail?: string;
   detailKey?: string;
   detailArgs?: Record<string, string>;
+  pageBrowserFeatures?: { uri: string; features: GhostUiBrowserFeature[] }[];
 }
 
 const GHOST_CINDY_PERM_LABEL: Record<string, string> = {
@@ -1349,12 +1351,19 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
   items.push(...ghostHostUiPermissionItems(manifest));
   if (manifest.systemPrompt?.length) items.push({ key: 'system-prompt', kind: 'subscribe',
     labelKey: 'systemPrompt', detailKey: 'systemPromptDetail', detail: JSON.stringify(manifest.systemPrompt, null, 2) });
-  if (pluginHasToolUi(manifest)) items.push({ key: 'ui:pages', kind: 'panel', labelKey: 'mcpUi',
-    detailKey: 'uiPageAccess', detailArgs: {
-      pages: (getPluginToolUi(manifest)?.resources ?? []).map(resource => resource.uri).sort().join(', ') || '—',
-      domains: pluginUiDomains(manifest).join(', ') || '—',
-      tools: (manifest.tools ?? []).filter(tool => pluginToolVisible(manifest, tool.name, 'app')).map(tool => tool.name).sort().join(', ') || '—',
-    } });
+  const ui = getPluginToolUi(manifest);
+  if (ui) {
+    const pageBrowserFeatures = ui.resources.flatMap(({ uri, browserFeatures }) =>
+      browserFeatures?.length ? [{ uri, features: browserFeatures }] : []);
+    items.push({ key: 'ui:pages', kind: 'panel', labelKey: 'mcpUi',
+      detailKey: 'uiPageAccess', detailArgs: {
+        pages: ui.resources.map(resource => resource.uri).sort().join(', ') || '—',
+        domains: pluginUiDomains(manifest).join(', ') || '—',
+        tools: (manifest.tools ?? []).filter(tool => pluginToolVisible(manifest, tool.name, 'app')).map(tool => tool.name).sort().join(', ') || '—',
+      },
+      ...(pageBrowserFeatures.length ? { pageBrowserFeatures } : {}),
+    });
+  }
 
   for (const [category, actions] of Object.entries(manifest.cindy ?? {})) {
     if (category === 'oneshotModel') continue;
@@ -2736,6 +2745,30 @@ export function ghostAppContextLocale(locale: string | undefined | null): (typeo
 
 export function ghostAppContextLanguages(locale: SupportedLocale) {
   return { locale: ghostAppContextLocale(locale), uiLocale: modernLocaleOf(locale) };
+}
+
+export interface GhostAppContextOrganization {
+  id: string;
+}
+
+const GHOST_APP_CONTEXT_ORGANIZATION_ID_MAX_LENGTH = 128;
+
+export function ghostAppContextOrganization(
+  user: { membershipKind?: string | null; orgId?: string | null } | null | undefined,
+): { organization?: GhostAppContextOrganization } {
+  if (!user || user.membershipKind !== 'org' || typeof user.orgId !== 'string') return {};
+  const id = user.orgId.trim();
+  if (id.length === 0 || id.length > GHOST_APP_CONTEXT_ORGANIZATION_ID_MAX_LENGTH) return {};
+  return { organization: { id } };
+}
+
+export function ghostAppContextSessionUser<T extends { id: string }>(input: {
+  user: T | null | undefined;
+  boundaryPending: boolean;
+  session: { mode: string; dataOwnerId: string | null };
+}): T | null {
+  if (input.boundaryPending || !input.user) return null;
+  return input.session.mode === 'cloud' && input.session.dataOwnerId === input.user.id ? input.user : null;
 }
 
 export function withGhostResolvedLocale(
@@ -6478,6 +6511,7 @@ export interface GhostAppContextResult {
     region: GhostAppRegion;
     locale: ReturnType<typeof ghostAppContextLocale>;
     uiLocale?: SupportedLocale;
+    organization?: GhostAppContextOrganization;
   };
 }
 
@@ -6940,8 +6974,8 @@ interface GhostCindyEmbedResultMeta {
 
 export type GhostPipeModelResult =
   | GhostDirectMediaResponse
-  | { ok: true; models: Array<{ model: string; providerId: string; name: string }> }
-  | { ok: true; model: string; answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
+  | { ok: true; models: Array<{ model: string; providerId: string; name: string; source?: 'cindy' | 'own'; subscription?: boolean }> }
+  | { ok: true; model: string; providerId?: string; source?: 'own'; answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
       usage: unknown; estimatedCost: { amount: number; currency: 'USD' | 'CNY' } | null }
 
   | {
@@ -7264,6 +7298,7 @@ export type GhostPipeEventPush =
       formChange?: boolean;
       modelSelection?: GhostCardModelSelection;
       spawnCallId: string;
+      clickId?: string;
       ts: number;
     };
 

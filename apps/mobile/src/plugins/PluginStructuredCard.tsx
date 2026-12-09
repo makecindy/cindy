@@ -285,6 +285,7 @@ export function PluginStructuredCard<A extends StructuredAction>({
   items,
   liveStatus,
   busyAction,
+  busyLabel,
   locked,
   choose,
 }: {
@@ -293,6 +294,7 @@ export function PluginStructuredCard<A extends StructuredAction>({
   items: A[];
   liveStatus?: ReactNode;
   busyAction?: string;
+  busyLabel?: string;
   locked: boolean;
   choose: (action: StructuredAction) => void;
 }) {
@@ -345,7 +347,7 @@ export function PluginStructuredCard<A extends StructuredAction>({
         style={({ pressed }) => [styles.button, primary && styles.primaryButton, disabled && styles.disabled, pressed && !disabled && styles.pressed]}
       >
         {trailingIcon(action) ? null : actionIcon(action, color)}
-        <Text numberOfLines={1} style={[styles.buttonLabel, primary && styles.primaryLabel]}>{action.displayParts?.[0] ?? action.label}</Text>
+        <Text numberOfLines={1} style={[styles.buttonLabel, primary && styles.primaryLabel]}>{(busyAction === action.id && busyLabel) || (action.displayParts?.[0] ?? action.label)}</Text>
         {trailingIcon(action)
           ? (busyAction === action.id ? <ActivityIndicator size="small" color={color} /> : <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.regular} color={color} />)
           : null}

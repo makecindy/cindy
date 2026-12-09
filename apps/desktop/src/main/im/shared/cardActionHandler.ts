@@ -905,7 +905,8 @@ export function createCardActionHandler(
     );
 
     const newTaskDefault = await runtime.resolveNewTaskDefaultModelRoute('claude-code').catch(() => null);
-    const desktopPrefs: DesktopCcPrefs = getDesktopCcPrefs() ?? {
+    const checks: Array<() => void> = [];
+    const desktopPrefs: DesktopCcPrefs = await getDesktopCcPrefs(check => checks.push(check)) ?? {
       ...DESKTOP_CC_DEFAULTS,
       model: newTaskDefault?.model ?? '',
       providerId: newTaskDefault?.providerId ?? null,
@@ -944,6 +945,7 @@ export function createCardActionHandler(
       );
     }
     const requireRouteModel = (): string => {
+      for (const check of checks) check();
       if (!route.model) {
         throw new Error('control:new has no enabled chat model (all models disabled in settings)');
       }

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { extractIpcError } from '../../renderer/utils/ipcError';
 
 const showItemInFolderMock = vi.fn();
@@ -18,11 +19,18 @@ const ipcMainMock = {
   handle: (channel: string, handler: Handler) => {
     handlers.set(channel, handler);
   },
+  removeHandler: (channel: string) => { handlers.delete(channel); },
 };
 
 vi.mock('electron', () => ({
   ipcMain: ipcMainMock,
   shell: { showItemInFolder: (p: string) => showItemInFolderMock(p) },
+}));
+
+const restoreWorktreeForSessionMock = vi.fn();
+vi.mock('../worktree/restore', () => ({
+  getWorktreeRestoreStatus: vi.fn(),
+  restoreWorktreeForSession: (sessionId: string) => restoreWorktreeForSessionMock(sessionId),
 }));
 
 const getAllPathsMock = vi.fn(() => [] as string[]);
@@ -59,6 +67,60 @@ beforeEach(async () => {
     ({ registerWorktreeIpc } = await import('../worktree/index'));
   }
   registerWorktreeIpc(ipcMainMock as unknown as Electron.IpcMain);
+});
+
+describe('worktree restore IPC routing', () => {
+  it.each([false, true])('keeps Device Link on the legacy handler (Host client: %s)', async (hostClient) => {
+    const { findHostIpcEntry } = await import('@cindy/maker-shared/host-ipc-registry');
+    const { setHostClientMode } = await import('../host-client-mode');
+    const { claimProxiedChannels } = await import('../host-delegation');
+    const { registerHostIpcProxies } = await import('../host-ipc-proxy');
+    const { installInvokeCapture, dispatchLocalInvoke, __testing } = await import('../device-link/invoke-registry');
+    const channel = 'worktree:restore-for-session';
+    const original = { ...ipcMainMock };
+    const trusted = { sender: new EventEmitter() };
+    const hostResult = { ok: true, snapshotApplied: true };
+    const legacyResult = { ok: false, reason: 'gone' };
+    const invokeHost = vi.fn(async () => hostResult);
+    const assertTrusted = (event: unknown) => {
+      if (event !== trusted) throw new Error('PERMISSION_DENIED');
+    };
+    restoreWorktreeForSessionMock.mockReset().mockResolvedValue(legacyResult);
+    try {
+      installInvokeCapture();
+      setHostClientMode(hostClient);
+      if (hostClient) {
+        const routes = registerHostIpcProxies({
+          ipcMain: ipcMainMock as unknown as Electron.IpcMain,
+          entries: [findHostIpcEntry(channel)!],
+          proxy: { invoke: invokeHost, captureEvent: () => async () => {}, invalidate: () => {} },
+          admit: { 'trusted-app-renderer': assertTrusted, 'trusted-main-shell-renderer': assertTrusted, 'trusted-main-window-main-frame': assertTrusted },
+        });
+        claimProxiedChannels(ipcMainMock, () => {}, routes);
+      }
+      registerWorktreeIpc(ipcMainMock as unknown as Electron.IpcMain);
+      if (hostClient) {
+        await expect(handlers.get(channel)!({}, 'local')).rejects.toThrow('PERMISSION_DENIED');
+        expect(invokeHost).not.toHaveBeenCalled();
+        await expect(handlers.get(channel)!(trusted, 'local')).resolves.toEqual(hostResult);
+        expect(invokeHost).toHaveBeenCalledOnce();
+        expect(invokeHost.mock.calls).toEqual([[findHostIpcEntry(channel), ['local'], expect.objectContaining({ signal: expect.any(AbortSignal) })]]);
+        expect(restoreWorktreeForSessionMock).not.toHaveBeenCalled();
+      } else {
+        await expect(handlers.get(channel)!(trusted, 'local')).resolves.toEqual(legacyResult);
+        expect(restoreWorktreeForSessionMock).toHaveBeenCalledExactlyOnceWith('local');
+      }
+      restoreWorktreeForSessionMock.mockClear();
+      await expect(dispatchLocalInvoke(channel, ['remote'])).resolves.toEqual(legacyResult);
+      expect(restoreWorktreeForSessionMock).toHaveBeenCalledExactlyOnceWith('remote');
+      expect(invokeHost).toHaveBeenCalledTimes(Number(hostClient));
+    } finally {
+      setHostClientMode(false);
+      __testing.reset();
+      Object.assign(ipcMainMock, original);
+      Reflect.deleteProperty(ipcMainMock, '__originalHandle');
+    }
+  });
 });
 
 function callReveal(req: unknown): Promise<unknown> {

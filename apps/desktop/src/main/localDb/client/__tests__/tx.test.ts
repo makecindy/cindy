@@ -110,6 +110,8 @@ CREATE TABLE sessions (
   writable_dirs TEXT NOT NULL DEFAULT '[]',
   im_bot_context_id TEXT,
   im_user_id TEXT,
+  feishu_bot_app_id TEXT,
+  feishu_open_id TEXT,
   im_default_route TEXT,
   remote_host_id TEXT,
   active_turn_started_at INTEGER,
@@ -2348,6 +2350,93 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('fork.session preserves fork-local orcaReportId across fork and fork-of-fork (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await seedSession(client, 'lead-1');
+      await client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          'm-rep-1',
+          'report-orig-1',
+          'lead-1',
+          'user',
+          JSON.stringify({ orcaSource: 'worker', content: 'Worker report 1' }),
+          JSON.stringify({ origin: { kind: 'orca', senderLabel: 'Backend', displayText: 'Worker report 1' } }),
+          'cc',
+          100,
+          'm-rep-legacy',
+          'report-legacy-1',
+          'lead-1',
+          'user',
+          JSON.stringify({ orcaSource: 'worker', content: 'Legacy report' }),
+          null,
+          'cc',
+          110,
+          'm-lead-msg',
+          'lead-assign-1',
+          'lead-1',
+          'user',
+          JSON.stringify({ orcaSource: 'lead', content: 'Do work' }),
+          JSON.stringify({ origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'Do work' } }),
+          'cc',
+          120,
+          'm-plain',
+          'plain-user-1',
+          'lead-1',
+          'user',
+          JSON.stringify({ text: 'Hello' }),
+          null,
+          'cc',
+          130,
+        ],
+      );
+
+      await client.tx('fork.session', {
+        sourceSessionId: 'lead-1',
+        targetCreatedAt: 200,
+        newSession: sessionRow('lead-fork-1', { parentSessionId: 'lead-1', forkedAtMessageId: 'plain-user-1' }),
+        uuidMap: [],
+        newMessageIds: [
+          { id: 'f1-1', clientId: 'f1-c1' },
+          { id: 'f1-2', clientId: 'f1-c2' },
+          { id: 'f1-3', clientId: 'f1-c3' },
+          { id: 'f1-4', clientId: 'f1-c4' },
+        ],
+      });
+
+      const firstForkRows = await client.query<{ client_id: string; agent_meta: string | null }>(
+        'SELECT client_id, agent_meta FROM messages WHERE session_id = ? ORDER BY created_at ASC',
+        ['lead-fork-1'],
+      );
+      expect(JSON.parse(firstForkRows[0]!.agent_meta!)).toMatchObject({ orcaReportId: 'report-orig-1' });
+      expect(JSON.parse(firstForkRows[1]!.agent_meta!)).toEqual({ orcaReportId: 'report-legacy-1' });
+      expect(JSON.parse(firstForkRows[2]!.agent_meta!).orcaReportId).toBeUndefined();
+      expect(firstForkRows[3]!.agent_meta).toBeNull();
+
+      await client.tx('fork.session', {
+        sourceSessionId: 'lead-fork-1',
+        targetCreatedAt: 200,
+        newSession: sessionRow('lead-fork-2', { parentSessionId: 'lead-fork-1', forkedAtMessageId: 'f1-c4' }),
+        uuidMap: [],
+        newMessageIds: [
+          { id: 'f2-1', clientId: 'f2-c1' },
+          { id: 'f2-2', clientId: 'f2-c2' },
+          { id: 'f2-3', clientId: 'f2-c3' },
+          { id: 'f2-4', clientId: 'f2-c4' },
+        ],
+      });
+
+      const secondForkRows = await client.query<{ client_id: string; agent_meta: string | null }>(
+        'SELECT client_id, agent_meta FROM messages WHERE session_id = ? ORDER BY created_at ASC',
+        ['lead-fork-2'],
+      );
+      expect(JSON.parse(secondForkRows[0]!.agent_meta!)).toMatchObject({ orcaReportId: 'report-orig-1' });
+      expect(JSON.parse(secondForkRows[1]!.agent_meta!)).toEqual({ orcaReportId: 'report-legacy-1' });
+      expect(JSON.parse(secondForkRows[2]!.agent_meta!).orcaReportId).toBeUndefined();
+      expect(secondForkRows[3]!.agent_meta).toBeNull();
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('persists side-chat identity and directory grants atomically (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'src');
@@ -3423,6 +3512,59 @@ describe('db worker tx handlers', () => {
       await expect(
         client.queryOne('SELECT status FROM sessions WHERE id = ?', ['telegram-deleted']),
       ).resolves.toEqual({ status: 'deleted' });
+    });
+  });
+
+  it('im.rotateSession supports Feishu routing columns and retires the previous Feishu task', async () => {
+    await withClient(async (client) => {
+      await seedSession(client, 'feishu-old');
+      await client.exec(
+        `UPDATE sessions
+         SET source = 'feishu', feishu_bot_app_id = 'cli_app', feishu_open_id = 'ou_owner'
+         WHERE id = 'feishu-old'`,
+      );
+
+      const result = await client.tx('im.rotateSession', {
+        previousSessionId: 'feishu-old',
+        detachBinding: null,
+        session: {
+          id: 'feishu-new',
+          title: '[飞书·DM] owner',
+          workingDir: '/tmp/feishu',
+          workspaceKind: 'dialogue',
+          model: 'claude-opus-4-8',
+          effort: 'high',
+          permissionMode: 'auto',
+          fastMode: false,
+          agentKind: 'cc',
+          providerId: null,
+          source: 'feishu',
+          feishuBotAppId: 'cli_app',
+          feishuOpenId: 'ou_owner',
+        },
+        now: 700,
+      });
+
+      expect(result).toEqual({ previousStatus: 'active' });
+      await expect(
+        client.query(
+          `SELECT id, status, feishu_bot_app_id, feishu_open_id
+           FROM sessions WHERE id IN ('feishu-old', 'feishu-new') ORDER BY id`,
+        ),
+      ).resolves.toEqual([
+        {
+          id: 'feishu-new',
+          status: 'active',
+          feishu_bot_app_id: 'cli_app',
+          feishu_open_id: 'ou_owner',
+        },
+        {
+          id: 'feishu-old',
+          status: 'archived',
+          feishu_bot_app_id: null,
+          feishu_open_id: null,
+        },
+      ]);
     });
   });
 

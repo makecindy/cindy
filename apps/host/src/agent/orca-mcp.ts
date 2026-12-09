@@ -20,6 +20,7 @@ import {
   type OrcaDiagnosticsDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
+import { readOrcaReportRecord } from '../../../desktop/src/main/maker-ipc/orcaReportRecord.js';
 import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
@@ -292,6 +293,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       fromLead(leadSessionId, () => getOrcaWorkerDiagnosticStatusReadOnly(diagnostics, leadSessionId, workerId)),
     readWorker: ({ leadSessionId, workerId }) =>
       fromLead(leadSessionId, () => readOrcaWorkerOutputReadOnly(diagnostics, leadSessionId, workerId)),
+    readReport: ({ leadSessionId, reportId, offset }) =>
+      fromLead(leadSessionId, async () => {
+        const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+        return page
+          ? { ok: true as const, page: { ...page } }
+          : { ok: false as const, errorCode: 'REPORT_NOT_FOUND' as const, message: '本任务里没有这个编号的回报。' };
+      }),
   };
 
   const bridge = createOrcaWorkerBridgeMcpProvider({
@@ -319,6 +327,12 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       return { ...page, items: page.items.map(item => ({ id: item.id,
         role: item.role === 'assistant' ? 'assistant' as const : 'user' as const,
         content: item.content, agentMeta: item.agentMeta, createdAt: item.createdAt })) };
+    },
+    async readLeadReport({ leadSessionId, reportId, offset }) {
+      const check = orca.captureAuthority();
+      const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+      check();
+      return page ? { ...page } : null;
     },
     dispatchInterAgentMessage: async params => {
       const check = orca.captureAuthority();

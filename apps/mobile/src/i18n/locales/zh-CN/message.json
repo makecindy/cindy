@@ -600,7 +600,11 @@
   "learning": {
     "memory": "已记住：{{title}}",
     "skillCreated": "已建立技能：{{title}}",
-    "skillUpdated": "已更新技能：{{title}}"
+    "skillUpdated": "已更新技能：{{title}}",
+    "memoryReads_other": "读取了 {{count}} 条记忆",
+    "memoryScopeUser": "关于你",
+    "memoryScopeProject": "项目",
+    "memoryReads_one": "读取了 {{count}} 条记忆"
   },
   "richAnswer": {
     "send": "发送消息",

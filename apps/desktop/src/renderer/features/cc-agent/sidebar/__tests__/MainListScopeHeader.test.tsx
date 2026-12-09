@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@te
 import { ChevronsUpDown } from 'lucide-react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DeviceViewChoice } from '../DeviceViewChoice';
 import { MainListScopeHeader } from '../MainListScopeHeader';
 import { resetSidebarDeviceViewForTest } from '../deviceViewPrefs';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
@@ -96,6 +97,22 @@ function renderScopeHeader(filter: Partial<UseSidebarFilterReturn> = {}, route =
       hasRemoteDevices={false}
       fold={{ label: 'fold', Icon: ChevronsUpDown, onClick: vi.fn(), disabled: false }}
     />
+    <DeviceViewChoice>
+      {({ view, change }) => (
+        <div role="radiogroup" aria-label="device-bar">
+          {(['list', 'devices'] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={view === value}
+              aria-label={value === 'list' ? 'bar-hidden' : 'bar-shown'}
+              onClick={() => change(value)}
+            />
+          ))}
+        </div>
+      )}
+    </DeviceViewChoice>
     </MemoryRouter>,
   );
 }
@@ -116,10 +133,10 @@ describe('MainListScopeHeader actions visibility', () => {
 function device(deviceId: string, patch: Partial<SwitcherDevice> = {}): SwitcherDevice {
   return { deviceId, name: deviceId, status: 'connected', online: true, ...patch };
 }
-const viewSwitch = () => screen.queryByRole('radiogroup', { name: 'ccAgent.sidebar.deviceView.label' });
+const viewSwitch = () => screen.queryByRole('radiogroup', { name: 'device-bar' });
 const chipStrip = () => screen.queryByRole('group', { name: 'ccAgent.sidebar.deviceView.devices' });
-const byDevice = () => screen.getByRole('radio', { name: 'ccAgent.sidebar.deviceView.devices' });
-const oneList = () => screen.getByRole('radio', { name: 'ccAgent.sidebar.deviceView.list' });
+const byDevice = () => screen.getByRole('radio', { name: 'bar-shown' });
+const oneList = () => screen.getByRole('radio', { name: 'bar-hidden' });
 
 describe('MainListScopeHeader device view', () => {
   it('keeps the header unchanged with only this computer, even after choosing the device view', () => {
@@ -129,10 +146,10 @@ describe('MainListScopeHeader device view', () => {
     expect(chipStrip()).toBeNull();
   });
 
-  it('shows the switch without hover for several devices and defaults to one list', () => {
+  it('offers the device bar for several devices and defaults to hidden', () => {
     mocks.devices = [device('mbp')];
     renderScopeHeader();
-    expect(hiddenUntilHover(viewSwitch()!)).toBe(false);
+    expect(viewSwitch()).not.toBeNull();
     expect(oneList().getAttribute('aria-checked')).toBe('true');
     expect(chipStrip()).toBeNull();
   });

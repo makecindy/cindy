@@ -15,8 +15,8 @@ const BRAND_FALLBACK_NAME = new Map<string, string>(
   CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
 );
 
-function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name'>, logoKind?: string | null): string {
-  if (!route.id.startsWith('auto:')) return route.name;
+function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name' | 'customName'>, logoKind?: string | null): string {
+  if (route.customName || !route.id.startsWith('auto:')) return route.name;
   const fallback = (logoKind && BRAND_FALLBACK_NAME.get(logoKind)) || route.name;
   const cleaned = scrubProviderShareLabel(route.name, [], fallback).replace(COPY_SUFFIX, '').trim();
   return cleaned || fallback;
@@ -40,6 +40,7 @@ export interface HostSourceRouteMember {
 export interface HostSourceRoute {
   id: string;
   name: string;
+  customName?: boolean;
   hidden?: boolean;
   sources: HostSourceRouteMember[];
 }
@@ -121,6 +122,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
         return [{
           id,
           name,
+          ...(entry.customName === true ? { customName: true } : {}),
           ...(entry.hidden === true ? { hidden: true } : {}),
           sources,
         }];
@@ -204,6 +206,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
 export interface MobileSourceRouteHit {
   route: HostExpandedRoute;
   candidate: HostExpandedCandidate & { agentKind: 'cc' | 'codex' | 'pi' };
+  providerSource: ProviderView['source'];
 }
 
 export interface MobileSourceRouteProviders {
@@ -352,15 +355,16 @@ export function withMobileSourceRouteProviders(
         models[picked.agent]![existingModel.index] = modelEntry;
         existingModel.rank = picked.rank;
       }
+      const hit = { route: child, candidate: picked.candidate, providerSource: picked.member.provider.source };
       const agentHitKey = `${id}\u0000${picked.agent}\u0000${picked.model.id}`;
       if (picked.rank > (hitAgentRank.get(agentHitKey) ?? 0)) {
         hitAgentRank.set(agentHitKey, picked.rank);
-        hitsByAgent.set(agentHitKey, { route: child, candidate: picked.candidate });
+        hitsByAgent.set(agentHitKey, hit);
       }
       const plainHitKey = `${id}\u0000${picked.model.id}`;
       if (picked.rank > (hitPlainRank.get(plainHitKey) ?? 0)) {
         hitPlainRank.set(plainHitKey, picked.rank);
-        hits.set(plainHitKey, { route: child, candidate: picked.candidate });
+        hits.set(plainHitKey, hit);
       }
       byRoute.set(child.id, id);
       routeRepModel.set(child.id, picked.model.id);
