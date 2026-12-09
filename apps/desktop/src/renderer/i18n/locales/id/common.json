@@ -15384,7 +15384,10 @@
         "send": "Pesan ini tidak diterima. Teksnya tetap disimpan.",
         "speech": "Gagal membacakan balasan. Balasan teks tetap ada di obrolan.",
         "guideOutdated": "Setelan suara model telah berubah. Buka setelan suara dan coba lagi.",
-        "speechTimeout": "Respons suara kehabisan waktu"
+        "speechTimeout": "Respons suara kehabisan waktu",
+        "modelUnavailable": "Belum ada model suara yang diatur di komputer jarak jauh. Periksa Pengaturan → Suara di komputer tersebut.",
+        "unsupportedHost": "Komputer jarak jauh belum mendukung panggilan suara jarak jauh. Perbarui aplikasi di komputer tersebut lalu coba lagi.",
+        "hostOffline": "Komputer jarak jauh sedang offline atau terputus. Sambungkan kembali lalu coba lagi."
       },
       "voiceIdHint": "Isi Voice ID yang tersedia untuk akun penyedia ini.",
       "speed": "Kecepatan bicara",

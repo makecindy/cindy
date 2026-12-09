@@ -2753,4 +2753,95 @@ describe('microphone-only mute', () => {
     expect(f.api.audio).toHaveBeenCalledTimes(1);
     expect(order).toEqual(['mic-stop', 'api-end']);
   });
+
+  it('runs remote speech calls as host-managed streams with exact sampleRate and non-echoing interrupts', async () => {
+    const base = fixture();
+    const playOpeningGreeting = vi.fn(async () => ({ played: true, text: '你好！' }));
+    base.api.start.mockResolvedValueOnce({
+      callId: 'remote-call-1',
+      inputGeneration: 2,
+      mode: 'speech',
+      openingGreeting: true,
+    });
+    const controller = new VoiceConversationController({
+      api: { ...base.api, playOpeningGreeting },
+      sessionId: 'remote-task',
+      remoteDeviceId: 'mac-studio',
+      locale: 'zh-CN',
+      microphone: base.createMicrophone,
+      player: () => base.player,
+      micRecoveryDelayMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      isQuestionPending: base.questionPending,
+      getQuestionTarget: base.questionTarget,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.startRemote();
+    expect(base.api.start).toHaveBeenCalledWith({
+      remote: true,
+      deviceId: 'mac-studio',
+      callId: expect.any(String),
+      sessionId: 'remote-task',
+      locale: 'zh-CN',
+    });
+    await vi.waitFor(() => expect(playOpeningGreeting).toHaveBeenCalledWith('remote-call-1'));
+    expect(base.api.speak).not.toHaveBeenCalled();
+
+    base.microphone.onPcm16k.mock.calls[0]![0]({ pcm16k: new ArrayBuffer(640) });
+    expect(base.api.audio).toHaveBeenCalledWith({
+      callId: 'remote-call-1',
+      pcm: expect.any(ArrayBuffer),
+      inputGeneration: 2,
+    });
+
+    base.emit({ type: 'utterance', id: 'u1', text: '看一下测试' }, 'remote-call-1', 2);
+    expect(base.send).not.toHaveBeenCalled();
+
+    let finishAudio!: () => void;
+    base.player.play.mockImplementationOnce(
+      async (_read, _sampleRate, onStarted) => {
+        onStarted?.();
+        await new Promise<void>((resolve) => {
+          finishAudio = resolve;
+        });
+      },
+    );
+    base.emit({ type: 'realtime-audio', itemId: 'sp-1', sampleRate: 22_050 }, 'remote-call-1', 2);
+    await vi.waitFor(() => expect(base.player.play).toHaveBeenCalledWith(expect.any(Function), 22_050, expect.any(Function)));
+
+    base.emit({ type: 'realtime-interrupt', throughResponse: 0 }, 'remote-call-1', 2);
+    expect(base.player.cancel).toHaveBeenCalled();
+    expect(base.api.interrupt).not.toHaveBeenCalled();
+
+    controller.interrupt('user_stop');
+    expect(base.api.interrupt).toHaveBeenCalledWith('remote-call-1');
+
+    finishAudio();
+    controller.end();
+  });
+
+  it.each([
+    ['VOICE_MODEL_UNAVAILABLE', 'modelUnavailable'],
+    ['VOICE_UNSUPPORTED_HOST', 'unsupportedHost'],
+    ['VOICE_HOST_OFFLINE', 'hostOffline'],
+  ] as const)('maps remote start error %s to %s', async (ipcCode, expectedError) => {
+    const base = fixture();
+    base.api.start.mockRejectedValueOnce(new Error(`[${ipcCode}] remote failure`));
+    const controller = new VoiceConversationController({
+      api: base.api,
+      sessionId: 'remote-task',
+      remoteDeviceId: 'mac-studio',
+      microphone: base.createMicrophone,
+      player: () => base.player,
+      micRecoveryDelayMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.startRemote();
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'error', error: expectedError });
+  });
 });

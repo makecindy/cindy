@@ -15400,7 +15400,10 @@
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
-        "speechTimeout": "Speech response timed out"
+        "speechTimeout": "Speech response timed out",
+        "modelUnavailable": "No voice model is configured on the remote computer. Check Settings → Voice on that computer.",
+        "unsupportedHost": "The remote computer does not support remote voice calls. Update it and try again.",
+        "hostOffline": "The remote computer is offline or disconnected. Reconnect and try again."
       },
       "voiceIdHint": "Enter a voice ID available to this provider account.",
       "speed": "Speech speed",

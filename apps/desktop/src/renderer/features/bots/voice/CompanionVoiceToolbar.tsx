@@ -366,9 +366,9 @@ export function CompanionVoiceToolbar(props: Props) {
                     <span className="truncate text-12 font-medium text-[var(--text-secondary)]">
                       {props.bot.name}
                     </span>
-                    {props.bot.projectName ? (
+                    {props.bot.deviceName || props.bot.projectName ? (
                       <span className="hidden shrink-0 truncate text-11 text-[var(--text-tertiary)] sm:inline">
-                        {props.bot.projectName}
+                        {[props.bot.deviceName, props.bot.projectName].filter(Boolean).join(' · ')}
                       </span>
                     ) : null}
                     <span className="shrink-0 text-11 text-[var(--text-tertiary)]" aria-hidden="true">

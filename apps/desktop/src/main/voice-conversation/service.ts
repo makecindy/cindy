@@ -40,7 +40,11 @@ import type {
   VoiceConversationModel,
   VoiceConversationStart,
 } from '../../shared/voiceConversation.js';
-import { acquireVoiceConversationLease, releaseVoiceConversationLease } from './lease.js';
+import {
+  acquireVoiceConversationLease,
+  hasVoiceConversationLease,
+  releaseVoiceConversationLease,
+} from './lease.js';
 import { SpeechSynthesisSession, type SpeechConnection } from './speech.js';
 import { SpeechSynthesisQueue } from './speechQueue.js';
 import { loadSpeechVoices } from './voices.js';
@@ -160,7 +164,9 @@ export class VoiceConversationService {
   ) {}
 
   isBusy(): boolean {
-    return Boolean(this.call || this.preview || this.deps.hasDictation());
+    return Boolean(
+      this.call || this.preview || this.deps.hasDictation() || hasVoiceConversationLease(),
+    );
   }
 
   models(): VoiceConversationModel[] {

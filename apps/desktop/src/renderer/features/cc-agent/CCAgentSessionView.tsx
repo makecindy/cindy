@@ -1185,12 +1185,10 @@ function CCAgentSessionContent({
   }, [sessionId, session?.id, session?.source, session?.deviceLinkDeviceId, session?.deviceLinkConnectionStatus, canNavigateSession, readOnly]);
 
   const voiceCall = useVoiceCallSummary();
-  const voiceModeOpen = voiceCall.open && voiceCall.sessionId === sessionId;
-  const activeVoiceCallId = voiceCall.sessionId === sessionId ? voiceCall.callId : null;
   const voiceQuestionBridge = useRef<VoiceQuestionTarget | null>(null);
   const companionSettingsOpen = new URLSearchParams(location.search).get('settings') === '1';
   const openVoiceSettings = useCallback(() => {
-    if (!botChatIdentity) {
+    if (!botChatIdentity || botChatIdentity.deviceId) {
       navigate('/settings?tab=voice-input');
       return;
     }
@@ -1252,6 +1250,12 @@ function CCAgentSessionContent({
     wasRemoteSessionRef.current = false;
   }
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const voiceTargetDeviceId = remoteDeviceId ?? botChatIdentity?.deviceId ?? undefined;
+  const voiceCallMatchesSession =
+    voiceCall.sessionId === sessionId &&
+    (voiceCall.deviceId ?? null) === (voiceTargetDeviceId ?? null);
+  const voiceModeOpen = voiceCall.open && voiceCallMatchesSession;
+  const activeVoiceCallId = voiceCallMatchesSession ? voiceCall.callId : null;
   const sessionBinding = useSessionBinding(remoteDeviceId ? undefined : sessionId);
   const rightSidebarDeviceLinkDeviceId =
     remoteDeviceId ?? session?.deviceLinkDeviceId ?? (session ? null : undefined);
@@ -5194,10 +5198,15 @@ function CCAgentSessionContent({
     if (queued && !deferredCreationSendDispatchingRef.current) queued.restoreDraft();
   }, []);
 
+  const voiceTargetDeviceAllowed =
+    !voiceTargetDeviceId ||
+    (!isScopedPeer(voiceTargetDeviceId) &&
+      (!botChatIdentity?.deviceId ||
+        !remoteDeviceId ||
+        botChatIdentity.deviceId === remoteDeviceId));
   const voiceSurfaceAvailable = Boolean(
     sessionId &&
-    (!botChatIdentity || !botChatIdentity.deviceId) &&
-    !remoteDeviceId &&
+    voiceTargetDeviceAllowed &&
     !session?.remoteHostId &&
     !readOnly &&
     ownsRoute &&
@@ -5207,13 +5216,14 @@ function CCAgentSessionContent({
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
     || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached || sessionBinding.unavailable
-    || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused);
+    || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused
+    || (voiceTargetDeviceId && (awaitingCreation || remoteSessionUnavailable)));
   const voicePageBlocked = remoteHandoffPreparing || cindyMakeInputLocked;
   const voiceQuestionVisible = voiceSurfaceAvailable && !voiceModeBlocked && !companionSettingsOpen && !isSecondaryWindow();
   const messageReadAloud = useMessageReadAloud({
     botId: botChatIdentity?.id,
     sessionId: sessionId ?? '',
-    enabled: voiceModeAvailable && Boolean(botChatIdentity || session?.status === 'active'),
+    enabled: !voiceTargetDeviceId && voiceModeAvailable && Boolean(botChatIdentity || session?.status === 'active'),
     voiceModeOpen: voiceCall.open,
   });
   const sessionVoiceTargetName = session?.title?.trim() || 'Cindy';
@@ -5221,10 +5231,14 @@ function CCAgentSessionContent({
     !botChatIdentity && session?.workspaceKind !== 'dialogue'
       ? (session?.projectDir || session?.workingDir || '').split(/[\\/]/).filter(Boolean).pop()
       : undefined;
+  const voiceTargetDeviceName =
+    controlledDeviceName ?? botChatIdentity?.deviceName ?? undefined;
   const voiceEntryRef = useRef({
     sessionId,
     available: voiceModeAvailable,
     bot: botChatIdentity,
+    deviceId: voiceTargetDeviceId,
+    deviceName: voiceTargetDeviceName,
     taskName: sessionVoiceTargetName,
     projectName: sessionVoiceProjectName,
   });
@@ -5232,6 +5246,8 @@ function CCAgentSessionContent({
     sessionId,
     available: voiceModeAvailable,
     bot: botChatIdentity,
+    deviceId: voiceTargetDeviceId,
+    deviceName: voiceTargetDeviceName,
     taskName: sessionVoiceTargetName,
     projectName: sessionVoiceProjectName,
   };
@@ -5240,22 +5256,26 @@ function CCAgentSessionContent({
     const entry = () => voiceEntryRef.current;
     const isCurrent = () => entry().sessionId === target && entry().available;
     void messageReadAloud.stopForVoiceMode().then(async (current) => {
-      const { bot, taskName, projectName } = entry();
+      const { bot, deviceId, deviceName, taskName, projectName } = entry();
       if (!current || !isCurrent() || !target) return;
-      const voice = window.electronAPI.voiceConversation;
-      const configured = await readVoiceCallConfiguration(voice, bot?.id).then(
-        ({ selection }) => Boolean(selection),
-        () => true,
-      );
-      if (!isCurrent()) return;
-      if (!configured) {
-        openVoiceSettings();
-        return;
+      if (!deviceId) {
+        const voice = window.electronAPI.voiceConversation;
+        const configured = await readVoiceCallConfiguration(voice, bot?.id).then(
+          ({ selection }) => Boolean(selection),
+          () => true,
+        );
+        if (!isCurrent()) return;
+        if (!configured) {
+          openVoiceSettings();
+          return;
+        }
       }
       const callTarget = bot
         ? {
             id: bot.id,
             name: bot.name,
+            ...(deviceId ? { deviceId } : {}),
+            ...(deviceId && deviceName ? { deviceName } : {}),
             templateId: bot.templateId,
             avatar: bot.avatar,
             avatarColor: bot.avatarColor,
@@ -5264,6 +5284,8 @@ function CCAgentSessionContent({
             id: '',
             kind: 'session' as const,
             name: taskName,
+            ...(deviceId ? { deviceId } : {}),
+            ...(deviceId && deviceName ? { deviceName } : {}),
             ...(projectName && projectName !== taskName ? { projectName } : {}),
           };
       const started = await sendVoiceCallCommand({
@@ -6935,7 +6957,13 @@ function CCAgentSessionContent({
                   onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                   onStartVoiceConversation={voiceModeAvailable ? startVoiceMode : undefined}
                   voiceConversationDisabled={voiceModeBlocked || voiceCall.open}
-                  voiceConversationDisabledReason={voiceCall.open && !voiceModeOpen && voiceCall.botName ? t('bots.voiceMode.inCallWith', { name: voiceCall.botName }) : undefined}
+                  voiceConversationDisabledReason={
+                    voiceCall.open && !voiceModeOpen && voiceCall.botName
+                      ? t('bots.voiceMode.inCallWith', { name: voiceCall.botName })
+                      : voiceTargetDeviceId && remoteSessionUnavailable
+                        ? t('ccAgent.remoteSession.actionsUnavailable')
+                        : undefined
+                  }
                   voiceConversationActive={voiceModeOpen}
                   sessionId={sessionId}
                   composerHeaderTarget={showComposerHeader && !(voiceModeOpen && voiceSurfaceAvailable) ? composerHeaderTarget : null}
@@ -7829,4 +7857,4 @@ export function RunningStatusBar({
   );
 }
 
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';

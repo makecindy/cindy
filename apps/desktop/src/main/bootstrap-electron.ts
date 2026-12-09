@@ -823,7 +823,10 @@ import {
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
   notifyRemoteDesktopSessionChanged,
+  onRemotePushChannel,
+  onRemoteVoiceCallEvent,
   remoteBackgroundInvoke,
+  remoteInvoke,
   revokeController,
 } from './device-link';
 import { findReceivedShare, getReceivedShares } from './device-link/providerShareGuest.js';
@@ -1525,6 +1528,7 @@ import {
   getProjectAutomationLoader,
 } from './scheduler-host/index.desktop.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
+import { configureDesktopRemoteVoiceTransport } from './voice-conversation/index.js';
 import { hasVoiceConversationLease } from './voice-conversation/lease.js';
 import {
   registerScheduleHandlers,
@@ -2358,6 +2362,13 @@ voiceCallCoordinator.configure({
   },
   onActiveChange: (active) => setMainWindowBackgroundThrottlingForVoiceCall(active),
   leaseHeld: hasVoiceConversationLease,
+});
+
+configureDesktopRemoteVoiceTransport({
+  invoke: (deviceId, channel, args) =>
+    remoteInvoke(deviceId, channel, args, { noResultCache: true, diagnosticSource: 'main' }),
+  subscribeEvent: onRemoteVoiceCallEvent,
+  subscribePushChannel: (listener) => onRemotePushChannel((deviceId, channel) => listener(deviceId, channel)),
 });
 
 let attemptStartSchedulerBarrier: Promise<void> = Promise.resolve();
