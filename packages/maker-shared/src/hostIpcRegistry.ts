@@ -51,13 +51,13 @@ import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjection
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { MAKER_WORKER_PERMISSION_IPC } from './hostIpcEntries/makerWorkerPermission.js';
 import { MEDIA_PLAN_IPC } from './hostIpcEntries/mediaPlan.js';
+import { MODEL_ACCESS_BYOK_IPC } from './hostIpcEntries/modelAccessByok.js';
 import { ORCA_WORKER_INDEX_IPC } from './hostIpcEntries/orcaWorkerIndex.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
 import { PROFILE_IPC } from './hostIpcEntries/profile.js';
-import { MODEL_ACCESS_BYOK_IPC } from './hostIpcEntries/modelAccessByok.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
