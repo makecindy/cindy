@@ -41,43 +41,51 @@ type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
 
 const bounded = { timeout: 20_000 };
 
-test('a failed market ledger publication still cleans up the removed plugin', bounded, async t => {
-  const f = await fixture(t);
-  const ghost = f.current();
-  const sha256 = f.manager.approvedInstallEvidence(f.id)?.packageSha256;
-  assert.ok(sha256);
-  const row = { ghostId: ghost.manifest.id, pluginId: 'market-' + ghost.manifest.id, releaseId: 'original-release',
-    sha256, version: ghost.manifest.version, source: 'market', scope: 'public', organizationId: null,
-    installed: true, updatedAt: '2026-01-01T00:00:00Z' };
-  const marketFile = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'plugin-market', 'ledger.v1.json');
-  await fs.mkdir(path.dirname(marketFile), { recursive: true });
-  await fs.writeFile(marketFile, JSON.stringify({ schemaVersion: 1,
-    installations: { [row.ghostId]: row }, defaultInstallOptOuts: {} }));
-  const db = { drizzle: {
-    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
-    update: () => ({ set: () => ({ where: async () => undefined }) }),
-  } } as unknown as Parameters<typeof setCurrentDbClient>[0];
-  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
-  t.after(() => clearCurrentDbClient(db));
-  markGhostUnread(f.id, 'existing', 1234);
-  assert.ok(readGhostUnread(f.id));
-  const failure = new Error('synthetic market ledger publication failure');
-  const rename = syncFs.renameSync;
-  const renameMock = t.mock.method(syncFs, 'renameSync', (from: PathLike, to: PathLike) => {
-    if (to === marketFile) throw failure;
-    rename(from, to);
+function testUninstallPublicationFailure(name: string, rosterFailure?: Error) {
+  test(name, bounded, async t => {
+    const f = await fixture(t);
+    const ghost = f.current();
+    const sha256 = f.manager.approvedInstallEvidence(f.id)?.packageSha256;
+    assert.ok(sha256);
+    const row = { ghostId: ghost.manifest.id, pluginId: 'market-' + ghost.manifest.id, releaseId: 'original-release',
+      sha256, version: ghost.manifest.version, source: 'market', scope: 'public', organizationId: null,
+      installed: true, updatedAt: '2026-01-01T00:00:00Z' };
+    const marketFile = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'plugin-market', 'ledger.v1.json');
+    await fs.mkdir(path.dirname(marketFile), { recursive: true });
+    await fs.writeFile(marketFile, JSON.stringify({ schemaVersion: 1,
+      installations: { [row.ghostId]: row }, defaultInstallOptOuts: {} }));
+    const db = { drizzle: {
+      select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+      update: () => ({ set: () => ({ where: async () => undefined }) }),
+    } } as unknown as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+    t.after(() => clearCurrentDbClient(db));
+    markGhostUnread(f.id, 'existing', 1234);
+    assert.ok(readGhostUnread(f.id));
+    const failure = new Error('synthetic market ledger publication failure');
+    const rename = syncFs.renameSync;
+    const renameMock = t.mock.method(syncFs, 'renameSync', (from: PathLike, to: PathLike) => {
+      if (to === marketFile) throw failure;
+      rename(from, to);
+    });
+    const notify = rosterFailure && t.mock.method(f.manager, 'notifyRosterChanged', () => { throw rosterFailure; });
+    try {
+      await assert.rejects(f.runtime.uninstall(f.id, ghostInstallApprovalToken(ghost.approval), () => {}), error => error === failure);
+    } finally {
+      renameMock.mock.restore();
+    }
+    if (notify) assert.equal(notify.mock.callCount(), 1);
+    await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+    assert.equal(readGhostUnread(f.id), null);
+    const ledger = new PluginMarketLedger(marketFile);
+    ledger.recoverInterruptedWrite();
+    assert.equal(ledger.installationForGhost(row.ghostId)?.installed, false);
   });
-  try {
-    await assert.rejects(f.runtime.uninstall(f.id, ghostInstallApprovalToken(ghost.approval), () => {}), failure);
-  } finally {
-    renameMock.mock.restore();
-  }
-  await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
-  assert.equal(readGhostUnread(f.id), null);
-  const ledger = new PluginMarketLedger(marketFile);
-  ledger.recoverInterruptedWrite();
-  assert.equal(ledger.installationForGhost(row.ghostId)?.installed, false);
-});
+}
+
+testUninstallPublicationFailure('a failed market ledger publication still cleans up the removed plugin');
+testUninstallPublicationFailure('a failed roster notification does not mask a market ledger publication error',
+  new Error('synthetic roster notification failure'));
 
 const silentLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silentLog; } };
 

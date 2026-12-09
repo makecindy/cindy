@@ -1252,6 +1252,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const release = mutation.acquire();
       let stopped = false;
       let committed = false;
+      let removalFailure: { error: unknown } | undefined;
       try {
         await options.manager.runExclusiveMutation(async manager => {
           check();
@@ -1279,14 +1280,28 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           try {
             if (withMarketRemoval) await withMarketRemoval(check, remove);
             else await remove();
-          } finally {
-            if (committed) options.manager.notifyRosterChanged();
+          } catch (error) {
+            removalFailure = { error };
           }
+          if (committed) {
+            try { options.manager.notifyRosterChanged(); }
+            catch (error) {
+              if (!removalFailure) throw error;
+              log.warn('plugin roster notification failed after uninstall', { id });
+            }
+          }
+          if (removalFailure) throw removalFailure.error;
         });
+      } catch (error) {
+        removalFailure ??= { error };
+        throw removalFailure.error;
       } finally {
         try {
           if (committed) await runUninstallCleanup(id, target.manifest.id, target.manifest.name, generation);
           else if (stopped) await restoreAfterRejectedChange(id);
+        } catch (error) {
+          if (!removalFailure) throw error;
+          log.warn('plugin uninstall cleanup failed after removal error', { id });
         } finally { release(); }
       }
     }));

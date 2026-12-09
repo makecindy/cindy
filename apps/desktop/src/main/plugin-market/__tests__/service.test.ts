@@ -5472,6 +5472,36 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.service.consumeRemovalNotice()).toEqual({ count: 1, name: 'Test Plugin' });
   });
 
+  it('notifies exactly once when an organization removal reaches disk but ledger publication fails', async () => {
+    const notice = removal();
+    const h = harness([], [notice]);
+    const dir = installRuntimeGhost(manifest(notice.ghostId));
+    const entry = path.join(dir, 'ghost.json');
+    h.ledger.upsertInstallation(removalRecord());
+    runtime.uninstall.mockImplementation(async () => {
+      fs.unlinkSync(entry);
+      runtime.ghosts = [];
+    });
+    const failure = new Error('synthetic market ledger publication failure');
+    const file = path.join(h.root, 'ledger.json');
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) throw failure;
+      rename(from, to);
+    });
+    try {
+      await expect(h.service.snapshot()).resolves.toMatchObject({ unavailableReason: null });
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(fs.existsSync(entry)).toBe(false);
+      expect(fs.existsSync(path.join(h.root, 'ledger.v1.pending.json'))).toBe(true);
+    } finally { spy.mockRestore(); }
+    await h.service.snapshot();
+    expect(runtime.uninstall).toHaveBeenCalledOnce();
+    expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
+    expect(h.service.consumeRemovalNotice()).toEqual({ count: 1, name: 'Test Plugin' });
+    expect(h.service.consumeRemovalNotice()).toBeNull();
+  });
+
   it('preserves the entire manager state for an unregistered organization installation when the ledger is busy', async () => {
     const notice = removal({ namespace: 'acme' });
     const h = harness([], [notice]);
@@ -7934,6 +7964,54 @@ describe('PluginMarketService install consent', () => {
       expect(h.service.pendingManualUpgradeCount()).toBe(0);
       expect(deferPrompt.requestOutcome).toHaveBeenCalledTimes(1);
       expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-2' });
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it.each(['market', 'local'] as const)('clears a deferred manual upgrade after %s removal despite ledger publication failure', async source => {
+    const { item, h } = upgradeFixture({});
+    const ghost = runtime.ghosts[0]!;
+    const entry = path.join(ghost.dir, 'ghost.json');
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => true });
+    const deferredConsent = Object.assign(vi.fn(async () => true), { requestOutcome: vi.fn(async () => 'defer' as const) });
+    try {
+      const result = await h.service.install(item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        { consent: { prompt: deferredConsent, initiator: 'user' } });
+      expect(result.deferred).toBe(true);
+      expect(h.service.pendingManualUpgradeCount()).toBe(1);
+
+      const uninstall = source === 'market' ? () => h.service.uninstall(item.id) : () => {
+        const tracking = h.service.prepareLocalUninstallTracking(item.ghostId);
+        expect(tracking).not.toBeNull();
+        return tracking!(async publish => { await runtime.uninstall(item.ghostId, {}); publish(); });
+      };
+      const beforeRemoval = new Error('synthetic physical removal failure');
+      runtime.uninstall.mockRejectedValueOnce(beforeRemoval);
+      await expect(uninstall()).rejects.toBe(beforeRemoval);
+      expect(fs.existsSync(entry)).toBe(true);
+      expect(h.service.pendingManualUpgradeCount()).toBe(1);
+      runtime.uninstall.mockClear().mockImplementation(async () => {
+        fs.unlinkSync(entry);
+        runtime.ghosts = [];
+      });
+
+      const failure = new Error('synthetic market ledger publication failure');
+      const file = path.join(h.root, 'ledger.json');
+      const rename = fs.renameSync;
+      const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (to === file) throw failure;
+        rename(from, to);
+      });
+      try { await expect(uninstall()).rejects.toBe(failure); }
+      finally { spy.mockRestore(); }
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(fs.existsSync(entry)).toBe(false);
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      h.ledger.recoverInterruptedWrite();
+      expect(h.ledger.installationForGhost(item.ghostId)?.installed).toBe(false);
     } finally {
       untrack();
       h.service.disposeIdleUpgradeGate();

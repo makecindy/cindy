@@ -1440,10 +1440,10 @@ export class PluginMarketService {
     await fs.promises.rm(entry.tempPath, { force: true }).catch(() => undefined);
   }
 
-  private clearDeferredManualUpgradeForPlugin(pluginId: string): void {
+  private clearDeferredManualUpgradeForPlugin(pluginId: string, ownerKey?: string): void {
     let removed = false;
     for (const entry of this.deferredManualUpgrades.values()) {
-      if (entry.pluginId === pluginId) {
+      if (entry.pluginId === pluginId && (ownerKey === undefined || entry.ownerKey === ownerKey)) {
         removed = this.removeDeferredManualUpgrade(entry) || removed;
       }
     }
@@ -3111,7 +3111,6 @@ export class PluginMarketService {
       const candidates = Object.values(ledger.read().installations).filter(
         candidate => candidate.pluginId === pluginId && candidate.installed && (!confirmed || candidate.version === confirmed.version),
       );
-      const check = () => requireSameMarketOwner(owner);
       if (!candidates.length || (!confirmed && candidates.length > 1)) {
         throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
       }
@@ -3128,8 +3127,6 @@ export class PluginMarketService {
       const installSubject = defaultInstallSubject(owner);
       requireSameMarketOwner(owner);
       const installed = installedGhostMatchingMarketPlugin(record, roster);
-      const withMarketRemoval = (remove: (commit: () => void) => Promise<void>) =>
-        ledger.removeWithInstallation(record, installSubject, check, remove);
       if (confirmed && (!installed || installedGhostPhysicalRelId(installed) !== confirmed.physicalId ||
           installed.manifest.version !== confirmed.version || ghostInstallApprovalToken(installed.approval) !== confirmed.approval)) {
         throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
@@ -3137,14 +3134,47 @@ export class PluginMarketService {
       if (installed) {
         await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), {
           skipMarketLedger: true, ...(confirmed ? { confirmed } : {}),
-        }, withMarketRemoval);
+        }, this.trackMarketRemoval(ledger, record, installSubject, owner));
       } else {
-        await withMarketRemoval(async commit => commit());
+        await ledger.removeWithInstallation(record, installSubject, () => requireSameMarketOwner(owner), async publish => publish());
+        this.clearRemovedPluginUpgrades(pluginId, marketOwnerKey(owner));
       }
-      this.clearDeferredManualUpgradeForPlugin(pluginId);
-      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
       return { ok: true };
     });
+  }
+
+  private clearRemovedPluginUpgrades(pluginId: string, ownerKey: string): void {
+    this.clearDeferredManualUpgradeForPlugin(pluginId, ownerKey);
+    this.idleUpgradeCoordinator?.resolveWhere(entry => entry.pluginId === pluginId && entry.ownerKey === ownerKey);
+  }
+
+  private trackMarketRemoval(
+    ledger: PluginMarketLedger, record: PluginMarketInstallationRecord, subject: string | null,
+    owner: ActiveAppSession, onRemoved?: () => void,
+  ): (remove: (publish: () => void) => Promise<void>) => Promise<void> {
+    const ownerKey = marketOwnerKey(owner);
+    return async remove => {
+      let removalTargetValidated = false;
+      let removalFailed = false;
+      try {
+        await ledger.removeWithInstallation(record, subject, () => requireSameMarketOwner(owner), remove, () => {
+          removalTargetValidated = true;
+        });
+      } catch (error) {
+        removalFailed = true;
+        throw error;
+      } finally {
+        if (removalTargetValidated) {
+          try {
+            onRemoved?.();
+            this.clearRemovedPluginUpgrades(record.pluginId, ownerKey);
+          } catch (error) {
+            if (!removalFailed) throw error;
+            log.warn('market plugin post-removal cleanup failed', { pluginId: record.pluginId });
+          }
+        }
+      }
+    };
   }
 
   prepareLocalUninstallTracking(target: string | InstalledGhost): ((remove: (commit: () => void) => Promise<void>) => Promise<void>) | null {
@@ -3170,11 +3200,7 @@ export class PluginMarketService {
       allowLegacyRecordWithoutDigest: true,
     })) return null;
     const installSubject = defaultInstallSubject(owner);
-    return async remove => {
-      await ledger.removeWithInstallation(record, installSubject, () => requireSameMarketOwner(owner), remove);
-      this.clearDeferredManualUpgradeForPlugin(record.pluginId);
-      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === record.pluginId);
-    };
+    return this.trackMarketRemoval(ledger, record, installSubject, owner);
   }
 
   async listSources(): Promise<MarketSourceSummary[]> {
@@ -5052,7 +5078,7 @@ export class PluginMarketService {
         continue;
       }
       try {
-        const removed = await this.withMutation(removal.pluginId, async () => {
+        await this.withMutation(removal.pluginId, async () => {
           requireSameMarketOwner(owner);
           const current = ledger.read().installations;
           const resolved = removalIdentity(removal, current);
@@ -5083,17 +5109,15 @@ export class PluginMarketService {
           await uninstallGhostAndCleanup(
             installedGhostPhysicalRelId(installed),
             { skipMarketLedger: true },
-            remove => ledger.removeWithInstallation(record, null, () => requireSameMarketOwner(owner), remove),
+            this.trackMarketRemoval(ledger, record, null, owner, () => {
+              removedNames.push(stripDirectionalControls(installed.manifest.name) || null);
+            }),
           );
           log.info('server plugin removal applied', {
             pluginId: removal.pluginId,
             ghostId: removal.ghostId,
           });
-          return {
-            name: stripDirectionalControls(installed.manifest.name) || null,
-          };
         });
-        if (removed) removedNames.push(removed.name);
       } catch (error) {
         log.error('server plugin removal failed', {
           pluginId: removal.pluginId,

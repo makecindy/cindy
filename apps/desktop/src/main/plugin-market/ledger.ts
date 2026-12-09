@@ -635,6 +635,7 @@ export class PluginMarketLedger {
   async removeWithInstallation(
     record: PluginMarketInstallationRecord, userId: string | null,
     check: () => void, remove: (commit: () => void) => Promise<void>,
+    onRemovalTargetValidated?: () => void,
   ): Promise<void> {
     const requireTarget = () => {
       const current = this.unchangedRemovalTarget(record);
@@ -653,7 +654,9 @@ export class PluginMarketLedger {
     try {
       await remove(() => {
         try {
-          this.publishRemoval(requireTarget(), userId);
+          const target = requireTarget();
+          onRemovalTargetValidated?.();
+          this.publishRemoval(target, userId);
           published = true;
         } catch (error) {
           publicationFailure = { error };
