@@ -172,7 +172,6 @@ export interface FileBodyViewProps {
   /** the currently selected file's relPath, or null when nothing is open */
   relPath: string | null;
   content: FileContent;
-  fileIdentity?: 'project' | 'path';
   /** false = 只读预览,用于侧边栏拖入工程外文件等不应隐式写盘的入口。 */
   allowEdit?: boolean;
   /**
@@ -198,6 +197,7 @@ export interface FileBodyViewProps {
   jumpLine?: number | null;
   /** Project-search one-shot jump has been consumed; parent should clear URL params. */
   onSearchJumpConsumed?: () => void;
+  fileIdentity?: 'project' | 'path';
 }
 
 /**
