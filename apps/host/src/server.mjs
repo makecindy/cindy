@@ -1,4 +1,4 @@
-import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL } from '../../desktop/src/shared/officialModelPaging.ts';
+import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { createHostService } from './service.mjs';
 
@@ -141,10 +141,10 @@ export function createHostServer(input) {
       }
       if (request.method === 'POST' && url.pathname === MODEL_DOCUMENT_CONTROL) {
         if (!isTrustedNativeClient()) { send(response, 403, { error: 'unauthorized' }); return; }
-        const { connection, document, sequence, open } = await readJson(request, 1024);
-        const ok = typeof connection === 'string' && typeof document === 'string' && /^[0-9a-f-]{36}$/.test(document)
-          && Number.isSafeInteger(sequence) && typeof open === 'boolean'
-          && deps.officialModelPages?.control(connection, document, sequence, open);
+        const { connection, documents, sequence } = await readJson(request, 8192);
+        const ok = typeof connection === 'string' && Array.isArray(documents) && documents.length <= MODEL_DOCUMENT_LIMIT
+          && documents.every(id => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id)) && Number.isSafeInteger(sequence) && sequence > 0
+          && deps.officialModelPages?.control(connection, documents, sequence);
         send(response, ok ? 200 : 409, { ok: !!ok });
         return;
       }

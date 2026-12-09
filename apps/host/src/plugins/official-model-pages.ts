@@ -8,7 +8,6 @@ import { createOfficialModelDocuments } from './official-model-documents.js';
 
 export function createHostOfficialModelPages(deps: {
   request: <T>(path: string, options: Parameters<HostPluginMarketRequest>[1] & { authAdmission(): boolean }) => Promise<T>;
-  version(): string;
   endpoint(): string;
   ownerKey(): string;
 }) {
@@ -16,7 +15,7 @@ export function createHostOfficialModelPages(deps: {
   const page = createOfficialModelPager();
   const permissions = new AsyncLocalStorage<{ signal: AbortSignal; check(): void }>();
   let market: { scope: string; api: PluginMarketApi } | undefined;
-  function makeApi(endpoint: string, locale: string) {
+  function makeApi(endpoint: string, locale: string, clientVersion: string) {
     return new PluginMarketApi((path, options) => {
       const hop = permissions.getStore();
       if (!hop) throw new Error('Market read requires an active page');
@@ -26,7 +25,7 @@ export function createHostOfficialModelPages(deps: {
         headers: { ...options.headers, 'Accept-Language': locale }, signal: hop.signal, beforeDispatch: hop.check,
         skipSessionInvalidation: true, authAdmission: () => { hop.check(); return true; },
       });
-    }, deps.version, () => endpoint);
+    }, () => clientVersion, () => endpoint);
   }
   return {
     ...documents,
@@ -48,8 +47,8 @@ export function createHostOfficialModelPages(deps: {
       const assertCurrentHop = (hop: AbortSignal) => ({
         signal: hop, check() { assertOwner(); hop.throwIfAborted(); },
       });
-      const scope = JSON.stringify([ownerKey, endpoint, uiLocale]);
-      if (market?.scope !== scope) market = { scope, api: makeApi(endpoint, uiLocale) };
+      const scope = JSON.stringify([ownerKey, endpoint, uiLocale, paging.clientVersion]);
+      if (market?.scope !== scope) market = { scope, api: makeApi(endpoint, uiLocale, paging.clientVersion) };
       const api = market.api;
       const result = await page(cursor, scope, {
         signal, catalog: options => permissions.run(assertCurrentHop(signal), () => api.catalog(options)),

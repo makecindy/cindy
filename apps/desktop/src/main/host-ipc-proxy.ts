@@ -1,6 +1,6 @@
 import { request as requestHttp } from 'undici';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
-import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
+import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
   isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../shared/ghostDisplayLocale.js';
@@ -45,6 +45,7 @@ export interface HostIpcOwnerView {
 
 export interface HostIpcProxyDeps {
   readonly reconnectModelStream?: () => void;
+  readonly readClientVersion?: () => string;
   readonly modelConnection?: () => ModelPageConnection | undefined;
   readonly baseUrl: string;
   readonly token: string;
@@ -61,7 +62,7 @@ export interface HostIpcProxyDeps {
 interface CallerScope {
   readonly id?: string;
   readonly signal: AbortSignal;
-  readonly paging?: { sequence: number; connection: string; locale?: SupportedLocale };
+  readonly paging?: { sequence: number; connection: string; clientVersion: string; locale?: SupportedLocale };
   readonly focusRelease?: number;
   readonly focus?: {
     generation: number;
@@ -157,7 +158,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
           ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(document?.paging ? { [MODEL_CONNECTION_HEADER]: document.paging.connection,
-            [MODEL_SEQUENCE_HEADER]: String(document.paging.sequence) } : {}),
+            [MODEL_CLIENT_VERSION_HEADER]: document.paging.clientVersion, [MODEL_SEQUENCE_HEADER]: String(document.paging.sequence) } : {}),
           ...(options.focusHeader ? { [HOST_IPC_FOCUS_HEADER]: options.focusHeader } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
         },
@@ -462,14 +463,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
   }
 
-  const captureModelPage = createModelPageConnection(async (stream, id, sequence, open) => {
+  const captureModelPage = createModelPageConnection(async (stream, documents, sequence, signal) => {
     const { entries } = await negotiated(stream.instance);
     for (const key of [MODEL_PAGE, CANCEL_MODEL_PAGE]) {
       const entry = findHostIpcEntry(key)!;
       if (entries.get(key) !== hostIpcFingerprint(entry) || mismatched.has(key)) throw unsupported(entry);
     }
-    const reply = await post(MODEL_DOCUMENT_CONTROL, { connection: stream.id, document: id, sequence, open }, {
-      instance: stream.instance, document: { signal: stream.signal }, timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS,
+    signal.throwIfAborted();
+    const reply = await post(MODEL_DOCUMENT_CONTROL, { connection: stream.id, documents, sequence }, {
+      instance: stream.instance, document: { signal }, timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS,
     });
     if (reply.status !== 200) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
   }, stream => { if (deps.modelConnection?.() === stream) deps.reconnectModelStream?.(); });
@@ -482,6 +484,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (!document?.id || !stream || !matchesHostIpcOwnerStamp(before.owner, stream.owner)
           || deps.isOwnerBoundaryPending?.()) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
         const locale = readGhostDisplayLocale(deps.readUiLocale?.());
+        const clientVersion = deps.readClientVersion?.();
+        if (!clientVersion) throw unsupported(entry);
         const ticket = captureModelPage(stream, document.id, document.signal, entry.channel === CANCEL_MODEL_PAGE);
         if (!ticket) return;
         const check = () => {
@@ -492,7 +496,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         try {
           await ticket.ready;
           check();
-          return await attempt(entry, args, before.owner, { ...document, signal: ticket.signal, paging: { ...ticket, locale } }, stream.instance);
+          return await attempt(entry, args, before.owner, { ...document, signal: ticket.signal, paging: { ...ticket, locale, clientVersion } }, stream.instance);
         } finally { check(); }
       }
       const sessionAction = entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';

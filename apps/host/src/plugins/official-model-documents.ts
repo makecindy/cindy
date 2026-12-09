@@ -1,6 +1,5 @@
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { MODEL_DOCUMENT_LIMIT } from '../../../desktop/src/shared/officialModelPaging.js';
 
 interface Document { sequence: number; page?: AbortController }
 interface Connection { owner: HostIpcOwnerStamp; sequence: number; documents: Map<string, Document> }
@@ -21,18 +20,20 @@ export function createOfficialModelDocuments() {
       connections.set(id, connection);
       return () => remove(id, connection);
     },
-    control(id: string, document: string, sequence: number, open: boolean) {
+    control(id: string, activeIds: string[], sequence: number) {
       const connection = connections.get(id);
-      if (!connection || sequence <= connection.sequence) return false;
-      if (sequence !== connection.sequence + 1) { remove(id, connection); return false; }
+      if (!connection) return false;
+      // Each revision contains the whole active set. Earlier deliveries cannot reopen a retired document.
+      if (sequence <= connection.sequence) return true;
       connection.sequence = sequence;
-      const previous = connection.documents.get(document);
-      if (open) {
-        if (previous || connection.documents.size >= MODEL_DOCUMENT_LIMIT) return false;
-        connection.documents.set(document, { sequence: 0 });
-      } else {
-        previous?.page?.abort();
-        connection.documents.delete(document);
+      const active = new Set(activeIds);
+      for (const [id, document] of connection.documents) {
+        if (active.has(id)) continue;
+        document.page?.abort();
+        connection.documents.delete(id);
+      }
+      for (const id of active) {
+        if (!connection.documents.has(id)) connection.documents.set(id, { sequence: 0 });
       }
       return true;
     },

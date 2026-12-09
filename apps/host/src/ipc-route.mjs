@@ -1,4 +1,4 @@
-import { isModelPageChannel, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
+import { isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
@@ -129,8 +129,9 @@ export function createHostIpcRoute(deps) {
     const clearsDocumentFocus = focus && !focus.ticket && body.args[0] === null;
     let checkReply;
     const paging = isModelPageChannel(channel) && trustedNativeClient
-      ? { connection: headers[MODEL_CONNECTION_HEADER], sequence: Number(headers[MODEL_SEQUENCE_HEADER]) } : undefined;
-    if (paging && (!callerDocument || typeof paging.connection !== 'string'
+      ? { clientVersion: headers[MODEL_CLIENT_VERSION_HEADER], connection: headers[MODEL_CONNECTION_HEADER], sequence: Number(headers[MODEL_SEQUENCE_HEADER]) } : undefined;
+    if (paging && (!callerDocument || typeof paging.clientVersion !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/.test(paging.clientVersion)
+      || typeof paging.connection !== 'string'
       || !Number.isSafeInteger(paging.sequence) || paging.sequence < 1)) return reject(400, 'INVALID_PARAMS', 'Invalid model page');
     const uiLocale = trustedNativeClient && (paging || usesGhostDisplayLocale(channel))
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;

@@ -28,7 +28,7 @@ export function market(scenario: string, details = official, onDetail?: (item: R
       if (scenario.startsWith('defaults')) return declined(400);
       if (scenario.startsWith('legacy') || scenario === 'guest') return declined(scenario === 'legacy405' ? 405 : 404);
       if (scenario === 'catalog403') return declined(403);
-      return Response.json({ ...envelope, plugins: details, counts: null, filterApplied: 'official-model-engines' });
+      return Response.json({ ...envelope, plugins: scenario === 'mixedVersion' && headers.get('x-cindy-version') === '1.0.0' ? [] : details, counts: null, filterApplied: 'official-model-engines' });
     }
     if (pathname.endsWith('/defaults')) {
       if (scenario === 'defaults200') return Response.json({ ...envelope, plugins: [] });

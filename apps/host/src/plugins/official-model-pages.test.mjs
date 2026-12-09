@@ -31,7 +31,7 @@ const owner = { dataOwnerId: 'fixture', ownerGeneration: 1 };
 const entries = HOST_IPC_FAMILIES['plugin-market'];
 import { market, official, row, rows, scenarios } from '../../../desktop/src/main/plugin-market/__tests__/officialModelMarketFixture.ts';
 
-async function host(t, upstream, intercept) {
+async function host(t, upstream, intercept, clientVersion = version) {
   const profile = process.env.CINDY_MODEL_RESTART_FIXTURE ?? await fs.mkdtemp(path.join(os.tmpdir(), 'model-page-'));
   configureUserDataDir(profile);
   if (!process.env.CINDY_MODEL_RESTART_FIXTURE) t.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -55,7 +55,7 @@ async function host(t, upstream, intercept) {
   assert.equal(connected.status, 200);
   // Consume the event stream through disconnect, as the native bridge does.
   void connected.body.pipeTo(new WritableStream(), { signal: life.signal }).catch(() => {});
-  const proxy = createHostIpcProxy({ modelConnection: () => stream, readUiLocale: () => 'zh-CN', baseUrl,
+  const proxy = createHostIpcProxy({ modelConnection: () => stream, readClientVersion: clientVersion, readUiLocale: () => 'zh-CN', baseUrl,
     ...(intercept && { fetch: intercept }), token: 'local-fixture', instanceId: instance, readOwner: () => ({ ...owner, canEnterApp: true }) });
   const window = () => {
     const lifetime = new AbortController();
@@ -66,13 +66,15 @@ async function host(t, upstream, intercept) {
   return { window, profile, pages, headers, stream, baseUrl };
 }
 
-for (const scenario of scenarios) test('official model page parity: ' + scenario, async t => {
+for (const scenario of [...scenarios, 'mixedVersion']) test('official model page parity: ' + scenario, async t => {
   const upstream = market(scenario);
-  const { window } = await host(t, upstream);
+  let desktopVersion = scenario === 'mixedVersion' ? '2.0.0' : version();
+  const clientVersion = () => desktopVersion;
+  const { window } = await host(t, upstream, undefined, clientVersion);
   const reference = market(scenario);
   const client = createServerApiClient({ fetch: reference.fetch, locale: () => 'zh-CN', auth: reference.auth,
     log: { warn() {}, info() {}, error() {} } });
-  const api = new PluginMarketApi(createHostPluginMarketFetcher(client, endpoint), version, endpoint);
+  const api = new PluginMarketApi(createHostPluginMarketFetcher(client, endpoint), clientVersion, endpoint);
   const read = createOfficialModelPager();
   const expected = await read(null, 'embedded', { catalog: options => api.catalog(options), detail: id => api.detail(id) },
     () => true, () => {}).then(value => ({ value }), error => ({ error: pluginMarketIpcError(error)?.code ?? 'INTERNAL' }));
@@ -80,6 +82,11 @@ for (const scenario of scenarios) test('official model page parity: ' + scenario
   assert.deepEqual(upstream.calls, reference.calls);
   assert.equal(upstream.refreshes(), scenario === 'legacy401' ? 1 : 0);
   assert.equal(reference.refreshes(), upstream.refreshes());
+  if (scenario === 'mixedVersion') {
+    desktopVersion = '3.0.0';
+    assert.deepEqual(await window().read(), expected.value);
+    assert.deepEqual(upstream.calls.slice(3).map(call => call[3]), Array(3).fill(desktopVersion));
+  }
   if (scenario === 'defaults200' || scenario === 'defaults403') {
     assert.deepEqual(actual, expected);
     assert.ok(actual.error);
@@ -91,8 +98,42 @@ for (const scenario of scenarios) test('official model page parity: ' + scenario
       assert.deepEqual(actual.value.officialIds, official.map(i => i.id));
       assert.deepEqual(actual.value.items.map(i => i.pluginId), scenario === 'detail403' ? [] : [rows[100].id]);
       assert.equal(actual.value.incomplete, scenario === 'detail403');
-      assert.equal(actual.value.totalOfficial, ['modern', 'detail403'].includes(scenario) ? null : 2);
+      assert.equal(actual.value.totalOfficial, ['modern', 'detail403', 'mixedVersion'].includes(scenario) ? null : 2);
     }
+  }
+});
+
+test('retired registrations do not hold the live picker behind the first acknowledgement', { timeout: 10_000 }, async t => {
+  const first = Promise.withResolvers(), release = Promise.withResolvers();
+  let posts = 0, settled = 0;
+  const { window } = await host(t, market('modern'), async (url, init) => {
+    const response = await fetch(url, init);
+    if (url.endsWith('/control/official-model-document') && ++posts === 1) {
+      first.resolve();
+      await release.promise;
+    }
+    return response;
+  });
+  const retire = async (hold = false) => {
+    const doc = window();
+    const pending = assert.rejects(doc.read()).then(() => settled++);
+    if (hold) await first.promise;
+    doc.close();
+    return pending;
+  };
+  t.after(() => release.resolve());
+  const calls = [retire(true)];
+  await first.promise;
+  for (let i = 0; i < 150; i++) calls.push(retire());
+  const live = window().read();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, 151);
+    assert.equal((await live).items.length, 1);
+    assert.ok(posts <= 3, `expected bounded registration work, got ${posts}`);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([...calls, live]);
   }
 });
 
@@ -113,7 +154,7 @@ for (const order of ['before first request', 'before first reply']) test('retire
   const { window } = await host(t, fixture, async (url, init) => {
     if (url.endsWith('/control/official-model-document')) {
       const response = await fetch(url, init);
-      if (!JSON.parse(init.body).open) retired.resolve();
+      if (JSON.parse(init.body).documents.length === 0) retired.resolve();
       return response;
     }
     if (!block || !decodeURIComponent(url).endsWith(MODEL_PAGE)) return fetch(url, init);

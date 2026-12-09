@@ -1733,7 +1733,7 @@ function installHostClientMode(): boolean {
   const hostIpcLog = createLogger('host-ipc');
   let modelConnection: import('../shared/officialModelPaging.js').ModelPageConnection | undefined;
   const ipcProxy = createHostIpcProxy({
-    modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
+    readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
     readUiLocale: getResolvedMainLocale,
