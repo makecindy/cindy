@@ -147,6 +147,7 @@ function ResolveWithAiAction({
     openAutomationAiResolve({
       failures: [
         {
+          deviceId: null,
           scheduleId: latestFailedRun.scheduleId,
           runId: latestFailedRun.runId,
           firedAt: latestFailedRun.firedAt,

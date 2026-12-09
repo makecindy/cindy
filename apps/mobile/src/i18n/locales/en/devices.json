@@ -140,7 +140,7 @@
       "confirm": {
         "title": "Update Cindy on “{{name}}”?",
         "description": "Cindy will update from {{from}} to {{to}} and restart on that device. Remote connections will drop briefly.",
-        "busyWarning": "Running tasks or background work on that device will be interrupted by the restart.",
+        "busyWarning": "Tasks or background work are running on that device. Eligible conversation tasks will continue automatically after restarting, while background commands and in-flight generation will be stopped.",
         "linuxPermissionHint": "Managed Linux installations may prompt for a system password on the target computer.",
         "windowsPermissionHint": "Installations in a protected folder may prompt for system permission on the target computer.",
         "action": "Update now"

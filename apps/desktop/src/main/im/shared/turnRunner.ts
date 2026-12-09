@@ -84,7 +84,7 @@ import type {
   StreamingProcessRecord,
   StreamingTextHandle,
 } from '@cindy/im';
-import { transformXdtRefs } from '@cindy/im';
+import { decodeFeishuLaneUserId, transformXdtRefs } from '@cindy/im';
 import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 
 import { readImPluginEngine } from './pluginEngineCatalog';
@@ -119,7 +119,13 @@ import {
   registerPendingExternal,
   rejectAllPending,
 } from './pendingInteractions';
-import { checkChannelDestructiveToolCall } from './channelToolPolicy';
+import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
+import {
+  SharedMemoryScrubBlockedError,
+  isSharedChannelTurn,
+  noteSharedChannelSession,
+  sharedSessionCarriesAccountIndex,
+} from './channelSessionLanes';
 import {
   hasAuthForImRoute,
   checkImRouteAuthDetailed,
@@ -870,6 +876,10 @@ export function createTurnRunner(
     return found ? { row: found, attached: false, scopeKey, created: false } : null;
   }
 
+  function isFeishuGroupTopic(userId: string): boolean {
+    return channel === 'feishu' && Boolean(decodeFeishuLaneUserId(userId)?.threadId);
+  }
+
   async function runAgentTurn(args: ImRunAgentTurnArgs): Promise<void> {
     await dispatchAgentTurnInternal({ ...args, queueMode: 'internal' });
   }
@@ -948,6 +958,23 @@ export function createTurnRunner(
       && !wiringInFlight.has(target.row.id) && !getMaker().getSession(target.row.id);
     const turnHasImages = attachments.some((att) => att.kind === 'image');
     const id = target.row.id;
+    if (isFeishuGroupTopic(userId) && args.queueMode === 'internal' && !args.protectedContent && !args.notificationSessionId) {
+      const consumeNotice = args.onEarlyReject;
+      args = {
+        ...args,
+        onEarlyReject: (reason, message) => {
+          if (reason !== 'credential_mode_switch' && account !== null && isImAccountGenerationCurrent(account)) {
+            const requestId = `feishu-start:${createHash('sha256').update(userMessageId).digest('hex')}`;
+            try {
+              runtime.recordStartupError(id, message, requestId);
+            } catch {
+              log.warn('Feishu topic startup error could not be recorded');
+            }
+          }
+          return consumeNotice?.(reason, message) ?? false;
+        },
+      };
+    }
     const preWireTurn = { sessionId: id, userId, scopeKey, attached: target.attached, cancelled: false };
     const isCurrent = () => !preWireTurn.cancelled && account !== null && isImAccountGenerationCurrent(account)
       && args.isInputCurrent?.() !== false;
@@ -1048,6 +1075,7 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: 'companion_unavailable' };
       }
     }
+    if (isSharedChannelTurn(args)) await noteSharedChannelSession(target.row.id);
     const cold = deps.prepareUnhealthySession && deps.acquirePendingAgentSwitch
       && !sessionStates.has(target.row.id) && !wiringInFlight.has(target.row.id)
       && !getMaker().getSession(target.row.id);
@@ -1463,8 +1491,9 @@ export function createTurnRunner(
         });
         await completeTurnCallbackAfterAck(turn);
         if (!preWire.isCurrent()) return { kind: 'rejected', reason: 'aborted' };
-        if (friendly) {
+        if (friendly || (isFeishuGroupTopic(userId) && !args.notificationSessionId)) {
           const normalized = normalizeSendError(err, 'session.wire');
+          const notice = friendly ?? ui.agent.sendInternalError(normalized.reason);
           log.error(`${channel} session wiring failed before dispatch`, {
             kind: 'session-dispatch',
             source: normalized.source,
@@ -1474,12 +1503,12 @@ export function createTurnRunner(
           });
           if (args.queueMode === 'internal') {
             try {
-              const consumed = (await args.onEarlyReject?.(normalized.reason, friendly)) ?? false;
-              if (!consumed) await sendTextClaimingOpener(userId, friendly, target.scopeKey);
+              const consumed = (await args.onEarlyReject?.(normalized.reason, notice)) ?? false;
+              if (!consumed) await sendTextClaimingOpener(userId, notice, target.scopeKey);
             } catch {
             }
           }
-          return { kind: 'rejected', reason: normalized.reason, notice: friendly };
+          return { kind: 'rejected', reason: normalized.reason, notice };
         }
         throw err;
       }
@@ -1573,7 +1602,10 @@ export function createTurnRunner(
       ...(args.onRouteResolved ? { onRouteResolved: args.onRouteResolved } : {}),
       ...(args.turnPermissionPolicy && !(args.inheritCompanionOwnerPermissions === true
         && args.requesterIsOwner === true && target.botOwned)
-        ? { turnPermissionPolicy: args.turnPermissionPolicy } : {}),
+        ? {
+            turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy),
+          }
+        : {}),
       ...(args.requesterIsOwner === true ? { requesterIsOwner: true } : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
       ...(args.onEarlyReject ? { onEarlyReject: args.onEarlyReject } : {}),
@@ -2028,6 +2060,28 @@ export function createTurnRunner(
         await refreshSessionAfterPendingAgentSwitch(state, state.makerSession.id, userId);
         log.info('im send: project resources drifted, recycled runtime before dispatch');
       }
+      if (sharedSessionCarriesAccountIndex(state.makerSession.id)) {
+        if (!deps.acquirePendingAgentSwitch) {
+          throw new SharedMemoryScrubBlockedError();
+        }
+        const previousSession = state.makerSession;
+        let indexRecycled = false;
+        try {
+          indexRecycled = (await getMaker().closeSessionIfCurrent(previousSession, 'runtime-refresh')) === 'closed';
+        } catch (err) {
+          indexRecycled = previousSession.getStatus() !== 'active';
+          log.warn('im send: could not restart a shared conversation task without the account memory index',
+            err instanceof Error ? err.message : String(err));
+        }
+        if (!indexRecycled) {
+          throw new SharedMemoryScrubBlockedError();
+        }
+        await refreshSessionAfterPendingAgentSwitch(state, previousSession.id, userId);
+        if (state.makerSession === previousSession) {
+          throw new SharedMemoryScrubBlockedError();
+        }
+        log.info('im send: restarted task without the account memory index before dispatch');
+      }
       const turnTerminalNow = (): 'done' | 'aborted' | 'error' => item.turn.terminalKind;
       if (turnTerminalNow() === 'aborted') {
         const index = state.queue.indexOf(item.turn);
@@ -2313,6 +2367,7 @@ export function createTurnRunner(
           reason: outcome.reason,
           context: outcome.context,
           rawError: startupErrorData,
+          ...(rejected?.diagnostic === 'acp-image-prompt-too-large' ? { diagnostic: rejected.diagnostic } : {}),
           ...(localizedStartupError ? { localizedError: localizedStartupError } : {}),
           onEarlyReject: item.onEarlyReject,
         });
@@ -4050,6 +4105,7 @@ export function createTurnRunner(
       context: string;
       error?: SanitizedSendOutcomeError;
       rawError?: unknown;
+      diagnostic?: 'acp-image-prompt-too-large';
       localizedError?: string;
       onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
     },
@@ -4065,6 +4121,7 @@ export function createTurnRunner(
       action: 'send-user-message',
       reason: failure.reason,
       context: failure.context,
+      ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {}),
       ...(failure.error ? { error: failure.error } : {}),
     });
     const index = state.queue.indexOf(failure.turn);

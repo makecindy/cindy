@@ -140,7 +140,7 @@
       "confirm": {
         "title": "更新「{{name}}」上的 Cindy？",
         "description": "将把 Cindy 从 {{from}} 更新到 {{to}}。更新完成后该设备会重启 Cindy，远程连接会短暂断开。",
-        "busyWarning": "该设备当前有运行中的任务或后台工作，重启会将其打断。",
+        "busyWarning": "该设备当前有运行中的任务或后台工作。符合条件的对话任务会在更新重启后自动继续，后台命令与在途生成会被中止。",
         "linuxPermissionHint": "Linux 受管安装可能需要在目标设备上输入系统密码。",
         "windowsPermissionHint": "若安装在受保护目录，可能需要在目标设备上确认系统权限。",
         "action": "立即更新"

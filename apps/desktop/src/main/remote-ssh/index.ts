@@ -1,3 +1,4 @@
+import { normalizeAgentProxyInput } from './sshHostPrefsCore.js';
 import { app, ipcMain, BrowserWindow } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop.js';
@@ -79,9 +80,6 @@ import {
   getSshHostAutoConnect,
   getSshHostDisplayName,
   hasAnyAutoConnectHost,
-  isAllowedAgentProxyRemotePort,
-  LEGACY_AGENT_PROXY_REMOTE_PORT,
-  normalizeAgentProxyUrl,
   readSshHostPrefs,
   patchSshHostPref,
   removeSshHostPref,
@@ -804,40 +802,6 @@ function broadcastStatus(snapshot: HostSnapshot): void {
     if (win.isDestroyed()) continue;
     win.webContents.send(REMOTE_SSH_PUSH.STATUS_CHANGED, payload);
   }
-}
-
-function normalizeAgentProxyInput(raw: unknown): SshHostAgentProxyPref | null | undefined {
-  if (raw === undefined) return undefined;
-  if (raw === null) return null;
-  const obj = requireObject(raw, 'agentProxy');
-  const enabled = obj.enabled === true;
-  if (!enabled) return null;
-  const mode = obj.mode === 'env' ? 'env' : 'tunnel';
-  if (mode === 'env') {
-    const proxyUrl = normalizeAgentProxyUrl(obj.proxyUrl);
-    if (!proxyUrl) {
-      throwIpcError(
-        'INVALID_PARAMS',
-        'agentProxy.proxyUrl must be a remote-reachable http(s)/socks5 URL without whitespace/quotes, e.g. http://127.0.0.1:7890',
-      );
-    }
-    return { enabled: true, mode: 'env', proxyUrl };
-  }
-  const localHost = requireString(obj.localHost, 'agentProxy.localHost').trim();
-  if (!localHost || /\s/.test(localHost) || localHost.includes("'") || localHost.includes('"')) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.localHost must be a plain host (no whitespace/quotes), e.g. 127.0.0.1');
-  }
-  const localPort = typeof obj.localPort === 'number' && Number.isInteger(obj.localPort) && obj.localPort > 0 && obj.localPort < 65536
-    ? obj.localPort
-    : NaN;
-  if (!Number.isInteger(localPort)) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.localPort must be an integer in 1..65535');
-  }
-  const remotePortRaw = obj.remotePort === undefined ? LEGACY_AGENT_PROXY_REMOTE_PORT : obj.remotePort;
-  if (!isAllowedAgentProxyRemotePort(remotePortRaw)) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.remotePort must be an integer in 1024..65535 (privileged/service ports are rejected)');
-  }
-  return { enabled: true, mode: 'tunnel', localHost, localPort, remotePort: remotePortRaw };
 }
 
 function normalizeAddInput(

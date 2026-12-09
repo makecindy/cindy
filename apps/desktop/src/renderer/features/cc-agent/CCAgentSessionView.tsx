@@ -83,6 +83,8 @@ import {
 } from '@/components/new-chat/PluginEnginesSection';
 import { useTranslation } from 'react-i18next';
 import { buildSessionDeepLink } from '@/lib/deepLink';
+import { makeEntryNewMakerRouteState } from './lib/newMakerRouteState';
+import { NEW_TASK_ROUTE } from './lib/newTaskEntry';
 import {
   buildErrorDiagnosisPrompt,
   prefillErrorDiagnosisDraft,
@@ -297,6 +299,7 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { resolveUsageAccountLocation } from '@/lib/usageAccountLocation';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
+import { pluginGroupContinueErrorId, usePluginGroupContinueOffer } from '@/features/provider-group/PluginGroupContinueOffer';
 import { offerSessionRebalance, useSessionRebalancePrefetch } from '@/features/provider-group/sessionRebalancePrompt';
 import {
   canExposeWritableDirsChange,
@@ -456,10 +459,12 @@ import {
   getDraftPresence as getComposerDraftPresence,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
+  syncRemoteComposerDraft,
   type BuiltInSkillDraftIntent,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
+import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
 import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
@@ -824,7 +829,13 @@ function computeSideChatVisibleMessages(
       : deferredCreationOptimisticMessage;
     return [clamped, ...visible];
   }
-  if (!sideChatCreatedAt && firstMessagePreview && !visible.some(m => m.role === 'user') && pendingQueueLength === 0) {
+  if (
+    !sideChatCreatedAt &&
+    firstMessagePreview &&
+    !visible.some(m => m.clientId === firstMessagePreview.clientId) &&
+    ((!visible.some(m => m.role === 'user') && pendingQueueLength === 0) ||
+      visible.every(m => m.isPendingPersist))
+  ) {
     return [
       firstMessagePreview.isPendingPersist ? firstMessagePreview : { ...firstMessagePreview, isPendingPersist: true },
       ...visible,
@@ -929,7 +940,7 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const location = useLocation();
   const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId && !hasLocalCreationPreview) {
-    return <Navigate to="/cc-agent/new" replace />;
+    return <Navigate to={NEW_TASK_ROUTE} state={makeEntryNewMakerRouteState()} replace />;
   }
   return (
     <SessionRouteOriginGate sessionId={props.sessionIdProp ?? sessionId}
@@ -1177,12 +1188,10 @@ function CCAgentSessionContent({
   }, [sessionId, session?.id, session?.source, session?.deviceLinkDeviceId, session?.deviceLinkConnectionStatus, canNavigateSession, readOnly]);
 
   const voiceCall = useVoiceCallSummary();
-  const voiceModeOpen = voiceCall.open && voiceCall.sessionId === sessionId;
-  const activeVoiceCallId = voiceCall.sessionId === sessionId ? voiceCall.callId : null;
   const voiceQuestionBridge = useRef<VoiceQuestionTarget | null>(null);
   const companionSettingsOpen = new URLSearchParams(location.search).get('settings') === '1';
   const openVoiceSettings = useCallback(() => {
-    if (!botChatIdentity) {
+    if (!botChatIdentity || botChatIdentity.deviceId) {
       navigate('/settings?tab=voice-input');
       return;
     }
@@ -1244,6 +1253,12 @@ function CCAgentSessionContent({
     wasRemoteSessionRef.current = false;
   }
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const voiceTargetDeviceId = remoteDeviceId ?? botChatIdentity?.deviceId ?? undefined;
+  const voiceCallMatchesSession =
+    voiceCall.sessionId === sessionId &&
+    (voiceCall.deviceId ?? null) === (voiceTargetDeviceId ?? null);
+  const voiceModeOpen = voiceCall.open && voiceCallMatchesSession;
+  const activeVoiceCallId = voiceCallMatchesSession ? voiceCall.callId : null;
   const sessionBinding = useSessionBinding(remoteDeviceId ? undefined : sessionId);
   const rightSidebarDeviceLinkDeviceId =
     remoteDeviceId ?? session?.deviceLinkDeviceId ?? (session ? null : undefined);
@@ -1588,6 +1603,10 @@ function CCAgentSessionContent({
     files: readonly AttachedFile[];
   } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
+  useEffect(() => {
+    if (!remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
+    void syncRemoteComposerDraft(remoteDeviceId, sessionId);
+  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
@@ -2173,7 +2192,7 @@ function CCAgentSessionContent({
   sessionRef.current = session;
   const isRunningRef = useRef(agentStatus.isRunning);
   isRunningRef.current = agentStatus.isRunning;
-  useSessionRebalancePrefetch(sessionId, remoteDeviceId, !awaitingCreation && !agentStatus.isRunning && !readOnly);
+  useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
   const { providers: localProviders, loading: localProvidersLoading, error: localProvidersError } = useProviders();
   const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   const {
@@ -2523,10 +2542,13 @@ function CCAgentSessionContent({
       const sessionUrl = buildSessionDeepLink(sessionId, {
         deviceId: rightSidebarDeviceLinkDeviceId,
       });
-      prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, sessionUrl, source));
-      navigate('/cc-agent/new');
+      const state = prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, sessionUrl, source), {
+        deviceId: rightSidebarDeviceLinkDeviceId ?? null,
+        deviceName: rightSidebarDeviceLinkDeviceId ? (session?.deviceLinkDeviceName ?? null) : null,
+      });
+      navigate(NEW_TASK_ROUTE, { state });
     },
-    [navigate, rightSidebarDeviceLinkDeviceId, sessionId, t],
+    [navigate, rightSidebarDeviceLinkDeviceId, session?.deviceLinkDeviceName, sessionId, t],
   );
   const liveErrorSourceProviderId = useLiveErrorSourceProvider(
     error,
@@ -3607,7 +3629,7 @@ function CCAgentSessionContent({
             throw enableErr;
           }
           if (composerDraftKey && companionLaunchContext?.initialDraft) {
-            clearComposerDraftAndNotify(composerDraftKey);
+            clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
           }
           void sessionsStore.forceRefresh('active');
           if (!isCompactRail) {
@@ -4248,7 +4270,7 @@ function CCAgentSessionContent({
           return false;
         }
         updateSucceeded = true;
-        clearComposerDraftAndNotify(edit.draftKey);
+        clearComposerDraftAndNotify(edit.draftKey, { reason: 'sent' });
         if (!isCurrentQueueComposerEdit(edit)) return true;
         attachmentState.clearFiles();
         queueComposerEditRef.current = null;
@@ -4628,10 +4650,29 @@ function CCAgentSessionContent({
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
       if (awaitingSessionCreation) {
+        if (remoteDeviceId && sessionId && hasPendingRemoteCreation(sessionId)) {
+          const pendingWorkingDir =
+            session?.workingDir ?? remoteProjectsStore.getCreationPreview(sessionId)?.row.workingDir ?? '';
+          const accepted = await sendMessage(
+            message,
+            model,
+            effort,
+            permissionMode,
+            pendingWorkingDir,
+            files,
+            mentions,
+            opts,
+          );
+          if (accepted) {
+            typedWhileAwaitingCreationRef.current = false;
+            opts?.onDeferredAccepted?.();
+          }
+          return accepted;
+        }
         if (deferredCreationSendRef.current || onPendingSendStateChange?.(true) === false) return false;
         const owner = getDataOwnerGeneration();
         const nowIso = new Date().toISOString();
-        const attachmentPayload = buildUserMessageAttachmentPayload(files);
+        const attachmentPayload = buildUserMessageAttachmentPayload(files, remoteDeviceId);
         const optimisticMessage: ChatMessage = {
           clientId: crypto.randomUUID(),
           role: 'user',
@@ -5163,10 +5204,15 @@ function CCAgentSessionContent({
     if (queued && !deferredCreationSendDispatchingRef.current) queued.restoreDraft();
   }, []);
 
+  const voiceTargetDeviceAllowed =
+    !voiceTargetDeviceId ||
+    (!isScopedPeer(voiceTargetDeviceId) &&
+      (!botChatIdentity?.deviceId ||
+        !remoteDeviceId ||
+        botChatIdentity.deviceId === remoteDeviceId));
   const voiceSurfaceAvailable = Boolean(
     sessionId &&
-    (!botChatIdentity || !botChatIdentity.deviceId) &&
-    !remoteDeviceId &&
+    voiceTargetDeviceAllowed &&
     !session?.remoteHostId &&
     !readOnly &&
     ownsRoute &&
@@ -5176,13 +5222,14 @@ function CCAgentSessionContent({
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
     || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached || sessionBinding.unavailable
-    || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused);
+    || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused
+    || (voiceTargetDeviceId && (awaitingCreation || remoteSessionUnavailable)));
   const voicePageBlocked = remoteHandoffPreparing || cindyMakeInputLocked;
   const voiceQuestionVisible = voiceSurfaceAvailable && !voiceModeBlocked && !companionSettingsOpen && !isSecondaryWindow();
   const messageReadAloud = useMessageReadAloud({
     botId: botChatIdentity?.id,
     sessionId: sessionId ?? '',
-    enabled: voiceModeAvailable && Boolean(botChatIdentity || session?.status === 'active'),
+    enabled: !voiceTargetDeviceId && voiceModeAvailable && Boolean(botChatIdentity || session?.status === 'active'),
     voiceModeOpen: voiceCall.open,
   });
   const sessionVoiceTargetName = session?.title?.trim() || 'Cindy';
@@ -5190,10 +5237,14 @@ function CCAgentSessionContent({
     !botChatIdentity && session?.workspaceKind !== 'dialogue'
       ? (session?.projectDir || session?.workingDir || '').split(/[\\/]/).filter(Boolean).pop()
       : undefined;
+  const voiceTargetDeviceName =
+    controlledDeviceName ?? botChatIdentity?.deviceName ?? undefined;
   const voiceEntryRef = useRef({
     sessionId,
     available: voiceModeAvailable,
     bot: botChatIdentity,
+    deviceId: voiceTargetDeviceId,
+    deviceName: voiceTargetDeviceName,
     taskName: sessionVoiceTargetName,
     projectName: sessionVoiceProjectName,
   });
@@ -5201,6 +5252,8 @@ function CCAgentSessionContent({
     sessionId,
     available: voiceModeAvailable,
     bot: botChatIdentity,
+    deviceId: voiceTargetDeviceId,
+    deviceName: voiceTargetDeviceName,
     taskName: sessionVoiceTargetName,
     projectName: sessionVoiceProjectName,
   };
@@ -5209,22 +5262,26 @@ function CCAgentSessionContent({
     const entry = () => voiceEntryRef.current;
     const isCurrent = () => entry().sessionId === target && entry().available;
     void messageReadAloud.stopForVoiceMode().then(async (current) => {
-      const { bot, taskName, projectName } = entry();
+      const { bot, deviceId, deviceName, taskName, projectName } = entry();
       if (!current || !isCurrent() || !target) return;
-      const voice = window.electronAPI.voiceConversation;
-      const configured = await readVoiceCallConfiguration(voice, bot?.id).then(
-        ({ selection }) => Boolean(selection),
-        () => true,
-      );
-      if (!isCurrent()) return;
-      if (!configured) {
-        openVoiceSettings();
-        return;
+      if (!deviceId) {
+        const voice = window.electronAPI.voiceConversation;
+        const configured = await readVoiceCallConfiguration(voice, bot?.id).then(
+          ({ selection }) => Boolean(selection),
+          () => true,
+        );
+        if (!isCurrent()) return;
+        if (!configured) {
+          openVoiceSettings();
+          return;
+        }
       }
       const callTarget = bot
         ? {
             id: bot.id,
             name: bot.name,
+            ...(deviceId ? { deviceId } : {}),
+            ...(deviceId && deviceName ? { deviceName } : {}),
             templateId: bot.templateId,
             avatar: bot.avatar,
             avatarColor: bot.avatarColor,
@@ -5233,6 +5290,8 @@ function CCAgentSessionContent({
             id: '',
             kind: 'session' as const,
             name: taskName,
+            ...(deviceId ? { deviceId } : {}),
+            ...(deviceId && deviceName ? { deviceName } : {}),
             ...(projectName && projectName !== taskName ? { projectName } : {}),
           };
       const started = await sendVoiceCallCommand({
@@ -5882,6 +5941,32 @@ function CCAgentSessionContent({
     pendingGoalConsumedRef.current = false;
   }, [sessionId]);
 
+  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
+  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
+    && !recoveryPending && !error && !credentialSwitchWait
+    && !isStreaming && !agentStatus.isRunning && !!sessionId;
+  const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
+    error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
+  });
+  const liveBannerErrorClientId = showLiveErrorBanner
+    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
+    : null;
+  const providerGroupSwitch = usePluginGroupContinueOffer({
+    sessionId,
+    hostDeviceId: remoteDeviceId,
+    errorId: pluginGroupContinueErrorId({
+      pluginEngineTask,
+      tailErrorId: errorTailMsg?.clientId,
+      tailInterrupted: errorTailKind === 'interrupted',
+      showTail: showErrorTailBanner,
+      liveErrorId: liveBannerErrorClientId,
+      liveStopped: showLiveErrorBanner && !errorIsRecoverable && !errorTailBannerHidden
+        && !recoveryPending && !credentialSwitchWait && !networkRecoveryWait
+        && !isStreaming && !agentStatus.isRunning,
+    }),
+    onContinue: handleErrorTailContinue,
+  });
+
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session?.source)) {
     return <Navigate to="/cc-agent" replace />;
   }
@@ -6053,15 +6138,8 @@ function CCAgentSessionContent({
       }}
     /> : null;
   };
-  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
-  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !recoveryPending && !error && !credentialSwitchWait
-    && !isStreaming && !agentStatus.isRunning && !!sessionId;
-  const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
-    error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
-  });
   const bannerErrorClientId = showLiveErrorBanner
-    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
+    ? liveBannerErrorClientId
     : showErrorTailBanner ? errorTailMsg!.clientId : null;
   const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
     && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON
@@ -6098,6 +6176,7 @@ function CCAgentSessionContent({
                 <ErrorTailErrorBanner
                   onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
+                  providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
@@ -6195,6 +6274,7 @@ function CCAgentSessionContent({
                 onCancelUsageLimitWait={cancelUsageLimitWait}
                 usageLimitRecovery={usageLimitRecovery}
                 modelGroupSwitch={modelGroupSwitch}
+                providerGroupSwitch={providerGroupSwitch}
                 onCancel={handleDismissError}
                 agentKind={session?.agentKind}
                 remoteHostId={session?.remoteHostId ?? undefined}
@@ -6904,7 +6984,13 @@ function CCAgentSessionContent({
                   onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                   onStartVoiceConversation={voiceModeAvailable ? startVoiceMode : undefined}
                   voiceConversationDisabled={voiceModeBlocked || voiceCall.open}
-                  voiceConversationDisabledReason={voiceCall.open && !voiceModeOpen && voiceCall.botName ? t('bots.voiceMode.inCallWith', { name: voiceCall.botName }) : undefined}
+                  voiceConversationDisabledReason={
+                    voiceCall.open && !voiceModeOpen && voiceCall.botName
+                      ? t('bots.voiceMode.inCallWith', { name: voiceCall.botName })
+                      : voiceTargetDeviceId && remoteSessionUnavailable
+                        ? t('ccAgent.remoteSession.actionsUnavailable')
+                        : undefined
+                  }
                   voiceConversationActive={voiceModeOpen}
                   sessionId={sessionId}
                   composerHeaderTarget={showComposerHeader && !(voiceModeOpen && voiceSurfaceAvailable) ? composerHeaderTarget : null}
@@ -7798,4 +7884,4 @@ export function RunningStatusBar({
   );
 }
 
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';

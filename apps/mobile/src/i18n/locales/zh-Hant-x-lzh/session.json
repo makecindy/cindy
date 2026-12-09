@@ -793,6 +793,7 @@
     "taskAlreadyCreated": "機上已立此差事，已存之訊將於原差事中續遣。"
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "請擇視窗已驗之型號，或於執行任務之電腦設定此型號之視窗，復選此型號，再傳原信。",
     "REMOTE_AGENT_GROUP_FULL": "可行此務之帳號或電腦，並行皆已至上限。俟運行之務畢，或於供應商設定中增其上限。",
     "SUBSCRIPTION_ACCOUNTS_FULL": "可行此務之帳號或電腦，並行皆已至上限。俟運行之務畢，或於供應商設定中增其上限。",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暫不支援切換 Harness。請擇當前 Harness 下之模型，或以所需 Harness 另立新 SSH 差事。",
@@ -1033,6 +1034,8 @@
     "restore": "復預設"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "移至組中 {{label}} 續行",
+    "pluginSwitchUnavailable": "此機暫不可用，請復試。",
     "title": "改至 {{label}} 續之？",
     "body": "為均耗各名籍之限額，宜將此訊改由 {{label}} 遣出（{{quota}}）。改則承其言談之脈，舊訊或約，原錄猶存。",
     "quota": "尚餘 {{left}}%",

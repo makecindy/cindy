@@ -1,4 +1,9 @@
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import {
+  NEW_TASK_ROUTE,
+  resolveGenericNewTaskNavigation,
+  type NewTaskNavigate,
+} from '@/features/cc-agent/lib/newTaskEntry';
 import { isComposerDraftLocked, resolveVisibleComposerDraftKey } from './composerScreenshot';
 import i18n from '@/i18n';
 import { resolveScreenshotTranslationLanguage, screenshotTranslationLanguageName } from '../../../shared/screenshotTranslation';
@@ -47,18 +52,18 @@ const hasAttachment = (draft: ComposerDraft | undefined, url: string) =>
 
 function restoreAfterSend(
   previous: ComposerDraft,
-  url: string | null,
-  storageKey = NEW_MAKER_DRAFT_KEY,
+  url: string,
+  draftKey: string,
   previousVoiceDictation = false,
 ): void {
   const startedAt = Date.now();
   const owner = getDataOwnerGeneration();
-  const scope = captureDraftRecoveryScope(storageKey);
+  const scope = captureDraftRecoveryScope(draftKey);
   let timer: ReturnType<typeof setTimeout>;
   const restore = () => {
     clearTimeout(timer);
     if (finishPendingRestore === restore) finishPendingRestore = null;
-    if (isDataOwnerIdCurrent(owner)) takeComposerSubmitRequest(storageKey);
+    if (isDataOwnerIdCurrent(owner)) takeComposerSubmitRequest(draftKey);
     const current = scope.get();
     if (!draftHasContent(current)) {
       scope.save(previous, { voiceDictation: previousVoiceDictation });
@@ -91,8 +96,8 @@ function restoreAfterSend(
       restore();
       return;
     }
-    const current = getDraft(storageKey);
-    if (url ? !hasAttachment(current, url) : !draftHasContent(current)) {
+    const current = getDraft(draftKey);
+    if (!hasAttachment(current, url)) {
       restore();
       return;
     }
@@ -108,7 +113,11 @@ function restoreAfterSend(
 function resolveRemoteTargetDraftKey(
   request: RegionScreenshotComposeRequest,
   currentPathname?: string,
-): { storageKey: string; targetPath: string } {
+): {
+  storageKey: string;
+  targetPath: string;
+  routeState?: ReturnType<typeof resolveGenericNewTaskNavigation>['routeState'];
+} {
   if (request.targetSessionId && request.targetSessionId.trim()) {
     const id = request.targetSessionId.trim();
     return { storageKey: id, targetPath: `/cc-agent/${encodeURIComponent(id)}` };
@@ -121,7 +130,8 @@ function resolveRemoteTargetDraftKey(
       targetPath: `/cc-agent/${encodeURIComponent(routeSessionId)}`,
     };
   }
-  return { storageKey: NEW_MAKER_DRAFT_KEY, targetPath: '/cc-agent/new' };
+  const target = resolveGenericNewTaskNavigation(currentPathname ?? '');
+  return { storageKey: target.draftKey, targetPath: NEW_TASK_ROUTE, routeState: target.routeState };
 }
 
 function appendScreenshotToDraft(draftKey: string, attachment: AttachedFile): void {
@@ -143,22 +153,31 @@ function appendScreenshotToDraft(draftKey: string, attachment: AttachedFile): vo
 
 function attachScreenshot(
   request: RegionScreenshotComposeRequest,
-  navigate: (path: string) => void,
+  navigate: NewTaskNavigate,
   pathname: string,
 ): void {
   const attachment = screenshotAttachment(request);
   const explicitKey = request.target?.draftKey ?? null;
-  const resolve = () => explicitKey ?? resolveVisibleComposerDraftKey() ?? NEW_MAKER_DRAFT_KEY;
-  const deliver = (draftKey: string, mayNavigate: boolean) => {
-    if (draftKey === NEW_MAKER_DRAFT_KEY) finishPendingRestore?.();
+  const resolveTarget = () => {
+    const visibleKey = explicitKey ?? resolveVisibleComposerDraftKey();
+    if (visibleKey) return { draftKey: visibleKey, fallbackNav: null };
+    const fallbackNav = resolveGenericNewTaskNavigation(pathname);
+    return { draftKey: fallbackNav.draftKey, fallbackNav };
+  };
+  const deliver = (
+    resolved: { draftKey: string; fallbackNav: ReturnType<typeof resolveGenericNewTaskNavigation> | null },
+    mayNavigate: boolean,
+  ) => {
+    const { draftKey, fallbackNav } = resolved;
+    if (draftKey === NEW_MAKER_DRAFT_KEY || fallbackNav !== null) finishPendingRestore?.();
     takeComposerSubmitRequest(draftKey);
     appendScreenshotToDraft(draftKey, attachment);
-    if (mayNavigate && !explicitKey && draftKey === NEW_MAKER_DRAFT_KEY && pathname !== '/cc-agent/new') {
-      navigate('/cc-agent/new');
+    if (mayNavigate && !explicitKey && fallbackNav !== null && pathname !== NEW_TASK_ROUTE) {
+      navigate(NEW_TASK_ROUTE, { state: fallbackNav.routeState });
     }
   };
-  const first = resolve();
-  if (!isComposerDraftLocked(first)) {
+  const first = resolveTarget();
+  if (!isComposerDraftLocked(first.draftKey)) {
     deliver(first, true);
     return;
   }
@@ -166,9 +185,9 @@ function attachScreenshot(
   let settled = false;
   const check = () => {
     if (!isDataOwnerPushStampCurrent(request.ownerStamp)) return;
-    const draftKey = resolve();
+    const resolved = resolveTarget();
     const waiting = Date.now() - startedAt < ATTACH_LOCK_WAIT_MS;
-    if (waiting && isComposerDraftLocked(draftKey)) {
+    if (waiting && isComposerDraftLocked(resolved.draftKey)) {
       settled = false;
       setTimeout(check, ATTACH_LOCK_POLL_MS);
       return;
@@ -178,14 +197,14 @@ function attachScreenshot(
       setTimeout(check, ATTACH_LOCK_POLL_MS);
       return;
     }
-    deliver(draftKey, false);
+    deliver(resolved, false);
   };
   setTimeout(check, ATTACH_LOCK_POLL_MS);
 }
 
 export function applyScreenshotComposeRequest(
   request: RegionScreenshotComposeRequest,
-  navigate: (path: string) => void,
+  navigate: NewTaskNavigate,
   pathname = '',
 ): void {
   if (!isDataOwnerPushStampCurrent(request.ownerStamp)) return;
@@ -196,30 +215,34 @@ export function applyScreenshotComposeRequest(
   finishPendingRestore?.();
 
   if (request.action === 'remote-frame') {
-    const { storageKey, targetPath } = resolveRemoteTargetDraftKey(request, pathname);
+    const { storageKey, targetPath, routeState } = resolveRemoteTargetDraftKey(request, pathname);
     takeComposerSubmitRequest(storageKey);
     const attachment = screenshotAttachment(request);
     appendScreenshotToDraft(storageKey, attachment);
-    navigate(targetPath);
+    if (routeState) navigate(targetPath, { state: routeState });
+    else navigate(targetPath);
     return;
   }
 
   if (request.action === 'remote-hand-back') {
-    const { storageKey, targetPath } = resolveRemoteTargetDraftKey(request, pathname);
+    const { storageKey, targetPath, routeState } = resolveRemoteTargetDraftKey(request, pathname);
     takeComposerSubmitRequest(storageKey);
     const prompt = i18n.t('remoteDesktop.aiBar.handBackPrompt');
-    navigate(targetPath);
+    if (routeState) navigate(targetPath, { state: routeState });
+    else navigate(targetPath);
     requestComposerSubmit({ storageKey, independentText: prompt });
     return;
   }
 
-  takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
+  const target = resolveGenericNewTaskNavigation(pathname);
+  const draftKey = target.draftKey;
+  takeComposerSubmitRequest(draftKey);
   const attachment = screenshotAttachment(request);
-  const existing = getDraft(NEW_MAKER_DRAFT_KEY);
-  const existingVoiceDictation = hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+  const existing = getDraft(draftKey);
+  const existingVoiceDictation = hasComposerVoiceDictation(draftKey);
   if (request.action === 'ask') {
     saveDraft(
-      NEW_MAKER_DRAFT_KEY,
+      draftKey,
       {
         text: existing?.text ?? null,
         attachments: [...(existing?.attachments ?? []), attachment],
@@ -229,7 +252,7 @@ export function applyScreenshotComposeRequest(
       },
       { preserveRemoteOptimisticRecovery: true },
     );
-    navigate('/cc-agent/new');
+    navigate(NEW_TASK_ROUTE, { state: target.routeState });
     return;
   }
   const prompt = request.action === 'translate'
@@ -240,14 +263,14 @@ export function applyScreenshotComposeRequest(
       ),
     })
     : i18n.t(`regionScreenshot.prompt.${request.action}`);
-  clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
-  saveDraft(NEW_MAKER_DRAFT_KEY, {
+  clearComposerVoiceDictation(draftKey);
+  saveDraft(draftKey, {
     text: plainTextToTiptapDoc(prompt),
     attachments: [attachment],
   });
-  navigate('/cc-agent/new');
+  navigate(NEW_TASK_ROUTE, { state: target.routeState });
   if (existing && draftHasContent(existing)) {
-    restoreAfterSend(existing, request.url, NEW_MAKER_DRAFT_KEY, existingVoiceDictation);
+    restoreAfterSend(existing, request.url, draftKey, existingVoiceDictation);
   }
-  requestComposerSubmit({ storageKey: NEW_MAKER_DRAFT_KEY, attachmentUrl: request.url });
+  requestComposerSubmit({ storageKey: draftKey, attachmentUrl: request.url });
 }

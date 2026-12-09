@@ -1,14 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import DatabaseCtor from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { MakerMemoryManager } from './manager.js';
 import {
   __clearMemoryScopeKeyCacheForTests,
   resolveMemoryScopeKey,
 } from './scope-resolver.js';
+import { memoryScopeDirName } from './storage.js';
+import type { Logger } from '../interfaces/logger.js';
 
 function gitAvailable(): boolean {
   try {
@@ -54,62 +58,40 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
     return { tmpRoot, repoRoot, wt1, wt2, git, cleanup };
   }
 
-  it('linked worktree 根 cwd → 主仓根', async () => {
+  it('uses the destination repository root for a link directly into another repository’s subdirectory', async () => {
+    const { tmpRoot, repoRoot, git, cleanup } = await makeFixture();
+    try {
+      const outerRepo = path.join(tmpRoot, 'outer');
+      await fs.mkdir(outerRepo);
+      git(['init'], outerRepo);
+      const alias = path.join(outerRepo, 'alias');
+      await fs.symlink(path.join(repoRoot, 'apps', 'a'), alias, 'junction');
+      expect(await resolveMemoryScopeKey(alias)).toBe(repoRoot);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('仓库内任何 cwd (主仓 / linked worktree, 根 / 子目录) → 主工作树根', async () => {
     const f = await makeFixture();
     try {
-      expect(await resolveMemoryScopeKey(f.wt1)).toBe(f.repoRoot);
+      const cwds: Array<[label: string, cwd: string]> = [
+        ['主仓根', f.repoRoot],
+        ['主仓子目录', path.join(f.repoRoot, 'apps', 'b')],
+        ['linked worktree 根', f.wt1],
+        ['linked worktree 子目录', path.join(f.wt1, 'apps', 'a')],
+        ['只在 worktree 里存在的子目录', path.join(f.wt1, 'apps', 'only-in-wt')],
+        ['另一个 linked worktree 的子目录', path.join(f.wt2, 'apps', 'a')],
+      ];
+      for (const [label, cwd] of cwds) {
+        expect(await resolveMemoryScopeKey(cwd), label).toBe(f.repoRoot);
+      }
     } finally {
       await f.cleanup();
     }
   });
 
-  it('worktree 子目录 cwd → 主仓根 + 相对子路径', async () => {
-    const f = await makeFixture();
-    try {
-      expect(await resolveMemoryScopeKey(path.join(f.wt1, 'apps', 'a'))).toBe(
-        path.join(f.repoRoot, 'apps', 'a'),
-      );
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  it('子目录在主仓不存在也按字符串映射 (scope key 是身份, 不是磁盘事实)', async () => {
-    const f = await makeFixture();
-    try {
-      expect(await resolveMemoryScopeKey(path.join(f.wt1, 'apps', 'only-in-wt'))).toBe(
-        path.join(f.repoRoot, 'apps', 'only-in-wt'),
-      );
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  it('两个 linked worktree 的同相对子路径命中同一 scope key', async () => {
-    const f = await makeFixture();
-    try {
-      const k1 = await resolveMemoryScopeKey(path.join(f.wt1, 'apps', 'a'));
-      const k2 = await resolveMemoryScopeKey(path.join(f.wt2, 'apps', 'a'));
-      expect(k1).toBe(k2);
-      expect(k1).toBe(path.join(f.repoRoot, 'apps', 'a'));
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  it('主仓内 cwd (根与子目录) 原样返回 — 非 worktree 场景行为不变', async () => {
-    const f = await makeFixture();
-    try {
-      expect(await resolveMemoryScopeKey(f.repoRoot)).toBe(f.repoRoot);
-      expect(await resolveMemoryScopeKey(path.join(f.repoRoot, 'apps', 'b'))).toBe(
-        path.join(f.repoRoot, 'apps', 'b'),
-      );
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  it('git clone --separate-git-dir 的 checkout 不归一化 (Codex review 第一轮场景)', async () => {
+  it('git clone --separate-git-dir 的 checkout: 仓库根是它自己的 toplevel (Codex review 第一轮场景)', async () => {
     const f = await makeFixture();
     try {
       const storage = path.join(f.tmpRoot, 'storage', '.git');
@@ -119,13 +101,13 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       const sub = path.join(checkout, 'apps', 'a');
       await fs.mkdir(sub, { recursive: true });
       expect(await resolveMemoryScopeKey(checkout)).toBe(checkout);
-      expect(await resolveMemoryScopeKey(sub)).toBe(sub);
+      expect(await resolveMemoryScopeKey(sub)).toBe(checkout);
     } finally {
       await f.cleanup();
     }
   });
 
-  it('主仓是 clone --separate-git-dir (无 core.worktree 指针): 跟随 git worktree list 的 canonical 答案 (已知限制)', async () => {
+  it('主仓是 clone --separate-git-dir (无 core.worktree 指针): linked worktree 跟随 git worktree list 的 canonical 答案 (已知限制)', async () => {
     const f = await makeFixture();
     try {
       const storage = path.join(f.tmpRoot, 'storage2', '.git');
@@ -138,13 +120,29 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       await fs.mkdir(sub, { recursive: true });
       const canonical = path.dirname(storage);
       expect(await resolveMemoryScopeKey(wt3)).toBe(canonical);
-      expect(await resolveMemoryScopeKey(sub)).toBe(path.join(canonical, 'apps', 'a'));
+      expect(await resolveMemoryScopeKey(sub)).toBe(canonical);
     } finally {
       await f.cleanup();
     }
   });
 
-  it('linked worktree 内初始化过的 submodule → 主仓 submodule 路径 (Codex #2399 P1)', async () => {
+  it('bare repo 的 linked worktree: 没有主工作树可归, 用该 worktree 自己的根', async () => {
+    const f = await makeFixture();
+    try {
+      const bare = path.join(f.tmpRoot, 'bare.git');
+      const bareWt = path.join(f.tmpRoot, 'bare-wt');
+      f.git(['clone', '--bare', f.repoRoot, bare], f.tmpRoot);
+      f.git(['worktree', 'add', '-b', 'bare-wt-branch', bareWt], bare);
+      const sub = path.join(bareWt, 'apps', 'a');
+      await fs.mkdir(sub, { recursive: true });
+      expect(await resolveMemoryScopeKey(bareWt)).toBe(bareWt);
+      expect(await resolveMemoryScopeKey(sub)).toBe(bareWt);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it('submodule (主仓内 / linked worktree 内初始化过的) → 外层项目的主工作树根 (Codex #2399 P1)', async () => {
     const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scope-resolver-sub-')));
     const subRepo = path.join(tmpRoot, 'sub');
     const repoRoot = path.join(tmpRoot, 'repo');
@@ -173,19 +171,17 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       git(['worktree', 'add', '-b', 'wt-branch', wt], repoRoot);
       git(['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init'], wt);
 
-      const wtMod = path.join(wt, 'mod');
-      const mainMod = path.join(repoRoot, 'mod');
-      expect(await resolveMemoryScopeKey(wtMod)).toBe(mainMod);
-      expect(await resolveMemoryScopeKey(mainMod)).toBe(mainMod);
+      expect(await resolveMemoryScopeKey(path.join(wt, 'mod'))).toBe(repoRoot);
+      expect(await resolveMemoryScopeKey(path.join(repoRoot, 'mod'))).toBe(repoRoot);
     } finally {
       try {
         await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
       } catch {
       }
     }
-  });
+  }, 20_000);
 
-  it('linked worktree 内二级 submodule → 主仓嵌套路径 (Codex #2399 P1)', async () => {
+  it('二级 submodule (主仓内 / linked worktree 内) → 最外层项目的主工作树根 (Codex #2399 P1)', async () => {
     const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scope-resolver-nested-sub-')));
     const innerRepo = path.join(tmpRoot, 'inner');
     const midRepo = path.join(tmpRoot, 'mid');
@@ -222,17 +218,15 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       git(['worktree', 'add', '-b', 'wt-nested', wt], repoRoot);
       git(['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--recursive'], wt);
 
-      const wtInner = path.join(wt, 'mod', 'inner');
-      const mainInner = path.join(repoRoot, 'mod', 'inner');
-      expect(await resolveMemoryScopeKey(wtInner)).toBe(mainInner);
-      expect(await resolveMemoryScopeKey(mainInner)).toBe(mainInner);
+      expect(await resolveMemoryScopeKey(path.join(wt, 'mod', 'inner'))).toBe(repoRoot);
+      expect(await resolveMemoryScopeKey(path.join(repoRoot, 'mod', 'inner'))).toBe(repoRoot);
     } finally {
       try {
         await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
       } catch {
       }
     }
-  });
+  }, 15_000);
 
   it('非 git 目录原样返回', async () => {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scope-resolver-nogit-')));
@@ -244,5 +238,115 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       } catch {
       }
     }
+  });
+});
+
+describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并入仓库根 (真实 Git)', () => {
+  const noopLogger: Logger = {
+    trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {},
+    child: () => noopLogger,
+  };
+  const RECEIPT = '.cindy-memory-merged-v1.json';
+
+  let tmpRoot: string;
+  let ownerRoot: string;
+  let repo: string;
+  let sub: string;
+  let nested: string;
+  let managers: MakerMemoryManager[];
+
+  function launch(): MakerMemoryManager {
+    const manager = new MakerMemoryManager({
+      basePath: ownerRoot,
+      sqliteFactory: (filePath) => new DatabaseCtor(filePath),
+      agents: {},
+      logger: noopLogger,
+      initialEnabled: true,
+    });
+    managers.push(manager);
+    return manager;
+  }
+
+  const legacyDir = (scopeKey: string) =>
+    path.join(ownerRoot, 'maker-memory', memoryScopeDirName(scopeKey));
+  const note = (name: string, body: string) => ({
+    type: 'project' as const, name, title: `title-${name}`, description: `about ${name}`, body,
+  });
+  const filenames = async (manager: MakerMemoryManager) =>
+    (await (await manager.getStore(repo)).list()).map((r) => r.filename);
+
+  beforeEach(async () => {
+    managers = [];
+    tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'memory-subscope-merge-')));
+    ownerRoot = path.join(tmpRoot, 'owner');
+    repo = path.join(tmpRoot, 'repo');
+    sub = path.join(repo, 'sub');
+    nested = path.join(repo, 'vendor', 'nested');
+    await fs.mkdir(sub, { recursive: true });
+    await fs.mkdir(nested, { recursive: true });
+    execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['init'], { cwd: nested, stdio: 'ignore' });
+
+    const before = launch();
+    await (await before.getStore(repo)).write(note('note', 'root says A'));
+    const subStore = await before.getStore(sub);
+    await subStore.write(note('note', 'sub says B'));
+    await subStore.write(note('only-sub', 'only in sub'));
+    await (await before.getStore(nested)).write(note('nested-only', 'belongs to nested repo'));
+    before.dispose();
+  });
+
+  afterEach(async () => {
+    for (const manager of managers) manager.dispose();
+    try {
+      await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+    }
+  });
+
+  it('首次打开仓库根: 子目录的记忆并入, 同名不同内容换名并入, 来源保留并留下回执', async () => {
+    const store = await launch().getStore(repo);
+
+    expect((await store.list()).map((r) => r.filename)).toEqual([
+      'project_note.md', 'project_note-2.md', 'project_only-sub.md',
+    ]);
+    expect((await store.read('project_note.md')).body.trim()).toBe('root says A');
+    expect((await store.read('project_note-2.md')).body.trim()).toBe('sub says B');
+    expect(await store.getIndex()).toContain('[project_only-sub.md]');
+
+    const source = legacyDir(sub);
+    expect(existsSync(path.join(source, 'project_note.md'))).toBe(true);
+    expect(existsSync(path.join(source, 'project_only-sub.md'))).toBe(true);
+    expect(JSON.parse(await fs.readFile(path.join(source, RECEIPT), 'utf8'))).toMatchObject({
+      mergedInto: repo,
+    });
+  });
+
+  it('再次打开不产生副本: 有回执时跳过来源; 回执丢失时靠同内容比对', async () => {
+    const expected = ['project_note.md', 'project_note-2.md', 'project_only-sub.md'];
+    expect(await filenames(launch())).toEqual(expected);
+    expect(await filenames(launch())).toEqual(expected);
+    await fs.rm(path.join(legacyDir(sub), RECEIPT));
+    expect(await filenames(launch())).toEqual(expected);
+  });
+
+  it('子目录已不存在: 按最近一层还在的上级目录判断, 仍并入仓库根', async () => {
+    await fs.rm(sub, { recursive: true, force: true });
+    expect(await filenames(launch())).toContain('project_only-sub.md');
+  });
+
+  it('嵌套的独立仓库不并入: 它今天解析到的是自己, 不是外层仓库', async () => {
+    expect(await filenames(launch())).not.toContain('project_nested-only.md');
+    expect(existsSync(path.join(legacyDir(nested), RECEIPT))).toBe(false);
+    expect(await (await launch().getStore(nested)).list()).toHaveLength(1);
+  });
+
+  it('首次打开记忆页 (listScopes) 即可将旧子目录记忆并入仓库根，无需先打开该仓库的任务', async () => {
+    const manager = launch();
+    const scopes = await manager.listScopes();
+    const projects = scopes.filter((s) => s.kind === 'project');
+    expect(projects.some((s) => s.scopeKey === repo && s.count === 3)).toBe(true);
+    expect(projects.some((s) => s.scopeKey === sub)).toBe(false);
+    expect(projects.some((s) => s.scopeKey === nested && s.count === 1)).toBe(true);
   });
 });

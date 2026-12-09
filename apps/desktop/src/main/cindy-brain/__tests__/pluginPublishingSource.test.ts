@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PluginInstanceRecord, PluginInstanceReceiptFact } from '../pluginInstanceRegistry';
 import type { PluginMarketInstallationRecord } from '../../plugin-market/ledger';
-import { projectPluginPublishingSource, projectPluginDefaultSidebarPlacement } from '../pluginPublishingSource';
+import { projectPluginPublishingSource, projectPluginDefaultSidebarPlacement, projectPluginOrganizationAdopted } from '../pluginPublishingSource';
 
 const record: PluginInstanceRecord = { instanceKey: '_root__example', contentRelId: '_ns/_root/example',
   ghostId: 'example', namespace: null, namespaceState: 'confirmed', source: 'manual', pluginId: null,
@@ -72,4 +72,24 @@ it('defaults only verified, subscribed organization installations to the top lev
   expect(project(org, fact, { ...row, source: 'local-market' })).toBeUndefined();
   expect(projectPluginDefaultSidebarPlacement({ ...org, namespace: null }, receipt,
     { kind: 'found', record: { ...market, defaultInstall: true } }, () => false)).toBeUndefined();
+});
+
+it('marks only a verified public market installation that the ledger records as added by the organization', () => {
+  const installed = { ...record, source: 'market' as const, pluginId: market.pluginId };
+  const adopted = { ...market, organizationAdopted: true as const };
+  const project = (r: PluginInstanceRecord = installed, f: PluginInstanceReceiptFact = receipt, m: PluginMarketInstallationRecord = adopted) =>
+    projectPluginOrganizationAdopted(r, f, { kind: 'found', record: m });
+  expect(project()).toBe(true);
+  expect(project(installed, receipt, market)).toBeUndefined();
+  expect(project(record)).toBeUndefined();
+  expect(project(installed, { ...receipt, packageSha256: 'b'.repeat(64) })).toBeUndefined();
+  expect(project({ ...installed, pluginId: 'other' })).toBeUndefined();
+  expect(project(installed, receipt, { ...adopted, source: 'local-market' })).toBeUndefined();
+  expect(projectPluginOrganizationAdopted(installed, receipt, { kind: 'absent' })).toBeUndefined();
+  expect(projectPluginOrganizationAdopted(installed, receipt, { kind: 'invalid' })).toBeUndefined();
+  const organization = { ...installed, namespace: 'acme' };
+  expect(project(organization, { ...receipt, namespace: 'acme' },
+    { ...adopted, namespace: 'acme', scope: 'organization', organizationId: 'org' })).toBeUndefined();
+  expect(projectPluginDefaultSidebarPlacement(installed, receipt,
+    { kind: 'found', record: { ...adopted, defaultInstall: true } }, () => false)).toBeUndefined();
 });

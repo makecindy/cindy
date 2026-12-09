@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { buildMemoryScopeKey, SSH_SCOPE_KEY_PREFIX } from './storage.js';
 
 const BOT_SCOPE_KEY_PREFIX = 'bot:';
+const USER_SCOPE_KEY_PREFIX = 'user:';
 
 export type GitProbe = (args: string[], cwd: string, signal?: AbortSignal) => Promise<string>;
 
@@ -146,22 +147,14 @@ export function __clearMemoryScopeKeyCacheForTests(): void {
   scopeKeyCache.clear();
 }
 
-export async function resolveMemoryScopeKey(
+function resolveLocalScopeKey(
   workingDir: string,
-  remoteHostId?: string | null,
   deps?: ResolveMemoryScopeKeyDeps,
 ): Promise<string> {
-  if (remoteHostId) return buildMemoryScopeKey(workingDir, remoteHostId);
-  if (!workingDir) return workingDir;
-  if (workingDir.startsWith(BOT_SCOPE_KEY_PREFIX) || workingDir.startsWith(SSH_SCOPE_KEY_PREFIX)) {
-    return workingDir;
-  }
-  if (deps?.signal?.aborted) return workingDir;
-
   const execGit = deps?.execGit;
   const now = deps?.now ?? (() => Date.now());
   const signal = deps?.signal;
-  const cacheKey = process.platform === 'win32' ? workingDir.toLowerCase() : workingDir;
+  const cacheKey = localMemoryPathIdentity(workingDir);
   const hit = scopeKeyCache.get(cacheKey);
   if (hit && hit.expiresAt > now()) return attachInFlightCaller(cacheKey, hit, signal);
 
@@ -172,15 +165,18 @@ export async function resolveMemoryScopeKey(
     expiresAt: now() + CACHE_TTL_MS,
     inFlight,
   };
-  entry.value = (async () => {
+  entry.value = (async (): Promise<string> => {
     try {
       if (controller.signal.aborted) return workingDir;
-      if (!execGit && !(await hasGitMarkerUpward(path.normalize(workingDir)).catch(() => true))) {
+      const cwd = path.normalize(workingDir);
+      const hasMarker = execGit ? undefined : await hasGitMarkerUpward(cwd);
+      if (hasMarker === false || controller.signal.aborted) {
         return workingDir;
       }
-      if (controller.signal.aborted) return workingDir;
-      const probe: GitProbe = execGit ?? ((args, cwd, sig) => defaultExecGit(args, cwd, sig));
-      return await canonicalizeLocalWorkdir(workingDir, probe, controller.signal).catch(() => workingDir);
+      const resolved = await canonicalizeLocalWorkdir(workingDir, execGit ?? defaultExecGit, controller.signal)
+        .catch(() => null);
+      if (resolved) return resolved;
+      return workingDir;
     } finally {
       entry.inFlight = undefined;
       if (controller.signal.aborted && scopeKeyCache.get(cacheKey) === entry) {
@@ -190,6 +186,25 @@ export async function resolveMemoryScopeKey(
   })();
   scopeKeyCache.set(cacheKey, entry);
   return attachInFlightCaller(cacheKey, entry, signal);
+}
+
+export async function resolveMemoryScopeKey(
+  workingDir: string,
+  remoteHostId?: string | null,
+  deps?: ResolveMemoryScopeKeyDeps,
+): Promise<string> {
+  if (remoteHostId) return buildMemoryScopeKey(workingDir, remoteHostId);
+  if (!workingDir) return workingDir;
+  if (
+    workingDir.startsWith(BOT_SCOPE_KEY_PREFIX)
+    || workingDir.startsWith(SSH_SCOPE_KEY_PREFIX)
+    || workingDir.startsWith(USER_SCOPE_KEY_PREFIX)
+  ) {
+    return workingDir;
+  }
+  const scopePath = normalizeLocalMemoryPath(workingDir);
+  if (deps?.signal?.aborted) return scopePath;
+  return resolveLocalScopeKey(scopePath, deps);
 }
 
 async function canonicalizeLocalWorkdir(
@@ -222,23 +237,51 @@ async function canonicalizeLocalWorkdir(
     ? await walkOutermostSuperproject(directSuper, execGit, signal)
     : null;
   if (signal?.aborted) return workingDir;
-  if (samePath(gitDir, commonDir)) {
-    if (!outermostSuper) return workingDir;
-  } else if (path.basename(commonDir) !== '.git') {
-    return workingDir;
+  if (!outermostSuper) {
+    if (samePath(gitDir, commonDir)) {
+      return callerSpelledRoot(workingDir, cwd, toplevel);
+    }
+    if (path.basename(commonDir) !== '.git') {
+      return callerSpelledRoot(workingDir, cwd, toplevel);
+    }
   }
 
   const mappingRoot = outermostSuper ?? toplevel;
-
   const mainRoot = await resolveMainWorktreeRoot(mappingRoot, execGit, signal);
-  if (!mainRoot || signal?.aborted) return workingDir;
+  if (signal?.aborted) return workingDir;
+  if (!mainRoot || samePath(mappingRoot, mainRoot)) {
+    return callerSpelledRoot(workingDir, cwd, mappingRoot);
+  }
+  return mainRoot;
+}
 
-  if (samePath(mappingRoot, mainRoot)) return workingDir;
+function trimTrailingSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === '/' || value[end - 1] === '\\')) end -= 1;
+  return value.slice(0, end);
+}
 
-  const rel = path.relative(mappingRoot, cwd);
-  if (rel === '') return mainRoot;
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return workingDir;
-  return path.join(mainRoot, rel);
+async function callerSpelledRoot(workingDir: string, cwd: string, root: string): Promise<string> {
+  let rel = path.relative(root, cwd);
+  const outsideRoot = rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+  if (outsideRoot) {
+    const real = await fs.realpath(cwd).catch(() => null);
+    if (!real) return root;
+    rel = path.relative(root, real);
+    if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return root;
+  }
+  let dir = cwd;
+  if (rel === '') {
+    const trimmed = trimTrailingSeparators(workingDir);
+    dir = trimmed && !trimmed.endsWith(':') ? trimmed : workingDir;
+  } else {
+    for (const _segment of rel.split(path.sep)) dir = path.dirname(dir);
+  }
+  if (outsideRoot) {
+    const realRoot = await fs.realpath(dir).catch(() => null);
+    if (!realRoot || !samePath(realRoot, root)) return root;
+  }
+  return normalizeLocalMemoryPath(dir);
 }
 
 function resolveGitDirOutput(raw: string, cwd: string): string | null {
@@ -259,8 +302,16 @@ async function resolveMainWorktreeRoot(
   return resolveGitDirOutput(line.slice('worktree '.length), cwd);
 }
 
+export function normalizeLocalMemoryPath(value: string): string {
+  return process.platform === 'win32' && path.isAbsolute(value) ? path.resolve(value) : value;
+}
+
+export function localMemoryPathIdentity(value: string): string {
+  return process.platform === 'win32' && path.isAbsolute(value) ? normalizeLocalMemoryPath(value).toLowerCase() : value;
+}
+
 function samePath(a: string, b: string): boolean {
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return localMemoryPathIdentity(a) === localMemoryPathIdentity(b);
 }
 
 async function walkOutermostSuperproject(

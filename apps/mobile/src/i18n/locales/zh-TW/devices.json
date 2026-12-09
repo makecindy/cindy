@@ -140,7 +140,7 @@
       "confirm": {
         "title": "更新「{{name}}」上的 Cindy？",
         "description": "將把 Cindy 從 {{from}} 更新到 {{to}}。更新完成後該裝置會重啟 Cindy，遠端連線會短暫中斷。",
-        "busyWarning": "該裝置目前有執行中的任務或背景工作，重啟會將其中斷。",
+        "busyWarning": "該裝置目前有執行中的任務或背景工作。符合條件的對話任務會在更新重啟後自動繼續，背景指令與生成工作會被中止。",
         "linuxPermissionHint": "Linux 受管安裝可能需要在目標裝置上輸入系統密碼。",
         "windowsPermissionHint": "若安裝在受保護目錄，可能需要在目標裝置上確認系統權限。",
         "action": "立即更新"

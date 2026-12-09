@@ -450,10 +450,77 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
-  it('builds own failureAlerts with resolved threadRootId and caches off-window source lookups across getGroup calls', async () => {
+  it.each([[21, false], [21, true], [267, false]] as const)('checks %i failure sources (last source reachable: %s)', async (total, reachable) => {
+    const failures = Array.from({ length: total }, (_, i) => {
+      const suffix = String(i + 1).padStart(12, '0');
+      return { ...execution, id: `40000000-0000-4000-8000-${suffix}`, source_message_id: `50000000-0000-4000-8000-${suffix}`,
+        requester_id: selfId, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: new Date(Date.now() - i * 1000).toISOString() };
+    });
+    const oldest = failures.at(-1)!.source_message_id;
+    const reads: string[] = [];
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
+      if (route.endsWith('/executions')) return { body: failures };
+      const source = failures.find(row => route.endsWith(`/messages/${row.source_message_id}`));
+      if (source) {
+        reads.push(source.source_message_id);
+        if (reachable && source.source_message_id === oldest) return { body: { id: oldest, seq: '1', authorId: selfId,
+          author: { kind: 'human' }, content: [{ type: 'text', text: 'Still reachable' }], threadRootId: null, createdAt: source.updated_at } };
+        return { status: 404, body: { error: { code: 'NOT_FOUND' } } };
+      }
+      return response(route);
+    });
+    for (let count = 10; count < total; count += 10) {
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
+      expect(reads).toHaveLength(count);
+    }
+    const expected = { teammateActivity: { phase: reachable ? 'error' : 'idle' },
+      failureAlerts: reachable ? [{ sourceMessageId: oldest }] : [] };
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: expected });
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [expected] });
+    expect(reads).toEqual(failures.map(row => row.source_message_id));
+  });
+
+  it('omits a superseded failure from the group and sidebar when its source is outside the page', async () => {
+    const sourceId = '30000000-0000-4000-8000-000000000022';
+    const failed = { ...execution, source_message_id: sourceId, requester_id: selfId, status: 'failed',
+      updated_at: '2026-10-03T00:02:00Z', failure_code: 'RUNTIME_TIMEOUT' };
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
+      if (route.endsWith('/executions')) return { body: [failed, { ...execution, source_message_id: sourceId,
+        id: '40000000-0000-4000-8000-000000000096', status: 'succeeded', updated_at: '2026-10-03T00:03:00Z' }] };
+      if (route.endsWith(`/messages/${sourceId}`)) return { status: 404, body: { error: { code: 'NOT_FOUND' } } };
+      return response(route);
+    });
+    const expected = { teammateActivity: { phase: 'completed' }, failureAlerts: [] };
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: expected });
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [expected] });
+  });
+
+  it.each([403, 404, 410])('omits an inaccessible failure source (%i) from both the sidebar and the group', async status => {
+    const sourceId = '30000000-0000-4000-8000-000000000022';
+    const sourceRoute = `/conversations/${roomId}/messages/${sourceId}`;
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [{ ...room(roomId), head: '1' }] };
+      if (route.endsWith('/executions')) return { body: [{ ...execution, source_message_id: sourceId, requester_id: selfId, status: 'failed',
+        updated_at: '2026-10-03T00:02:00Z', failure_code: 'RUNTIME_TIMEOUT' }] };
+      if (route.endsWith('/snapshot')) return { body: { ...response(route).body, reads: [{ thread_key: 'main', read_seq: '1' }] } };
+      if (route === sourceRoute) return { status, body: { error: { code: 'SOURCE_UNAVAILABLE' } } };
+      return response(route);
+    });
+
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [{ teammateActivity: { phase: 'error' } }] });
+    const opened = await service.getGroup(roomId);
+    const listed = await service.listGroups();
+    const expected = { id: roomId, serverUnread: { count: 0 }, teammateActivity: { phase: 'idle' }, failureAlerts: [] };
+    expect.soft(listed).toMatchObject({ ok: true, groups: [expected] });
+    expect.soft(opened).toMatchObject({ ok: true, group: expected });
+    expect(fixture.handle.mock.calls.filter(([route]) => route === sourceRoute)).toHaveLength(1);
+  });
+
+  it.each([null, '30000000-0000-4000-8000-000000000020'])('keeps the reachable failure until acknowledged (thread root %s)', async rootMsgId => {
     const peerId = '10000000-0000-4000-8000-000000000099';
     const peerBotId = '20000000-0000-4000-8000-000000000099';
-    const rootMsgId = '30000000-0000-4000-8000-000000000020';
     const offWindowMsgId = '30000000-0000-4000-8000-000000000021';
     const missingMsgId = '30000000-0000-4000-8000-000000000022';
     const peerFail = { ...execution, id: '40000000-0000-4000-8000-000000000094', bot_id: peerBotId, requester_id: peerId, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-10-03T00:01:00Z' };
@@ -462,7 +529,10 @@ describe('Chat Server result delivery and refresh', () => {
     let offWindowFetches = 0;
     let missingFetches = 0;
     let offWindowDeleted = false;
+    const acknowledged: Record<string, number> = {};
+    deps.readGroupFailureAcknowledgements = () => acknowledged;
     fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
       if (route.endsWith('/executions')) return { body: [peerFail, resolvedFail, missingFail] };
       if (route.endsWith(`/messages/${offWindowMsgId}`)) {
         offWindowFetches += 1;
@@ -485,14 +555,22 @@ describe('Chat Server result delivery and refresh', () => {
     });
 
     const first = await service.getGroup(roomId);
+    const list = await service.listGroups();
+    expect(list).toMatchObject({ ok: true, groups: [{ teammateActivity: { phase: 'error' },
+      failureAlerts: [{ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId }] }] });
     const second = await service.getGroup(roomId);
     expect(offWindowFetches).toBe(1);
     expect(missingFetches).toBe(1);
+    expect(first.ok && first.group.teammateActivity?.phase).toBe('error');
     expect(first.ok && first.group.failureAlerts).toEqual([
       expect.objectContaining({ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId, code: 'RUNTIME_TIMEOUT' }),
     ]);
     expect(second.ok && second.group.failureAlerts).toEqual(first.ok ? first.group.failureAlerts : []);
 
+    acknowledged[groupFailureReadKey(roomId, resolvedFail.id, resolvedFail.epoch)] = Date.now();
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [{ teammateActivity: { phase: 'idle' } }] });
+    delete acknowledged[groupFailureReadKey(roomId, resolvedFail.id, resolvedFail.epoch)];
     offWindowDeleted = true;
     await vi.advanceTimersByTimeAsync(2_000);
     const socket = fixture.sockets.at(-1);
@@ -506,19 +584,22 @@ describe('Chat Server result delivery and refresh', () => {
     const third = await service.getGroup(roomId);
     expect(offWindowFetches).toBe(2);
     expect(third.ok && third.group.failureAlerts).toEqual([]);
+    expect(third.ok && third.group.teammateActivity?.phase).toBe('idle');
   });
 
-  it('surfaces metadataRetryAt on transient failure source lookup errors and invalidates failureSourceCache on RESET_REQUIRED', async () => {
+  it.each([429, 503])('retains the failed activity on %i and resolves its source after retry and reset', async status => {
     const rootMsgId = '30000000-0000-4000-8000-000000000030';
     const offWindowMsgId = '30000000-0000-4000-8000-000000000031';
     const failRow = { ...execution, id: '40000000-0000-4000-8000-000000000097', source_message_id: offWindowMsgId, bot_id: botId, requester_id: selfId, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-10-03T00:02:00Z' };
     let sourceMode: 'busy' | 'ok' | 'deleted' = 'busy';
     let sourceFetches = 0;
     fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: Array.from({ length: 9 }, (_, i) =>
+        room(`10000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`)) };
       if (route.endsWith('/executions')) return { body: [failRow] };
       if (route.endsWith(`/messages/${offWindowMsgId}`)) {
         sourceFetches += 1;
-        if (sourceMode === 'busy') return { status: 503, body: { error: { code: 'BUSY' } } };
+        if (sourceMode === 'busy') return { status, headers: { 'retry-after': '3' }, body: { error: { code: 'BUSY' } } };
         return { body: { id: offWindowMsgId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' }, createdAt: '2026-10-03T00:01:00Z', deleted: sourceMode === 'deleted', threadRootId: rootMsgId, content: sourceMode === 'deleted' ? [] : [{ type: 'text', text: '@Bot check' }] } };
       }
       if (route.endsWith('/snapshot')) return { body: {
@@ -533,9 +614,13 @@ describe('Chat Server result delivery and refresh', () => {
       return response(route);
     });
 
+    const coldList = await service.listGroups();
+    expect(coldList.ok && coldList.groups).toHaveLength(9);
+    expect(sourceFetches).toBe(0);
     const first = await service.getGroup(roomId);
     expect(first.ok && first.group.failureAlerts).toEqual([]);
     expect(first.ok && first.group.metadataRetryAt).toBeGreaterThan(Date.now());
+    expect(first.ok && first.group.teammateActivity?.phase).toBe('error');
     const retryDelay = Math.max(0, ((first.ok ? first.group.metadataRetryAt : 0) ?? 0) - Date.now()) + 100;
 
     sourceMode = 'ok';
@@ -559,6 +644,33 @@ describe('Chat Server result delivery and refresh', () => {
     const afterReset = await service.getGroup(roomId);
     expect(sourceFetches).toBeGreaterThan(fetchesBeforeReset);
     expect(afterReset.ok && afterReset.group.failureAlerts).toEqual([]);
+  });
+
+  it('discards a late missing-source response after a room reset', async () => {
+    const sourceId = '30000000-0000-4000-8000-000000000041';
+    const started = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<{ status: number; body: { error: { code: string } } }>();
+    let sourceReads = 0;
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/executions')) return { body: [{ ...execution, source_message_id: sourceId, requester_id: selfId,
+        status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-10-03T00:02:00Z' }] };
+      if (route.endsWith(`/messages/${sourceId}`)) {
+        if (++sourceReads === 1) { started.resolve(); return delayed.promise; }
+        return { body: { id: sourceId, seq: '1', authorId: selfId, author: { kind: 'human' }, threadRootId: null,
+          createdAt: '2026-10-03T00:01:00Z', content: [{ type: 'text', text: 'Recovered source' }] } };
+      }
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const request = service.getGroup(roomId);
+    await started.promise;
+    fixture.sockets.at(-1)!.emit('message', JSON.stringify({ type: 'scope_error', scope: `conversation:${roomId}`,
+      error: { code: 'RESET_REQUIRED' } }));
+    delayed.resolve({ status: 404, body: { error: { code: 'NOT_FOUND' } } });
+    const expected = { ok: true, group: { teammateActivity: { phase: 'error' }, failureAlerts: [{ sourceMessageId: sourceId }] } };
+    expect(await request).toMatchObject(expected);
+    expect(await service.getGroup(roomId)).toMatchObject(expected);
+    expect(sourceReads).toBe(2);
   });
 
   it.each([false, true])('ignores peer-only failures and clears exact acknowledgements (legacy timestamp: %s)', async legacyTimestamp => {
@@ -1436,7 +1548,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(result.group.messages[0]).toMatchObject({ kind: 'message', authorKind: 'user' });
       expect(result.group.messages[0].runtimeFailureCode).toBeUndefined();
     } else {
-      expect(result.group.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
+      expect(result.group.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
       expect(JSON.stringify(result.group.messages)).not.toContain('cindy-runtime-error:');
     }
   });
@@ -2581,6 +2693,57 @@ describe('Chat Server result delivery and refresh', () => {
 
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
+  it.each([null, '70000000-0000-4000-8000-000000000009'])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
+    const cardId = '70000000-0000-4000-8000-000000000001';
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Owner', state: 'joined', ownerActorId: selfId },
+    ];
+    const posts: Array<{ operationId: string; threadRootId?: string; mentions: string[]; content: unknown[] }> = [];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : null);
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
+        id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Owner' },
+        origin: 'user', deleted: false, threadRootId, content: [{ type: 'text', text: request.excerpt }],
+      } };
+      if (route.endsWith('/members')) return { body: members };
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+        posts.push(body); return { body: { id: cardId, revision: 1 } };
+      }
+      return response(route);
+    });
+    await start();
+    expect(service.captureTaskReturn?.('task-1', 'lane', 'local-bot')).toBeNull();
+    reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
+    await vi.advanceTimersByTimeAsync(0);
+    const proof = service.captureTaskReturn!('task-1', 'lane', 'local-bot');
+    expect(proof).not.toBeNull();
+    await proof!.validate();
+    expect(service.captureTaskReturn!('unrelated', 'lane', 'local-bot')).toBeNull();
+    expect(service.captureTaskReturn!('task-1', 'other-opener', 'local-bot')).toBeNull();
+    expect(service.captureTaskReturn!('task-1', 'lane', 'other-bot')).toBeNull();
+    await service.settleLaneTurn({ ...terminal, resultText: 'Working' });
+    await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'child-input', resultMessageClientId: 'child-reply', resultText: 'Fixed' });
+    const answer = { ...terminal, activeInputClientId: 'return-input', resultMessageClientId: 'opener-reply', resultText: 'Login fixed' };
+    await service.settleLaneTurn(answer);
+    await service.settleLaneTurn(answer);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts.filter(p => p.operationId.startsWith('task-reply:'))).toEqual([
+      expect.objectContaining({ threadRootId: threadRootId ?? cardId, content: [{ type: 'text', text: 'Fixed' }] }),
+    ]);
+    expect(posts.filter(p => p.operationId.startsWith('task-result:'))).toEqual([
+      expect.objectContaining({ ...(threadRootId ? { threadRootId } : {}), mentions: [selfId], content: [
+        expect.objectContaining({ namespace: 'cindy.quote', data: expect.objectContaining({ messageId: execution.source_message_id }) }),
+        { type: 'text', text: '@Owner Login fixed' },
+      ] }),
+    ]);
+    members[0]!.state = 'left';
+    await expect(proof!.validate()).rejects.toThrow('GROUP_TASK_RETURN_UNAVAILABLE');
+  });
+
   it('posts a task card for a task opened from the group and keeps it in step with the task', async () => {
     const posted: unknown[] = [];
     const edits: Array<{ route: string; body: Record<string, unknown> }> = [];
@@ -3152,6 +3315,20 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Fixed in #12' });
       expect(fixture.requests.filter(r => r.url.includes('/executions/') && r.url.endsWith(request(5).id)).every(r => r.actor === cindyId)).toBe(true);
       expect(deps.abortLane).not.toHaveBeenCalled();
+    });
+
+    it.each(['main', 'topic'])('reports only the public model failure when starting a new %s group assistant task', async scope => {
+      deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: false as const, errorCode: 'MODEL_UNAVAILABLE', message: 'private route details' }));
+      const root = message(1, peerId, 'Topic');
+      history.push(root, message(5, selfId, '@Cindy hello', { threadRootId: scope === 'topic' ? root.id : null }));
+      queue.push(request(5));
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(deps.ensureGroupAssistantSession).toHaveBeenCalledOnce();
+      expect(deps.dispatch).not.toHaveBeenCalled();
+      const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:MODEL_UNAVAILABLE' });
+      expect(JSON.stringify(failures[0][2])).not.toContain('private route details');
     });
 
     it('names the substitute model even when the task settles before dispatch returns', async () => {
@@ -4344,6 +4521,48 @@ describe('Chat Server result delivery and refresh', () => {
     expect(failures).toHaveLength(1);
     expect(failures[0][2]).toMatchObject({ detail: `cindy-runtime-error:${failureCode}` });
     expect(JSON.stringify(failures)).not.toContain('private preparation details');
+  });
+
+  it.each([
+    ['conversation', 'complete'],
+    ['work', 'fail'],
+    ['talk', 'fail'],
+  ] as const)('explains an unsupported read-only engine and settles %s with %s', async (kind, action) => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    deps.ensureLane = vi.fn(async () => ({ ok: false as const, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' as const, message: 'engine detail' }));
+    deps.onStepSettled = vi.fn();
+    if (kind !== 'conversation') {
+      const planId = '70000000-0000-4000-8000-000000000001';
+      const plan = { id: planId, kind, revision: 1, source_message_id: execution.source_message_id,
+        request_text: 'Read the project', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'Read', status: 'running' }],
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      fixture.handle.mockImplementation((route, _method, body) => {
+        if (body?.action === 'fail') plan.status = 'waiting';
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, plan_id: planId, plan_step: 0 };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.includes('/plans')) return { body: [plan] };
+        return response(route);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).not.toHaveBeenCalled();
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0][2]).toMatchObject({
+      operationId: `capability:${execution.id}:${execution.epoch}:READ_ONLY_ENGINE_UNSUPPORTED`,
+      content: [{ type: 'card', namespace: 'cindy.capability-notice', data: { code: 'READ_ONLY_ENGINE_UNSUPPORTED' } }],
+    });
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual([action]);
+    expect(JSON.stringify(settlements)).not.toContain('engine detail');
+    if (kind !== 'conversation') {
+      expect(deps.onStepSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'failed', planDone: false }), undefined);
+    }
   });
 
   it.each(['failure', 'success'] as const)('starts attachment downloads only after lane preparation: %s', async (outcome) => {
@@ -7088,6 +7307,36 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deps.dispatch).toHaveBeenCalledOnce();
       finish({ body: { items: [botId, otherBot].map(botId => ({ botId, enabled: true, pending: false })) } });
       await vi.advanceTimersByTimeAsync(2);
+      expect(deps.dispatch).toHaveBeenCalledOnce();
+    });
+
+    it('logs a timed-out availability POST once and dispatches work when the endpoint recovers', async () => {
+      const otherBot = '20000000-0000-4000-8000-000000000002';
+      fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' },
+        { id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' }];
+      const warn = vi.fn();
+      deps.log = { warn };
+      const base = fixture.handle.getMockImplementation()!;
+      let probes = 0;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { workAvailabilityVersion: 1 } } };
+        if (route === '/actors') return { body: [{ id: botId, kind: 'bot', externalId: 'local-bot', name: 'Bot' },
+          { id: otherBot, kind: 'bot', externalId: 'other-bot', name: 'Other' }] };
+        if (route === '/executions/availability') {
+          if (++probes === 1) throw new Error('REQUEST_TIMEOUT');
+          return { body: { items: body.botIds.map((id: string) => ({ botId: id, enabled: true, pending: id === botId })) } };
+        }
+        return base(route, method, body);
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fixture.handle).toHaveBeenCalledWith('/executions/availability', 'POST', { botIds: [botId, otherBot] });
+      expect(warn.mock.calls.filter(([message]) => message === 'Chat work polling failed')).toEqual([
+        ['Chat work polling failed', { phase: 'probe', code: 'REQUEST_TIMEOUT' }],
+      ]);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(probes).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probes).toBe(2);
       expect(deps.dispatch).toHaveBeenCalledOnce();
     });
 

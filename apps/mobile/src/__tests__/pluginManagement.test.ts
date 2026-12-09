@@ -18,7 +18,7 @@ import { isBoundedPluginResponse, parsePluginManagementDetail, parsePluginManage
   parsePluginManagementSnapshot, marketItemMatchesPlugin, pluginNeedsUiApproval, type ManagedPlugin,
   parsePluginUiConsent, pluginApprovalToken, samePluginMarketSourceIdentity, isPluginMarketSourceIdentity, type ManagedMarketDetail, type PluginManagementReceipt, type PluginManagementSnapshot } from '@/plugins/pluginManagementTypes';
 import { createPluginManagementSlot, pluginManagementSlotFor, pluginOperationHold } from '@/plugins/pluginManagementSlot';
-import { parsePluginMarketPage, pluginMarketFacts, pluginMarketIconUri, pluginMarketShowsCommunityNotice, pluginMarketSourceUnverified,
+import { parsePluginMarketPage, pluginMarketFacts, pluginMarketFilterCount, pluginMarketIconUri, pluginMarketShowsCommunityNotice, pluginMarketSourceUnverified,
   pluginMarketSubtitle } from '@/plugins/pluginMarketCatalog';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -777,6 +777,19 @@ describe('mobile plugin market', () => {
       counts: { all: 3, public: 2, organization: 0, personal: 0, custom: 1, official: 1 } })).toMatchObject({
       nextCursor: 'next', counts: { all: 3, official: 1 }, items: [{ publisherKind: 'official' }] });
   });
+  it('counts plugins the organization added together with its own in the team filter', () => {
+    const counts = { all: 4, public: 3, organization: 1, personal: 0, custom: 0 };
+    const withAdded = parsePluginMarketPage({ items: [], counts: { ...counts, organizationAdopted: 2 } }).counts;
+    expect(withAdded).toEqual({ ...counts, organizationAdopted: 2 });
+    expect(pluginMarketFilterCount(withAdded, 'organization')).toBe(3);
+    expect(pluginMarketFilterCount(withAdded, 'all')).toBe(4);
+    const older = parsePluginMarketPage({ items: [], counts }).counts;
+    expect(older).not.toHaveProperty('organizationAdopted');
+    expect(pluginMarketFilterCount(older, 'organization')).toBe(1);
+    expect(pluginMarketFilterCount(null, 'organization')).toBeUndefined();
+    for (const organizationAdopted of [-1, 1.5, '1', 4])
+      expect(() => parsePluginMarketPage({ items: [], counts: { ...counts, organizationAdopted } })).toThrow('INVALID_RESPONSE');
+  });
   it.each([
     ['too many items', { items: Array(101).fill(fresh) }],
     ['oversized cursor', { items: [], nextCursor: 'x'.repeat(2049) }],
@@ -1254,6 +1267,24 @@ describe('confirmation sheet wording', () => {
   const nodeExecute = (labelKey = 'nodeRuntime') => item('node:execute', 'node', labelKey, 'nodeRuntimeDetail');
   const install = (consent: Record<string, unknown>, permissions: any[]) => ({ requestId: 'r', initiator: 'user', origin: 'market',
     ...consent, facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '1', permissions } }) as any;
+
+  it('shows each page’s compute features from the Host receipt', () => {
+    const receipt = confirmation();
+    const pages = [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['wasm'] }];
+    const rendered = (facts: object) => pluginConsentPresentation(parsePluginManagementReceipt({
+      ...receipt, consent: { ...receipt.consent, facts },
+    }, 'operation-1').consent!, t);
+    const base = { ghostId: 'demo', name: 'Demo', version: '2' };
+    const first = rendered({ ...base, kind: 'install', permissions: [{
+      key: 'ui:pages', kind: 'panel', labelKey: 'mcpUi', pageBrowserFeatures: pages,
+    }] });
+    const update = rendered({ ...base, kind: 'update', previousVersion: '1', added: [], removed: [],
+      unchangedCount: 1, builtinOauthClientChanged: false, unchangedPageBrowserFeatures: pages });
+    for (const text of [first.permissions[0].detail, update.unchanged]) {
+      expect(text).toContain('page=ui://filter,features=plugins.management.permissions.pageWorker)');
+      expect(text).toContain('page=ui://report,features=plugins.management.permissions.pageWasm)');
+    }
+  });
 
   it('pins the engine interruption warning and labels the destructive update action', () => {
     const request = { ...confirmation(), consent: { ...confirmation().consent, runningEngineTurnCount: 2 } };

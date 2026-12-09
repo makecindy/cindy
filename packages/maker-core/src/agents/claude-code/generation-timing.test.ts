@@ -2,6 +2,8 @@ import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAsyncQueue } from '../shared/async-queue.js';
+import { AutoCompactController } from '../shared/auto-compact-controller.js';
+import { createConsoleLogger } from '../../interfaces/logger.js';
 import { UsageTracker } from '../shared/usage-tracker.js';
 import type { AgentEvent } from '../../types/events.js';
 import {
@@ -391,6 +393,87 @@ describe('claude generation pause boundaries', () => {
         },
       ],
     });
+  });
+
+  it.each([
+    { read: 201_010, compact: false },
+    { read: 348_256, compact: true },
+  ])('meters the final cached prompt once across block replays ($read cached)', async ({ read, compact }) => {
+    const controller = new AutoCompactController({
+      agentKind: 'claude-code', workdir: '.', logger: createConsoleLogger(), getThresholdPct: () => 60,
+    });
+    const ctx = { ...createTranslatorCtx(), onUsageUpdate: controller.onUsageUpdate.bind(controller) };
+    ctx.tracker.setContextWindow(600_000);
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (event: object) => translateSdkMessage({ type: 'stream_event', event }, queue, ctx);
+    const start = { type: 'message_start', message: {
+      id: 'msg-cached', usage: { input_tokens: 183_375, cache_read_input_tokens: 0 },
+    } };
+    const usage = { input_tokens: 11_744, output_tokens: 4_091, cache_read_input_tokens: read };
+    const final = { type: 'message_delta', usage };
+    send(start);
+    send({ type: 'message_delta', usage: { output_tokens: 3 } });
+    expect(ctx.tracker.getRequestMetering().models[0]?.inputTokens).toBe(0);
+    translateSdkMessage({ type: 'assistant', message: {
+      ...start.message, content: [{ type: 'text', text: 'ok' }],
+      usage: { ...start.message.usage, output_tokens: 3 },
+    } }, queue, ctx);
+    send(final);
+    send(start);
+    send({ type: 'message_delta', usage: { input_tokens: 183_375 } });
+    send(final);
+
+    const expected = { inputTokens: 11_744, cacheReadTokens: read, outputTokens: 4_091, cacheCreateTokens: 0 };
+    expect(ctx.tracker.getRequestMetering().models).toEqual([expect.objectContaining(expected)]);
+    expect(ctx.tracker.getCacheStats().session).toMatchObject({ uncachedInput: 11_744, read, apiCalls: 1 });
+    expect(ctx.tracker.snapshot().contextTokens).toBe(11_744 + read);
+    expect(controller.shouldCompactNow()).toBe(compact);
+    translateSdkMessage({ type: 'result', usage, result: 'ok' }, queue, ctx);
+    queue.end();
+    const events: AgentEvent[] = [];
+    for await (const event of queue) events.push(event);
+    expect(events.find(event => event.type === 'done')?.data).toMatchObject({
+      usageSegmentsComplete: true, usageSegments: [expected], requestUsage: { models: [expected] },
+    });
+  });
+
+  it.each([
+    { fields: {}, create: 60, oneHour: 40 },
+    { fields: { cache_creation_input_tokens: 0 }, create: 0, oneHour: 0 },
+    { fields: { cache_creation_input_tokens: 20 }, create: 20, oneHour: 20 },
+    { fields: { cache_creation_input_tokens: 50, cache_creation: { ephemeral_1h_input_tokens: 0 } }, create: 50, oneHour: 0 },
+  ])('reconciles only supplied cache-write buckets ($create/$oneHour)', ({ fields, create, oneHour }) => {
+    const ctx = createTranslatorCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (event: object) => translateSdkMessage({ type: 'stream_event', event }, queue, ctx);
+    send({ type: 'message_start', message: { id: 'a', usage: {
+      input_tokens: 500, cache_creation_input_tokens: 60, cache_creation: { ephemeral_1h_input_tokens: 40 },
+    } } });
+    send({ type: 'message_delta', usage: { input_tokens: 0, output_tokens: 10, cache_read_input_tokens: 0, ...fields } });
+    expect(ctx.tracker.snapshot().contextTokens).toBe(create);
+    expect(ctx.tracker.getTurnUsageSegments()[0]).toMatchObject({ cacheCreateTokens: create, cacheCreate1hTokens: oneHour });
+    ctx.tracker.endTurn();
+    expect(ctx.tracker.getRequestMetering().models[0]).toMatchObject({ inputTokens: 0, cacheCreateTokens: create });
+    queue.end();
+  });
+
+  it.each(['empty start first', 'assistant first'])('corrects a provisional assistant envelope with the same ID (%s)', (order) => {
+    const ctx = createTranslatorCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (message: object) => translateSdkMessage(message, queue, ctx);
+    const start = { type: 'stream_event', event: { type: 'message_start', message: { id: 'msg', usage: { input_tokens: 0 } } } };
+    if (order === 'empty start first') send(start);
+    send({ type: 'assistant', message: { id: 'msg', content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 183_375, output_tokens: 1, cache_read_input_tokens: 0 } } });
+    if (order === 'assistant first') send(start);
+    expect(ctx.tracker.getRequestMetering().models[0]?.inputTokens).toBe(0);
+    send({ type: 'stream_event', event: { type: 'message_delta',
+      usage: { input_tokens: 11_744, output_tokens: 4_091, cache_read_input_tokens: 201_010 } } });
+    expect(ctx.tracker.snapshot().contextTokens).toBe(212_754);
+    expect(ctx.tracker.getRequestMetering().models).toEqual([
+      expect.objectContaining({ inputTokens: 11_744, cacheReadTokens: 201_010, outputTokens: 4_091 }),
+    ]);
+    queue.end();
   });
 
   it('freezes the current request and captures the next tool-loop request variant at the tool boundary', () => {

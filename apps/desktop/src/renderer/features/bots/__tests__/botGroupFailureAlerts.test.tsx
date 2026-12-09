@@ -165,7 +165,7 @@ describe('BotGroupInlineFailureNote (Scheme C)', () => {
       planId: null,
       localDiagnostic: { stage: 'runtime', httpStatus: 401, errorCode: 'INVALID_API_KEY', summary: '401 unauthorized', recordedAt: 1_000 },
     };
-    render(<BotGroupInlineFailureNote failures={[failure]} align="end" />);
+    render(<BotGroupInlineFailureNote members={[]} failures={[failure]} align="end" />);
     const trigger = screen.getByTestId('bot-group-inline-failure');
     expect(trigger.textContent).toContain('bots.groupChat.notice.runtimeFailure.AUTH_REQUIRED:name=小满');
     expect(screen.queryByTestId('bot-group-inline-failure-popover')).toBeNull();

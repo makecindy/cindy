@@ -1,5 +1,6 @@
 {
   "picker": {
+    "windowUnverified": "Ventana de contexto sin verificar",
     "nativePermissions": "Aplicación local · Acceso completo",
     "clientPermissions": "Aplicación local · Solo herramientas de la aplicación",
     "adjust": "Ajustar",

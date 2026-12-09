@@ -28,6 +28,7 @@ import {
   GHOST_NODE_CHILD_MODE_FLAG,
   GHOST_NODE_MAX_CHILDREN_PER_GHOST,
   GHOST_NODE_REQUEST_MAX_TOTAL_MS,
+  ghostInstallApprovalToken,
   isGhostNodeMcpReservedMethod,
   parseGhostNodeChildToHostMessage,
 } from '../../shared/ghost.js';
@@ -308,6 +309,10 @@ function harnessIdentity(ghost: InstalledGhost): string {
   return `${ghost.dir}\u0000${ghost.approval?.state === 'approved' ? ghost.approval.revision : ''}`;
 }
 
+function nodeInstallIdentity(ghost: InstalledGhost): string {
+  return JSON.stringify([ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.manifest.version, ghost.manifest.node]);
+}
+
 interface StartingChildProcEntry {
   exited: boolean;
   ghostId: string;
@@ -318,6 +323,7 @@ interface StartingChildProcEntry {
 
 interface WorkerEntry {
   ghost: InstalledGhost;
+  installIdentity: string;
   hostToolIdentity: { dir: string; approvalRevision: string | undefined };
   ownerScopeSnapshot: unknown;
   entryRel: string;
@@ -553,6 +559,11 @@ export class GhostNodeRuntimeBroker {
     return false;
   }
 
+  private hasDifferentWorkerInstall(ghostId: string, identity: string): boolean {
+    return [...this.workers.values()].some(entry =>
+      GhostNodeRuntimeBroker.instanceId(entry.ghost) === ghostId && entry.installIdentity !== identity);
+  }
+
   async startResident(ghost: InstalledGhost): Promise<void> {
     this.stoppedGhosts.delete(GhostNodeRuntimeBroker.instanceId(ghost));
     if (ghost.enabled) this.resumeHarnesses(GhostNodeRuntimeBroker.instanceId(ghost));
@@ -594,16 +605,21 @@ export class GhostNodeRuntimeBroker {
     if (!ghost?.enabled || !ghost.manifest.node) {
       return errorResult('PERMISSION_DENIED', '插件未申请本地 Node 权限，或当前未启用');
     }
+    const instanceId = GhostNodeRuntimeBroker.instanceId(ghost);
+    const requestInstall = nodeInstallIdentity(ghost);
+    if (this.hasDifferentWorkerInstall(instanceId, requestInstall)) {
+      return errorResult('PERMISSION_DENIED', '插件正在切换版本，请稍后重试');
+    }
     this.stoppedGhosts.delete(ghostId);
     const requestGeneration = this.stopGeneration.get(ghostId)?.value ?? 0;
     const requestManifest = JSON.stringify(ghost.manifest);
-    const requestDirectory = ghost.dir;
     const requestStillCurrent = (): boolean => {
       const current = this.deps.getGhost(ghostId);
       return !this.destroyed && current?.enabled === true
-        && current.dir === requestDirectory
         && (this.stopGeneration.get(ghostId)?.value ?? 0) === requestGeneration
-        && JSON.stringify(current.manifest) === requestManifest;
+        && nodeInstallIdentity(current) === requestInstall
+        && JSON.stringify(current.manifest) === requestManifest
+        && !this.hasDifferentWorkerInstall(instanceId, requestInstall);
     };
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return errorResult('INVALID_REQUEST', 'node-request 载荷必须是对象');
@@ -817,7 +833,7 @@ export class GhostNodeRuntimeBroker {
       }
       entry = await this.ensureWorker(ghost, entryRel, ownerScopeSnapshot);
       this.assertOwnerScopeUsable(ghostId, ownerScopeSnapshot);
-      if (!requestStillCurrent()) {
+      if (!requestStillCurrent() || entry.installIdentity !== requestInstall) {
         clearHostSecrets(hostSecrets);
         return errorResult('PERMISSION_DENIED', '插件已停止或更新，请重新发起调用');
       }
@@ -844,8 +860,10 @@ export class GhostNodeRuntimeBroker {
           return errorResult('RATE_LIMITED', '这个插件同时等待的 Node 请求太多');
         }
       }
+      if (!requestStillCurrent() || entry.installIdentity !== requestInstall) {
+        return errorResult('PERMISSION_DENIED', '插件已停止或更新，请重新发起调用');
+      }
       if (hostSecrets) {
-        if (!requestStillCurrent()) return errorResult('PERMISSION_DENIED', '插件已停止或更新，请重新发起调用');
         for (const v of Object.values(hostSecrets)) {
           if (v) entry.exposedSecretValues.add(v);
         }
@@ -1958,10 +1976,20 @@ export class GhostNodeRuntimeBroker {
     entryRel: string,
     ownerScopeSnapshot: unknown,
   ): Promise<WorkerEntry> {
-    const key = GhostNodeRuntimeBroker.keyOf(GhostNodeRuntimeBroker.instanceId(ghost), entryRel);
+    const ghostId = GhostNodeRuntimeBroker.instanceId(ghost);
+    const installIdentity = nodeInstallIdentity(ghost);
+    const assertInstall = (entry?: WorkerEntry) => {
+      if (this.hasDifferentWorkerInstall(ghostId, installIdentity) ||
+        (entry && entry.installIdentity !== installIdentity)) {
+        throw new WorkerStartError('插件正在切换版本，请稍后重试', false, true);
+      }
+    };
+    assertInstall();
+    const key = GhostNodeRuntimeBroker.keyOf(ghostId, entryRel);
     const inflight = this.startingWorkers.get(key);
     if (inflight) {
       const entry = await inflight;
+      assertInstall(entry);
       this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), ownerScopeSnapshot);
       this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), entry.ownerScopeSnapshot);
       return entry;
@@ -1976,7 +2004,9 @@ export class GhostNodeRuntimeBroker {
     const starting = this.startWorkerWithRetry(ghost, entryRel, key, ownerScopeSnapshot);
     this.startingWorkers.set(key, starting);
     try {
-      return await starting;
+      const entry = await starting;
+      assertInstall(entry);
+      return entry;
     } finally {
       this.startingWorkers.delete(key);
       this.startingWorkerScopes.delete(key);
@@ -2110,6 +2140,7 @@ export class GhostNodeRuntimeBroker {
     attemptDiagnostic.pid = readChildDiagnosticPid();
     const entry: WorkerEntry = {
       ghost,
+      installIdentity: nodeInstallIdentity(ghost),
       hostToolIdentity: { dir: ghost.dir,
         approvalRevision: ghost.approval?.state === 'approved' ? ghost.approval.revision : undefined },
       ownerScopeSnapshot,
