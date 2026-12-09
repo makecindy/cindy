@@ -12,6 +12,7 @@ const ts = createRequire(path.join(desktopRoot, 'package.json'))('typescript');
 export const DOC_REL_PATH = 'docs/host/channel-coverage.md';
 export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
 export const CLIENT_USAGE_REL_PATH = 'docs/host/evidence/channel-usage-client-login.json';
+export const DEBT_BASELINE_REL_PATH = 'docs/host/channel-debt-baseline.json';
 
 const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
@@ -411,8 +412,18 @@ export function scanIpcRegistrations(program, service, sources) {
   const { literalStrings, constValues } = createConstResolver(checker, (parameter) => wrapperArguments(parameter));
 
   const isIpcReceiver = (expr) => {
-    const name = checker.typeToString(checker.getTypeAtLocation(expr));
-    return /^(Electron\.)?IpcMain$/.test(name) || name === 'IpcHandlerRegistry';
+    const type = checker.getTypeAtLocation(expr);
+    const name = checker.typeToString(type);
+    if (/^(Electron\.)?IpcMain$/.test(name) || name === 'IpcHandlerRegistry') return true;
+    const alias = type.aliasSymbol;
+    if (alias?.getName() === 'Pick' && type.aliasTypeArguments?.[0]) {
+      const picked = type.aliasTypeArguments[0];
+      const pickedName = checker.typeToString(picked);
+      if (/^(Electron\.)?IpcMain$/.test(pickedName)) return true;
+    }
+    const symbol = type.getSymbol?.();
+    if (symbol?.getName() === 'IpcMain') return true;
+    return false;
   };
 
   const unwrapExpr = (expr) => {
@@ -1056,6 +1067,38 @@ const subKey = (row) => (row.sub ? `${row.category}:${row.sub}` : null);
 export function isHostWork(row) {
   return row.category === 'A' || (row.category === 'C' && (row.sub === 'backend' || row.sub === 'two-phase'));
 }
+export const debtKey = (row) => `${row.kind}:${row.channel}`;
+
+export function isDebt(row) {
+  return isHostWork(row) || (row.category === 'S' && row.sub === 'mirror');
+}
+
+export function debtRows(rows) {
+  const unique = new Map();
+  for (const row of rows.filter(isDebt)) {
+    if (!unique.has(debtKey(row))) unique.set(debtKey(row), row);
+  }
+  return [...unique.values()].sort((a, b) => debtKey(a).localeCompare(debtKey(b)));
+}
+
+export function checkDebtBaseline(rows, baseline) {
+  if (!baseline) throw new Error(`基线文件 ${DEBT_BASELINE_REL_PATH} 不存在，请从 origin/main 生成后再运行 --check`);
+  const allowed = new Set(baseline.channels ?? []);
+  const debts = debtRows(rows);
+  const newRows = debts.filter((row) => !allowed.has(debtKey(row)));
+  const current = new Set(debts.map(debtKey));
+  const stale = (baseline.channels ?? []).filter((key) => !current.has(key));
+  if (!newRows.length) return { newRows, stale };
+  const lines = newRows.map((row) => `${debtKey(row)}（${row.file}:${row.line}）`);
+  throw new Error(`发现新的待迁移 Host 通道：\n${lines.join('\n')}\n请按以下方式处理：\n1. 把通道登记进 Host 合同，在 Host 实现（零 Electron 的 *Core.ts 或 packages/*），Desktop 嵌入模式复用同一核心；\n2. 确属窗口能力（窗口、菜单、托盘等），在 OWNERSHIP_RULES 里归 B；\n3. 确需例外，手改基线，并在 PR 正文说明理由。`);
+}
+
+export function updateDebtBaseline(rows, baseline) {
+  if (!baseline) throw new Error(`基线文件 ${DEBT_BASELINE_REL_PATH} 不存在，请先提供基线`);
+  const current = new Set(debtRows(rows).map(debtKey));
+  return { ...baseline, channels: [...new Set((baseline.channels ?? []).filter((key) => current.has(key)))].sort() };
+}
+
 export function isWindowClass(row) {
   return row.category === 'B' || row.category === 'W' || (row.category === 'S' && row.sub === 'local')
     || (row.category === 'C' && row.sub === 'window');
@@ -1420,14 +1463,32 @@ if (isMain) {
   const jsonPath = option('--json');
   if (jsonPath) fs.writeFileSync(jsonPath, `${JSON.stringify({ ...summary, contract: [...inventory.contract].sort() }, null, 2)}\n`);
   const checkOnly = flag('--check');
+  const baselinePath = path.join(repoRoot, DEBT_BASELINE_REL_PATH);
+  let baseline;
+  try { baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8')); } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  let debtIssue;
+  try {
+    if (!baseline && flag('--seed-debt-baseline')) {
+      baseline = { note: '待迁移通道只减不增；冲突时取任一侧后重跑生成脚本。', channels: [...new Set(debtRows(summary.rows).map(debtKey))] };
+      fs.writeFileSync(baselinePath, `${JSON.stringify(baseline, null, 2)}\n`);
+    }
+    const result = checkDebtBaseline(summary.rows, baseline);
+    if (!checkOnly) {
+      fs.writeFileSync(baselinePath, `${JSON.stringify(updateDebtBaseline(summary.rows, baseline), null, 2)}\n`);
+      if (result.stale.length) console.error(`[host-channel-coverage] 基线过期条目：${result.stale.length}`);
+    }
+  } catch (error) { debtIssue = error; }
   if (flag('--stdout')) process.stdout.write(renderMarkdown(summary));
-  else if (!checkOnly) {
+  else if (!checkOnly && !debtIssue) {
     fs.writeFileSync(path.join(repoRoot, DOC_REL_PATH), renderMarkdown(summary));
     process.stdout.write(report);
   }
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
   const issues = checkOnly ? checkCoverageInvariants(summary) : [];
+  if (debtIssue) issues.push(debtIssue.message);
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);
   if (failure) {

@@ -34,7 +34,7 @@
 - R：主进程发请求、界面用本地存储里的数据回执。Host 要这些数据得经窗口往返一次，不是普通的“接一个接口”；先标出来，不排期。
 - C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。
 
-合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。插件同步镜像按 `host-ghost-mirrors.ts` 的 `HOST_GHOST_MIRROR_REQUIREMENTS` 计入合同：只有它要求的读写通道都已在上述合同里，才算客户端模式由 Host 回答。
+合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
 ## 归属规则
 
@@ -465,6 +465,7 @@
 | `ghost-pipe:ping` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghost-pipe:send` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:acknowledge-retirement` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:acquire-panel-slot` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/ghostPanelGuestRegistry.ts` |
 | `ghosts:activate-browser` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:background-tasks:list` | invoke | A（插件、技能与 MCP） | — | 0 | `maker-ipc/register.ts` |
 | `ghosts:background-tasks:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `maker-ipc/register.ts` |
@@ -483,7 +484,7 @@
 | `ghosts:control-points:get` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:defer-ui-prompt` | invoke | B（插件 UI 提示的稍后状态随桌面进程退出清空） | 窗口本地照常处理 | 0 | `cindy-brain/index.ts` |
 | `ghosts:dev-runtime` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:errand-prefs` | event | contract | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:errand-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:errand-prefs:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:event-sources` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:export` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
@@ -515,9 +516,10 @@
 | `ghosts:open-retirement` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:pick-file` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:readme` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:recent-usage` | event | contract | — | 2 | `cindy-brain/index.ts` |
-| `ghosts:recommendations` | event | contract | — | 8 | `cindy-brain/index.ts` |
+| `ghosts:recent-usage` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 2 | `cindy-brain/index.ts` |
+| `ghosts:recommendations` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 8 | `cindy-brain/index.ts` |
 | `ghosts:record-view-activation` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:release-panel-slot` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/ghostPanelGuestRegistry.ts` |
 | `ghosts:reload` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:request-task-approval` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:request-ui-approval` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -537,7 +539,11 @@
 | `ghosts:uninstall` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` |
 | `ghosts:update` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:workdir-prefs` | event | contract | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:usage-clear` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
+| `ghosts:usage-history` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
+| `ghosts:usage-history-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
+| `ghosts:usage-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
+| `ghosts:workdir-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:workdir-prefs` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:workdir-prefs:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `git-context:find-linked-worktree` | invoke | contract | — | 17 | `git-context/ipc.ts` |
@@ -560,10 +566,10 @@
 | `git-context:mr-status` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list` | invoke | contract | — | 14 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list-all` | invoke | contract | — | 3 | `git-context/ipc.ts` |
-| `git-context:pr-refs:manage` | invoke | contract | — | 0 | `git-context/ipc.ts` |
+| `git-context:pr-refs:manage` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:pr-status` | invoke | contract | — | 0 | `git-context/ipc.ts` |
-| `git-context:unwatch` | invoke | contract | — | 0 | `git-context/ipc.ts` |
-| `git-context:watch` | invoke | contract | — | 0 | `git-context/ipc.ts` |
+| `git-context:unwatch` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
+| `git-context:watch` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-review:branch-diff` | invoke | contract | — | 0 | `git-review/ipc.ts` |
 | `git-review:commit` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:commit-diff` | invoke | contract | — | 0 | `git-review/ipc.ts` |
@@ -1308,6 +1314,8 @@
 | `menubar:get-state` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 2 | `menubar/ipc.ts` |
 | `menubar:set-device-icon-prefs` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `menubar/deviceIconsIpc.ts` |
 | `menubar:set-enabled` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `menubar/ipc.ts` |
+| `model-access:byok-retry` | invoke | A（供应商与模型） | — | 0 | `model-access/byokIpc.ts` |
+| `model-access:byok-status` | invoke | A（供应商与模型） | — | 0 | `model-access/byokIpc.ts` |
 | `model-access:get-status` | invoke | contract | — | 10 | `model-access/index.ts` |
 | `model-access:retry` | invoke | contract | — | 0 | `model-access/index.ts` |
 | `model-access:rotate` | invoke | A（供应商与模型） | — | 0 | `model-access/index.ts` |
@@ -1813,6 +1821,7 @@
 | `window-maximize` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-minimize` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-sidebar-expansion` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `sidebarWindowExpansionIpc.ts` |
+| `worker-prefs:owner-scope-key` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 两次快照都未注册（按需注册或未走到） | 0 | `workerPrefsOwnerScopeIpc.ts` |
 | `worklouder-codex:get-state` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 2 | `worklouder-codex/index.ts` |
 | `worklouder-codex:open-input-monitoring-settings` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `worklouder-codex/index.ts` |
 | `worklouder-codex:probe` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 2 | `worklouder-codex/index.ts` |

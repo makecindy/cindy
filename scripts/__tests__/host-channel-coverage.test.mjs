@@ -9,9 +9,28 @@ import {
   HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
   checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
   moduleGroup, owningFile, rankUsage, readContract, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
+  checkDebtBaseline, debtRows, debtKey, isDebt, updateDebtBaseline,
 } from '../host-channel-coverage.mjs';
 
 const main = (file) => `apps/desktop/src/main/${file}`;
+
+test('Host debt baseline includes Host work and mirrored sync channels by kind', () => {
+  const rows = [
+    { kind: 'invoke', channel: 'a:new', category: 'A', file: main('a.ts'), line: 3 },
+    { kind: 'event', channel: 'same', category: 'S', sub: 'mirror', file: main('s.ts'), line: 4 },
+    { kind: 'invoke', channel: 'same', category: 'B', file: main('b.ts'), line: 5 },
+    { kind: 'invoke', channel: 'window', category: 'C', sub: 'window', file: main('w.ts'), line: 6 },
+  ];
+  assert.deepEqual(debtRows(rows).map(debtKey), ['event:same', 'invoke:a:new']);
+  assert.equal(isDebt(rows[1]), true);
+  assert.equal(isDebt(rows[3]), false);
+  assert.deepEqual(checkDebtBaseline(rows, { channels: ['event:same', 'invoke:a:new', 'invoke:old'] }), { newRows: [], stale: ['invoke:old'] });
+  assert.throws(() => checkDebtBaseline(rows, { channels: ['event:same'] }), /invoke:a:new/);
+  assert.throws(() => checkDebtBaseline(rows, undefined), /基线文件/);
+  assert.deepEqual(updateDebtBaseline(rows, { note: 'keep', channels: ['event:same', 'invoke:a:new', 'invoke:old'] }), {
+    note: 'keep', channels: ['event:same', 'invoke:a:new'],
+  });
+});
 
 test('renders code cells without splitting tables or changing literal characters', () => {
   const require = createRequire(new URL('../../apps/desktop/package.json', import.meta.url));
@@ -707,4 +726,24 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
     'channels.req',
     'channels.req',
   ]);
+});
+
+test('scanIpcRegistrations recognizes typed IpcMain subsets and ignores same-named non-Ipc methods', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, 'apps/desktop/src/main/virtual-injected-ipc.ts');
+  const source = [
+    'interface IpcMain { handle(channel: string, listener: (...args: any[]) => any): void; on(channel: string, listener: (...args: any[]) => any): void; }',
+    'interface Other { handle(channel: string, listener: (...args: any[]) => any): void; }',
+    'declare const ipcMain: IpcMain;',
+    'function registerInjected(ipc: Pick<IpcMain, "handle">) { ipc.handle("maker:memory-entries:list", () => {}); }',
+    'function registerOther(ipc: Other) { ipc.handle("should:not-count", () => {}); }',
+    'registerInjected(ipcMain);',
+    'declare const other: Other;',
+    'other.handle("also:not-count", () => {});',
+  ].join('\n');
+  const { service, program, sources } = virtualService(ts, root, { [file]: source });
+  const { registrations, unresolved } = scanIpcRegistrations(program, service, sources);
+  assert.deepEqual(registrations.map((row) => row.channel), ['maker:memory-entries:list']);
+  assert.deepEqual(unresolved, []);
 });
