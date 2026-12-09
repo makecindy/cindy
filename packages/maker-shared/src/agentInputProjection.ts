@@ -174,7 +174,7 @@ export interface AgentFacingTextSource {
 }
 
 export interface AgentSendToSessionHint {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   supportsRemote: boolean;
 }
 
@@ -190,10 +190,14 @@ export function resolveAgentSendToSessionHint(options: {
   remoteHostId?: string | null;
   reviewMode?: boolean;
   supportsRemote?: boolean;
+  hasHelperMcp?: boolean;
+  hasSendToSession?: boolean;
 }): AgentSendToSessionHint | undefined {
   if (options.reviewMode === true) return undefined;
   const agentKind = options.agentKind === 'cc' ? 'claude-code' : options.agentKind;
-  if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+  if (agentKind === 'acp') {
+    if (options.hasHelperMcp !== true || options.hasSendToSession !== true) return undefined;
+  } else if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
     return undefined;
   }
   if (options.remoteHostId && agentKind !== 'pi') return undefined;

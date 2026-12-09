@@ -1026,6 +1026,7 @@ import {
   getPluginRegistry,
   isBotToolsetAvailable,
   listBotRuntimeMcpServers,
+  readSessionAcpSendToSessionHint,
   preflightBotRuntimeResources,
   prepareCodexForAuthModeChange,
   prepareCodexForCustomProviderHostChange,
@@ -10564,8 +10565,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await reconnectHandoff.commit();
       reconnectHandoff = undefined;
     }
+    const readSendToSessionHint = o.agentKind === 'acp'
+      ? () => readSessionAcpSendToSessionHint(session!, o.reviewMode)
+      : undefined;
     Object.assign(session, {
-      sendToSessionHint: resolveAgentSendToSessionHint({
+      readSendToSessionHint,
+      sendToSessionHint: readSendToSessionHint ? await readSendToSessionHint() : resolveAgentSendToSessionHint({
         agentKind: o.agentKind,
         remoteHostId: o.remoteHostId,
         reviewMode: o.reviewMode,
@@ -12581,11 +12586,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   function confirmedSendToSessionHint(
     sessionId: string,
     receiver: 'live' | 'send' = 'send',
-  ): AgentSendToSessionHint | undefined {
-    const hint = (maker.getSession(sessionId) as { sendToSessionHint?: AgentSendToSessionHint } | null | undefined)
-      ?.sendToSessionHint;
-    const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
-    return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
+  ): AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined> {
+    const session = maker.getSession(sessionId) as (Session & {
+      sendToSessionHint?: AgentSendToSessionHint;
+      readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+    }) | null | undefined;
+    const confirm = (hint: AgentSendToSessionHint | undefined) => {
+      if (maker.getSession(sessionId) !== session) return undefined;
+      const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
+      return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
+    };
+    return session?.readSendToSessionHint
+      ? session.readSendToSessionHint().then(confirm) : confirm(session?.sendToSessionHint);
   }
   function confirmedSessionReadHint(
     sessionId: string,
