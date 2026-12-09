@@ -44,7 +44,7 @@ import {
 } from '../model-context-limit-store';
 
 import { clearSessionProvider } from '../session-provider-store.js';
-import { resolveConfiguredContextWindow } from '../model-context-settings.js';
+import { contextWindowBudgetChangesEffectiveWindow, resolveConfiguredContextWindow } from '../model-context-settings.js';
 
 const PREFS = path.join(tempRoot, 'test-owner', 'model-context-limit-prefs.json');
 
@@ -81,6 +81,45 @@ describe('model context limit store', () => {
       catalog, 'pi', MANAGED_OLLAMA_PROVIDER_ID, modelId, null,
     )).toBe(4_096);
   });
+  it('compares the same managed Ollama working window sent to every runtime', () => {
+    const modelId = 'qwen3:latest';
+    const model = {
+      id: modelId,
+      name: 'Qwen',
+      contextWindow: 32_768,
+      contextWindowMax: 65_536,
+      contextWindowVerified: false,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const managedOllama = {
+      id: MANAGED_OLLAMA_PROVIDER_ID,
+      name: 'Managed Ollama',
+      routing: {},
+      models: { pi: [model], 'claude-code': [model], codex: [model] },
+    } as unknown as Catalog['providers'][number];
+    const catalog: Pick<Catalog, 'providers'> = { providers: [managedOllama] };
+
+    for (const agent of ['pi', 'claude-code', 'codex'] as const) {
+      writeModelContextLimit(agent, MANAGED_OLLAMA_PROVIDER_ID, modelId, 65_536);
+      const effective = resolveConfiguredContextWindow(
+        catalog, agent, MANAGED_OLLAMA_PROVIDER_ID, modelId, null,
+      );
+      expect(effective).toBe(32_768);
+      expect(resolveConfiguredContextWindow(
+        catalog, agent, MANAGED_OLLAMA_PROVIDER_ID, modelId, 65_536,
+      )).toBe(effective);
+      expect(contextWindowBudgetChangesEffectiveWindow({
+        catalog, agent, providerId: MANAGED_OLLAMA_PROVIDER_ID, modelId,
+        previous: null, next: 65_536,
+      })).toBe(false);
+      expect(contextWindowBudgetChangesEffectiveWindow({
+        catalog, agent, providerId: MANAGED_OLLAMA_PROVIDER_ID, modelId,
+        previous: null, next: 16_384,
+      })).toBe(true);
+    }
+  });
+
   // Unit: one model edit must reach every engine, including a later-enabled bridge alias;
   // the old test only checked an explicit batch of per-harness writes.
   it('shares one supplier/model policy across harnesses and resets to 90 without reviving old globals', async () => {
