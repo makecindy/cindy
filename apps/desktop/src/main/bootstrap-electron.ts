@@ -526,6 +526,7 @@ import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import { createHostGitWatchClient } from './host-git-watch';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
@@ -1717,6 +1718,7 @@ function installHostClientMode(): boolean {
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
   hostManagementIpcProxy = ipcProxy;
+  const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -1761,6 +1763,10 @@ function installHostClientMode(): boolean {
           throwIpcError('OWNER_CHANGED', 'Plugin prompt account changed');
         }
         return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
+      }
+      if (entry.channel === 'git-context:watch' || entry.channel === 'git-context:unwatch') {
+        if (args.length !== 2) throwIpcError('INVALID_PARAMS', 'Expected a workdir and watch consumer');
+        return gitWatchClient.change(document, args[0], args[1], entry.channel === 'git-context:watch');
       }
       if (isOwnerLocationChooser(entry.channel)) {
         const channel = entry.channel;
@@ -2039,6 +2045,7 @@ function installHostClientMode(): boolean {
     token: delegation.token,
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
+    onGitWatchStream: gitWatchClient.update,
     beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
@@ -2140,12 +2147,12 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
-      if (channel === 'git-context:github-connected') {
+      if (channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
         const current = projectWindowOwnerStamp();
         if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
           && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
           for (const win of BrowserWindow.getAllWindows()) {
-            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel);
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload);
           }
         }
         return;

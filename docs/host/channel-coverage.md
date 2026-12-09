@@ -560,10 +560,10 @@
 | `git-context:mr-status` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list` | invoke | contract | — | 14 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list-all` | invoke | contract | — | 3 | `git-context/ipc.ts` |
-| `git-context:pr-refs:manage` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
+| `git-context:pr-refs:manage` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:pr-status` | invoke | contract | — | 0 | `git-context/ipc.ts` |
-| `git-context:unwatch` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:watch` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
+| `git-context:unwatch` | invoke | contract | — | 0 | `git-context/ipc.ts` |
+| `git-context:watch` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-review:branch-diff` | invoke | contract | — | 0 | `git-review/ipc.ts` |
 | `git-review:commit` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:commit-diff` | invoke | contract | — | 0 | `git-review/ipc.ts` |
