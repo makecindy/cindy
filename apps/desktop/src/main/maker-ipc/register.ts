@@ -1950,6 +1950,7 @@ import {
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
+import { readOrcaReportRecord } from './orcaReportRecord.js';
 import {
   resolveAgentSendToSessionHint,
   resolveAgentSessionReadHint,
@@ -4364,6 +4365,7 @@ interface OrcaCollabService {
       }
     | { ok: false; errorCode: string; message: string }
   >;
+  readReport: NonNullable<OrcaMcpDeps['readReport']>;
   switchFocus: (params: {
     leadSessionId: string;
     workerIdOrLabel: string;
@@ -10625,11 +10627,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
       const db = getDbClient().drizzle;
       const [efRow] = await db
-        .select({ effort: sessions.effort, fastMode: sessions.fastMode })
+        .select({ effort: sessions.effort, fastMode: sessions.fastMode, createdBySession: sessions.createdBySession })
         .from(sessions)
         .where(eq(sessions.id, session.id))
         .limit(1);
       assertAccess?.();
+      const initiator = parseSessionCreatedBy(efRow?.createdBySession ?? null);
+      if (initiator && !initiator.deviceId && !initiator.botId) {
+        const initiatorSessionId = initiator.sessionId;
+        const runtimeSession = session as Session & {
+          sendToSessionHint?: AgentSendToSessionHint;
+          readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+          sendToSessionInitiatorId?: string;
+        };
+        const baseReadHint = runtimeSession.readSendToSessionHint;
+        Object.assign(session, {
+          sendToSessionInitiatorId: initiatorSessionId,
+          ...(runtimeSession.sendToSessionHint
+            ? { sendToSessionHint: { ...runtimeSession.sendToSessionHint, initiatorSessionId } }
+            : {}),
+          ...(baseReadHint
+            ? {
+                readSendToSessionHint: async () => {
+                  const fresh = await baseReadHint();
+                  return fresh ? { ...fresh, initiatorSessionId } : undefined;
+                },
+              }
+            : {}),
+        });
+      }
       if (runtimeOverride) {
         setSessionEffort(session.id, runtimeOverride.effort);
         setSessionFastMode(session.id, runtimeOverride.fastMode);
@@ -12622,11 +12648,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const session = maker.getSession(sessionId) as (Session & {
       sendToSessionHint?: AgentSendToSessionHint;
       readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+      sendToSessionInitiatorId?: string;
     }) | null | undefined;
+    const initiatorSessionId = session?.sendToSessionInitiatorId ?? session?.sendToSessionHint?.initiatorSessionId;
     const confirm = (hint: AgentSendToSessionHint | undefined) => {
       if (maker.getSession(sessionId) !== session) return undefined;
       const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
-      return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
+      if (pending && pending.targetAgentKind !== hint?.agentKind) return undefined;
+      return hint && initiatorSessionId && !hint.initiatorSessionId
+        ? { ...hint, initiatorSessionId }
+        : hint;
     };
     return session?.readSendToSessionHint
       ? session.readSendToSessionHint().then(confirm) : confirm(session?.sendToSessionHint);
@@ -13711,7 +13742,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function sendUserMessageWithAwaitedGitBaseline(
-    session: Session & { sendToSessionHint?: AgentSendToSessionHint },
+    session: Session & {
+      sendToSessionHint?: AgentSendToSessionHint;
+      readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+      sendToSessionInitiatorId?: string;
+    },
     message: string,
     anchorClientId: string,
     opts: SessionSendOptions,
@@ -13750,12 +13785,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             pendingHandoff,
           ) as UserMessage)
         : { type: 'user', content: message };
-      const sourceNote = source && shouldPrependMobileClientPromptNote(message, session.agentKind)
+      const shouldBuildSourceNote = Boolean(source && shouldPrependMobileClientPromptNote(message, session.agentKind));
+      const rawSourceSendHint = shouldBuildSourceNote
+        ? (session.readSendToSessionHint ? await session.readSendToSessionHint() : session.sendToSessionHint)
+        : undefined;
+      const sourceInitiatorId = session.sendToSessionInitiatorId ?? session.sendToSessionHint?.initiatorSessionId;
+      const resolvedSourceSendHint =
+        rawSourceSendHint && sourceInitiatorId && !rawSourceSendHint.initiatorSessionId
+          ? { ...rawSourceSendHint, initiatorSessionId: sourceInitiatorId }
+          : rawSourceSendHint;
+      const sourceNote = shouldBuildSourceNote
         ? buildWireMessageSourceNote(
-            { origin: source.origin, sourcePlugin: source.sourcePlugin, autoReviewUserText: source.autoReviewUserText },
+            { origin: source!.origin, sourcePlugin: source!.sourcePlugin, autoReviewUserText: source!.autoReviewUserText },
             {
-              visibleText: source.persistedText ?? message,
-              sendToSession: session.sendToSessionHint,
+              visibleText: source!.persistedText ?? message,
+              sendToSession: resolvedSourceSendHint,
             },
           )
         : null;
@@ -14624,6 +14668,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               error: err instanceof Error ? err.message : String(err),
             });
           }
+        }
+        if (createdBySession && !createdBySession.deviceId && !createdBySession.botId) {
+          const initiatorSessionId = createdBySession.sessionId;
+          const runtimeSession = session as Session & {
+            sendToSessionHint?: AgentSendToSessionHint;
+            readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+            sendToSessionInitiatorId?: string;
+          };
+          const baseReadHint =
+            runtimeSession.sendToSessionInitiatorId === initiatorSessionId
+              ? undefined
+              : runtimeSession.readSendToSessionHint;
+          Object.assign(session, {
+            sendToSessionInitiatorId: initiatorSessionId,
+            ...(runtimeSession.sendToSessionHint
+              ? { sendToSessionHint: { ...runtimeSession.sendToSessionHint, initiatorSessionId } }
+              : {}),
+            ...(baseReadHint
+              ? {
+                  readSendToSessionHint: async () => {
+                    const fresh = await baseReadHint();
+                    return fresh ? { ...fresh, initiatorSessionId } : undefined;
+                  },
+                }
+              : {}),
+          });
         }
         const clientId = createId();
         createdPreviewSessionId = session.id;
@@ -21349,6 +21419,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           errorCode: 'INTERNAL',
           message: err instanceof Error ? err.message : String(err),
         };
+      }
+    },
+    readReport: async ({ leadSessionId, reportId, offset }) => {
+      try {
+        const { assertCurrent } = await captureOrcaTaskAuthority();
+        if (isAppSessionBoundaryPending()) {
+          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account is switching' };
+        }
+        const row = await getSessionRowSnapshotStrict(leadSessionId);
+        await assertCurrent();
+        if (!row || row.status !== 'active' || row.orcaRole === 'worker' || row.orcaRemoteLead) {
+          return { ok: false, errorCode: 'LEAD_NOT_SUPPORTED', message: '当前 session 类型不支持作为 Lead。' };
+        }
+        const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+        await assertCurrent();
+        if (isAppSessionBoundaryPending()) {
+          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account is switching' };
+        }
+        return page
+          ? { ok: true, page: { ...page } }
+          : { ok: false, errorCode: 'REPORT_NOT_FOUND', message: '本任务里没有这个编号的回报。' };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err instanceof PluginTaskError ? err.code : undefined;
+        const errorCode = code === 'PERMISSION_DENIED'
+          ? 'PERMISSION_DENIED'
+          : code === 'HOST_NOT_READY' || isDbClientNotReadyError(err)
+            ? 'HOST_NOT_READY'
+            : 'INTERNAL';
+        return { ok: false, errorCode, message };
       }
     },
     switchFocus: async ({ leadSessionId, workerIdOrLabel }) => {
