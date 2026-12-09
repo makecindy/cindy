@@ -52,17 +52,22 @@ vi.mock('react-router-dom', () => ({
   useInRouterContext: () => true,
   MemoryRouter: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'local-device' }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthDeviceId: () => 'local-device',
+  useAuth: () => ({ dataOwnerId: 'fixture-owner', isAuthenticated: true }),
+}));
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: h.sessions, patchLocal: vi.fn(), refreshSessions: vi.fn() }),
 }));
 vi.mock('@/cindy-brain/PluginUiContributions', () => ({
+  readPluginUiEntries: () => [],
   PluginUiSlot: ({ position, sessionId }: { position: string; sessionId: string }) => (
     <div data-testid={`plugin-ui-slot-${position}`} data-session-id={sessionId} />
   ),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
+  useOptionalConfirmDialog: () => null,
 }));
 vi.mock('@/features/cc-agent/hooks/useSessionLifecycleActions', () => ({
   useSessionLifecycleActions: () => ({
@@ -70,8 +75,9 @@ vi.mock('@/features/cc-agent/hooks/useSessionLifecycleActions', () => ({
     unarchiveSession: vi.fn(async () => undefined),
   }),
 }));
-vi.mock('@/features/cc-agent/sidebar/SessionTaskMenu', () => ({
-  SessionTaskMenu: () => null,
+vi.mock('@/features/cc-agent/hooks/useProjectInfo', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  useAllProjectInfo: () => ({ local: undefined, remote: new Map() }),
 }));
 vi.mock('@/features/cc-agent/SessionRenameInput', () => ({
   SessionRenameInput: () => null,
@@ -415,6 +421,28 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: null }));
   });
 
+  it('opens the regular session actions from the teammate detail menu', () => {
+    const session = makeSession({
+      id: 't-detail-menu',
+      title: 'Project review',
+      workspaceKind: 'project',
+      userSendAt: '2026-12-06T09:40:00Z',
+    });
+    h.sessions = [session];
+    render(<BotGlanceTabBody
+      state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: session.id }}
+      ctx={ctx}
+      active
+      shellVisible
+    />);
+    fireEvent.keyDown(screen.getByTestId('bot-glance-task-menu'), { key: 'Enter' });
+    for (const key of ['rename', 'copySessionLink', 'exportShare', 'openInNewWindow', 'archived', 'delete']) {
+      expect(screen.getByRole('menuitem', { name: `ccAgent.sidebar.sessionMenu.${key}` })).toBeTruthy();
+    }
+    expect(screen.queryByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.pin' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'projectSettings.title' })).toBeNull();
+  });
+
   it('clears passive done attention when viewing a completed task in Level-2, but preserves awaiting/error and blocks Esc during awaiting prompts', () => {
     h.sessions = [
       makeSession({ id: 't-done', title: 'Completed task', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z', lastTurnEndedAt: 1765012000000 }),
@@ -643,6 +671,8 @@ describe('BotSidebarNestedTasks', () => {
 
     fireEvent.contextMenu(row, { clientX: 280, clientY: 180, ...openingPointer });
     const archiveItem = screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.archived' });
+    expect(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.rename' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.pin' })).toBeNull();
     fireEvent(archiveItem, new MouseEvent('pointerup', { bubbles: true, cancelable: true, ...openingPointer }));
     if (openingPointer.button !== 0 || openingPointer.ctrlKey) fireEvent.click(archiveItem, openingPointer);
     expect(onTaskAction).not.toHaveBeenCalled();

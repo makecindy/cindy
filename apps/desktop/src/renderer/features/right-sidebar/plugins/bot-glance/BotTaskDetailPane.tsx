@@ -23,7 +23,6 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   DropdownMenu,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
@@ -34,6 +33,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import { formatBotListTimestamp } from '@/features/bots/botListDisplay';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { BotTaskStatusIcon, type BotTaskVisualStatus } from '@/features/bots/BotTaskStatusIcon';
+import { TeammateSessionMenu } from '@/features/bots/TeammateSessionMenu';
 import {
   botTaskHarnessLabel,
   botTaskLiveDetail,
@@ -47,11 +47,8 @@ import {
   useWorkerProjectionOwner,
 } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { SessionRenameInput } from '@/features/cc-agent/SessionRenameInput';
-import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
-import { SessionTaskMenu } from '@/features/cc-agent/sidebar/SessionTaskMenu';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
-import { buildSessionDeepLink } from '@/lib/deepLink';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   clearSessionAttention,
@@ -59,7 +56,6 @@ import {
   useSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
 import * as sessionService from '@/lib/sessionService';
-import { openTargetInNewWindow } from '@/lib/sidebarNewWindowActivation';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -225,16 +221,6 @@ export function BotTaskDetailPane({
     navigate(route);
   };
 
-  const openInNewWindow = useCallback(async () => {
-    if (isRemoteHost && effectiveDeviceId) {
-      const existing = remoteProjectsStore.getSessionDeviceId(selectedTaskId);
-      if (existing && existing !== effectiveDeviceId) return;
-      remoteProjectsStore.pinSessionOrigin(effectiveDeviceId, selectedTaskId);
-    }
-    const route = await resolveSessionRoute(selectedTaskId, taskItem?.session);
-    void openTargetInNewWindow(route);
-  }, [effectiveDeviceId, isRemoteHost, selectedTaskId, taskItem?.session]);
-
   const startRename = useCallback(() => {
     if (!taskItem?.session || remoteWritesBlocked) return;
     committedTitleRef.current = false;
@@ -263,20 +249,6 @@ export function BotTaskDetailPane({
     [patchLocal, t, taskItem?.session],
   );
 
-  const handleTogglePin = useCallback(async () => {
-    const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
-    const oldPinnedAt = session.pinnedAt;
-    const nextPinnedAt = oldPinnedAt != null ? null : new Date().toISOString();
-    patchLocal(session.id, { pinnedAt: nextPinnedAt });
-    try {
-      await sessionService.patchMeta(session.id, { pinnedAt: nextPinnedAt });
-    } catch {
-      toast.error(t('ccAgent.sidebar.pinFailed'));
-      patchLocal(session.id, { pinnedAt: oldPinnedAt });
-    }
-  }, [patchLocal, remoteWritesBlocked, t, taskItem?.session]);
-
   const handleArchive = useCallback(async () => {
     const session = taskItem?.session;
     if (!session || remoteWritesBlocked) return;
@@ -303,18 +275,6 @@ export function BotTaskDetailPane({
     await runSessionAction(session.id, 'delete', { activeSessionId: undefined });
     onBack();
   }, [confirm, onBack, remoteWritesBlocked, runSessionAction, t, taskItem?.session]);
-
-  const handleCopyDeepLink = useCallback(async () => {
-    const url = buildSessionDeepLink(selectedTaskId, {
-      deviceId: effectiveDeviceId ?? undefined,
-    });
-    try {
-      await navigator.clipboard.writeText(url);
-      toast.success(t('ccAgent.sidebar.deepLink.copied'));
-    } catch {
-      toast.error(t('ccAgent.sidebar.deepLink.copyFailed'));
-    }
-  }, [effectiveDeviceId, selectedTaskId, t]);
 
   const handleOpenWorkdir = useCallback(async () => {
     const dirPath = taskItem?.session.worktreePath ?? taskItem?.session.workingDir;
@@ -412,29 +372,16 @@ export function BotTaskDetailPane({
                   </button>
                 </Tip>
               </DropdownMenuTrigger>
-              <SessionTaskMenu
+              <TeammateSessionMenu
                 key={`${taskItem.session.deviceLinkDeviceId ?? ''}:${taskItem.session.id}`}
                 session={taskItem.session}
                 open={menuOpen}
-                writeBlocked={remoteWritesBlocked}
+                onCloseMenu={() => setMenuOpen(false)}
                 returnFocus={() => menuTriggerRef.current?.focus()}
-                onRename={startRename}
-                onPin={() => void handleTogglePin()}
-                onArchive={() => void handleArchive()}
-                onUnarchive={() => void handleUnarchive()}
-                onDelete={() => void handleDelete()}
-                onOpenInNewWindow={() => void openInNewWindow()}
-                move={null}
-                tags={null}
-                exportShare={null}
-                copy={() => (
-                  <DropdownMenuItem
-                    onSelect={() => void handleCopyDeepLink()}
-                    className={MENU_ITEM_CLASS}
-                  >
-                    {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
-                  </DropdownMenuItem>
-                )}
+                onStartRename={startRename}
+                fallbackAction={(_id, action) => action === 'archive'
+                  ? handleArchive()
+                  : action === 'unarchive' ? handleUnarchive() : handleDelete()}
               />
             </DropdownMenu>
           ) : null}

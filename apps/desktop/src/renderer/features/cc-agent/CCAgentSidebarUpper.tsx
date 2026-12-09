@@ -271,6 +271,7 @@ import {
   type SearchResultTaskMenuActions,
 } from './sidebar/SearchResultTaskMenu';
 import { useConversationSearchContext, useSidebarSearchSources } from './sidebar/conversationSearchContext';
+import { registerSessionMenuActions } from './sidebar/sessionMenuActionsStore';
 import {
   SidebarIconButton,
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
@@ -3330,7 +3331,8 @@ function ExpandedView({
       handleTogglePin,
       handleMoveSession,
     });
-  }, [handleActionClick, handleMoveSession, handleRename, handleTogglePin, searchTaskMenuHandlersRef]);
+    return registerSessionMenuActions(searchResultTaskMenu);
+  }, [handleActionClick, handleMoveSession, handleRename, handleTogglePin, searchResultTaskMenu, searchTaskMenuHandlersRef]);
 
   const handleConfirm = useStableCallback(async () => {
     const { sessionId, action, sharedTaskId, session: confirmSession } = confirm;
