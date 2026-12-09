@@ -26908,6 +26908,8 @@
       "only": "지금 쓸 수 있는 유일한 소스",
       "soonest": "모든 소스의 할당량을 다 썼습니다. 이 소스가 가장 먼저 회복됩니다",
       "soonestUntil": "모든 소스의 할당량을 다 썼습니다. 이 소스가 가장 먼저 회복됩니다({{reset}})",
+      "creditsFallback": "구독 한도를 모두 써서 credits로 계속해요",
+      "creditsFallbackSource": "구독 한도를 모두 써서 {{source}}의 credits로 계속해요",
       "standby": "이번에는 선택되지 않음",
       "standbyQuota": "할당량이 {{left}}% 남았고 {{reset}}에야 초기화되어 남겨 둠",
       "off": "이 라우트에서 꺼짐",

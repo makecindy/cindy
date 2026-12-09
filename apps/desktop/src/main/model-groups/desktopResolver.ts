@@ -44,6 +44,7 @@ import {
   readCachedSubscriptionPoolUsage,
   readSubscriptionPoolAccountCoolingScopes,
   readSessionBoundSubscriptionAccount,
+  readSubscriptionAccountCreditsAvailable,
   onSubscriptionAccountsChanged,
   readSubscriptionPool,
   readSubscriptionPoolScheduling,
@@ -520,6 +521,7 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
+    credits: !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, accountId),
   };
 }
 

@@ -51,6 +51,7 @@ export interface ModelGroupLocalAccountFact {
   label: string;
   running?: number;
   payAsYouGo?: boolean;
+  credits?: boolean;
 }
 
 export interface LocalPluginEngineProbeResult {
@@ -569,6 +570,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
+        ...(accountFact?.credits === true && !payAsYouGo ? { credits: true as const } : {}),
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
         ...(needsPrice
           ? { price: agentDeviceId ? remoteListedPrice(view, model) : listedPrice(view, agent, model, pricing) }

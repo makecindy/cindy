@@ -27026,6 +27026,8 @@
       "only": "Hanya ini yang bisa dipakai sekarang",
       "soonest": "Semua sumber kehabisan kuota; ini yang paling cepat pulih",
       "soonestUntil": "Semua sumber kehabisan kuota; ini yang paling cepat pulih ({{reset}})",
+      "creditsFallback": "Kuota semua langganan habis; lanjut memakai credits",
+      "creditsFallbackSource": "Kuota semua langganan habis; lanjut memakai credits {{source}}",
       "standby": "Tidak dipilih kali ini",
       "standbyQuota": "Sisa kuota {{left}}%, baru di-reset {{reset}}, jadi disimpan dulu",
       "off": "Nonaktif di mode ini",
