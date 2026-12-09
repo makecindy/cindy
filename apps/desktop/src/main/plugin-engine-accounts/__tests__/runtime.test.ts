@@ -1728,6 +1728,18 @@ it('clears plugin account capacity samples when the signed-in plan upgrades or s
     expect(recalibrated.accounts.find(account => account.id === A)?.capacity?.[0])
       .toMatchObject({ status: 'ready', fullUsd: 600 });
 
+    vi.setSystemTime(baseNow + 6_500);
+    h.status.set(A, { state: 'signed-in', identity: { email: 'user@example.com' }, plan: 'Google AI Ultra' });
+    const withoutFingerprint = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(withoutFingerprint.accounts.find(account => account.id === A)?.capacity?.[0])
+      .toMatchObject({ status: 'ready', fullUsd: 600 });
+
+    vi.setSystemTime(baseNow + 6_750);
+    h.status.set(A, { state: 'signed-in', identity: { email: 'user@example.com' }, fingerprint: 'fp-1', plan: 'Google AI Ultra' });
+    const withSameFingerprint = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(withSameFingerprint.accounts.find(account => account.id === A)?.capacity?.[0])
+      .toMatchObject({ status: 'ready', fullUsd: 600 });
+
     vi.setSystemTime(baseNow + 7_000);
     h.status.set(A, { state: 'signed-out' });
     await readPluginEnginePoolView(PROVIDER, undefined, true);

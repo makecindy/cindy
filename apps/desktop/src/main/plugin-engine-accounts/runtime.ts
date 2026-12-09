@@ -111,12 +111,17 @@ interface QuotaDispatch {
   model: string;
 }
 
+interface PluginCapacityIdentity {
+  fingerprint?: string;
+  email?: string;
+}
+
 interface StatusSnapshot {
   status: GhostHarnessAccountStatus | null;
   failed: boolean;
   confirmedPlan?: { email: string; plan: string };
   quotaLogin?: QuotaLogin;
-  lastQuotaIdentity?: string;
+  lastCapacityIdentity?: PluginCapacityIdentity;
   at: number;
   requestedAt: number;
 }
@@ -585,14 +590,13 @@ async function readStatus(
       snapshot.confirmedPlan = { email: status.identity.email, plan: status.plan };
     }
     const priorLogin = previous?.quotaLogin;
-    const priorIdentity = previous?.lastQuotaIdentity ?? priorLogin?.identity;
+    const priorCapacityIdentity = previous?.lastCapacityIdentity;
     const reportedIdentity = quotaAccountIdentity(snapshot.status);
+    const reportedCapacityIdentity = pluginCapacityIdentity(snapshot.status);
     snapshot.quotaLogin = snapshot.failed || (reportedIdentity && priorLogin?.identity === reportedIdentity)
       ? priorLogin : reportedIdentity ? { identity: reportedIdentity } : undefined;
-    snapshot.lastQuotaIdentity = reportedIdentity ?? priorIdentity;
     const identityChanged = priorLogin !== snapshot.quotaLogin;
     if (identityChanged && priorLogin) priorLogin.recent = undefined;
-    state.status.set(key, snapshot);
     const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
     const identity = displayIdentity(snapshot.status);
     const mismatch = Boolean(
@@ -600,7 +604,11 @@ async function readStatus(
       && snapshot.status?.state === 'signed-in'
       && !signedInFor(snapshot, poolAccount),
     );
-    const switchedQuotaIdentity = Boolean(priorIdentity && reportedIdentity && priorIdentity !== reportedIdentity);
+    snapshot.lastCapacityIdentity = mismatch
+      ? priorCapacityIdentity
+      : mergePluginCapacityIdentity(priorCapacityIdentity, reportedCapacityIdentity);
+    state.status.set(key, snapshot);
+    const switchedQuotaIdentity = isDifferentPluginCapacityAccount(priorCapacityIdentity, reportedCapacityIdentity);
     const switchedPersistedIdentity = Boolean(
       !poolAccount?.reloginIdentity
       && poolAccount?.lastConfirmedIdentity
@@ -779,6 +787,34 @@ function quotaAccountIdentity(status: GhostHarnessAccountStatus | null): string 
   if (status?.state !== 'signed-in') return null;
   const email = status.identity?.email?.trim().toLowerCase();
   return status.fingerprint ? `fp:${status.fingerprint}` : email ? `email:${email}` : null;
+}
+
+function pluginCapacityIdentity(status: GhostHarnessAccountStatus | null): PluginCapacityIdentity | undefined {
+  if (status?.state !== 'signed-in') return undefined;
+  const fingerprint = status.fingerprint?.trim() || undefined;
+  const email = status.identity?.email?.trim().toLowerCase() || undefined;
+  return fingerprint || email ? { ...(fingerprint ? { fingerprint } : {}), ...(email ? { email } : {}) } : undefined;
+}
+
+function isDifferentPluginCapacityAccount(
+  previous: PluginCapacityIdentity | undefined,
+  current: PluginCapacityIdentity | undefined,
+): boolean {
+  if (!previous || !current) return false;
+  if (previous.fingerprint && current.fingerprint) return previous.fingerprint !== current.fingerprint;
+  if (previous.email && current.email) return previous.email !== current.email;
+  return false;
+}
+
+function mergePluginCapacityIdentity(
+  previous: PluginCapacityIdentity | undefined,
+  current: PluginCapacityIdentity | undefined,
+): PluginCapacityIdentity | undefined {
+  if (!current) return previous;
+  if (!previous || isDifferentPluginCapacityAccount(previous, current)) return current;
+  const fingerprint = current.fingerprint ?? previous.fingerprint;
+  const email = current.email ?? previous.email;
+  return { ...(fingerprint ? { fingerprint } : {}), ...(email ? { email } : {}) };
 }
 
 function planForCapacity(
