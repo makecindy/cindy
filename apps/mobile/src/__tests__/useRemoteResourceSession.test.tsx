@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commandNeedsRemoteSession, parseMobileLocalSystemCommand } from '@/session/systemCard';
 import { parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
+import { hasUncreatedHostSession } from '@/session/durableOutbox';
 
 const h = vi.hoisted(() => ({
   get: vi.fn(),
@@ -265,8 +266,9 @@ it('drops a late response when switching companions and fences a disconnected/re
   await render(true); expect(result.ready).toBe(false);
 });
 
-it.each([false, true].flatMap(ready => [undefined, 'running', 'create-failed'].map(status => ({ ready, status }))))(
-  'keeps composing for dispatch readiness=$ready except during failed creation handoff ($status)', ({ ready, status }) => {
+it.each([false, true].flatMap(ready => [false, true].flatMap(cancelling =>
+  [undefined, 'running', 'create-failed'].map(status => ({ ready, status, cancelling })))))(
+  'keeps composing for dispatch readiness=$ready except during failed creation handoff ($status, cancelling=$cancelling)', ({ ready, status, cancelling }) => {
   const expressions = new Map<string, string>();
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && node.initializer) expressions.set(node.name.getText(screen), node.initializer.getText(screen));
@@ -275,15 +277,74 @@ it.each([false, true].flatMap(ready => [undefined, 'running', 'create-failed'].m
   visit(screen);
   const names = ['canUseComposer', 'remoteRealtimeControlsUnavailable', 'outboxConnectionState'];
   const code = names.map(name => `const ${name} = ${expressions.get(name)};`).join('\n');
-  const gates = new Function('ready', 'creationTask', `
+  const gates = new Function('ready', 'creationTask', 'cancellingCreation', `
     const companionEntry = { ready, canCompose: true }, sessionOperationLayout = { canUseComposer: true }, sessionResourceCards = { blocked: false };
     const status = 'online', targetAvailableForDispatch = true, isDeviceUnresponsive = false, outboxRecoverySyncHeld = false, loading = false;
     ${code}
     return { canUseComposer, remoteRealtimeControlsUnavailable, outboxConnectionState };
-  `)(ready, status ? { status } : undefined);
-  expect(gates.canUseComposer).toBe(status !== 'create-failed');
+  `)(ready, status ? { status } : undefined, cancelling);
+  expect(gates.canUseComposer).toBe(!cancelling && status !== 'create-failed');
   expect(gates.remoteRealtimeControlsUnavailable).toBe(!ready);
   expect(gates.outboxConnectionState.autoRecoveringError).toBe(!ready);
+});
+
+it.each(['confirming', 'failed'])('keeps new input untouched when send races a restored %s cancellation', async state => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const setSending = vi.fn();
+  const acquireSessionMessageWork = vi.fn(() => { throw new Error('send-handoff-started'); });
+  const record = { deviceId: 'host', item: { sessionId: 'task' }, state, cancelRequested: true, creation: {} };
+  let records = [record];
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  await expect(send({ independentText: 'Keep this input' })).resolves.toBeUndefined();
+  expect(setSending).not.toHaveBeenCalled();
+  expect(acquireSessionMessageWork).not.toHaveBeenCalled();
+  records = [{ ...record, deviceId: 'another-host' }];
+  await expect(send({ independentText: 'Allowed input' })).rejects.toThrow('send-handoff-started');
+  expect(acquireSessionMessageWork).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the composer document when cancellation begins during the native input flush', async () => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  let finishFlush!: (document: object) => void;
+  const input = { flushDocument: vi.fn(() => new Promise<object>(resolve => { finishFlush = resolve; })) };
+  let records: object[] = [];
+  const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn();
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
+    getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => handoff,
+    composerInputRef: { current: input }, queueEditingRef: { current: null },
+    outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  const sending = send();
+  expect(input.flushDocument).toHaveBeenCalledOnce();
+  records = [{ deviceId: 'host', item: { sessionId: 'task' }, state: 'confirming', cancelRequested: true, creation: {} }];
+  finishFlush({ version: 1, nodes: [{ type: 'text', text: 'Keep this input' }] });
+  await expect(sending).resolves.toBeUndefined();
+  expect(release).toHaveBeenCalledOnce();
+  expect(setSending).toHaveBeenLastCalledWith(false);
+  expect(scope.sendInFlightRef.current).toBe(false);
 });
 
 it('closes controls immediately on a resource push, keeps the title, and coalesces revalidation', async () => {
