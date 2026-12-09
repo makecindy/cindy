@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { __testing, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import {
   createOrcaMemberCreationQueue,
@@ -57,6 +58,7 @@ function gatedWrite() {
 
 afterEach(() => {
   __testing.reset();
+  revokedDevicesStore.clearAll();
   vi.unstubAllGlobals();
 });
 
@@ -167,9 +169,8 @@ describe('Orca member creation queue', () => {
     const queue = createOrcaMemberCreationQueue({
       leadSessionId,
       members: members(undefined, 'office'),
-      readActiveTeamState: async id => id === leadSessionId
-        ? state({ teamId: null })
-        : state({ workers: [observed] }),
+      readActiveTeamState: async () => state({ teamId: null }),
+      readRoster: async id => id === actualLead ? state({ workers: [observed] }) : null,
       enableFirst,
       append,
     });
@@ -256,6 +257,7 @@ describe('Orca member creation queue', () => {
       leadSessionId,
       members: members('a', 'a'),
       readActiveTeamState: async () => current,
+      readRoster: async () => current,
       append,
     });
     await queue.start();
@@ -300,6 +302,7 @@ describe('Orca member creation queue', () => {
       leadSessionId,
       members: members('a', 'a', 'a', 'b', 'b', 'b'),
       readActiveTeamState: async () => state(),
+      readRoster: async () => state(),
       append,
     });
     const finished = await queue.start();
@@ -326,7 +329,10 @@ describe('Orca member creation queue', () => {
   it('stops all unsent members across computers if access to their remote Lead is revoked', async () => {
     const failure: OrcaMemberCreationResult = {
       status: 'uncertain', leadSessionId,
-      error: { code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_ACCESS_REVOKED', cause: new Error('Lead access revoked') },
+      error: {
+        code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_ACCESS_REVOKED',
+        cause: new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked by target device'),
+      },
     };
     const append = writes().mockResolvedValueOnce(failure);
     const queue = createOrcaMemberCreationQueue({
@@ -342,6 +348,62 @@ describe('Orca member creation queue', () => {
     expect(finished.members.map(member => member.progress)).toEqual([
       failure, { status: 'not-started', reason: 'device-unavailable' }, { status: 'not-started', reason: 'device-unavailable' },
     ]);
+  });
+
+  it('continues ordinary members on the same execution computer when only a model computer revokes access', async () => {
+    const planned = members('execution-computer', 'execution-computer', 'execution-computer');
+    planned[0].form = { ...planned[0].form, agentDeviceId: 'model-computer' };
+    const failure: OrcaMemberCreationResult = {
+      status: 'uncertain', leadSessionId,
+      error: {
+        code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_ACCESS_REVOKED',
+        cause: new Error('[DEVICE_LINK_ACCESS_REVOKED] The model computer has revoked access from the task computer.'),
+      },
+    };
+    const append = writes().mockResolvedValueOnce(failure);
+    const queue = createOrcaMemberCreationQueue({
+      expectedTeamId: 'team-1',
+      leadSessionId,
+      leadDeviceId: 'remote-lead',
+      members: planned,
+      readActiveTeamState: async () => state(),
+      readRoster: async () => state(),
+      append,
+    });
+
+    const finished = await queue.start();
+    expect(finished.members.map(member => member.progress.status)).toEqual(['uncertain', 'created', 'created']);
+    expect(append.mock.calls.map(([request]) => request.label)).toEqual(['tester', 'tester-2', 'tester-3']);
+  });
+
+  it('checks cached model access at the actual write boundary', async () => {
+    const planned = members('execution-computer', 'execution-computer');
+    planned[0].form = { ...planned[0].form, agentDeviceId: 'model-computer' };
+    const pending = Promise.withResolvers<Request>();
+    const preflight = Promise.withResolvers<void>();
+    const append = writes().mockImplementationOnce(async request => {
+      pending.resolve(request);
+      await preflight.promise;
+      return request.shouldProceed()
+        ? created(request.label)
+        : { status: 'not-created', leadSessionId, error: { code: 'CANCELLED', cause: new Error('stopped before write') } };
+    });
+    const queue = createOrcaMemberCreationQueue({
+      expectedTeamId: 'team-1',
+      leadSessionId,
+      leadDeviceId: 'remote-lead',
+      members: planned,
+      readActiveTeamState: async () => state(),
+      append,
+    });
+
+    const running = queue.start();
+    await pending.promise;
+    revokedDevicesStore.markRevoked('model-computer');
+    preflight.resolve();
+    const finished = await running;
+    expect(finished.members[0].progress).toEqual({ status: 'not-started', reason: 'device-unavailable' });
+    expect(finished.members[1].progress).toEqual(created('tester-2'));
   });
 
   it('checks the team captured by an append queue on the first roster read', async () => {
@@ -413,7 +475,7 @@ describe('Orca member creation queue', () => {
     expect(append).toHaveBeenCalledTimes(1);
   });
 
-  it('sends no create request when switching accounts while the production append preflight is pending', async () => {
+  it.each(['success', 'timeout'] as const)('sends no create after an account switch when append preflight returns %s', async (outcome) => {
     setDataOwnerGeneration('owner-a');
     const started = Promise.withResolvers<void>();
     const capabilities = Promise.withResolvers<{ supportsOrcaWorkerProject: boolean }>();
@@ -435,7 +497,8 @@ describe('Orca member creation queue', () => {
     const running = queue.start();
     await started.promise;
     setDataOwnerGeneration('owner-b');
-    capabilities.resolve({ supportsOrcaWorkerProject: true });
+    if (outcome === 'success') capabilities.resolve({ supportsOrcaWorkerProject: true });
+    else capabilities.reject(new Error('[DEVICE_LINK_TIMEOUT] capability check timed out'));
 
     const finished = await running;
     expect(invoke).toHaveBeenCalledExactlyOnceWith('remote-lead', 'maker:get-capabilities', ['claude-code']);
@@ -451,15 +514,15 @@ describe('Orca member creation queue', () => {
     const append = writes().mockResolvedValue(uncertain);
     const refreshStarted = Promise.withResolvers<void>();
     const refreshReceipt = Promise.withResolvers<OrcaActiveTeamCreationState>();
-    const readActiveTeamState = vi.fn()
-      .mockResolvedValueOnce(state())
+    const readActiveTeamState = vi.fn(async () => state());
+    const readRoster = vi.fn()
       .mockImplementationOnce(() => {
         refreshStarted.resolve();
         return refreshReceipt.promise;
       })
       .mockResolvedValueOnce(state());
     const queue = createOrcaMemberCreationQueue({
-      expectedTeamId: 'team-1', leadSessionId, members: members(undefined, undefined), readActiveTeamState, append,
+      expectedTeamId: 'team-1', leadSessionId, members: members(undefined, undefined), readActiveTeamState, readRoster, append,
     });
     const running = queue.start();
     await refreshStarted.promise;
@@ -468,14 +531,16 @@ describe('Orca member creation queue', () => {
     refreshReceipt.resolve(state({ workers: observed }));
 
     const finished = await running;
-    expect(readActiveTeamState).toHaveBeenCalledTimes(2);
+    expect(readActiveTeamState).toHaveBeenCalledTimes(1);
+    expect(readRoster).toHaveBeenCalledTimes(1);
     expect(finished.reconciliation).toEqual([
       { memberId: 'row-1', worker: observed[0] }, { memberId: 'row-2', worker: observed[1] },
     ]);
     await expect(manual).resolves.toEqual(finished.reconciliation);
     expect(finished.members.map(member => member.progress)).toEqual([uncertain, uncertain]);
     await expect(queue.reconcileUncertain()).resolves.toEqual([]);
-    expect(readActiveTeamState).toHaveBeenCalledTimes(3);
+    expect(readActiveTeamState).toHaveBeenCalledTimes(1);
+    expect(readRoster).toHaveBeenCalledTimes(2);
     expect(append).toHaveBeenCalledTimes(2);
   });
 });

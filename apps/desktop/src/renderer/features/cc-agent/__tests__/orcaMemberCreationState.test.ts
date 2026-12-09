@@ -7,15 +7,17 @@ import { readOrcaActiveTeamCreationState } from '../orcaMemberCreationState';
 const leadSessionId = 'lead-1';
 const active = { id: 'team-active', leadSessionId, status: 'active' };
 const finished = { id: 'team-history', leadSessionId, status: 'completed' };
+const activeWorker = {
+  id: 'worker-server-id',
+  sessionId: 'worker-session',
+  leadSessionId,
+  teamId: active.id,
+  label: 'tester',
+  status: 'idle',
+};
 
 function stubIpc() {
-  const listWorkersByLead = vi.fn().mockResolvedValue([{
-    id: 'worker-server-id',
-    sessionId: 'worker-session',
-    teamId: active.id,
-    label: 'tester',
-    status: 'idle',
-  }]);
+  const listWorkersByLead = vi.fn().mockResolvedValue([activeWorker]);
   const getCollaborationSettings = vi.fn().mockResolvedValue({ workerHardLimit: 1 });
   const getByLeadSession = vi.fn().mockResolvedValue(finished);
   const getByWorkerSession = vi.fn().mockResolvedValue(active);
@@ -67,17 +69,47 @@ describe('reading the current Lead state for Orca creation', () => {
     expect(append).not.toHaveBeenCalled();
     expect(ipc.listWorkersByLead).toHaveBeenCalledExactlyOnceWith(leadSessionId);
     expect(ipc.getCollaborationSettings).toHaveBeenCalledTimes(1);
-    expect(ipc.getByWorkerSession).toHaveBeenCalledExactlyOnceWith('worker-session');
+    expect(ipc.getByWorkerSession).not.toHaveBeenCalled();
     expect(ipc.getByLeadSession).not.toHaveBeenCalled();
   });
 
-  it.each(['roster', 'settings', 'team'] as const)('rejects unconfirmed %s data instead of guessing capacity or identity', async (part) => {
+  it.each(['roster', 'settings', 'team', 'lead'] as const)('rejects unconfirmed %s data instead of guessing capacity or identity', async (part) => {
     const ipc = stubIpc();
     if (part === 'roster') ipc.listWorkersByLead.mockRejectedValueOnce(new Error('offline'));
     if (part === 'settings') ipc.getCollaborationSettings.mockResolvedValueOnce({ workerSoftLimit: 5 });
-    if (part === 'team') ipc.getByWorkerSession.mockResolvedValueOnce({ ...active, id: 'replacement-team' });
+    if (part === 'team') ipc.listWorkersByLead.mockResolvedValueOnce([activeWorker, { ...activeWorker, id: 'another-worker', teamId: 'replacement-team' }]);
+    if (part === 'lead') ipc.listWorkersByLead.mockResolvedValueOnce([{ ...activeWorker, leadSessionId: 'another-lead' }]);
 
     await expect(readState()).resolves.toBeNull();
+  });
+
+  it('automatically reconciles an uncertain append from the roster without reading settings or team records again', async () => {
+    const ipc = stubIpc();
+    ipc.getCollaborationSettings.mockResolvedValueOnce({ workerHardLimit: 2 }).mockRejectedValue(new Error('settings offline'));
+    ipc.listWorkersByLead.mockResolvedValueOnce([activeWorker]).mockResolvedValueOnce([
+      activeWorker,
+      { ...activeWorker, id: 'candidate-worker', sessionId: 'candidate-session', label: 'tester-2' },
+    ]);
+    const append = vi.fn().mockResolvedValue({
+      status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('reply lost') },
+    });
+    const queue = createOrcaMemberCreationQueue({
+      expectedTeamId: active.id,
+      leadSessionId,
+      members: [{ id: 'row-1', form: { role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '' } }],
+      append,
+    });
+    const pending = queue.start();
+    await vi.runAllTimersAsync();
+
+    const result = await pending;
+    expect(result.members[0].progress).toMatchObject({ status: 'uncertain' });
+    expect(result.reconciliation).toMatchObject([{ memberId: 'row-1', worker: { workerId: 'candidate-worker' } }]);
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(ipc.listWorkersByLead).toHaveBeenCalledTimes(2);
+    expect(ipc.getCollaborationSettings).toHaveBeenCalledTimes(1);
+    expect(ipc.getByWorkerSession).not.toHaveBeenCalled();
+    expect(ipc.getByLeadSession).not.toHaveBeenCalled();
   });
 
   it('does not read the local roster when the queue was bound to a different computer', async () => {

@@ -2,41 +2,78 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { getSessionFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
 
-import { refreshWorkerCreationState, type WorkerInfo } from './hooks/workerProjectionStore';
+import { refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from './hooks/workerProjectionStore';
 
 export type OrcaCreationRosterWorker = Pick<WorkerInfo, 'workerId' | 'sessionId' | 'label' | 'status'>;
 
-export interface OrcaActiveTeamCreationState {
+export interface OrcaActiveTeamRoster {
   teamId: string | null;
-  hardLimit: number;
   workers: readonly OrcaCreationRosterWorker[];
+}
+
+export interface OrcaActiveTeamCreationState extends OrcaActiveTeamRoster {
+  hardLimit: number;
+}
+
+function readRoute(leadSessionId: string, expectedDeviceId: string | null | undefined) {
+  const owner = getDataOwnerGeneration();
+  const deviceId = getStickySessionDeviceId(leadSessionId);
+  if (expectedDeviceId !== undefined && (deviceId ?? null) !== expectedDeviceId) return null;
+  return {
+    deviceId,
+    isCurrent: () => isDataOwnerGenerationCurrent(owner) && getStickySessionDeviceId(leadSessionId) === deviceId,
+  };
+}
+
+function rosterTeamId(leadSessionId: string, workers: readonly WorkerInfo[]): string | null {
+  const teamId = workers[0]?.teamId;
+  return teamId && workers.every(worker => worker.teamId === teamId && worker.leadSessionId === leadSessionId)
+    ? teamId
+    : null;
+}
+
+export async function readOrcaCreationRoster(
+  leadSessionId: string,
+  expectedDeviceId?: string | null,
+): Promise<OrcaActiveTeamRoster | null> {
+  const route = readRoute(leadSessionId, expectedDeviceId);
+  if (!route) return null;
+  try {
+    const refresh = await revalidateWorkersProjection(leadSessionId);
+    if (!route.isCurrent() || refresh.status !== 'applied') return null;
+    const { workers } = refresh;
+    const teamId = rosterTeamId(leadSessionId, workers);
+    if (workers.length > 0 && teamId === null) return null;
+    return { teamId, workers };
+  } catch {
+    return null;
+  }
 }
 
 export async function readOrcaActiveTeamCreationState(
   leadSessionId: string,
   expectedDeviceId?: string | null,
 ): Promise<OrcaActiveTeamCreationState | null> {
-  const owner = getDataOwnerGeneration();
-  const deviceId = getStickySessionDeviceId(leadSessionId);
-  if (expectedDeviceId !== undefined && (deviceId ?? null) !== expectedDeviceId) return null;
-  const isCurrent = () => isDataOwnerGenerationCurrent(owner) && getStickySessionDeviceId(leadSessionId) === deviceId;
+  const route = readRoute(leadSessionId, expectedDeviceId);
+  if (!route) return null;
+  const { deviceId, isCurrent } = route;
   try {
     const refresh = await refreshWorkerCreationState(leadSessionId);
     if (!isCurrent() || refresh.status !== 'applied' || refresh.hardLimit === null) return null;
 
     const { workers, hardLimit } = refresh;
-    const first = workers[0];
+    if (workers.length > 0) {
+      const teamId = rosterTeamId(leadSessionId, workers);
+      return teamId === null ? null : { teamId, hardLimit, workers };
+    }
+
     const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : window.electronAPI.localDb.orcaWorkflows;
-    const team = first
-      ? await workflows.getByWorkerSession(first.sessionId)
-      : await workflows.getByLeadSession(leadSessionId);
+    const team = await workflows.getByLeadSession(leadSessionId);
     if (!isCurrent() || (team && team.leadSessionId !== leadSessionId)) return null;
 
     if (team?.status === 'active') {
-      if (!team.id || workers.some(worker => worker.teamId !== team.id)) return null;
-      return { teamId: team.id, hardLimit, workers };
+      return team.id ? { teamId: team.id, hardLimit, workers } : null;
     }
-    if (first) return null;
     if (team) {
       const lead = await getSessionFor(leadSessionId);
       if (!isCurrent() || lead.id !== leadSessionId || lead.status !== 'active' || lead.orcaRole === 'lead') return null;

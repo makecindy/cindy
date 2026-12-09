@@ -1,12 +1,16 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { extractIpcError } from '@/utils/ipcError';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 
 import type { CreateWorkerForm } from './CreateWorkerPopover';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import {
   readOrcaActiveTeamCreationState,
+  readOrcaCreationRoster,
   type OrcaActiveTeamCreationState,
+  type OrcaActiveTeamRoster,
   type OrcaCreationRosterWorker,
 } from './orcaMemberCreationState';
 import { createWorkerLabel } from './workerLabel';
@@ -58,6 +62,7 @@ export type OrcaMemberCreationQueueInput = {
   leadDeviceId?: string;
   members: readonly OrcaQueuedMember[];
   readActiveTeamState?: (leadSessionId: string) => Promise<OrcaActiveTeamCreationState | null>;
+  readRoster?: (leadSessionId: string) => Promise<OrcaActiveTeamRoster | null>;
   append: RequestMember;
 } & ({ enableFirst: RequestMember; expectedTeamId?: never } | { enableFirst?: never; expectedTeamId: string });
 
@@ -68,6 +73,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
   const executionDevice = (index: number) => members[index].form.executionDeviceId ?? leadDeviceId;
   const listeners = new Set<() => void>();
   const observedWorkerIds = new Set<string>();
+  const blockedDevices = new Set<string>();
   let snapshot: OrcaMemberCreationQueueSnapshot = {
     status: 'idle',
     leadSessionId: input.leadSessionId,
@@ -107,7 +113,16 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
 
   function canSend() {
     if (!isDataOwnerGenerationCurrent(owner)) stop('owner-changed');
+    if (leadDeviceId && revokedDevicesStore.has(leadDeviceId)) stop('device-unavailable');
     return stopReason === null;
+  }
+
+  function memberBlockReason(index: number): StopReason | null {
+    if (!canSend()) return stopReason ?? 'stopped';
+    const devices = [executionDevice(index), members[index].form.agentDeviceId];
+    return devices.some(device => device && (blockedDevices.has(device) || revokedDevicesStore.has(device)))
+      ? 'device-unavailable'
+      : null;
   }
 
   async function readState(leadSessionId: string) {
@@ -147,27 +162,39 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
 
   async function send(index: number, leadSessionId: string, request: RequestMember) {
     const member = snapshot.members[index];
-    if (member.progress.status !== 'pending' || member.label === null || !canSend()) return null;
+    if (member.progress.status !== 'pending' || member.label === null) return null;
+    const blocked = memberBlockReason(index);
+    if (blocked) {
+      updateMember(index, { progress: { status: 'not-started', reason: blocked } });
+      return null;
+    }
     updateMember(index, { progress: { status: 'creating' } });
-    if (!canSend()) {
-      updateMember(index, { progress: { status: 'not-started', reason: stopReason ?? 'stopped' } });
+    const beforeRequest = memberBlockReason(index);
+    if (beforeRequest) {
+      updateMember(index, { progress: { status: 'not-started', reason: beforeRequest } });
       return null;
     }
 
     let result: OrcaMemberCreationResult;
     try {
-      result = await request({ leadSessionId, form: members[index].form, label: member.label, shouldProceed: canSend });
+      result = await request({
+        leadSessionId, form: members[index].form, label: member.label,
+        shouldProceed: () => memberBlockReason(index) === null,
+      });
     } catch (cause) {
       result = { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause } };
     }
-    if (result.status === 'not-created' && result.error.code === 'CANCELLED') {
-      canSend();
-      updateMember(index, { progress: { status: 'not-started', reason: stopReason ?? 'stopped' } });
-      return null;
-    }
     if (!isDataOwnerGenerationCurrent(owner)) {
       stop('owner-changed');
+      if (result.status === 'not-created') {
+        updateMember(index, { progress: { status: 'not-started', reason: 'owner-changed' } });
+        return null;
+      }
       result = { status: 'uncertain', leadSessionId: null, error: { code: 'OTHER', cause: new Error('Orca creation account changed') } };
+    }
+    if (result.status === 'not-created' && result.error.code === 'CANCELLED') {
+      updateMember(index, { progress: { status: 'not-started', reason: memberBlockReason(index) ?? 'stopped' } });
+      return null;
     }
     updateMember(index, { label: result.status === 'created' ? result.label : member.label, progress: result });
     return result;
@@ -221,17 +248,21 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
           if (result?.status !== 'not-created' && result?.status !== 'uncertain') return;
           if (result.error.code === 'WORKER_LIMIT_HARD_EXCEEDED') skipPending('capacity');
           if (result.error.code === 'NOT_FOUND') stop('team-changed');
-          const { ipcCode } = result.error;
+          const { ipcCode, cause } = result.error;
           if (ipcCode !== 'DEVICE_LINK_CONTROL_DISABLED' && ipcCode !== 'DEVICE_LINK_REMOTE_DISABLED'
               && ipcCode !== 'DEVICE_LINK_ACCESS_REVOKED') return;
-          if (leadDeviceId) {
+          const ipcError = extractIpcError(cause) ?? (cause instanceof Error ? extractIpcError(cause.cause) : null);
+          const leadAccessChanged = ipcCode !== 'DEVICE_LINK_ACCESS_REVOKED'
+            || ipcError?.message === 'access revoked by target device';
+          if (leadDeviceId && (leadAccessChanged || revokedDevicesStore.has(leadDeviceId))) {
             stop('device-unavailable');
             return;
           }
           const affectedDevice = ipcCode === 'DEVICE_LINK_ACCESS_REVOKED'
-            ? members[i].form.agentDeviceId ?? device
+            ? members[i].form.agentDeviceId ?? (leadDeviceId ? undefined : device)
             : device;
           if (affectedDevice) {
+            blockedDevices.add(affectedDevice);
             skipPending('device-unavailable', j =>
               executionDevice(j) === affectedDevice || members[j].form.agentDeviceId === affectedDevice);
           }
@@ -274,7 +305,11 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
 
     if (enableFirst) {
       const first = await send(0, leadSessionId, enableFirst);
-      if (!first || !canSend()) return;
+      if (!canSend()) return;
+      if (!first) {
+        skipPending('first-member-failed');
+        return;
+      }
       if (first.status !== 'created') {
         publish({ leadSessionId: first.leadSessionId });
         skipPending(first.status === 'uncertain' ? 'first-member-uncertain' : 'first-member-failed');
@@ -299,6 +334,16 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     await appendPending(snapshot.leadSessionId ?? leadSessionId, state);
   }
 
+  async function readRoster(leadSessionId: string) {
+    try {
+      return input.readRoster
+        ? await input.readRoster(leadSessionId)
+        : await readOrcaCreationRoster(leadSessionId, leadDeviceId ?? null);
+    } catch {
+      return null;
+    }
+  }
+
   function reconcileUncertain(): Promise<readonly OrcaReconciliationMatch[] | null> {
     const leadSessionId = snapshot.leadSessionId;
     if (leadSessionId === null || !isDataOwnerGenerationCurrent(owner)) return Promise.resolve(null);
@@ -311,15 +356,16 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
         : inFlight.promise.then(reconcileUncertain);
     }
 
-    const promise = readState(leadSessionId).then((state) => {
+    const promise = readRoster(leadSessionId).then((state) => {
       reconciliation = null;
       if (!isDataOwnerGenerationCurrent(owner)) return null;
-      const matches = state?.teamId && (!teamId || state.teamId === teamId)
+      const matches = state && (state.workers.length === 0 || (state.teamId && (!teamId || state.teamId === teamId)))
         ? uncertain.flatMap((member) => {
             const worker = state.workers.find(candidate => candidate.label === member.label);
             return worker ? [{ memberId: member.id, worker }] : [];
           })
         : null;
+      if (matches && state) for (const worker of state.workers) observedWorkerIds.add(worker.workerId);
       publish({ reconciliation: matches });
       return matches;
     });
@@ -332,6 +378,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     active = Promise.resolve().then(async () => {
       try {
         if (canSend()) {
+          blockedDevices.clear();
           prepare?.();
           await runPending();
         }
