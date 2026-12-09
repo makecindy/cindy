@@ -4961,9 +4961,11 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       error.code === 'CREDENTIAL_STORE_UNAVAILABLE' &&
       hasCredentials;
     if (!backendUnavailable && hasCredentials) {
-      if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch)
+      if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null)
         return snapshotAuthState();
-      const recovery = startColdStartRecoveryTask(() => runColdStartCredentialReconcileFlow());
+      const recovery =
+        coldStartAuthInFlight ??
+        startColdStartRecoveryTask(() => runColdStartCredentialReconcileFlow());
       return awaitColdStartCompletion(recovery);
     }
     return finishColdStartSignedOut(
@@ -5066,7 +5068,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     return finishColdStartSignedOut('cold-start-no-persisted-session');
   }
   const storedToken = persistedSession.refreshToken;
-  if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch)
+  if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null)
     return snapshotAuthState();
 
   const coldStartCompletion =

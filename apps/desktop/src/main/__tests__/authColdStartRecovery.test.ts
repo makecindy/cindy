@@ -935,6 +935,37 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.deps.onStartupFallback).not.toHaveBeenCalled();
   });
 
+  it('reuses a single credential-reconciliation recovery task across concurrent initialize calls', async () => {
+    const h = setup();
+    let rejectFirst!: (error: Error) => void;
+    let rejectSecond!: (error: Error) => void;
+    h.deps.reconcileDesktopActiveAuthSession
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectSecond = reject; }))
+      .mockResolvedValue(h.saved.session);
+    h.request.mockResolvedValue(h.ok);
+
+    const first = h.start();
+    const second = h.start();
+    rejectFirst(new Error('lock busy'));
+    rejectSecond(new Error('lock busy'));
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(first).resolves.toMatchObject({
+      isAuthenticated: true,
+      recoveringSession: false,
+      user: { id: 'original' },
+    });
+    await expect(second).resolves.toMatchObject({
+      isAuthenticated: true,
+      recoveringSession: false,
+      user: { id: 'original' },
+    });
+    expect(h.deps.watchNetworkChanges).toHaveBeenCalledTimes(1);
+    expect(h.request).toHaveBeenCalledTimes(1);
+    expect(h.isNetworkWatchActive()).toBe(false);
+  });
+
   it('keeps recoveringSession across timeout when credential reconciliation stays temporarily locked, then recovers', async () => {
     const h = setup();
     h.deps.reconcileDesktopActiveAuthSession.mockRejectedValue(new Error('lock busy'));
