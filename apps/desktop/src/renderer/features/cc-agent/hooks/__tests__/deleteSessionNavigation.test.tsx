@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createMemoryRouter, Outlet, RouterProvider, useLocation } from 'react-router-dom';
+import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MenuButton } from '@/components/title-bar/MenuButton';
 import { useSessionLifecycleActions } from '../useSessionLifecycleActions';
 import { CCAgentIndexRedirect } from '../../CCAgentIndexRedirect';
-import { useClearSessionRouteIntent, useDeletedSessionExit } from '../../lib/sessionRemovalNavigation';
-import { callbacksFromSessionModule } from '../../__tests__/loadSidebarCallback';
+import { useDeletedSessionExit } from '../../lib/sessionRemovalNavigation';
+import { FinishRouteIntent } from '../../__tests__/FinishRouteIntent';
 import { setStatus } from '@/lib/sessionService';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -41,19 +41,6 @@ function DeleteTask({ id, redirect }: { id: string; redirect: string }) {
   return <button onClick={() => void runSessionAction(id, 'delete', {
     activeSessionId: id, statusWriteTarget: { kind: 'local' }, deleteRedirectRoute: redirect,
   })}>Delete task</button>;
-}
-
-const sessionCallback = callbacksFromSessionModule('CCAgentSessionView.tsx');
-
-function FinishRouteIntent({ worker = false }: { worker?: boolean }) {
-  const location = useLocation();
-  const clearRouteIntent = useClearSessionRouteIntent();
-  const finish = () => worker
-    ? sessionCallback('clearConsumedIntent', {
-        location, clearRouteIntent, routeWorkerHint: { hasWorkerParam: true }, workerSearchJump: true,
-      })()
-    : sessionCallback('clearSearchJumpState', { location, clearRouteIntent, searchJumpProp: undefined })();
-  return <button onClick={finish}>Finish jump</button>;
 }
 
 it.each([

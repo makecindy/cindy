@@ -19,6 +19,7 @@ import {
 import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { CCAgentIndexRedirect } from '@/features/cc-agent/CCAgentIndexRedirect';
+import { FinishRouteIntent } from '@/features/cc-agent/__tests__/FinishRouteIntent';
 import { loadSidebarCallback } from '@/features/cc-agent/__tests__/loadSidebarCallback';
 import { clearLastView, saveLastChatView } from '@/features/cc-agent/lib/lastViewStore';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
@@ -90,6 +91,7 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
 
   it.each([
     ['deleted', '/cc-agent/neighbor'],
+    ['search jump then deletion', '/cc-agent/neighbor'],
     ['deleted then Settings', '/settings'],
     ['device removed', '/cc-agent/first'],
     ['absent from snapshot', '/cc-agent/first'],
@@ -97,6 +99,9 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
     const device = 'fixture-device';
     const order = ['first', 'active', 'other', 'neighbor'];
     const otherDevice = 'second-fixture-device';
+    const searchJump = event === 'search jump then deletion'
+      ? { kind: 'conversation-search', sessionId: 'active', messageId: 'hit', messageClientId: 'client-hit' }
+      : undefined;
     remoteProjectsStore.setDeviceSessions(device, 'Fixture A', [makeSession('active')]);
     remoteProjectsStore.setDeviceSessions(otherDevice, 'Fixture B', [makeSession('other')]);
     const selected = [...remoteProjectsStore.getDeviceSessions(device), ...remoteProjectsStore.getDeviceSessions(otherDevice)];
@@ -135,6 +140,7 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
       });
       return <>
         {order.map(id => <span key={id} data-sidebar-session-row="true" data-session-id={id} />)}
+        {searchJump && <FinishRouteIntent />}
         <button onClick={() => void run().then(done)}>Delete selected</button>
       </>;
     }
@@ -143,13 +149,22 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
       { path: '/cc-agent', element: <CCAgentIndexRedirect /> },
       { path: '/cc-agent/:id', element: <p>Surviving task</p> },
       { path: '/settings', element: <h1>Settings</h1> },
-    ], { initialEntries: ['/cc-agent/active'] });
+    ], { initialEntries: [{ pathname: '/cc-agent/active', state: searchJump && { searchJump } }] });
     try {
       render(<RouterProvider router={router} />);
-      await userEvent.setup().click(screen.getByRole('button', { name: 'Delete selected' }));
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('button', { name: 'Delete selected' }));
       const firstWrite = [device, 'local-db:sessions:patch-meta', ['active', { status: 'deleted' }]];
       const secondWrite = [otherDevice, 'local-db:sessions:patch-meta', ['other', { status: 'deleted' }]];
       expect(invoke.mock.calls).toEqual([firstWrite]);
+      if (searchJump) {
+        const { key } = router.state.location;
+        await user.click(screen.getByRole('button', { name: 'Finish jump' }));
+        expect(router.state.location.pathname).toBe('/cc-agent/active');
+        expect(router.state.location.state.searchJump).toBeUndefined();
+        expect(router.state.location.key).not.toBe(key);
+        expect(done).not.toHaveBeenCalled();
+      }
       act(() => {
         if (event === 'device removed') remoteProjectsStore.removeDevice(device);
         else if (event === 'absent from snapshot') remoteProjectsStore.setDeviceSessions(device, 'Fixture A', []);
