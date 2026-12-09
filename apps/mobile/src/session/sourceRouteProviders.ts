@@ -15,8 +15,8 @@ const BRAND_FALLBACK_NAME = new Map<string, string>(
   CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
 );
 
-function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name'>, logoKind?: string | null): string {
-  if (!route.id.startsWith('auto:')) return route.name;
+function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name' | 'customName'>, logoKind?: string | null): string {
+  if (route.customName || !route.id.startsWith('auto:')) return route.name;
   const fallback = (logoKind && BRAND_FALLBACK_NAME.get(logoKind)) || route.name;
   const cleaned = scrubProviderShareLabel(route.name, [], fallback).replace(COPY_SUFFIX, '').trim();
   return cleaned || fallback;
@@ -40,6 +40,7 @@ export interface HostSourceRouteMember {
 export interface HostSourceRoute {
   id: string;
   name: string;
+  customName?: boolean;
   hidden?: boolean;
   sources: HostSourceRouteMember[];
 }
@@ -121,6 +122,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
         return [{
           id,
           name,
+          ...(entry.customName === true ? { customName: true } : {}),
           ...(entry.hidden === true ? { hidden: true } : {}),
           sources,
         }];

@@ -19,6 +19,7 @@ async function until(check, message) {
 test('two public deliveries to a Codex companion retain their IDs through a pre-admission refusal', t =>
   exerciseHostCompanion(t, async ({ canonical, botId, assembly, maker, input, client }) => {
     const caller = 'fixture-sender';
+    const missing = '11111111-1111-4111-8111-111111111111';
     const row = await client.queryOne('SELECT title, model, agent_kind AS agentKind FROM sessions WHERE id = ?', [canonical]);
     assert.equal(row.agentKind, 'codex');
     const profile = { agentKind: row.agentKind, model: row.model, providerId: null, effort: null, fastMode: false };
@@ -39,7 +40,7 @@ test('two public deliveries to a Codex companion retain their IDs through a pre-
     });
     const sendToSession = createHostGroupTaskTool({
       activeInput: () => undefined, provenance: () => undefined, handoff: () => handoff,
-      isTaskCardOpener: (sender, target) => sender === caller && target === canonical,
+      isTaskCardOpener: (sender, target) => sender === caller && (target === canonical || target === missing),
       deviceId: () => 'fixture-host', readSource: async () => ({ title: 'Fixture sender' }),
     });
     const taskDigest = createTaskDigestReader({
@@ -61,6 +62,13 @@ test('two public deliveries to a Codex companion retain their IDs through a pre-
       assert.equal(result.ok, true, JSON.stringify(result));
       return result;
     };
+    const absent = await server.hostTools.call('send_to_session', { target_session_id: missing, message: 'Check missing task' });
+    assert.equal(absent.isError, true);
+    assert.deepEqual(JSON.parse(absent.content[0].text), {
+      ok: false, errorCode: 'NOT_FOUND', data: {
+        hint: 'Session does not exist\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.',
+      },
+    });
     const coordinator = input.orcaCoordinator();
     const ids = [];
     coordinator.setExecutionPaused(canonical, true);
