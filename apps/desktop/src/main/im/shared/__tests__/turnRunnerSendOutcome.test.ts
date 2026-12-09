@@ -8004,7 +8004,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
-    it('surfaces pre-wire Smart Routing switch notices across remote-auth, wiring, and cold preparation without duplicate finals', async () => {
+    it.each(['remote-auth', 'wiring', 'cold-prep', 'replacement-rejected', 'replacement-switched'] as const)('reports only the accepted pre-wire Smart Routing source (%s)', async (stage) => {
       const restoreBinding = bindImRuntimeFixture({
         maker: getMaker,
         createSession: options => getMaker().createSession(options),
@@ -8034,81 +8034,107 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           providerId: 'anthropic',
           agentDeviceId: 'peer-mac-mini',
         };
-        const stages = ['remote-auth', 'wiring', 'cold-prep'] as const;
-        for (const stage of stages) {
-          const streamHandle = {
-            messageId: `stream-${stage}`,
-            append: vi.fn(),
-            replace: vi.fn(),
-            finalize: vi.fn(async (_text?: string) => undefined),
-            close: vi.fn(),
-          };
-          mocks.feishuIm.startStreamingText.mockResolvedValueOnce(streamHandle);
-          let currentRow: ImSessionRow = { ...baseOfflineRow, id: `sess-prewire-notice-${stage}` };
-          const switchedHarness = createSessionHarness(async () => ({ accepted: true }), currentRow.id);
-          let coldAttempt = 0;
-          mocks.readRemoteProviderRoute.mockImplementation(async () => {
-            if (stage === 'remote-auth' && currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
-            return { provider: { id: 'anthropic', name: 'Anthropic' } };
+        const remoteAuthFails = stage !== 'wiring' && stage !== 'cold-prep';
+        const replacementSwitched = stage === 'replacement-switched';
+        const replacementRejected = stage === 'replacement-rejected';
+        const streamHandle = {
+          messageId: `stream-${stage}`,
+          append: vi.fn(),
+          replace: vi.fn(),
+          finalize: vi.fn(async (_text?: string) => undefined),
+          close: vi.fn(),
+        };
+        mocks.feishuIm.startStreamingText.mockResolvedValue(streamHandle);
+        let currentRow: ImSessionRow = { ...baseOfflineRow, id: `sess-prewire-notice-${stage}` };
+        const switchedHarness = createSessionHarness(async () => ({ accepted: true }), currentRow.id);
+        if (replacementRejected) {
+          switchedHarness.send.mockImplementationOnce(async (_message, opts) => {
+            await opts?.afterTurnReserved?.();
+            await opts?.beforeProviderStart?.();
+            await opts?.onAccepted?.();
+            return { accepted: false, reason: 'provider-rejected-before-dispatch' };
           });
-          mocks.getMaker.mockReturnValue({
-            getSession: vi.fn(() => undefined),
-            createSession: vi.fn(async () => {
-              if (stage === 'wiring' && currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
-              return switchedHarness.session;
-            }),
-            recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
-            on: vi.fn((listener: (event: MakerEvent) => void) => {
-              makerEventListeners.push(listener);
-              return () => {
-                makerEventListeners = makerEventListeners.filter((c) => c !== listener);
-              };
-            }),
+        }
+        let coldAttempt = 0;
+        mocks.readRemoteProviderRoute.mockImplementation(async () => {
+          if (remoteAuthFails && currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
+          return { provider: { id: 'anthropic', name: 'Anthropic' } };
+        });
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => undefined),
+          createSession: vi.fn(async () => {
+            if (stage === 'wiring' && currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
+            return switchedHarness.session;
+          }),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        const stageRepo: ImSessionRepo = {
+          ...fakeRepo,
+          findActiveSession: vi.fn(async () => currentRow),
+          peekSessionById: vi.fn(async () => currentRow),
+        };
+        const switches: string[] = [];
+        const stageRunner = createTurnRunner(fakeAdapter, stageRepo, fakeCards, {
+          prepareUnhealthySession: vi.fn(async () => false),
+          acquirePendingAgentSwitch: vi.fn(async () => {
+            coldAttempt += 1;
+            if (stage === 'cold-prep' && coldAttempt === 1) throw offlineErr;
+            if (replacementSwitched && coldAttempt === 3) throw offlineErr;
+            return () => {};
+          }),
+          canUseModelGroupOverloadFallback: vi.fn(async () => true),
+          tryModelGroupOverloadFallback: vi.fn(async () => {
+            const from = currentRow.agentDeviceId === 'peer-mac-mini' ? 'Mac mini' : 'Mac Studio';
+            const to = from === 'Mac mini' ? 'Mac Studio' : 'Mac Pro';
+            switches.push(to);
+            currentRow = { ...currentRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-7' };
+            return {
+              outcome: 'switched' as const,
+              sourceSwitch: { from: `Claude · ${from}`, to: `Claude · ${to}` },
+            };
+          }),
+        });
+        try {
+          const dispatch = await stageRunner.dispatchAgentTurn({
+            botContextId: `bot-${stage}`,
+            userId: `ou_${stage}`,
+            text: `测试 ${stage}`,
+            attachments: [],
+            userMessageId: `msg-${stage}`,
+            queueMode: 'external',
+            beforeProviderStart: async () => undefined,
           });
-          const stageRepo: ImSessionRepo = {
-            ...fakeRepo,
-            findActiveSession: vi.fn(async () => currentRow),
-            peekSessionById: vi.fn(async () => currentRow),
-          };
-          const stageRunner = createTurnRunner(fakeAdapter, stageRepo, fakeCards, {
-            prepareUnhealthySession: vi.fn(async () => false),
-            acquirePendingAgentSwitch: vi.fn(async () => {
-              coldAttempt += 1;
-              if (stage === 'cold-prep' && coldAttempt === 1) throw offlineErr;
-              return () => {};
-            }),
-            canUseModelGroupOverloadFallback: vi.fn(async () => true),
-            tryModelGroupOverloadFallback: vi.fn(async () => {
-              currentRow = { ...currentRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-7' };
-              return {
-                outcome: 'switched' as const,
-                sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Mac Studio' },
-              };
-            }),
-          });
-          try {
-            const dispatch = await stageRunner.dispatchAgentTurn({
-              botContextId: `bot-${stage}`,
-              userId: `ou_${stage}`,
-              text: `测试 ${stage}`,
-              attachments: [],
-              userMessageId: `msg-${stage}`,
-              queueMode: 'external',
-              beforeProviderStart: async () => undefined,
-            });
-            expect(dispatch.kind).toBe('accepted');
-            await vi.waitFor(() => expect(streamHandle.replace).toHaveBeenCalled());
-            expect(String(streamHandle.replace.mock.calls[0]?.[0] ?? '')).toContain(
-              'Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续',
-            );
-            switchedHarness.emit({ type: 'text', data: { text: `完成 ${stage}`, isFinal: true } });
-            switchedHarness.emit({ type: 'done', data: null });
-            if (dispatch.kind === 'accepted') await dispatch.terminal;
-            expect(streamHandle.finalize).toHaveBeenCalledTimes(1);
-            expect(String(streamHandle.finalize.mock.calls[0]?.[0] ?? '')).toContain(`完成 ${stage}`);
-          } finally {
-            await stageRunner.disposeAllSessions();
+          if (replacementRejected) {
+            expect(dispatch.kind).toBe('rejected');
+            expect(switchedHarness.send).toHaveBeenCalledOnce();
+            expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+            expect(streamHandle.replace).not.toHaveBeenCalled();
+            return;
           }
+          expect(dispatch.kind).toBe('accepted');
+          expect(switches).toEqual(replacementSwitched ? ['Mac Studio', 'Mac Pro'] : ['Mac Studio']);
+          expect(switchedHarness.send).toHaveBeenCalledOnce();
+          expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledOnce();
+          await vi.waitFor(() => expect(streamHandle.replace).toHaveBeenCalled());
+          const notices = streamHandle.replace.mock.calls.map(([text]) => String(text));
+          expect(notices[0]).toContain(replacementSwitched
+            ? 'Claude · Mac Studio 连不上，已换到 Claude · Mac Pro 继续'
+            : 'Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续',
+          );
+          if (replacementSwitched) expect(notices.join('\n')).not.toContain('已换到 Claude · Mac Studio');
+          switchedHarness.emit({ type: 'text', data: { text: `完成 ${stage}`, isFinal: true } });
+          switchedHarness.emit({ type: 'done', data: null });
+          if (dispatch.kind === 'accepted') await dispatch.terminal;
+          expect(streamHandle.finalize).toHaveBeenCalledTimes(1);
+          expect(String(streamHandle.finalize.mock.calls[0]?.[0] ?? '')).toContain(`完成 ${stage}`);
+        } finally {
+          await stageRunner.disposeAllSessions();
         }
       } finally {
         restoreBinding();

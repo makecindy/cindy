@@ -2196,7 +2196,6 @@ export function createTurnRunner(
                 });
           await item.beforeProviderStart?.();
           await prepare();
-          flushPreWireSourceSwitchNotice(item.turn);
           acceptedAt = Date.now();
         },
         onAccepted: async () => {
@@ -2260,7 +2259,9 @@ export function createTurnRunner(
           fromStartupFailure: true,
         });
         if (decision.action !== 'switch-model-group') return false;
-        showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
+        if (!item.turn.preWireSourceSwitchNotice) {
+          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
+        }
         releaseAgentSwitchLock();
         releaseAgentSwitchLock = (): void => {};
         const hasImages =
@@ -2305,7 +2306,7 @@ export function createTurnRunner(
         releaseTurnInteractionRoute(item.turn, 'overload_retry');
         item.turn.releaseHeadlessSetupTurn?.();
         item.turn.releaseHeadlessSetupTurn = null;
-        showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause));
+        updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause));
         const idx = state.queue.indexOf(item.turn);
         if (idx >= 0) state.queue.splice(idx, 1);
         await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
@@ -2481,7 +2482,9 @@ export function createTurnRunner(
             })
           : { action: 'stop' as const };
         if (decision.action === 'switch-model-group' && deps.tryModelGroupOverloadFallback) {
-          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
+          if (!item.turn.preWireSourceSwitchNotice) {
+            showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
+          }
           releaseAgentSwitchLock();
           releaseAgentSwitchLock = (): void => {};
           const hasImages =
@@ -2523,7 +2526,7 @@ export function createTurnRunner(
             releaseTurnInteractionRoute(item.turn, 'overload_retry');
             item.turn.releaseHeadlessSetupTurn?.();
             item.turn.releaseHeadlessSetupTurn = null;
-            showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause));
+            updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause));
             const idx = state.queue.indexOf(item.turn);
             if (idx >= 0) state.queue.splice(idx, 1);
             await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
@@ -3565,6 +3568,14 @@ export function createTurnRunner(
     void ensureStreamingHandle(turn).then((h) => {
       if (!turn.done) h?.replace(composeStreamingView(turn));
     });
+  }
+
+  function updateStartupSourceSwitchNotice(turn: TurnState, notice: string): void {
+    if (turn.preWireSourceSwitchNotice) {
+      turn.preWireSourceSwitchNotice = notice;
+    } else {
+      showRecoveryNotice(turn, notice);
+    }
   }
 
   function flushPreWireSourceSwitchNotice(turn: TurnState): void {
