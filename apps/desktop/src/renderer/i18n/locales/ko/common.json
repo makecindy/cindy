@@ -11783,6 +11783,9 @@
     "completeSignIn": "로그인 완료",
     "preparing": "로그인 서비스에 연결 중",
     "preparingSubtitle": "이 지역에서 사용 가능한 방법을 불러오고 있습니다",
+    "recoveringTitle": "로그인 상태 복원 중",
+    "recoveringSubtitle": "저장된 로그인 상태가 유지되며 연결이 복구되면 자동으로 들어갑니다",
+    "signInAnotherWay": "다른 계정으로 로그인",
     "unavailable": "일시적으로 로그인할 수 없습니다",
     "hostUnavailable": {
       "title": "Cindy 백그라운드 서비스가 시작되지 않았습니다",

@@ -11846,6 +11846,9 @@
     "completeSignIn": "Anmeldung abschließen",
     "preparing": "Anmeldung wird vorbereitet",
     "preparingSubtitle": "Verfügbare Methoden für diese Region werden geladen",
+    "recoveringTitle": "Anmeldung wird wiederhergestellt",
+    "recoveringSubtitle": "Deine gespeicherte Anmeldung bleibt erhalten und wird bei Verbindung automatisch fortgesetzt",
+    "signInAnotherWay": "Anderes Konto verwenden",
     "unavailable": "Anmeldung derzeit nicht möglich",
     "hostUnavailable": {
       "title": "Cindy-Hintergrunddienst startet nicht",

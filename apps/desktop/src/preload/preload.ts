@@ -2613,6 +2613,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     deviceId: string;
     hasAccountDeletionReceipt: boolean;
     accountDeletionRestored: boolean;
+    recoveringSession?: boolean;
   }> => ipcRenderer.invoke('auth:initialize'),
   authGetLoginState: (): Promise<DesktopLoginActionResult> =>
     ipcRenderer.invoke('auth:get-login-state'),

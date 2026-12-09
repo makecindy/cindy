@@ -11830,6 +11830,9 @@
     "completeSignIn": "Selesaikan login",
     "preparing": "Menghubungkan ke layanan login",
     "preparingSubtitle": "Memuat cara login yang tersedia untuk wilayah ini",
+    "recoveringTitle": "Memulihkan status masuk",
+    "recoveringSubtitle": "Status masuk tersimpan tetap dijaga dan akan dilanjutkan otomatis saat terhubung",
+    "signInAnotherWay": "Gunakan akun lain",
     "unavailable": "Login sementara tidak tersedia",
     "hostUnavailable": {
       "title": "Layanan latar Cindy tidak mulai",

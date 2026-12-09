@@ -11783,6 +11783,9 @@
     "completeSignIn": "完成登录",
     "preparing": "正在连接登录服务",
     "preparingSubtitle": "将为你加载当前区域可用的登录方式",
+    "recoveringTitle": "正在恢复登录状态",
+    "recoveringSubtitle": "已保留你的登录状态，连接恢复后会自动进入",
+    "signInAnotherWay": "使用其他账号登录",
     "unavailable": "暂时无法登录",
     "hostUnavailable": {
       "title": "Cindy 后台服务没有启动",

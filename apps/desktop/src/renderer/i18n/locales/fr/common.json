@@ -11948,6 +11948,9 @@
     "completeSignIn": "Finaliser la connexion",
     "preparing": "Préparation de la connexion",
     "preparingSubtitle": "Chargement des méthodes disponibles pour cette région",
+    "recoveringTitle": "Restauration de la connexion",
+    "recoveringSubtitle": "Votre connexion enregistrée est conservée et reprendra automatiquement dès le retour du réseau",
+    "signInAnotherWay": "Utiliser un autre compte",
     "unavailable": "Connexion indisponible pour l'instant",
     "hostUnavailable": {
       "title": "Service d’arrière-plan Cindy arrêté",

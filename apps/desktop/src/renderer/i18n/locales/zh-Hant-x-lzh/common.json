@@ -11783,6 +11783,9 @@
     "completeSignIn": "畢登門",
     "preparing": "方連登入服務",
     "preparingSubtitle": "將為君載當前區域可用之登入方式",
+    "recoveringTitle": "復其登入中",
+    "recoveringSubtitle": "已存原有登入之態，通網即自動入內",
+    "signInAnotherWay": "改以他號登入",
     "unavailable": "暫不能登入",
     "hostUnavailable": {
       "title": "Cindy 後臺服務沒有啟動",
