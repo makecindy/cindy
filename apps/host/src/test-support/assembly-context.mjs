@@ -40,7 +40,7 @@ export function testAssemblyContext(sources = {}) {
       profileHoldGeneration: () => 0,
       assertWritable() { throw new Error('No companion write admission configured for this test'); },
       async readEffectiveBotModelChain() { return []; },
-      async validateTaskModel() { return false; },
+      async resolveTaskModel() { return null; },
       onProjectAliasesChanged() {},
       async closeSession() {},
       async insertMessage() { throw new Error('No companion message writer configured for this test'); },

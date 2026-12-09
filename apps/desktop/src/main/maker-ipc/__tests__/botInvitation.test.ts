@@ -231,6 +231,29 @@ describe('companion invitation with SQLite and real skill files', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['unavailable', 'mirror pending'])('waits when canonical model resolution becomes %s after commit', async reason => {
+    vi.useFakeTimers();
+    try {
+      seed({ stage: 'welcome' });
+      let ready = false;
+      const createCanonicalSession = vi.fn(async () => {
+        if (!ready && reason === 'mirror pending') throw createIpcError('MODEL_VISIBILITY_NOT_READY', 'pending');
+        return ready ? { canonicalSessionId: 'chat-1' } : null;
+      });
+      enqueueBotInvitation('bot-1', { createCanonicalSession, broadcastProfileChanged: h.broadcast });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createCanonicalSession).toHaveBeenCalledOnce();
+      expect(state().stage).toBe('welcome');
+      expect(h.createMessage).not.toHaveBeenCalled();
+      ready = true;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(state().stage).toBe('ready');
+      expect(createCanonicalSession).toHaveBeenCalledTimes(2);
+      expect(h.createMessage).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('does not lose readiness changes arriving during the asynchronous check', async () => {
     vi.useFakeTimers();
     try {

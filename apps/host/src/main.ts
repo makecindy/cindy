@@ -72,6 +72,7 @@ import { createHostCompanionProjectNamer, type HostCompanionProfilePorts } from 
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
+import { modelGroupCandidateRoute } from '../../desktop/src/main/model-groups/botRoutes.js';
 import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers,
@@ -3008,6 +3009,11 @@ const companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & {
   onProjectAliasesChanged: () => eventHub.publish({ type: 'project_aliases_changed' }),
   log: companionLog,
 };
+function isHostCompanionModelVisible(provider: ProviderView, agent: AgentKind, modelId: string): boolean {
+  const model = provider.models[agent]?.find(candidate => candidate.id === modelId);
+  return !!model && isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })
+    && isModelVisible(getModelVisibilityOverride(agent, provider.id, model.id), model.defaultEnabled);
+}
 const publishCompanionProfileChanged = (botId: string, change: 'created' | 'updated' = 'updated') =>
   eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.BOT_PROFILE_CHANGED,
     payload: { botId, change }, ownerStamp: getActiveDataOwnerPushStamp() });
@@ -3136,18 +3142,25 @@ const hostAssemblyContext = createHostAssemblyContext({
   companionProfile: {
     ...taskWriteAdmission, ...companionProfilePorts,
     insertMessage: insertSessionMessage,
-    async validateTaskModel(route) {
-      if (route.harness === 'acp' || route.agentDeviceId) return false;
+    async resolveTaskModel(route) {
+      if (route.modelGroup) {
+        await waitForModelVisibilityMirror();
+        const picked = await hostModelGroups.pickModelGroupRoute(route.modelGroup, {
+          dryRun: true, readOnlyLocal: true, acceptLocalModel: isHostCompanionModelVisible,
+        });
+        if (picked) return modelGroupCandidateRoute(picked.route, route.modelGroup, picked.route.effort);
+      }
+      if (route.harness === 'acp' || route.agentDeviceId) return null;
       const agent = route.harness === 'claude' ? 'claude-code' : route.harness;
-      if (!agentGraph?.agents.includes(agent)) return false;
+      if (!agentGraph?.agents.includes(agent)) return null;
       await waitForModelVisibilityMirror();
       const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
-      return agentGraph?.agents.includes(agent) === true && connectedProvidersForAgent(providers, agent).some(provider =>
-        (!route.providerId || provider.id === route.providerId) && (provider.models[agent] ?? []).some(model =>
-          model.id === route.model && isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })
-          && isModelVisible(getModelVisibilityOverride(agent, provider.id, model.id), model.defaultEnabled)
+      const available = agentGraph?.agents.includes(agent) === true && connectedProvidersForAgent(providers, agent).some(provider =>
+        (!route.providerId || provider.id === route.providerId) && isHostCompanionModelVisible(provider, agent, route.model)
+        && (provider.models[agent] ?? []).some(model => model.id === route.model
           && (!route.effort || model.efforts.some(effort => effort === route.effort))
           && (!route.fastMode || model.supportsFastMode)));
+      return available ? route : null;
     },
     onChanged(id, change) {
       publishCompanionProfileChanged(id, change);

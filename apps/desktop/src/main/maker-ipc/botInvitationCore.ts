@@ -33,7 +33,8 @@ export interface BotInvitationCallbacks {
     botId: string;
     expectedCanonicalSessionId: string | null;
     expectedProfileVersion: number;
-  }): Promise<{ canonicalSessionId: string }>;
+    config: Record<string, unknown>;
+  }): Promise<{ canonicalSessionId: string } | null>;
   broadcastProfileChanged(payload: { botId: string; change: 'updated' }): void;
 }
 
@@ -315,11 +316,19 @@ export function queueBotInvitation(
       }
       if (portraitOnly) return;
       const current = await load();
+      let canonical: Awaited<ReturnType<BotInvitationCallbacks['createCanonicalSession']>>;
       try {
         if (callbacks.canStartWelcome && !(await callbacks.canStartWelcome(current.config))) {
           assertOwner();
           return 'waiting-for-model';
         }
+        assertOwner();
+        canonical = await callbacks.createCanonicalSession({
+          botId,
+          expectedCanonicalSessionId: current.profile.canonicalSessionId,
+          expectedProfileVersion: current.profile.currentVersion,
+          config: current.config,
+        });
       } catch (error) {
         assertOwner();
         if ((error as { code?: string }).code === 'MODEL_VISIBILITY_NOT_READY')
@@ -327,12 +336,7 @@ export function queueBotInvitation(
         throw error;
       }
       assertOwner();
-      const canonical = await callbacks.createCanonicalSession({
-        botId,
-        expectedCanonicalSessionId: current.profile.canonicalSessionId,
-        expectedProfileVersion: current.profile.currentVersion,
-      });
-      assertOwner();
+      if (!canonical) return 'waiting-for-model';
       const sessionId = canonical.canonicalSessionId;
       if ((current.invitation?.welcomeClientId || current.profile.canonicalSessionId) && runtimeHooks?.discardLegacyQueuedWelcome) {
         const cleared = await runtimeHooks.discardLegacyQueuedWelcome(sessionId);

@@ -10,7 +10,7 @@ import { getSessionProvider, hasSessionProvider } from '../maker-host/session-pr
 import { recordModelGroupDecision } from './decisionLog.js';
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import type { ModelGroupInnerQuota } from './pick.js';
-import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupResolverDeps } from './resolver.js';
+import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupResolveLimits, type ModelGroupResolverDeps } from './resolver.js';
 import { readModelGroupBindingForDispatch, readModelGroupSessionBinding } from './sessionBindings.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 import { createSshModelGroupSupport } from './sshFilter.js';
@@ -356,7 +356,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
 
   async function pickModelGroupRoute(
     groupId: string,
-    options: { dryRun: boolean; sshHostId?: string; location?: { agentDeviceId: string | null }; readOnlyLocal?: boolean; context?: ModelGroupResolveRequest['context'] },
+    options: ModelGroupResolveLimits & { dryRun: boolean; sshHostId?: string; location?: { agentDeviceId: string | null }; context?: ModelGroupResolveRequest['context'] },
   ) {
     let result: Awaited<ReturnType<typeof resolver.resolve>>;
     try {
@@ -366,7 +366,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),
         ...(options.location ? { location: options.location } : {}),
         ...(options.context ? { context: options.context } : {}),
-      }, options.readOnlyLocal ? { readOnlyLocal: true } : undefined);
+      }, { readOnlyLocal: options.readOnlyLocal, acceptLocalModel: options.acceptLocalModel });
     } catch (error) {
       pickLog.warn('model group pick failed; keeping the saved model', { error: error instanceof Error ? error.message : String(error) });
       return null;
