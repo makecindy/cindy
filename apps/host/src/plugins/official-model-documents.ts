@@ -23,7 +23,6 @@ export function createOfficialModelDocuments() {
     control(id: string, activeIds: string[], sequence: number) {
       const connection = connections.get(id);
       if (!connection) return false;
-      // Each revision contains the whole active set. Earlier deliveries cannot reopen a retired document.
       if (sequence <= connection.sequence) return true;
       connection.sequence = sequence;
       const active = new Set(activeIds);

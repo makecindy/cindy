@@ -64,7 +64,6 @@ function parseAuthEndpoints(text, file) {
   };
 }
 
-// Recheck the file identity at each admission; parse only when the selected file changes.
 export function createModelMarketEndpointReader(region, configDir) {
   let cached;
   const identity = s => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');

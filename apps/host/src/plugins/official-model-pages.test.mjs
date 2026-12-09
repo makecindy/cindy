@@ -53,7 +53,6 @@ async function host(t, upstream, intercept, clientVersion = version) {
   t.after(async () => { life.abort(); server.closeAllConnections(); await new Promise(done => server.close(done)); });
   const connected = await fetch(baseUrl + '/events?protocol=2', { signal: life.signal, headers });
   assert.equal(connected.status, 200);
-  // Consume the event stream through disconnect, as the native bridge does.
   void connected.body.pipeTo(new WritableStream(), { signal: life.signal }).catch(() => {});
   const proxy = createHostIpcProxy({ modelConnection: () => stream, readClientVersion: clientVersion, readUiLocale: () => 'zh-CN', baseUrl,
     ...(intercept && { fetch: intercept }), token: 'local-fixture', instanceId: instance, readOwner: () => ({ ...owner, canEnterApp: true }) });
@@ -159,7 +158,6 @@ for (const order of ['before first request', 'before first reply']) test('retire
     }
     if (!block || !decodeURIComponent(url).endsWith(MODEL_PAGE)) return fetch(url, init);
     block = false;
-    // The old transport can still complete after the native document aborts.
     if (order === 'before first request') {
       latch.resolve();
       await release.promise;
@@ -182,7 +180,6 @@ for (const order of ['before first request', 'before first reply']) test('retire
   const replacement = window();
   assert.equal((await replacement.read()).items.length, 1);
   for (let i = 0; i < 130; i++) {
-    // Each closed document gives its slot back, including after its first reply.
     const temporary = window();
     await temporary.read();
     temporary.close();
