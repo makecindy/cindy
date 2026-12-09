@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { scanAtResourceCatalog } from '../../../desktop/src/main/maker-ipc/atResourcesCore.js';
 import { projectSkillLinkWrites } from '../../../desktop/src/main/maker-host/projectSkillLinkWrites.js';
+import { prepareSharedProjectSkillLinks } from '../../../desktop/src/main/maker-host/shared-global-skills.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import type { ContextUsageData } from '@cindy/maker-core';
 import { createHostAtContext, type AtContextPorts } from './maker-at-context.js';
@@ -163,4 +165,37 @@ test('guards the skill parent at publication and rolls back its own link after r
   assert.deepEqual(await fs.readdir(skills), []);
   await current.create(file, target, check);
   assert.equal(await fs.realpath(file), source);
+});
+
+test('a read-only skill directory reports a warning and still lists readable project files', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-readonly-')));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  configureUserDataDir(profile);
+  configureAppDataDir(profile);
+  const root = path.join(profile, 'project');
+  const source = path.join(root, '.claude', 'skills', 'example');
+  const destination = path.join(root, '.agents', 'skills');
+  await fs.mkdir(source, { recursive: true });
+  await fs.mkdir(destination, { recursive: true });
+  await fs.writeFile(path.join(source, 'SKILL.md'), '---\nname: example\ndescription: Local example\n---\n');
+  await fs.writeFile(path.join(root, 'readme.txt'), 'project note');
+  const identity = await captureProjectRoot(root);
+  await fs.chmod(destination, 0o555);
+  try {
+    const warnings: string[] = [];
+    const result = await scanAtResourceCatalog('pi', { workingDir: root, query: 'readme' }, async () => [identity],
+      check, async (registered, assertCurrent) => {
+        const writes = await projectSkillLinkWrites(registered, assertCurrent);
+        const links = await prepareSharedProjectSkillLinks({ workingDir: registered.canonical, writes });
+        warnings.push(...links.warningsToReport);
+      });
+    assert.equal(result.success, true, result.error);
+    assert.deepEqual(result.items.map(item => item.relPath), ['readme.txt']);
+    assert.match(warnings.join('\n'), /cannot link skill example.*(?:EACCES|EPERM|EROFS)/);
+    assert.deepEqual(await fs.readdir(destination), []);
+  } finally {
+    await fs.chmod(destination, 0o755);
+  }
 });

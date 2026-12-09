@@ -54,9 +54,17 @@ export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: (
   }
   return {
     async create(file: string, target: string, assertSource: () => void) {
-      await withParent(file, true, async (name, verifyParent) => {
+      return withParent(file, true, async (name, verifyParent) => {
         assertSource();
-        symlinkSync(target, name, process.platform === 'win32' ? 'junction' : 'dir');
+        try {
+          symlinkSync(target, name, process.platform === 'win32' ? 'junction' : 'dir');
+        } catch (error) {
+          const err = error as NodeJS.ErrnoException;
+          if (err.code !== 'EACCES' && err.code !== 'EPERM' && err.code !== 'EROFS') throw error;
+          await verifyParent();
+          assertSource();
+          return err.message;
+        }
         const created = lstatSync(name, { bigint: true });
         const matches = () => {
           const now = lstatSync(name, { bigint: true });

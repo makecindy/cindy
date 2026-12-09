@@ -89,12 +89,16 @@ export async function forgetProjectRoot(dir: string, check: () => void): Promise
   const key = rootKey(dir);
   await store.updateAtomic(({ value }) => {
     const roots = { ...value.roots };
+    const directories = { ...value.directories };
     const directoryIdentities = { ...value.directoryIdentities };
     delete roots[key];
-    for (const scope of Object.keys(directoryIdentities)) {
-      if (scope.startsWith('local:') && rootKey(scope.slice(6)) === key) delete directoryIdentities[scope];
+    for (const scope of new Set([...Object.keys(directories), ...Object.keys(directoryIdentities)])) {
+      if (scope.startsWith('local:') && rootKey(scope.slice(6)) === key) {
+        delete directories[scope];
+        delete directoryIdentities[scope];
+      }
     }
-    return { roots, directoryIdentities };
+    return { roots, directories, directoryIdentities };
   }, { assertWritable: check });
 }
 

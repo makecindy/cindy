@@ -574,7 +574,8 @@ async function ensureDirectoryLink(
       ? path.relative(path.dirname(targetPath), source.path)
       : source.path;
   if (writes) {
-    await writes.create(targetPath, linkTarget, () => assertMutationAllowed?.());
+    const reason = await writes.create(targetPath, linkTarget, () => assertMutationAllowed?.());
+    if (reason !== undefined) return { status: 'error', changed: false, reason };
     return { status: 'linked', changed: true };
   }
   assertMutationAllowed?.();

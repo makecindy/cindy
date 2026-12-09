@@ -13,6 +13,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { createHostSessionReader } from './agent/companion-assembly.js';
 import { listAtResourceProjectRoots } from '../../desktop/src/main/maker-ipc/atResourceProjectRoots.js';
+import { readProjectDirectories, setProjectDirectories } from '../../desktop/src/main/projectDirectoryStore.js';
 import { hasRecentWorkdir, removeRecentWorkdir, upsertRecentWorkdir } from '../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -304,4 +305,24 @@ test('resource registration preserves an existing identity, reclaims it on remov
   await fs.promises.writeFile(file, JSON.stringify({ reserved: 'x'.repeat(limit - Buffer.byteLength(padding)) }));
   assert.equal(await upsertRecentWorkdir(root), false);
   assert.equal(await hasRecentWorkdir(root), false);
+});
+
+test('registering a removed project again requires a fresh grant for its additional directories', async t => {
+  const h = await harness(t);
+  const base = await fs.promises.realpath(h.profile);
+  const root = path.join(base, 'project');
+  const attachment = path.join(base, 'reference');
+  const scope = 'local:' + root;
+  const check = () => {};
+  await fs.promises.mkdir(root);
+  await fs.promises.mkdir(attachment);
+  assert.equal(await upsertRecentWorkdir(root), true);
+  await setProjectDirectories(scope, [{ path: attachment, access: 'read' }], check);
+  assert.equal((await listAtResourceProjectRoots(attachment, check)).length, 1);
+  assert.equal((await removeRecentWorkdir(root)).deleted, true);
+  assert.equal(await hasRecentWorkdir(root), false);
+  assert.equal(await upsertRecentWorkdir(root), true);
+  assert.equal(readProjectDirectories()[scope], undefined);
+  assert.deepEqual(await listAtResourceProjectRoots(attachment, check), []);
+  assert.equal((await listAtResourceProjectRoots(root, check)).length, 1);
 });
