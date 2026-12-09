@@ -17326,7 +17326,7 @@
       "inputNotSupported": "此機尚不能向此差事傳此類之訊。",
       "taskClearedBeforeSend": "差事已清或方清，訊猶存於此機。",
       "invalidInput": "此訊有誤，此機未收。",
-      "maintenanceRetry": "主機將修，稿已留存，請稍後再試。",
+      "maintenanceRetry": "Cindy 背景服務將修，稿已留存，請稍後再試。",
       "profileInUseByDesktop": "此資料為獨行之 Cindy 電腦端所用。先退其程，再傳訊。",
       "other": "此操作未畢。請稍後再試。",
       "deleteConfirmTitle": "刪此訊？",

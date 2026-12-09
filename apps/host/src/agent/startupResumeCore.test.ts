@@ -318,6 +318,55 @@ test('a rejected IM claim survives writer loss before or after its message inser
   assert.deepEqual(h.patches, []);
 });
 
+test('a claimed IM retry persists an interruptible turn without waiting on the SQLite writer', async t => {
+  const { root, open } = await fixture(t);
+  const writer = await open('owner-a');
+  const id = 'claimed-im-retry';
+  seed(writer, id, 2_000);
+  const claims = imClaimPersistence(writer.drizzle);
+  const dispatch = claims.claim(id, id + '-user');
+  let startedAt: number | undefined;
+  const admit = () => {};
+  let now = 3_000;
+  const stamp = t.mock.method(Date, 'now', () => now);
+  const readMarker = async () => (await writer.queryOne<{ at: number | null }>(
+    'SELECT active_turn_started_at AS at FROM sessions WHERE id = ?', [id],
+  ))?.at;
+  await markSessionTurnStartedDurable(id, admit, value => { startedAt = value; }, true, true);
+  assert.equal(await readMarker(), null);
+  dispatch(startedAt);
+  assert.equal(await readMarker(), startedAt);
+
+  const { default: Database } = await import('better-sqlite3');
+  const file = await writer.queryOne<{ file: string }>("SELECT file FROM pragma_database_list WHERE name = 'main'");
+  const timeout = await writer.queryOne<{ timeout: number }>('PRAGMA busy_timeout');
+  const blocker = new Database(file!.file, { timeout: 0 });
+  blocker.exec('BEGIN IMMEDIATE');
+  try {
+    const started = performance.now();
+    await assert.rejects(markSessionTurnStartedDurable(id, admit, undefined, false, true), { code: 'SQLITE_BUSY' });
+    assert.ok(performance.now() - started < 200);
+    assert.deepEqual(await writer.queryOne('PRAGMA busy_timeout'), timeout);
+    assert.equal(await readMarker(), startedAt);
+  } finally {
+    blocker.close();
+  }
+  now = 4_000;
+  await markSessionTurnStartedDurable(id, admit, undefined, false, true);
+  assert.equal(await readMarker(), 4_000);
+  stamp.mock.restore();
+  await writer.dispose();
+  const reopened = await open('owner-a');
+  imClaimPersistence(reopened.drizzle).recover();
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  h.timers.flushStagger();
+  await core.settled();
+  assert.deepEqual(h.calls.resume, [id + ':' + core.receiptId(id)]);
+});
+
 test('production assembly leaves candidates and the summary as on main and dispatches nothing', async (t) => {
   const { root, open } = await fixture(t);
   const client = await open('owner-a');

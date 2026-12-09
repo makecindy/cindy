@@ -164,11 +164,11 @@ export function markSessionTurnStarted(sessionId: string): void {
   void queueSessionTurnStarted(sessionId, false);
 }
 
-export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false): Promise<void> {
-  return queueSessionTurnStarted(sessionId, true, assertAdmission, markerWritten, deferUntilDispatch);
+export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false, failOnWriterLock = false): Promise<void> {
+  return queueSessionTurnStarted(sessionId, true, assertAdmission, markerWritten, deferUntilDispatch, failOnWriterLock);
 }
 
-function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false): Promise<void> {
+function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false, failOnWriterLock = false): Promise<void> {
   if (_quitFrozen) return durable ? Promise.reject(new Error('Turn markers are frozen')) : Promise.resolve();
   const startedAt = Date.now();
   const db = captureMarkerDb();
@@ -185,7 +185,15 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
         .where(eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
-        update.run();
+        if (failOnWriterLock) {
+          const previous = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout;
+          try {
+            db.run(sql`PRAGMA busy_timeout = 0`);
+            update.run();
+          } finally {
+            db.run(sql.raw('PRAGMA busy_timeout = ' + previous));
+          }
+        } else update.run();
         markerWritten?.(startedAt);
       } else {
         await update;

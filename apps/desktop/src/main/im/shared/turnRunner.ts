@@ -294,7 +294,7 @@ interface TurnState {
 }
 
 interface QueuedSend {
-  queuedFor?: MakerSession;
+  queuedFor?: { session: MakerSession; account: ReturnType<typeof captureImAccountGeneration> };
   claim?: { clientId: string; phase: 'claimed' | 'dispatched' | 'settled'; startedAt?: number; dispatch?: (startedAt?: number) => void };
   checkNew?: () => void;
   contextSnapshot?: ImContextSnapshot;
@@ -590,7 +590,7 @@ export function createTurnRunner(
       const result = await send(async () => {
         const claim = item.claim;
         prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
-          claim && (startedAt => { claim.startedAt = startedAt; }))) || undefined;
+          claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined)) || undefined;
       });
       accepted = result.accepted;
       return result;
@@ -1638,7 +1638,9 @@ export function createTurnRunner(
           await completeTurnCallbackAfterAck(turn);
         }
       }
-      if (runtime.claimQueuedInput) item.queuedFor = state.makerSession;
+      if (runtime.claimQueuedInput) {
+        item.queuedFor = { session: state.makerSession, account: captureImAccountGeneration() };
+      }
       state.sendQueue.push(item);
       preWire.finish();
       log.info(`queued message for session=${row.id.slice(-8)} position=${state.sendQueue.length}`);
@@ -2481,7 +2483,9 @@ export function createTurnRunner(
           await completeTurnCallbackAfterAck(item.turn);
           return { kind: 'busy', reason: 'session_running' };
         }
-        if (runtime.claimQueuedInput) item.queuedFor ??= state.makerSession;
+        if (runtime.claimQueuedInput) {
+          item.queuedFor ??= { session: state.makerSession, account: captureImAccountGeneration() };
+        }
         claimedInputs.delete(item);
         state.sendQueue.unshift(item);
         log.info(
@@ -2792,6 +2796,15 @@ export function createTurnRunner(
     }
     if (current === previous) return;
 
+    const account = captureImAccountGeneration();
+    if (account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current) {
+      const transfer = (item: QueuedSend) => {
+        const binding = item.queuedFor;
+        if (binding?.session === previous && binding.account === account) binding.session = current;
+      };
+      for (const item of state.sendQueue) transfer(item);
+      for (const [item, owner] of claimedInputs) if (owner === state) transfer(item);
+    }
     rebindSessionOutput(state, current, userId);
     wireSessionToIpcExternal(current);
   }
@@ -2911,7 +2924,9 @@ export function createTurnRunner(
       claimedInputs.set(next, state);
       next.checkNew = () => {
         if (claim.phase === 'settled') throw new Error('SESSION_CLOSED');
-        if (next.queuedFor !== state.makerSession || sessionStates.get(next.rowId) !== state) {
+        const binding = next.queuedFor;
+        if (binding?.session !== state.makerSession || binding.account === null ||
+            !isImAccountGenerationCurrent(binding.account) || sessionStates.get(next.rowId) !== state) {
           void rejectRetiredInput(next);
           throw new Error('SESSION_CLOSED');
         }

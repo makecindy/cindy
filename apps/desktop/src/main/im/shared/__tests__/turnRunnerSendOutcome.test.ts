@@ -37,6 +37,7 @@ import { enqueueAskCardPatch } from '../askCardPatchQueue';
 import * as messages from '../../../localDb/ipc/messages';
 import { drainPersistQueue, recordStartupError } from '../../../messagePersistBroadcaster.desktop';
 import { readImRuntimePorts } from '../runtimePorts';
+import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
 import { createMessageHandler } from '../messageHandler';
 import type { ImSlashHandlers } from '../slashCommands';
 import { createSerializedConnectionLifecycle } from '../../connectionLifecycle';
@@ -4714,6 +4715,116 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       }),
       { threadTs: undefined },
     );
+  });
+
+  it.each(['normal replacement', 'retirement', 'account switch', 'maintenance fence'] as const)(
+    'honors queued IM admission across %s', async scenario => {
+      vi.useFakeTimers();
+      const runtime = readImRuntimePorts();
+      let canDispatch = true;
+      runtime.claimQueuedInput = () => canDispatch ? () => canDispatch : undefined;
+      runtime.persistQueuedClaim = () => vi.fn();
+      runtime.prepareDirectTurn = async (_id, check) => { check?.(); };
+      const previous = setupSession(async () => ({ accepted: true }));
+      const replacement = createSessionHarness(async () => ({ accepted: true }), previous.session.id);
+      const provider = vi.fn();
+      replacement.send.mockImplementation(async (message, options) => {
+        await options?.afterTurnReserved?.();
+        await options?.beforeProviderStart?.();
+        await options?.onAccepted?.();
+        options?.onDispatching?.();
+        provider(message);
+        return { accepted: true };
+      });
+      const maker = createMakerHarness(previous.session);
+      mocks.getMaker.mockReturnValue(maker);
+      let replace = false;
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        acquirePendingAgentSwitch: async () => {
+          if (replace) {
+            if (scenario === 'retirement') {
+              emitMakerEvent({ type: 'session:closed', sessionId: previous.session.id, session: previous.session, reason: 'requested' });
+            } else if (scenario === 'account switch') {
+              deactivateImAccountBoundary();
+              activateImAccountBoundary();
+            } else if (scenario === 'maintenance fence') {
+              canDispatch = false;
+            }
+            maker.getSession.mockReturnValue(replacement.session);
+          }
+          return () => {};
+        },
+      });
+      const reject = vi.fn(() => false);
+      try {
+        await runDefaultTurn(vi.fn(), { userMessageId: 'first', text: 'synthetic first' });
+        await runDefaultTurn(vi.fn(), { userMessageId: 'queued', text: 'synthetic queued', onEarlyReject: reject });
+        expect(previous.send).toHaveBeenCalledTimes(1);
+        expect(replacement.send).not.toHaveBeenCalled();
+        replace = true;
+        previous.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(1_500);
+        if (scenario === 'normal replacement') {
+          expect(reject).not.toHaveBeenCalled();
+          expect(provider).toHaveBeenCalledExactlyOnceWith({ type: 'user', content: 'synthetic queued' });
+        } else {
+          expect(provider).not.toHaveBeenCalled();
+          if (scenario !== 'maintenance fence') expect(reject).toHaveBeenCalledWith('SESSION_CLOSED', expect.any(String));
+        }
+      } finally {
+        await getRunner().disposeAllSessions();
+        delete runtime.claimQueuedInput;
+        delete runtime.persistQueuedClaim;
+        delete runtime.prepareDirectTurn;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('writes a durable marker before dispatching a claimed IM retry', async () => {
+    vi.useFakeTimers();
+    const runtime = readImRuntimePorts();
+    let durable: number | null = null;
+    let startedAt = 0;
+    runtime.claimQueuedInput = () => () => true;
+    const dispatch = vi.fn((time?: number) => { durable = time ?? null; });
+    runtime.persistQueuedClaim = () => dispatch;
+    runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
+      check?.();
+      startedAt++;
+      durable = markerWritten ? null : startedAt;
+      markerWritten?.(startedAt);
+    };
+    const harness = setupSession(async () => ({ accepted: true }));
+    const atProvider: Array<number | null> = [];
+    harness.send.mockImplementation(async (_message, options) => {
+      await options?.afterTurnReserved?.();
+      await options?.beforeProviderStart?.();
+      await options?.onAccepted?.();
+      options?.onDispatching?.();
+      atProvider.push(durable);
+      return { accepted: true };
+    });
+    try {
+      await runDefaultTurn(vi.fn(), { userMessageId: 'first', text: 'synthetic first' });
+      await runDefaultTurn(vi.fn(), { userMessageId: 'queued', text: 'synthetic queued' });
+      expect(atProvider).toHaveLength(1);
+      harness.emit({ type: 'done', data: {} });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(atProvider).toHaveLength(2);
+      expect(atProvider[1]).toEqual(expect.any(Number));
+      harness.emit({ type: 'error', data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true } });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(atProvider).toHaveLength(3);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(atProvider[2]).toEqual(expect.any(Number));
+    } finally {
+      await getRunner().disposeAllSessions();
+      delete runtime.claimQueuedInput;
+      delete runtime.persistQueuedClaim;
+      delete runtime.prepareDirectTurn;
+      vi.useRealTimers();
+    }
   });
 
   it.each(['between turns', 'during preparation', 'runtime drain', 'session close', 'claimed close', 'persistence close', 'fallback close', 'refence'])('keeps the queued IM input through maintenance %s', async scenario => {

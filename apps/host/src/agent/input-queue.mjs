@@ -895,7 +895,7 @@ export function createInputQueue(deps) {
         assertTaskNotBeingRemoved(id);
         if (closing || stateFor(id).closed) throw new Error('session is closed');
         checkNew?.();
-        return executor.beginHostTurn(id, checkNew, undefined, undefined, markerWritten);
+        return executor.beginHostTurn(id, checkNew, undefined, undefined, markerWritten, true);
       },
       noteSilentStopUserSend: id => autoResume.silentStopAutoResumeGuard.noteUserSend(id),
       onSilentStopSettled: (...args) => executor.onSilentStopSettled(...args),

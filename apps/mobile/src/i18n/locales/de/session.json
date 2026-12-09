@@ -782,7 +782,7 @@
     "legacyPlanRecovery": "Dieser Computer kann gespeicherte Nachrichten im Planmodus nicht wiederherstellen. Deaktiviere den Planmodus oder aktualisiere Cindy auf dem Computer und versuche es erneut.",
     "creationRecoveryRequired": "Versuche erneut, diese Aufgabe zu erstellen, bevor du ihre erste Nachricht löschst. Diese Nachricht enthält die Wiederherstellungsdaten für deine späteren Nachrichten.",
     "confirmationRequired": "Dieser Computer kann nicht bestätigen, ob die Nachricht empfangen wurde. Prüfe seinen Verlauf oder aktualisiere Cindy, bevor du es erneut versuchst.",
-    "maintenanceRetry": "Der Host bereitet die Wartung vor. Dein Entwurf bleibt erhalten. Versuche es später erneut.",
+    "maintenanceRetry": "Der Cindy-Hintergrunddienst bereitet die Wartung vor. Dein Entwurf bleibt erhalten. Versuche es später erneut.",
     "profileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
     "taskInactive": "Diese Aufgabe kann gerade keine Nachrichten empfangen.",
     "inputNotSupported": "Dieser Computer unterstützt diesen Nachrichtentyp für die Aufgabe nicht.",
