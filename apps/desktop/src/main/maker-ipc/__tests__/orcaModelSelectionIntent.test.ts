@@ -30,7 +30,16 @@ let scheduledAxisAdapter = '';
 let agentRouteSelectionLandedAdapter = '';
 let companionRecoveryStageAdapter = '';
 let applySystemRouteAdapter = '';
+let makerSendAdapter = '';
 function visit(node: ts.Node) {
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'createMakerSendTransaction') {
+    const options = node.arguments[0];
+    if (options && ts.isObjectLiteralExpression(options)) {
+      const adapter = options.properties.find(property => ts.isPropertyAssignment(property)
+        && property.name.getText(source) === 'applyPendingAgentSwitch');
+      if (adapter && ts.isPropertyAssignment(adapter)) makerSendAdapter = adapter.initializer.getText(source);
+    }
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'acquirePendingAgentSwitchForDirectSend' && node.body) {
     directSendEntry = node.getText(source).replace(/^export /, '');
   }
@@ -724,12 +733,18 @@ describe('recovered baseline route idle boundary', () => {
     };
     const release = vi.fn();
     const apply = vi.fn(async (_deps: unknown, id: string) => { pending.clear(id); });
+    let recoveredBaseline: string | null = JSON.stringify({ model: 'unavailable-owner' });
     const restore = vi.fn(async () => {
-      if (!pending.get(sessionId)) {
-        pending.set(sessionId, intent);
+      if (backgroundTasks > 0) {
+        if (!pending.get(sessionId)) pending.set(sessionId, intent);
         throw new ScheduledModelSelectionBusyError('baseline recovery deferred');
       }
-      // The pending recovery intent makes restore wait until the next idle retry.
+      // Idle retry must run the complete recovery/reconciler path and CAS clear
+      // the baseline instead of merely applying the staged intent.
+      if (pending.get(sessionId)?.preserveScheduledBaseline) {
+        recoveredBaseline = null;
+        pending.clear(sessionId);
+      }
     });
     const adapter = compile(directSendAdapter, {
       ScheduledModelSelectionBusyError,
@@ -752,8 +767,7 @@ describe('recovered baseline route idle boundary', () => {
     expect(apply).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
 
-    // On retry the pending intent suppresses restore; it must still block the
-    // caller until the same full idle boundary allows recovery to be applied.
+    // Retry remains blocked while native work is active.
     await expect(directSend(sessionId, undefined, undefined, async () => false))
       .rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
     expect(restore).toHaveBeenCalledTimes(2);
@@ -764,11 +778,139 @@ describe('recovered baseline route idle boundary', () => {
 
     backgroundTasks = 0;
     const idleLease = await directSend(sessionId, undefined, undefined, async () => false);
-    expect(apply).toHaveBeenCalledOnce();
+    expect(restore).toHaveBeenCalledTimes(3);
+    expect(recoveredBaseline).toBeNull();
+    expect(apply).not.toHaveBeenCalled(); // recovery itself consumed the staged route
     expect(pending.get(sessionId)).toBeUndefined();
     expect(release).toHaveBeenCalledTimes(2);
     idleLease.release();
     expect(release).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('ordinary makerSendTransaction route boundaries', () => {
+  const compileMakerSendAdapter = (bindings: Record<string, unknown>) =>
+    compile(makerSendAdapter, bindings) as
+      (sessionId: string, options?: { signal?: AbortSignal; scheduled?: boolean; clientId?: string }) => Promise<void>;
+
+  it('blocks an ordinary send while a staged system route is not fully idle', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true, targetAgentKind: 'pi', model: 'new-model',
+    };
+    pending.set('ordinary-background', intent);
+    const applyPending = vi.fn(async () => { pending.clear('ordinary-background'); });
+    const apply = compileMakerSendAdapter({
+      ScheduledModelSelectionBusyError, scheduledModelScope: { restore: vi.fn(async () => {}) },
+      agentSwitchPending: pending, isSessionIdleForRouteApply: () => false,
+      applyPendingAgentSwitchIfIdle: applyPending, agentSwitchDeps: {},
+      replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      getSessionRowSnapshotStrict: vi.fn(async () => null), parseOrcaRemoteLead,
+      providerGroupService: null, log: { warn: vi.fn() },
+    });
+    await expect(apply('ordinary-background')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(applyPending).not.toHaveBeenCalled();
+    expect(pending.get('ordinary-background')).toBe(intent);
+  });
+
+  it('retries the owner baseline after an ordinary send consumes temporary Auto relocation', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true, sameAgentSelection: true,
+      cindyAutoRelocation: { fromProviderId: 'old-auto', targetProviderId: 'new-auto' },
+      targetAgentKind: 'pi', model: 'auto/group', providerId: 'new-auto',
+    };
+    pending.set('ordinary-auto-relocation', intent);
+    const restore = vi.fn(async () => {});
+    const applyPending = vi.fn(async (_deps: unknown, id: string) => { pending.clear(id); });
+    const apply = compileMakerSendAdapter({
+      ScheduledModelSelectionBusyError, scheduledModelScope: { restore },
+      agentSwitchPending: pending, isSessionIdleForRouteApply: () => true,
+      applyPendingAgentSwitchIfIdle: applyPending, agentSwitchDeps: {},
+      replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      getSessionRowSnapshotStrict: vi.fn(async () => null), parseOrcaRemoteLead,
+      providerGroupService: null, log: { warn: vi.fn() },
+    });
+    await apply('ordinary-auto-relocation');
+    expect(applyPending).toHaveBeenCalledOnce();
+    expect(restore).toHaveBeenCalledTimes(2); // first ordinary restore, then owner restore after migration
+    expect(pending.get('ordinary-auto-relocation')).toBeUndefined();
+  });
+
+  it('reruns the full recovery scope on idle retry before dispatching a preserved route', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true, preserveScheduledBaseline: true,
+      targetAgentKind: 'pi', model: 'saved-route', providerId: 'saved-provider',
+    };
+    pending.set('ordinary-baseline-recovery', intent);
+    let baseline: string | null = JSON.stringify({ model: 'unavailable-owner' });
+    const restore = vi.fn(async () => {
+      baseline = null; // bot reconciler applied saved route and completed baseline CAS
+      pending.clear('ordinary-baseline-recovery');
+    });
+    const applyPending = vi.fn(async () => {});
+    const apply = compileMakerSendAdapter({
+      ScheduledModelSelectionBusyError, scheduledModelScope: { restore },
+      agentSwitchPending: pending, isSessionIdleForRouteApply: () => true,
+      applyPendingAgentSwitchIfIdle: applyPending, agentSwitchDeps: {},
+      replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      getSessionRowSnapshotStrict: vi.fn(async () => null), parseOrcaRemoteLead,
+      providerGroupService: null, log: { warn: vi.fn() },
+    });
+    await apply('ordinary-baseline-recovery');
+    expect(restore).toHaveBeenCalledOnce();
+    expect(baseline).toBeNull();
+    expect(pending.get('ordinary-baseline-recovery')).toBeUndefined();
+  });
+
+  it('blocks an ordinary send if a staged system route remains after an idle apply attempt', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true, targetAgentKind: 'pi', model: 'bad-route',
+    };
+    pending.set('ordinary-failed-route', intent);
+    const apply = compileMakerSendAdapter({
+      ScheduledModelSelectionBusyError, scheduledModelScope: { restore: vi.fn(async () => {}) },
+      agentSwitchPending: pending, isSessionIdleForRouteApply: () => true,
+      applyPendingAgentSwitchIfIdle: vi.fn(async () => {}), agentSwitchDeps: {},
+      replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      getSessionRowSnapshotStrict: vi.fn(async () => null), parseOrcaRemoteLead,
+      providerGroupService: null, log: { warn: vi.fn() },
+    });
+    await expect(apply('ordinary-failed-route')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(pending.get('ordinary-failed-route')).toBe(intent);
+  });
+});
+
+describe('IM deferred ordinary send boundary', () => {
+  it('does not return a direct-send lease while a staged IM route remains deferred', async () => {
+    const sessionId = 'im-deferred-ordinary-send';
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true, sameAgentSelection: true,
+      targetAgentKind: 'pi', model: 'im-model',
+    };
+    pending.set(sessionId, intent);
+    const release = vi.fn();
+    const apply = vi.fn(async () => {});
+    const adapter = compile(directSendAdapter, {
+      ScheduledModelSelectionBusyError, takeOverLocalAgentVisibleSession,
+      acquireSendToSessionLock: vi.fn(async () => release),
+      scheduledModelScope: { restore: vi.fn(async () => {}) },
+      agentSwitchPending: pending, isUserPendingAgentSwitchIntent,
+      restoreArchivedSessionForSend: vi.fn(), reconcileBotModelRoute: vi.fn(async () => {}),
+      applyPendingAgentSwitchIfIdle: apply,
+      isSessionIdleForRouteApply: () => false, agentSwitchDeps: {},
+      replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      contextOverflowRolloverHolder: null,
+    });
+    const directSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: adapter });
+    await expect(directSend(sessionId, undefined, undefined, async () => true))
+      .rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(apply).not.toHaveBeenCalled();
+    expect(pending.get(sessionId)).toBe(intent);
+    expect(release).toHaveBeenCalledOnce();
   });
 });
 
