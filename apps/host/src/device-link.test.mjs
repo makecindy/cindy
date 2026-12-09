@@ -319,10 +319,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     } },
   });
   const worktreeCreates = [];
-  const worktreeLifecycle = { ...createHostWorktreeLifecycle(profile), createWorktree: async (request, options) => {
+  let afterWorktreeCommit = null;
+  const realWorktreeLifecycle = createHostWorktreeLifecycle(profile);
+  const worktreeLifecycle = { ...realWorktreeLifecycle, createWorktree: async (request, options) => {
     worktreeCreates.push({ request, options });
+    afterWorktreeCommit?.();
     return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree'),
       sourceBranch: request.sourceBranch } };
+  }, discardPrecreatedWorktreeByRecoveryKey: async (...args) => {
+    if (!afterWorktreeCommit) return realWorktreeLifecycle.discardPrecreatedWorktreeByRecoveryKey(...args);
+    if (afterWorktreeCommit() === 'mismatch') return { status: 'path-mismatch' };
+    return { status: 'discarded', branchDeleted: true };
   } };
   const activeTurns = new Set(['status-running', 'status-waiting']);
   const settlingTurns = new Set();
@@ -1559,6 +1566,53 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(createdWorktree.ok, true, JSON.stringify(createdWorktree));
   assert.equal(worktreeCreates.length, 1);
   assert.equal(worktreeCreates[0].options.awaitFullCheckout, true);
+  const replacementSqlite = new Database(sqlite.serialize());
+  t.after(() => replacementSqlite.close());
+  const replacementDb = createDbClientForHandle({ db: replacementSqlite, drizzle: drizzle(replacementSqlite) });
+  const lateWorktreeCalls = [
+    { channel: 'worktree:create', args: [{ sessionId: 'remote-worktree-late', baseRepo: profile, name: 'late', sourceBranch: 'main' }] },
+    { channel: 'worktree:discard-precreated', args: [{ sessionId: 'remote-worktree-late', recoveryKey: 'fixture-recovery-key-0002' }] },
+  ];
+  for (const call of lateWorktreeCalls) {
+    try {
+      afterWorktreeCommit = () => { held = projectHold; };
+      const heldAfterCommit = await clients[0].invoke('host', call);
+      assert.equal(heldAfterCommit.ok, true, `${call.channel} after a hold: ${JSON.stringify(heldAfterCommit)}`);
+      if (call.channel === 'worktree:discard-precreated') {
+        assert.deepEqual(heldAfterCommit.result, { discarded: true, branchDeleted: true });
+      }
+      held = null;
+      afterWorktreeCommit = () => setCurrentDbClient(replacementDb, 'test-headless-owner');
+      const switchedAfterCommit = await clients[0].invoke('host', call);
+      assert.deepEqual(switchedAfterCommit, { ok: false, error: { code: 'IPC_ERROR',
+        message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } }, call.channel);
+      setCurrentDbClient(db, 'test-headless-owner');
+      let endBoundary = null;
+      try {
+        afterWorktreeCommit = () => { endBoundary = beginAppSessionBoundary(); return 'mismatch'; };
+        const boundaryReply = await clients[0].invoke('host', call);
+        assert.deepEqual(boundaryReply, { ok: false, error: { code: 'IPC_ERROR',
+          message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } }, `${call.channel} across an account boundary`);
+      } finally {
+        endBoundary?.();
+      }
+      if (call.channel === 'worktree:discard-precreated') {
+        setCurrentDbClient(db, 'test-headless-owner');
+        afterWorktreeCommit = () => 'mismatch';
+        const businessError = await clients[0].invoke('host', call);
+        assert.equal(businessError.ok, false);
+        assert.match(businessError.error.message, /^\[PERMISSION_DENIED\]/, JSON.stringify(businessError));
+        afterWorktreeCommit = () => { setCurrentDbClient(replacementDb, 'test-headless-owner'); return 'mismatch'; };
+        const switchedError = await clients[0].invoke('host', call);
+        assert.deepEqual(switchedError, { ok: false, error: { code: 'IPC_ERROR',
+          message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } });
+      }
+    } finally {
+      afterWorktreeCommit = null;
+      held = null;
+      setCurrentDbClient(db, 'test-headless-owner');
+    }
+  }
   const detected = await clients[0].invoke('host', { channel: 'worktree:detect-cwd', args: [{ cwd: profile }] });
   assert.equal(detected.ok, true, JSON.stringify(detected));
   assert.equal(detected.result.gitInstalled, true);

@@ -437,7 +437,8 @@ export function registerMcpAppsIpc(
           const unwatch = onRemoteLinkClosed(peer, closed);
           if (getRemoteLinkCloseEpoch(peer) !== linkEpoch) closed();
           return unwatch;
-        } : undefined);
+        } : !('deviceId' in input) && input.yieldRetainedPluginView === true
+          ? () => host.requestRetainedViewSlot(caller) : undefined);
     } catch (error) {
       const message = error instanceof Error
         ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';

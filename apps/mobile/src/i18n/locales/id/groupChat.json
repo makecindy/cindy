@@ -144,6 +144,16 @@
         "details": "Setelah Cindy dan jaringan kembali normal, kirim ulang pesanmu."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Periksa komputer yang menjalankan asisten di pengaturan grup.",
+        "details": "Jika Anda yang mengirim permintaan, periksa komputer pilihan Anda untuk asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru."
+      },
+      "unknown": {
+        "advice": "Periksa anggota mana yang akan membalas.",
+        "details": "Periksa anggota mana yang akan membalas dan pastikan modelnya tersedia, lalu kirim ulang pesan."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas sesi jarak jauh.",
@@ -211,7 +221,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
     }
   },
   "plan": {

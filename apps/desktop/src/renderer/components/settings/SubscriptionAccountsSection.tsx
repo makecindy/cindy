@@ -93,6 +93,7 @@ import { SettingsTextInput } from './SettingsTextInput';
 import {
   computeSettingsAccountsPool,
   PoolQuotaSummaryBanner,
+  settingsAccountQuotaModel,
   SubscriptionCapacityStrip,
 } from './SubscriptionCapacityStrip';
 import { useProvidersPageApi } from './providersPageApi';
@@ -439,12 +440,17 @@ export function SubscriptionAccountsSection({
   if (needsAttention && !autoOpened) setAutoOpened(true);
   const expanded = openChoice ?? (autoOpened || accounts.length > 1);
   const summaryNow = Date.now();
-  const sectionPool = computeSettingsAccountsPool(accounts, plugin ? providerId : kind, summaryNow);
+  const summaryFamily = plugin ? providerId : kind;
+  const sectionPool = computeSettingsAccountsPool(accounts, summaryFamily, summaryNow, providerName);
   const memberShareById = new Map(
     (sectionPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
   );
   const summary = accounts.map((account, index) => {
-    const extracted = extractAccountQuotaState({ usage: account.usage }, summaryNow);
+    const model = settingsAccountQuotaModel(accounts, account, summaryFamily, providerName);
+    const extracted = extractAccountQuotaState(
+      { family: summaryFamily, usage: account.usage, ...(model ? { model } : {}) },
+      summaryNow,
+    );
     const remaining = extracted !== null ? Math.round(extracted.usableNowPercent) : null;
     return {
       id: account.id,

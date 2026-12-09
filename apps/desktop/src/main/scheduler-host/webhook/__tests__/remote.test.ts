@@ -88,6 +88,9 @@ class FakeServer {
       this.upgrades += 1;
       if (this.rejectUpgrades > 0 || req.headers.authorization !== `Bearer ${this.validToken}`) {
         this.rejectUpgrades = Math.max(this.rejectUpgrades - 1, 0);
+        socket.once('error', (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ECONNRESET') throw error;
+        });
         socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         return;
       }
@@ -1415,6 +1418,55 @@ it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] 
     remote.stop();
     vi.useRealTimers();
     clock.mockRestore();
+    await server.close();
+  }
+});
+
+it('notifies onChanged when reconnect GitHub PR verification makes delivery healthy', async () => {
+  const server = new FakeServer();
+  server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [] };
+  const baseUrl = await server.listen();
+  const prUrl = 'https://github.com/example/project/pull/99';
+  const verifyGate = Promise.withResolvers<void>();
+  const verifyStarted = Promise.withResolvers<void>();
+  const healthyObservations: boolean[] = [];
+  let remote!: ScheduleWebhookRemote;
+  remote = new ScheduleWebhookRemote({
+    baseUrl: () => baseUrl,
+    getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false,
+    fetch,
+    socketOptions: async () => ({}),
+    logger: {},
+    onBatch: async () => {},
+    onGithubPrs: async () => {
+      verifyStarted.resolve();
+      await verifyGate.promise;
+    },
+    onChanged: () => {
+      healthyObservations.push(remote.githubEventsHealthy(prUrl));
+    },
+  });
+  const follow = {
+    id: 'follow-99',
+    name: 'Follow PR #99',
+    status: 'active',
+    recurring: true,
+    manual: false,
+    preRunHook: { command: `node gate.mjs ${prUrl}` },
+  } as Schedule;
+  try {
+    await remote.sync([follow]);
+    await verifyStarted.promise;
+    expect(remote.githubEventsHealthy(prUrl)).toBe(false);
+    healthyObservations.length = 0;
+
+    verifyGate.resolve();
+    await vi.waitFor(() => expect(healthyObservations).toContain(true), { interval: 5 });
+    expect(remote.githubEventsHealthy(prUrl)).toBe(true);
+  } finally {
+    verifyGate.resolve();
+    remote.stop();
     await server.close();
   }
 });

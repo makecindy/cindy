@@ -6,6 +6,7 @@ import {
   readBotGroupRuntimeFailureReason,
   type BotGroupExecutionFailureView,
   type BotGroupFailureAlert,
+  type BotGroupMemberView,
 } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import {
@@ -81,9 +82,11 @@ export function BotGroupInlineFailureNote({
 export function BotGroupInlineFailureSheet({
   visible,
   failures,
+  members,
   onClose,
 }: {
   visible: boolean;
+  members: readonly BotGroupMemberView[];
   failures: readonly BotGroupExecutionFailureView[];
   onClose: () => void;
 }) {
@@ -105,6 +108,7 @@ export function BotGroupInlineFailureSheet({
           isBotGroupRuntimeFailureCode(entry.code) ? (
             <BotGroupRuntimeFailureNotice
               key={`${entry.executionId}:${entry.epoch}`}
+              member={members.find(candidate => candidate.botId === entry.botId)}
               code={entry.code}
               name={entry.botName}
               reason={entry.reason}

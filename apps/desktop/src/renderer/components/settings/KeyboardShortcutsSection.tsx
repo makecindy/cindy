@@ -356,12 +356,12 @@ export function KeyboardShortcutsSection({
       ...Object.keys(overrides).filter(isCompanionShortcutId),
     ]);
     return [...APP_SHORTCUT_DEFINITIONS, ...Array.from(companionIds, getAppShortcutDefinition)].filter(
-      (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+      (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, window.electronAPI?.osRelease),
     );
   }, [availableCompanions, overrides, linuxX11, platform]);
 
-  const hasAnyOverride = Object.keys(overrides).length > 0;
   const customizedCount = platformDefs.filter((def) => def.id in overrides).length;
+  const hasAnyOverride = customizedCount > 0;
 
   const itemLabel = useCallback(
     (def: AppShortcutDefinition) => {
@@ -439,12 +439,13 @@ export function KeyboardShortcutsSection({
         platform,
         [],
         linuxX11,
+        window.electronAPI?.osRelease,
       );
       if (conflictId) {
         const conflictDef = getAppShortcutDefinition(conflictId);
         if (
           conflictDef.rebindable &&
-          isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11)
+          isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11, window.electronAPI?.osRelease)
         ) {
           return { kind: 'conflict', conflictId };
         }
@@ -592,7 +593,7 @@ export function KeyboardShortcutsSection({
   );
 
   const quickSwitchDefs = SWITCH_SESSION_SHORTCUT_IDS.map((id) => getAppShortcutDefinition(id)).filter(
-    (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+    (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, window.electronAPI?.osRelease),
   );
   const matchedQuickSwitchDefs = quickSwitchDefs.filter(matchesDefFilter);
   const matchesQuickSwitchRange =
@@ -622,7 +623,7 @@ export function KeyboardShortcutsSection({
         def,
         yieldedReason:
           !(def.id in overrides) && getAppShortcutCombos(def.id).length === 0
-            ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11)
+            ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11, window.electronAPI?.osRelease)
             : null,
       });
       if (isFiltering || group === 'companions') {
