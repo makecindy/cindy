@@ -20,7 +20,7 @@ const user = (id = 'user-1'): ChatMessage =>
   ({ clientId: id, role: 'user', content: 'hello' }) as ChatMessage;
 const reply = (id = 'reply-1'): ChatMessage =>
   ({ clientId: id, role: 'assistant', content: 'Hello back', turnCompleted: true }) as ChatMessage;
-function fixture() {
+function fixture(remoteDeviceId?: string) {
   let listener: (event: VoiceConversationEvent) => void = () => {};
   let inputs = 0;
   let calls = 0;
@@ -99,6 +99,7 @@ function fixture() {
     api,
     botId: 'bot',
     sessionId: 'task',
+    remoteDeviceId,
     microphone: createMicrophone,
     player: () => player,
     playCue,
@@ -540,6 +541,39 @@ describe('ordinary question routing in a live voice call', () => {
 describe('automatic voice exit', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it.each(['hang up', 'end call', '挂断'])(
+    'ends a host-managed speech call on the shared exit command %s',
+    async (phrase) => {
+      const f = fixture('mac-studio');
+      f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode: 'speech' });
+      await f.controller.startRemote();
+      f.emit({ type: 'utterance', id: 'exit-command', text: phrase }, 'call-1');
+      expect(f.onAutoEnd).toHaveBeenCalledOnce();
+      expect(f.microphone.stop).toHaveBeenCalledOnce();
+      expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+      expect(f.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('uses the shared remote farewell matcher and allows cancelling the countdown', async () => {
+    const f = fixture('mac-studio');
+    f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode: 'speech' });
+    await f.controller.startRemote();
+    f.emit({ type: 'utterance', id: 'farewell', text: '先这样吧' }, 'call-1');
+    expect(f.controller.getSnapshot().exitCountdown).toEqual({ reason: 'farewell', secondsRemaining: 3 });
+    f.controller.cancelExit();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.api.end).not.toHaveBeenCalled();
+    f.emit({ type: 'utterance', id: 'continue', text: '不要挂断' }, 'call-1');
+    expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+    expect(f.api.end).not.toHaveBeenCalled();
+    f.emit({ type: 'utterance', id: 'farewell', text: '先这样吧' }, 'call-1');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+    expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+  });
 
   it('dispatches immediately and keeps subsequent sends and TTS independent of a pending classifier', async () => {
     const f = fixture();

@@ -8,6 +8,7 @@ import {
   type VoiceOpeningGreetingResult,
 } from '@/../shared/voiceConversation';
 import { SPEAKER_FILTER_NOTICE_MS } from '@cindy/voice-input-core';
+import { remoteVoiceExitIntent } from '@cindy/device-link';
 
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { createLogger } from '@/lib/logger';
@@ -571,8 +572,9 @@ export class VoiceConversationController {
           this.cancelCountdown('speech');
           const question = this.capturedQuestion ?? this.questionContext();
           this.capturedQuestion = undefined;
+          const matchExitIntent = this.deps.remoteDeviceId ? remoteVoiceExitIntent : voiceExitIntent;
           const intent =
-            !this.state.unsent && !this.queued.length ? voiceExitIntent(event.text) : null;
+            !this.state.unsent && !this.queued.length ? matchExitIntent(event.text) : null;
           if (intent === 'command') {
             this.speechCandidate = false;
             this.patch({ transcript: '', level: 0 });
