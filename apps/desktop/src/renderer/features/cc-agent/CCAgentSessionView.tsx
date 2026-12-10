@@ -130,7 +130,7 @@ import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
 import type { CollabWorkerKind } from '@/components/new-chat/ExtraDirsButton';
 import { ChatInput, type SessionModelPick } from '@/components/new-chat/ChatInput';
-import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas } from '@/cindy-brain/PluginUiContributions';
+import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas, usePluginComposerSnapshotSubscribers } from '@/cindy-brain/PluginUiContributions';
 import {
   SessionSubscriptionAccountProvider,
   sessionSubscriptionPoolProvider,
@@ -1005,6 +1005,8 @@ function CCAgentSessionContent({
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
+  const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
+  const composerSnapshotSubscribers = usePluginComposerSnapshotSubscribers();
   const hasComposerHeader = usePluginUiHas('composer.header');
   const [composerHeaderTarget, setComposerHeaderTarget] = useState<HTMLDivElement | null>(null);
   const { sessionId: paramSessionId } = useParams<{ sessionId: string }>();
@@ -1067,7 +1069,7 @@ function CCAgentSessionContent({
     setRightSidebarAvailable?: (available: boolean) => void;
     setRightSidebarSessionId?: (
       sessionId: string | null,
-      opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean },
+      opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean; subagentsAvailable?: boolean; partnerScope?: boolean },
     ) => void;
     setRightSidebarWorkdir?: (
       workdir: string,
@@ -1247,6 +1249,9 @@ function CCAgentSessionContent({
     wasRemoteSessionRef.current = false;
   }
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const localTaskComposer = !!confirmedSessionId && session?.id === confirmedSessionId &&
+    !remoteDeviceId && !session.remoteHostId && !session.deviceLinkDeviceId;
+  const showTrailingPluginStatusbar = localTaskComposer && hasTrailingPluginStatusbar;
   const voiceTargetDeviceId = remoteDeviceId ?? botChatIdentity?.deviceId ?? undefined;
   const voiceCallMatchesSession =
     voiceCall.sessionId === sessionId &&
@@ -6460,6 +6465,7 @@ function CCAgentSessionContent({
         subagentsAvailable={session ? (session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent : undefined}
         initialCollapsed={shouldFirstFrameRevealOrcaWorkers ? false : undefined}
         writeInitialCollapsedRecord={shouldFirstFrameRevealOrcaWorkers}
+        partnerScope={Boolean(botChatIdentity)}
         setAvailable={setRightSidebarAvailable}
         setSessionId={setRightSidebarSessionId}
         setWorkdir={setRightSidebarWorkdir}
@@ -6983,6 +6989,9 @@ function CCAgentSessionContent({
                   }
                   voiceConversationActive={voiceModeOpen}
                   sessionId={sessionId}
+                  pluginComposerSnapshot={composerSnapshotSubscribers && localTaskComposer && viewVisible && paneFocused && !readOnly
+                    && session.source !== 'review'
+                    ? { subscribers: composerSnapshotSubscribers, contextTokens: agentStatus.contextTokens } : undefined}
                   composerHeaderTarget={showComposerHeader && !(voiceModeOpen && voiceSurfaceAvailable) ? composerHeaderTarget : null}
                   ownsHardwareComposerActions={ownsHardwareTaskActions}
                   runtimeAgentKind={session && !pluginEngineTask ? dbToMakerAgentKind(session.agentKind) : null}
@@ -7134,7 +7143,8 @@ function CCAgentSessionContent({
                 <div
                   className={cn(
                     'mt-1.5 flex w-full items-center justify-between gap-3 px-1',
-                    !showCreationStatusFooter && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
+                    !showCreationStatusFooter && !session?.workingDir && !worktreeCreation
+                      && !hasPluginStatusbar && !showTrailingPluginStatusbar && 'invisible',
                   )}
                 >
                   {showCreationStatusFooter ? (
@@ -7258,7 +7268,8 @@ function CCAgentSessionContent({
                     </div>
                   )}
 
-                  <div className="flex min-w-0 max-w-full items-center gap-3">
+                  <div className={cn('flex min-w-0 max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
+                    {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" sessionId={sessionId} />}
                     {session?.usedProjectContext && (
                       <Tip text={t('ccAgent.layout.projectContextLoaded')} side="top">
                         <Brain

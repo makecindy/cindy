@@ -1,3 +1,5 @@
+import { maintenanceRetryMessage } from '../maintenance-drain.js';
+import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
@@ -215,6 +217,15 @@ export function createInputQueue(deps) {
       forgetGroupInput(id, run.clientId);
       void deps.onGroupTerminal?.({ ...terminal, activeInputClientId: run.clientId });
     }
+    const maintenanceWork = new Map();
+    function trackWork(id) {
+      maintenanceWork.set(id, (maintenanceWork.get(id) ?? 0) + 1);
+      return () => {
+        const remaining = maintenanceWork.get(id) - 1;
+        if (remaining) maintenanceWork.set(id, remaining);
+        else maintenanceWork.delete(id);
+      };
+    }
     let closing = false;
     let owner;
     const isCurrent = () => !deps.getOwner || (owner !== undefined && owner != null && deps.getOwner() === owner);
@@ -261,6 +272,7 @@ export function createInputQueue(deps) {
       assertCurrent();
       const exclusiveTurn = executor.pendingExclusiveSettlement(id);
       let settled = false;
+      const finished = trackWork(id);
       try {
         settled = (await deps.onSessionSettled?.(id)) !== false;
         if (settled && !closing && !profileHold && isCurrent()) {
@@ -268,6 +280,7 @@ export function createInputQueue(deps) {
           else if (terminal) deps.goalInputIdle?.(id);
         }
       } finally {
+        finished();
         if ((terminal || settled) && !closing && !profileHold && isCurrent()) {
           try {
             deps.afterTurnSettled?.(id);
@@ -385,7 +398,8 @@ export function createInputQueue(deps) {
         }
       });
       state.writing = writing;
-      void writing.catch(error => persistenceFailed(id, error));
+      const finished = trackWork(id);
+      void writing.then(finished, error => { finished(); persistenceFailed(id, error); });
       return writing;
     }
     async function flushed(id) {
@@ -530,6 +544,7 @@ export function createInputQueue(deps) {
       onGroupRecoveryFailed: finishGroupInput,
       groupCardsActive: deps.groupCardsActive,
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
+      onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
       onTerminal: (id, type, error, meta, direct, handedOver, terminal) => {
         if (terminal && resumeOrigins.get(id) !== terminal.activeInputClientId) finishGroupInput(terminal);
@@ -652,6 +667,8 @@ export function createInputQueue(deps) {
         if (state.admission !== admission) throw new Error('input cancelled before acceptance');
         return fn(state, admission);
       });
+      const finished = trackWork(id);
+      void result.then(finished, finished);
       state.commands = result;
       return result;
     }
@@ -832,6 +849,7 @@ export function createInputQueue(deps) {
     }
     function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind, expectedSession) {
       if (expectedSession && exclusiveTurnBlocked(id)) return;
+      const checkNew = deps.maintenance?.captureAdmission();
       return commandWithRouteLock(id, async (state, admission, routeSignal) => {
         let storedReview;
         const check = () => {
@@ -886,7 +904,10 @@ export function createInputQueue(deps) {
         };
         const result = await dispatchExclusiveTurn({
           session, signal: routeSignal, check, dispatch,
-          begin: () => executor.beginHostTurn(id, check, assertMarkerCurrent, kind),
+          begin: () => {
+            checkNew?.();
+            return executor.beginHostTurn(id, check, assertMarkerCurrent, kind);
+          },
           startBaseline: () => executor.startGitBaseline(id, routeSignal),
           reserve: (generation, observe) => executor.reserveExclusiveTurn(id, session, generation, observe, kind),
           abort: reservation => executor.abort(id, reservation),
@@ -897,7 +918,11 @@ export function createInputQueue(deps) {
         return result;
       }, signal, expectedSession ? { restoreQueue: false } : undefined);
     }
+    const withInputAttempt = action => deps.maintenance ? deps.maintenance.withInputAttempt(action) : action();
     const api = {
+      withInputAttempt,
+      claimQueuedInput: deps.maintenance?.claimQueuedInput,
+      captureNewInput: () => deps.maintenance?.captureAdmission(),
       goalInputBlocked: exclusiveTurnBlocked,
       sendPrivateReviewer: (session, message, options, assertAuthority) =>
         commandWithRouteLock(session.id, async (_state, _admission, signal) => {
@@ -950,12 +975,13 @@ export function createInputQueue(deps) {
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
       noteSilentStopUserSend: id => executor.noteSilentStopUserSend(id),
       onSilentStopSettled: (id, listener) => executor.onSilentStopSettled(id, listener),
-      async beginImTurnUnderSendLock(id) {
+      async beginImTurnUnderSendLock(id, checkNew = deps.maintenance?.captureAdmission(), markerWritten, failOnWriterLock) {
         refuseWhileHeld();
         assertCurrent();
         assertTaskNotBeingRemoved(id);
         if (closing || stateFor(id).closed) throw new Error('session is closed');
-        return executor.beginHostTurn(id);
+        checkNew?.();
+        return executor.beginHostTurn(id, checkNew, undefined, undefined, markerWritten, failOnWriterLock);
       },
       noteSilentStopUserSend: id => autoResume.silentStopAutoResumeGuard.noteUserSend(id),
       onSilentStopSettled: (...args) => executor.onSilentStopSettled(...args),
@@ -971,12 +997,12 @@ export function createInputQueue(deps) {
           if (closing) throw new Error('session is closed');
           assertCurrent(); return scheduleBridge.hasPendingInput(id);
         },
-        enqueuePrompt: req => command(req.sessionId, async (_state, admission) => {
+        enqueuePrompt: req => withInputAttempt(() => command(req.sessionId, async (_state, admission) => {
           refuseWhileHeld();
           scheduleAdmissions.set(req.sessionId, admission);
           try { return await scheduleBridge.enqueuePrompt(req); }
           finally { scheduleAdmissions.delete(req.sessionId); }
-        }),
+        })),
         removeQueuedPrompt: (id, clientId) => {
           assertCurrent(); coordinator.remove(id, clientId);
         },
@@ -1086,14 +1112,16 @@ export function createInputQueue(deps) {
         return coordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
       },
       enqueueOrca(id, item, onQueueOwned, assertAdmission) {
+        const checkNew = deps.maintenance?.captureAdmission();
         return command(id, async () => {
           api.assertOrcaDispatchAllowed();
           assertAdmission();
+          checkNew?.();
           await coordinator.enqueueDurably(id, item, () => {
             api.assertOrcaDispatchAllowed();
             assertAdmission();
             return true;
-          }, onQueueOwned);
+          }, onQueueOwned, checkNew);
         });
       },
       cancelUsageLimitWait: id => coordinator.cancelUsageLimitWait(id),
@@ -1205,6 +1233,7 @@ export function createInputQueue(deps) {
         }
       },
       async dispatchGroup(input, assertCurrentRun) {
+        const checkNew = deps.maintenance?.captureAdmission();
         const id = input.targetSessionId;
         const clientId = input.clientId;
         return runOutsideDeviceLinkInvokeContext(() => command(id, async (state, admission) => {
@@ -1243,7 +1272,9 @@ export function createInputQueue(deps) {
           let pausedBeforeWrite;
           try {
             assertLive();
+            checkNew?.();
             await input.onQueued?.(clientId);
+            checkNew?.();
             assertLive();
             pausedBeforeWrite = pauseForWrite(id);
             await coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
@@ -1304,6 +1335,9 @@ export function createInputQueue(deps) {
         forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        const checkNew = deps.maintenance?.closed && coordinator.hasKnownClientId(id, item?.clientId)
+          ? () => throwIpcError('PRECONDITION_FAILED', maintenanceRetryMessage)
+          : deps.maintenance?.captureAdmission();
         assertLearnRevisionAvailable(id);
         assertTaskNotBeingRemoved(id);
         assertTaskAcceptsInput(id);
@@ -1470,11 +1504,12 @@ export function createInputQueue(deps) {
             const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
             if (restore) {
               await deps.restoreArchivedSessionForSend(id, {
-                assertAdmitted: check,
+                assertAdmitted: () => { check(); checkNew?.(); },
                 signal: routeSignal,
               });
               check();
             }
+            checkNew?.();
             state.lastUserActionAt = Date.now();
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
@@ -1558,6 +1593,7 @@ export function createInputQueue(deps) {
       },
       send(id, message, createOpts, sendOpts) {
         refuseWhileHeld();
+        const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionSendAvailable(id);
         const signal = inputRouteSignal(id);
         return command(id, () => {
@@ -1566,7 +1602,7 @@ export function createInputQueue(deps) {
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          return executor.send(id, message, createOpts, sendOpts, signal);
+          return executor.send(id, message, createOpts, sendOpts, signal, checkNew);
         });
       },
       stop,
@@ -1622,6 +1658,7 @@ export function createInputQueue(deps) {
         return projection;
       },
       steer(id, item, control, options) {
+        const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionAvailable(id);
         const expectedClearBoundary = readExpectedClearBoundary(options);
         const steerOptions = {
@@ -1662,6 +1699,7 @@ export function createInputQueue(deps) {
           try {
             await control?.beforeMutation?.();
             if (steersStoredRow && !rowSteerable()) return storedRow() ? false : await missingRowDelivered();
+            checkNew?.();
             accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
               expectedTurnSession: control.expectedTurn.session,
               expectedTurnGeneration: control.expectedTurn.turnGeneration,
@@ -1960,6 +1998,30 @@ export function createInputQueue(deps) {
         for (const id of states.keys()) holdTaskForProfile(coordinator, id);
         deps.holdTurnSettlements?.(states.keys());
       },
+      maintenanceTurns(liveIds) {
+        const ids = new Set(liveIds);
+        for (const id of states.keys()) {
+          if (executor.isRunning(id) || executor.isRecovering(id) || executor.pendingExclusiveSettlement(id)
+              || coordinator.hasClaimedWorkForMaintenance(id)) ids.add(id);
+        }
+        const names = new Map();
+        for (const id of ids) {
+          const name = sanitizeSourceName(coordinator.getActiveOwnerInputDevice(id)?.name);
+          if (name) names.set(name, (names.get(name) ?? 0) + 1);
+        }
+        return { count: ids.size, devices: [...names].map(([name, count]) => ({ name, count })) };
+      },
+      maintenanceWrites() {
+        for (const [id, state] of states) {
+          if (state.persistenceError || (coordinator.hasPendingQueuedWork(id)
+              && (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot))) return null;
+        }
+        return maintenanceWork.size;
+      },
+      wakeAfterMaintenance() {
+        if (closing || profileHold || ownerStopping || !isCurrent()) return;
+        for (const id of states.keys()) coordinator.wakeSession(id, 'maintenance-deferred');
+      },
       hasRunningTurns: () => [...states.keys()].some(id => executor.isRunning(id) || executor.isRecovering(id)),
       listRunningTurnSessionIds: () => [...states.keys()].filter(id => executor.isRunning(id) || executor.isRecovering(id)),
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
@@ -2004,8 +2066,8 @@ export function createInputQueue(deps) {
       },
       async enqueueStartupContinuation(id, item, isCurrent) {
         try {
-          return await command(id, () => !ownerStopping && !closing && profileHold === null && isCurrent()
-            && coordinator.enqueueStartupInterruptedContinuation(id, item));
+          return await withInputAttempt(() => command(id, () => !ownerStopping && !closing && profileHold === null && isCurrent()
+            && coordinator.enqueueStartupInterruptedContinuation(id, item)));
         } catch {
           return false;
         }
@@ -2027,7 +2089,10 @@ export function createInputQueue(deps) {
           try { await stop(id, undefined, 'service-shutdown'); }
           finally {
             coordinator.onSessionClosed(id);
-            try { await executor.close(id, retry); await attachments?.closeSession(id); }
+            try {
+              await executor.close(id, retry, { canRetryUndispatchedMarker: canRetryPersistence });
+              await attachments?.closeSession(id);
+            }
             finally {
               await flushed(id);
               assertCurrent();
@@ -2072,7 +2137,7 @@ export function createInputQueue(deps) {
         }
       },
     };
-    api.sendAppMessage = createAppMessageSender({
+    const sendAppMessage = createAppMessageSender({
       queueOnly: true, owner: deps.getOwner,
       readClearBoundary: deps.loadClearBoundary,
       restoreQueue: id => command(id, () => {}),
@@ -2082,11 +2147,13 @@ export function createInputQueue(deps) {
         createOpts: storedSessionOptions(meta), model: meta.model, workingDir: meta.workingDir }),
       enqueue: (id, item) => api.enqueue(id, item),
     });
+    api.sendAppMessage = (...args) => withInputAttempt(() => sendAppMessage(...args));
     return api;
   }
   const api = Object.fromEntries(Object.keys(runtime).map(name => [name, (...args) => runtime[name](...args)]));
   api.beginStop = () => {
     ownerStopping = true;
+    deps.maintenance?.invalidate();
     deps.retireGoals?.();
     runtime.beginStop();
   };
@@ -2106,6 +2173,7 @@ export function createInputQueue(deps) {
   api.holdForDesktop = message => {
     const first = profileHold === null;
     profileHold = { reason: message };
+    deps.maintenance?.invalidate();
     if (first) {
       profileHoldGeneration++;
       deps.retireGoals?.();
@@ -2129,10 +2197,9 @@ export function createInputQueue(deps) {
     } finally {
       drainingHold = null;
     }
-    if (sameHold()) {
-      deps.beforeProfileReopen?.();
-      profileHold = null;
-    }
+    if (!sameHold()) return false;
+    deps.beforeProfileReopen?.();
+    profileHold = null;
     runtime = createRuntime();
     if (ownerStopping) runtime.beginStop();
     if (profileHold === null) {

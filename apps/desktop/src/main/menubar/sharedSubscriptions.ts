@@ -124,6 +124,11 @@ export class SharedQuotaReader {
       && latest !== undefined && JSON.stringify(latest) === JSON.stringify(reading.share);
   }
 
+  cachedQuota(shareId: string) {
+    const reading = this.readings.find(item => item.share.shareId === shareId);
+    return reading && this.isCurrentReading(reading) ? parseProviderShareInsights(reading.raw) : null;
+  }
+
   private handleChange(): void {
     const next = this.currentIdentity();
     if (next === this.identity) return;

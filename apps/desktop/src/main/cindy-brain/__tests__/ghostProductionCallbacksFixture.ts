@@ -51,6 +51,7 @@ const productionIdentityDeps = {
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,
+  desktopPluginHostToolReaders: {},
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,

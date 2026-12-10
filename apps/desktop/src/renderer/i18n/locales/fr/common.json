@@ -1391,6 +1391,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconnexion…",
     "connectionTimeout": "Délai de connexion dépassé. Vérifiez votre réseau et que l'ordinateur est en ligne, puis reconnectez-vous.",
+    "lockScreenServiceRequired": "L’ordinateur Windows est verrouillé et « Contrôle de l’écran de verrouillage » n’est pas actif (une nouvelle autorisation est requise après une mise à jour ou un redémarrage de Cindy). Déverrouillez d’abord l’ordinateur, autorisez à nouveau « Contrôle de l’écran de verrouillage » dans Cindy sous « Paramètres → Connexion à distance → Bureau à distance », puis reconnectez-vous.",
     "connectionBusy": "Un autre appareil est connecté à ce bureau à distance. Quittez le bureau à distance sur cet appareil, puis réessayez de vous connecter.",
     "takeoverConnection": "Prendre la main",
     "connectionBusyTakeover": "Un autre appareil est connecté à ce bureau. Prendre la main déconnectera cet appareil.",
@@ -10443,6 +10444,8 @@
         "subscribeToolExecutionDetail": "Reçoit les noms, entrées, résultats et erreurs des outils. Observe sans modifier l’exécution.",
         "subscribeNativeRecovery": "Événements natifs de récupération",
         "subscribeNativeRecoveryDetail": "Reçoit l’état du moteur lors des nouvelles tentatives, de la compaction du contexte et de l’arrêt des tâches.",
+        "subscribeComposerState": "Événements du brouillon",
+        "subscribeComposerStateDetail": "Reçoit le texte non envoyé, les métadonnées des pièces jointes, les paramètres d’exécution en attente et le nombre de jetons de contexte de la tâche locale ouverte.",
         "subscribeTaskState": "Événements d’état des tâches",
         "subscribeTaskStateDetail": "Reçoit les changements d’exécution, d’attente, de fin, d’archivage et de masquage des tâches.",
         "subscribeActivity": "Observe quand l'IA réfléchit et quand elle attend votre intervention",
@@ -10598,6 +10601,7 @@
             "composer_toolbar": "barre d’outils de saisie",
             "session_header": "en-tête de la tâche",
             "statusbar": "barre d’état",
+            "statusbar_trailing": "côté droit de la barre d’état",
             "message_actions": "barre d’actions du message",
             "message_menu": "menu Plus du message",
             "turn_footer": "pied de la réponse",
@@ -17700,6 +17704,7 @@
       "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",
       "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
+      "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
       "other": "Cette action n'a pas abouti. Réessayez dans un instant.",
       "deleteConfirmTitle": "Supprimer ce message ?",
@@ -27487,7 +27492,9 @@
     "invalid": "Ce fichier Cindy est invalide ou endommagé. Obtiens une nouvelle copie.",
     "failed": "Impossible d’importer ce fichier. Réessaie.",
     "themeInstalled": "Thème ajouté. Sélectionne-le dans les paramètres d’apparence.",
-    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence."
+    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence.",
+    "installInCindy": "Installer dans Cindy",
+    "packageReadyHint": "Paquet de plugin ou de thème Cindy prêt à installer."
   },
   "modelGroups": {
     "title": "Routage intelligent",

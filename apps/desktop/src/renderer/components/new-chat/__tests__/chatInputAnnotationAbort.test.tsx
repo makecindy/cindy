@@ -153,7 +153,7 @@ const localEnqueue = vi.fn();
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const api: any = new Proxy({}, { get: (_obj, key) => {
-  if (key === 'takePendingInstall') return async () => ({ filePath: null });
+  if (key === 'peekPendingInstall') return async () => null;
   if (key === 'enqueue') return localEnqueue;
   if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
   if (key === 'setModel') return h.setModel;

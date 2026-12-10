@@ -25,6 +25,7 @@ export function testAssemblyContext(sources = {}) {
     },
     profileHoldGeneration: () => 0,
     groupMessageEditor: () => null,
+    byok: () => null,
     goal: {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
       set() { throw new Error('No Goal runtime configured for this test'); },

@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "再接続中…",
     "connectionTimeout": "接続がタイムアウトしました。ネットワークとコンピューターがオンラインであることを確認してから、再接続してください。",
+    "lockScreenServiceRequired": "接続先の Windows コンピューターはロック中で、「ロック画面の操作」が有効になっていません（Cindy のアップデートや再起動後は再承認が必要です）。先にコンピューターのロックを解除し、Cindy の「設定 → リモート接続 → リモートデスクトップ → ロック画面の操作」で再承認してから再接続してください。",
     "connectionBusy": "別のデバイスがこのリモートデスクトップに接続しています。そのデバイスでリモートデスクトップを終了してから、もう一度接続してください。",
     "takeoverConnection": "接続を引き継ぐ",
     "connectionBusyTakeover": "別のデバイスが接続中です。接続を引き継ぐと、そのデバイスは切断されます。",
@@ -10281,6 +10282,8 @@
         "subscribeToolExecutionDetail": "ツール名、入力、結果、エラーを受信します。実行は変更せず、監視のみ行います。",
         "subscribeNativeRecovery": "ネイティブ復旧イベント",
         "subscribeNativeRecoveryDetail": "再試行、コンテキストの圧縮、タスクの停止に関するエンジンの状態を受信します。",
+        "subscribeComposerState": "入力欄の下書きイベント",
+        "subscribeComposerStateDetail": "開いているローカルタスクの未送信テキスト、添付ファイルのメタデータ、次回の実行設定、コンテキストのトークン数を受信します。",
         "subscribeTaskState": "タスク状態のイベント",
         "subscribeTaskStateDetail": "タスクの実行、待機、完了、アーカイブ、非表示の状態変更を受信します。",
         "subscribeActivity": "AI が思考中のタイミングと、あなたの操作を待っているタイミングを把握",
@@ -10436,6 +10439,7 @@
             "composer_toolbar": "入力欄のツールバー",
             "session_header": "タスクのヘッダー",
             "statusbar": "ステータスバー",
+            "statusbar_trailing": "状態バーの右側",
             "message_actions": "メッセージの操作バー",
             "message_menu": "メッセージのその他メニュー",
             "turn_footer": "返信の下部",
@@ -17452,6 +17456,7 @@
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
+      "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
       "other": "この操作は完了しませんでした。しばらくしてからもう一度お試しください。",
       "deleteConfirmTitle": "このメッセージを削除しますか？",
@@ -27011,7 +27016,9 @@
     "invalid": "この Cindy ファイルは無効か破損しています。ファイルを再取得してください",
     "failed": "ファイルをインポートできませんでした。再試行してください",
     "themeInstalled": "テーマを追加しました。外観設定で選択してください",
-    "refreshFailed": "テーマはインストールされましたが、一覧を更新できませんでした。外観設定で更新してください"
+    "refreshFailed": "テーマはインストールされましたが、一覧を更新できませんでした。外観設定で更新してください",
+    "installInCindy": "Cindy にインストール",
+    "packageReadyHint": "Cindy のプラグインまたはテーマパッケージです。このままインストールできます"
   },
   "modelGroups": {
     "title": "スマートルーティング",

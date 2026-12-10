@@ -317,7 +317,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(sessionViewSource).toContain('<SessionRightSidebarRegistration');
     expect(rightSidebarRegistrationSource).toContain('useLayoutEffect(() => {');
     expect(rightSidebarRegistrationSource).toContain(
-      'declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable });',
+      'declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable, partnerScope });',
     );
     expect(sessionViewSource).toContain('subagentsAvailable={');
     expect(sessionViewSource).toContain(
@@ -329,7 +329,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(mainLayoutSource).toContain('const declareRightSidebarSessionId = useStableCallback');
     expect(mainLayoutSource).toContain('const nextCollapsed = hasInitialCollapsed');
     expect(mainLayoutSource).toContain('setIsRightSidebarCollapsed(nextCollapsed);');
-    expect(mainLayoutSource).toContain('writeCollapsedFor(sessionId, nextCollapsed);');
+    expect(mainLayoutSource).toContain('writeCollapsedFor(sessionId, nextCollapsed, opts.partnerScope);');
     expect(mainLayoutSource).toContain('setRightSidebarSessionId: declareRightSidebarSessionId');
   });
 

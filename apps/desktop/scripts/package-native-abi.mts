@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -261,12 +261,23 @@ export async function collectNativeAbi(hostOut: string, desktopOut: string, comm
       wrongAbi = { file, ...await runHostProbe<WrongAbiResult>(hostNode, entry, 'wrong-abi', copy, env) };
     }
     const hostRelease = await readJson<{ version: string }>(path.join(hostRoot, 'release.json'));
-    return await assembleNativeAbiReport({
+    const report = await assembleNativeAbiReport({
       commit, target, region: desktop.index.region,
       host: { root: hostRoot, version: hostRelease.version, probe: hostProbe, inventory },
       desktop: { root: desktop.root, version: desktop.index.version, executable, fuses: wire, probe: desktopProbe },
       wrongAbi,
     });
+    const receipt = process.env.LIFECYCLE_RECEIPT;
+    if (receipt && target === 'win32-x64') {
+      const root = path.join(await mkdtemp(path.join(os.tmpdir(), 'Cindy verified Host ')), 'release');
+      const index = await readJson<{ archives: { region: string; sha256: string }[] }>(path.join(hostOut, 'host-package-index.json'));
+      const archive = index.archives.find(row => row.region === report.region);
+      assert.ok(archive);
+      await rename(hostRoot, root);
+      await writeFile(receipt, JSON.stringify({ root, target, commit, region: report.region, sha256: archive.sha256,
+        runId: process.env.GITHUB_RUN_ID }), { flag: 'wx' });
+    }
+    return report;
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
