@@ -9,7 +9,7 @@ import { ChatResponseError, chatErrorDiagnostic, retryableResponse } from './cha
 import { chatId as id, type ChatRequest, type Member, type Message } from './chatServerGroupCore.js';
 
 type PlanPorts = Pick<ChatExecutionCorePorts, 'actors' | 'changed' | 'current' | 'groupRoom' | 'hasPlanning'
-  | 'onManualContinue' | 'projection' | 'recentSnapshot' | 'replacePlanIntent' | 'request' | 'runtime' | 'selfId' | 'trackAutoContinueRoom' | 'workspaces'>;
+  | 'projection' | 'recentSnapshot' | 'replacePlanIntent' | 'request' | 'runtime' | 'selfId' | 'trackAutoContinueRoom' | 'workspaces'>;
 
 export const discussionSource = (m: Message) => !m.deleted && m.origin !== 'system' && m.author.kind === 'human'
   && !m.content.some(b => b.namespace === 'cindy.plan') && !readBotGroupThreadShareCard(m);
@@ -172,22 +172,13 @@ export function createChatExecutionPlans(
       return { ok: true as const };
     } finally { changed(room); }
   }
-  async function continueRound(groupId: unknown, onSending?: (messageId: string, revision?: number) => void) {
+  async function continueRound(groupId: unknown) {
     const room = await ports.groupRoom(id.parse(groupId));
     const history = await api<Message[]>(`/conversations/${room}/messages?limit=100`);
     const executions = await api<RoomExecution[]>(`/conversations/${room}/executions`);
     const sourceId = executions.find(e => !e.plan_id && ordinaryExecution(e))?.source_message_id ?? history.find(discussionSource)?.id;
     if (!sourceId) throw new Error('MESSAGE_NOT_FOUND');
-    const sourceMessage = history.find(m => m.id === sourceId)
-      ?? (ports.onManualContinue ? await api<Message>(`/conversations/${room}/messages/${sourceId}`).catch(() => undefined) : undefined);
-    const sourceRevision = typeof sourceMessage?.revision === 'number'
-      && Number.isSafeInteger(sourceMessage.revision)
-      && sourceMessage.revision > 0
-      ? sourceMessage.revision
-      : undefined;
-    onSending?.(sourceId, sourceRevision);
     await api(`/conversations/${room}/messages/${sourceId}/continue`, 'POST', { operationId: randomUUID() });
-    ports.onManualContinue?.(room, sourceId, sourceRevision);
     changed(room); return { ok: true as const };
   }
 

@@ -183,7 +183,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return () => !disposed && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
       && db === getCurrentDbClientSnapshot() && generation === ports.profileHoldGeneration() && auth === authGeneration;
   };
-  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false, checkWrite?: () => void): Promise<T> => {
+  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false): Promise<T> => {
     const current = captureScope();
     const authority = writeAuthority.getStore();
     if (method !== 'GET' && !authority) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
@@ -196,14 +196,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     let dispatched = false;
     const beforeDispatch = authority?.signal && method !== 'GET' ? () => {
       assertCurrent();
-      checkWrite?.();
       dispatched = true;
     } : undefined;
     try {
       const result = await ports.request<T>(route, signal, method, body, actorId, () => {
         dispatched = false;
         assertCurrent();
-        checkWrite?.();
       }, readOnly, undefined, beforeDispatch);
       if (!beforeDispatch || !authority?.acknowledge) assertCurrent();
       return result;
@@ -385,7 +383,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         ...install.bind(scope), me: person.me, assistant: person.assistant, projection: liveProjection,
         snapshot: id => validatedSnapshot(executionRequest, id), controllerSnapshot: snapshot,
         controllerDirectSnapshot: id => validatedSnapshot(request, id, 'direct'),
-        postContinue: (route, body, check) => request(route, 'POST', body, undefined, false, check),
         controllerRequest: request, feed: changes, changed: emitChanged, directory: person.executionDirectory,
         outboxReceipt: () => writeAuthority.getStore()?.acknowledge,
         rethrowOutboxError(error) {
@@ -829,7 +826,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   };
   const provider = createBotGroupRemoteResourceProvider(() => disposed ? null : service, {
     captureScope,
-    continueAfterValidation: async (id, authorized) => activeExecution().continueRound(chatId.parse(id), authorized),
     captureWrite(context) { return ports.captureAccess(context.controllerDeviceId, true); },
     runWrite(context, run) {
       const assertAccess = ports.captureAccess(context.controllerDeviceId, true);

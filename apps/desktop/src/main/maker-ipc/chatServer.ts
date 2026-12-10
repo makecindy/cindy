@@ -778,7 +778,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       gate?.observe(error);
       if (error instanceof ChatResponseError && error.status === 429) backgroundGate.observe(error);
-      if (error instanceof WorkRequestDeferred || (error instanceof Error && error.message === 'EDIT_RERUN_SUPERSEDED')) throw error;
+      if (error instanceof WorkRequestDeferred) throw error;
       const routeTemplate = route.split('?')[0].split('/').map(part =>
         CHAT_ROUTE_WORDS.includes(part) || !part ? part : ':id').join('/');
       const operation = data && typeof data === 'object' && 'operationId' in data ? data.operationId : null;
@@ -808,13 +808,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const edits = createChatMessageEdits({
     current, self: () => selfId, resolveRoomId: id => resolveGroup(id), validateRoom: validateGroupRoom,
     api, changed, history, ensureRegistered,
-    postContinue: (route, body, check) => request(
-      route, 'POST', body,
-      undefined, false, undefined, undefined, false, { check },
-    ),
     checkRoomLeases: room => executionCore.checkRoomLeases(room),
     hasSourcePlanning: (room, sourceId) => groupSend.planning.get(room)?.sourceMessageId === sourceId,
-    planningContinueFor: (room, sourceId) => groupSend.planningContinueFor(room, sourceId),
     retirePlanning: (room, sourceId) => groupSend.retirePlanning(room, sourceId),
     needsHistoryRefresh: room => !connected || !rooms.has(room),
     invalidateMessage(room, messageId, threadRootId, deleted) {
@@ -2776,7 +2771,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     },
     snapshotNeedsConfirmation: roomId => !rooms.has(roomId) || Date.now() < snapshotRetryAt,
     quoteSnapshot, markStartedHere: (...args) => markStartedHere(...args), media, runtime: deps,
-    pendingMessageEdits: edits.pendingMessageEdits,
     caps: () => ({ groupDiscussionParity, independentReplies, singleSpeaker, supportsMemberMentionAll,
       supportsMentionAudiences, supportsPersonalMentionHistory }),
     safe: (fn, failure) => safe(fn, failure),
@@ -2840,7 +2834,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     localBot, readSnapshot, snapshot, recentSnapshot, groupRoom, subscribe, changed, quoteSnapshot,
     wakeWork: botId => workPolling.wake([botId]),
     trackAutoContinueRoom,
-    onManualContinue: edits.onManualContinue,
     hasPlanning,
     replacePlanIntent, projection: groupProjection, workspaces, projectFolders, media,
   });
@@ -3090,7 +3083,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (!isAssistant(bot) || e.requester_id !== selfId) throw new Error('ROLE_REQUIRED');
         const epoch = botGroupStopRunEpoch(e);
         if (typeof e.source_message_id === 'string' && e.source_message_id) {
-          edits.cancelMessagePendingEditReruns(target, e.source_message_id);
+          edits.cancelMessage(target, e.source_message_id);
         }
         await api(`/conversations/${target}/executions/${e.id}/control${epoch === undefined ? '' : `?runEpoch=${epoch}`}`, 'POST',
           { operationId: randomUUID(), action: 'stop' });
@@ -3802,7 +3795,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       displayHistory.forget(room); displayHistory.forget(id.parse(groupId)); forgetRoomThreadIndex(room); forgetRoomThreadIndex(id.parse(groupId)); groupSend.forgetRoom(room);
       changed(room); return { ok: true as const };
     }),
-    continueRound: groupId => safe(() => edits.continueRound(groupId, executionCore.continueRound)),
+    continueRound: groupId => safe(() => executionCore.continueRound(groupId)),
     startPlan: input => safe(() => actPlan(input, 'start')), dismissPlan: input => safe(() => actPlan(input, 'dismiss')),
     continuePlan: input => safe(() => actPlan(input, 'continue')), retryPlan: input => safe(() => actPlan(input, 'retry')),
     editPlanStep: input => safe(() => actPlan(input, 'reassign')),

@@ -93,7 +93,6 @@ export interface ChatExecutionCorePorts {
   hasPlanning: (roomId: string) => boolean;
   replacePlanIntent: (roomId: string) => Promise<unknown>;
   trackAutoContinueRoom?: (roomId: string, active: boolean) => void;
-  onManualContinue?: (roomId: string, sourceMessageId: string, revision?: number) => void;
   quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean) => Promise<BotGroupQuoteView>;
   projection: Pick<GroupProjection, 'memberName' | 'publicMemberName' | 'agentMemberName' | 'messageView' | 'isAssistant'>;
   workspaces: () => WorkspaceStore;

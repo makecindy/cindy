@@ -51,7 +51,6 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   assistant: string | null;
   projection: Projection;
   controllerRequest: ChatRequest;
-  postContinue(route: string, body: { operationId: string }, check: () => void): Promise<unknown>;
   outboxReceipt(): BotGroupOutboxSendAuthority['acknowledge'] | undefined;
   rethrowOutboxError(error: unknown): void;
   snapshot(roomId: string): Promise<Snapshot>;
@@ -75,14 +74,12 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   const controllerRoom = async (id: string) => (await controllerSnapshot(chatId.parse(id))).room.id;
   const edits = createChatMessageEdits({
     current, self: () => selfId, resolveRoomId: id => id, validateRoom: controllerSnapshot,
-    api: controllerRequest, changed, postContinue: ports.postContinue,
+    api: controllerRequest, changed,
     checkRoomLeases: room => executor.core.checkRoomLeases(room),
     hasSourcePlanning: (room, sourceId) => send.planning.get(room)?.sourceMessageId === sourceId,
-    planningContinueFor: (room, sourceId) => send.planningContinueFor(room, sourceId),
     retirePlanning: (room, sourceId) => send.retirePlanning(room, sourceId),
   });
   const send = createChatGroupSend({
-    pendingMessageEdits: edits.pendingMessageEdits,
     endpoint, current, self: () => selfId, api: controllerRequest, changed, localBot,
     isCompanion: projection.isCompanion, memberName: projection.memberName, publicMemberName: projection.publicMemberName,
     resolveGroup: async id => chatId.parse(id), resumeSend: async (id, direct) => {
@@ -106,7 +103,6 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     },
   });
   const bindings = {
-    onManualContinue: edits.onManualContinue,
     onMessageChanged: edits.observeMessageChange,
     ...local, current, runtime, selfId, selfDeviceId: deviceId, request, feed, changed,
     readSnapshot: snapshot, snapshot, recentSnapshot: snapshot, groupRoom, quoteSnapshot, projection, projectFolders,
@@ -130,8 +126,8 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   const action = (fn: () => Promise<{ ok: true }>) => fn().catch(error => chatGroupFailure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error));
   return {
     current, refreshOwnership: executor.refreshOwnership,
-    sendMessage: send.sendMessage, editMessage: edits.editMessage, cancelMessageEdits: edits.cancelMessagePendingEditReruns,
-    continueRound: (id: string, authorized?: Promise<void>) => action(() => edits.continueRound(id, control.continueRound, authorized)),
+    sendMessage: send.sendMessage, editMessage: edits.editMessage, cancelMessageEdits: edits.cancelMessage,
+    continueRound: (id: string) => action(() => control.continueRound(id)),
     stopRound: (id: string, scope?: unknown) => action(async () => {
       await edits.beforeStop(id, scope);
       return control.stopRound(id, scope);
