@@ -20,7 +20,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const poolCli = vi.hoisted(() => ({
-  active: false, limited: new Set<string>(), weeklyLimited: new Set<string>(), signedOut: new Set<string>(),
+  active: false, reportWeeklyQuota: false, limited: new Set<string>(), weeklyLimited: new Set<string>(), signedOut: new Set<string>(),
 }));
 vi.mock('../../subscription-accounts/nativeCli.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../subscription-accounts/nativeCli.js')>();
@@ -29,8 +29,8 @@ vi.mock('../../subscription-accounts/nativeCli.js', async importOriginal => {
       ? { authenticated: !poolCli.signedOut.has(args[1]), authSource: 'oauth', identity: args[1] } : actual.readNativeAccount(...args),
     readNativeAccountUsage: async (...args: Parameters<typeof actual.readNativeAccountUsage>) => poolCli.active
       ? { claudeUsage: { updatedAt: Date.now(), fiveHour: { utilization: poolCli.limited.has(args[1]) ? 100 : 10,
-        resetsAt: Date.now() / 1000 + 3600 }, sevenDay: poolCli.weeklyLimited.has(args[1])
-        ? { utilization: 100, resetsAt: Date.now() / 1000 + 3 * 24 * 3600 }
+        resetsAt: Date.now() / 1000 + 3600 }, sevenDay: (poolCli.reportWeeklyQuota || poolCli.weeklyLimited.has(args[1]))
+        ? { utilization: poolCli.weeklyLimited.has(args[1]) ? 100 : 10, resetsAt: Date.now() / 1000 + 3 * 24 * 3600 }
         : null, scoped: [] } } : actual.readNativeAccountUsage(...args),
   };
 });
@@ -72,6 +72,7 @@ import { clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot, reco
 import { createSessionRuntimeCleanup } from '../../maker-ipc/sessionRuntimeProjection';
 import { createAgentHandoffPendingRegistry, prependHandoffToUserMessage, type HandoffSourceMessage } from '../../maker-ipc/agentHandoff';
 import { hostSessionIdFor } from '../host/sessionIdentity';
+import { captureRelaySubscriptionIpc, createRelayColdHarness } from './relayColdHarness';
 
 import { remoteAgentEventMapper } from '../controller/eventMap';
 import { cancelPendingRemoteStart, startRemoteAgentSession } from '../controller/startRemote';
@@ -603,6 +604,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   });
   afterAll(async () => {
     poolCli.active = false;
+    poolCli.reportWeeklyQuota = false;
     poolCli.limited.clear();
     poolCli.weeklyLimited.clear();
     poolCli.signedOut.clear();
@@ -612,6 +614,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
+  let relayAccountIpc: ReturnType<typeof captureRelaySubscriptionIpc> | undefined;
   const quotaInvalidations = ['manual-input', 'takeover', 'model', 'provider-group', 'credential', 'archive', 'delete', 'runtime-generation'] as const;
 
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect' | 'relay-cold',
@@ -634,7 +637,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         liveQuotaInput?: 'session' | 'scheduler' | 'plugin' | 'report';
         liveQuotaBoundary?: 'single' | 'replacement-start' | 'stop' | 'stop-after-offer' | 'quota-reset' | 'runtime-quota' | 'non-limited';
         relayQuota?: boolean;
-        relayCold?: 'same-device' | 'other-device' | 'no-replacement';
+        relayCold?: 'same-device' | 'other-device' | 'no-replacement' | 'revoked' | 'removed' | 'round-expiry' | 'replacement-limited';
         rejectIpcSelection?: boolean;
         stopRecoveryAt?: 'close-busy' | 'close-stopped' | 'close-throws' | 'startup' | 'send-throws' | 'send-rejected'
           | 'replacement-closed' | 'replacement-runtime-closed' | 'replacement-accepted-then-closed'
@@ -653,6 +656,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const oldRequestsWithContinuation = () => observations.filter(request =>
       request.nativeId === oldNative && request.body.includes(continuation)).length;
     commitVolatileAppSession('local', undefined, true);
+    poolCli.reportWeeklyQuota = relayCold !== undefined;
     poolCli.limited.clear();
     poolCli.weeklyLimited.clear();
     poolCli.signedOut.clear();
@@ -667,16 +671,17 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const task = randomUUID();
     const shareRoute = `share:${randomUUID()}`;
     const guest = `share-guest-${randomUUID()}`;
-    const accounts = Object.fromEntries((relayCold === 'other-device' ? ['a', 'b', 'c'] : ['a', 'b']).map(id => [id, `cindy-${accountOwnerPrefix()}-${randomUUID()}`]));
+    const accounts = Object.fromEntries((relayCold ? ['a', 'b', 'c'] : ['a', 'b']).map(id => [id, `cindy-${accountOwnerPrefix()}-${randomUUID()}`]));
     const replacement = relayCold === 'other-device' ? 'c' : original === 'a' ? 'b' : 'a';
     await updatePool('anthropic', () => ({ strategy: 'order', accounts: Object.values(accounts).map(id => ({ id, paused: false, limit: 4, weight: 1 })) }));
-    const published = await createSubscriptionProvider('anthropic', accounts[original], 'Fixture A', () => randomUUID().replaceAll('-', '').slice(0, 8));
-    const donor = await createSubscriptionProvider('anthropic', accounts[replacement], 'Fixture B', () => randomUUID().replaceAll('-', '').slice(0, 8));
+    const providerId = () => randomUUID().replaceAll('-', '').slice(0, 8);
+    const published = await createSubscriptionProvider('anthropic', accounts[relayCold ? 'c' : original], 'Fixture host', providerId);
+    const donor = await createSubscriptionProvider('anthropic', accounts[relayCold ? 'a' : replacement], 'Fixture executor', providerId);
     await setRemoteProviderInvocationEnabled(published, true);
     if (orcaInput || relayQuota || relayCold) await setRemoteProviderInvocationEnabled(donor, true);
-    if (relayCold === 'other-device') {
-      const spare = await createSubscriptionProvider('anthropic', accounts.b, 'Fixture local spare', () => randomUUID().replaceAll('-', '').slice(0, 8));
-      await runSubscriptionAccountCommand({ action: 'merge', providerId: spare, target: published });
+    if (relayCold) {
+      const spare = await createSubscriptionProvider('anthropic', accounts.b, 'Fixture executor spare', providerId);
+      await runSubscriptionAccountCommand({ action: 'merge', providerId: spare, target: donor });
     }
     const row: AgentSwitchSessionRow & { clearedAt: number | null } = { id: task, status: 'active', agentKind: 'cc', model: MODEL,
       providerId: published, agentDeviceId: shareRoute, remoteHostId: null, orcaRole, sdkSessionId: null, clearedAt: null, workingDir: project };
@@ -840,14 +845,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
     let hostNow = Date.now();
     const relayOwner = 'fixture-group-owner';
-    const makeHost = (provider: string, relay?: RemoteAgentGroupRelayDeps, label = provider) =>
+    const makeHost = (provider: string, relay?: RemoteAgentGroupRelayDeps, label = provider, authorize?: (controller: string) => boolean) =>
       createRemoteAgentHost({ runsRoot: path.join(caseRoot, `host-${label}`),
-      ...(reconnect ? {
-        now: () => hostNow,
-        readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: 1 }),
-      } : {}),
+      ...(reconnect || relayCold ? { now: () => hostNow } : {}),
+      ...(reconnect ? { readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: 1 }) } : {}),
       isAgentAvailable: kind => kind === 'claude-code', startHosted: input => nativeAgent.startSession(hostedStartOptions(input)),
-      isControllerAuthorized: controller => controller === guest || ((relayQuota || !!relayCold) && controller === relayOwner),
+      isControllerAuthorized: authorize ?? (controller => controller === guest || ((relayQuota || !!relayCold) && controller === relayOwner)),
       controllerTrust: controller => controller === relayOwner ? 'owner' : 'guest',
       providerAccess: { resolve: async () => provider, isAllowed: (id, _controller, model) => id === provider && subscriptionRouteAllowsModel(id, model, { remote: true }) },
       bindGuestProviderRoute: async () => ({ routeToken: 'fixture-guest-route', modelIds: [MODEL], release() {} }),
@@ -856,41 +859,36 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       groupRelay: relay ?? createProviderGroupGuestRelay({ readGroup: () => null, scope: () => ({ router, externalLoad, isCurrent: () => true }),
         connect: () => { throw new Error('Fixture has no remote member'); }, now: Date.now, log: { warn() {} } }),
     });
-    const fallbackDevice = 'fixture-fallback-computer';
-    const otherHost = orcaInput || relayQuota || relayCold ? makeHost(relayCold ? published : donor, undefined, 'executor') : undefined;
-    const fallbackHost = relayCold === 'other-device' ? makeHost(donor, undefined, 'fallback') : undefined;
-    const relayPollerFor = (executor: NonNullable<typeof otherHost>) => new RemoteAgentPoller(async (args, options) => {
-      options?.beforeDispatch?.();
-      return JSON.parse(JSON.stringify(await executor.handle(relayOwner, JSON.parse(JSON.stringify(args[0]))) ?? null));
-    });
-    const relayPoller = relayQuota || relayCold ? relayPollerFor(otherHost!) : undefined;
-    const fallbackPoller = fallbackHost ? relayPollerFor(fallbackHost) : undefined;
-    const originalMember = { kind: 'member' as const, memberKey: 'remote-member', agentDeviceId: otherDevice, providerId: published, sameAccount: true };
-    const host = makeHost(published, relayPoller ? {
-      plan: async ({ exclude }) => {
-        if (relayCold) {
-          if (!exclude.has(originalMember.memberKey)) return originalMember;
-          return relayCold === 'other-device' && !exclude.has('fallback-member')
-            ? { kind: 'member', memberKey: 'fallback-member', agentDeviceId: fallbackDevice, providerId: donor, sameAccount: true }
-            : null;
+    const otherHost = orcaInput || relayQuota || relayCold ? makeHost(donor, undefined, 'executor') : undefined;
+    let relayHarness: ReturnType<typeof createRelayColdHarness> | undefined;
+    relayHarness = relayCold ? createRelayColdHarness({
+      published, executorProvider: donor, model: MODEL, owner: relayOwner, guest, executor: otherDevice,
+      scope: activeOwnerScopeKey(), allowLocal: relayCold !== 'same-device' && relayCold !== 'round-expiry',
+      accountIpc: relayAccountIpc ??= captureRelaySubscriptionIpc(), executorHost: otherHost!,
+      beforeExecutorOpen: async () => {
+        if (relayHarness!.opens.length !== 2) return;
+        if (relayCold === 'revoked') relayHarness!.revoke();
+        if (relayCold === 'removed') relayHarness!.removeExecutor();
+        if (relayCold === 'replacement-limited') {
+          expect(relayHarness!.coolingUntil()).toBeNull();
+          poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.b));
+          await refreshSubscriptionPool(donor, true);
         }
-        return exclude.has('local')
-          ? { ...originalMember, providerId: donor } : { kind: 'local' };
       },
-      connect: deviceId => {
-        const poller = deviceId === fallbackDevice ? fallbackPoller! : relayPoller;
-        return { invoke: poller.invoke, poller };
-      },
-      ...(relayCold ? {
-        isSwitchMemberCurrent: (id: string, member: { memberKey: string }) => id === published
-          && (member.memberKey === originalMember.memberKey || (relayCold === 'other-device' && member.memberKey === 'fallback-member')),
-        canSwitchMemberAccount: ({ member, relay, sessionId, model }: Parameters<NonNullable<RemoteAgentGroupRelayDeps['canSwitchMemberAccount']>>[0]) =>
-          canSwitchHostedSubscriptionAccount(member.providerId, hostSessionIdFor(`${relayOwner}\0relay:${relay}`, sessionId), model),
-      } : {}),
+    }) : undefined;
+    const relayPoller = relayQuota ? new RemoteAgentPoller(async (args, options) => {
+      options?.beforeDispatch?.();
+      return JSON.parse(JSON.stringify(await otherHost!.handle(relayOwner, JSON.parse(JSON.stringify(args[0]))) ?? null));
+    }) : undefined;
+    const host = makeHost(published, relayHarness?.relay ?? (relayPoller ? {
+      plan: async ({ exclude }) => exclude.has('local')
+        ? { kind: 'member', memberKey: 'remote-member', agentDeviceId: otherDevice, providerId: donor, sameAccount: true }
+        : { kind: 'local' },
+      connect: () => ({ invoke: relayPoller.invoke, poller: relayPoller }),
       noteStartFailure: (_providerId, _member, error) => providerGroupSwitchCause({ message: error instanceof Error ? error.message : String(error) }, 'start') === 'usage-limit',
       noteRunFailure: () => false,
       trackRun: () => ({ setRunning() {}, release() {} }), forget: async () => {},
-    } : undefined);
+    } : undefined), published, relayHarness?.isAuthorized);
     const handles: AgentSessionHandle[] = [];
     const perHandleEvents = new Map<AgentSessionHandle, AgentEvent[]>();
     const events: AgentEvent[] = [];
@@ -1093,7 +1091,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       expect(fs.readFileSync(completed, 'utf8').trim()).toBe(marker);
       expect(history.some(message => message.role === 'tool_result' && JSON.stringify(message.content).includes(marker))).toBe(true);
       expect(history.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes('Remaining step two:'))).toBe(true);
-      if (!orcaInput && !relayQuota && liveQuotaBoundary !== 'single' && relayCold !== 'other-device') {
+      if (!orcaInput && !relayQuota && liveQuotaBoundary !== 'single' && !relayCold) {
         await runSubscriptionAccountCommand({ action: 'merge', providerId: donor, target: published });
         expect(accountProviderId('anthropic', accounts[replacement])).toBe(published);
       }
@@ -1104,8 +1102,23 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         await live?.close();
         live = undefined;
         poolCli.weeklyLimited.add(originalDir);
-        if (relayCold !== 'same-device') poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.b));
-        await refreshSubscriptionPool(published, true);
+        if (relayCold === 'other-device' || relayCold === 'no-replacement') {
+          poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.b));
+        }
+        await refreshSubscriptionPool(donor, true);
+        if (relayCold === 'no-replacement') {
+          poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.c));
+          await refreshSubscriptionPool(published, true);
+        }
+        if (relayCold === 'round-expiry') {
+          await expect(open(oldNative)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+          expect(order.filter(event => event === 'token')).toHaveLength(1);
+          guestSwitch.drop(task);
+          hostNow += 25 * 60_000;
+          await expect(open(oldNative)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+          expect(order.filter(event => event === 'token')).toHaveLength(1);
+          hostNow += 6 * 60_000;
+        }
         const { sendToAgentAccepted } = sharedAccountSendTransaction({
           getSession: () => live,
           bootstrapSession: async () => {
@@ -1146,12 +1159,26 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt: new Date().toISOString() },
           });
         }
-        if (relayCold === 'no-replacement') {
-          await vi.waitFor(() => expect(coordinator.getProjection(task).error).toContain('SUBSCRIPTION_ACCOUNT_LIMITED'), { timeout: 15_000 });
+        if (relayCold === 'no-replacement' || relayCold === 'revoked' || relayCold === 'removed' || relayCold === 'replacement-limited') {
+          await vi.waitFor(() => expect(coordinator.getProjection(task).error).toBeTruthy(), { timeout: 20_000 });
+          expect(order.filter(event => event === 'token')).toHaveLength(relayCold === 'no-replacement' ? 0 : 1);
           expect(coordinator.getProjection(task).pendingQueue.map(item => item.clientId)).toEqual(['cold-head', 'queue-first', 'queue-second']);
-          expect(row.sdkSessionId).toBe(oldNative);
-          expect(opens).toHaveLength(2);
+          expect(starts).toHaveLength(1);
           expect(sends).toBe(1);
+          expect(observations.some(request => request.body.includes(continuation))).toBe(false);
+          expect(opens).toHaveLength(relayCold === 'no-replacement' ? 2 : 3);
+          expect(relayHarness!.opens).toHaveLength(relayCold === 'replacement-limited' ? 3 : 2);
+          if (relayCold === 'no-replacement') {
+            expect(coordinator.getProjection(task).error).toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+            expect(row.sdkSessionId).toBe(oldNative);
+            expect(relayHarness!.accountReads).toContainEqual(expect.objectContaining({
+              state: 'bound', routeProviderId: donor, account: expect.objectContaining({ blocked: true, switchAvailable: false }),
+            }));
+          }
+          if (relayCold === 'replacement-limited') {
+            expect(coordinator.getProjection(task).error).toMatch(/SUBSCRIPTION_(ACCOUNT|POOL_MODEL)_LIMITED/);
+            expect(relayHarness!.coolingUntil()).toBeGreaterThan(Date.now());
+          }
           return;
         }
         await vi.waitFor(() => {
@@ -1162,12 +1189,20 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             queued: projection.pendingQueue.map(item => item.clientId), paused: projection.queuePaused,
           })).toBeTruthy();
         }, { timeout: 20_000 });
-        expect(coordinator.getProjection(task).error).toBeNull();
+        expect(coordinator.getProjection(task).error, JSON.stringify({
+          accountReads: relayHarness?.accountReads.map(view => (view as { state?: string }).state), cooling: relayHarness?.coolingUntil(), opens: opens.length,
+          executorOpens: relayHarness?.opens.length, order,
+        })).toBeNull();
         expect(history.filter(message => message.clientId === 'cold-head')).toHaveLength(1);
-        expect(opens).toHaveLength(3);
-        expect(opens[1].options.resumeSessionId).toBe(oldNative);
-        expect(opens[2]).toMatchObject({ groupSwitchToken: expect.any(String) });
-        const finalHost = relayCold === 'same-device' ? otherHost : fallbackHost;
+        expect(opens).toHaveLength(relayCold === 'round-expiry' ? 5 : 3);
+        expect(order.filter(event => event === 'token')).toHaveLength(relayCold === 'round-expiry' ? 2 : 1);
+        expect(opens.at(-2)?.options.resumeSessionId).toBe(oldNative);
+        expect(opens.at(-1)).toMatchObject({ groupSwitchToken: expect.any(String) });
+        expect(relayHarness!.accountReads).toContainEqual(expect.objectContaining({
+          state: 'bound', routeProviderId: donor,
+          account: expect.objectContaining({ blocked: true, switchAvailable: relayCold !== 'other-device' }),
+        }));
+        const finalHost = relayCold === 'other-device' ? host : otherHost;
         expect(finalHost?.limitUsage().total).toBe(1);
         expect(host.limitUsage().total).toBe(1);
         const freshNative = active.id;
@@ -2440,14 +2475,13 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       for (const handle of handles) await handle.close({ reason: 'navigation' }).catch(() => undefined);
       await host.dispose();
       await otherHost?.dispose();
-      await fallbackHost?.dispose();
       await persistence.drainPersistQueue();
       persistence.clearSessionPersistState(task);
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   }
 
-  it.each(['same-device', 'other-device', 'no-replacement'] as const)(
+  it.each(['same-device', 'other-device', 'no-replacement', 'revoked', 'removed', 'round-expiry', 'replacement-limited'] as const)(
     'recovers a quota-limited cold relay with the real Claude CLI (%s)', { timeout: 90_000 },
     async relayCold => exercise('a', 'relay-cold', { relayCold }));
   it.each(['a', 'b'].flatMap(original => ['cold', 'run'].map(failure => ({ original, failure }))))(

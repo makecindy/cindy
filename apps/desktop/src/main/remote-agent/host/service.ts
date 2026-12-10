@@ -56,6 +56,7 @@ import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubs
 import { canSwitchHostedPluginEngineAccount } from '../../plugin-engine-accounts/runtime.js';
 import { canSwitchHostedSubscriptionAccount } from '../../subscription-accounts/runtime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
+import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
 import { remoteAgentPollerFor } from '../controller/service';
 import { RemoteAgentRunClient, type RemoteAgentInvoke } from '../controller/runClient.js';
@@ -1161,18 +1162,7 @@ export function installRemoteAgentHost(options: {
     recordOwnerUsage: (controller, sample) => recordDeviceUsage(controller, sample, 'device'),
     groupRelay: {
       ...groupRelay,
-      async canSwitchMemberAccount({ member, relay, sessionId, model }) {
-        const self = getSelfDeviceId();
-        if (!self || !member.sameAccount) return false;
-        const reply = await remoteBackgroundInvoke(member.agentDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
-          action: 'session', providerId: 'anthropic', routeProviderId: member.providerId,
-          sessionId: hostSessionIdFor(`${self}\0relay:${relay}`, sessionId), model,
-        }]);
-        const view = reply.ok ? parseSubscriptionSessionAccountView(reply.result, 'anthropic') : null;
-        return view?.state === 'bound' && view.routeProviderId === member.providerId
-          && view.account.blocked === true && view.account.switchAvailable === true
-          && (!view.replacementProviderId || view.replacementProviderId === member.providerId);
-      },
+      canSwitchMemberAccount: input => canSwitchRelayMemberAccount(getSelfDeviceId(), remoteBackgroundInvoke, input),
     },
     generateSharedImage: generateSharedSubscriptionImage,
     sharedImageMemberAllowed: (providerId, member, reshareKey) => {
