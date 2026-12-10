@@ -1,3 +1,4 @@
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import {
   connectedProvidersForAgent,
   isModelVisible,
@@ -9,6 +10,7 @@ import type { ModelGroupRoute } from '../../shared/modelGroups.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineModelDisabled,
+  isPureHostRoutedPluginEngine,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 
@@ -28,13 +30,10 @@ export function projectGhostPluginEngineModels(
   const models: GhostAgentModelsOk['models'] = [];
   const respectHidden = options.respectHidden === true;
   for (const engine of engines) {
-    if (engine.suspended || engine.availability.state === 'unavailable') continue;
+    if (engine.suspended || engine.availability.state === 'unavailable' || isPureHostRoutedPluginEngine(engine)) continue;
     const visible = respectHidden ? engine.hidden !== true : true;
     const disabledIds = engine.disabledModels?.map((item) => item.id);
-    const harnessName =
-      typeof engine.declaredName === 'string' && engine.declaredName.trim()
-        ? engine.declaredName.trim()
-        : engine.name;
+    const harnessName = pluginEngineHarnessName({ ...engine, name: engine.declaredName?.trim() || engine.name });
     const brand = typeof engine.harnessBrand === 'string' && engine.harnessBrand ? engine.harnessBrand : undefined;
     const offered = engine.models.filter((model) => !isPluginEngineModelDisabled(model.id, disabledIds));
     if (offered.length > 0) {

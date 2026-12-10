@@ -6530,7 +6530,6 @@ export type GhostAgentModelsResult =
         agent: 'codex' | 'claude-code' | 'pi' | 'acp';
         providerId: string;
         providerName: string;
-        /** Declared plugin-engine harness name (e.g. Antigravity) for `agent: 'acp'`; omitted when absent. */
         harnessName?: string;
         efforts: string[];
         defaultEffort: string | null;

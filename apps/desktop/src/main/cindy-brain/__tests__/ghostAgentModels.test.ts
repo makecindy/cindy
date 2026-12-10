@@ -9,7 +9,7 @@ import {
   withGhostModelDescriptions,
 } from '../ghostAgentModels.js';
 import type { ModelGroupRoute } from '../../../shared/modelGroups.js';
-import type { PluginEngineView } from '../../../shared/pluginEngines.js';
+import { parseOfferedPluginEngines, type PluginEngineView } from '../../../shared/pluginEngines.js';
 
 const provider = (id: string, efforts: string[]) =>
   ({
@@ -312,8 +312,8 @@ describe('plugin model projection', () => {
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         ghostId: '_root__cindy-antigravity-acp',
         harnessId: 'agy',
-        name: 'Work Antigravity',
-        declaredName: 'Antigravity',
+        name: 'Work Gemini',
+        declaredName: 'Google Gemini',
         harnessBrand: 'antigravity',
         availability: { state: 'available' },
         models: [
@@ -340,6 +340,18 @@ describe('plugin model projection', () => {
         hidden: true,
         availability: { state: 'available' },
         models: [],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+      {
+        key: 'custom:routed',
+        providerId: 'acp-plugin:custom:routed',
+        ghostId: 'custom',
+        harnessId: 'routed',
+        name: 'Host-routed Engine',
+        availability: { state: 'available' },
+        models: [],
+        hostModelRoutingDeclared: true,
         permissionModes: [],
         defaultPermissionMode: 'ask',
       },
@@ -393,7 +405,7 @@ describe('plugin model projection', () => {
           name: 'Gemini 4 Neon',
           agent: 'acp',
           providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
-          providerName: 'Work Antigravity',
+          providerName: 'Work Gemini',
           harnessName: 'Antigravity',
           efforts: ['low', 'medium', 'high', 'xhigh'],
           defaultEffort: 'high',
@@ -418,6 +430,21 @@ describe('plugin model projection', () => {
       ],
     });
     expect(projectGhostPluginEngineModels(engines, { respectHidden: false })[1]?.visible).toBe(true);
+    const remote = parseOfferedPluginEngines(engines.map((engine) => ({
+      ...engine,
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    })));
+    expect(remote[0]).not.toHaveProperty('disabledModels');
+    expect(remote[0]).not.toHaveProperty('declaredName');
+    expect(remote).not.toContainEqual(expect.objectContaining({ harnessId: 'suspended' }));
+    expect(projectGhostPluginEngineModels(remote)).toEqual([
+      expect.objectContaining({ id: 'gemini-4-neon', providerName: 'Work Gemini', harnessName: 'Antigravity', visible: true }),
+      expect.objectContaining({ id: 'default', providerId: 'acp-plugin:custom:empty', visible: true }),
+    ]);
+    expect(projectGhostPluginEngineModels(parseOfferedPluginEngines([{
+      ...remote[0],
+      disabledModels: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+    }]))).toEqual([]);
   });
 
   it('merges remote built-in models with remote plugin engines and does not cache partial failures', async () => {
