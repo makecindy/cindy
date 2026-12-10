@@ -7,6 +7,8 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import type { SessionPrRef } from '@cindy/maker-shared';
 import type { HostProjectAliasesSnapshot, ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveScheduleWarning';
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
@@ -41,6 +43,7 @@ const h = vi.hoisted(() => ({
   unarchiveSession: vi.fn(async () => undefined),
   bindingState: vi.fn<() => Promise<'attached' | 'unbound'>>(async () => 'unbound'),
   clearSessionAttention: vi.fn(),
+  clearSessionAttentionMany: vi.fn(),
   runningSnapshot: new Map<string, Record<string, unknown>>(),
   prRefs: [] as SessionPrRef[],
   schedules: [] as Schedule[],
@@ -176,6 +179,7 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   useSessionAttentionKinds: () => h.attention,
   useSessionAttentionKind: (sessionId: string) => h.attention.get(sessionId),
   clearSessionAttention: (...args: unknown[]) => h.clearSessionAttention(...args),
+  clearSessionAttentionMany: (...args: unknown[]) => h.clearSessionAttentionMany(...args),
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => h.islandMap,
@@ -1091,7 +1095,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       await waitFor(() => expect(h.runSessionAction).toHaveBeenCalledWith(
         activeTask.id,
         'archive',
-        expect.objectContaining({ activeSessionId: undefined }),
+        expect.objectContaining({ activeSessionId: null }),
       ));
       await waitFor(() => expect(onBack).toHaveBeenCalledTimes(3));
 
@@ -1217,6 +1221,72 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       patchMeta.mockRestore();
     }
   });
+
+  it.each(['pinned', 'scheduled'] as const)(
+    'marks a %s task handled and returns to overview without archiving when completing from detail header',
+    async (kind) => {
+      setDataOwnerGeneration('fixture-owner', 1);
+      const task = makeSession({
+        id: `t-keep-${kind}`,
+        title: `Keep active ${kind} task`,
+        userSendAt: '2026-12-06T09:40:00Z',
+        lastActivityAt: '2026-12-06T09:45:00Z',
+        inboxHandledAt: null,
+        ...(kind === 'pinned' ? { pinnedAt: '2026-12-06T09:00:00Z' } : {}),
+      });
+      const onBack = vi.fn();
+      const prevElectronApi = (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+      (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+        ...(prevElectronApi ?? {}),
+        localDb: {
+          sessions: {
+            dismissPendingAlerts: vi.fn(async (ids: string[]) => ({ processed: ids, failed: [] })),
+          },
+        },
+      };
+      const scheduleSpy = vi.spyOn(archiveScheduleWarning, 'loadActiveBoundScheduleNames').mockResolvedValue(
+        kind === 'scheduled' ? new Map([[task.id, ['Daily patrol']]]) : new Map(),
+      );
+      const patchMeta = vi.spyOn(sessionService, 'patchMeta').mockResolvedValue({
+        ...task,
+        inboxHandledAt: '2026-12-06T09:45:00Z',
+      });
+      try {
+        const taskItem = classifyBotWorkspaceTasks([task], new Set(), new Map(), new Map(), () => null).allTasks[0]!;
+        render(
+          <BotTaskDetailPane
+            rootSessionId="root-s1"
+            bot={{ id: 'bot-1', name: 'Filo' }}
+            selectedTaskId={task.id}
+            selectedTaskDeviceId={null}
+            taskItem={taskItem}
+            allTasks={[taskItem]}
+            viewVisible
+            onBack={onBack}
+            onSelectTask={() => {}}
+          />,
+        );
+
+        await act(async () => fireEvent.click(screen.getByTestId('bot-glance-task-complete')));
+
+        await waitFor(() => expect(patchMeta).toHaveBeenCalledWith(
+          task.id,
+          { inboxHandled: '2026-12-06T09:45:00Z' },
+          { kind: 'local' },
+        ));
+        expect(h.runSessionAction).not.toHaveBeenCalled();
+        await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1));
+      } finally {
+        patchMeta.mockRestore();
+        scheduleSpy.mockRestore();
+        if (prevElectronApi === undefined) {
+          delete (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+        } else {
+          (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = prevElectronApi;
+        }
+      }
+    },
+  );
 
   it('switches cleanly between the 3 in-panel sub-tabs without a duplicate outputs tab', () => {
     render(

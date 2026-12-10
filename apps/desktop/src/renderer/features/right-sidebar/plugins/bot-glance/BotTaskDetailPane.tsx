@@ -44,6 +44,7 @@ import {
 } from '@/features/bots/useBotWorkspaceData';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
+import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { useSessionLifecycleActions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import {
   useWorkerProjection,
@@ -160,6 +161,7 @@ export function BotTaskDetailPane({
   const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions({
     includeArchived: 'all',
   });
+  const handlePartnerTaskAction = usePartnerInboxTaskAction();
   const toggleInboxArchive = useBotInboxArchive();
 
   const effectiveDeviceId =
@@ -351,8 +353,14 @@ export function BotTaskDetailPane({
       return next;
     });
     try {
-      const archived = await toggleInboxArchive(session, { activeSessionId: undefined });
-      if (archived) returnIfCurrentTask();
+      if (session.status === 'archived') {
+        await toggleInboxArchive(session);
+        return;
+      }
+      const outcome = await handlePartnerTaskAction(session, 'complete');
+      if (outcome === 'handled' || outcome === 'marked-read') {
+        returnIfCurrentTask();
+      }
     } finally {
       completingKeysRef.current.delete(key);
       setCompletingTaskKeys((prev) => {
@@ -362,7 +370,7 @@ export function BotTaskDetailPane({
         return next;
       });
     }
-  }, [returnIfCurrentTask, taskItem?.session, taskOriginKey, toggleInboxArchive]);
+  }, [handlePartnerTaskAction, returnIfCurrentTask, taskItem?.session, taskOriginKey, toggleInboxArchive]);
 
   const handleOpenWorkdir = useCallback(async () => {
     const dirPath = taskItem?.session.worktreePath ?? taskItem?.session.workingDir;

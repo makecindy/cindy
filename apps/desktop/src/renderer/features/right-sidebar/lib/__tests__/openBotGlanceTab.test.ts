@@ -67,6 +67,7 @@ import {
   resetBotGlanceToOverview,
   toggleBotGlanceTab,
 } from '../openBotGlanceTab';
+import * as rightSidebarStore from '../../store';
 
 const bot = { id: 'bot-1', name: 'Filo' };
 
@@ -104,6 +105,80 @@ describe('openBotGlanceTab', () => {
       selectedTaskDeviceId: null,
     });
     expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it.each(['channels', 'memory'] as const)(
+    'resets %s sub-tab back to overview even when no task is selected',
+    async (activeSubTab) => {
+      mocks.buckets.set('partner-subtab', {
+        hydrated: true,
+        activeTabId: 'bot-glance-partner-subtab',
+        tabs: [
+          {
+            id: 'bot-glance-partner-subtab',
+            kind: 'bot-glance',
+            state: {
+              botId: 'bot-1',
+              botName: 'Filo',
+              activeSubTab,
+              selectedTaskId: null,
+              selectedTaskDeviceId: null,
+            },
+          },
+        ],
+      });
+
+      await resetBotGlanceToOverview('partner-subtab');
+
+      expect(mocks.buckets.get('partner-subtab')?.tabs[0]?.state).toMatchObject({
+        activeSubTab: 'overview',
+        selectedTaskId: null,
+        selectedTaskDeviceId: null,
+      });
+      expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
+
+      vi.mocked(rightSidebarStore.patchTabState).mockClear();
+      await resetBotGlanceToOverview('partner-subtab');
+      expect(rightSidebarStore.patchTabState).not.toHaveBeenCalled();
+    },
+  );
+
+  it('preserves task selection made while ensureBotGlanceOverviewTab awaits tab creation IPC', async () => {
+    mocks.buckets.set('partner-race', { hydrated: true, tabs: [], activeTabId: null });
+    const createIpc = Promise.withResolvers<void>();
+    vi.mocked(rightSidebarStore.addOrFocusSingletonTab).mockImplementationOnce(
+      async (sessionId: string, kind: string, initialState: unknown) => {
+        const bucket = getOrCreateBucket(sessionId);
+        const created = { id: `${kind}-${sessionId}`, kind, state: initialState };
+        bucket.tabs.push(created);
+        bucket.activeTabId = created.id;
+        await createIpc.promise;
+        return created as never;
+      },
+    );
+
+    const ensurePromise = ensureBotGlanceOverviewTab({
+      sessionId: 'partner-race',
+      bot,
+      cloudHome: false,
+    });
+
+    await openBotGlanceTab({
+      sessionId: 'partner-race',
+      bot,
+      selectedTaskId: 'task-race-99',
+      selectedTaskDeviceId: 'dev-race',
+    });
+
+    createIpc.resolve();
+    const createdId = await ensurePromise;
+
+    expect(createdId).toBe('bot-glance-partner-race');
+    expect(mocks.buckets.get('partner-race')?.tabs[0]?.state).toMatchObject({
+      activeSubTab: 'overview',
+      selectedTaskId: 'task-race-99',
+      selectedTaskDeviceId: 'dev-race',
+    });
   });
 
   it('creates an overview glance tab when switching to an empty partner bucket without requesting visibility', async () => {

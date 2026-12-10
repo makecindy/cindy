@@ -136,7 +136,13 @@ export async function resetBotGlanceToOverview(sessionId: string): Promise<void>
   const existing = bucket.tabs.find((tab) => tab.kind === 'bot-glance');
   if (!existing) return;
   const current = hydrateBotGlanceTabState(existing.state);
-  if (!current.selectedTaskId && !current.selectedTaskDeviceId) return;
+  if (
+    current.activeSubTab === 'overview' &&
+    !current.selectedTaskId &&
+    !current.selectedTaskDeviceId
+  ) {
+    return;
+  }
   await patchTabState(sessionId, existing.id, (raw) => ({
     ...hydrateBotGlanceTabState(raw),
     activeSubTab: 'overview',
@@ -170,11 +176,6 @@ export async function ensureBotGlanceOverviewTab(
     selectedTaskDeviceId: null,
   };
   const tab = await addOrFocusSingletonTab(sessionId, 'bot-glance', initialState);
-  await patchTabState(sessionId, tab.id, (current) => ({
-    ...hydrateBotGlanceTabState(current),
-    ...initialState,
-  }));
-  await setActiveTab(sessionId, tab.id);
   setActiveGlobalTabId(null);
   return tab.id;
 }
