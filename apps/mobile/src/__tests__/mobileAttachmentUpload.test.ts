@@ -850,6 +850,50 @@ describe('Agent-Net preferences readiness before attachment upload', () => {
       uninstall();
     }
   });
+
+  it('reads file:// encrypted uploads directly through a single binary handle and closes it afterwards', async () => {
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const close = vi.fn();
+    const openFile = vi.fn(() => {
+      let currentOffset = 0;
+      return {
+        get offset() { return currentOffset; },
+        set offset(next: number | null) { currentOffset = next ?? 0; },
+        async readBytes(length: number) {
+          return payload.subarray(currentOffset, currentOffset + length);
+        },
+        close,
+      };
+    });
+    const uninstall = installMobileAgentNetMedia({
+      available: device => device === 'mac-native',
+      requiresEncryption: () => true,
+      async upload(options) {
+        expect(await options.read(0, 4)).toEqual(new Uint8Array([1, 2, 3, 4]));
+        expect(await options.read(4, 2)).toEqual(new Uint8Array([5, 6]));
+        return { key: 'agent-net-v3/native-binary-read', sha256: 'c'.repeat(64) };
+      },
+    });
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'clip.bin', size: 6, mimeType: 'application/octet-stream' },
+        'file:///cache/clip.bin',
+        {
+          token: 'token-1',
+          deviceId: 'mac-native',
+          deps: {
+            snapshotFile: async uri => ({ uri, size: 6 }),
+            openFile,
+          },
+        },
+      );
+      expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/native-binary-read');
+      expect(openFile).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+    }
+  });
 });
 
 describe('retryable upload error metadata', () => {

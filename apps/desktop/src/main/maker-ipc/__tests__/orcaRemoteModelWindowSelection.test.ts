@@ -53,13 +53,14 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
     } as unknown as ProviderView],
   }));
   const persist = vi.fn(async () => {});
+  const clearProviderGroupBinding = vi.fn(async () => {});
   const bindings = {
     broadcastSessionPatched: vi.fn(),
     maker: { getSession: () => live, closeSession: close }, agentSwitchPending: pending,
     isSessionInTurn: () => false,
     assertAgentDeviceRouteUsable: vi.fn(async () => null), readUsableAgentDeviceCatalog: readProviders,
     resolveHandoffWindow: async () => null, contextOverflowRolloverHolder: rollover,
-    agentSwitchDeps: { onPendingSwitchChanged: vi.fn() },
+    agentSwitchDeps: { onPendingSwitchChanged: vi.fn(), clearProviderGroupBinding },
     wakeSessionInputAfterCredentialSwitch: vi.fn(), persistSessionFields: persist,
     updateScheduledPreference: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
@@ -86,7 +87,7 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
   const fallback = () => applyRemote({ sessionId: 's1', model: 'new', providerId: 'other',
     atomicSelection: { effort: 'high', fastMode: true }, internalOptions: { source: 'fallback' }, runtimeStatus: row,
     assertRuntimeOwnerCurrent, assertSharedTaskCurrent: { admit: vi.fn() }, supersededByOwnerBoundary: () => false });
-  return { state, stage, fallback, history,
+  return { state, stage, fallback, history, clearProviderGroupBinding,
     send: (nextInputChars?: number) => applyPendingAgentSwitchIfIdle(deps, 's1', { nextInputChars }),
     readProviders, pending, runtime, close, rebuild, persist, rollover, drainPersistQueue, assertRuntimeOwnerCurrent };
 }
@@ -479,5 +480,18 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
 
     expect(await h.set({ effort: 'medium' })).toMatchObject({ ok: true, status: 'deferred',
       pendingMutation: { profile: { effort: 'medium' } } });
+  });
+
+  it('clears a stale provider-group binding only when the provider changes on the same remote computer', async () => {
+    const sameProvider = setup('cc', null, false);
+    await sameProvider.stage();
+    await sameProvider.send();
+    expect(sameProvider.persist).toHaveBeenCalledOnce();
+    expect(sameProvider.clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    const changedProvider = setup('cc', null, false);
+    await changedProvider.fallback();
+    expect(changedProvider.persist).toHaveBeenCalledOnce();
+    expect(changedProvider.clearProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('s1');
   });
 });

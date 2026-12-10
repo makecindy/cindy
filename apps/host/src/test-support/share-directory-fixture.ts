@@ -169,6 +169,7 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
     getWsUrl: () => relay.url, getToken: async () => { startup.emit('connecting'); return 'synthetic-host'; }, canRegister: () => true,
     createWebSocket: (url, headers) => new WebSocket(url, { headers }) as never,
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
+    atContext: () => { throw new Error('Context queries are outside the share directory fixture'); },
     disableShareAvailability: refuseWrite, send: refuseWrite, preparePiSkillRuntime: refuseWrite, createRuntimeSession: refuseWrite, publish: refuseWrite,
     closeRuntimeSession: refuseWrite, abortRuntimeSession: refuseWrite, onProjectTaskStatus: refuseWrite, assertRemoteInputControlBoundary: refuseWrite,
     setExtraDirs: refuseWrite, piSubagent: { control: refuseWrite, stopDetachedTask: refuseWrite, getLiveSession: () => undefined },
