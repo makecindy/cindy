@@ -7,13 +7,16 @@ import { selectPluginWindowsForModel } from '@cindy/maker-shared/plugin-engine-q
 import type { MenubarCodexBucketInput, MenubarSubscriptionInput, MenubarWindowInput } from '../menubar/snapshot.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
 
+type ProviderInfoWindowInput = Omit<MenubarWindowInput, 'windowMinutes'> & { windowMinutes: number | null };
+type ProviderInfoSource = Omit<MenubarSubscriptionInput, 'windows'> & { windows: ProviderInfoWindowInput[] };
+
 export interface ProviderInfoReading {
   connected: boolean;
   topology: GhostProviderInfoSnapshot['topology'];
   accessKind: GhostProviderInfoSnapshot['accessKind'];
   billingMode: GhostProviderInfoSnapshot['billingMode'];
   resolvedModelId?: string;
-  source?: MenubarSubscriptionInput;
+  source?: ProviderInfoSource;
   plan?: string | null;
   balances?: readonly GhostProviderInfoBalance[];
   updatedAt?: number | null;
@@ -35,7 +38,7 @@ const PLAN_NAMES: Readonly<Record<string, string>> = {
   'enterprise cbp usage based': 'Enterprise CBP Usage Based',
 };
 
-function planOf(source: MenubarSubscriptionInput | undefined, plan: string | null | undefined): GhostProviderInfoSnapshot['plan'] {
+function planOf(source: ProviderInfoSource | undefined, plan: string | null | undefined): GhostProviderInfoSnapshot['plan'] {
   const keys = [source?.capacityPlan, source?.plan, plan].flatMap(value => {
     const key = value?.trim().toLowerCase().replace(/[_-]/g, ' ').replace('×', 'x');
     return key && Object.hasOwn(PLAN_NAMES, key) ? [key] : [];
@@ -50,14 +53,14 @@ const number = (value: number | null): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 
 function selectWindows(
-  source: MenubarSubscriptionInput, windows: MenubarWindowInput[], model: string | undefined, now: number,
-): MenubarWindowInput[] {
+  source: ProviderInfoSource, windows: ProviderInfoWindowInput[], model: string | undefined, now: number,
+): ProviderInfoWindowInput[] {
   if (!model) return windows;
   if (source.family === 'plugin' || source.family === 'shared' && windows.some(window => window.models?.length)) {
     const rows = windows.map(window => ({
       label: window.displayLabel ?? window.label ?? '',
       remainingPercent: 100 - window.usedPercent,
-      windowMinutes: window.windowMinutes,
+      windowMinutes: window.windowMinutes ?? undefined,
       resetsAt: providerInfoTimestamp(window.resetsAtMs) ?? undefined,
       models: window.models,
     }));
@@ -68,13 +71,13 @@ function selectWindows(
 }
 
 function projectWindows(
-  source: MenubarSubscriptionInput, bucket: MenubarCodexBucketInput | null,
+  source: ProviderInfoSource, bucket: MenubarCodexBucketInput | null,
   model: string | undefined, now: number, updatedAt: number | null,
 ): GhostProviderInfoWindow[] {
   const ordered = selectWindows(source, bucket?.windows ?? source.windows, model, now).map(window => ({
     ...window,
-    windowMinutes: window.windowMinutes || source.quotaFacts?.windowMinutes ||
-      (window.label === 'monthly' ? 30 * 1440 : 0),
+    windowMinutes: window.windowMinutes || (source.family === 'shared' ? 0
+      : source.quotaFacts?.windowMinutes || (window.label === 'monthly' ? 30 * 1440 : 0)),
   })).filter(window =>
     Number.isFinite(window.usedPercent) && Number.isFinite(window.windowMinutes) && window.windowMinutes > 0
     && (window.expiresAtMs === undefined || (providerInfoTimestamp(window.expiresAtMs) ?? 0) > now)

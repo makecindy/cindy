@@ -1951,11 +1951,12 @@ describe('peekMeteredProviderAccountUsage', () => {
 
   it('reads only the cache for the current owner and credential', async () => {
     const provider = mkProvider();
+    let dataOwnerId = 'owner';
     let generation = 1;
     let key = 'fixture-key';
     const request = { providerId: provider.id, agent: 'codex' as const };
     setAccountUsageProviderReader(() => provider);
-    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'owner', generation }));
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId, generation }));
     setAccountUsageKeyReader(() => key);
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonRes(DEEPSEEK_BALANCE));
     setAccountUsageFetch(fetcher);
@@ -1967,6 +1968,9 @@ describe('peekMeteredProviderAccountUsage', () => {
     key = 'new-key';
     expect(peekMeteredProviderAccountUsage(request)).toBeNull();
     key = 'fixture-key';
+    dataOwnerId = 'another-owner';
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    dataOwnerId = 'owner';
     generation += 1;
     expect(peekMeteredProviderAccountUsage(request)).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(1);

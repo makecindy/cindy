@@ -3,7 +3,7 @@ import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../s
 import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -382,10 +382,15 @@ interface CacheRecord {
 }
 
 const cache = new Map<string, CacheRecord>();
+const usageCacheFingerprintKey = randomBytes(32);
 const providerActivitySeq = new Map<string, number>();
 let activitySequence = 0;
 let deepSeekReadOrder = 0;
 const commandCodeSubscriptionRetryAt = new Map<string, number>();
+
+function usageCacheFingerprint(value: string): string {
+  return createHmac('sha256', usageCacheFingerprintKey).update(value).digest('hex');
+}
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
   cache.delete(cacheKey);
@@ -851,9 +856,9 @@ export async function readProviderAccountUsage(
   const kimi = integrationId === 'kimi-coding-quota-v1';
   const afterGoLimit = integrationId === 'opencode-go-quota-v1' && reason === 'after-limit';
   const shareRead = integrationId !== 'deepseek-balance-v1';
-  const fingerprint = createHash('sha256').update(key).digest('hex');
+  const fingerprint = usageCacheFingerprint(key);
   if (kimi) {
-    const identity = createHash('sha256').update(JSON.stringify([config, endpoint, resolution.agent, fingerprint])).digest('hex');
+    const identity = usageCacheFingerprint(JSON.stringify([config, endpoint, resolution.agent, fingerprint]));
     if (kimiIdentities.get(scope)?.identity !== identity) kimiIdentities.set(scope, { identity });
   }
   const generation = kimiIdentities.get(scope);
@@ -909,8 +914,8 @@ export async function readProviderAccountUsage(
 function providerUsageCacheKey(
   providerId: string, resolution: ProviderAccountUsageResolution, owner: ReturnType<OwnerStampReader>,
 ): string {
-  const fingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
-  return `${owner.dataOwnerId ?? 'local'}:${owner.generation}:${providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${fingerprint}`;
+  return JSON.stringify([owner.dataOwnerId, owner.generation, providerId, resolution.integrationId,
+    resolution.endpoint, resolution.agent, usageCacheFingerprint(resolution.key)]);
 }
 
 export function peekMeteredProviderAccountUsage(request: ProviderAccountUsageRequest) {

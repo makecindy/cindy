@@ -122,9 +122,9 @@ function readShare(shareId: string, expectedProviderId: string | undefined): Pro
   const updatedAt = account?.updatedAt ?? null;
   const windows = account?.state === 'ready' ? account.windows.map(window => ({
     kind: window.kind, label: window.label, models: window.models, usedPercent: 100 - window.remainingPercent,
-    resetsAtMs: window.resetsAt, windowMinutes: window.windowMinutes ?? (window.kind === 'session' ? 300 : 10080),
+    resetsAtMs: window.resetsAt, windowMinutes: window.windowMinutes,
   })) : [];
-  const source: MenubarSubscriptionInput = {
+  const source: ProviderInfoReading['source'] = {
     id: '', providerId: share.providerId, kind: 'subscription', family: 'shared', logoSvg: '', brand: '',
     account: null, plan: null, windows, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: updatedAt,
   };

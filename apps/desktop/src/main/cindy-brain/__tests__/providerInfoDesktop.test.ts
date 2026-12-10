@@ -291,6 +291,25 @@ describe('provider-info Desktop cache readers', () => {
     expect(deps.list).not.toHaveBeenCalled();
   });
 
+  it('projects only shared ACP windows with an explicit duration', async () => {
+    deps.share.mockReturnValue({ status: 'active', providerId: acpProviderId });
+    deps.shared.mockReturnValue({
+      capabilities: { quota: true }, status: { quota: 'ready' },
+      quota: { partial: false, group: false, accounts: [{
+        state: 'ready', updatedAt: Date.now(), windows: [
+          { kind: 'session', label: 'unknown cycle', remainingPercent: 90, resetsAt: null, windowMinutes: null },
+          { kind: 'scoped', label: 'monthly', remainingPercent: 80, resetsAt: null, windowMinutes: null },
+          { kind: 'session', label: 'known cycle', remainingPercent: 70, resetsAt: null, windowMinutes: 60 },
+          { kind: 'scoped', label: 'known scope', remainingPercent: 60, resetsAt: null, windowMinutes: 120 },
+        ],
+      }] },
+    });
+    const result = await inspect({ providerId: 'share:grant' });
+    expect(result).toMatchObject({ topology: 'shared', accessKind: 'subscription', quota: { status: 'available' } });
+    expect(result.quota?.windows.map(window => [window.windowMinutes, Boolean(window.scoped), window.remainingPercent]))
+      .toEqual([[60, false, 70], [120, true, 60]]);
+  });
+
   it.each([
     { name: 'uses the only physical model without a hint', candidates: ['spark'], modelId: undefined, remaining: 25 },
     { name: 'keeps two models on the same account ambiguous', candidates: ['spark', 'sol'], modelId: undefined, remaining: null },
