@@ -3242,7 +3242,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   newMessagesButton: { backgroundColor: colors.surfaceElevated },
   mentionHint: { flexDirection: 'row', alignItems: 'center', maxWidth: '100%', borderRadius: radius.pill, backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth },
   mentionHintAction: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingLeft: spacing.md, minHeight: 40, flexShrink: 1 },
-  mentionHintText: { color: colors.textPrimary, fontSize: typeScale.bodySmall, flexShrink: 1 },
+  mentionHintText: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, flexShrink: 1 },
   mentionHintDot: { width: 6, height: 6, backgroundColor: colors.botUnread, borderRadius: radius.pill },
   mentionHintClose: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   locatedMessage: { backgroundColor: colors.surfaceElevated, borderRadius: radius.container },
