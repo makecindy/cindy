@@ -79,18 +79,38 @@ vi.mock("react-native-webview", async () => {
             });
           };
           if (message.action === "invoke" && state.invokeHandler) {
-            const handled = state.invokeHandler(
-              JSON.parse(message.args[1]),
-              message.args[3],
-              message.args[2],
-            );
-            if (handled && typeof (handled as Promise<unknown>).then === "function") {
-              void (handled as Promise<unknown>).then((resolved) => {
-                reply(JSON.stringify({ ok: true, result: resolved }));
+            const failReply = () => {
+              props.onMessage({
+                nativeEvent: {
+                  data: JSON.stringify({
+                    type: "reply",
+                    id: message.id,
+                    ok: false,
+                  }),
+                },
               });
-              return;
+            };
+            try {
+              const handled = state.invokeHandler(
+                JSON.parse(message.args[1]),
+                message.args[3],
+                message.args[2],
+              );
+              if (handled && typeof (handled as Promise<unknown>).then === "function") {
+                void (handled as Promise<unknown>).then(
+                  (resolved) => {
+                    reply(JSON.stringify({ ok: true, result: resolved }));
+                  },
+                  () => {
+                    failReply();
+                  },
+                );
+                return;
+              }
+              reply(JSON.stringify({ ok: true, result: handled }));
+            } catch {
+              failReply();
             }
-            reply(JSON.stringify({ ok: true, result: handled }));
             return;
           }
           const result =
@@ -885,5 +905,142 @@ it("forwards separate body and 3-chunk window over Agent-Net stream-rpc and abor
     gateOpen = true;
     for (const release of pendingWrites.splice(0)) release();
     off();
+  }
+});
+
+it("shares the 4-RPC per-connection budget across cancelled streamed uploads, queued uploads, and concurrent ordinary peer invokes", async () => {
+  const chunk = 1024 * 1024;
+  const payload = new Uint8Array(chunk * 4);
+  state.uploadBytes = payload;
+  let ticketSeq = 0;
+  let activeRpcs = 0;
+  let maxActiveRpcs = 0;
+  let blockWrites = true;
+  let blockCancels = true;
+  let blockReads = true;
+  const pendingWrites: Array<() => void> = [];
+  const pendingCancels: Array<() => void> = [];
+  const pendingReads: Array<() => void> = [];
+  const cancelledTickets: string[] = [];
+
+  state.rpc.mockImplementation(async (_device, _channel, [request]) =>
+    request.action === "caps"
+      ? {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          largeAttachments: true,
+          streamAttachments: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        }
+      : { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" },
+  );
+
+  state.invokeHandler = async (rpc) => {
+    if (activeRpcs >= 4) throw new Error("FILE_PEER_UNAVAILABLE");
+    activeRpcs += 1;
+    maxActiveRpcs = Math.max(maxActiveRpcs, activeRpcs);
+    try {
+      const req = rpc.args?.[0]?.request;
+      if (req?.op === "begin") {
+        ticketSeq += 1;
+        return { ticket: `44444444-4444-4444-8444-44444444440${ticketSeq}` };
+      }
+      if (req?.op === "write") {
+        if (blockWrites) {
+          await new Promise<void>((resolve) => { pendingWrites.push(resolve); });
+        }
+        return { ok: true };
+      }
+      if (req?.op === "cancel") {
+        cancelledTickets.push(req.ticket);
+        if (blockCancels) {
+          await new Promise<void>((resolve) => { pendingCancels.push(resolve); });
+        }
+        return { ok: true };
+      }
+      if (req?.op === "finish") return { ok: true };
+      if (rpc.channel === "file-browser:remote-op") {
+        if (blockReads) {
+          await new Promise<void>((resolve) => { pendingReads.push(resolve); });
+        }
+        return "preview";
+      }
+      return { ok: true };
+    } finally {
+      activeRpcs -= 1;
+    }
+  };
+
+  try {
+    const firstAbort = new AbortController();
+    const firstUpload = state.upload(
+      "device",
+      "file:///cache/first.bin",
+      { size: payload.length, sha256: "d".repeat(64), mimeType: "application/octet-stream" },
+      firstAbort.signal,
+    );
+    const queuedUpload = state.upload(
+      "device",
+      "file:///cache/second.bin",
+      { size: payload.length, sha256: "e".repeat(64), mimeType: "application/octet-stream" },
+    );
+
+    await vi.waitFor(() => expect(pendingWrites.length).toBe(3));
+    firstAbort.abort();
+    await expect(firstUpload).rejects.toThrow("FILE_PEER_CANCELLED");
+    await vi.waitFor(() => expect(pendingCancels.length).toBe(1));
+    expect(activeRpcs).toBe(4);
+    expect(maxActiveRpcs).toBe(4);
+
+    blockWrites = false;
+    blockCancels = false;
+    for (const release of pendingWrites.splice(0)) release();
+    for (const release of pendingCancels.splice(0)) release();
+
+    const secondRef = await queuedUpload;
+    expect(secondRef).toMatch(/^cindy-peer-attach:\/\//);
+    expect(cancelledTickets).toEqual(["44444444-4444-4444-8444-444444444401"]);
+    expect(offers()).toHaveLength(1);
+    expect(closes()).toHaveLength(0);
+
+    blockWrites = true;
+    blockReads = true;
+    const read1 = read();
+    const read2 = read();
+    await vi.waitFor(() => expect(pendingReads.length).toBe(2));
+
+    const thirdUpload = state.upload(
+      "device",
+      "file:///cache/third.bin",
+      { size: payload.length, sha256: "f".repeat(64), mimeType: "application/octet-stream" },
+    );
+    await vi.waitFor(() => expect(pendingWrites.length).toBe(2));
+    const read3 = read();
+    await Promise.resolve();
+    expect(activeRpcs).toBe(4);
+    expect(maxActiveRpcs).toBe(4);
+
+    blockReads = false;
+    for (const release of pendingReads.splice(0)) release();
+    await expect(read1).resolves.toEqual({ ok: true, result: "preview" });
+    await expect(read2).resolves.toEqual({ ok: true, result: "preview" });
+
+    blockWrites = false;
+    for (const release of pendingWrites.splice(0)) release();
+    await expect(read3).resolves.toEqual({ ok: true, result: "preview" });
+    const thirdRef = await thirdUpload;
+    expect(thirdRef).toMatch(/^cindy-peer-attach:\/\//);
+    expect(maxActiveRpcs).toBe(4);
+    expect(offers()).toHaveLength(1);
+    expect(closes()).toHaveLength(0);
+  } finally {
+    blockWrites = false;
+    blockCancels = false;
+    blockReads = false;
+    for (const release of pendingWrites.splice(0)) release();
+    for (const release of pendingCancels.splice(0)) release();
+    for (const release of pendingReads.splice(0)) release();
   }
 });
