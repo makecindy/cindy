@@ -16,6 +16,7 @@ import {
   resolveUserDisplayText,
 } from '@/components/chat/userMessageDisplayText';
 import { createPluginRelayImSource } from '../../shared/imMessageSource';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 
@@ -38,6 +39,8 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   cleanup();
+  __resetInstalledGhostsStoreForTest();
+  vi.unstubAllGlobals();
   await i18n.changeLanguage('en');
 });
 
@@ -404,11 +407,42 @@ describe('HookTaskCard attached context', () => {
       </MemoryRouter>,
     ); });
     expect(screen.getByText('由插件「Acme Chat」发送')).toBeTruthy();
-    expect(screen.getByText(heading)).toBeTruthy();
+    expect(screen.getByText(heading).closest(`[${SHARE_SOURCE_ATTR}]`)?.querySelector('svg.lucide-message-square')).toBeTruthy();
     expect(screen.getByText('发布时间定了吗？')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '本条附带的上下文' }));
     expect(screen.getByText('[10:01] Dana: 今天发版吗')).toBeTruthy();
     expect(screen.queryByText(/渠道说明|Plugin-provided|relay-provided-label/)).toBeNull();
+  });
+
+  it.each([true, false])('uses the installed platform name and shows its icon when supplied (%s)', async (hasIcon) => {
+    const icon = 'data:image/png;base64,aWNvbg==';
+    const pluginId = '_root__test-chat';
+    vi.stubGlobal('electronAPI', {
+      ghosts: {
+        listSync: () => ({ ghosts: [{
+          instanceKey: pluginId,
+          iconDataUrl: hasIcon ? icon : undefined,
+          manifest: { id: 'test-chat', name: 'Test plugin', imEntranceMetadata: { name: 'Test platform' } },
+        }] }),
+        onChanged: () => () => undefined,
+      },
+    });
+    const relay = { platform: 'test-platform', chatType: 'direct' as const, sender: { id: 'account', name: 'Alex', isOwner: false } };
+    await act(async () => { render(
+      <MemoryRouter>
+        <ConfirmDialogProvider>
+          <Tooltip.Provider>
+            <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content="你好" workingDir=""
+              sessionId="relay-session" messageClientId="relay-message" isFirstUserMessage={false}
+              sourcePlugin={{ pluginId, name: 'Saved source name', relay }}
+              hookSource={createPluginRelayImSource(relay, { text: '你好' })} />
+          </Tooltip.Provider>
+        </ConfirmDialogProvider>
+      </MemoryRouter>,
+    ); });
+    const header = screen.getByText('Alex · 来自 Test platform 私聊').closest(`[${SHARE_SOURCE_ATTR}]`);
+    expect(header?.querySelector('img')?.getAttribute('src')).toBe(hasIcon ? icon : undefined);
+    expect(Boolean(header?.querySelector('svg.lucide-message-square'))).toBe(!hasIcon);
   });
 });
 

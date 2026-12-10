@@ -301,6 +301,7 @@ import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import {
   archivePluginImLane, assertPluginImBinding, ensurePluginImLane, findPluginImLane, listPluginImLanes,
+  listActivePluginImBindings, setPluginImPairingCandidates,
   readPluginImLaneModelOverride, reportPluginImStatus, resetPluginImLane, setPluginImLaneModel,
 } from '../im/shared/pluginImLaneRuntime.js';
 import { noteSharedChannelSession } from '../im/shared/channelSessionLanes.js';
@@ -17671,6 +17672,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     switch (request.kind) {
       case 'reportStatus': return reportPluginImStatus(pluginId, request);
+      case 'listBindings': return listActivePluginImBindings(pluginId);
+      case 'setPairingCandidates': return setPluginImPairingCandidates(pluginId, request.candidates);
       case 'ensureLane': return ensurePluginImLane(pluginId, request, applyLaneModel);
       case 'listLanes': return listPluginImLanes(pluginId, request);
       case 'archiveLane': return archivePluginImLane(pluginId, request);

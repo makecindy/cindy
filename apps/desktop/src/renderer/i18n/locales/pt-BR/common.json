@@ -15446,20 +15446,33 @@
         "settings": "Configurações do plugin",
         "find": "Encontrar plugin",
         "removeDescription": "O plugin será desconectado de {{name}}. O histórico das conversas será mantido.",
+        "platforms": "Plataformas de plugins",
+        "privateChatConfigured": "Acesso à conversa privada ativado",
+        "privateChatUnconfigured": "Acesso à conversa privada desativado",
         "bind": {
           "action": "Conectar",
-          "aria": "Conectar {{platform}}",
           "title": "Conectar {{platform}} a {{name}}?",
-          "description": "O plugin pode criar tarefas para {{name}} e encaminhar mensagens para elas.",
-          "privateAccess": "Opcional. Preencha os dois campos apenas para um chat direto verificado. Isso permite acesso privado para {{name}} nesse chat. Os demais chats continuarão restritos.",
-          "senderLabel": "ID do remetente",
-          "senderPlaceholder": "Seu ID de remetente",
-          "routeLabel": "Chave de rota do chat direto",
-          "routePlaceholder": "Chave de rota exata fornecida pelo plugin",
+          "description": "Depois de conectado, o plugin pode encaminhar mensagens para {{name}} e responder na conversa original.",
+          "privateAccess": "Opcional. Informe apenas os dados da sua própria conversa privada. Assim, {{name}} pode usar a memória pessoal e os recursos deste dispositivo nessa conversa. As outras conversas privadas e em grupo continuam com acesso limitado.",
+          "senderLabel": "ID da sua conta",
+          "senderPlaceholder": "ID da conta nas configurações do plugin",
+          "routeLabel": "ID da conversa privada",
+          "routePlaceholder": "ID da conversa privada copiado das configurações do plugin",
           "pairRequired": "Preencha os dois campos ou deixe ambos em branco.",
-          "invalid": "Verifique o ID do remetente e a chave de rota.",
+          "invalid": "Confira o formato do ID da conta e do ID da conversa privada.",
           "failed": "Não foi possível conectar {{platform}}.",
-          "unavailable": "Este plugin não está mais disponível para conexão."
+          "unavailable": "Este plugin não está mais disponível para conexão.",
+          "openSettings": "Abrir configurações do plugin",
+          "candidatesLabel": "Escolha uma conversa direta para autorizar",
+          "noPrivateAccess": "Não autorizar conversa privada",
+          "manualToggle": "Inserir manualmente",
+          "hideManualToggle": "Ocultar campos manuais"
+        },
+        "edit": {
+          "title": "Editar conexão com {{platform}}",
+          "description": "Deixe os dois campos em branco para desativar o acesso à conversa privada.",
+          "action": "Salvar",
+          "failed": "Não foi possível salvar as configurações de {{platform}}."
         }
       },
       "lanes": {

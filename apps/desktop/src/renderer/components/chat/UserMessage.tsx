@@ -94,7 +94,7 @@ import {
 } from '@/features/cc-agent/embeddedSessionNavigation';
 import { RewindPreviewDialog } from './RewindPreviewDialog';
 import { UserMessageEditBox } from './UserMessageEditBox';
-import HookTaskCard, { usePluginRelayPlatformName } from './HookTaskCard';
+import HookTaskCard, { usePluginRelayPlatform } from './HookTaskCard';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { UserAttachmentChip } from './UserAttachmentChip';
 import { UserMessageImageLink } from './UserMessageImageLink';
@@ -709,7 +709,7 @@ export function UserMessage({
   inputNotice,
 }: UserMessageProps) {
   const { t } = useTranslation();
-  const relayPlatformName = usePluginRelayPlatformName(hookSource?.im, sourcePlugin, sessionId);
+  const relayPlatform = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const makerKind: MakerAgentKind =
     agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
   const pluginEngineTask = isPluginEngineKind(agentKind);
@@ -1285,7 +1285,8 @@ export function UserMessage({
             {fileAttachmentNodes}
             <HookTaskCard
               im={hookSource.im}
-              platformName={relayPlatformName}
+              platformName={relayPlatform.name}
+              platformIcon={relayPlatform.icon}
               origin={hookSource.origin}
               userText={displayContent}
               collapseUserText={hookSource.contentFormat === 'user-text'}

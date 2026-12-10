@@ -553,6 +553,7 @@ function BotGlanceTabBodyInner({
             key={liveBot.id}
             botId={liveBot.id}
             botName={liveBot.name}
+            canonicalSessionId={matchedLocalProfile?.canonicalSessionId ?? null}
             onOpenSettings={() => openSettingsPage('channels')}
           />
         ) : null}

@@ -9,6 +9,29 @@ import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { ensurePluginTaskApproval } from '../taskCapability.js';
 
 describe('plugin task pipe', () => {
+  it('routes binding discovery and candidate reports by caller identity and rejects injected grants', async () => {
+    const handler = vi.fn(async () => []);
+    const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),
+      send: payload => handlePluginTaskRequest('p', payload, { getGhost: () => ghost, handler, isCurrent: () => true }) });
+    const tasks = bridge.api.tasks;
+    await expect(tasks.capabilities!()).resolves.toMatchObject({ companionImLanes: true, companionImGroupPluginTools: false,
+      operations: expect.arrayContaining(['listBindings', 'setPairingCandidates']) });
+    await expect(tasks.listBindings!()).resolves.toEqual([]);
+    expect(handler).toHaveBeenLastCalledWith('p', { type: 'tasks-request', kind: 'listBindings' });
+    const candidate = { senderId: 'account', routeKey: 'chat', label: 'Contact' };
+    await tasks.setPairingCandidates!({ candidates: Array(10).fill(candidate) });
+    await tasks.ensureLane!({ botId: 'bot', routeKey: 'chat', chatType: 'direct', senderId: 'account' });
+    for (const request of [{ pluginId: 'neighbor' }, { botId: 'bot' }, { allowGroupPluginTools: true }]) {
+      await expect(tasks.listBindings!(request)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    for (const candidates of [null, {}, Array(11).fill(candidate), [{ ...candidate, senderId: ' ' }],
+      [{ ...candidate, routeKey: '' }], [{ ...candidate, label: 'x'.repeat(81) }], [{ ...candidate, ownerPaired: true }]]) {
+      await expect(tasks.setPairingCandidates!({ candidates })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    await expect(tasks.ensureLane!({ botId: 'bot', routeKey: 'chat', chatType: 'direct', senderId: ' ' }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(handler).toHaveBeenCalledTimes(3);
+  });
   it('advertises companion lanes and forwards the lane only on supported task operations', async () => {
     const handler = vi.fn(async () => ({ accepted: true }));
     const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),

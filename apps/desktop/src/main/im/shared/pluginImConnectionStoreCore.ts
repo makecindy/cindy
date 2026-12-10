@@ -20,6 +20,7 @@ export interface PluginImBinding {
   generation: string;
   active: boolean;
   ownerSenderId?: string;
+  allowGroupPluginTools?: boolean;
   ownerRouteKey?: string;
   status: BotImPluginStatus;
   lanes: PluginImStoredLane[];
@@ -54,7 +55,7 @@ function normalizeDocument(value: unknown): { bindings: PluginImBinding[] } {
       const detail = isRecord(entry.status) && typeof entry.status.detail === 'string' ? entry.status.detail : undefined;
       return [{
         id: entry.id, botId: entry.botId, pluginId: entry.pluginId, generation: entry.generation,
-        active: entry.active, name: entry.name, ...owner, lanes,
+        active: entry.active, name: entry.name, ...owner, lanes, allowGroupPluginTools: entry.allowGroupPluginTools === true,
         status: { kind: status ?? 'idle', ...(detail ? { detail } : {}) },
       }];
     }),
@@ -113,8 +114,13 @@ export function connectPluginImBinding(input: BotImPluginBindInput, name: string
   return updateBindings((bindings) => {
     const index = bindings.findIndex((entry) => entry.botId === input.botId && entry.pluginId === input.pluginId);
     const previous = bindings[index];
-    if (previous?.active) return previous;
+    if (input.connectionId !== undefined && (!previous?.active || previous.id !== input.connectionId)) {
+      throwIpcError('NOT_FOUND', 'IM_BINDING_REQUIRED');
+    }
     const samePairedChat = previous?.ownerSenderId === input.ownerSenderId && previous?.ownerRouteKey === input.ownerRouteKey;
+    const allowGroupPluginTools = input.allowGroupPluginTools === true;
+    const sameTools = (previous?.allowGroupPluginTools === true) === allowGroupPluginTools;
+    if (previous?.active && (input.connectionId === undefined || (samePairedChat && sameTools))) return previous;
     const binding: PluginImBinding = {
       id: previous?.id ?? randomBytes(6).toString('hex'),
       generation: randomBytes(6).toString('hex'),
@@ -123,8 +129,9 @@ export function connectPluginImBinding(input: BotImPluginBindInput, name: string
       name,
       active: true,
       ownerSenderId: input.ownerSenderId,
+      allowGroupPluginTools,
       ownerRouteKey: input.ownerRouteKey,
-      status: { kind: 'idle' },
+      status: previous?.active ? previous.status : { kind: 'idle' },
       lanes: previous?.lanes.filter((lane) => samePairedChat || (!lane.isOwnerLane && lane.routeKey !== input.ownerRouteKey)) ?? [],
     };
     if (previous) bindings[index] = binding;
@@ -133,11 +140,15 @@ export function connectPluginImBinding(input: BotImPluginBindInput, name: string
   }, assertCurrent);
 }
 
-export function disconnectPluginImBindings(filter: (binding: PluginImBinding) => boolean): Promise<void> {
+export function disconnectPluginImBindings(filter: (binding: PluginImBinding) => boolean): Promise<string[]> {
   return updateBindings((bindings) => {
+    const pluginIds = new Set<string>();
     for (const [index, binding] of bindings.entries()) {
-      if (binding.active && filter(binding)) bindings[index] = { ...binding, active: false };
+      if (!binding.active || !filter(binding)) continue;
+      bindings[index] = { ...binding, active: false };
+      pluginIds.add(binding.pluginId);
     }
+    return [...pluginIds];
   });
 }
 

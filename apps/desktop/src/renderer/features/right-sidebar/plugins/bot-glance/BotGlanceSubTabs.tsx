@@ -15,6 +15,8 @@ import { prNumberLabel, prStatusKey, sessionPrUrl, type SessionPrRef } from '@ci
 import type { Schedule } from '@cindy/maker-scheduler';
 
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { imEntrancePluginName } from '@/components/settings/ImPluginEntrances';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { SearchInput } from '@/components/ui/search-input';
@@ -22,7 +24,10 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { usePrStatuses } from '@/contexts/PrRefsContext';
 import { teammateProjectSchedules, useTeammateAutomationToggle } from '@/features/bots/BotAutomationsSettings';
-import { botImConnectionApi, useBotImConnections } from '@/features/bots/botImConnectionClient';
+import { botImConnectionApi, botImConnectionLanesSupported, useBotImConnections } from '@/features/bots/botImConnectionClient';
+import { ConnectionLanes } from '@/features/bots/BotChannelsPage';
+import { BotImPluginConnectionStatus } from '@/features/bots/BotImPluginConnectionStatus';
+import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import type { BotWorkspaceOutputFile } from '@/features/bots/useBotWorkspaceData';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
@@ -31,6 +36,7 @@ import { useSchedules } from '@/features/scheduler/hooks/useSchedules';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { cn } from '@/lib/utils';
 import type { BotImConnectionView } from '../../../../../shared/botImConnection';
+import { installedGhostStoragePart } from '../../../../../shared/pluginIdentity';
 import type { BotMemoryDetail, BotMemorySummary } from '../../../../../shared/botMemory';
 import { cronToHuman } from '../../../../../shared/scheduleCronLabel';
 
@@ -165,16 +171,23 @@ function channelPlatformName(
 export function BotPanelChannelsTab({
   botId,
   botName,
+  canonicalSessionId,
   onOpenSettings,
   target,
 }: {
   botId: string;
   botName: string;
+  canonicalSessionId?: string | null;
   onOpenSettings: () => void;
   target?: BotSettingsTarget;
 }) {
   const { t } = useTranslation();
-  const { payload, loading } = useBotImConnections(target ? target.channels.im : botImConnectionApi(), target);
+  const local = target?.kind !== 'remote';
+  const imApi = target ? target.channels.im : botImConnectionApi();
+  const installedPlugins = useInstalledGhosts(local);
+  const { payload, loading } = useBotImConnections(imApi, target, installedPlugins);
+  const lanesSupported = botImConnectionLanesSupported(imApi);
+  const pluginConnections = local ? payload?.pluginConnections?.filter((connection) => connection.botId === botId) ?? [] : [];
 
   const connections = useMemo(
     () => (payload?.connections ?? []).filter((conn) => conn.botId === botId),
@@ -211,7 +224,7 @@ export function BotPanelChannelsTab({
         <div className="flex items-center justify-center py-10">
           <Spinner size={16} className="text-[var(--text-tertiary)]" />
         </div>
-      ) : connections.length === 0 ? (
+      ) : connections.length === 0 && pluginConnections.length === 0 ? (
         <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-5 text-center">
           <Radio size={18} className="mx-auto mb-2 text-[var(--text-tertiary)]" aria-hidden />
           <p className="text-13 font-medium text-[var(--text-primary)]">
@@ -242,36 +255,78 @@ export function BotPanelChannelsTab({
             return (
               <div
                 key={conn.id}
-                className="flex items-center gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2.5"
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2.5"
               >
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center">
-                  {connected ? (
-                    <span className="h-2 w-2 rounded-full bg-[var(--status-ready)]" aria-hidden />
-                  ) : errored ? (
-                    <AttentionDot tone="error" />
-                  ) : connecting ? (
-                    <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
-                  ) : (
-                    <span className="h-2 w-2 rounded-full bg-[var(--text-disabled)]" aria-hidden />
-                  )}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-13 font-medium leading-[1.45] text-[var(--text-primary)]">
-                    {name}
-                  </div>
-                  {subtitle ? (
-                    <div className="truncate text-11 leading-[1.45] text-[var(--text-tertiary)]">
-                      {subtitle}
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                    {connected ? (
+                      <span className="h-2 w-2 rounded-full bg-[var(--status-ready)]" aria-hidden />
+                    ) : errored ? (
+                      <AttentionDot tone="error" />
+                    ) : connecting ? (
+                      <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
+                    ) : (
+                      <span className="h-2 w-2 rounded-full bg-[var(--text-disabled)]" aria-hidden />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-13 font-medium leading-[1.45] text-[var(--text-primary)]">
+                      {name}
                     </div>
-                  ) : null}
+                    {subtitle ? (
+                      <div className="truncate text-11 leading-[1.45] text-[var(--text-tertiary)]">
+                        {subtitle}
+                      </div>
+                    ) : null}
+                  </div>
+                  <span className="shrink-0 text-11 text-[var(--text-secondary)]">
+                    {connected
+                      ? t('bots.glance.online')
+                      : errored
+                        ? t('bots.collab.status.failed')
+                        : t('bots.glance.offline')}
+                  </span>
                 </div>
-                <span className="shrink-0 text-11 text-[var(--text-secondary)]">
-                  {connected
-                    ? t('bots.glance.online')
-                    : errored
-                      ? t('bots.collab.status.failed')
-                      : t('bots.glance.offline')}
-                </span>
+                {conn.botContextId && lanesSupported ? (
+                  <ConnectionLanes
+                    api={imApi}
+                    connectionId={conn.id}
+                    botName={botName}
+                    platform={name}
+                    deviceId={target?.deviceId}
+                    defaultExpanded
+                  />
+                ) : null}
+              </div>
+            );
+          })}
+          {pluginConnections.map((connection) => {
+            const plugin = installedPlugins.find((item) => installedGhostStoragePart(item) === connection.pluginId);
+            const name = plugin ? imEntrancePluginName(plugin) : connection.name;
+            return (
+              <div
+                key={`plugin:${connection.id}`}
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2.5"
+              >
+                <div className="flex items-center gap-2.5">
+                  <GhostPluginIcon iconId={connection.pluginId} iconName={name} iconDataUrl={plugin?.iconDataUrl} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-13 font-medium leading-[1.45] text-[var(--text-primary)]" title={name}>
+                      {name}
+                    </div>
+                    <BotImPluginConnectionStatus connection={connection} />
+                  </div>
+                </div>
+                {lanesSupported ? (
+                  <ConnectionLanes
+                    api={imApi}
+                    connectionId={connection.id}
+                    botName={botName}
+                    platform={name}
+                    pluginCanonicalSessionId={canonicalSessionId ?? null}
+                    defaultExpanded
+                  />
+                ) : null}
               </div>
             );
           })}

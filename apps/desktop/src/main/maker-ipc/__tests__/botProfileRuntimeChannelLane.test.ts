@@ -52,7 +52,8 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
         homeDir: home, systemPromptOverride: 'PRIVATE PROFILE PROMPT', workspaceRules: 'PRIVATE WORKSPACE RULES',
         contentWritableDirs: [workspace], coreMemorySummary: 'PRIVATE FEEDBACK MEMORY',
       };
-      const deps = { readProfileFolder: vi.fn(async () => profile), readMemoryIndex: vi.fn(async () => 'PRIVATE USER MEMORY') };
+      const deps = { readProfileFolder: vi.fn(async () => profile), readMemoryIndex: vi.fn(async () => 'PRIVATE USER MEMORY'),
+        listMcpServers: vi.fn(async () => [{ name: 'another_plugin', source: 'custom' as const }]) };
       const guestRoute = `im:plugin:0123456789ab:guest:${'0'.repeat(64)}`;
       const guest: MakerSessionCreateOpts = {
         id: 'guest', agentKind: 'pi', workingDir: workspace, model: 'm', workspaceKind: 'project', projectDir: workspace,
@@ -74,10 +75,13 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
       expect(guest.userPrompt).toBeUndefined();
       expect(guest.makerMemoryProjectDir).toBeUndefined();
       expect(guest.botRuntimeProfile?.projectContext).toBeUndefined();
-      expect(guest.botRuntimeProfile?.mcpPolicy.configured).not.toContain('cindy_memory');
+      expect(guest.botRuntimeProfile?.mcpPolicy).toMatchObject({ mode: 'allowlist', configured: [] });
+      expect(guest.botRuntimeProfile?.toolsetPolicy).toMatchObject({ mode: 'allowlist', configured: [] });
+      expect(guest.botRuntimeProfile?.skillPolicy).toMatchObject({ mode: 'allowlist', configured: [] });
       expect(prompt(guest)).not.toContain('PRIVATE');
       expect(deps.readProfileFolder).not.toHaveBeenCalled();
       expect(deps.readMemoryIndex).not.toHaveBeenCalled();
+      expect(deps.listMcpServers).not.toHaveBeenCalled();
 
       const ownerRoute = `im:plugin:0123456789ab:owner:${'1'.repeat(64)}`;
       for (const [role, routeKey, basePermission, permissionMode] of [

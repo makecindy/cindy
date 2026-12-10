@@ -1,3 +1,6 @@
+import type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
+export type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
+
 export const BOT_IM_CHANNELS = ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'imessage'] as const;
 export type BotImChannel = (typeof BOT_IM_CHANNELS)[number];
 
@@ -144,6 +147,24 @@ export interface BotImConnectionView extends BotImConnectionRecord {
 export interface BotImConnectionListPayload {
   connections: BotImConnectionView[];
   pluginConnections?: BotImPluginConnectionView[];
+  pluginPairingCandidates?: Record<string, BotImPluginPairingCandidate[]>;
+  pluginGroupToolsSupported?: boolean;
+}
+
+export const PLUGIN_IM_GROUP_TOOLS_SUPPORTED = false;
+
+export function normalizePluginImPairingCandidates(value: unknown): BotImPluginPairingCandidate[] | null {
+  if (!Array.isArray(value) || value.length > 10) return null;
+  const candidates: BotImPluginPairingCandidate[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+      || Object.keys(entry).some(key => !['label', 'senderId', 'routeKey'].includes(key))
+      || typeof entry.label !== 'string' || !isPluginImExternalId(entry.senderId) || !isPluginImExternalId(entry.routeKey)) return null;
+    const label = entry.label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
+    if (!label || Array.from(label).length > 80) return null;
+    candidates.push({ label, senderId: entry.senderId, routeKey: entry.routeKey });
+  }
+  return candidates;
 }
 
 export const BOT_IM_PLUGIN_STATUSES = ['idle', 'connecting', 'connected', 'offline', 'error'] as const;
@@ -160,6 +181,7 @@ export interface BotImPluginConnectionView {
   pluginId: string;
   name: string;
   availability: 'enabled' | 'disabled' | 'uninstalled';
+  allowGroupPluginTools?: boolean;
   status: BotImPluginStatus;
   ownerSenderId?: string;
   ownerRouteKey?: string;
@@ -169,6 +191,8 @@ export interface BotImPluginBindInput {
   channel: 'plugin';
   botId: string;
   pluginId: string;
+  connectionId?: string;
+  allowGroupPluginTools?: boolean;
   ownerSenderId?: string;
   ownerRouteKey?: string;
 }

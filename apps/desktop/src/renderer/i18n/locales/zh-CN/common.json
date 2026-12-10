@@ -15231,20 +15231,33 @@
         "settings": "插件设置",
         "find": "查找插件",
         "removeDescription": "这会断开插件与 {{name}} 的连接。已有对话记录会保留。",
+        "platforms": "插件平台",
+        "privateChatConfigured": "已开启私聊授权",
+        "privateChatUnconfigured": "未开启私聊授权",
         "bind": {
           "action": "连接",
-          "aria": "连接{{platform}}",
           "title": "将{{platform}}连接到 {{name}}？",
-          "description": "插件可以为 {{name}} 创建任务并转发消息。",
-          "privateAccess": "可选。仅为已确认的私聊填写这两项。该私聊可使用 {{name}} 的私有访问权限，其他对话仍受限。",
-          "senderLabel": "发送者 ID",
-          "senderPlaceholder": "你的发送者 ID",
-          "routeLabel": "私聊路由键",
-          "routePlaceholder": "插件提供的完整路由键",
+          "description": "连接后，插件可把外部消息转给 {{name}}，并在原对话中回复。",
+          "privateAccess": "可选。只填写你自己的私聊，允许 {{name}} 在这段对话中使用个人记忆和本机功能。其他私聊和群聊仍受限。",
+          "senderLabel": "你的账号 ID",
+          "senderPlaceholder": "在插件设置页查看的个人账号 ID",
+          "routeLabel": "私聊标识",
+          "routePlaceholder": "从插件设置页复制的私聊标识",
           "pairRequired": "请同时填写或同时清空这两项。",
-          "invalid": "请检查发送者 ID 和路由键。",
+          "invalid": "请检查账号 ID 和私聊标识的格式。",
           "failed": "无法连接{{platform}}。",
-          "unavailable": "此插件已无法连接。"
+          "unavailable": "此插件已无法连接。",
+          "openSettings": "打开插件设置",
+          "candidatesLabel": "选择要授权的私聊",
+          "noPrivateAccess": "暂不开启私聊授权",
+          "manualToggle": "手动填写",
+          "hideManualToggle": "收起手动填写"
+        },
+        "edit": {
+          "title": "编辑 {{platform}} 连接",
+          "description": "两项都留空即可取消私聊授权。",
+          "action": "保存",
+          "failed": "未能保存 {{platform}} 的设置。"
         }
       },
       "lanes": {

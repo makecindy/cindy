@@ -15300,20 +15300,33 @@
         "settings": "Plugin settings",
         "find": "Find plugin",
         "removeDescription": "This disconnects the plugin from {{name}}. Existing conversation history is kept.",
+        "platforms": "Plugin platforms",
+        "privateChatConfigured": "Private chat access enabled",
+        "privateChatUnconfigured": "Private chat access off",
         "bind": {
           "action": "Connect",
-          "aria": "Connect {{platform}}",
           "title": "Connect {{platform}} to {{name}}?",
-          "description": "The plugin can create sessions for {{name}} and relay messages to them.",
-          "privateAccess": "Optional. Enter both values only for a verified direct chat. This allows private access for {{name}} in that chat. All other chats stay restricted.",
-          "senderLabel": "Sender ID",
-          "senderPlaceholder": "Your sender ID",
-          "routeLabel": "Direct chat route key",
-          "routePlaceholder": "Exact route key from the plugin",
+          "description": "Once connected, the plugin can forward messages to {{name}} and reply in the original chat.",
+          "privateAccess": "Optional. Enter details for your own private chat only. This lets {{name}} use personal memory and features on this device in that chat. Other private chats and group chats stay restricted.",
+          "senderLabel": "Your account ID",
+          "senderPlaceholder": "Account ID shown in plugin settings",
+          "routeLabel": "Private chat ID",
+          "routePlaceholder": "Private chat ID copied from plugin settings",
           "pairRequired": "Enter both values or clear both.",
-          "invalid": "Check the sender ID and route key.",
+          "invalid": "Check the format of the account ID and private chat ID.",
           "failed": "Couldn’t connect {{platform}}.",
-          "unavailable": "This plugin is no longer available to connect."
+          "unavailable": "This plugin is no longer available to connect.",
+          "openSettings": "Open plugin settings",
+          "candidatesLabel": "Choose a direct chat to authorize",
+          "noPrivateAccess": "Do not authorize a private chat",
+          "manualToggle": "Enter manually",
+          "hideManualToggle": "Hide manual fields"
+        },
+        "edit": {
+          "title": "Edit {{platform}} connection",
+          "description": "Leave both fields blank to turn off private chat access.",
+          "action": "Save",
+          "failed": "Couldn’t save settings for {{platform}}."
         }
       },
       "lanes": {

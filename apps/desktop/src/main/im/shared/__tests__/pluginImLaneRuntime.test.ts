@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
   enabled: true,
   lanes: new Map<string, string>(),
   changed: vi.fn(),
+  bindingsChanged: vi.fn(),
   model: vi.fn(async (_id: string, _route: PluginTaskRoute | 'plugin-default', guard: () => void) => guard()),
   restart: vi.fn(async (_id: string, guard?: () => void) => guard?.()),
   newActivity: false,
@@ -34,7 +35,8 @@ vi.mock('../../../maker-host/logger-adapter.js', () => ({
 }));
 vi.mock('../../../localDb/client/current.js', () => ({
   getDbClient: () => ({ drizzle: {
-    select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ status: 'active' }] }) }) }),
+    select: (fields: { name?: unknown }) => ({ from: () => ({ where: () => 'name' in fields
+      ? Promise.resolve([{ id: 'companion', name: 'Companion' }]) : { limit: async () => [{ status: 'active' }] } }) }),
   } }),
 }));
 vi.mock('../../../localDb/schema.js', () => ({ botProfiles: { id: 'id', status: 'status' } }));
@@ -61,7 +63,8 @@ vi.mock('../botImLaneRuntime.js', () => ({
 
 import {
   archivePluginImLane, assertPluginImBinding, bindPluginImConnection, configurePluginImLanes,
-  ensurePluginImLane, findPluginImLane, listPluginImLanes, listPluginImSettingsLanes, pluginImConnectionViews,
+  ensurePluginImLane, findPluginImLane, listActivePluginImBindings, listPluginImLanes, listPluginImSettingsLanes, pluginImConnectionViews,
+  pluginImPairingCandidateViews, setPluginImPairingCandidates, unbindPluginImConnectionsForBot,
   reportPluginImStatus, resetPluginImLane, setPluginImLaneModel, unbindPluginImConnection,
 } from '../pluginImLaneRuntime.js';
 
@@ -79,7 +82,8 @@ beforeEach(() => {
   m.newActivity = false;
   vi.clearAllMocks();
   configurePluginImLanes({
-    readPlugin: (id) => id === pluginId ? { name: 'Test Network', enabled: m.enabled } : undefined,
+    readPlugin: (id) => [pluginId, 'second'].includes(id) ? { name: 'Test Network', enabled: m.enabled } : undefined,
+    send: m.bindingsChanged,
     changed: m.changed,
   });
 });
@@ -90,6 +94,76 @@ afterEach(() => {
 });
 
 describe('bound IM plugin lanes', () => {
+  it('discovers only the caller’s active bindings, projects safe fields, and notifies affected instances', async () => {
+    await bindPluginImConnection(binding);
+    await bindPluginImConnection({ ...binding, pluginId: 'second' });
+    const [{ id }] = pluginImConnectionViews(botId);
+    const view = { id, botId, botName: 'Companion', ownerPaired: false, allowGroupPluginTools: false };
+    await expect(listActivePluginImBindings(pluginId)).resolves.toEqual([view]);
+    await bindPluginImConnection({ ...binding, connectionId: id, ownerSenderId: 'external', ownerRouteKey: 'dm' });
+    await expect(listActivePluginImBindings(pluginId)).resolves.toEqual([{ ...view, ownerPaired: true }]);
+    m.owner = 'another-owner';
+    await expect(listActivePluginImBindings(pluginId)).resolves.toEqual([]);
+    m.owner = 'owner-test';
+    await unbindPluginImConnection(id);
+    await expect(listActivePluginImBindings(pluginId)).resolves.toEqual([]);
+    await expect(listActivePluginImBindings('second')).resolves.toMatchObject([{ ownerPaired: false }]);
+    await unbindPluginImConnectionsForBot(botId);
+    expect(m.bindingsChanged.mock.calls).toEqual([pluginId, 'second', pluginId, pluginId, 'second']
+      .map(id => [id, { type: 'im-bindings-changed' }]));
+  });
+
+  it('keeps candidate reports ephemeral and separate from binding consent', async () => {
+    const candidate = { label: '  A\u0000lice\n ', senderId: 'account', routeKey: 'private' };
+    const sanitized = { ...candidate, label: 'Alice' };
+    setPluginImPairingCandidates(pluginId, [candidate]);
+    setPluginImPairingCandidates('second', [{ ...sanitized, label: 'Second' }]);
+    expect(m.changed).toHaveBeenCalledTimes(2);
+    expect(pluginImPairingCandidateViews()).toEqual({ [pluginId]: [sanitized], second: [{ ...sanitized, label: 'Second' }] });
+    for (const invalid of [Array(11).fill(candidate), [{ ...candidate, senderId: '' }], [{ ...candidate, routeKey: 'bad\n' }],
+      [{ ...candidate, label: '\u0000' }], [{ ...candidate, label: 'a'.repeat(81) }], [{ ...candidate, ownerPaired: true }]]) {
+      expect(() => setPluginImPairingCandidates(pluginId, invalid)).toThrow('INVALID_IM_PAIRING_CANDIDATES');
+    }
+    expect(pluginImPairingCandidateViews()[pluginId]).toEqual([sanitized]);
+    await bindPluginImConnection(binding);
+    await expect(ensurePluginImLane(pluginId, { ...group, ...candidate, chatType: 'direct', target: 'canonical' }))
+      .rejects.toThrow('IM_OWNER_CHAT_REQUIRED');
+    expect(fs.readFileSync(path.join(m.dir, m.owner, 'plugin-im-connections.json'), 'utf8')).not.toContain(candidate.senderId);
+    setPluginImPairingCandidates(pluginId, []);
+    expect(Object.keys(pluginImPairingCandidateViews())).toEqual(['second']);
+    m.owner = 'another-owner';
+    expect(pluginImPairingCandidateViews()).toEqual({});
+    m.enabled = false;
+    expect(() => setPluginImPairingCandidates(pluginId, [candidate])).toThrow('IM_PLUGIN_UNAVAILABLE');
+  });
+
+  it('rotates the binding generation on each group tool consent change while preserving the guest workspace', async () => {
+    await expect(bindPluginImConnection({ ...binding, allowGroupPluginTools: 'true' })).rejects.toThrow('INVALID_IM_BINDING');
+    await bindPluginImConnection(binding);
+    const lane = await ensurePluginImLane(pluginId, group);
+    const before = await findPluginImLane(pluginId, group);
+    const edit = { ...binding, connectionId: before.binding.id };
+    await bindPluginImConnection({ ...edit, allowGroupPluginTools: true });
+    expect(before.assertCurrent).toThrow('IM_BINDING_REQUIRED');
+    const enabled = await findPluginImLane(pluginId, group);
+    expect(enabled).toMatchObject({ sessionId: lane.sessionId, isOwnerLane: false, binding: { allowGroupPluginTools: true } });
+    await expect(listActivePluginImBindings(pluginId)).resolves.toMatchObject([{ allowGroupPluginTools: true }]);
+    await bindPluginImConnection({ ...edit, allowGroupPluginTools: false });
+    expect(enabled.assertCurrent).toThrow('IM_BINDING_REQUIRED');
+    expect(pluginImConnectionViews(botId)).toMatchObject([{ allowGroupPluginTools: false }]);
+  });
+
+  it('checks an identified sender before allocating either form of paired lane', async () => {
+    await bindPluginImConnection({ ...binding, ownerSenderId: 'account', ownerRouteKey: 'private' });
+    const dm = { ...group, routeKey: 'private', chatType: 'direct' } as const;
+    for (const target of ['channel', 'canonical'] as const) {
+      await expect(ensurePluginImLane(pluginId, { ...dm, senderId: 'other', target })).rejects.toThrow('IM_OWNER_CHAT_REQUIRED');
+    }
+    expect(m.ensure).not.toHaveBeenCalled();
+    await expect(listPluginImLanes(pluginId, { kind: 'listLanes', botId })).resolves.toEqual([]);
+    await expect(ensurePluginImLane(pluginId, { ...dm, senderId: 'account' })).resolves.toMatchObject({ isOwnerLane: true });
+  });
+
   it('requires an enabled explicit binding and rejects a partial private pairing', async () => {
     await expect(ensurePluginImLane(pluginId, group)).rejects.toMatchObject({ code: 'PERMISSION_DENIED', message: expect.stringContaining('IM_BINDING_REQUIRED') });
     await expect(bindPluginImConnection({ ...binding, ownerSenderId: 'user' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
@@ -151,5 +225,36 @@ describe('bound IM plugin lanes', () => {
     await bindPluginImConnection({ ...binding, ownerSenderId: 'different-account', ownerRouteKey: 'elsewhere' });
     expect(() => assertPluginImBinding(pluginId, botId, before.binding.generation)).toThrow('IM_BINDING_REQUIRED');
     await expect(ensurePluginImLane(pluginId, request)).rejects.toMatchObject({ message: expect.stringContaining('IM_OWNER_CHAT_REQUIRED') });
+  });
+
+  it('edits and clears private chat access without disconnecting or moving other conversations', async () => {
+    const paired = { ...binding, ownerSenderId: 'account', ownerRouteKey: 'private' };
+    await bindPluginImConnection(paired);
+    const privateChat = { ...group, routeKey: 'private', chatType: 'direct' } as const;
+    const privateLane = await ensurePluginImLane(pluginId, privateChat);
+    const groupLane = await ensurePluginImLane(pluginId, group);
+    const before = await findPluginImLane(pluginId, privateChat);
+    const edit = { ...binding, connectionId: before.binding.id };
+    await reportPluginImStatus(pluginId, { kind: 'reportStatus', botId, status: 'connected' });
+    await bindPluginImConnection({ ...edit, ownerSenderId: 'new-account', ownerRouteKey: 'new-private' });
+    expect(pluginImConnectionViews(botId)).toMatchObject([{
+      id: before.binding.id, ownerSenderId: 'new-account', ownerRouteKey: 'new-private', status: { kind: 'connected' },
+    }]);
+    expect(() => before.assertCurrent()).toThrow('IM_BINDING_REQUIRED');
+    await expect(ensurePluginImLane(pluginId, group)).resolves.toEqual(groupLane);
+    const formerPrivate = await ensurePluginImLane(pluginId, privateChat);
+    expect(formerPrivate.isOwnerLane).toBe(false);
+    expect(formerPrivate.sessionId).not.toBe(privateLane.sessionId);
+    const updated = assertPluginImBinding(pluginId, botId);
+    await bindPluginImConnection(edit);
+    const cleared = assertPluginImBinding(pluginId, botId);
+    expect(cleared.ownerSenderId).toBeUndefined();
+    expect(cleared.ownerRouteKey).toBeUndefined();
+    expect(cleared.generation).not.toBe(updated.generation);
+    await bindPluginImConnection(edit);
+    expect(assertPluginImBinding(pluginId, botId).generation).toBe(cleared.generation);
+    await unbindPluginImConnection(edit.connectionId);
+    await expect(bindPluginImConnection(edit)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(pluginImConnectionViews(botId)).toEqual([]);
   });
 });

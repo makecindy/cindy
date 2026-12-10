@@ -24,9 +24,11 @@ mountPage({
     const availability = ctx.data.availability === 'uninstalled' ? 'uninstalled'
       : ctx.data.availability === 'disabled' ? 'disabled' : 'enabled';
     let bound = ctx.data.bound === true;
+    let ownerSenderId = ctx.data.edit ? 'sender-42' : undefined;
+    let ownerRouteKey = ctx.data.edit ? 'account:direct:42' : undefined;
     const list = () => ({
       connections: [],
-      pluginConnections: bound ? [{ ...connection, availability }] : [],
+      pluginConnections: bound ? [{ ...connection, availability, ownerSenderId, ownerRouteKey }] : [],
     });
     return {
       ghosts: {
@@ -37,10 +39,13 @@ mountPage({
         list: async () => list(),
         onChanged: subscription('connections'),
         bindPlugin: async (request: BotImPluginBindInput) => {
-          if (request.pluginId !== pluginId || request.botId !== bot.id || request.channel !== 'plugin') {
+          if (request.pluginId !== pluginId || request.botId !== bot.id || request.channel !== 'plugin'
+            || request.connectionId !== (bound ? connection.id : undefined)) {
             throw new Error('Unexpected fixture bind input');
           }
           bound = true;
+          ownerSenderId = request.ownerSenderId;
+          ownerRouteKey = request.ownerRouteKey;
           return list();
         },
         remove: ctx.data.unbind ? async ({ id }: { id: string }) => {

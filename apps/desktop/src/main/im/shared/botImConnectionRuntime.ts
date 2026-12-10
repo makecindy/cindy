@@ -11,7 +11,7 @@ import { getDbClient } from '../../localDb/client/current';
 import { archiveBotChannelLanes } from '../../localDb/ipc/bots';
 import { botProfiles } from '../../localDb/schema';
 import { withBotProfileLocks } from '../../maker-ipc/botProfileLock';
-import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
+import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../../security/trustedAppRenderer';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { isIpcError } from '../../../shared/ipc-errors';
 import { clearDirectDeliveries, directDeliveryDirectory } from '../imessage/directDelivery';
@@ -19,6 +19,7 @@ import { ownerScopedImSecrets } from '../ownerScopedStorage';
 import { readWechatChannelSettings, writeWechatCompanionBinding } from '../wechat/channelSettings';
 import {
   BOT_IM_CONNECTION_CHANGED_EVENT,
+  PLUGIN_IM_GROUP_TOOLS_SUPPORTED,
   BOT_IM_CONNECT_TIMEOUT_REASON,
   isBotImGroupChatId,
   type BotImChannel,
@@ -76,6 +77,7 @@ export interface BotImSettingsIdentity {
 export interface BotImConnectionRuntimeDeps {
   pluginConnections?: {
     list(botId?: string): NonNullable<BotImConnectionListPayload['pluginConnections']>;
+    pairingCandidates(): NonNullable<BotImConnectionListPayload['pluginPairingCandidates']>;
     bind(input: unknown): Promise<void>;
     has(id: string): boolean;
     unbind(id: string): Promise<void>;
@@ -210,13 +212,15 @@ function toView(record: BotImConnectionRecord): BotImConnectionView {
 export function buildBotImConnectionListPayload(botId?: string): BotImConnectionListPayload {
   const records = botId === undefined ? listBotImConnections() : listBotImConnectionsForBot(botId);
   const pluginConnections = deps?.pluginConnections?.list(botId);
-  return { connections: records.map(toView), ...(pluginConnections ? { pluginConnections } : {}) };
+  const pluginPairingCandidates = deps?.pluginConnections?.pairingCandidates();
+  return { connections: records.map(toView), ...(pluginConnections ? { pluginConnections, pluginGroupToolsSupported: PLUGIN_IM_GROUP_TOOLS_SUPPORTED } : {}),
+    ...(pluginPairingCandidates ? { pluginPairingCandidates } : {}) };
 }
 
 export function broadcastBotImConnectionsChanged(): void {
   const payload = buildBotImConnectionListPayload();
   for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+    if (!isTrustedAppRendererWindow(win)) continue;
     try {
       win.webContents.send(BOT_IM_CONNECTION_CHANGED_EVENT, payload);
     } catch {

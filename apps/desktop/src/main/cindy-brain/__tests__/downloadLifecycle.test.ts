@@ -152,7 +152,9 @@ it.each([{ failed: false, market: false }, { failed: true, market: false },
   const gate = new PluginRetirement({ identity: () => ({ owner: 'owner', revision: 'r1' }),
     invalidate: retirementStarted, revoke: async () => {} });
   const old = gate.begin('fixture');
+  const clearCandidates = vi.fn();
   const { uninstallGhostAndCleanupLocked } = createUninstall({
+    clearPluginImPairingCandidates: clearCandidates,
     pluginRetirement: gate,
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
@@ -178,6 +180,7 @@ it.each([{ failed: false, market: false }, { failed: true, market: false },
   const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true }, withLedger);
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
   await retiring;
+  expect(clearCandidates).toHaveBeenCalledExactlyOnceWith('fixture');
   expect(events).toEqual([]);
   expect(old.current()).toBe(false);
   expect(fs.existsSync(privateDir)).toBe(true);
@@ -232,6 +235,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
   const marketLedger = new PluginMarketLedger(ownerScopedUserDataPath('plugin-market', 'ledger.v1.json'));
   const boot = () => {
     const desktop = createDesktopUninstall({
+      clearPluginImPairingCandidates: noop,
       GhostManager: class extends GhostManager {
         constructor(options: GhostManagerOptions) {
           super({ ...options, mutateSnapshot: ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) });

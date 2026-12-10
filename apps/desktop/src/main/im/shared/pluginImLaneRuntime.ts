@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
+import { PLUGIN_IM_BINDINGS_CHANGED } from '@cindy/plugin-protocol';
 
 import {
   isPluginImExternalId,
+  normalizePluginImPairingCandidates,
   type BotImConnectionLanesPayload,
   type BotImPluginBindInput,
   type BotImPluginConnectionView,
 } from '../../../shared/botImConnection.js';
 import { normalizeBotModelRoute } from '../../../shared/botModelChain.js';
 import type {
-  PluginImLaneRef, PluginImLaneRequestOf, PluginImLaneView, PluginTaskRoute,
+  PluginImBindingView, PluginImLaneRef, PluginImLaneRequestOf, PluginImLaneView, PluginTaskRoute,
 } from '../../../shared/pluginTasks.js';
 import { getDbClient } from '../../localDb/client/current.js';
 import { ensureBotChannelLaneSession, findBotChannelLaneSession } from '../../localDb/ipc/bots.js';
@@ -25,6 +27,7 @@ import {
   connectPluginImBinding, disconnectPluginImBindings, listPluginImBindings, pluginImOwnerGuard, readPluginImBindings,
   updatePluginImBinding, type PluginImBinding, type PluginImStoredLane,
 } from './pluginImConnectionStoreCore.js';
+import { clearPluginImPairingCandidates, pluginImCandidateViews, replacePluginImCandidates } from './pluginImPairingCandidates.js';
 
 export type { PluginImBinding } from './pluginImConnectionStoreCore.js';
 export type ApplyPluginImLaneModel = (
@@ -39,6 +42,7 @@ interface PluginDescriptor {
 interface PluginImPorts {
   readPlugin(pluginId: string): PluginDescriptor | undefined;
   changed(): void;
+  send(pluginId: string, message: { type: typeof PLUGIN_IM_BINDINGS_CHANGED }): void;
 }
 
 let ports: PluginImPorts | undefined;
@@ -46,6 +50,41 @@ const operations = new Map<string, Promise<unknown>>();
 
 export function configurePluginImLanes(next: PluginImPorts | undefined): void {
   ports = next;
+  clearPluginImPairingCandidates();
+}
+
+export async function listActivePluginImBindings(pluginId: string): Promise<PluginImBindingView[]> {
+  const assertOwner = pluginImOwnerGuard();
+  const bindings = () => {
+    assertOwner();
+    if (!ports?.readPlugin(pluginId)?.enabled) throwIpcError('PERMISSION_DENIED', 'IM_PLUGIN_UNAVAILABLE');
+    return readPluginImBindings().filter(entry => entry.active && entry.pluginId === pluginId);
+  };
+  const ids = bindings().map(entry => entry.botId);
+  if (!ids.length) return [];
+  const profiles = await getDbClient().drizzle.select({ id: botProfiles.id, name: botProfiles.displayName })
+    .from(botProfiles).where(and(inArray(botProfiles.id, ids), eq(botProfiles.status, 'active')));
+  const names = new Map(profiles.map(profile => [profile.id, profile.name]));
+  return bindings().flatMap(entry => {
+    const botName = names.get(entry.botId);
+    return botName === undefined ? [] : [{ id: entry.id, botId: entry.botId, botName,
+      ownerPaired: Boolean(entry.ownerSenderId && entry.ownerRouteKey), allowGroupPluginTools: entry.allowGroupPluginTools === true }];
+  });
+}
+
+export function setPluginImPairingCandidates(pluginId: string, value: unknown): { reported: true } {
+  const assertOwner = pluginImOwnerGuard();
+  assertOwner();
+  if (!ports?.readPlugin(pluginId)?.enabled) throwIpcError('PERMISSION_DENIED', 'IM_PLUGIN_UNAVAILABLE');
+  const candidates = normalizePluginImPairingCandidates(value);
+  if (!candidates) throwIpcError('INVALID_PARAMS', 'INVALID_IM_PAIRING_CANDIDATES');
+  replacePluginImCandidates(pluginId, candidates);
+  ports.changed();
+  return { reported: true };
+}
+
+export function pluginImPairingCandidateViews() {
+  return pluginImCandidateViews(id => ports?.readPlugin(id)?.enabled === true);
 }
 
 export function pluginImConnectionViews(botId?: string): BotImPluginConnectionView[] {
@@ -62,6 +101,7 @@ export function pluginImConnectionViews(botId?: string): BotImPluginConnectionVi
       status: plugin?.enabled ? binding.status : { kind: 'offline' },
       ownerSenderId: binding.ownerSenderId,
       ownerRouteKey: binding.ownerRouteKey,
+      allowGroupPluginTools: binding.allowGroupPluginTools === true,
     }];
   });
 }
@@ -78,9 +118,11 @@ async function requireActiveBot(botId: string): Promise<void> {
 
 export async function bindPluginImConnection(payload: unknown): Promise<void> {
   const value = requireObject(payload);
-  const { botId, pluginId, ownerSenderId, ownerRouteKey } = value;
-  if (Object.keys(value).some((key) => !['channel', 'botId', 'pluginId', 'ownerSenderId', 'ownerRouteKey'].includes(key))
+  const { botId, pluginId, connectionId, ownerSenderId, ownerRouteKey, allowGroupPluginTools } = value;
+  if (Object.keys(value).some((key) => !['channel', 'botId', 'pluginId', 'connectionId', 'ownerSenderId', 'ownerRouteKey', 'allowGroupPluginTools'].includes(key))
+    || (allowGroupPluginTools !== undefined && typeof allowGroupPluginTools !== 'boolean')
     || !isPluginImExternalId(botId) || !isPluginImExternalId(pluginId)
+    || (connectionId !== undefined && (typeof connectionId !== 'string' || !/^[a-f0-9]{12}$/.test(connectionId)))
     || ((ownerSenderId !== undefined || ownerRouteKey !== undefined)
       && (!isPluginImExternalId(ownerSenderId) || !isPluginImExternalId(ownerRouteKey)))) {
     throwIpcError('INVALID_PARAMS', 'INVALID_IM_BINDING');
@@ -95,21 +137,29 @@ export async function bindPluginImConnection(payload: unknown): Promise<void> {
   const plugin = ports?.readPlugin(pluginId);
   if (!plugin?.enabled) throwIpcError('PERMISSION_DENIED', 'IM_PLUGIN_UNAVAILABLE');
   const input: BotImPluginBindInput = {
-    channel: 'plugin', botId, pluginId,
+    channel: 'plugin', botId, pluginId, connectionId, allowGroupPluginTools,
     ...(isPluginImExternalId(ownerSenderId) && isPluginImExternalId(ownerRouteKey) ? { ownerSenderId, ownerRouteKey } : {}),
   };
   await connectPluginImBinding(input, plugin.name, assertCurrent);
+  assertOwner();
+  ports?.send(pluginId, { type: PLUGIN_IM_BINDINGS_CHANGED });
   ports?.changed();
 }
 
 export async function unbindPluginImConnection(id: string): Promise<void> {
-  await disconnectPluginImBindings((entry) => entry.id === id);
-  ports?.changed();
+  await disconnectBindings(entry => entry.id === id);
 }
 
 export async function unbindPluginImConnectionsForBot(botId: string): Promise<void> {
   if (!ports || !listPluginImBindings().some((entry) => entry.botId === botId && entry.active)) return;
-  await disconnectPluginImBindings((entry) => entry.botId === botId);
+  await disconnectBindings(entry => entry.botId === botId);
+}
+
+async function disconnectBindings(matches: (entry: PluginImBinding) => boolean): Promise<void> {
+  const assertOwner = pluginImOwnerGuard();
+  const affected = await disconnectPluginImBindings(matches);
+  assertOwner();
+  for (const pluginId of affected) ports?.send(pluginId, { type: PLUGIN_IM_BINDINGS_CHANGED });
   ports?.changed();
 }
 
@@ -198,6 +248,8 @@ export async function ensurePluginImLane(
     assertCurrent();
     const current = assertPluginImBinding(pluginId, binding.botId, binding.generation);
     const isOwnerLane = request.chatType === 'direct' && current.ownerRouteKey === request.routeKey;
+    if (request.senderId !== undefined && current.ownerRouteKey === request.routeKey
+      && (!isOwnerLane || request.senderId !== current.ownerSenderId)) throwIpcError('PERMISSION_DENIED', 'IM_OWNER_CHAT_REQUIRED');
     const target = request.target ?? 'channel';
     if (target === 'canonical' && !isOwnerLane) throwIpcError('PERMISSION_DENIED', 'IM_OWNER_CHAT_REQUIRED');
     const permissionMode = request.permissionMode ?? request.routeOverride?.permissionMode;

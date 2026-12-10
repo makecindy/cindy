@@ -6,6 +6,7 @@ import type { TFunction } from 'i18next';
 import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import { useInstalledGhostByInstance } from '@/cindy-brain/useInstalledGhosts';
 import { imEntrancePluginName } from '@/components/settings/ImPluginEntrances';
+import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
@@ -25,6 +26,7 @@ type ThreadContextEntry = NonNullable<ImMessageSource['threadContext']>[number];
 interface HookTaskCardProps {
   im: string;
   platformName?: string;
+  platformIcon?: { id: string; dataUrl: string };
   origin?: ImMessageOrigin;
   userText: string;
   collapseUserText?: boolean;
@@ -94,7 +96,7 @@ export function hookTaskCardHeading(
   const sender = origin?.sender;
   if (isOwnImSender(origin)) return { label: t('chat.threadContext.cindyFrom', { platform }) };
   const name = sender?.name?.trim() || sender?.id || t('chat.threadContext.unknownSender');
-  const title = sender?.id ? `user_id: ${sender.id}` : undefined;
+  const title = sender?.id;
   if (origin?.chat?.kind === 'direct') {
     return { label: t('chat.threadContext.guestFromDm', { name, platform }), ...(title ? { title } : {}) };
   }
@@ -107,19 +109,23 @@ export function hookTaskCardHeading(
   };
 }
 
-export function usePluginRelayPlatformName(
+export function usePluginRelayPlatform(
   im: string | undefined,
   source: MessageSourcePlugin | undefined,
   sessionId: string | undefined,
-): string | undefined {
+) {
   const relaySource = source?.relay && source.relay.platform === im ? source : undefined;
   const installed = useInstalledGhostByInstance(!getStickySessionDeviceId(sessionId) ? relaySource?.pluginId : undefined);
-  return installed ? imEntrancePluginName(installed) : relaySource?.name;
+  return {
+    name: installed ? imEntrancePluginName(installed) : relaySource?.name,
+    icon: installed?.iconDataUrl && relaySource ? { id: relaySource.pluginId, dataUrl: installed.iconDataUrl } : undefined,
+  };
 }
 
 export default function HookTaskCard({
   im,
   platformName,
+  platformIcon,
   origin,
   userText,
   collapseUserText = false,
@@ -163,7 +169,9 @@ export default function HookTaskCard({
         {...{ [SHARE_SOURCE_ATTR]: '' }}
         className="flex items-center gap-2 px-3.5 pb-1.5"
       >
-        <ImIcon im={platformName ? '' : im} />
+        {platformIcon && platformName ? (
+          <GhostPluginIcon iconId={platformIcon.id} iconName={platformName} iconDataUrl={platformIcon.dataUrl} size="menu" />
+        ) : <ImIcon im={platformName ? '' : im} />}
         {(() => {
           const heading = hookTaskCardHeading(im, origin, t, platformName);
           return (

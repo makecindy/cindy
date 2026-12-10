@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 
 import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
-import { hookTaskCardHeading, ImIcon, usePluginRelayPlatformName } from './HookTaskCard';
+import { hookTaskCardHeading, ImIcon, usePluginRelayPlatform } from './HookTaskCard';
 import { OrcaMessageHeading } from './OrcaMessageHeading';
 import { MessageSourceLabels, QueueSourceDeviceTag } from './MessageSourceLabels';
 import { cn } from '@/lib/utils';
@@ -68,7 +68,7 @@ export interface MessageNavRailProps {
 function PreviewHeading({ entry, sessionId }: { entry: NavRailEntry; sessionId?: string }) {
   const { t } = useTranslation();
   const { sourceDevice, sourcePlugin, automationOrigin, sharedAuthorName, hookSource, createdAt } = entry.sender;
-  const relayPlatformName = usePluginRelayPlatformName(hookSource?.im, sourcePlugin, sessionId);
+  const { name: relayPlatformName } = usePluginRelayPlatform(hookSource?.im, sourcePlugin, sessionId);
   const time = formatAbsolute(createdAt);
   let author;
   if (entry.isOwn) {

@@ -15240,20 +15240,33 @@
         "settings": "プラグイン設定",
         "find": "プラグインを探す",
         "removeDescription": "プラグインと {{name}} の接続を解除します。これまでの会話履歴は残ります。",
+        "platforms": "プラグインのプラットフォーム",
+        "privateChatConfigured": "自分の個別チャットへの許可あり",
+        "privateChatUnconfigured": "自分の個別チャットへの許可なし",
         "bind": {
           "action": "接続",
-          "aria": "{{platform}} を接続",
           "title": "{{platform}} を {{name}} に接続しますか？",
-          "description": "プラグインは {{name}} のタスクを作成し、メッセージを転送できます。",
-          "privateAccess": "任意。確認済みのダイレクトチャットに限り、両方の値を入力してください。そのチャットで {{name}} のプライベートアクセスが可能になります。他のチャットは制限されたままです。",
-          "senderLabel": "送信者 ID",
-          "senderPlaceholder": "自分の送信者 ID",
-          "routeLabel": "ダイレクトチャットのルートキー",
-          "routePlaceholder": "プラグインが示す正確なルートキー",
+          "description": "接続すると、プラグインはメッセージを {{name}} に転送し、元のチャットに返信できます。",
+          "privateAccess": "任意です。自分の個別チャットの情報だけを入力してください。そのチャットで {{name}} が個人のメモリとこの端末の機能を使えるようになります。ほかの個別チャットやグループでは引き続き利用が制限されます。",
+          "senderLabel": "自分のアカウント ID",
+          "senderPlaceholder": "プラグイン設定に表示されるアカウント ID",
+          "routeLabel": "個別チャット ID",
+          "routePlaceholder": "プラグイン設定からコピーした個別チャット ID",
           "pairRequired": "両方を入力するか、両方を空欄にしてください。",
-          "invalid": "送信者 ID とルートキーを確認してください。",
+          "invalid": "アカウント ID と個別チャット ID の形式を確認してください。",
           "failed": "{{platform}} を接続できませんでした。",
-          "unavailable": "このプラグインは接続できなくなりました。"
+          "unavailable": "このプラグインは接続できなくなりました。",
+          "openSettings": "プラグイン設定を開く",
+          "candidatesLabel": "許可するダイレクトチャットを選択",
+          "noPrivateAccess": "プライベートチャットを許可しない",
+          "manualToggle": "手動で入力",
+          "hideManualToggle": "手動入力を閉じる"
+        },
+        "edit": {
+          "title": "{{platform}} の接続を編集",
+          "description": "両方の欄を空にすると、個別チャットへの許可を取り消せます。",
+          "action": "保存",
+          "failed": "{{platform}} の設定を保存できませんでした。"
         }
       },
       "lanes": {

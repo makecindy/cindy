@@ -44,6 +44,7 @@ function harness() {
   });
   const stop = vi.fn();
   const cancelModelPicker = vi.fn();
+  const clearCandidates = vi.fn();
   const ghostCanRead = vi.fn(async () => true);
   const preview = new GhostPreviewGate({ ghostCanRead,
     getBlobInfo: async () => ({ mimeType: 'image/png', ext: '.png' }),
@@ -55,6 +56,7 @@ function harness() {
   const api = load({ pluginRetirement: gate, availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
+    clearPluginImPairingCandidates: clearCandidates,
     requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
       runExclusiveMutation: async (run: (mutation: { setEnabled: typeof setEnabled }) => Promise<unknown>) => run({ setEnabled }),
       setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
@@ -82,7 +84,7 @@ function harness() {
     ghostInstallApprovalToken, log: { info: vi.fn(), warn: vi.fn() },
     getGhostPreviewGate: () => preview, prepareMailAttachmentUpload, isPluginModelRouteAvailableNow: async () => false,
   });
-  return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
+  return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, clearCandidates, ghostCanRead,
     reportOperation, recordAcceptedPluginUsage, setStoredId: (id: string) => { storedId = id; } };
 }
 
@@ -116,6 +118,7 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.cancelModelPicker).not.toHaveBeenCalled();
     const currentApproval = ghostInstallApprovalToken(fixture.organization.approval);
     await fixture.setGhostEnabledForUser('helper', false, currentApproval);
+    expect(fixture.clearCandidates).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, expect.any(Function), expect.any(Function));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
   });

@@ -12,15 +12,35 @@ export default {
     disabled: { about: 'A disabled plugin keeps its connection and session history visible', data: { bound: true, availability: 'disabled' } },
     uninstalled: { about: 'An uninstalled plugin exposes its recovery path and previous sessions', data: { bound: true, availability: 'uninstalled' } },
     unbind: { about: 'Cancel or confirm removing an uninstalled plugin and return to the empty state', data: { bound: true, availability: 'uninstalled', unbind: true } },
+    edit: { about: 'Review and clear private chat access on an existing connection', data: { bound: true, edit: true } },
   },
   async check(page, ui) {
     const t = ui.t;
-    if (ui.data.bound) {
+    if (ui.data.edit) {
+      await page.getByText(await t('bots.channels.plugin.privateChatConfigured'), { exact: true }).waitFor();
+      await page.getByRole('button', { name: await t('bots.channels.plugin.edit.title', { platform: 'Acme Chat' }) }).click();
+      const dialog = page.getByRole('dialog');
+      const account = dialog.getByLabel(await t('bots.channels.plugin.bind.senderLabel'));
+      const chat = dialog.getByLabel(await t('bots.channels.plugin.bind.routeLabel'));
+      assert.equal(await account.inputValue(), 'sender-42');
+      assert.equal(await chat.inputValue(), 'account:direct:42');
+      await dialog.getByRole('button', { name: await t('bots.channels.plugin.bind.openSettings'), exact: true }).waitFor();
+      await ui.capture('edit');
+      await account.clear();
+      await chat.clear();
+      await dialog.getByRole('button', { name: await t('bots.channels.plugin.edit.action'), exact: true }).click();
+      await page.getByText(await t('bots.channels.plugin.privateChatUnconfigured'), { exact: true }).waitFor();
+    } else if (ui.data.bound) {
       await page.getByText(await t(`bots.channels.plugin.${ui.data.availability}`), { exact: true }).waitFor();
       const action = ui.data.availability === 'disabled' ? 'settings' : 'find';
       await page.getByRole('button', { name: await t(`bots.channels.plugin.${action}`), exact: true }).waitFor();
     } else {
-      await page.getByRole('button', { name: await t('bots.channels.plugin.bind.aria', { platform: 'Acme Chat' }) }).click();
+      await page.getByRole('button', { name: await t('bots.channels.add.button'), exact: true }).click();
+      const picker = page.getByRole('dialog');
+      const plugins = picker.getByRole('region', { name: await t('bots.channels.plugin.platforms') });
+      await plugins.getByRole('button', { name: 'Acme Chat', exact: true }).waitFor();
+      await ui.capture('platforms');
+      await plugins.getByRole('button', { name: 'Acme Chat', exact: true }).click();
       const dialog = page.getByRole('dialog');
       const submit = dialog.getByRole('button', { name: await t('bots.channels.plugin.bind.action'), exact: true });
       await dialog.getByLabel(await t('bots.channels.plugin.bind.senderLabel')).fill('sender-42');

@@ -15446,20 +15446,33 @@
         "settings": "Definições do plugin",
         "find": "Encontrar plugin",
         "removeDescription": "O plugin será desligado de {{name}}. O histórico das conversas será mantido.",
+        "platforms": "Plataformas de plugins",
+        "privateChatConfigured": "Acesso à conversa privada ativado",
+        "privateChatUnconfigured": "Acesso à conversa privada desativado",
         "bind": {
           "action": "Ligar",
-          "aria": "Ligar {{platform}}",
           "title": "Ligar {{platform}} a {{name}}?",
-          "description": "O plugin pode criar tarefas para {{name}} e reencaminhar-lhes mensagens.",
-          "privateAccess": "Opcional. Preenche os dois campos apenas para uma conversa direta verificada. Isto permite o acesso privado para {{name}} nessa conversa. As restantes conversas continuarão restritas.",
-          "senderLabel": "ID do remetente",
-          "senderPlaceholder": "O teu ID de remetente",
-          "routeLabel": "Chave de rota da conversa direta",
-          "routePlaceholder": "Chave de rota exata fornecida pelo plugin",
+          "description": "Após a ligação, o plugin pode reencaminhar mensagens para {{name}} e responder na conversa original.",
+          "privateAccess": "Opcional. Introduza apenas os dados da sua própria conversa privada. Assim, {{name}} pode utilizar a memória pessoal e as funcionalidades deste dispositivo nessa conversa. O acesso às restantes conversas privadas e de grupo continua limitado.",
+          "senderLabel": "ID da sua conta",
+          "senderPlaceholder": "ID da conta nas definições do plugin",
+          "routeLabel": "ID da conversa privada",
+          "routePlaceholder": "ID da conversa privada copiado das definições do plugin",
           "pairRequired": "Preenche os dois campos ou deixa ambos em branco.",
-          "invalid": "Verifica o ID do remetente e a chave de rota.",
+          "invalid": "Verifique o formato do ID da conta e do ID da conversa privada.",
           "failed": "Não foi possível ligar {{platform}}.",
-          "unavailable": "Este plugin já não está disponível para ligação."
+          "unavailable": "Este plugin já não está disponível para ligação.",
+          "openSettings": "Abrir definições do plugin",
+          "candidatesLabel": "Escolha uma conversa direta para autorizar",
+          "noPrivateAccess": "Não autorizar conversa privada",
+          "manualToggle": "Introduzir manualmente",
+          "hideManualToggle": "Ocultar campos manuais"
+        },
+        "edit": {
+          "title": "Editar ligação a {{platform}}",
+          "description": "Deixe os dois campos em branco para desativar o acesso à conversa privada.",
+          "action": "Guardar",
+          "failed": "Não foi possível guardar as definições de {{platform}}."
         }
       },
       "lanes": {

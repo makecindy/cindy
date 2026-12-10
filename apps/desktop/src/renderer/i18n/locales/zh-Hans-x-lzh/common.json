@@ -15240,20 +15240,33 @@
         "settings": "法器设定",
         "find": "寻法器",
         "removeDescription": "此举断法器与 {{name}} 之联，旧谈悉存。",
+        "platforms": "法器诸台",
+        "privateChatConfigured": "私谈已授权",
+        "privateChatUnconfigured": "私谈未授权",
         "bind": {
           "action": "联接",
-          "aria": "联接{{platform}}",
           "title": "可将{{platform}}联于 {{name}}？",
-          "description": "法器可为 {{name}} 创差事并转传讯息。",
-          "privateAccess": "可不填。唯已核实之私谈填此两项。此谈可用 {{name}} 之私权，余谈仍有限。",
-          "senderLabel": "发讯者 ID",
-          "senderPlaceholder": "汝之发讯者 ID",
-          "routeLabel": "私谈路由键",
-          "routePlaceholder": "法器所示之全路由键",
+          "description": "联后，法器可传外讯于 {{name}}，仍于原谈作答。",
+          "privateAccess": "可不填。唯填己之私谈，俾 {{name}} 于此谈用个人所记及本机诸能。余私谈与群谈仍有限。",
+          "senderLabel": "汝之名籍号",
+          "senderPlaceholder": "于法器规制中查个人名籍号",
+          "routeLabel": "私谈识号",
+          "routePlaceholder": "自法器规制抄取私谈识号",
           "pairRequired": "两项须同填或同空。",
-          "invalid": "请核发讯者 ID 与路由键。",
+          "invalid": "请查名籍号与私谈识号之格式。",
           "failed": "未能联接{{platform}}。",
-          "unavailable": "此法器已不可联。"
+          "unavailable": "此法器已不可联。",
+          "openSettings": "启法器规制",
+          "candidatesLabel": "择所授之私谈",
+          "noPrivateAccess": "暂不启私谈之权",
+          "manualToggle": "手书以填",
+          "hideManualToggle": "敛手书栏"
+        },
+        "edit": {
+          "title": "更订 {{platform}} 之联",
+          "description": "两项皆空，即撤私谈之权。",
+          "action": "存",
+          "failed": "未能存 {{platform}} 之规制。"
         }
       },
       "lanes": {

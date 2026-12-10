@@ -18,6 +18,8 @@ import {
 import { sessions } from '../localDb/schema';
 import { getGhostManager, isGhostAvailableForActiveSession } from '../cindy-brain/index.js';
 import { hasPluginTargetApproval } from '../cindy-brain/taskCapability.js';
+import { sendToCurrentGhostLogic } from '../cindy-brain/runtime/electronSandboxAdapter.js';
+import { clearPluginImPairingCandidates } from './shared/pluginImPairingCandidates.js';
 import {
   im,
   clientModeIm,
@@ -69,6 +71,7 @@ import {
   listPluginImSettingsLanes,
   managePluginImSettingsLane,
   pluginImConnectionViews,
+  pluginImPairingCandidateViews,
   unbindPluginImConnection,
   unbindPluginImConnectionsForBot,
 } from './shared/pluginImLaneRuntime.js';
@@ -240,10 +243,15 @@ export function startImOrchestrators(): void {
       };
     },
     changed: broadcastBotImConnectionsChanged,
+    send: (id, message) => {
+      const installed = getGhostManager().findInstalledInstance(id);
+      if (installed && hasPluginTargetApproval(installed)) sendToCurrentGhostLogic(installed, message);
+    },
   });
   configureBotImConnectionRuntime({
     pluginConnections: {
       list: pluginImConnectionViews,
+      pairingCandidates: pluginImPairingCandidateViews,
       bind: bindPluginImConnection,
       has: isActivePluginImConnection,
       unbind: unbindPluginImConnection,
@@ -793,6 +801,7 @@ export function startImConnection(): void {
 }
 
 export async function stopImConnection(reason: string): Promise<void> {
+  clearPluginImPairingCandidates();
   log.info(`stopImConnection: reason=${reason}`);
   const closingGeneration = captureImAccountGeneration();
   deactivateImAccountBoundary();

@@ -1,8 +1,8 @@
 import type { CreatePluginPageTask, UpdatePluginPageTask } from '@cindy/plugin-protocol';
-export type { PluginPageTaskView } from '@cindy/plugin-protocol';
+export type { PluginImBindingView, PluginPageTaskView } from '@cindy/plugin-protocol';
 import type { MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from './pluginAttachments.js';
-import type { BotImPluginStatusKind } from './botImConnection.js';
+import type { BotImPluginPairingCandidate, BotImPluginStatusKind } from './botImConnection.js';
 export type PluginTaskMessageRelay = MessageSourcePluginRelay;
 export interface PluginTaskRoute {
   agentDeviceId?: string;
@@ -136,9 +136,12 @@ export interface PluginImLaneView extends PluginImLaneRef {
 }
 
 export type PluginImLaneRequest =
+  | { kind: 'listBindings' }
+  | { kind: 'setPairingCandidates'; candidates: BotImPluginPairingCandidate[] }
   | { kind: 'reportStatus'; botId: string; status: BotImPluginStatusKind; detail?: string }
   | (PluginImLaneRef & {
       kind: 'ensureLane';
+      senderId?: string;
       chatType: 'direct' | 'group';
       title?: string;
       target?: 'channel' | 'canonical';

@@ -15310,20 +15310,33 @@
         "settings": "Plugin-Einstellungen",
         "find": "Plugin suchen",
         "removeDescription": "Dadurch wird das Plugin von {{name}} getrennt. Der Gesprächsverlauf bleibt erhalten.",
+        "platforms": "Plugin-Plattformen",
+        "privateChatConfigured": "Zugriff im Privatchat aktiviert",
+        "privateChatUnconfigured": "Zugriff im Privatchat aus",
         "bind": {
           "action": "Verbinden",
-          "aria": "{{platform}} verbinden",
           "title": "{{platform}} mit {{name}} verbinden?",
-          "description": "Das Plugin kann Aufgaben für {{name}} erstellen und Nachrichten dorthin weiterleiten.",
-          "privateAccess": "Optional. Gib beide Werte nur für einen verifizierten Direktchat an. Das erlaubt den privaten Zugriff für {{name}} in diesem Chat. Alle anderen Chats bleiben eingeschränkt.",
-          "senderLabel": "Absender-ID",
-          "senderPlaceholder": "Deine Absender-ID",
-          "routeLabel": "Routenschlüssel des Direktchats",
-          "routePlaceholder": "Exakter Routenschlüssel aus dem Plugin",
+          "description": "Nach dem Verbinden kann das Plugin Nachrichten an {{name}} weiterleiten und im ursprünglichen Chat antworten.",
+          "privateAccess": "Optional. Gib nur die Daten deines eigenen Privatchats ein. So kann {{name}} dort persönliche Erinnerungen und Funktionen auf diesem Gerät nutzen. Andere Privatchats und Gruppenchats bleiben eingeschränkt.",
+          "senderLabel": "Deine Konto-ID",
+          "senderPlaceholder": "Konto-ID aus den Plugin-Einstellungen",
+          "routeLabel": "Privatchat-ID",
+          "routePlaceholder": "Privatchat-ID aus den Plugin-Einstellungen kopieren",
           "pairRequired": "Fülle beide Felder aus oder lasse beide leer.",
-          "invalid": "Prüfe die Absender-ID und den Routenschlüssel.",
+          "invalid": "Prüfe das Format der Konto-ID und der Privatchat-ID.",
           "failed": "{{platform}} konnte nicht verbunden werden.",
-          "unavailable": "Dieses Plugin kann nicht mehr verbunden werden."
+          "unavailable": "Dieses Plugin kann nicht mehr verbunden werden.",
+          "openSettings": "Plugin-Einstellungen öffnen",
+          "candidatesLabel": "Direktchat zur Freigabe auswählen",
+          "noPrivateAccess": "Keinen Privatchat freigeben",
+          "manualToggle": "Manuell eingeben",
+          "hideManualToggle": "Manuelle Felder ausblenden"
+        },
+        "edit": {
+          "title": "Verbindung mit {{platform}} bearbeiten",
+          "description": "Lass beide Felder leer, um den Zugriff im Privatchat zu deaktivieren.",
+          "action": "Speichern",
+          "failed": "Die Einstellungen für {{platform}} konnten nicht gespeichert werden."
         }
       },
       "lanes": {

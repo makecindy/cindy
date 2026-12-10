@@ -15284,20 +15284,33 @@
         "settings": "Pengaturan plugin",
         "find": "Cari plugin",
         "removeDescription": "Ini akan memutus hubungan plugin dengan {{name}}. Riwayat percakapan tetap tersimpan.",
+        "platforms": "Platform plugin",
+        "privateChatConfigured": "Akses obrolan pribadi aktif",
+        "privateChatUnconfigured": "Akses obrolan pribadi nonaktif",
         "bind": {
           "action": "Hubungkan",
-          "aria": "Hubungkan {{platform}}",
           "title": "Hubungkan {{platform}} ke {{name}}?",
-          "description": "Plugin dapat membuat tugas untuk {{name}} dan meneruskan pesan ke tugas itu.",
-          "privateAccess": "Opsional. Isi kedua nilai hanya untuk chat langsung yang sudah diverifikasi. Ini mengizinkan akses privat bagi {{name}} di chat tersebut. Chat lain tetap dibatasi.",
-          "senderLabel": "ID pengirim",
-          "senderPlaceholder": "ID pengirim Anda",
-          "routeLabel": "Kunci rute chat langsung",
-          "routePlaceholder": "Kunci rute persis dari plugin",
+          "description": "Setelah terhubung, plugin dapat meneruskan pesan ke {{name}} dan membalas di obrolan asal.",
+          "privateAccess": "Opsional. Isi hanya dengan data obrolan pribadi Anda sendiri. Dengan begitu, {{name}} dapat menggunakan ingatan pribadi dan fitur perangkat ini di obrolan tersebut. Obrolan pribadi lain dan obrolan grup tetap dibatasi.",
+          "senderLabel": "ID akun Anda",
+          "senderPlaceholder": "ID akun yang tertera di pengaturan plugin",
+          "routeLabel": "ID obrolan pribadi",
+          "routePlaceholder": "ID obrolan pribadi dari pengaturan plugin",
           "pairRequired": "Isi kedua kolom atau kosongkan keduanya.",
-          "invalid": "Periksa ID pengirim dan kunci rute.",
+          "invalid": "Periksa format ID akun dan ID obrolan pribadi.",
           "failed": "Tidak dapat menghubungkan {{platform}}.",
-          "unavailable": "Plugin ini tidak lagi tersedia untuk dihubungkan."
+          "unavailable": "Plugin ini tidak lagi tersedia untuk dihubungkan.",
+          "openSettings": "Buka pengaturan plugin",
+          "candidatesLabel": "Pilih obrolan langsung untuk diizinkan",
+          "noPrivateAccess": "Jangan izinkan obrolan pribadi",
+          "manualToggle": "Isi manual",
+          "hideManualToggle": "Sembunyikan kolom manual"
+        },
+        "edit": {
+          "title": "Edit koneksi {{platform}}",
+          "description": "Kosongkan kedua kolom untuk menonaktifkan akses obrolan pribadi.",
+          "action": "Simpan",
+          "failed": "Pengaturan {{platform}} tidak dapat disimpan."
         }
       },
       "lanes": {

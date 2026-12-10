@@ -1,6 +1,6 @@
 import { ghostDeclaresHiddenTasks, type InstalledGhost } from '../../shared/ghost.js';
 import type { PluginTaskRequest, PluginTaskResult } from '../../shared/pluginTasks.js';
-import { BOT_IM_PLUGIN_STATUSES, isPluginImExternalId } from '../../shared/botImConnection.js';
+import { BOT_IM_PLUGIN_STATUSES, isPluginImExternalId, normalizePluginImPairingCandidates, PLUGIN_IM_GROUP_TOOLS_SUPPORTED } from '../../shared/botImConnection.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, isPluginTeamWorkerPermissionMode, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
 import { hasPluginTaskApproval, hasPluginTargetApproval } from './taskCapability.js';
@@ -24,6 +24,8 @@ export const PLUGIN_TASK_OPERATIONS = [
   'confirmImPermission',
   'followImProject',
   'reportStatus',
+  'listBindings',
+  'setPairingCandidates',
   'ensureLane',
   'listLanes',
   'resetLane',
@@ -80,7 +82,9 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     confirmImPermission: ['imProject', 'permissionMode', 'conversation'],
     followImProject: ['taskId', 'expectedRevision', 'imProject', 'imOverride'],
     reportStatus: ['botId', 'status', 'detail'],
-    ensureLane: ['botId', 'routeKey', 'chatType', 'title', 'target', 'routeOverride', 'permissionMode'],
+    listBindings: [],
+    setPairingCandidates: ['candidates'],
+    ensureLane: ['botId', 'routeKey', 'senderId', 'chatType', 'title', 'target', 'routeOverride', 'permissionMode'],
     listLanes: ['botId'],
     resetLane: ['botId', 'routeKey', 'expectedRevision'],
     archiveLane: ['botId', 'routeKey', 'expectedRevision'],
@@ -114,6 +118,8 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   const requires = (key: string) => text(value[key], 128);
   if (allowed[kind].includes('botId') && !isPluginImExternalId(value.botId)) return false;
   if (allowed[kind].includes('routeKey') && !isPluginImExternalId(value.routeKey)) return false;
+  if (value.senderId !== undefined && !isPluginImExternalId(value.senderId)) return false;
+  if (kind === 'setPairingCandidates' && !normalizePluginImPairingCandidates(value.candidates)) return false;
   if (value.lane !== undefined && (!object(value.lane) || Object.keys(value.lane).some(key => key !== 'botId' && key !== 'routeKey')
     || !isPluginImExternalId(value.lane.botId) || !isPluginImExternalId(value.lane.routeKey))) return false;
   if (kind === 'reportStatus' && (!(BOT_IM_PLUGIN_STATUSES as readonly unknown[]).includes(value.status) ||
@@ -293,6 +299,7 @@ export async function handlePluginTaskRequest(
         imProjectOverrides: true,
         imProjectRestore: true,
         companionImLanes: true,
+        companionImGroupPluginTools: PLUGIN_IM_GROUP_TOOLS_SUPPORTED,
         messageAttachments: {
           kinds: PLUGIN_ATTACHMENT_KINDS, maxCount: PLUGIN_ATTACHMENT_MAX_COUNT, maxBytes: PLUGIN_ATTACHMENT_MAX_BYTES,
           maxItemBytes: PLUGIN_ATTACHMENT_MAX_ITEM_BYTES, attachmentOnly: true,
@@ -316,7 +323,7 @@ export async function handlePluginTaskRequest(
     ) {
       return error(err.code, err.message, err.retryable === true);
     }
-    if ((['reportStatus', 'ensureLane', 'listLanes', 'resetLane', 'archiveLane', 'setLaneModel'].includes(value.kind) || 'lane' in value) && isIpcError(err)) {
+    if ((['listBindings', 'setPairingCandidates', 'reportStatus', 'ensureLane', 'listLanes', 'resetLane', 'archiveLane', 'setLaneModel'].includes(value.kind) || 'lane' in value) && isIpcError(err)) {
       const code = err.code === 'NOT_FOUND' ? 'TASK_NOT_FOUND' : err.code === 'INVALID_PARAMS' ? 'INVALID_REQUEST' : err.code;
       return error(code, err.message);
     }

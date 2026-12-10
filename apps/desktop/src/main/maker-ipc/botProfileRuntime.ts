@@ -788,7 +788,7 @@ export async function hydrateBotProfileRuntime(
   let unavailableMcpServers: string[] = [];
   let runtimeMcpMode: 'inherit' | 'allowlist' = mcpMode;
   let mcpCatalogUnreadable = false;
-  if (deps.listMcpServers) {
+  if (!pluginImGuest && deps.listMcpServers) {
     runtimeMcpMode = 'allowlist';
     try {
       mcpCatalog = await deps.listMcpServers({
