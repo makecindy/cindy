@@ -51,6 +51,8 @@ export type FeishuLocalNodeLauncher = (
   cwd: string,
 ) => FeishuLocalNodeLauncherChild;
 
+type CredentialWriter = (value: string, assertCanCommit: () => void) => Promise<void>;
+
 export interface NodeFeishuLocalPortOptions {
   platform?: string;
   homeDir: string;
@@ -58,7 +60,7 @@ export interface NodeFeishuLocalPortOptions {
   deviceId(): string | Promise<string>;
   credentials: {
     read(): Promise<string | null>;
-    write(value: string): Promise<void>;
+    write: CredentialWriter;
     bind?(): BoundCredentials | null;
   };
   ownerBinding?(): FeishuLocalOperationBinding | null;
@@ -78,7 +80,7 @@ interface ArchiveFile { rel: string; data: string }
 interface CredentialArchive { v: 1; files: ArchiveFile[] }
 interface BoundCredentials {
   read(): Promise<string | null>;
-  write(value: string): Promise<void>;
+  write: CredentialWriter;
   assertCurrent(): void;
 }
 
@@ -92,18 +94,6 @@ function assertBound(bound: BoundCredentials): void {
   }
 }
 
-function withInputAssertion(bound: BoundCredentials, assertCurrent?: () => void): BoundCredentials {
-  if (!assertCurrent) return bound;
-  return {
-    read: bound.read,
-    write: bound.write,
-    assertCurrent: () => {
-      bound.assertCurrent();
-      assertCurrent();
-    },
-  };
-}
-
 function assertOperation(operation?: FeishuLocalOperationBinding): void {
   if (!operation) return;
   try {
@@ -113,17 +103,19 @@ function assertOperation(operation?: FeishuLocalOperationBinding): void {
   }
 }
 
-function withOperationAssertion(
+function withCredentialAssertions(
   bound: BoundCredentials,
   operation?: FeishuLocalOperationBinding,
+  assertInput?: () => void,
 ): BoundCredentials {
-  if (!operation) return bound;
+  if (!operation && !assertInput) return bound;
   return {
     read: bound.read,
     write: bound.write,
     assertCurrent: () => {
       bound.assertCurrent();
-      operation.assertCurrent();
+      operation?.assertCurrent();
+      assertInput?.();
     },
   };
 }
@@ -379,9 +371,10 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return withCredentialQueue(queueKey, async () => {
       const current = await readBound(bound);
       if (current !== expected) return false;
-      assertBound(bound);
-      await bound.write(archive).catch(error => {
-        assertBound(bound);
+      const assertCanCommit = () => assertBound(bound);
+      assertCanCommit();
+      await bound.write(archive, assertCanCommit).catch(error => {
+        assertCanCommit();
         throw error;
       });
       if (kind === 'setup') loginGeneration = randomUUID();
@@ -698,7 +691,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         assertOperation(operation);
         const rawBound = currentCredentials();
         const bound = rawBound
-          ? withInputAssertion(withOperationAssertion(rawBound, operation), signal ? () => signal.throwIfAborted() : undefined)
+          ? withCredentialAssertions(rawBound, operation, signal ? () => signal.throwIfAborted() : undefined)
           : null;
         await reapAbandonedCredentialHomes(queueKey);
         signal?.throwIfAborted();
@@ -744,7 +737,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       try {
         assertOperation(operation);
         const rawBound = invocation.withCredential ? currentCredentials() : null;
-        const bound = rawBound ? withOperationAssertion(rawBound, operation) : null;
+        const bound = rawBound ? withCredentialAssertions(rawBound, operation) : null;
         if (invocation.withCredential) await reapAbandonedCredentialHomes(queueKey);
         const resolved = await (bound ? resolveBoundBinary(bound) : resolveBinary());
         if (!resolved) {
@@ -807,8 +800,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         assertOperation(input.operation);
         const bound = currentCredentials();
         if (!bound) return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const };
-        const operationBound = withOperationAssertion(bound, input.operation);
-        const connectBound = withInputAssertion(operationBound, () => {
+        const connectBound = withCredentialAssertions(bound, input.operation, () => {
           signal?.throwIfAborted();
           input.assertCurrent?.();
         });

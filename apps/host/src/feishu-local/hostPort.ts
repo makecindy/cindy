@@ -35,7 +35,7 @@ interface HostPortOptions {
 
 interface BoundCredentialAdapter {
   read(): Promise<string | null>;
-  write(value: string): Promise<void>;
+  write: NodeFeishuLocalPortOptions['credentials']['write'];
   assertCurrent(): void;
 }
 
@@ -94,10 +94,11 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
         assertCurrent();
         return store.read(CREDENTIAL_KEY);
       },
-      async write(value: string): Promise<void> {
+      async write(value, assertCanCommit): Promise<void> {
         assertCurrent();
         const store = await getStore();
         assertCurrent();
+        assertCanCommit();
         store.write(CREDENTIAL_KEY, value);
         assertCurrent();
       },
@@ -120,14 +121,14 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
     }
   }
 
-  const credentials = {
+  const credentials: NodeFeishuLocalPortOptions['credentials'] = {
     async read(): Promise<string | null> {
       return (await bindCredential()?.read()) ?? null;
     },
-    async write(value: string): Promise<void> {
+    async write(value, assertCanCommit): Promise<void> {
       const bound = bindCredential();
       if (!bound) throw new Error('OWNER_SCOPE_CHANGED');
-      await bound.write(value);
+      await bound.write(value, assertCanCommit);
     },
     bind: bindCredential,
   };

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createNodeFeishuLocalPort } from '@cindy/mcps/feishu-local';
-import type { FeishuLocalHostPort } from '@cindy/mcps/feishu-local';
+import type { FeishuLocalHostPort, NodeFeishuLocalPortOptions } from '@cindy/mcps/feishu-local';
 import { getDesktopShellNvmBin } from '../agentToolPath.js';
 import {
   activeOwnerScopeKey,
@@ -28,7 +28,7 @@ interface CredentialBinding {
 
 interface BoundCredentialAdapter {
   read(): Promise<string | null>;
-  write(value: string): Promise<void>;
+  write: NodeFeishuLocalPortOptions['credentials']['write'];
   assertCurrent(): void;
 }
 
@@ -78,16 +78,19 @@ function bindCredential(): BoundCredentialAdapter | null {
         return null;
       }
     },
-    async write(value: string): Promise<void> {
-      assertCurrent();
-      assertSecureCredentialStorage();
+    async write(value, assertCanCommit): Promise<void> {
+      const assertWritable = () => {
+        assertCurrent();
+        assertSecureCredentialStorage();
+        assertCanCommit();
+      };
+      assertWritable();
       await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-      assertCurrent();
-      assertSecureCredentialStorage();
+      assertWritable();
       const temporary = `${file}.tmp-${randomUUID()}`;
       try {
         await fs.writeFile(temporary, safeStorage.encryptString(value).toString('base64'), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-        assertCurrent();
+        assertWritable();
         await fs.rename(temporary, file);
       } finally {
         await fs.rm(temporary, { force: true }).catch(() => {});
@@ -100,10 +103,10 @@ async function readCredential(): Promise<string | null> {
   return (await bindCredential()?.read()) ?? null;
 }
 
-async function writeCredential(value: string): Promise<void> {
+async function writeCredential(value: string, assertCanCommit: () => void): Promise<void> {
   const bound = bindCredential();
   if (!bound) throw new Error('safeStorage unavailable');
-  await bound.write(value);
+  await bound.write(value, assertCanCommit);
 }
 
 function bindOwnerOperation(): { ownerKey: string; assertCurrent(): void } | null {

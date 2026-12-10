@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NodeFeishuLocalPortOptions } from '@cindy/mcps/feishu-local';
 
 const mocks = vi.hoisted(() => ({
   root: '',
@@ -13,18 +14,7 @@ const mocks = vi.hoisted(() => ({
   },
   boundaryPending: false,
   storageBackend: vi.fn<() => string | undefined>(),
-  portOptions: null as null | {
-    credentials: {
-      read(): Promise<string | null>;
-      write(value: string): Promise<void>;
-      bind?(): {
-        read(): Promise<string | null>;
-        write(value: string): Promise<void>;
-        assertCurrent(): void;
-      } | null;
-    };
-    nodeLauncher?: unknown;
-  },
+  portOptions: null as null | Pick<NodeFeishuLocalPortOptions, 'credentials' | 'nodeLauncher'>,
 }));
 
 mocks.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-feishu-local-credentials-'));
@@ -76,6 +66,8 @@ function credentialFile(owner: string): string {
   return path.join(mocks.root, 'owners', `key-${owner}`, 'feishu-local-cli', 'safe-storage', 'feishu_local_cli_profile_v1.enc');
 }
 
+const allowCommit = () => {};
+
 beforeEach(() => {
   mocks.session = { mode: 'local', dataOwnerId: 'owner-a', generation: 1 };
   mocks.boundaryPending = false;
@@ -103,15 +95,15 @@ describe('Feishu local CLI Desktop credentials', () => {
     getFeishuLocalDesktopPort();
     const credentials = mocks.portOptions!.credentials;
     const bound = credentials.bind!()!;
-    await bound.write('fixture-preserved');
+    await bound.write('fixture-preserved', allowCommit);
     const file = credentialFile(ownerId);
     const ciphertext = fs.readFileSync(file);
 
     mocks.storageBackend.mockReturnValue(backend);
     await expect(bound.read()).resolves.toBeNull();
     await expect(credentials.read()).resolves.toBeNull();
-    await expect(bound.write('fixture-bound')).rejects.toThrow('safeStorage unavailable');
-    await expect(credentials.write('fixture-unbound')).rejects.toThrow('safeStorage unavailable');
+    await expect(bound.write('fixture-bound', allowCommit)).rejects.toThrow('safeStorage unavailable');
+    await expect(credentials.write('fixture-unbound', allowCommit)).rejects.toThrow('safeStorage unavailable');
     expect(fs.readFileSync(file)).toEqual(ciphertext);
   });
 
@@ -124,14 +116,38 @@ describe('Feishu local CLI Desktop credentials', () => {
     const file = credentialFile(ownerId);
 
     mocks.storageBackend.mockReturnValueOnce('gnome_libsecret').mockReturnValue('basic_text');
-    await expect(credentials.write('fixture-rejected')).rejects.toThrow('safeStorage unavailable');
+    await expect(credentials.write('fixture-rejected', allowCommit)).rejects.toThrow('safeStorage unavailable');
     expect(fs.existsSync(file)).toBe(false);
 
     mocks.storageBackend.mockReturnValue('gnome_libsecret');
-    await credentials.write('fixture-stored');
+    await credentials.write('fixture-stored', allowCommit);
     await expect(credentials.read()).resolves.toBe('fixture-stored');
     mocks.storageBackend.mockReturnValueOnce('gnome_libsecret').mockReturnValue('basic_text');
     await expect(credentials.read()).resolves.toBeNull();
+  });
+
+  it('preserves the saved login when setup is cancelled after writing the temporary ciphertext', async () => {
+    const ownerId = 'owner-setup-cancelled';
+    mocks.session.dataOwnerId = ownerId;
+    getFeishuLocalDesktopPort();
+    const bound = mocks.portOptions!.credentials.bind!()!;
+    await bound.write('fixture-preserved', allowCommit);
+    const file = credentialFile(ownerId);
+    const saved = fs.readFileSync(file);
+    const cancellation = new AbortController();
+    const writeFile = fs.promises.writeFile;
+    const writing = vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (...args) => {
+      await writeFile(...args);
+      cancellation.abort();
+    });
+    try {
+      await expect(bound.write('fixture-discarded', () => cancellation.signal.throwIfAborted()))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(fs.readFileSync(file)).toEqual(saved);
+      expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]);
+    } finally {
+      writing.mockRestore();
+    }
   });
 
   it('binds ciphertext to the committed owner and drops stale queued writes', async () => {
@@ -139,7 +155,7 @@ describe('Feishu local CLI Desktop credentials', () => {
     const credentials = mocks.portOptions!.credentials;
     const boundA = credentials.bind!();
     expect(boundA).not.toBeNull();
-    await boundA!.write('fixture-archive-A');
+    await boundA!.write('fixture-archive-A', allowCommit);
 
     const fileA = credentialFile('owner-a');
     expect(fs.existsSync(fileA)).toBe(true);
@@ -151,18 +167,18 @@ describe('Feishu local CLI Desktop credentials', () => {
     const fileB = credentialFile('owner-b');
     expect(await credentials.read()).toBeNull();
     expect(fs.existsSync(fileB)).toBe(false);
-    await expect(boundA!.write('fixture-stale-A')).rejects.toThrow();
+    await expect(boundA!.write('fixture-stale-A', allowCommit)).rejects.toThrow();
     expect(fs.existsSync(fileB)).toBe(false);
 
     mocks.session = { mode: 'local', dataOwnerId: 'owner-a', generation: 3 };
     expect(await credentials.read()).toBe('fixture-archive-A');
-    await expect(boundA!.write('fixture-stale-A')).rejects.toThrow();
+    await expect(boundA!.write('fixture-stale-A', allowCommit)).rejects.toThrow();
     expect(await credentials.read()).toBe('fixture-archive-A');
 
     mocks.boundaryPending = true;
     expect(credentials.bind!()).toBeNull();
     expect(await credentials.read()).toBeNull();
-    await expect(credentials.write('fixture-boundary')).rejects.toThrow();
+    await expect(credentials.write('fixture-boundary', allowCommit)).rejects.toThrow();
     mocks.session = { mode: 'signed-out', dataOwnerId: null, generation: 4 };
     mocks.boundaryPending = false;
     expect(credentials.bind!()).toBeNull();

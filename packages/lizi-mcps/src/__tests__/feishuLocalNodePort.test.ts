@@ -48,6 +48,7 @@ async function createPort(options: {
   nodeLauncher?: NodeLauncher;
   resolveManagedImage?: NodeFeishuLocalPortOptions['resolveManagedImage'];
   configureHome?: (homeDir: string) => void;
+  beforeCredentialCommit?: () => Promise<void>;
 }) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-node-port-'));
   roots.push(root);
@@ -76,7 +77,11 @@ async function createPort(options: {
       const scope = owner;
       return {
         read: async () => boundValue(scope),
-        write: async (next: string) => { setOwnerValue(scope, next); },
+        write: async (next: string, assertCanCommit?: () => void) => {
+          if (options.beforeCredentialCommit) await options.beforeCredentialCommit();
+          assertCanCommit?.();
+          setOwnerValue(scope, next);
+        },
         assertCurrent: () => { if (owner !== scope) throw new Error('OWNER_SCOPE_CHANGED'); },
       };
     },
@@ -854,6 +859,22 @@ describe('Feishu local CLI Node port', () => {
     expect(result.reasonCode).toBe('SETUP_UNAVAILABLE');
     expect(credentials.value).toBeNull();
     expect(credentials.writes).toEqual([]);
+  });
+
+  it.each(['login', 'import-terminal'] as const)('keeps the original credentials if %s loses setup permission during persistence', async mode => {
+    const cancelled = new AbortController();
+    const initial = archive('fixture-original-profile');
+    const { port, root, credentials } = await createPort({
+      spawnFn: loginSpawn('https://open.feishu.cn/verify?user_code=ABC'),
+      initial,
+      beforeCredentialCommit: async () => { cancelled.abort(); },
+    });
+    await expect(port.connect({ mode, assertCurrent: () => cancelled.signal.throwIfAborted() }))
+      .resolves.toMatchObject({ ok: false, reasonCode: 'SETUP_UNAVAILABLE' });
+    expect(cancelled.signal.aborted).toBe(true);
+    expect(credentials.value).toBe(initial);
+    expect(credentials.writes).toEqual([]);
+    expect((await fs.readdir(root)).filter(name => name.startsWith('feishu-local-login-'))).toHaveLength(0);
   });
 
   it('keeps new login profiles out of the shared terminal config and cleans the temp home', async () => {
