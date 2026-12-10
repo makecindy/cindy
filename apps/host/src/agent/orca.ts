@@ -879,7 +879,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         const { ok: _ok, ...receipt } = result;
         return receipt;
       },
-      disableOrca: id => endTeam(id),
+      disableOrca: endTeam,
       createWorker,
       sendToWorker: team.sendToWorker,
       listWorkersByLead: store.listWorkersByLead,
