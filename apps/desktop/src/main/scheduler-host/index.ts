@@ -198,7 +198,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             });
             if (ended) {
               deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
-              return { sessionId: '', skipped: true, resultText: ended };
+              return { sessionId: '', skipped: true, resultText: ended, preRunCheckSucceeded: true };
             }
             ctx.assertFireContext?.();
           }

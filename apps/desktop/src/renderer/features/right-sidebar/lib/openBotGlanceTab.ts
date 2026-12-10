@@ -1,6 +1,11 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
+import { getSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
 import { setActiveGlobalTabId } from '../globalTabs';
+import { buildTabAvailabilities, projectAvailableTabs } from '../tabAvailability';
+import { DEFAULT_TAB_GROUP, getTabGroupAssignments, tabGroupOf } from '../tabGroups';
+import type { TabState } from '../types';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import {
   addOrFocusSingletonTab,
@@ -122,8 +127,117 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
     await setActiveTab(sessionId, tabId);
   }
   setActiveGlobalTabId(null);
-  requestRightSidebarVisibility('open', { sessionId, userInitiated });
+  requestRightSidebarVisibility('open', { sessionId, userInitiated, partnerScope: true });
   return tabId;
+}
+
+export async function resetBotGlanceToOverview(sessionId: string): Promise<void> {
+  if (!sessionId) return;
+  const bucketBefore = getBucket(sessionId);
+  if (!bucketBefore.hydrated) {
+    await ensureHydrated(sessionId);
+  }
+  const bucket = getBucket(sessionId);
+  const existing = bucket.tabs.find((tab) => tab.kind === 'bot-glance');
+  if (!existing) return;
+  const current = hydrateBotGlanceTabState(existing.state);
+  if (
+    current.activeSubTab === 'overview' &&
+    !current.selectedTaskId &&
+    !current.selectedTaskDeviceId
+  ) {
+    return;
+  }
+  await patchTabState(sessionId, existing.id, (raw) => ({
+    ...hydrateBotGlanceTabState(raw),
+    activeSubTab: 'overview',
+    selectedTaskId: null,
+    selectedTaskDeviceId: null,
+  }));
+}
+
+function isLegacyPrunedTabKind(kind: string): boolean {
+  return (
+    kind.startsWith('ghost:') ||
+    kind === 'bot-delegations' ||
+    kind === 'bot-artifacts' ||
+    kind === 'bot-workbench' ||
+    kind === 'routines'
+  );
+}
+
+function hasRenderableAttachedSessionTab(
+  tabs: readonly TabState[],
+  activeTabId: string | null,
+  opts: {
+    remoteHostId: string | null;
+    deviceLinkDeviceId?: string | null;
+    subagentsAvailable?: boolean;
+  },
+): boolean {
+  if (tabs.length === 0) return false;
+  const poppedOutIds = Object.keys(getSidebarTabWindowsState());
+  const hiddenTabIds = poppedOutIds.length > 0 ? new Set(poppedOutIds) : undefined;
+  const availabilities = buildTabAvailabilities({
+    installedGhosts: readInstalledGhostsSnapshot(),
+    remoteHostId: opts.remoteHostId,
+    deviceLinkDeviceId: opts.deviceLinkDeviceId,
+    subagentsAvailable: opts.subagentsAvailable,
+    hiddenTabIds,
+  });
+  const assignments = getTabGroupAssignments();
+  return projectAvailableTabs(tabs, activeTabId, availabilities.session).tabs.some(
+    (tab) =>
+      !isLegacyPrunedTabKind(tab.kind) && tabGroupOf(assignments, tab.id) === DEFAULT_TAB_GROUP,
+  );
+}
+
+export interface EnsureBotGlanceOverviewTabOptions
+  extends Omit<
+    OpenBotGlanceTabOptions,
+    'selectedTaskId' | 'selectedTaskDeviceId' | 'userInitiated' | 'cloudHome'
+  > {
+  availabilityInput?: {
+    remoteHostId: string | null;
+    deviceLinkDeviceId?: string | null;
+    subagentsAvailable?: boolean;
+  };
+}
+
+export async function ensureBotGlanceOverviewTab(
+  opts: EnsureBotGlanceOverviewTabOptions,
+): Promise<string | null> {
+  const { sessionId, bot, availabilityInput } = opts;
+  if (!sessionId) return null;
+  const bucketBefore = getBucket(sessionId);
+  if (!bucketBefore.hydrated) {
+    await ensureHydrated(sessionId);
+  }
+  const bucket = getBucket(sessionId);
+  if (
+    hasRenderableAttachedSessionTab(bucket.tabs, bucket.activeTabId, {
+      remoteHostId: availabilityInput?.remoteHostId ?? null,
+      deviceLinkDeviceId:
+        availabilityInput !== undefined ? availabilityInput.deviceLinkDeviceId : (bot.deviceId ?? null),
+      subagentsAvailable: availabilityInput?.subagentsAvailable,
+    })
+  ) {
+    return null;
+  }
+  const initialState: BotGlanceTabState = {
+    botId: bot.id,
+    botName: bot.name,
+    templateId: bot.templateId,
+    deviceId: bot.deviceId,
+    deviceName: bot.deviceName,
+    avatar: bot.avatar,
+    avatarColor: bot.avatarColor,
+    activeSubTab: 'overview',
+    selectedTaskId: null,
+    selectedTaskDeviceId: null,
+  };
+  const tab = await addOrFocusSingletonTab(sessionId, 'bot-glance', initialState);
+  return tab.id;
 }
 
 export async function toggleBotGlanceTab(opts: {
@@ -152,7 +266,7 @@ export async function toggleBotGlanceTab(opts: {
       }));
       return;
     }
-    requestRightSidebarVisibility('close', { sessionId, userInitiated: true });
+    requestRightSidebarVisibility('close', { sessionId, userInitiated: true, partnerScope: true });
     return;
   }
 
@@ -160,7 +274,7 @@ export async function toggleBotGlanceTab(opts: {
     sessionId,
     bot,
     cloudHome,
-    selectedTaskId: undefined,
+    selectedTaskId: null,
     userInitiated: true,
   });
 }
