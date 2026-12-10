@@ -1512,7 +1512,7 @@ it('delivers the hidden window context before pausing and rejects new calls unti
   expect(f.methods.callTool).not.toHaveBeenCalled();
 });
 
-it('expires a hidden ordinary card after thirty seconds without extending an unconfirmed hidden window', async () => {
+it.each([30_000, 60_000])('expires a hidden view after %i ms without extending an unconfirmed hidden window', async keepMs => {
   let visible = true;
   const f = await fixture('renderer:1', true, undefined, {
     localPluginEnvironment: () => ({
@@ -1520,15 +1520,19 @@ it('expires a hidden ordinary card after thirty seconds without extending an unc
       subscribe: () => () => {},
     }),
   });
+  const viewId = keepMs === 30_000 ? f.viewId : (await f.host.openResource('renderer:1', 'task', {
+    id: 'named', title: 'Named', serverId: f.config.id, serverRevision: appServerRevision(f.config),
+    resourceUri: 'ui://form', assertCurrent() {},
+  }, {})).viewId;
   await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
   await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true)).resolves.toBe(true);
   await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
   visible = false;
   vi.useFakeTimers();
-  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  await f.host.setSuspended('renderer:1', 'task', viewId, true, true);
   const released = vi.fn();
-  const eviction = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true).then(released);
-  await vi.advanceTimersByTimeAsync(29_999);
+  const eviction = f.host.waitForRetentionRelease('renderer:1', 'task', viewId, Date.now(), true).then(released);
+  await vi.advanceTimersByTimeAsync(keepMs - 1);
   expect(released).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   await eviction;
@@ -1566,27 +1570,23 @@ it('defers local tools and resource reads, pauses poll reads, and executes each 
   expect(f.methods.callTool).toHaveBeenCalledOnce();
 });
 
-it('evicts the least recently visible plugin across windows and forgets a resumed or closed view', async () => {
+it('retains at most two plugins desktop-wide and evicts the least recently interacted with across windows', async () => {
   const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
   const offscreenSince = Date.now() - 100;
-  const retain = async (caller: string, id: string, since: number) => {
+  const retain = async (caller: string, id: string, since: number, interaction: number) => {
     await host.setSuspended(caller, 'task', id, true);
-    return { evict: host.waitForRetentionRelease(caller, 'task', id, since) };
+    return { evict: host.waitForRetentionRelease(caller, 'task', id, since, false, interaction) };
   };
-  const first = await retain('renderer:1', viewId, offscreenSince);
+  const first = await retain('renderer:1', viewId, offscreenSince, offscreenSince - 10);
+  const second = await host.open('renderer:2', 'task', 'card', {});
+  const idle = await retain('renderer:2', second.viewId, offscreenSince + 1, offscreenSince - 20);
+  const third = await host.open('renderer:3', 'task', 'card', {});
+  const recent = await retain('renderer:3', third.viewId, offscreenSince + 2, offscreenSince - 1);
+  await expect(idle.evict).resolves.toBe(true);
   await host.setSuspended('renderer:1', 'task', viewId, false);
   await expect(first.evict).resolves.toBe(false);
-  const others = [];
-  for (const caller of ['renderer:2', 'renderer:2', 'renderer:3', 'renderer:3']) {
-    const doc = await host.open(caller, 'task', 'card', {});
-    others.push(await retain(caller, doc.viewId, offscreenSince + others.length));
-  }
-  const returned = await retain('renderer:1', viewId, offscreenSince + 4);
-  await expect(others[0].evict).resolves.toBe(true);
-  await host.releaseCaller('renderer:2');
-  await expect(others[1].evict).resolves.toBe(false);
-  await host.revokePluginConnections('fixture');
-  await expect(Promise.all([others[2].evict, others[3].evict, returned.evict])).resolves.toEqual([false, false, false]);
+  await host.releaseCaller('renderer:3');
+  await expect(recent.evict).resolves.toBe(false);
 });
 
 it('a foreground plugin waits for actual teardown in its own full window even when suspension comes later', async () => {

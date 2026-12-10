@@ -30,7 +30,7 @@ import {
   type ProgressNotification,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpAppRecord, McpAppDocument } from '../../shared/mcpApps.js';
-import { MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_HIDDEN_CARD_KEEP_MS, MCP_APP_HIDDEN_PAGE_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
+import { MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_HIDDEN_CARD_KEEP_MS, MCP_APP_HIDDEN_PAGE_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, compareMcpAppRetention, type McpAppRetentionOrder, hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
 import type { McpAppMessageGuard, McpAppMessageSource } from './message.js';
 import { AppConnection, sharedPluginConnection, type AppServerConfig } from './connection.js';
 import {
@@ -362,7 +362,7 @@ interface View {
   composerDuplicateReceipts: Set<string>;
 }
 
-const DESKTOP_RETENTION_LIMIT = 4;
+const DESKTOP_RETENTION_LIMIT = 2;
 const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
   return createHmac('sha256', key)
@@ -375,7 +375,7 @@ export class McpAppsHost {
   private readonly messageAdmission = new AsyncLocalStorage<() => void>();
   private readonly suspendedAdmission = new WeakMap<JSONRPCMessage, () => void>();
   private readonly views = new Map<string, View>();
-  private readonly retainedViews = new Map<View, { offscreenSince: number; expiresAt: number; timer: ReturnType<typeof setTimeout>; finish(evict: boolean): void }>();
+  private readonly retainedViews = new Map<View, McpAppRetentionOrder & { expiresAt: number; timer: ReturnType<typeof setTimeout>; finish(evict: boolean): void }>();
   private readonly waitingForRetention = new Set<{ owner: object; caller: string }>();
   private readonly opening = new Map<
     string,
@@ -1502,6 +1502,11 @@ export class McpAppsHost {
 
   localPackageAssets(viewId: string) { return this.views.get(viewId)?.assets; }
 
+  isLocalPluginView(viewId: string): boolean {
+    const view = this.views.get(viewId);
+    return Boolean(view?.caller.startsWith('renderer:') && view.connection.config.plugin);
+  }
+
   async readPluginFile(viewId: string, token: string, request: Request): Promise<Response> {
     const view = this.views.get(viewId);
     if (!view?.files || view.hiddenSuspended) return new Response(null, { status: 404 });
@@ -1579,15 +1584,12 @@ export class McpAppsHost {
 
   private oldestRetainedView(caller?: string): View | undefined {
     const owner = this.deps.owner();
-    let oldest: View | undefined;
-    let earliest = Infinity;
+    let oldest: [View, McpAppRetentionOrder] | undefined;
     for (const [view, entry] of this.retainedViews) {
-      if ((!caller || view.caller === caller) && view.owner === owner && entry.offscreenSince < earliest) {
-        oldest = view;
-        earliest = entry.offscreenSince;
-      }
+      if ((caller && view.caller !== caller) || view.owner !== owner) continue;
+      if (!oldest || compareMcpAppRetention(entry, oldest[1]) < 0) oldest = [view, entry];
     }
-    return oldest;
+    return oldest?.[0];
   }
 
   private callerAtViewLimit(caller: string): boolean {
@@ -1607,7 +1609,7 @@ export class McpAppsHost {
     return () => { this.waitingForRetention.delete(waiter); };
   }
 
-  async waitForRetentionRelease(caller: string, sessionId: string | null, id: string, offscreenSince: number, windowHidden = false): Promise<boolean> {
+  async waitForRetentionRelease(caller: string, sessionId: string | null, id: string, offscreenSince: number, windowHidden = false, lastInteractionAt = 0): Promise<boolean> {
     const view = this.ownedView(caller, sessionId, id);
     if (!caller.startsWith('renderer:') || !view.connection.config.plugin || !view.suspended || view.resuming || view.closing)
       return false;
@@ -1628,7 +1630,7 @@ export class McpAppsHost {
     return new Promise(resolve => {
       const timer = setTimeout(() => this.finishRetention(view, true), expiresAt - now);
       timer.unref();
-      this.retainedViews.set(view, { offscreenSince: started, expiresAt, timer, finish: resolve });
+      this.retainedViews.set(view, { offscreenSince: started, lastInteractionAt: Math.min(lastInteractionAt, started), expiresAt, timer, finish: resolve });
       if ([...this.retainedViews.keys()].filter(retained => retained.caller === caller).length > MCP_APP_WINDOW_RETENTION_LIMIT)
         this.finishRetention(this.oldestRetainedView(caller)!, true);
       if (this.retainedViews.size > DESKTOP_RETENTION_LIMIT) this.finishRetention(this.oldestRetainedView()!, true);

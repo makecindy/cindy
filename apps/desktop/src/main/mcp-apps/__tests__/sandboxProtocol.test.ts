@@ -67,15 +67,18 @@ const document = {
   prefersBorder: true,
 };
 describe('MCP App local protocol isolation', () => {
-  it('reports document loading only for a resource with bound document readiness', async () => {
+  it('only installs the resource loading and interaction scripts when requested', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
     registerMcpAppProtocol();
     supplyMcpAppDocument(document);
     supplyMcpAppDocument({ ...document, viewId: 'document-task', readyWhen: 'document-load' });
+    supplyMcpAppDocument({ ...document, viewId: 'local-plugin' }, 'renderer:1', undefined, undefined, undefined, undefined, true);
     const load = async (id: string) => (await handler(new Request('cindy-mcp-app://' + id + '-view/resource'))).text();
     expect(await load('document-task')).toContain('data-cindy-resource-presented');
     expect(await load(document.viewId)).not.toContain('data-cindy-resource-presented');
+    expect(await load(document.viewId)).not.toContain('data-cindy-retention-interaction');
+    expect(await load('local-plugin')).toContain('data-cindy-retention-interaction');
   });
   it('gives remotely mounted documents the same authenticated bridge and releases their Main binding', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;

@@ -364,12 +364,13 @@ it('treats a hidden main window as offscreen for local and remote cards, then re
   } finally { hiddenWindow.__xdtHiddenAnimationGateLastHidden = undefined; await act(async () => root.unmount()); container.remove(); }
 });
 
-it.each([false, true])('retains a revealed local plugin view through a hidden window until its deadline (named=%s)', async named => {
+it.each([false, true])('mounts on first show and retains a local plugin view until its hidden deadline (named=%s)', async named => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  const mcpApps = vi.fn(() => new Promise(() => {}));
   vi.stubGlobal('electronAPI', {
-    maker: { mcpApps: vi.fn(() => new Promise(() => {})) },
+    maker: { mcpApps },
     onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
       state.windowHiddenListeners.add(callback);
       return () => state.windowHiddenListeners.delete(callback);
@@ -379,10 +380,16 @@ it.each([false, true])('retains a revealed local plugin view through a hidden wi
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   const container = document.createElement('div'); document.body.appendChild(container); const root = createRoot(container);
   const setHidden = (hidden: boolean) => act(async () => state.windowHiddenListeners.forEach(callback => callback(hidden)));
+  const hiddenWindow = window as Window & { __xdtHiddenAnimationGateLastHidden?: boolean };
+  hiddenWindow.__xdtHiddenAnimationGateLastHidden = true;
   try {
     await act(async () => root.render(<McpAppCard title="Plugin" sessionId="task" clientId="card"
       plugin={{ name: 'Plugin' }} source={named ? { instanceId: 'plugin', viewId: 'named' } : undefined} />));
-    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    const observe = [...state.intersections.values()][0];
+    await act(async () => observe([{ isIntersecting: true }]));
+    expect(state.controllers).toHaveLength(0);
+    await setHidden(false);
+    expect(state.controllers).toHaveLength(1);
     const controller = state.controllers[0];
     await act(async () => {
       controller.message({ method: 'ui/notifications/initialized' });
@@ -391,14 +398,26 @@ it.each([false, true])('retains a revealed local plugin view through a hidden wi
     });
     const frame = container.querySelector('iframe')!;
     expect(frame.style.opacity).toBe('1');
+    const interaction = (origin: string) => window.dispatchEvent(new MessageEvent('message', {
+      origin, source: frame.contentWindow, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction' },
+    }));
+    const interactedAt = Date.now();
+    await act(async () => { interaction('cindy-mcp-app://view-1'); });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    await act(async () => { interaction('cindy-mcp-app://view-1-view'); });
     await setHidden(true);
     expect(controller.suspend).toHaveBeenCalledExactlyOnceWith(true);
+    expect(mcpApps).toHaveBeenCalledWith('task', {
+      op: 'wait-for-retention-release', viewId: 'view-1', offscreenSince: interactedAt + 1,
+      lastInteractionAt: interactedAt, windowHidden: true,
+    });
+    await act(async () => observe([{ isIntersecting: false }]));
     await act(() => vi.advanceTimersByTimeAsync(6_000));
     await setHidden(false);
     expect(container.querySelector('iframe')).toBe(frame);
     expect(controller.close).not.toHaveBeenCalled();
     await setHidden(true);
-    const timeout = named ? 300_000 : 30_000;
+    const timeout = named ? 60_000 : 30_000;
     await act(() => vi.advanceTimersByTimeAsync(timeout - 1));
     expect(controller.close).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));

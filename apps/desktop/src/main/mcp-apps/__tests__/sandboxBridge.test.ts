@@ -2,7 +2,7 @@ import { Script } from 'node:vm';
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { MCP_APP_RESOURCE_PRESENTED_SCRIPT } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
+import { MCP_APP_RETENTION_INTERACTION_SCRIPT, mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -22,8 +22,9 @@ function fixture() {
   const document = { documentElement: { style }, createElement: () => frame, body: { appendChild: vi.fn() } };
   const html = mcpAppDirectSandboxDocument('cindy-mcp-app://view-view/resource', 'cindy-mcp-app://view/bridge');
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
-  new Script(script).runInNewContext({ window, document, fetch, setTimeout, clearTimeout, performance });
-  return { handlers, parent, frame, fetch, pending, style };
+  const userActivation = { isActive: false };
+  new Script(script).runInNewContext({ window, document, fetch, setTimeout, clearTimeout, performance, navigator: { userActivation } });
+  return { handlers, parent, frame, fetch, pending, style, userActivation };
 }
 
 it('changes only the wrapper scheme on an exact theme message from its parent', () => {
@@ -93,6 +94,37 @@ it('reports a loaded resource only from its own resource window and origin', () 
   expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
     jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
   }, '*');
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+
+it('reports interaction from the visible resource with browser activation without issuing a bridge request', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const resourceWindow = f.frame.contentWindow;
+  const origin = 'cindy-mcp-app://view-view';
+  const data = { type: 'cindy:resource-interaction' };
+  receive({ source: resourceWindow, origin, data });
+  f.userActivation.isActive = true;
+  receive({ source: {}, origin, data });
+  receive({ source: resourceWindow, origin: 'null', data });
+  const script = parseFragment(MCP_APP_RETENTION_INTERACTION_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing retention interaction script');
+  const callbacks = new Map<string, (event: { isTrusted: boolean }) => void>();
+  new Script(script.childNodes.filter(defaultTreeAdapter.isTextNode).map(defaultTreeAdapter.getTextNodeContent).join(''))
+    .runInNewContext({
+      addEventListener: (name: string, callback: (event: { isTrusted: boolean }) => void) => callbacks.set(name, callback),
+      parent: { postMessage: (payload: unknown) => receive({ source: resourceWindow, origin, data: payload }) },
+    });
+  callbacks.get('pointerup')!({ isTrusted: false });
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  callbacks.get('pointerup')!({ isTrusted: true });
+  expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction',
+  }, '*');
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: true } });
+  callbacks.get('keydown')!({ isTrusted: true });
+  expect(f.parent.postMessage).toHaveBeenCalledOnce();
   expect(f.fetch).toHaveBeenCalledOnce();
 });
 
