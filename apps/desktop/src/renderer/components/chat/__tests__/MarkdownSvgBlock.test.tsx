@@ -54,6 +54,16 @@ describe('unclosedSvgFenceBodies', () => {
     expect(unclosedSvgFenceBodies('1. Step\n   ```svg\n   <svg></svg>\n   ```')).toEqual([]);
     expect(unclosedSvgFenceBodies('- a\n  - b\n    ```svg\n    <svg>')).toEqual(['<svg>']);
   });
+
+  it('treats only a real closing fence as the end, not content that looks like one', () => {
+    expect(unclosedSvgFenceBodies('```svg\n<svg>\n    ```')).toEqual(['<svg>\n    ```']);
+    expect(unclosedSvgFenceBodies('```svg\n<svg>\n> ```')).toEqual(['<svg>\n> ```']);
+    expect(unclosedSvgFenceBodies('```svg\n<svg>\n   ```')).toEqual([]);
+  });
+
+  it('does not hold back a complete svg because an unclosed copy of it appears elsewhere', () => {
+    expect(unclosedSvgFenceBodies('> ```svg\n> <svg></svg>\n\n```svg\n<svg></svg>\n```')).toEqual([]);
+  });
 });
 
 describe('MarkdownSvgBlock', () => {
@@ -225,6 +235,14 @@ describe('MarkdownRenderer svg fences', () => {
     expect(container.textContent).toContain('<rect');
     rerender(<MarkdownRenderer workingDir="" content={nested(true)} isStreaming={false} />);
     await waitFor(() => expect(drawing(container)).not.toBeNull());
+  });
+
+  it('draws a complete svg even when the same markup also sits in an unclosed quote fence', () => {
+    const quoted = FLOWCHART.split('\n').map((line) => `> ${line}`).join('\n');
+    const { container } = render(
+      <MarkdownRenderer workingDir="" content={`> \`\`\`svg\n${quoted}\n\nAgain:\n\n\`\`\`svg\n${FLOWCHART}\n\`\`\`\n`} isStreaming={false} />,
+    );
+    expect(container.querySelectorAll('svg[data-chat-rich-svg]')).toHaveLength(2);
   });
 
   it('leaves bare svg text and other languages alone', () => {

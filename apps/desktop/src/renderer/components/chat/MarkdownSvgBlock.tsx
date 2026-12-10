@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { svgSourceInfo, svgToRichVector } from '@cindy/maker-shared/svg-to-rich-vector';
 import type { RichNode } from '@cindy/maker-shared/rich-answer';
 import remarkParse from 'remark-parse';
-import { unified } from 'unified';
+import { unified, type Processor } from 'unified';
 import { visit } from 'unist-util-visit';
 
 import { cn } from '@/lib/utils';
@@ -14,31 +14,41 @@ import { useIsDarkMode } from '../markdown/useIsDarkMode';
 import { RichVectorSvg } from './RichVectorSvg';
 import { SvgOriginalLightbox } from './SvgOriginalLightbox';
 
-const FENCE_OPENER = /^[ \t]*(`{3,}|~{3,})/;
-const FENCE_CLOSER = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/;
+const openedFences = new WeakSet<object>();
+const closedFences = new WeakSet<object>();
 let fenceParser: ReturnType<typeof createFenceParser> | undefined;
 
-function createFenceParser() {
-  return unified().use(remarkParse);
+function trackFenceClosing(this: Processor) {
+  const data = this.data();
+  (data.fromMarkdownExtensions ??= []).push({
+    enter: {
+      codeFencedFence() {
+        for (let index = this.stack.length - 1; index >= 0; index--) {
+          const node = this.stack[index];
+          if (node.type !== 'code') continue;
+          if (openedFences.has(node)) closedFences.add(node);
+          else openedFences.add(node);
+          return;
+        }
+      },
+    },
+  });
 }
 
-function fenceClosed(fence: string): boolean {
-  const lastBreak = fence.lastIndexOf('\n');
-  const opener = FENCE_OPENER.exec(fence)?.[1];
-  const closer = lastBreak < 0 ? undefined : FENCE_CLOSER.exec(fence.slice(lastBreak + 1))?.[1];
-  return opener !== undefined && closer !== undefined && closer[0] === opener[0] && closer.length >= opener.length;
+function createFenceParser() {
+  return unified().use(remarkParse).use(trackFenceClosing);
 }
 
 export function unclosedSvgFenceBodies(source: string): string[] {
   if (!/svg/i.test(source) || (!source.includes('```') && !source.includes('~~~'))) return [];
-  const bodies: string[] = [];
+  const open: string[] = [];
+  const complete = new Set<string>();
   visit((fenceParser ??= createFenceParser()).parse(source), 'code', (node) => {
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    if (node.lang?.toLowerCase() !== 'svg' || start === undefined || end === undefined) return;
-    if (!fenceClosed(source.slice(start, end))) bodies.push(node.value);
+    if (node.lang?.toLowerCase() !== 'svg') return;
+    if (closedFences.has(node)) complete.add(node.value.trimEnd());
+    else open.push(node.value);
   });
-  return bodies;
+  return open.filter((body) => !complete.has(body.trimEnd()));
 }
 
 const toolbarButton = cn(
