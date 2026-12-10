@@ -148,6 +148,54 @@ describe('mobile native app config', () => {
     );
   });
 
+  it('registers regional Universal Links and Android App Links for /app/login in cn and global', () => {
+    const appJson = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
+    );
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+
+    const cn = buildConfig({
+      config: {
+        ...appJson.expo,
+        ios: {
+          ...appJson.expo.ios,
+          associatedDomains: ['applinks:cindy.cn', 'applinks:existing.example.com'],
+        },
+        android: {
+          ...appJson.expo.android,
+          intentFilters: [{ action: 'VIEW', data: [{ scheme: 'cindycn' }], category: ['DEFAULT'] }],
+        },
+      },
+    });
+    expect(cn.ios.associatedDomains).toEqual([
+      'applinks:cindy.cn',
+      'applinks:existing.example.com',
+    ]);
+    expect(cn.ios.associatedDomains).not.toContain('applinks:cindy.app');
+    expect(cn.android.intentFilters).toContainEqual({
+      action: 'VIEW',
+      data: [{ scheme: 'cindycn' }],
+      category: ['DEFAULT'],
+    });
+    expect(cn.android.intentFilters).toContainEqual(expect.objectContaining({
+      action: 'VIEW',
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.cn', pathPrefix: '/app/login' }],
+      category: ['BROWSABLE', 'DEFAULT'],
+    }));
+
+    process.env.EXPO_PUBLIC_CINDY_AUTH_REGION = 'global';
+    const global = buildConfig({ config: appJson.expo });
+    expect(global.ios.associatedDomains).toContain('applinks:cindy.app');
+    expect(global.ios.associatedDomains).not.toContain('applinks:cindy.cn');
+    expect(global.android.intentFilters).toContainEqual(expect.objectContaining({
+      action: 'VIEW',
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.app', pathPrefix: '/app/login' }],
+      category: ['BROWSABLE', 'DEFAULT'],
+    }));
+  });
+
   it('injects the peer manifest URL into Metro without adding it to the Expo fingerprint', () => {
     const appJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
