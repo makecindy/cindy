@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins für die Hauptunterhaltung",
+    "companionDelegationPayloadTitle": "Plugins für delegierte Aufgaben",
+    "companionDelegationPayloadDescription": "Ausgewählte Plugins dürfen Modellanfragen in Aufgaben lesen und optimieren, die dieser Freund delegiert.",
     "companionPayloadDescription": "Erlaube ausgewählten Plugins, den Inhalt der Modellanfragen in der Hauptunterhaltung dieses Freundes zu lesen und zu ändern, wenn auf diesem Computer eine unterstützte Modellverbindung verwendet wird.",
     "save": "Speichern",
     "promptUnsupported": "Dieser Pi-Ausführungsort unterstützt keine Systemanweisungsfragmente.",
@@ -17980,7 +17982,16 @@
       "enterAnyway": "Trotzdem öffnen",
       "enteredExistingToast": "Vorhandenes Worktree für {{branch}} gewählt",
       "enteredExistingDirtyToast": "Vorhandenes Worktree für {{branch}} gewählt ({{count}} uncommittet)",
-      "returnedToMainToast": "Zurück zum Hauptordner ({{branch}})"
+      "returnedToMainToast": "Zurück zum Hauptordner ({{branch}})",
+      "sparseScopeLabel": "Checkout-Umfang",
+      "sparseScopeFastBadge": "Schlank",
+      "sparseScopeFullLabel": "Vollständiger Arbeitsbereich",
+      "sparseScopeFullDesc": "Alle Dateien und lokalen Caches auschecken",
+      "sparsePathCount": "{{count}} Verzeichnisse",
+      "sparseScopeLoadFailed": "Die Checkout-Umfänge dieses Repositorys konnten nicht gelesen werden. Erneut versuchen oder mit dem vollständigen Arbeitsbereich fortfahren.",
+      "sparseScopeRetry": "Erneut versuchen",
+      "tooltipNewSparse": "Startet in einem schlanken Worktree ({{profile}})",
+      "tooltipOneOffSparse": "Erstellt nur für diese Aufgabe ein schlankes Worktree ({{profile}}); Projektstandard bleibt aus"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Inaktive Worktrees & Branches bereinigen",
