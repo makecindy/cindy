@@ -5069,7 +5069,14 @@
           "writeFailed": "Gagal menyimpan “Berjalan di”. Coba lagi."
         },
         "sameAccountConnections": "Koneksi tersimpan untuk akun ini",
-        "sameAccountConnectionsHint": "Akun yang sama hanya tampil sekali. Memilih koneksi hanya mengganti pengaturan yang dikelola; tugas yang sudah ada tetap memakai koneksinya."
+        "sameAccountConnectionsHint": "Akun yang sama hanya tampil sekali. Memilih koneksi hanya mengganti pengaturan yang dikelola; tugas yang sudah ada tetap memakai koneksinya.",
+        "googleAiPlan": {
+          "title": "Kredit API bulanan Google AI Pro / Ultra",
+          "description": "Klaim $10/bulan (Pro) atau $40–$100/bulan (Ultra) di AI Studio untuk kunci API Gemini berbayar; cek sisa saldo di Google Cloud Billing.",
+          "viewBilling": "Lihat tagihan & saldo",
+          "openAntigravity": "Buka Antigravity",
+          "connectAntigravity": "Hubungkan langganan Antigravity"
+        }
       },
       "detect": {
         "groupLabel": "CLI yang terdeteksi di perangkat ini",
@@ -5178,7 +5185,48 @@
           "signInWithGoogle": "Masuk dengan Google",
           "addAnotherAccount": "Masuk ke akun Google lain",
           "signingInHint": "Selesaikan masuk Google di jendela browser yang terbuka.",
-          "cliSetupHint": "Pasang Antigravity CLI lokal di bawah untuk lanjut otomatis ke masuk Google."
+          "cliSetupHint": "Pasang Antigravity CLI lokal di bawah untuk lanjut otomatis ke masuk Google.",
+          "planSubtitle": "Pilih cara menghubungkan langganan Google AI Pro atau Ultra Anda.",
+          "pathGroupLabel": "Metode koneksi langganan Google AI",
+          "recommendedBadge": "Direkomendasikan",
+          "perMonth": "/ bln",
+          "pathAntigravity": {
+            "title": "Plugin Antigravity",
+            "desc": "Gunakan kuota mingguan langganan Google AI Anda langsung dengan dukungan banyak akun.",
+            "point1": "Kuota mingguan lebih tinggi · Tanpa sambung ulang 7 hari",
+            "point2": "Mendukung pencarian web dan pembuatan gambar"
+          },
+          "pathApiCredits": {
+            "title": "Kredit API bulanan",
+            "desc": "Klaim kredit Google Cloud bulanan dari Pro atau Ultra pada kunci API berbayar untuk semua mesin bawaan.",
+            "point1": "Pro $10 · Ultra $40 / $100 per bulan",
+            "point2": "Tanpa instalasi CLI · Mendukung semua mesin bawaan"
+          },
+          "setupSteps": {
+            "plugin": "Pasang plugin resmi",
+            "cli": "Periksa CLI lokal",
+            "signIn": "Masuk dengan Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Klaim kredit Google Cloud bulanan di AI Studio",
+            "claimDesc": "Tautkan akun Cloud Billing (Prabayar mulai $5; setiap kredit bulanan berlaku 12 bulan dan dipakai lebih dulu).",
+            "keyTitle": "Buat atau salin kunci API Gemini berbayar",
+            "keyDesc": "Gunakan kunci dari proyek yang sama dengan akun penagihan tersebut.",
+            "connectTitle": "Tempel kunci API di Cindy",
+            "connectDesc": "Jalankan Gemini 4 di Pi, Claude Code, dan Codex lengkap dengan gambar dan pencarian."
+          },
+          "claimCreditsAction": "Klaim kredit bulanan",
+          "continueApiKey": "Lanjut masukkan kunci API"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Punya paket Google AI Pro atau Ultra?",
+          "planHintDesc": "Paket pribadi Pro menyertakan $10/bulan dan Ultra $40 atau $100/bulan kredit API Gemini (berlaku 12 bulan). Masukkan kunci API berbayar untuk semua mesin bawaan.",
+          "switchToAntigravity": "Gunakan plugin Antigravity saja"
         }
       },
       "local": {

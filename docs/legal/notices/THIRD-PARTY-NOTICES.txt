@@ -6714,7 +6714,7 @@ SECTION 2: npm packages (1740 packages)
 - crc32-stream@4.0.3 — MIT — https://github.com/archiverjs/node-crc32-stream
 - crelt@1.0.7 — MIT — https://code.haverbeke.berlin/marijn/crelt
 - cross-fetch@3.2.0 — MIT — https://github.com/lquixada/cross-fetch
-- cross-spawn@7.0.6 — MIT — https://github.com/moxystudio/node-cross-spawn
+- cross-spawn@7.1.2 — MIT — https://github.com/moxystudio/node-cross-spawn
 - crossws@0.3.5 — MIT — https://github.com/h3js/crossws
 - crypt@0.0.2 — BSD-3-Clause — https://github.com/pvorb/node-crypt
 - css-in-js-utils@3.1.0 — MIT — https://github.com/robinweser/css-in-js-utils
@@ -38304,7 +38304,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[334] Applies to: npm:cross-spawn@7.0.6
+[334] Applies to: npm:cross-spawn@7.1.2
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
