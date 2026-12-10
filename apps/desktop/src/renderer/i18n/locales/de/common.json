@@ -24062,6 +24062,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Zusammenarbeitsmodus",
+      "single": "Einzeln",
+      "team": "Team",
+      "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen"
+    },
+    "teamProgress": {
+      "title": "Fortschritt der Teamerstellung",
+      "summary": "{{created}} von {{total}} Mitgliedern erstellt",
+      "initialInstructionNotSent": "Erste Aufgabe wurde nicht gesendet",
+      "initialInstructionUnconfirmed": "Versand der ersten Aufgabe konnte nicht bestätigt werden",
+      "rosterCandidate": "Gleicher Name in der Liste: {{name}}",
+      "retry": "Erneut versuchen",
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut versuchen",
+      "reconcile": "Mitgliederliste prüfen",
+      "edit": "Team bearbeiten",
+      "background": "Im Hintergrund fortsetzen",
+      "done": "Fertig",
+      "softLimitExceeded": "Das Team überschreitet die empfohlene Größe.",
+      "rosterUnavailable": "Die Mitgliederliste konnte nicht bestätigt werden.",
+      "noCandidates": "Keine Mitglieder mit passendem Namen gefunden.",
+      "status": {
+        "pending": "In der Warteschlange",
+        "creating": "Wird erstellt",
+        "created": "Erstellt",
+        "not-created": "Nicht erstellt",
+        "uncertain": "Ungewiss",
+        "not-started": "Nicht begonnen"
+      },
+      "reason": {
+        "owner-changed": "Das Konto wurde gewechselt.",
+        "team-changed": "Das aktive Team hat sich geändert.",
+        "device-unavailable": "Der Zugriff auf den Computer hat sich geändert.",
+        "stopped": "Die Erstellung wurde gestoppt.",
+        "state-unavailable": "Aktives Team oder freie Plätze konnten nicht bestätigt werden.",
+        "capacity": "Das Team hat die maximale Mitgliederzahl erreicht.",
+        "first-member-failed": "Das erste Mitglied wurde nicht erstellt.",
+        "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss."
+      }
+    },
     "teamView": {
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
@@ -24083,6 +24123,7 @@
       "startsImmediately": "Startet sofort",
       "companionUnavailable": "Begleiter nicht verfügbar",
       "invalidMember": "Prüfe die Einstellungen des markierten Mitglieds.",
+      "permissionConflict": "Die Auswahl für andere Mitglieder in diesem Team kann diese Berechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus.",
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
       "lead": "Lead · {{name}}",

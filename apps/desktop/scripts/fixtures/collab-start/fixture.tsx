@@ -5,7 +5,11 @@ import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import {
   CreateWorkerPopover,
   type CreateWorkerForm,
+  type CreateWorkerPopoverProps,
 } from '../../../src/renderer/features/cc-agent/CreateWorkerPopover';
+import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableDialog';
+import { createOrcaEnableRequest } from '../../../src/renderer/features/cc-agent/orcaMemberCreation';
+import { orcaTeamEnableRuns } from '../../../src/renderer/features/cc-agent/orcaTeamEnableRun';
 import {
   beginProvidersRefresh,
   commitProvidersSnapshot,
@@ -68,6 +72,14 @@ const buddies = [
 ];
 
 let submitted: CreateWorkerForm | null = null;
+const teamWorkers: Array<{ id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }> = [];
+const firstReceipt = Promise.withResolvers<void>();
+const addTeamWorker = (label: string) => {
+  const workerId = `worker-${label}`;
+  const workerSessionId = `session-${label}`;
+  teamWorkers.push({ id: workerId, sessionId: workerSessionId, teamId: 'fixture-team', leadSessionId: 'fixture-lead', label, status: 'idle' });
+  return { workerId, workerSessionId, dispatched: false };
+};
 const remoteRoleCalls: Array<{ channel: string; args: unknown[] }> = [];
 const remoteRoles = {
   roles: [
@@ -77,38 +89,47 @@ const remoteRoles = {
   ],
 };
 Object.assign(window, {
-  collabStart: { submitted: () => submitted, remoteRoleCalls: () => remoteRoleCalls },
+  collabStart: {
+    submitted: () => submitted,
+    remoteRoleCalls: () => remoteRoleCalls,
+    releaseTeamFirst: () => firstReceipt.resolve(),
+    teamMembers: () => teamWorkers.map(({ label }) => label),
+  },
 });
 
 function Fixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(scenario !== 'team-enable');
+  const [enableFirst] = useState(createOrcaEnableRequest);
+  const viewId = 'fixture-lead-view';
+  const { run } = useOrcaTeamEnableRun('fixture-lead', viewId);
   const addWorker = scenario === 'add-worker';
   const remote = scenario === 'remote' || scenario === 'permission-remote-window-unavailable';
+  const props: CreateWorkerPopoverProps = {
+    leadSessionId: scenario === 'draft' ? undefined : 'fixture-lead',
+    ...(remote ? { deviceId: 'studio' } : {}),
+    open,
+    onClose: () => setOpen(false),
+    onCreate: form => {
+      submitted = form;
+      setOpen(false);
+    },
+    ...(addWorker ? {} : {
+      title: t('orca.createWorker.enableCollabTitle'),
+      description: t('orca.createWorker.enableCollabDescription'),
+      submitLabel: t('orca.createWorker.enableCollabSubmit'),
+      requireWorkerPermissionModeSupport: true,
+    }),
+    executionDevicesEnabled: !remote,
+  };
   return (
     <>
-    <button type="button" data-ui-page-control onClick={() => setOpen(true)}>
+    <button type="button" data-ui-page-control onClick={() => run ? orcaTeamEnableRuns.view(run, viewId) : setOpen(true)}>
       Reopen
     </button>
-    <CreateWorkerPopover
-      leadSessionId={scenario === 'draft' ? undefined : 'fixture-lead'}
-      {...(remote ? { deviceId: 'studio' } : {})}
-      open={open}
-      onClose={() => setOpen(false)}
-      onCreate={(form) => {
-        submitted = form;
-        setOpen(false);
-      }}
-      {...(addWorker
-        ? {}
-        : {
-            title: t('orca.createWorker.enableCollabTitle'),
-            description: t('orca.createWorker.enableCollabDescription'),
-            submitLabel: t('orca.createWorker.enableCollabSubmit'),
-            requireWorkerPermissionModeSupport: true,
-          })}
-      executionDevicesEnabled={!remote}
-    />
+    {addWorker || scenario === 'draft'
+      ? <CreateWorkerPopover {...props} />
+      : <OrcaTeamEnableDialog {...props} viewId={viewId} eligible={!remote} leadName="Cindy" enableFirst={enableFirst} onFirstCreated={() => {}} />}
     </>
   );
 }
@@ -130,6 +151,7 @@ const capabilities = {
 void mountPage({
   route: '/',
   host: (ctx) => {
+    const teamEntry = ctx.page === 'orca-team-enable';
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
     const remoteWindowUnavailable = ctx.case === 'permission-remote-window-unavailable';
     if (permissionDefault || remoteWindowUnavailable) setDataOwnerGeneration('fixture-owner');
@@ -164,7 +186,12 @@ void mountPage({
         getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
         onProvidersChanged: subscription('providers'),
         send: forbid('maker.send'),
-        enableOrca: forbid('maker.enableOrca'),
+        enableOrca: teamEntry
+          ? async (_lead: string, options: { label: string }) => {
+              await firstReceipt.promise;
+              return addTeamWorker(options.label);
+            }
+          : forbid('maker.enableOrca'),
       },
       deviceLink: {
         onControlTargetChanged: subscription('controlTarget'),
@@ -190,8 +217,15 @@ void mountPage({
         },
       },
       localDb: {
+        ...(teamEntry ? { sessions: { list: async () => [] } } : {}),
         ...(ctx.case === 'buddies' ? { bots: { list: async () => buddies } } : {}),
         orcaWorkflows: {
+          ...(teamEntry ? {
+            listWorkersByLeads: async () => ({ 'fixture-lead': teamWorkers }),
+            getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+            getByLeadSession: async () => null,
+            createWorker: async ({ label }: { label: string }) => addTeamWorker(label),
+          } : {}),
           listExecutionDevices: async () => ({
             devices:
               ctx.case === 'draft'
@@ -230,6 +264,6 @@ void mountPage({
         },
       });
     }
-    return <Fixture scenario={ctx.case} />;
+    return <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : ctx.case} />;
   },
 });

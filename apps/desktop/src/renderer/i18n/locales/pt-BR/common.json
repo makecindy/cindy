@@ -24338,6 +24338,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Modo de colaboração",
+      "single": "Individual",
+      "team": "Equipe",
+      "newHint": "Novo: organize vários membros em computadores diferentes"
+    },
+    "teamProgress": {
+      "title": "Progresso da criação da equipe",
+      "summary": "{{created}} de {{total}} membros criados",
+      "initialInstructionNotSent": "A tarefa inicial não foi enviada",
+      "initialInstructionUnconfirmed": "Não foi possível confirmar o envio da tarefa inicial",
+      "rosterCandidate": "Mesmo nome na lista: {{name}}",
+      "retry": "Tentar novamente",
+      "retryFailed": "Tentar novamente os membros com falha",
+      "reconcile": "Verificar lista",
+      "edit": "Editar equipe",
+      "background": "Continuar em segundo plano",
+      "done": "Concluir",
+      "softLimitExceeded": "A equipe excede o tamanho recomendado.",
+      "rosterUnavailable": "Não foi possível confirmar a lista de membros.",
+      "noCandidates": "Nenhum membro com nome correspondente foi encontrado.",
+      "status": {
+        "pending": "Na fila",
+        "creating": "Criando",
+        "created": "Criado",
+        "not-created": "Não criado",
+        "uncertain": "Incerto",
+        "not-started": "Não iniciado"
+      },
+      "reason": {
+        "owner-changed": "A conta mudou.",
+        "team-changed": "A equipe ativa mudou.",
+        "device-unavailable": "O acesso ao computador mudou.",
+        "stopped": "A criação foi interrompida.",
+        "state-unavailable": "Não foi possível confirmar a equipe ativa ou as vagas restantes.",
+        "capacity": "A equipe atingiu o limite de membros.",
+        "first-member-failed": "O primeiro membro não foi criado.",
+        "first-member-uncertain": "O resultado do primeiro membro é incerto."
+      }
+    },
     "teamView": {
       "templates": "Modelos de equipe",
       "developmentReview": "Desenvolvimento + revisão",
@@ -24361,6 +24401,7 @@
       "startsImmediately": "Começa imediatamente",
       "companionUnavailable": "Amigo indisponível",
       "invalidMember": "Verifique as configurações do membro destacado.",
+      "permissionConflict": "As permissões escolhidas para outros membros deste lote podem alterar a permissão deste membro. Escolha uma permissão para ele.",
       "limitsUnavailable": "O limite de membros está indisponível.",
       "hardLimit": "Limite da equipe atingido ({{count}}).",
       "lead": "Lead · {{name}}",

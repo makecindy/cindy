@@ -23924,6 +23924,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "协同之式",
+      "single": "单人",
+      "team": "团队",
+      "newHint": "新用：一举布众员于数机"
+    },
+    "teamProgress": {
+      "title": "组队之进",
+      "summary": "共 {{total}} 员，已置 {{created}} 员",
+      "initialInstructionNotSent": "首务未发",
+      "initialInstructionUnconfirmed": "首务是否已发待核",
+      "rosterCandidate": "名册中有同名者：{{name}}",
+      "retry": "再试",
+      "retryFailed": "再试未置之员",
+      "reconcile": "核名册",
+      "edit": "修团队",
+      "background": "退居后台续办",
+      "done": "毕",
+      "softLimitExceeded": "员额已逾所荐。",
+      "rosterUnavailable": "暂不能核名册。",
+      "noCandidates": "名册无同名者。",
+      "status": {
+        "pending": "候办",
+        "creating": "正置",
+        "created": "已置",
+        "not-created": "未置",
+        "uncertain": "待核",
+        "not-started": "未始"
+      },
+      "reason": {
+        "owner-changed": "账号已易。",
+        "team-changed": "当前团队已易。",
+        "device-unavailable": "机器之访问权限已易。",
+        "stopped": "已停止组队。",
+        "state-unavailable": "团队或余额未能核明。",
+        "capacity": "员额已满。",
+        "first-member-failed": "首员未置。",
+        "first-member-uncertain": "首员之结果待核。"
+      }
+    },
     "teamView": {
       "templates": "通用范式",
       "developmentReview": "营造与审阅",
@@ -23945,6 +23985,7 @@
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暂不可用",
       "invalidMember": "请察所标之成员设置。",
+      "permissionConflict": "此员权限或受同批他员所择影响，请明择其权限。",
       "limitsUnavailable": "暂不可知人数之限。",
       "hardLimit": "已至 {{count}} 员之限。",
       "lead": "Lead · {{name}}",
