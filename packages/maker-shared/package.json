@@ -16,6 +16,7 @@
     "./inbox-cleared-mood": "./src/inboxClearedMood.ts",
     "./app-icons": "./src/appIcons.ts",
     "./agent-input-projection": "./src/agentInputProjection.ts",
+    "./review-artifact-transfer": "./src/reviewArtifactTransfer.ts",
     "./auto-review-intent": "./src/autoReviewIntent.ts",
     "./agent-task": "./src/agentTask.ts",
     "./bot-template-preset": "./src/botTemplatePreset.ts",

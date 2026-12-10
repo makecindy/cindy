@@ -112,6 +112,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryP
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
 import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
+import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-ipc/sharedTaskContextUsage.js';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
@@ -285,6 +286,7 @@ export interface HostDeviceLinkPorts {
   createRuntimeSession(input: unknown, assertCurrent: () => void): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
   deleteMessage?: (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => Promise<unknown>;
+  atContext: (check: () => void) => Pick<ReturnType<typeof import('./assembly/maker-at-context.js').assembleAtContext>, 'scan' | 'usage'>;
   abortRuntimeSession: HostSessionAbort;
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
@@ -777,6 +779,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return { ...result, ...remote };
   });
+  registry.register('worktree:list-sparse-profiles', async ([raw]) => {
+    assertCurrent();
+    const body = requireObject(raw);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    const result = await worktrees.listSparseProfiles(baseRepo);
+    assertCurrent();
+    return result;
+  });
   registry.register('worktree:suggest-name', async ([raw]) => {
     assertCurrent();
     const body = requireObject(raw);
@@ -803,6 +813,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       sourceBranch: requireString(body.sourceBranch, 'sourceBranch'),
       ...(body.recoveryKey !== undefined ? { recoveryKey: requireString(body.recoveryKey, 'recoveryKey') } : {}),
       ...(body.ephemeral !== undefined ? { ephemeral: body.ephemeral === true } : {}),
+      ...(body.sparseProfile !== undefined ? { sparseProfile: requireString(body.sparseProfile, 'sparseProfile') } : {}),
     };
     const context = getDeviceLinkInvokeContext();
     const result = await worktrees.createWorktree(request, {
@@ -1310,6 +1321,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refuseWhileHeld();
     await deps.closeRuntimeSession(sessionId, opts);
     assertCurrent();
+  });
+  registry.register(MAKER_INVOKE.SCAN_AT_RESOURCES, ([kind, input]) => {
+    const { controllerDeviceId } = remoteResourceContext(MAKER_INVOKE.SCAN_AT_RESOURCES);
+    return deps.atContext(captureResourceAccess(controllerDeviceId, false)).scan(kind, input);
+  });
+  registry.register(MAKER_INVOKE.GET_CONTEXT_USAGE, ([id, options]) => {
+    const source = getDeviceLinkInvokeContext();
+    if (!source) throwIpcError('PERMISSION_DENIED', 'Device link required');
+    const check = source.sharedTask
+      ? createSharedTaskContextUsageGuard(source.sharedTask, requireString(id, 'sessionId')).assertCurrent
+      : captureControllerAccess(source.controllerDeviceId, true);
+    return deps.atContext(() => { assertCurrent(); check(); }).usage(id, !!source.sharedTask || options != null);
   });
   if (deps.deleteMessage) registry.register(MAKER_INVOKE.DELETE_MESSAGE, async ([sid, cid]) => {
     const caller = getDeviceLinkInvokeContext();
@@ -2318,7 +2341,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           const patch = event.patch ?? { status: event.status ?? 'deleted' };
           emit('local-db:sessions:patched', { sessionId: id, patch });
           if (id && (patch.status === 'deleted' || event.action === 'delete')) {
-            void clearHostComposerDraftForLifecycle(id, 'deleted');
+            void clearHostComposerDraftForLifecycle(id, 'deleted').catch(() => log.warn('Failed to clear deleted session draft'));
           }
         }
         break;

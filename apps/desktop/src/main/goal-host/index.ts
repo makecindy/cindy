@@ -1,3 +1,4 @@
+import { DESKTOP_SLEEP_WORK_GATE, isLocalSleepExecution } from '../sleepAware.js';
 import { randomUUID } from 'node:crypto';
 
 import type { Maker } from '@cindy/maker-core';
@@ -22,6 +23,7 @@ import {
   tryGoalModelGroupRecovery,
 } from '../maker-ipc/register.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
+import { getSelfDeviceId } from '../device-link/index.js';
 import { commitDesktopGoalEdit, createMessage } from '../localDb/ipc/messages.js';
 import { readGoalSettings, writeGoalSettings } from '../maker-host/goal-settings-store.js';
 import { getSessionRowSnapshot, touchSessionActivityInDb } from '../localDb/ipc/sessions.js';
@@ -63,6 +65,11 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const logger = createLogger('goal-host');
   const storage = new GoalStorage(deps.getDb);
   const controller = new GoalController({
+    sleepGate: DESKTOP_SLEEP_WORK_GATE,
+    isLocalSleepExecution: async (sessionId) => {
+      const route = deps.maker.getSession(sessionId) ?? await getSessionRowSnapshot(sessionId);
+      return isLocalSleepExecution({ createOpts: route ?? {} }, getSelfDeviceId());
+    },
     storage,
     commitEdit: commitDesktopGoalEdit,
     pendingHandoff: agentHandoffPending,

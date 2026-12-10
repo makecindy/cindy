@@ -2796,6 +2796,29 @@ describe('Cindy media 本机路径揭示', () => {
     expect(JSON.stringify([media, handoff])).toContain('并非用户手动拒绝');
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('%s preserves lifecycle invalidation across media, directory and file grants', async agentKind => {
+    const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    callCindyMediaMock.mockResolvedValue({ ok: true, url, local_path: process.execPath, mime_type: 'image/png' });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'lifecycle_invalidated' });
+    const deps = makeDeps(agentKind, `lifecycle-${agentKind}`);
+    const dir = path.join(outsideDir, `lifecycle-${agentKind}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'input.png');
+    fs.writeFileSync(file, 'anonymous input');
+    const results = [await deps.callMedia?.({ action: 'resolve_local_path', url })];
+    for (const input of [{ dir }, { saveDir: dir }, { attachments: [file] }, { attachments: [file], grantOnly: true }]) {
+      results.push(await deps.callGhostTool({ ghostId: 'art', tool: 'run', args: {}, ...input }));
+    }
+    for (const result of results) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED',
+        message: expect.stringContaining('lifecycle_invalidated') });
+      expect(result).not.toHaveProperty('local_path');
+      expect(JSON.stringify(result)).not.toContain('用户拒绝了');
+    }
+    expect(confirmRequestMock).toHaveBeenCalledTimes(5);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
   it('确认卡超时与用户拒绝区分开,并告诉 Agent 不要自动重试', async () => {
     const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
     callCindyMediaMock.mockResolvedValue({ ok: true, url, local_path: process.execPath, mime_type: 'image/png' });
@@ -4713,6 +4736,15 @@ describe('对话文件交接(cindy_handoff_files)', async () => {
     useStore();
     classifyLocalAttachmentPathMock.mockImplementation(realClassify);
     listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [handoffTool] })]);
+  });
+
+  it('does not copy or dispatch handoff files after lifecycle invalidation', async () => {
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'lifecycle_invalidated' });
+    const result = await makeDeps().callGhostTool({ ghostId: 'art', tool: 'run', args: {},
+      attachments: [csv('retired.csv', 'anonymous')] });
+    expect(result).toMatchObject({ ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await store.list('art')).toEqual([]);
   });
 
   it('gives a declaring tool a reference whose copy matches the original bytes', async () => {

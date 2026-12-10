@@ -11,6 +11,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, modelGroupQuotaKey } from '../resolver.js';
@@ -94,6 +95,9 @@ function deps(overrides: {
   pickedKey?: string | null;
   shared?: boolean;
   goal?: boolean;
+  readProviderGroupBinding?: Parameters<typeof computeModelGroupSwitchOffer>[0]['readProviderGroupBinding'];
+  localDeviceId?: Parameters<typeof computeModelGroupSwitchOffer>[0]['localDeviceId'];
+  readExhaustedProviderGroup?: Parameters<typeof computeModelGroupSwitchOffer>[0]['readExhaustedProviderGroup'];
 } = {}) {
   const pickedKey = overrides.pickedKey === undefined ? CURRENT : overrides.pickedKey;
   return {
@@ -103,6 +107,9 @@ function deps(overrides: {
     hasGoal: async () => overrides.goal === true,
     config: () => overrides.config ?? { routes: [route('order')] },
     candidateFacts: vi.fn(async (_route: ModelGroupRoute) => overrides.facts ?? FACTS),
+    ...(overrides.readProviderGroupBinding ? { readProviderGroupBinding: overrides.readProviderGroupBinding } : {}),
+    ...(overrides.localDeviceId ? { localDeviceId: overrides.localDeviceId } : {}),
+    ...(overrides.readExhaustedProviderGroup ? { readExhaustedProviderGroup: overrides.readExhaustedProviderGroup } : {}),
     now: () => NOW,
   };
 }
@@ -156,6 +163,106 @@ describe('computeModelGroupSwitchOffer', () => {
     });
     expect(auto?.agentDeviceId).toBe('share:friend');
     expect(auto?.accountId).toBeUndefined();
+  });
+
+  it('keeps a paused member of an exhausted remote provider group and unrelated own computers eligible in Smart Routing', async () => {
+    const groupRoute: ModelGroupRoute = {
+      id: 'r1', name: '主力编程', strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'macbook' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'share:friend' },
+      ],
+    };
+    const facts = [
+      fact('Mac mini', null),
+      fact('Mac Studio', used(10)),
+      fact('MacBook', used(20)),
+      fact('Friend', used(30)),
+    ];
+    const studioPausedDeps = deps({
+      config: { routes: [groupRoute] },
+      facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+      readExhaustedProviderGroup: async () => ({
+        ownerDeviceId: 'mini',
+        providerId: 'anthropic',
+        activeMemberKeys: new Set(['local']),
+        localDeviceId: 'laptop',
+      }),
+    });
+    expect(await computeModelGroupSwitchOffer(studioPausedDeps, 's1', undefined, { providerGroupExhausted: true }))
+      .toMatchObject({ providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' });
+    expect(await computeModelGroupSwitchOffer(studioPausedDeps, 's1', {
+      current: groupRoute.candidates[0],
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: vi.fn(),
+      providerGroupExhausted: true,
+    })).toMatchObject({ providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' });
+
+    const studioActiveDeps = deps({
+      config: { routes: [groupRoute] },
+      facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+      readExhaustedProviderGroup: async () => ({
+        ownerDeviceId: 'mini',
+        providerId: 'anthropic',
+        activeMemberKeys: new Set(['local', 'device:studio:anthropic']),
+        localDeviceId: 'laptop',
+      }),
+    });
+    expect(await computeModelGroupSwitchOffer(studioActiveDeps, 's1', {
+      current: groupRoute.candidates[0],
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: vi.fn(),
+      providerGroupExhausted: true,
+    })).toMatchObject({ providerId: 'anthropic', model: 'opus', agentDeviceId: 'macbook' });
+  });
+
+  it('detaches onto standalone target in Smart Routing when a delegated provider-group member becomes blocked', async () => {
+    const groupRoute: ModelGroupRoute = {
+      id: 'r1', name: '主力编程', strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' },
+      ],
+    };
+    const facts = [fact('Mac mini', used(100)), fact('Mac Studio', used(15))];
+    const d = deps({
+      config: { routes: [groupRoute] },
+      facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+      readProviderGroupBinding: () => ({
+        providerId: 'anthropic',
+        memberKey: 'device:studio:anthropic',
+        groupDeviceId: 'mini',
+      }),
+      localDeviceId: () => 'laptop',
+    });
+    const unavailable: string[] = [];
+    const offer = await computeModelGroupSwitchOffer(d, 's1', {
+      current: groupRoute.candidates[1],
+      visited: new Set(),
+      accountUnavailable: true,
+      providerGroupMemberBlocked: true,
+      recordUnavailable: (c) => unavailable.push(modelGroupCandidateKey(c)),
+    });
+    expect(offer).toMatchObject({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'opus',
+      agentDeviceId: 'studio',
+      fromLabel: 'M · Mac mini',
+      modelName: 'M',
+      sourceName: 'Mac Studio',
+    });
+    expect(unavailable).toEqual([modelGroupCandidateKey(groupRoute.candidates[0])]);
   });
 
   it('skips every candidate on an offline remote location in one hop without affecting local locations', async () => {
@@ -573,6 +680,7 @@ describe('model group session bindings', () => {
       },
     );
     await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => currentRow,
       readDeferredChoice: store.read,
       commitUnchangedDeferredChoice: async (id, commit) => {
@@ -926,6 +1034,7 @@ describe('model group session bindings', () => {
           }, id, current, turn),
         );
         const result = await runModelGroupBeforeSend({
+          commitRoutePick: () => {},
           applySameEngineRoute,
           performCrossSwitch: (params) => performSessionAgentSwitch(switchDeps, {
             ...params, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
@@ -959,6 +1068,75 @@ describe('model group session bindings', () => {
   );
 
   it.each([
+    { outcome: 'rebuilt', failure: null },
+    { outcome: 'unknown context', failure: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' },
+    { outcome: 'unsupported remote rebuild', failure: 'MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED' },
+  ] as const)('applies an unavailable same-engine route through unattended window selection ($outcome)', async ({ failure }) => {
+    const sessionId = 'presend-window-handoff';
+    const selection = { type: 'route', id: 'r1' } as const;
+    const from = { agentKind: 'pi', providerId: 'a', model: 'large' } as const;
+    const target = { agentKind: 'pi', providerId: 'b', model: 'small' } as const;
+    const row = {
+      ...from, agentDeviceId: null, source: 'desktop', sdkSessionId: 'large-native-session', contextTokens: 48_000,
+    };
+    bindModelGroupSession(sessionId, selection, modelGroupCandidateKey(from), NOW);
+    const evaluateTurnRouting = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>((id, current, turn) =>
+      evaluateModelGroupBeforeSend({
+        readBinding: readModelGroupSessionBinding,
+        config: () => ({ routes: [{ ...route('order'), candidates: [from, target] }] }),
+        candidateFacts: async () => [
+          { ...fact('A', null, false), contextWindow: 128_000 },
+          { ...fact('B', null), contextWindow: 24_000 },
+        ],
+        now: () => NOW,
+      }, id, current, turn),
+    );
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async (input) => {
+      if (failure) throw createIpcError(failure, 'The smaller window could not be prepared');
+      if (!input.applyingUnattendedSelection) return { contextWindowConfirmationRequired: 24_000 };
+      Object.assign(row, { model: input.model, providerId: input.providerId, sdkSessionId: null });
+      return { persistedRoute: true };
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const writeSwitchNote = vi.fn(async () => {});
+
+    const result = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
+      readSession: async () => ({ ...row }),
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch,
+      writeSwitchNote,
+    }, sessionId);
+
+    const decision = await evaluateTurnRouting.mock.results[0]?.value;
+    expect(decision).toMatchObject({
+      action: 'switch',
+      cause: 'preflight-unavailable',
+      target: { ...target, agentDeviceId: null },
+      crossEngine: false,
+      crossLocation: false,
+      requiresHandoffForWindow: true,
+    });
+    expect(decision).not.toHaveProperty('crossAccount');
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId, model: target.model, providerId: target.providerId, applyingUnattendedSelection: true,
+      routeChangeAttribution: { by: 'model-group', reason: 'preflight-unavailable' },
+    }));
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(result.switched).toBe(!failure);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(modelGroupCandidateKey(failure ? from : target));
+    if (failure) {
+      expect(row).toMatchObject({ ...from, sdkSessionId: 'large-native-session' });
+      expect(writeSwitchNote).not.toHaveBeenCalled();
+    } else {
+      expect(row).toMatchObject({ ...target, sdkSessionId: null });
+      expect(writeSwitchNote).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
     { readOnlyLocal: false, agentDeviceId: null },
     { readOnlyLocal: true, agentDeviceId: null },
     { readOnlyLocal: true, agentDeviceId: 'other-computer' },
@@ -987,6 +1165,7 @@ describe('model group session bindings', () => {
     const applySameEngineRoute = vi.fn(async () => ({}));
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const result = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ({ ...ROW, source: readOnlyLocal ? 'bot' : 'desktop', readOnlyLocal }),
       readDeferredChoice: store.read,
       resolveDeferredSelection: resolver.resolve,
@@ -1018,6 +1197,7 @@ describe('model group session bindings', () => {
       quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
     });
     const send = runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
       resolveDeferredSelection: request => resolver.resolve(request),
       applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
@@ -1056,6 +1236,7 @@ describe('model group session bindings', () => {
     });
     const applySameEngineRoute = vi.fn(async () => ({}));
     const send = () => runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
       resolveDeferredSelection: resolver.resolve, applySameEngineRoute,
       performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
@@ -1086,6 +1267,7 @@ describe('model group session bindings', () => {
     bindModelGroupSession(sessionId, selection, modelGroupCandidateKey({ ...CANDIDATES[0]!, accountId: 'first' }), 10);
     const bootstrapAccount = vi.fn();
     const result = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ROW,
       evaluateTurnRouting: async () => ({
         action: 'switch', selection, groupName: 'OpenAI', cause: 'preflight-unavailable',
@@ -1145,6 +1327,7 @@ describe('model group session bindings', () => {
     const pinLocalSource = vi.fn();
     const run = (sessionId: string, row: RunModelGroupBeforeSendSessionRow) =>
       runModelGroupBeforeSend({
+        commitRoutePick: () => {},
         runAsOwner: runOutsideDeviceLinkInvokeContext,
         readSession: async () => row,
         evaluateTurnRouting: (sid, current, turn) => evaluateModelGroupBeforeSend({
@@ -1191,6 +1374,7 @@ describe('model group session bindings', () => {
     const readBotProfileModelGroup = vi.fn(async () => ({ type: 'route' as const, id: 'r1' }));
     const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'current-optimal' as const }));
     const run = () => runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ({ source: 'bot', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
       readBotProfileModelGroup,
       evaluateTurnRouting,
@@ -1242,6 +1426,7 @@ describe('model group session bindings', () => {
     const performCrossSwitch = vi.fn(async () => ({ switched: false }));
 
     const applied = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ({ ...ROW, agentDeviceId: null }),
       evaluateTurnRouting: async () => ({
         action: 'switch', cause: 'cache-expired', crossEngine: false, crossLocation: false,
@@ -1252,12 +1437,102 @@ describe('model group session bindings', () => {
     }, sessionId);
 
     expect(applied.switched).toBe(switched);
+    expect(performCrossSwitch).not.toHaveBeenCalled();
     expect(order).toEqual(switched ? ['pin account', 'apply route', 'release group'] : ['pin account', 'apply route']);
     if (switched) {
       expect(releaseLocalProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, 'acct-b');
     } else {
       expect(releaseLocalProviderGroup).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    { outcome: 'applied', result: { effectiveProviderId: 'anthropic-sub' }, switched: true },
+    { outcome: 'deferred', result: { deferred: true }, switched: false },
+    { outcome: 'superseded', result: { superseded: true }, switched: false },
+    { outcome: 'persistence failed', result: null, switched: false },
+  ])('releases a foreign provider-group binding only after a successful same-engine remote switch ($outcome)', async ({ result, switched }) => {
+    const sessionId = 'remote-route-group-release';
+    const selection = { type: 'route', id: 'r1' } as const;
+    bindModelGroupSession(sessionId, selection, modelGroupCandidateKey({
+      agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio',
+    }), NOW);
+    const order: string[] = [];
+    const releaseForeignProviderGroup = vi.fn(async () => { order.push('release foreign group'); });
+    const applySameEngineRoute = vi.fn(async () => {
+      order.push('apply route');
+      expect(releaseForeignProviderGroup).not.toHaveBeenCalled();
+      if (!result) throw new Error('route persistence failed');
+      return result;
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: false }));
+
+    const applied = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop', agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio',
+      }),
+      evaluateTurnRouting: async () => ({
+        action: 'switch', cause: 'cache-expired', crossEngine: false, crossLocation: false,
+        selection, groupName: '主力', fromLabel: 'Studio', toLabel: 'Studio · Sub',
+        target: { agentKind: 'cc', providerId: 'anthropic-sub', model: 'opus', agentDeviceId: 'studio' },
+      }),
+      releaseForeignProviderGroup,
+      applySameEngineRoute,
+      performCrossSwitch,
+      commitRoutePick: () => {},
+    }, sessionId);
+
+    expect(applied.switched).toBe(switched);
+    expect(order).toEqual(switched ? ['apply route', 'release foreign group'] : ['apply route']);
+    if (switched) {
+      expect(releaseForeignProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, {
+        agentDeviceId: 'studio',
+        providerId: 'anthropic-sub',
+      });
+    } else {
+      expect(releaseForeignProviderGroup).not.toHaveBeenCalled();
+    }
+  });
+
+  it('releases a foreign provider-group binding when committing an unchanged deferred Smart Route choice on a remote device', async () => {
+    const sessionId = 'remote-deferred-unchanged-release';
+    const selection = { type: 'route', id: 'r1' } as const;
+    const raw = JSON.stringify({ kind: 'route', selection, options: {} });
+    const releaseForeignProviderGroup = vi.fn(async () => {});
+    const commitUnchangedDeferredChoice = vi.fn(async () => {});
+    const applied = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop', agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio',
+      }),
+      readDeferredChoice: async () => ({
+        raw,
+        revision: '1',
+        choice: { kind: 'route', selection, options: {} },
+      }),
+      resolveDeferredSelection: async () => ({
+        outcome: 'routed',
+        groupName: '主力',
+        modelName: 'M',
+        sourceName: 'Studio',
+        why: 'order',
+        quota: null,
+        route: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' },
+        trace: [],
+      }),
+      commitUnchangedDeferredChoice,
+      releaseForeignProviderGroup,
+      evaluateTurnRouting: vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const })),
+      applySameEngineRoute: vi.fn(async () => ({})),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: () => {},
+    }, sessionId);
+
+    expect(applied).toEqual({ switched: false });
+    expect(commitUnchangedDeferredChoice).toHaveBeenCalledOnce();
+    expect(releaseForeignProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, {
+      agentDeviceId: 'studio',
+      providerId: 'anthropic',
+    });
   });
 
   it('evaluates and switches bound model group before send on scheduled runs without model override', async () => {
@@ -1275,6 +1550,7 @@ describe('model group session bindings', () => {
     }));
     const applySameEngineRoute = vi.fn(async () => ({}));
     const switched = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ({ source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -1291,6 +1567,7 @@ describe('model group session bindings', () => {
 
     evaluateTurnRouting.mockClear();
     const skipped = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => null,
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -1307,6 +1584,7 @@ describe('model group session bindings', () => {
     const choiceRaw = JSON.stringify({ kind: 'route', selection: { type: 'route', id: 'r1' }, options: {} });
 
     const inherited = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ({
         source: 'desktop',
         agentKind: 'codex',
@@ -1362,6 +1640,7 @@ describe('model group session bindings', () => {
       trace: [],
     }));
     const explicit = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ({
         source: 'desktop',
         agentKind: 'codex',
@@ -1654,7 +1933,7 @@ describe('evaluateModelGroupBeforeSend', () => {
       expectCross: true,
     },
     {
-      name: 'same-engine route escalated to a bounded handoff',
+      name: 'same-engine route needs unattended window preparation',
       target: { agentKind: 'codex' as const, providerId: 'acct-b', model: 'gpt', agentDeviceId: null },
       expectCross: false,
       requiresWindowConfirmation: true,
@@ -1719,13 +1998,15 @@ describe('evaluateModelGroupBeforeSend', () => {
       permissionMode: 'default',
     };
 
-    const applySameEngineRoute = vi.fn(async () => example.requiresWindowConfirmation
-      ? { contextWindowConfirmationRequired: 100_000 }
-      : {});
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async (input) =>
+      example.requiresWindowConfirmation && !input.applyingUnattendedSelection
+        ? { contextWindowConfirmationRequired: 100_000 }
+        : {});
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const retireScheduledBaseline = vi.fn(async () => true);
 
     const scheduledResult = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => tempRow,
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -1736,6 +2017,7 @@ describe('evaluateModelGroupBeforeSend', () => {
     expect(retireScheduledBaseline).not.toHaveBeenCalled();
 
     const recovered = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => tempRow,
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -1744,9 +2026,9 @@ describe('evaluateModelGroupBeforeSend', () => {
     }, sid, { scheduled: false });
 
     expect(recovered.switched).toBe(true);
-    if (example.expectCross || example.requiresWindowConfirmation) {
+    if (example.expectCross) {
       expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
-        targetAgentKind: example.expectCross ? 'claude-code' : 'codex',
+        targetAgentKind: 'claude-code',
         providerId: example.target.providerId,
         model: example.target.model,
         agentDeviceId: null,
@@ -1760,6 +2042,7 @@ describe('evaluateModelGroupBeforeSend', () => {
       expect(applySameEngineRoute).not.toHaveBeenCalled();
     } else {
       expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+        applyingUnattendedSelection: true,
         providerId: example.target.providerId,
         model: example.target.model,
         effort: 'high',
@@ -1787,6 +2070,7 @@ describe('evaluateModelGroupBeforeSend', () => {
     });
     const retireScheduledBaseline = vi.fn(async () => true);
     const result = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ({
         source: 'desktop',
         agentKind: 'codex',

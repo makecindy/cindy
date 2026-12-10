@@ -17,11 +17,14 @@ import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { refreshLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
 import { cn } from '@/lib/utils';
 import type { Effort } from '@/lib/userPreferences.types';
-import type {
-  PluginModelPickerRequest,
-  PluginModelPickerPresentation,
-  PluginModelPickerRoute,
+import {
+  isDecisionModelPickerPresentation,
+  type PluginAgentModelPickerPresentation,
+  type PluginModelPickerRequest,
+  type PluginModelPickerPresentation,
+  type PluginModelPickerRoute,
 } from '../../shared/pluginModelPicker';
+import { PluginDecisionModelPickerPopover } from './PluginDecisionModelPicker';
 
 type MergedPickContext = { effort?: string; fastMode?: true | 'ultrafast' };
 
@@ -45,7 +48,7 @@ export function PluginModelPickerPopover({
   request,
   onAnswer,
 }: {
-  request: PluginModelPickerPresentation;
+  request: PluginAgentModelPickerPresentation;
   onAnswer(
     route: PluginModelPickerRoute | null,
     options?: { cleared?: true },
@@ -503,12 +506,20 @@ export function PluginModelPickerHost({
     const off = api.onModelPickerRequest?.((next) => {
       if (dismissed.current.has(next.requestId)) return;
       if (active.current) {
-        if (active.current.requestId !== next.requestId) {
-          const answer = next.remoteViewId
-            ? api.answerRemoteModelPicker(next.remoteViewId, next.requestId, null)
-            : api.resolveModelPicker(next.requestId, null);
-          void answer.catch(() => {});
+        if (active.current.requestId === next.requestId) {
+          if (
+            isDecisionModelPickerPresentation(active.current) &&
+            isDecisionModelPickerPresentation(next)
+          ) {
+            active.current = next;
+            setRequest(next);
+          }
+          return;
         }
+        const answer = next.remoteViewId
+          ? api.answerRemoteModelPicker(next.remoteViewId, next.requestId, null)
+          : api.resolveModelPicker(next.requestId, null);
+        void answer.catch(() => {});
         return;
       }
       active.current = next;
@@ -526,7 +537,27 @@ export function PluginModelPickerHost({
       dismiss?.();
     };
   }, []);
-  return request ? (
+  if (!request) return null;
+  if (isDecisionModelPickerPresentation(request)) {
+    return (
+      <PluginDecisionModelPickerPopover
+        key={request.requestId}
+        request={request}
+        onAnswer={(choice, options) =>
+          options?.cleared
+            ? window.electronAPI.ghosts.resolveModelPicker(request.requestId, null, {
+                cleared: true,
+              })
+            : choice === null
+              ? window.electronAPI.ghosts.resolveModelPicker(request.requestId, null)
+              : window.electronAPI.ghosts.resolveModelPicker(request.requestId, null, {
+                  decisionChoice: choice,
+                })
+        }
+      />
+    );
+  }
+  return (
     <PluginModelPickerPresentationView
       key={request.requestId}
       request={request}
@@ -543,7 +574,7 @@ export function PluginModelPickerHost({
             : window.electronAPI.ghosts.resolveModelPicker(request.requestId, route)
       }
     />
-  ) : null;
+  );
 }
 
 function PluginModelPickerPresentationView(

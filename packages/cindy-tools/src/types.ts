@@ -297,8 +297,10 @@ export type CindyMediaToolRequest =
 export interface CindyEvaluateToolRequest {
   action: 'list_models' | 'decisions' | 'rerank';
   api?: 'decisions' | 'rerank';
+  include_remote?: boolean;
   model_id?: string;
   provider_id?: string;
+  agent_device_id?: string;
   questions?: Record<string, unknown>;
   state?: unknown;
   query?: string;

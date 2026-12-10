@@ -90,7 +90,7 @@ const compiledCloseContext = transpileModule(`return ({${REGISTER_SOURCE.slice(c
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
 function createSessionCloseContextHarness<S>(bindings: Record<string, unknown>):
-  (session: S) => { closeReason: string; preserveAutoResumeIntent: boolean } {
+  (session: S) => { closeReason: string; preserveAutoResumeIntent: boolean; holdTurnEndForAutoResume: boolean } {
   return new Function(...Object.keys(bindings), compiledCloseContext)(...Object.values(bindings));
 }
 
@@ -214,6 +214,7 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
       shouldPreserveRuntimeRebuildAutoResume: () => false,
       shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
       shouldPreservePreSendAutoResume: () => false,
+      shouldPreservePreSendInMemoryAutoResume: () => false,
       shouldPreserveContinuationOnlyAutoResume: (session: FakeSession) => shouldPreserveWaitingContinuationOnlyAutoResume({
         closeReason: session.closeReason,
         leasedAttemptToken: undefined,
@@ -760,6 +761,13 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
             isPreSendAutoResumeRebuild: preSendRebuildActive,
             hasInFlightPreSendAutoResume: coordinator.hasInFlightPreSendAutoResume(session.id),
           }),
+        shouldPreservePreSendInMemoryAutoResume: (session: FakeSession, reason: string) =>
+          shouldPreservePreSendAutoResumeRebuild({
+            closeReason: reason,
+            isRehydrateCloseSuppressed: suppression.isSuppressed(session.id),
+            isPreSendAutoResumeRebuild: preSendRebuildActive,
+            hasInFlightPreSendAutoResume: coordinator.hasInFlightPreSendInMemoryAutoResume(session.id),
+          }),
         shouldPreserveContinuationOnlyAutoResume: () => false,
       }),
       cleanupClosedSession: (session, context) => {
@@ -1061,6 +1069,7 @@ describe('runtime self-close preserves active provider-group switch hold', () =>
       shouldPreserveRuntimeRebuildAutoResume: () => false,
       shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
       shouldPreservePreSendAutoResume: () => false,
+      shouldPreservePreSendInMemoryAutoResume: () => false,
       shouldPreserveContinuationOnlyAutoResume: () => false,
     });
 
@@ -1078,7 +1087,11 @@ describe('runtime self-close preserves active provider-group switch hold', () =>
       wasClosedByRuntime: () => false,
     };
 
-    expect(capture(runtimeClosed).preserveAutoResumeIntent).toBe(true);
-    expect(capture(explicitClosed).preserveAutoResumeIntent).toBe(false);
+    const runtimeContext = capture(runtimeClosed);
+    const explicitContext = capture(explicitClosed);
+    expect(runtimeContext.preserveAutoResumeIntent).toBe(true);
+    expect(runtimeContext.holdTurnEndForAutoResume).toBe(true);
+    expect(explicitContext.preserveAutoResumeIntent).toBe(false);
+    expect(explicitContext.holdTurnEndForAutoResume).toBe(false);
   });
 });

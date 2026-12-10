@@ -38,7 +38,7 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 | `protocol` | 目前只有 `acp` 生效;其它值保留但不生效,也不出现在安装确认里 |
 | `entry` | `node.entries` 里的一项 |
 | `locales` | 可选,按语言给 `name` / `description`;找不到时用同语言其它地区,再回到默认文案 |
-| `hostModelRouting` | 可选,声明该 Harness 支持接入 Cindy 宿主侧模型路由与账号池(`{ protocols: ("openai-responses" \| "openai-chat" \| "anthropic-messages")[], providers?: string[] }`) |
+| `hostModelRouting` | 可选,声明该 Harness 支持接入 Cindy 宿主侧模型路由与账号池(`{ protocols: ("openai-responses" \| "openai-chat" \| "anthropic-messages" \| "google-generative-ai")[], providers?: string[] }`) |
 | `byokModelRelay` | 可选，仅申请企业 BYOK 使用授权；需要配合 `hostModelRouting`（静态声明或运行时上报均可）。 |
 
 同时支持宿主路由与自有账号或独立模型的引擎，在同一条目另外声明 `"standaloneProvider": true`，让尚未发布运行状态的引擎也保留「模型供应商」入口。运行时仍应上报自己的账号或模型。宿主只在收到 `available: true` 后启用静态路由。
@@ -71,16 +71,24 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 }
 ```
 
-- `protocols`（必填，非空数组）：该 Harness 能说哪些上游模型协议，取值为 `openai-responses`、`openai-chat`、`anthropic-messages`。
+- `protocols`（必填，非空数组）：该 Harness 能说哪些上游模型协议，取值为 `openai-responses`、`openai-chat`、`anthropic-messages`、`google-generative-ai`。
 - `providers`（可选）：省略时按协议匹配所有合格供应商。填写时必须是非空数组，条目按并集匹配：普通供应商 ID 精确匹配，`xai` 也匹配 xAI 订阅账号池，从支持本类别的版本起，`byok` 是保留类别，只匹配[符合条件的企业 BYOK 模型](#4643-企业-byok-模型附加授权)，不再按精确 ID 匹配同名个人供应商。例如 `["byok", "xai"]` 允许这两类；不能把组织目录中的 `byok-<UUID>` 当作 slug 逐个列出。
 - **UI 呈现**：不单独上报 `models`（且无自有 `accounts`）的纯宿主路由 Harness 不会出现在「设置 → 模型供应商」、「添加供应商 → 官方模型插件」或模型选择器左栏，只在「设置 → 插件」中管理，并在匹配模型行的「执行引擎（Harness）」选择器里作为可选项呈现。在 `ghost.json` 的 `harnesses[]` 中静态声明 `hostModelRouting` 后，即使外部 CLI 尚未安装（`available: false`），宿主也会将其识别为纯 Harness 而不列入模型供应商。
 - **单会话环回代理与注入环境变量**：当任务选择 `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` 时，Cindy 在主进程按会话启动一个仅监听 `127.0.0.1:0`、带本会话可重复使用的随机口令的模型代理，并把以下环境变量注入入口进程：
-  - `CINDY_HOST_MODEL_PROXY_URL`：代理 base URL（带 `/v1` 前缀，如 `http://127.0.0.1:54321/v1`）
-  - `CINDY_HOST_MODEL_PROXY_TOKEN`：本次会话可重复使用的口令，可通过 `Authorization: Bearer …` 或 `x-api-key` 每次提交。
+  - `CINDY_HOST_MODEL_PROXY_URL`：代理 base URL（OpenAI / Anthropic 协议带 `/v1` 前缀，如 `http://127.0.0.1:54321/v1`；`google-generative-ai` 不带 `/v1`，如 `http://127.0.0.1:54321`）
+  - `CINDY_HOST_MODEL_PROXY_TOKEN`：本次会话可重复使用的口令，可通过 `Authorization: Bearer …`、`x-api-key` 或 `x-goog-api-key` 每次提交。
   - `CINDY_HOST_MODEL_PROTOCOL`：协商好的协议（如 `openai-responses`）
   - `CINDY_HOST_MODEL_ID`：上游 wire 模型 ID
   - `CINDY_HOST_MODEL_CONTEXT_WINDOW`、`CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`：可选，分别是已确认的上下文窗口和最大输出，十进制 token 数。没有已确认值时不设置，不要猜测。
-- **安全边界**：真实 OAuth token 与 API Key 永不离开 Cindy 主进程；代理严格把请求体 `model` 钉死到本会话授权的单个模型，并仅放行对应协议的推理路径；会话结束、取消、切换模型或切换 Cindy 账号时立即吊销 token 并关闭代理。入口只需把外部 CLI 指向 `CINDY_HOST_MODEL_PROXY_URL` 并使用 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 API Key 即可。
+- **安全边界**：真实 OAuth token 与 API Key 留在 Cindy 主进程。代理仅允许当前会话授权的模型和协议。会话结束、取消、切换模型或切换 Cindy 账号时立即吊销 token 并关闭代理。入口可把外部 CLI 指向 `CINDY_HOST_MODEL_PROXY_URL` 并使用 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为临时凭证。
+- Gemini API 使用 `x-goog-api-key`。请求路径为 `/v1beta/models/<CINDY_HOST_MODEL_ID>:generateContent` 或 `:streamGenerateContent`，流式响应采用 SSE。主机将出站路径中的模型固定为当次授权模型，正文沿用 Gemini 格式。`GET /v1beta/models` 仅列出当次授权的模型。
+- `CINDY_HOST_MODEL_PROFILE_DIR`：Desktop 的 Gemini 代理同时提供此绝对目录。按 Cindy 数据所有者和插件引擎隔离，用于保存外部 CLI 的会话状态以便重启续接。代理口令只在本次进程使用，勿写入此目录。
+
+### 模型请求插件的授权
+
+本机 ACP 宿主模型代理的 `payload` 路由使用 `agentKind: "acp"`，并带有 `harnessId`（引擎的完整注册键）。请求仍只发送到本次会话获准的模型。企业 BYOK 转发沿用其单独的授权入口。
+
+伙伴设置提供「主对话插件」和「委派任务插件」两个独立的授权范围。委派授权只适用于该伙伴发起、由 Cindy 登记的本机委派任务。宿主按实际任务查验来源，每次投递和应用改写时重验授权。旧的主对话授权不会开启委派任务授权。
 
 ### 安装确认
 
@@ -306,6 +314,8 @@ worker 只返回账号可显示的快照，例如：
 时间使用 Unix 毫秒，额度填剩余百分比（0–100），余额填币种及十进制字符串。只返回有依据的字段：
 可单独提供窗口或余额，也可两者都提供。标签应能区分套餐、模型组和周期。账号用量按需读取，
 请把凭据留在 worker，避免把快照写入引擎列表。任务本身的上下文占用继续由 ACP `usage_update` 上报。
+
+支持分阶段读取的宿主会在 JSON-RPC 请求顶层提供 `cindy.usagePreview: true`。若已读到余量、仍在补全模型范围，worker 可先发一次 `cindy/harness-usage-preview` 通知，其 `params` 为 `{ requestId, usage }`，`requestId` 必须原样使用本次请求的 id。随后照常返回完整快照，两者使用同一读数时间。设置页可先显示预览，调度使用完整答复。读取余量超时可用 JSON-RPC 错误的 `data.reason: "usage-timeout"` 表示；用户重试时，宿主可附 `cindy.retryTimedOutUsage: true`。未提供 `usagePreview` 的宿主继续使用原有的单次答复。
 
 ### 上报单次模型请求输出（生成速度更准确，可选）
 
