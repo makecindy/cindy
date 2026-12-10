@@ -273,7 +273,9 @@ void mountPage({
       command: async ({ providerId }: { providerId: string }) => {
         calls.accountReads.push(providerId);
         if (ctx.data.exhausted && providerId === exhaustedProvider) return { providerId, kind: ctx.data.codex ? 'openai' : 'anthropic', strategy: 'weighted', configured: true, accounts: [
-          account('spent', 'week@example.com', ctx.data.codex ? codexUsage(20, 100) : claudeUsage(20, 100), { status: 'limited' }),
+          account('spent', 'week@example.com', ctx.data.codex
+            ? { codex: { ...codexUsage(20, 100).codex, credits: ctx.data.credits ? { hasCredits: true, unlimited: false, balance: '33804.31' } : null } }
+            : claudeUsage(20, 100), { status: 'limited' }),
           account('ready', 'daily@example.com', ctx.data.codex ? codexUsage(10, 30) : claudeUsage(10, 30)),
         ] };
         if (ctx.data.sourceStatus && providerId === 'openai') return {

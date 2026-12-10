@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins de la conversation principale",
+    "companionDelegationPayloadTitle": "Plugins des tâches déléguées",
+    "companionDelegationPayloadDescription": "Autorisez les plugins sélectionnés à lire et à optimiser les requêtes au modèle dans les tâches déléguées par cet ami.",
     "companionPayloadDescription": "Avec une connexion à un modèle prise en charge sur cet ordinateur, autorisez les plugins sélectionnés à lire et à modifier le contenu des requêtes au modèle pour la conversation principale de cet ami.",
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",
@@ -27478,6 +27480,7 @@
       "invalidKey": "Clé API invalide",
       "temporarilyUnavailable": "Temporairement indisponible",
       "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
+      "quotaResetOn": "Quota épuisé, réinitialisation le {{time}}",
       "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
       "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
       "sources": "Sources utilisables",
@@ -27566,7 +27569,9 @@
         "paygNote": "Facturation à l’usage, pas de quota d’abonnement",
         "unreadable": "Quota illisible",
         "off": "Non utilisé",
-        "memberNote": "{{name}} : {{note}}"
+        "memberNote": "{{name}} : {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} crédits",
+        "creditsUnlimited": "{{left}}% · crédits illimités"
       },
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",
