@@ -7,6 +7,7 @@ import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } fro
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { toast } from '@/lib/toast';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -482,12 +483,13 @@ describe('CreateWorkerPopover', () => {
   it.each([
     'background', 'first rejected', 'capacity', 'state unavailable',
     'uncertain ended here', 'uncertain ended elsewhere', 'uncertain still active', 'uncertain lookup failed',
-    'uncertain wrong team', 'uncertain wrong Lead', 'uncertain first member',
+    'uncertain wrong team', 'uncertain wrong Lead', 'uncertain stopped on another device',
+    'uncertain first member', 'uncertain first member ended here',
   ] as const)('keeps the team draft across modes and handles the real queue (%s)', async scenario => {
     let workers: { id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }[] = [];
     let blockBeforeWrite = false;
     const uncertain = scenario.startsWith('uncertain');
-    const firstUncertain = scenario === 'uncertain first member';
+    const firstUncertain = scenario === 'uncertain first member' || scenario === 'uncertain first member ended here';
     const firstWrite = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
     const add = (label: string) => {
@@ -502,7 +504,10 @@ describe('CreateWorkerPopover', () => {
       if (scenario === 'first rejected' && enableOrca.mock.calls.length === 1) {
         throw new Error('[WORKER_LIMIT_HARD_EXCEEDED] Member limit reached');
       }
-      if (firstUncertain) throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
+      if (firstUncertain) {
+        add(label);
+        throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
+      }
       return add(label);
     });
     const createWorker = vi.fn(async ({ label }: { label: string }) => {
@@ -517,9 +522,12 @@ describe('CreateWorkerPopover', () => {
         status: scenario === 'uncertain still active' ? 'active' : 'completed',
       };
     });
+    const disableOrca = vi.fn(async () => { workers = []; return { ok: true }; });
+    const invokeRemote = vi.fn(async () => ({ ok: true }));
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       workerPrefsOwnerScopeKey,
-      maker: { enableOrca, disableOrca: async () => { workers = []; }, listAvailableAgents: async () => ['codex'] },
+      maker: { enableOrca, disableOrca, listAvailableAgents: async () => ['codex'] },
+      deviceLink: { invoke: invokeRemote },
       localDb: { sessions: { list: async () => [] }, orcaWorkflows: {
         getCollaborationSettings: async () => {
           if (blockBeforeWrite && scenario === 'state unavailable') throw new Error('Settings unavailable');
@@ -621,9 +629,27 @@ describe('CreateWorkerPopover', () => {
       await screen.findByRole('button', { name: 'orca.teamProgress.done' });
       expect(screen.queryByRole('button', { name: 'orca.teamProgress.edit' })).toBeNull();
       expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
-      const endedHere = scenario === 'uncertain ended here';
+      const endedHere = scenario === 'uncertain ended here' || scenario === 'uncertain first member ended here';
       const endedElsewhere = scenario === 'uncertain ended elsewhere';
-      if (endedHere) await act(async () => { expect(await stopFromOtherView()).toBe(true); });
+      const stoppedOnAnotherDevice = scenario === 'uncertain stopped on another device';
+      if (endedHere) {
+        expect(workers).toHaveLength(1);
+        await act(async () => { expect(await stopFromOtherView()).toBe(true); });
+        expect(disableOrca).toHaveBeenCalledExactlyOnceWith('lead');
+        expect(workers).toHaveLength(0);
+      } else if (stoppedOnAnotherDevice) {
+        onTestFinished(() => {
+          remoteProjectsStore.__resetPinnedOriginsForTest();
+          __resetStickySessionOriginForTest();
+        });
+        await act(async () => {
+          remoteProjectsStore.pinSessionOrigin('other-device', 'lead');
+          expect(await stopFromOtherView()).toBe(true);
+        });
+        expect(invokeRemote).toHaveBeenCalledExactlyOnceWith('other-device', 'maker:session:disable-orca', ['lead']);
+        expect(disableOrca).not.toHaveBeenCalled();
+        expect(workers).toHaveLength(1);
+      }
       if (endedElsewhere) workers = [];
       await user.keyboard('{Escape}');
       expect(screen.queryByRole('dialog')).toBeNull();
@@ -631,7 +657,8 @@ describe('CreateWorkerPopover', () => {
       await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
       await user.click(screen.getByRole('button', { name: 'orca.teamProgress.done' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      if (endedHere || firstUncertain) expect(getByWorkerSession).not.toHaveBeenCalled();
+      const readsOriginalTeam = !endedHere && !firstUncertain && !stoppedOnAnotherDevice;
+      if (!readsOriginalTeam) expect(getByWorkerSession).not.toHaveBeenCalled();
       else expect(getByWorkerSession).toHaveBeenCalledExactlyOnceWith('session-developer');
 
       await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
@@ -645,7 +672,7 @@ describe('CreateWorkerPopover', () => {
       expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
       expect(enableOrca).toHaveBeenCalledTimes(1);
       expect(createWorker).toHaveBeenCalledTimes(firstUncertain ? 0 : 1);
-      expect(getByWorkerSession).toHaveBeenCalledTimes(endedHere || firstUncertain ? 0 : 1);
+      expect(getByWorkerSession).toHaveBeenCalledTimes(readsOriginalTeam ? 1 : 0);
       return;
     }
     workers = [];

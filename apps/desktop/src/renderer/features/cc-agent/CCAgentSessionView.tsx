@@ -3495,17 +3495,28 @@ function CCAgentSessionContent({
     setCollabWorker(normalizedKind === 'cc' ? 'cc' : 'codex');
   }, [collabProjectionLeadId, collabWorkerProjection.workers]);
 
-  const prevCollabEnabledRef = useRef<CollabEnabledBaseline | null>(null);
+  const prevCollabEnabledRef = useRef<(CollabEnabledBaseline & {
+    deviceId: string | undefined;
+    ownerId: string | null;
+    ownerGeneration: number;
+  }) | null>(null);
   const knownCollabEnabled = session?.id === collabSessionId ? collabEnabled : null;
   useEffect(() => {
+    const previous = prevCollabEnabledRef.current;
     const { baseline, edge } = nextCollabEnabledEdge(
-      prevCollabEnabledRef.current,
+      previous,
       collabSessionId,
       knownCollabEnabled,
     );
-    prevCollabEnabledRef.current = baseline;
+    prevCollabEnabledRef.current = baseline === previous ? previous : baseline && {
+      ...baseline, deviceId: remoteDeviceId, ownerId: dataOwnerId, ownerGeneration: dataOwnerGeneration,
+    };
     if (!edge || !collabSessionId) return;
-    if (edge === 'disabled') orcaTeamEnableRuns.confirmTeamEnd(collabSessionId);
+    if (edge === 'disabled' && previous?.deviceId === remoteDeviceId
+      && previous?.ownerId === dataOwnerId && previous?.ownerGeneration === dataOwnerGeneration
+      && isDataOwnerGenerationCurrent({ dataOwnerId, generation: dataOwnerGeneration })) {
+      orcaTeamEnableRuns.confirmTeamEnd(collabSessionId, remoteDeviceId);
+    }
     if (isCompactRail) return;
 
     if (edge === 'enabled') {
@@ -3523,7 +3534,7 @@ function CCAgentSessionContent({
         navigate(`/cc-agent/${collabSessionId}`, { replace: true });
       }
     }
-  }, [collabSessionId, isCompactRail, isOrcaMode, knownCollabEnabled, navigate, ownsWindowRoute]);
+  }, [collabSessionId, dataOwnerGeneration, dataOwnerId, isCompactRail, isOrcaMode, knownCollabEnabled, navigate, ownsWindowRoute, remoteDeviceId]);
 
   const { requestStop: requestStopCollab } = useStopOrcaCollab({
     leadSessionId: collabSessionId,

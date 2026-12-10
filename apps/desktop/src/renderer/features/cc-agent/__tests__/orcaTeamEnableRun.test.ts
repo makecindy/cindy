@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import type { OrcaActiveTeamCreationState } from '../orcaMemberCreationQueue';
-import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import { isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import type { CreateWorkerForm } from '../workerFormDraft';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
 
@@ -133,4 +133,34 @@ describe('Orca team enable progress', () => {
       }
     },
   );
+
+  it.each([
+    { scope: 'actual Lead', lead: 'actual', endedLead: 'actual', device: undefined, released: true },
+    { scope: 'another device', lead: 'actual', endedLead: 'actual', device: 'other-device', released: false },
+    { scope: 'companion source', lead: 'actual', endedLead: 'source', device: undefined, released: false },
+    { scope: 'missing Lead in receipt', lead: null, endedLead: 'actual', device: undefined, released: false },
+  ])('checks an early companion team end against a lost first receipt ($scope)', async ({ lead, endedLead, device, released }) => {
+    const createWorker = hostCreation();
+    const firstWrite = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+    const enableFirst = vi.fn(() => { firstWrite.resolve(); return receipt.promise; });
+    const run = orcaTeamEnableRuns.start({
+      leadSessionId: 'source', members, enableFirst, append: requestCreateOrcaMember,
+      readActiveTeamState: async () => noTeam,
+      readRoster: async () => noTeam,
+    }, draft, vi.fn(), { createsCompanionLead: true })!;
+    const finishing = run.queue.start();
+    await firstWrite.promise;
+    orcaTeamEnableRuns.captureTeamEnd(endedLead, device)();
+    receipt.resolve({ status: 'uncertain', leadSessionId: lead, error: { code: 'OTHER', cause: new Error('Lost reply') } });
+    await finishing;
+
+    expect(isTeamEnableRunBlocking(run)).toBe(true);
+    await orcaTeamEnableRuns.complete(run);
+    expect(isTeamEnableRunBlocking(run)).toBe(!released);
+    expect(orcaTeamEnableRuns.getSnapshot().runs).toContain(run);
+    expect(run.queue.getSnapshot().members[0].progress).toMatchObject({ status: 'uncertain', leadSessionId: lead });
+    expect(enableFirst).toHaveBeenCalledOnce();
+    expect(createWorker).not.toHaveBeenCalled();
+  });
 });

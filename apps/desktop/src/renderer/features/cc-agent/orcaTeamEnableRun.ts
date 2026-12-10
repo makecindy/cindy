@@ -1,4 +1,5 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { createOrcaMemberCreationQueue, type OrcaMemberCreationQueueInput } from './orcaMemberCreationQueue';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import type { CreateWorkerForm } from './workerFormDraft';
@@ -6,6 +7,12 @@ import type { WorkerTeamDraft } from './workerTeamDraft';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 type EnableTeamInput = Extract<OrcaMemberCreationQueueInput, { enableFirst: unknown }>;
+
+type TeamEndEvent = {
+  leadSessionId: string;
+  deviceId: string | undefined;
+  owner: ReturnType<typeof getDataOwnerGeneration>;
+};
 
 interface TeamEnableRun {
   readonly sourceSessionId: string;
@@ -21,7 +28,8 @@ const runState = new Map<TeamEnableRun, {
   backgrounded: boolean;
   teamEnded: boolean;
   released: boolean;
-  noteTeamEnd: (leadSessionId: string) => void;
+  noteTeamEnd: (event: TeamEndEvent) => void;
+  deviceId: string | undefined;
 }>();
 
 function publish(next: typeof snapshot) {
@@ -65,6 +73,15 @@ function dismissRun(run: TeamEnableRun) {
   else removeRun(run);
 }
 
+function captureTeamEnd(leadSessionId: string, deviceId?: string) {
+  const event = { leadSessionId, deviceId, owner: getDataOwnerGeneration() };
+  const runs = snapshot.runs;
+  return () => {
+    if (!isDataOwnerGenerationCurrent(event.owner)) return;
+    for (const run of runs) runState.get(run)?.noteTeamEnd(event);
+  };
+}
+
 export const orcaTeamEnableRuns = {
   subscribe(listener: () => void) {
     listeners.add(listener);
@@ -85,6 +102,7 @@ export const orcaTeamEnableRuns = {
       previous.queue.stop('team-changed');
     }
     const owner = getDataOwnerGeneration();
+    const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
     const queue = createOrcaMemberCreationQueue(input);
     const run = { sourceSessionId: input.leadSessionId, members: input.members, queue, draft };
     let observed = queue.getSnapshot();
@@ -96,18 +114,22 @@ export const orcaTeamEnableRuns = {
       teamEnded: false,
       released: false,
       noteTeamEnd,
+      deviceId,
     };
     function stopEndedTeam() {
       state.teamEnded = true;
       queue.stop('team-changed');
     }
-    function noteTeamEnd(leadSessionId: string) {
+    function noteTeamEnd(event: TeamEndEvent) {
+      const { leadSessionId } = event;
+      if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId
+        || (createsCompanionLead && leadSessionId === input.leadSessionId)) return;
       const first = queue.getSnapshot().members[0]?.progress;
-      if (first?.status === 'created' && first.leadSessionId === leadSessionId) {
+      if ((first?.status === 'created' || first?.status === 'uncertain') && first.leadSessionId === leadSessionId) {
         stopEndedTeam();
       } else if (first?.status === 'creating') {
         if (createsCompanionLead) {
-          if (leadSessionId !== input.leadSessionId) earlyCompanionTeamEnds.add(leadSessionId);
+          earlyCompanionTeamEnds.add(leadSessionId);
         } else if (leadSessionId === input.leadSessionId) {
           stopEndedTeam();
         }
@@ -119,7 +141,8 @@ export const orcaTeamEnableRuns = {
       const changed = current.leadSessionId !== observed.leadSessionId || current.status !== observed.status;
       observed = current;
       const first = current.members[0]?.progress;
-      if (first?.status === 'created' && earlyCompanionTeamEnds.delete(first.leadSessionId)) stopEndedTeam();
+      if ((first?.status === 'created' || first?.status === 'uncertain') && first.leadSessionId
+        && earlyCompanionTeamEnds.delete(first.leadSessionId)) stopEndedTeam();
       if (changed) publish({ ...snapshot });
       if (notifiedFirstCreated || first?.status !== 'created' || current.leadSessionId !== first.leadSessionId) return;
       notifiedFirstCreated = true;
@@ -144,7 +167,7 @@ export const orcaTeamEnableRuns = {
     if (!state) return;
     const { queue } = run;
     if (queue.getSnapshot().status === 'finished' && isTeamEnableRunBlocking(run)) {
-      const ended = state.teamEnded || await queue.confirmTeamEnded();
+      const ended = state.teamEnded || await queue.confirmTeamEnded(state.deviceId ?? null);
       if (runState.get(run) !== state) return;
       if (ended || state.teamEnded) {
         queue.stop('team-changed');
@@ -156,16 +179,9 @@ export const orcaTeamEnableRuns = {
     }
     dismissRun(run);
   },
-  captureTeamEnd(leadSessionId: string) {
-    const runs = snapshot.runs;
-    return () => {
-      for (const run of runs) runState.get(run)?.noteTeamEnd(leadSessionId);
-    };
-  },
-  confirmTeamEnd(leadSessionId: string) {
-    for (const run of snapshot.runs) {
-      runState.get(run)?.noteTeamEnd(leadSessionId);
-    }
+  captureTeamEnd,
+  confirmTeamEnd(leadSessionId: string, deviceId?: string) {
+    captureTeamEnd(leadSessionId, deviceId)();
   },
 };
 

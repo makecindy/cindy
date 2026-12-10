@@ -479,11 +479,11 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     },
     stop,
     reconcileUncertain,
-    async confirmTeamEnded() {
+    async confirmTeamEnded(expectedDeviceId: string | null) {
       const first = snapshot.members[0]?.progress;
       if (!isDataOwnerGenerationCurrent(owner) || !teamId || first?.status !== 'created'
         || snapshot.leadSessionId !== first.leadSessionId) return false;
-      return isOrcaCreationTeamEnded(first.leadSessionId, first.workerSessionId, teamId, leadDeviceId ?? null);
+      return isOrcaCreationTeamEnded(first.leadSessionId, first.workerSessionId, teamId, expectedDeviceId);
     },
   };
 }
