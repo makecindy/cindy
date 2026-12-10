@@ -1,5 +1,5 @@
 import { supportsOrcaMemberWrites, isOrcaMemberWrite } from './orcaWorkerRoles.js';
-import { waitForViewPackagePressure } from './viewPackageTransfer.js';
+import { assertViewPackageActive, waitForViewPackagePressure } from './viewPackageTransfer.js';
 import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
@@ -1772,7 +1772,7 @@ export class DeviceLinkClient {
       skipScheduledModelRetry?: true;
       allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
-    options?.cancelBeforeWrite?.throwIfAborted();
+    assertViewPackageActive(options?.cancelBeforeWrite);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
     }
@@ -1807,7 +1807,7 @@ export class DeviceLinkClient {
         await hooks.checkBeforeSendAsync();
         hooks.checkBeforeSend();
       }
-      options?.cancelBeforeWrite?.throwIfAborted();
+      assertViewPackageActive(options?.cancelBeforeWrite);
       if (isOrcaMemberWrite(wirePayload.channel) && !this.getPeerTransport(dst).supportsOrcaMemberWrite)
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: '[UNSUPPORTED_CAPABILITY] Update the target to edit team members' } };
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {

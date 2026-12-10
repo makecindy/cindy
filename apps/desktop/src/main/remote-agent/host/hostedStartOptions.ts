@@ -63,6 +63,7 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
     writableDirs: [...(input.writableDirs ?? workspace.writableDirs)],
     deviceHosted: {
       ...workspace,
+      ...(options.acpSkillsAllowed === true ? { acpSkillsAllowed: true } : {}),
       workingDir: input.virtualWorkspace ? input.shadowDir : workspace.workingDir,
       pathPlatform: input.virtualWorkspace ? process.platform : workspace.platform,
       extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],

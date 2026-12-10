@@ -138,13 +138,13 @@ describe('Chat Server membership notices', () => {
     });
   });
 
-  it('reads a persisted join into the main timeline and sidebar using its name snapshot', async () => {
+  it('reads a persisted join into the main timeline without putting it in the sidebar', async () => {
     const result = await service.getGroup(roomId);
     expect(result.ok && result.group.messages).toEqual([expect.objectContaining({
       id: joined().id, sequence: 12, kind: 'notice', authorKind: 'system', noticeCode: 'member-joined',
       authorName: 'Taylor', authorBotId: null, isSelf: false, threadRootId: null, planId: null,
     })]);
-    expect(result.ok && result.group.lastMessage).toMatchObject({ authorKind: 'system', authorName: 'Taylor', noticeCode: 'member-joined' });
+    expect(result.ok && result.group.lastMessage).toBeNull();
     expect(result.ok && result.group.round.canContinue).toBe(false);
     expect(result.ok && result.group.lastReplyAt).toBe(0);
   });
@@ -157,24 +157,43 @@ describe('Chat Server membership notices', () => {
     expect(result.ok && result.group.lastReplyAt).toBe(Date.parse(replyAt));
   });
 
-  it('quotes the newest main-chat message for the sidebar, never a newer topic reply or a deleted message, in any array order', async () => {
+  it('quotes the newest main-chat message for the sidebar, never a join notice, topic reply or deleted message, in any array order', async () => {
+    const spoken = { ...joined(), id: '40000000-0000-4000-8000-000000000009', seq: '11',
+      origin: 'user', threadRootId: null, createdAt: '2026-10-08T00:00:00Z',
+      content: [{ type: 'text', text: 'Main chat speech' }] } as unknown as ReturnType<typeof joined>;
     const topic = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993',
-      origin: 'user', threadRootId: joined().id, createdAt: '2026-10-09T00:00:00Z',
+      origin: 'user', threadRootId: spoken.id, createdAt: '2026-10-09T00:00:00Z',
       content: [{ type: 'text', text: 'Latest topic reply' }] } as unknown as ReturnType<typeof joined>;
-    messages = [joined(), { ...joined(), seq: '9007199254740994', deleted: true }, topic];
+    messages = [joined(), spoken, { ...spoken, seq: '9007199254740994', deleted: true }, topic];
     const result = await service.getGroup(roomId);
-    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
+    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: spoken.id, threadRootId: null, preview: 'Main chat speech' });
   });
 
-  it('quotes the main-chat page when a busy topic has filled the snapshot window', async () => {
+  it('finds the last spoken message behind a full page of joins in the sidebar and open group', async () => {
+    const spoken = { ...joined(), id: '40000000-0000-4000-8000-000000000009', seq: '11',
+      origin: 'user', threadRootId: null, createdAt: '2026-10-08T00:00:00Z',
+      content: [{ type: 'text', text: 'Earlier main chat' }] } as unknown as ReturnType<typeof joined>;
     const reply = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993', origin: 'user',
-      threadRootId: joined().id, createdAt: '2026-10-09T00:00:00Z', content: [{ type: 'text', text: 'Busy topic reply' }] } as unknown as ReturnType<typeof joined>;
-    messages = [reply];
+      threadRootId: spoken.id, createdAt: '2026-10-09T00:00:00Z', content: [{ type: 'text', text: 'Busy topic reply' }] } as unknown as ReturnType<typeof joined>;
+    const joins = Array.from({ length: 100 }, (_, i) => ({
+      ...joined(), id: `40000000-0000-4000-8000-${String(112 - i).padStart(12, '0')}`, seq: String(112 - i),
+    }));
+    messages = [reply, ...joins.slice(0, 99)];
     const original = fixture.handle.getMockImplementation()!;
-    fixture.handle.mockImplementation((route, ...args) => route.includes('/messages?') && !route.includes('threadRootId')
-      ? { body: [joined()] } : original(route, ...args));
+    fixture.handle.mockImplementation((route, ...args) => {
+      if (route.endsWith('/messages?limit=100')) return { body: joins };
+      if (route.endsWith('/messages?limit=20')) return { body: joins.slice(0, 20) };
+      const before = /[?&]before=(\d+)/.exec(route)?.[1];
+      if (route.includes('/messages?limit=20&before=') && before) {
+        return { body: [...joins, spoken].filter(message => Number(message.seq) < Number(before)).slice(0, 20) };
+      }
+      return original(route, ...args);
+    });
+    const sidebar = await service.listGroups();
+    const expected = { messageId: spoken.id, threadRootId: null, preview: 'Earlier main chat' };
+    expect(sidebar.ok && sidebar.groups[0]?.lastMessage).toMatchObject(expected);
     const result = await service.getGroup(roomId);
-    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
+    expect(result.ok && result.group.lastMessage).toMatchObject(expected);
   });
 
   it('keeps separate admissions for the same member after leaving and rejoining', async () => {
@@ -216,6 +235,81 @@ describe('Chat Server membership notices', () => {
     expect(changed).toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
     expect(fixture.handle.mock.calls.some(([route, method]) => method === 'POST' && route.includes('/messages'))).toBe(false);
+  });
+
+  it('shows a live peer join inside the cached timeline without putting it in the sidebar', async () => {
+    service.dispose();
+    const disk = new Map<string, unknown>();
+    const spoken = {
+      id: '40000000-0000-4000-8000-000000000009', seq: '11', origin: 'user',
+      authorId: selfId, author: { kind: 'human', name: 'Self' },
+      content: [{ type: 'text', text: 'Welcome everyone' }],
+      threadRootId: null, deleted: false, createdAt: '2026-10-08T00:00:00Z',
+    };
+    const joinedEvent = { ...joined(), seq: '12', createdAt: '2026-10-08T00:01:00Z' };
+    let cursor = '11';
+    let members = [{ id: selfId, kind: 'human', name: 'Self', state: 'joined', ownerActorId: selfId, ownerName: '' }];
+    let currentMessages: unknown[] = [spoken];
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId } } };
+      if (route === '/conversations?limit=100') return { body: [{ id: roomId, kind: 'group', state: 'joined' }] };
+      if (route === '/executions/claim') return { body: { execution: null } };
+      if (route.startsWith('/changes?')) return { body: { cursor, changes: [], hasMore: false } };
+      if (route.endsWith('/snapshot')) return {
+        body: {
+          room: {
+            id: roomId, kind: 'group', name: 'Group', response_mode: 'all', speaking_mode: 'auto',
+            created_at: '2026-10-08T00:00:00Z', updated_at: '2026-10-08T00:00:00Z',
+          },
+          members, messages: currentMessages, cursor,
+        },
+      };
+      if (route.includes('/messages?')) return { body: currentMessages };
+      return { body: [] };
+    });
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      dispatch,
+      onChanged: changed,
+      chatHistoryStore: () => ({
+        read: async (room: string) => structuredClone(disk.get(room)) as never,
+        write: async (room: string, state: unknown) => { if (state) disk.set(room, structuredClone(state)); else disk.delete(room); },
+      }),
+    } as unknown as BotGroupChatServiceDeps);
+
+    const before = await service.getGroup(roomId);
+    expect(before.ok && before.group.messages.map(m => m.id)).toEqual([spoken.id]);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(50);
+
+    cursor = '12';
+    members = [...members, { id: memberId, kind: 'human', name: 'Taylor', state: 'joined', ownerActorId: memberId, ownerName: '' }];
+    currentMessages = [joinedEvent, spoken];
+    changed.mockClear();
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '12',
+      changes: [
+        { type: 'membership.changed', entityId: memberId, data: { state: 'joined' } },
+        { type: 'message.system.created', entityId: joinedEvent.id, data: { origin: 'system', threadRootId: null, message: joinedEvent } },
+      ],
+    }));
+    await vi.waitFor(() => {
+      expect(changed).toHaveBeenCalledWith(expect.objectContaining({
+        groupId: roomId,
+        change: 'messages',
+        messages: [expect.objectContaining({ id: joinedEvent.id, noticeCode: 'member-joined', authorName: 'Taylor' })],
+      }), undefined);
+    });
+    const after = await service.getGroup(roomId);
+    expect(after.ok && after.group.messages.map(m => [m.id, m.noticeCode])).toEqual([
+      [spoken.id, null],
+      [joinedEvent.id, 'member-joined'],
+    ]);
+    expect(after.ok && after.group.lastMessage).toMatchObject({ messageId: spoken.id, preview: 'Welcome everyone' });
   });
 
   it('restores a hidden joined group through the desktop service and reopens it', async () => {

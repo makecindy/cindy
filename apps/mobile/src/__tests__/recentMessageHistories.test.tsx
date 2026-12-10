@@ -459,4 +459,26 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(container.querySelectorAll('button')).toHaveLength(0);
     expect(unmounts).toEqual(['a','b']);
   });
+  it('skips republishing retained history state when the rendered props and child are unchanged', async () => {
+    remember('a');
+    let siblingRenders = 0;
+    const Sibling = () => {
+      siblingRenders++;
+      return null;
+    };
+    const stableSibling = <Sibling />;
+    const StableScene = ({ tick }: { tick: number }) => (
+      <RecentMessageHistoriesProvider>
+        <div data-tick={tick} />
+        <RecentMessageHistories activeKey={key('a')}>
+          {stableSibling}
+        </RecentMessageHistories>
+      </RecentMessageHistoriesProvider>
+    );
+    await act(async () => root.render(<StableScene tick={1} />));
+    const afterFirst = siblingRenders;
+    await act(async () => root.render(<StableScene tick={2} />));
+    await act(async () => root.render(<StableScene tick={3} />));
+    expect(siblingRenders).toBe(afterFirst);
+  });
 });
