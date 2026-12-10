@@ -373,6 +373,7 @@ describe('one Cindy entry across devices', () => {
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByRole('button', childButton)).toBeNull();
+      await waitFor(() => expect(screen.queryByTestId('bot-nested-task-row')).toBeNull());
     } finally {
       tasks.mockRestore();
       visible.mockRestore();

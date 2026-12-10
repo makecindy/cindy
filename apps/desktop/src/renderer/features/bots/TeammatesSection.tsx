@@ -44,6 +44,7 @@ import {
   LayoutList,
   AlertTriangle,
   AppWindow,
+  Cat,
   Archive,
   ArchiveRestore,
   ChevronDown,
@@ -100,6 +101,9 @@ import { BotConnectionStatus } from './BotConnectionStatus';
 import { CindyDeviceRow } from './CindyDeviceRow';
 import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilterKey } from './cindyDeviceRoster';
 import { BotAvatar } from './BotAvatar';
+import { useDesktopCatSwitch } from './useDesktopCatSwitch';
+import { preferDesktopCatKey } from './desktopCatHome';
+import { miniKey } from '@/features/cc-agent/sidebar/miniRowStatus';
 import { resolveCompanionCatState } from './companionCatState';
 import { companionPresenceKey } from './companionSidebarVisibility';
 import {
@@ -266,6 +270,7 @@ export const TeammateAvatar = memo(function TeammateAvatar({
     return (
       <BotAvatar
         bot={{ deviceId, name, avatar, avatarUrl, avatarColor }}
+        miniSessionId={sessionId}
         size={size}
         liveState={liveState}
         livePriority={livePriority}
@@ -602,7 +607,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const avatarPropsForBot = (bot: BotProfile | (typeof remoteBots)[number], cat: TeammateCatProps = {}) => ({
     ...cat,
     deviceId: 'deviceId' in bot ? bot.deviceId : undefined,
-    sessionId: 'deviceId' in bot ? bot.sessionId : null,
+    sessionId: 'deviceId' in bot ? bot.sessionId : canonicalBotSessionId(bot),
     ownerId: bot.id,
     name: bot.name,
     avatar: bot.avatar,
@@ -1066,6 +1071,21 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   );
 
   const newWindowShortcut = t(getSidebarNewWindowShortcutKey());
+  const desktopCat = useDesktopCatSwitch();
+  const desktopCatKey = (sessionId?: string | null, deviceId?: string) => (sessionId ? miniKey(sessionId, deviceId) : null);
+  const renderDesktopCatItem = (catKey: string | null) =>
+    desktopCat.supported ? (
+      <DropdownMenuItem
+        data-testid="bot-menu-desktop-cat"
+        onSelect={() => {
+          if (!desktopCat.on) preferDesktopCatKey(catKey);
+          desktopCat.toggle(!desktopCat.on, 160);
+        }}
+      >
+        <Cat size={14} className="mr-2" />
+        {desktopCat.on ? t('desktopCat.home') : t('desktopCat.float')}
+      </DropdownMenuItem>
+    ) : null;
 
   const renderBotContextMenu = (bot: BotProfile, selected: boolean) => renderContextMenu('bot', bot.id, <>
         <DropdownMenuItem onSelect={() => rosterAction(setBotPinned(bot.id, !bot.pinnedAt), 'bots.list.pinFailed')}>
@@ -1077,6 +1097,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
           <DropdownMenuShortcut aria-hidden>{newWindowShortcut}</DropdownMenuShortcut>
         </DropdownMenuItem>
+        {renderDesktopCatItem(desktopCatKey(canonicalBotSessionId(bot)))}
         <DropdownMenuItem
           onSelect={() => {
             rosterAction(setBotHidden(bot.id, true).then(() => {
@@ -1531,6 +1552,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
               <DropdownMenuShortcut aria-hidden>{newWindowShortcut}</DropdownMenuShortcut>
             </DropdownMenuItem>
+            {renderDesktopCatItem(desktopCatKey(menuRemoteBot.sessionId, menuRemoteBot.deviceId))}
             <DropdownMenuItem onSelect={() => setRemoteBotHidden(menuRemoteBot, true, selected)}>
               <EyeOff size={14} className="mr-2" />
               {t('bots.list.hide')}

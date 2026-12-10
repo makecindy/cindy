@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -26,13 +27,18 @@ export function UserAttachmentChip({
   onOpenTextPreview,
   resolvePath,
 }: {
-  file: { name: string; path: string };
+  file: { name: string; path: string; url?: string };
   onOpenTextPreview: (chip: HTMLElement, path: string) => void;
   resolvePath?: () => Promise<string>;
 }) {
   const { t } = useTranslation();
   const sessionFileCtx = useChatSessionFile();
   const downloadOnly = isSafetyDowngradedAttachment(file);
+  const voiceNoteUrl =
+    !downloadOnly && file.name === 'voice-note.wav' && /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.wav$/.test(file.url ?? '')
+      ? file.url
+      : undefined;
+  const audioUrl = useRemoteMediaUrl(voiceNoteUrl ?? '', sessionFileCtx.sessionId);
   const getPath = resolvePath ?? (() => file.path);
   const openPreview = async (chip: HTMLElement) => {
     const path = await getPath();
@@ -52,6 +58,18 @@ export function UserAttachmentChip({
   });
   const [saveMenuPos, setSaveMenuPos] = useState<{ x: number; y: number } | null>(null);
   const saveMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  if (voiceNoteUrl) {
+    return (
+      <audio
+        aria-label={t('desktopCat.voice')}
+        controls
+        preload="metadata"
+        src={audioUrl}
+        style={{ maxWidth: '100%', height: 36 }}
+      />
+    );
+  }
 
   const saveOnlyMenu = (
     <DropdownMenu

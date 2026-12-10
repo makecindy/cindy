@@ -1,4 +1,5 @@
 import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { useMiniRowStatus } from './miniRowStatus';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -281,6 +282,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     hasQueuedInput,
     isSessionAutoContinueWaiting(session),
   );
+  useMiniRowStatus(session.id, session.deviceLinkDeviceId, rightStatusKind);
   const isPinned = session.pinnedAt != null;
   const isEmpty = isEmptyDraftSession(session);
   const activityIso = inboxMode && session.status === 'archived'
