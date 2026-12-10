@@ -6,7 +6,6 @@ import { Tip } from '@/components/ui/tooltip';
 import type { RegionSize } from '../../../shared/regionScreenshot';
 import { isPreciseWheel, pinchZoomFactor } from './trackpad';
 
-/** Image coordinates stay unchanged: zoom/scroll only transform the editing viewport. */
 export function ScreenshotEditorViewport({ image, tools, children, aiMenu, onMinimize, onClose }: {
   image: RegionSize | null; tools: ReactNode; children: ReactNode;
   aiMenu: ReactNode;
@@ -16,7 +15,6 @@ export function ScreenshotEditorViewport({ image, tools, children, aiMenu, onMin
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  /** 同一帧内连续的捏合事件按最新倍率叠乘, 不读渲染前的旧值。 */
   const scaleRef = useRef(1);
   const [size, setSize] = useState({ width: 900, height: 600 });
   const [zoom, setZoom] = useState<number | 'width' | 'fit'>('width');
@@ -31,7 +29,6 @@ export function ScreenshotEditorViewport({ image, tools, children, aiMenu, onMin
     1, (size.width - 32) / image.width, zoom === 'fit' ? (size.height - 32) / image.height : Infinity,
   ));
   scaleRef.current = scale;
-  /** `anchor` 是视口内的客户端坐标; 缩放后它下面仍是同一个图像像素 (缺省为视口中心)。 */
   const changeZoom = (next: number, anchor?: { x: number; y: number }) => {
     const node = scrollRef.current;
     const content = contentRef.current;
@@ -56,7 +53,6 @@ export function ScreenshotEditorViewport({ image, tools, children, aiMenu, onMin
     const wheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
-      // 触控板捏合 (ctrlKey) 与 ⌘ + 双指滑动连续缩放; 鼠标滚轮每格一级。以指针为中心。
       const factor = isPreciseWheel(event) ? pinchZoomFactor(event.deltaY) : event.deltaY < 0 ? 1.1 : 1 / 1.1;
       changeZoom(scaleRef.current * factor, { x: event.clientX, y: event.clientY });
     };

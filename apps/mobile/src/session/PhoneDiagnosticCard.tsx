@@ -111,8 +111,6 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
       if (controller.signal.aborted || !owner.accountKey || !isMobileAuthOwnerCurrent(owner)) throw new Error('Diagnostic request cancelled');
     };
     const clientId = `phone-diagnostics:${requestId}`;
-    // This card never inserts an optimistic message. Only a host transcript
-    // row proves acceptance; a transient pending queue item may still fail.
     const hasReceivedMessage = () =>
       remoteSessionStore.getSessions().some(s => s.id === sessionId && s.deviceLinkDeviceId === deviceId && s.status === 'active')
       && remoteSessionStore.getMessages(sessionId).some(message => message.role === 'user' && message.clientId === clientId);
@@ -129,8 +127,6 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
         if (!diagnosticsEnabled()) throw new Error('Recording disabled');
         const now = Date.now();
         const actualOpenedAt = diagnosticCardOpenedAt(requestId);
-        // A manual setting change invalidates this displayed range; ask again
-        // rather than expanding the user's chosen range behind their back.
         if (actualOpenedAt !== openedAt) throw new Error('Recording range changed');
         const session = remoteSessionStore.getSessions().find(s => s.id === sessionId && s.deviceLinkDeviceId === deviceId && s.status === 'active');
         if (!session) throw new Error('Task no longer available');
@@ -162,8 +158,6 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
           ? 'interaction.phoneDiagnostics.messageSinceEnabled'
           : all ? 'interaction.phoneDiagnostics.messageAll' : 'interaction.phoneDiagnostics.messageRecent'), new Date(),
           clientId, { attachments: [attachment] });
-        // Wait for the same durable queue receipt as ordinary mobile delivery;
-        // retrying this card keeps the request-scoped clientId.
         queued.durableDelivery = true;
         setPhase('sending');
         try {
@@ -172,8 +166,6 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
           remoteSessionStore.setInputProjection(sessionId, projection);
         } catch (error) {
           assertCurrent();
-          // The original durable receipt can be lost after the queue has
-          // already dispatched the message. Use existing local host evidence.
           if (!hasReceivedMessage()) throw error;
         }
       }
@@ -181,15 +173,13 @@ export function PhoneDiagnosticCard({ deviceId, sessionId, item }: {
       if (action === 'upload') setSent(true);
       const result = await maker.resolveInteraction(requestId, { kind: 'phone_diagnostics', action: action === 'declined' ? 'declined' : 'uploaded' });
       assertCurrent();
-      // A definitive negative receipt means the desktop forgot or replaced this
-      // request. Close locally just like success; only ambiguous/network failures retry.
       if (typeof result?.accepted !== 'boolean') throw new Error('Diagnostic request receipt unavailable');
       remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, requestId, { kind: 'confirmed' });
       remoteSessionStore.dismissInteraction(sessionId, requestId);
     } catch {
       if (live.current) setFailedAction(action);
     } finally {
-      try { if (file?.exists) file.delete(); } catch { /* Cache file only. */ }
+      try { if (file?.exists) file.delete(); } catch { }
       busyRef.current = false;
       if (live.current) setBusy(false);
     }

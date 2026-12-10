@@ -12,7 +12,8 @@ import { createPlatformClientBridge } from './platform/client-bridge.ts';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 
 import { createHostServer } from './server.mjs';
-import { publishHostEndpoint, readHostProcessStatus } from './control.mjs';
+import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
+import { pinMaintenanceControl, publishHostEndpoint, readHostProcessStatus } from './control.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './agent/owner-boundary.ts';
@@ -21,8 +22,6 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main
 
 const TOKEN = 'test-token-value';
 
-// Real socket, bridge and RPC; only the signed-client executor is synthetic.
-// Covers authentication, freeze admission and lost replies without real input.
 test('platform socket pins Host and owner and never replays a lost operation', async t => {
   let ownerCurrent = true;
   const bridge = createPlatformClientBridge({ ownerId: 'fixture-owner',
@@ -97,6 +96,37 @@ async function withServer(t, deps) {
   };
 }
 
+test('maintenance control is opt-in, rejects web or unpinned senders and keeps the original endpoint', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fixed-maintenance-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(profile, 'host-api-token'), TOKEN);
+  const route = '/control/maintenance-restart';
+  const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'H0' };
+  const opts = { method: 'POST', headers, body: '{}' };
+  const closed = await withServer(t, { instanceId: 'H0' });
+  assert.equal((await closed(route, opts)).status, 404);
+  let calls = 0;
+  const deps = { instanceId: 'H0', token: TOKEN, probe: () => ({}),
+    readOwnerStamp: () => ({ dataOwnerId: 'alice', ownerGeneration: 1 }),
+    maintenanceControl: () => { calls++; return { status: 200, body: { host: 'H0' } }; },
+  };
+  const request = await withServer(t, deps);
+  for (const extra of [{ origin: 'http://localhost' }, { authorization: '' }, { 'x-cindy-host-instance': '' }]) {
+    assert.ok((await request(route, { ...opts, headers: { ...headers, ...extra } })).status >= 400);
+  }
+  assert.equal((await request(route, { ...opts, headers: { authorization: `Bearer ${TOKEN}` } })).status, 403);
+  assert.equal(calls, 0);
+  const pinnedServer = createHostServer(deps);
+  await new Promise(resolve => pinnedServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => pinnedServer.close());
+  publishHostEndpoint(profile, `http://127.0.0.1:${pinnedServer.address().port}`, 'H0');
+  const invoke = pinMaintenanceControl(profile, 'H0');
+  publishHostEndpoint(profile, 'http://127.0.0.1:1', 'H1');
+  assert.throws(() => pinMaintenanceControl(profile, 'H0'));
+  assert.deepEqual(await invoke({ action: 'prepare' }), { host: 'H0' });
+  assert.equal(calls, 1);
+});
+
 test('health is public while task data requires the profile bearer', async (t) => {
   const request = await withServer(t);
   assert.equal((await request('/health')).status, 200);
@@ -111,8 +141,6 @@ test('health is public while task data requires the profile bearer', async (t) =
   assert.equal((await request('/sessions', { headers: { authorization: 'Bearer wrong' } })).status, 401);
 });
 
-// §3.2 integration, release table §5: the CLI reads the startup census through
-// the real Host endpoint. Pairing a browser must not disclose the install IDs.
 test('Host status carries the legacy plugin census without exposing it to paired browsers', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-status-legacy-'));
   const webAuth = createWebAuth();
@@ -178,7 +206,6 @@ test('plugin confirmation replies use the authenticated controller, never a call
   assert.equal((await request('/api/ghosts/confirm/resolve', { method: 'POST', headers,
     body: JSON.stringify({ requestId: 'pending', confirmed: 'yes' }) })).status, 400);
   assert.equal(replies.length, 1);
-  // Installed declarations do not expose a supplementary approval endpoint.
   assert.equal((await request('/api/ghosts/request-task-approval', { method: 'POST', headers,
     body: JSON.stringify({ id: 'demo', capability: 'host-tools:terminal' }) })).status, 404);
 });
@@ -199,8 +226,29 @@ test('managed stop requires the profile bearer and the current instance, never a
   assert.equal(stopped, 1);
 });
 
-// Pinned client handover: a reused address must not accept the old client's writes.
-// Existing stop tests only fence stop itself; enqueue and event attachment need it too.
+test('an attach request declares startup resume only with the capability in its body, and the Host advertises it only when wired', async t => {
+  const declared = [];
+  const probe = () => ({ pid: 42, runtime: { state: 'ready' }, remote: { status: 'online' } });
+  const request = await withServer(t, { instanceId: 'current', probe, declareStartupResume: () => declared.push('declared') });
+  const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'current' };
+  const attach = body => request('/control/attachment', { method: 'POST', headers, ...(body === undefined ? {} : { body }) });
+
+  for (const body of [undefined, 'null', '{ not json', JSON.stringify({ capabilities: 'startup-resume-v1' }), JSON.stringify({ capabilities: ['other'] })]) {
+    const reply = await attach(body);
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', 'startup-resume-v1']);
+  }
+  assert.deepEqual(declared, []);
+  assert.equal((await attach(JSON.stringify({ capabilities: ['startup-resume-v1'] }))).status, 200);
+  assert.deepEqual(declared, ['declared']);
+  assert.equal((await attach(undefined)).status, 200);
+  assert.deepEqual(declared, ['declared']);
+
+  const unwired = await withServer(t, { instanceId: 'current', probe });
+  const reply = await unwired('/control/attachment', { method: 'POST', headers, body: JSON.stringify({ capabilities: ['startup-resume-v1'] }) });
+  assert.deepEqual(reply.body.capabilities, ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync']);
+});
+
 test('a pinned client can inspect its Host but cannot write to or subscribe to a replacement', async t => {
   let writes = 0;
   const request = await withServer(t, { instanceId: 'current',
@@ -208,7 +256,8 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
     input: { enqueue: () => { writes++; return {}; } } });
   const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'current' };
   const current = await request('/control/attachment', { method: 'POST', headers });
-  assert.deepEqual(current.body, { protocol: 1, instanceId: 'current', pid: 42, ready: true, remoteReady: true, clientHandoffReady: false });
+  assert.deepEqual(current.body, { protocol: 1, instanceId: 'current', pid: 42, ready: true, remoteReady: true, clientHandoffReady: false,
+    capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync'] });
   assert.equal((await request('/control/attachment', { method: 'POST' })).status, 401);
   for (const pathname of ['/api/input/enqueue', '/events']) {
     const response = await request(pathname, { method: pathname === '/events' ? 'GET' : 'POST',
@@ -217,6 +266,24 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
     assert.equal(response.body.error, 'host_instance_changed');
   }
   assert.equal(writes, 0);
+});
+
+test('idle shutdown stops listening immediately and awaits authentication cancellation once', async t => {
+  const auth = Promise.withResolvers();
+  const cancelPendingAuth = t.mock.fn(() => auth.promise);
+  const server = createHostServer({ token: TOKEN, cancelPendingAuth });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const stop = server.stopAccepting();
+  let stopped = false;
+  void stop.then(() => { stopped = true; });
+  assert.equal(server.listening, false);
+  assert.equal(server.stopAccepting(), stop);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, false);
+  assert.equal(cancelPendingAuth.mock.callCount(), 1);
+  auth.resolve();
+  await stop;
 });
 
 test('shutdown stops listening and waits for in-flight storage work before disposal', async (t) => {
@@ -239,6 +306,42 @@ test('shutdown stops listening and waits for in-flight storage work before dispo
   assert.deepEqual(await (await response).json(), { sessions: [] });
   await drain;
   assert.equal(drained, true);
+});
+
+test('shutdown reaches owner disposal while an admitted request is still pending', async t => {
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const server = createHostServer({ token: TOKEN, listSessions: () => {
+    entered.resolve();
+    return pending.promise;
+  } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const response = fetch(`http://127.0.0.1:${server.address().port}/sessions`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  t.after(async () => {
+    pending.resolve([]);
+    server.closeAllConnections();
+    server.close();
+    await Promise.allSettled([response]);
+  });
+  await entered.promise;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let disposed = false;
+  const boundary = runOwnerBoundary(createOwnerBoundaryStop({ beginStop() {} }), {
+    beforeDispose: () => server.stopAccepting(),
+    dispose: async () => { disposed = true; },
+  });
+  assert.equal(server.listening, false);
+  t.mock.timers.tick(4999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, false);
+  const repeated = server.stopAccepting();
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, true);
+  await Promise.all([boundary, repeated]);
+  t.mock.timers.reset();
+  pending.reject(new Error('late failure'));
+  assert.equal((await response).status, 500);
 });
 
 test('logout requires the bearer and reports server revocation', async (t) => {
@@ -287,20 +390,6 @@ test('expired browser sessions release only their own authenticated controller',
   assert.deepEqual(released, [firstCaller, secondCaller]);
 });
 
-// Account teardown must not close storage underneath another request or accept
-// more private work while two clients are concurrently signing out.
-// 测试价值
-// - 生产入口：server.mjs 的 HTTP 退出登录（POST /logout），配 main.ts 同样的接线：beginOwnerBoundaryStop 是
-//   createOwnerBoundaryStop 的 begin，logout 经 runOwnerBoundary 拆运行时；回合结束写入用真实的 markSessionTurnEnded。
-// - 规则：放行表第五节“甲：账号边界停止提前置位”与 agent/owner-boundary.ts 的不变式：begin 在关平台客户端之前；
-//   begin 之后必须到达 dispose，压制必须释放。
-// - 现有覆盖缺口：取消挂起的登录被拒、或关平台客户端同步抛错时，不调 deps.logout（停止态的输入运行时不会被重建，
-//   之后每次发送都被拒），或连 release 都不调（之后所有回合都不写结束时间）；撤销网页会话同步抛错时，连带跳过关平台
-//   客户端与取消挂起的登录（进行中的登录可能在退出之后才完成），前置步骤的错误也没有任何日志。
-// - 规则补充：前置三步各自执行，一步失败不跳过后面的步骤（同 runOwnerBoundary）；每步失败记一条 warn，只带步骤名与
-//   错误码或 error.name，不带 message 原文。
-// - 最小失败输入：一次退出登录，前置的一步失败。
-// - tier：unit（真实 HTTP 回环与临时 SQLite，无真实等待）。
 for (const failure of ['cancelPendingAuth rejects', 'platformClient.close throws', 'webAuth.clear throws']) {
   test(`logout, when ${failure}: the stop begins before the platform client closes, every other step still runs, the logout still reaches dispose, and the stop is released`, async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-logout-boundary-'));
@@ -331,7 +420,6 @@ for (const failure of ['cancelPendingAuth rejects', 'platformClient.close throws
         cancels++;
         if (failure === 'cancelPendingAuth rejects') throw new Error('login cancel failed: secret-detail');
       },
-      // As main.ts: the logout's own boundary; its dispose replaces the stopped input runtime with a fresh one.
       logout: async () => {
         const { errors } = await runOwnerBoundary(boundary, { dispose: async () => { order.push('dispose'); stopping = false; } });
         if (errors.length) throw errors[0];
@@ -348,7 +436,6 @@ for (const failure of ['cancelPendingAuth rejects', 'platformClient.close throws
     assert.deepEqual(warnings.map(w => w.fields), [{ step, error: 'Error' }], 'one warning, with the step and the error name');
     assert.ok(!JSON.stringify(warnings).includes('secret-detail'), 'no error message in the log');
     assert.equal(stopping, false, 'the stopped input runtime was replaced');
-    // The suppression is released: the next turn's end is written.
     markSessionTurnEnded('after');
     await drainSessionActiveTurnWrites('after');
     assert.equal(typeof sqlite.prepare('SELECT last_turn_ended_at AS endedAt FROM sessions WHERE id = ?').get('after').endedAt, 'number');
@@ -395,8 +482,6 @@ test('history requires the bearer and returns the requested page', async (t) => 
   assert.deepEqual(page.body.messages, [{ id: 'm1', sessionId: 's1', limit: 5 }]);
 });
 
-// Queue recovery reads durable state before it answers. Serializing the Promise
-// itself used to produce {} and silently hide the restored queue after restart.
 test('input projection awaits recovery and steer includes the authoritative state', async (t) => {
   const projection = { sessionId: 's', pendingQueue: [{ clientId: 'saved' }], queuePaused: true };
   const request = await withServer(t, { input: {
@@ -406,6 +491,17 @@ test('input projection awaits recovery and steer includes the authoritative stat
   const init = { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ sessionId: 's' }) };
   assert.deepEqual((await request('/api/input/projection', init)).body, projection);
   assert.deepEqual((await request('/api/input/steer', init)).body, { ok: true, projection });
+});
+
+test('steer forwards the remote steer options to the input queue', async (t) => {
+  const calls = [];
+  const request = await withServer(t, { input: {
+    steer: async (...args) => { calls.push(args); return true; },
+  } });
+  const body = { sessionId: 's', item: { clientId: 'c' }, options: { removeFromQueue: true, expectedClearBoundaryMs: null } };
+  const init = { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) };
+  assert.deepEqual((await request('/api/input/steer', init)).body, { ok: true });
+  assert.deepEqual(calls, [['s', { clientId: 'c' }, undefined, { removeFromQueue: true, expectedClearBoundaryMs: null }]]);
 });
 
 test('me reports the bound owner without leaking credentials', async (t) => {
@@ -452,10 +548,6 @@ test('unknown routes and internal failures stay JSON', async (t) => {
   assert.equal(failed.body.message, 'storage offline');
 });
 
-// Rule: a typed error from an /api entry answers with the shared table's status, as the IPC route
-// (typed-error.mjs); the message stays the whole `[CODE] message`, which the web client reads the
-// code from. Gap: every failure here answered 500, a refused model change included. Only an exactly
-// typed error in the table changes; a code mismatch, a code outside the table or a plain error stay 500.
 test('typed errors from /api entries answer with their table status; anything else stays 500', async (t) => {
   const typed = (code, text = `[${code}] refused`) => Object.assign(new Error(text), { code });
   let failure;
@@ -489,8 +581,6 @@ test('typed errors from /api entries answer with their table status; anything el
   }
 });
 
-// Only an Error's message is part of the client contract. Any other thrown value
-// may stringify to a stack or an internal path, so no error body may echo it.
 test('thrown values that are not errors are never serialised to the client', async (t) => {
   const raw = { toString: () => 'boom\n    at internal (/private/host/internal.js:1:1)' };
   const request = await withServer(t, {
@@ -506,9 +596,6 @@ test('thrown values that are not errors are never serialised to the client', asy
   assert.deepEqual(capabilities.body, { error: 'agent_not_registered', message: 'Unexpected error' });
 });
 
-// The desktop's set-effort, set-fast-mode, set-thinking-enabled, set-permission-mode and set-plan-mode
-// reach their Host entries with the IPC arguments the web client passes (shim.js), and answer what the
-// entry returns.
 test('effort, Fast mode, thinking, permission and Plan routes pass the desktop IPC arguments to their entries', async (t) => {
   const calls = [];
   const request = await withServer(t, {
@@ -561,7 +648,6 @@ test('cross-engine switch returns a deferred intent and exposes it for the rende
     }),
   });
   assert.equal(switched.status, 200);
-  // The desktop IPC's arguments reach the entry, including its options and the thinking choice.
   assert.deepEqual(forwarded, ['s1', 'pi', 'group/deepseek', 'magpie-debian', 'high', undefined, { confirmedContextWindow: 128_000 }, false]);
   assert.equal(switched.body.deferred, true);
   assert.equal(switched.body.switched, false);
@@ -580,8 +666,6 @@ test('cross-engine switch returns a deferred intent and exposes it for the rende
   });
 });
 
-// Regression: a stranger could GET / then reuse its cookie to read every task.
-// Exercise real HTTP with an isolated fake profile; no real credentials (unit).
 test('browser pairing gates boot data, cookies and API access', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-web-auth-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -606,8 +690,6 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 401);
 });
 
-// Integration: the task plugin settings endpoint has a trusted-renderer
-// contract. A paired browser has an owner cookie but no desktop capability.
 test('task plugin settings require the pinned desktop client and obey the profile hold', async t => {
   const calls = [];
   let held = false;
@@ -642,8 +724,6 @@ test('expired pairing codes and browser sessions cannot authorize a client', () 
   assert.equal(auth.accepts(`cindy_host_web=${session}`), false);
 });
 
-// Remote enablement is an operator action, scoped to this running instance.
-// A browser cookie or stale discovery file cannot toggle an unrelated process.
 test('remote control changes require the local profile bearer and current instance', async t => {
   let called = 0;
   const request = await withServer(t, { instanceId: 'live', remoteControl: async (action, body) => { called++; return { action, deviceId: body.deviceId }; } });
@@ -678,8 +758,6 @@ test('expired-account boundary revokes browser access and drains admitted writes
   assert.equal(drained, true);
 });
 
-// Regression: a disconnected embedded browser queues get-health. The HTTP
-// boundary must cancel it before draining writers, without a replacement window.
 for (const boundary of ['logout', 'expired-owner', 'stop']) {
   test(`${boundary} cancels platform waits before draining HTTP`, { timeout: 5000 }, async t => {
     const bridge = createPlatformClientBridge({ ownerId: 'fixture-owner', assertCurrent() {} });
@@ -706,13 +784,6 @@ for (const boundary of ['logout', 'expired-owner', 'stop']) {
   });
 }
 
-// 测试价值
-// - 生产入口：server.mjs 的 createHostServer（窗口与网页端的 owner 请求都经它）。
-// - 规则：并存方案 A 后续（审核方 2026-11-17 定）。Host 因桌面占用而启动被拒时，owner 请求的 409 要带原因码和一句
-//   能说清原因与做法的话，客户端据此显示人话，不再是笼统的 "not ready"；Host 说不出原因时只有 `error`，
-//   旧客户端照旧。
-// - 现有覆盖缺口：之前 409 只有 `{ error: 'owner_runtime_unavailable' }`。
-// - 最小失败输入：未就绪的 Host 收到一次 owner 请求。tier：unit（本机回环 HTTP）。
 test('a refused owner request says why when the Host knows, and stays a bare error otherwise', async t => {
   const reason = { reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP', message: 'Quit the desktop app, then restart the Host.' };
   const ask = async ownerUnavailableReason => {
@@ -729,9 +800,7 @@ test('a refused owner request says why when the Host knows, and stays a bare err
   assert.deepEqual(await ask(undefined), { status: 409, body: { error: 'owner_runtime_unavailable' } });
 });
 
-// Integration: pair a test Web client against the real loopback SSE endpoint.
-// A private mirror followed by a public event also exercises uninterrupted cursors.
-test('Ghost mirrors are native-only in live SSE and both replay modes', async t => {
+test('private Host pushes are native-only in live SSE and both replay modes', async t => {
   const instanceId = 'fixture-host';
   const events = createEventHub();
   const webAuth = createWebAuth();
@@ -778,7 +847,8 @@ test('Ghost mirrors are native-only in live SSE and both replay modes', async t 
   const [start] = await web.through(ready);
   await native.through(ready);
   const channels = ['ghosts:recommendations-changed', 'ghosts:unread-snapshot', 'ghosts:badge',
-    'ghosts:recent-usage-changed', 'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed'];
+    'ghosts:recent-usage-changed', 'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed',
+    HOST_IM_STATUS_INVALIDATED, 'maker:goal:status-changed', 'worktree:create-progress'];
   const full = channels.map(channel => events.publish({ type: 'plugin_push', channel,
     payload: { privateFixture: channel }, ownerStamp: { dataOwnerId: 'fixture-owner', ownerGeneration: 1 } }));
   const fence = events.publish({ type: 'done', sessionId: 'public-task' });

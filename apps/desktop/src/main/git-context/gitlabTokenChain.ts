@@ -7,12 +7,6 @@ interface GlabSource {
   invalidateNegativeCache(): void;
 }
 
-/**
- * GitLab MR status reads: the account the user explicitly connected for this instance
- * in the GitLab plugin first (matching the plugin's own order), then the local glab
- * sign-in for the same host. The plugin token is only read here, per host, for read-only
- * merge request status; it is never written back or handed to anything else.
- */
 export function createGitlabTokenChain(deps: {
   glab: GlabSource;
   pluginToken: (host: string) => string | null;
@@ -21,7 +15,6 @@ export function createGitlabTokenChain(deps: {
 }) {
   const now = deps.now ?? Date.now;
   const readScope = deps.ownerScope;
-  /** Which source answered last per host, so a 401 retires that source only. */
   const lastSource = new Map<string, 'glab' | 'plugin'>();
   const pluginRejectedUntil = new Map<string, number>();
   const remember = (host: string, source: 'glab' | 'plugin') => {
@@ -29,7 +22,7 @@ export function createGitlabTokenChain(deps: {
     lastSource.set(host, source);
   };
   return {
-    async readTokenDetailed(rawHost: string): Promise<GlabTokenResult> {
+    async readTokenDetailed(rawHost: string, pluginToken = deps.pluginToken): Promise<GlabTokenResult> {
       const host = rawHost.toLowerCase();
       if (!isPrHost(host)) return deps.glab.readTokenDetailed(host);
       const scope = readScope?.();
@@ -38,7 +31,7 @@ export function createGitlabTokenChain(deps: {
         pluginRejectedUntil.delete(host);
         let token: string | null = null;
         try {
-          token = deps.pluginToken(host)?.trim() || null;
+          token = pluginToken(host)?.trim() || null;
         } catch {
           token = null;
         }
@@ -77,7 +70,6 @@ export function createGitlabTokenChain(deps: {
 
 let pluginTokenResolver: ((host: string) => string | null) | null = null;
 
-/** Registered by the plugin runtime once it is up; git-context never imports it directly. */
 export function setGitlabPluginTokenResolver(next: ((host: string) => string | null) | null): void {
   pluginTokenResolver = next;
 }

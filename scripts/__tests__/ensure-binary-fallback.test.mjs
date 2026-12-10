@@ -1,21 +1,17 @@
-// ensureBinary 兜底编排的集成测试：单文件分发回退 CDN，目录分发 fail closed。
-//
-// 关键技巧：用假 platformKey 'test-fallback-platform'。各 update.mjs 的 ensurePlatform 会先
-// `PLATFORMS.find(...)` 找不到而立即抛 "Unknown platform key"——**不打真实网络、不碰任何真实
-// 平台的二进制目录**，确定性地模拟"上游失败"，再观察 ensureBinary 的兜底分支。mock CDN 提供
-// 单文件分发的 manifest + .gz；Codex 完整包不得退化成单文件。node 内置 test runner，无 vitest 依赖。
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 import { ensureBinary } from '../ensure-agent-binaries.mjs';
-import { fetchReleaseAsset } from '../../tools/ripgrep/update.mjs';
+import { fetchReleaseAsset, installPinnedPlatform } from '../../tools/ripgrep/update.mjs';
 
-const PLATFORM = 'test-fallback-platform'; // 假平台：上游立即抛 unknown，不打网络、不碰真实二进制
+const PLATFORM = 'test-fallback-platform';
 const CLAUDE_PIN = JSON.parse(fs.readFileSync('tools/claude/latest.json', 'utf8')).version;
 const RIPGREP_PIN = JSON.parse(fs.readFileSync('tools/ripgrep/latest.json', 'utf8')).version;
 
@@ -59,7 +55,7 @@ after(async () => {
   if (savedCdnBase === undefined) delete process.env.XDT_CDN_BASE_URL;
   else process.env.XDT_CDN_BASE_URL = savedCdnBase;
   for (const d of dirsToClean) {
-    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch { }
   }
   await new Promise((r) => server.close(r));
 });
@@ -86,7 +82,40 @@ test('ensureBinary(ripgrep): 上游失败 → 回退 CDN，落地正确二进制
   assert.equal(ver, RIPGREP_PIN);
 });
 
-// Official release asset retries, without network access or real timers.
+test('installPinnedPlatform(ripgrep): 用 pin 校验过的归档替换带正确 .version 的篡改缓存', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-pinned-test-'));
+  try {
+    const inner = `ripgrep-${RIPGREP_PIN}-test`;
+    fs.mkdirSync(path.join(work, inner));
+    fs.writeFileSync(path.join(work, inner, 'rg'), BIN);
+    execFileSync('tar', ['-czf', path.join(work, 'rg.tar.gz'), '-C', work, inner]);
+    const archive = fs.readFileSync(path.join(work, 'rg.tar.gz'));
+    const url = `https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_PIN}/${inner}.tar.gz`;
+    const pinWith = (archiveSha, assetUrl = url) => ({
+      version: RIPGREP_PIN,
+      runtimeAssets: { [PLATFORM]: { url: assetUrl, sha256: archiveSha, size: archive.length } },
+    });
+    const platforms = [{ key: PLATFORM, triple: 'test', archiveExt: 'tar.gz', binFile: 'rg' }];
+    const fetchImpl = async (requestedUrl) => { assert.equal(requestedUrl, url); return new Response(archive); };
+
+    const binDir = path.join('apps', 'ripgrep-bin', PLATFORM);
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'rg'), Buffer.alloc(4096, 9));
+    fs.writeFileSync(path.join(binDir, '.version'), `${RIPGREP_PIN}\n`);
+
+    await assert.rejects(installPinnedPlatform(PLATFORM, { pin: pinWith(sha(BIN)), fetchImpl, platforms }), /SHA256 mismatch/);
+    await assert.rejects(
+      installPinnedPlatform(PLATFORM, { pin: pinWith(sha(archive), 'https://example.invalid/rg.tar.gz'), fetchImpl, platforms }),
+      /is not https:\/\/github\.com\/BurntSushi\/ripgrep\//,
+    );
+    const staged = await installPinnedPlatform(PLATFORM, { pin: pinWith(sha(archive)), fetchImpl, platforms });
+    assert.equal(staged, path.resolve(binDir, 'rg'));
+    assert.ok(fs.readFileSync(staged).equals(BIN), 'staged rg == rg inside the verified archive');
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
 for (const suffix of ['.tar.gz', '.tar.gz.sha256']) {
   test(`ripgrep retries transient asset failures for ${suffix}`, async () => {
     const url = `https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/test${suffix}`;

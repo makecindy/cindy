@@ -8,7 +8,6 @@ export type SharedTaskHostCommand =
   | { action: 'invite' | 'close'; sharedTaskId: string }
   | { action: 'remove'; sharedTaskId: string; memberId: string };
 export type SharedTaskAccountCommand =
-  /** `fresh`: Desktop-local hint to skip Main's short list reuse after an external event. */
   | { action: 'list'; fresh?: true }
   | { action: 'owned'; fresh?: true }
   | { action: 'close'; sharedTaskId?: string; all?: true }
@@ -22,13 +21,9 @@ export interface SharedTaskHostState {
 export interface SharedTaskListItem extends SharedTaskIdentity {
   title: string;
   revision: number;
-  /** Optional immutable session source propagated by newer servers to avoid cross-device probes. */
   sessionSource?: string | null;
 }
-/** A local multi-service adapter may mark only the IDs whose authority could
- * not be read. Absence on a different service is never evidence of closure. */
 export type SharedTaskListing = SharedTaskListItem[] & { unavailableSharedTaskIds?: readonly string[]; authorityIncomplete?: true };
-/** Items this profile hosts carry the local flag so the window can label this device. */
 export type SharedTaskOwnedItem = SharedTaskListItem & { local: boolean };
 export interface SharedTaskCloseResult { closed: string[]; failed: { sharedTaskId: string }[] }
 export interface SharedTaskDetail extends SharedTaskSnapshot {
@@ -37,11 +32,8 @@ export interface SharedTaskDetail extends SharedTaskSnapshot {
   readonly memberLabels: readonly { memberId: string; displayName: string; joinedAt: number | null }[];
 }
 export interface SharedTaskApiOptions {
-  /** Use Desktop serverApiFetch / Mobile apiFetch; no independent auth or retry stack. */
   request(path: string, options: { method: 'GET' | 'POST'; body?: unknown; isCurrent(): boolean;
-    /** Host bookkeeping only, never UI success; may observe an outgoing create. */
     observeResponse?(value: unknown): void }): Promise<unknown>;
-  /** Captures account AND region generation; false rejects late success after logout/switch. */
   captureScope(): { isCurrent(): boolean };
 }
 
@@ -59,8 +51,6 @@ function label(value: unknown): string {
 }
 function sharedTaskTitle(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) throw new Error('Invalid sharedTask title');
-  // The server currently accepts at most 128 UTF-16 code units. Shared-task
-  // metadata is a bounded projection; keep the local session title untouched.
   const title = value.trim();
   let end = Math.min(title.length, 128);
   if (end < title.length && /[\uD800-\uDBFF]/.test(title[end - 1] ?? '') && /[\uDC00-\uDFFF]/.test(title[end] ?? '')) end--;
@@ -97,7 +87,6 @@ export class SharedTaskScopeChangedError extends Error {
   constructor() { super('SharedTask account or region changed'); this.name = 'SharedTaskScopeChangedError'; }
 }
 
-/** Management API only; never authorizes full-device IPC or enables a legacy relay. */
 export function createSharedTaskApi(options: SharedTaskApiOptions) {
   async function request(path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, observe?: (value: Record<string, unknown>) => void): Promise<Record<string, unknown>> {
     const scope = options.captureScope();
@@ -109,8 +98,6 @@ export function createSharedTaskApi(options: SharedTaskApiOptions) {
       ...(observeResponse ? { observeResponse } : {}),
     });
     const parsed = row(value);
-    // Creation cleanup must learn the committed ID even after an auth boundary.
-    // This observer is host-owned bookkeeping, never a success delivery to UI.
     if (!observed) observe?.(parsed);
     if (!scope.isCurrent()) throw new SharedTaskScopeChangedError();
     return parsed;
@@ -142,9 +129,6 @@ export function createSharedTaskApi(options: SharedTaskApiOptions) {
           observe,
         );
       } catch (error) {
-        // Older self-hosted relays enforce a strict body key allowlist (['sessionId', 'title'])
-        // and reject unknown fields with INVALID_PARAMS. Retry once without sessionSource so
-        // creating a shared task stays backward-compatible across mixed client/relay versions.
         if (sessionSource === undefined || !isInvalidParamsError(error)) throw error;
         value = await request(
           '',

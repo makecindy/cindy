@@ -13,8 +13,6 @@ import {
 import { CJK_SEG_SQL_FN } from '../localDb/cjkSeg';
 import { backupDb, restrictLegacyBackupPermissions } from '../localDb/backup';
 
-// chmod / POSIX mode 位在 Windows(NTFS)上是 near-noop,权限模型不同,断言无意义;
-// 仅在非 win32 平台校验 0600 收紧行为。
 const itPosix = process.platform === 'win32' ? it.skip : it;
 
 function mode(file: string): number {
@@ -139,7 +137,6 @@ describe('restrictDbFilePermissions', () => {
   itPosix('路径中包含 :memory: 子串的真实文件不被跳过（精确匹配）', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'xdt-db-perms-'));
     try {
-      // 文件名含 :memory: 子串，旧代码的 includes 检测会误判为内存库而跳过 chmod
       const dbFile = path.join(dir, 'chat:memory:extra.db');
       writeFileSync(dbFile, '');
       chmodSync(dbFile, 0o644);

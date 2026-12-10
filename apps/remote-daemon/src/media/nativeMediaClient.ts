@@ -129,9 +129,7 @@ export class NativeMediaClient {
       });
       this.child = child;
       child.stdin.on('error', () => {
-        /* EPIPE is followed by child exit; prevent uncaught EventEmitter crash */
       });
-      // Drain stderr so native libraries never block on a full pipe.
       child.stderr.resume();
 
       let settled = false;
@@ -389,7 +387,6 @@ export class NativeMediaClient {
     try {
       child.stdin.end();
     } catch {
-      /* ignore */
     }
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM');

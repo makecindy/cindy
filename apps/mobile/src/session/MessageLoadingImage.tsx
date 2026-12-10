@@ -29,7 +29,6 @@ registerChatServerNativeImageCacheClearer(() => {
   void ExpoImage.clearMemoryCache?.()?.catch?.(() => undefined);
   void ExpoImage.clearDiskCache?.()?.catch?.(() => undefined);
 });
-// Room ids only (no media or account data); see chatServerMediaCache purgedRooms.
 const PURGED_ROOMS_KEY = "cindy.chat-media.purged-rooms.v1";
 registerChatServerPurgedRoomStore({
   load: async () => {
@@ -41,7 +40,6 @@ registerChatServerPurgedRoomStore({
   },
 });
 
-/** Shared by remote resolution and byte decoding, so neither stage appears blank. */
 export function MessageImagePlaceholder({
   style,
 }: {

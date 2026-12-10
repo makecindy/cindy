@@ -1,8 +1,3 @@
-/**
- * Faithful port of upstream `ensurePortAvailable` (src/infra/ports.ts) — a
- * self-contained TCP listen probe. Upstream pulled logger/runtime/globals for
- * unrelated helpers; only this probe is needed by the browser core (chrome.ts).
- */
 import net from 'node:net';
 
 export class PortInUseError extends Error {
@@ -29,7 +24,6 @@ function tryListenOnPort(opts: { port: number; host?: string }): Promise<void> {
   });
 }
 
-/** Reject with PortInUseError when the port is already bound. */
 export async function ensurePortAvailable(port: number, host?: string): Promise<void> {
   try {
     await tryListenOnPort(host ? { port, host } : { port });

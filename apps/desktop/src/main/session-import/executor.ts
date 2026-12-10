@@ -1,13 +1,3 @@
-/**
- * 导入执行：可中断、可续、可重复。
- *
- * - 每次导入一个请求编号；逐条进度写进账号私有目录的回执，退出或崩溃后下次打开导入页时续上；
- * - 同时最多导入 2 条；单条失败不影响其它条；
- * - 每条分步：建隐藏任务 → 复制原生资料（原生续做）→ 写消息 → 验证能接着做 → 显示任务；
- * - 「可以继续」以实际加载结果为准：原生副本加载失败就退回交接方式，同样能继续；
- * - 读取失败才算没导入成功：删除这次建的隐藏任务，不留半截任务。
- */
-
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import fs from 'node:fs';
@@ -58,7 +48,6 @@ class ImportEmptyError extends Error {
   }
 }
 
-/** 导入途中切换了账号：停在原账号的回执里，等该账号下次打开时续上。 */
 class OwnerChangedError extends Error {
   constructor() {
     super('account changed during import');
@@ -67,11 +56,8 @@ class OwnerChangedError extends Error {
 
 interface Job {
   view: ImportJobView;
-  /** 发起账号（含登录代次）；写库、存回执、推送进度前都要与当前一致。 */
   owner: string;
-  /** 发起时的数据库实例代次；账号切换会换实例。 */
   dbEpoch: number | null;
-  /** 发起账号的数据身份（原生副本编号按它生成）。 */
   ownerId: string | undefined;
   receiptDir: string;
   pushStamp: ReturnType<typeof getActiveDataOwnerPushStamp>;
@@ -83,14 +69,12 @@ interface Job {
 
 const jobs = new Map<string, Job>();
 const recoveredOwners = new Set<string>();
-/** startImport 解析来源期间先占住的 key，避免两处同时发起时都通过「是否进行中」检查。 */
 const reservedKeys = new Set<string>();
 
 function receiptDir(): string {
   return ownerScopedUserDataPath('session-imports');
 }
 
-/** 绑定当前账号与数据库实例的新任务。 */
 function newJob(view: ImportJobView, keys: string[]): Job {
   const db = getCurrentDbClientSnapshot();
   return {
@@ -129,7 +113,6 @@ function emit(job: Job, force = false): void {
   const send = () => {
     job.lastEmit = Date.now();
     job.emitTimer = null;
-    // 已经换了账号：原账号的进度不推给新账号的界面。
     if (!ownerCurrent(job)) return;
     const stamp = job.pushStamp;
     for (const win of BrowserWindow.getAllWindows()) {
@@ -137,7 +120,7 @@ function emit(job: Job, force = false): void {
       try {
         if (stamp === undefined) win.webContents.send(SESSION_IMPORT_PROGRESS_CHANNEL, job.view);
         else win.webContents.send(SESSION_IMPORT_PROGRESS_CHANNEL, job.view, stamp);
-      } catch { /* window going away */ }
+      } catch { }
     }
     for (const listener of progressListeners) listener(job.view);
   };
@@ -150,13 +133,11 @@ function emit(job: Job, force = false): void {
 }
 
 const progressListeners = new Set<(view: ImportJobView) => void>();
-/** 远程（手机）等其它入口订阅进度。 */
 export function onImportProgress(listener: (view: ImportJobView) => void): () => void {
   progressListeners.add(listener);
   return () => progressListeners.delete(listener);
 }
 
-/** 同一来源任务得到同一个 Cindy 任务 id（中断重试据此续上）。 */
 export function importSessionId(source: string, sourceSessionId: string): string {
   const hex = createHash('sha256').update(`${source}\0${sourceSessionId}`).digest('hex').slice(0, 24);
   return `imp-${source}-${hex}`;
@@ -168,7 +149,6 @@ async function pickSessionId(source: string, sourceSessionId: string): Promise<s
     'SELECT status, hidden_at AS hiddenAt FROM sessions WHERE id = ?',
     [base],
   );
-  // 之前导入的任务已被用户删除：用新 id 重新导入，不复活被删的那条。
   if (row && row.status === 'deleted' && row.hiddenAt === null) return `${base}-${Date.now().toString(36)}`;
   return base;
 }
@@ -237,13 +217,6 @@ export function pickPluginEngineRoute(
   };
 }
 
-/**
- * 导入后的模型与引擎路线：
- * 1. 原生来源（Claude Code / Codex / Pi）固定用同名内置引擎；
- * 2. 其它来源若匹配本地已启用的对应 ACP 插件引擎（如 Antigravity / DeepSeek Harness），
- *    或用户新任务默认路线本身就是本机已启用的 ACP 插件引擎，则交给该插件引擎续做；
- * 3. 否则按新建任务默认内置引擎与已连接模型来源解析。
- */
 async function resolveRoute(
   native: NativeHarness | undefined,
   preferredPluginEngine?: SourceAdapter['preferredPluginEngine'],
@@ -392,11 +365,9 @@ async function importOne(job: Job, key: string, source: SourceSession): Promise<
       if (signal.aborted) throw new Error('cancelled');
       await sink.push(message);
     }
-    // 读取在取消时会提前结束而不报错：半截历史不能当成导入完成。
     if (signal.aborted) throw new Error('cancelled');
     await sink.flush();
     item.messagesWritten = sink.written;
-    // 一条都没读到：要么来源格式变了，要么原记录本来是空的。不留一个点开什么都没有的任务。
     if (sink.written === 0) throw new ImportEmptyError();
     void recordPrRefsForImportedMessages(sessionId).catch(() => undefined);
 
@@ -466,7 +437,6 @@ async function importOne(job: Job, key: string, source: SourceSession): Promise<
     });
   } catch (err) {
     if (err instanceof OwnerChangedError) {
-      // 不碰另一个账号的数据库：隐藏的半成品留在原账号，等它下次打开时从这里续上。
       Object.assign(item, { status: 'queued', step: null, sessionId: null, messagesWritten: 0 });
       return;
     }
@@ -487,7 +457,6 @@ async function importOne(job: Job, key: string, source: SourceSession): Promise<
 }
 
 async function runJob(job: Job): Promise<void> {
-  // 已登记的来源也要能读到：续做中断的导入时，这些条目在上次已经建了隐藏任务。
   const sources = await resolveSourceSessions(job.keys, { includeImported: true }).catch(() => new Map<string, SourceSession>());
   const queue = job.keys.filter((k) => {
     const item = itemView(job, k);
@@ -510,7 +479,6 @@ async function runJob(job: Job): Promise<void> {
   });
   await Promise.all(workers);
   if (!ownerCurrent(job)) {
-    // 留在原账号的回执里（仍为进行中），该账号下次打开导入时续上。
     persist(job);
     jobs.delete(job.view.requestId);
     log.info('session import paused by account change', { requestId: job.view.requestId });
@@ -520,8 +488,6 @@ async function runJob(job: Job): Promise<void> {
   job.view.finishedAt = Date.now();
   invalidateImportScan();
   persist(job);
-  // 页面可以已经关闭；由执行器在批次写完后通知所有已加载的任务列表。
-  // 部分失败／取消也可能留下可见任务；整批只需一次重拉，避免逐项广播放大读取。
   const visibleItems = job.view.items.filter(
     (item) => item.sessionId && (item.status === 'ready' || item.status === 'action'),
   );
@@ -541,9 +507,7 @@ async function runJob(job: Job): Promise<void> {
   });
 }
 
-/** 开始导入。返回请求编号；进度通过 SESSION_IMPORT_PROGRESS_CHANNEL 推送。 */
 export async function startImport(keys: string[]): Promise<ImportJobView> {
-  // 桌面、手机与 Agent 可能同时发起：已经在另一次导入里排队或进行中的条目不重复导入。
   const inFlight = new Set<string>(reservedKeys);
   for (const other of jobs.values()) {
     if (other.view.status !== 'running') continue;
@@ -554,7 +518,6 @@ export async function startImport(keys: string[]): Promise<ImportJobView> {
     const running = [...jobs.values()].find((j) => j.view.status === 'running' && keys.some((k) => j.keys.includes(k)));
     if (running) return running.view;
   }
-  // 解析来源要等待：先占住这些 key，同时发起的另一次导入会跳过它们。
   for (const k of unique) reservedKeys.add(k);
   try {
     return await createJob(unique);
@@ -576,7 +539,6 @@ async function createJob(unique: string[]): Promise<ImportJobView> {
         key,
         source: (s?.source ?? key.split(':')[0]) as ImportItemView['source'],
         title: s?.title ?? key,
-        // 找不到（或已经在 Cindy 里）的直接记为没找到，不重复导入。
         status: s ? 'queued' : 'failed',
         step: null,
         messagesWritten: 0,
@@ -601,7 +563,6 @@ export function cancelImport(requestId: string): boolean {
   return true;
 }
 
-/** 当前账号最近一次导入（界面重新打开时恢复进度/结果）。 */
 export function latestImportJob(): ImportJobView | null {
   const owner = activeOwnerScopeKey();
   let latest: Job | null = null;
@@ -615,10 +576,6 @@ export function importJob(requestId: string): ImportJobView | null {
   return jobs.get(requestId)?.view ?? null;
 }
 
-/**
- * 续上上次退出或崩溃时没做完的导入（每个账号进程内只做一次）。
- * 已完成的条目不重做；做到一半的条目从头再来——写入按行键幂等，复制按同一编号覆盖。
- */
 export async function recoverInterruptedImports(): Promise<void> {
   const owner = activeOwnerScopeKey();
   if (recoveredOwners.has(owner)) return;
@@ -641,7 +598,6 @@ export async function recoverInterruptedImports(): Promise<void> {
     if (!parsed?.view || jobs.has(parsed.view.requestId)) continue;
     const view = parsed.view;
     if (view.status !== 'running') {
-      // 已结束的结果保留在内存里，供界面查看；超过 7 天的回执清掉。
       if (view.finishedAt && Date.now() - view.finishedAt > 7 * 24 * 3600_000) {
         await fsp.rm(path.join(receiptDir(), name), { force: true }).catch(() => undefined);
         continue;
@@ -659,16 +615,11 @@ export async function recoverInterruptedImports(): Promise<void> {
   }
 }
 
-/** 是否有正在进行的导入（应用更新重启前提示用）。 */
 export function hasRunningImport(): boolean {
   for (const job of jobs.values()) if (job.view.status === 'running') return true;
   return false;
 }
 
-/**
- * 「选择文件夹」：原文件夹不存在的任务换到用户选的目录。Pi 的续做副本首行记录了工作目录，
- * 需要按新目录重新复制；Claude Code / Codex 在续做时按任务目录定位，改任务目录即可。
- */
 export async function relocateImportedSession(sessionId: string, workingDir: string): Promise<void> {
   if (!(await dirExists(workingDir))) throw Object.assign(new Error('folder does not exist'), { code: 'INVALID_PARAMS' });
   const record = await getDbClient().queryOne<{ source: string; sourceSessionId: string }>(

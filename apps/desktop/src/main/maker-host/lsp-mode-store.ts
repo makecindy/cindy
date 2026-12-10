@@ -1,22 +1,3 @@
-/**
- * lsp-mode-store —— LSP Beta 开关的 main 端持久化 source of truth。
- *
- * LSP (Language Server Protocol) MCP 工具集 (lsp_find_references / lsp_outline /
- * lsp_hover 等) 控制:
- *   - 关闭(默认):  agent 工具列表里看不到 lsp_*, 跟 LSP 模块不存在时一致。
- *   - 启用 + TS 项目:  agent 工具列表注入 6 个 lsp_* 工具, 跨包符号查询精度提升。
- *   - 启用 + 非 TS 项目: detect 返 false 直接 short-circuit, 仍然不出现工具。
- *
- * 文件: <userData>/lsp-mode-settings.json
- *   { "enabled": false }
- *
- * 默认 false —— Phase 1 Beta, 全新装包用户不打开, 跟没有 LSP 模块的旧行为一致;
- * 用户在 Settings → 实验功能 主动 opt-in 后, 新建 session 立即生效(已开 session
- * 不变, session 启动时 mcp providers 已 evaluate, 工具列表已固化)。
- *
- * 同步 R/W —— 文件极小, 不卡 UI。完全照搬 compat-mode-store 的形态。
- */
-
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -65,7 +46,7 @@ export function readLspModeSettings(): LspModeSettings {
       error: err instanceof Error ? err.message : String(err),
       path: file,
     });
-    try { fs.unlinkSync(file); } catch { /* no-op */ }
+    try { fs.unlinkSync(file); } catch { }
   }
   cached = { ...DEFAULTS };
   return cached;
@@ -81,14 +62,11 @@ export function writeLspModeEnabled(enabled: boolean): void {
   log.info('lsp mode setting written', { enabled });
 }
 
-// ── Cloud settings (cloud instances only) ──────────────────────────────────
-/** 旧文件会物化完整值，文件中有字段并不能证明用户显式自定义。 */
 export function inspectLspModeSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, { enabled: isSettingBoolean }),
   });
 }
-/** Revision-checked cloud commits on the same file; the native cache follows them. */
 const cloudStore = createOverrideSettingsFile<LspModeSettings>({
   filePath: settingsFilePath, defaults: DEFAULTS, normalize, log, label: 'lsp-mode',
   preserveUnreadableFile: true,
@@ -97,5 +75,4 @@ const cloudStore = createOverrideSettingsFile<LspModeSettings>({
 cloudStore.onChanged(() => { cached = null; });
 export function getLspSettingsStore() { return cloudStore; }
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const lspModePortableSettings = portableOverrideSettings(cloudStore);

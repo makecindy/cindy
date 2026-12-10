@@ -45,16 +45,6 @@ export interface UseEnvironmentHealthAlertsResult {
   githubSetupDialog: ReactNode;
 }
 
-/**
- * Aggregates cross-task environment health signals for the Desktop Inbox:
- * - Model provider authentication expired / unauthorized
- * - Local GitHub / GitLab CLI auth missing or expired (when local PRs exist)
- * - Auxiliary model chain degraded / isolated without backup failover
- * - Active automations stalled or failing (excluding transient rate limits, model overloads,
- *   app-restart interruptions, and superseded auto-resume failures)
- *
- * When `enabled` is false (classic task list mode), performs zero IPC or subscriptions.
- */
 export function useEnvironmentHealthAlerts({
   enabled,
   localSessions,
@@ -63,7 +53,6 @@ export function useEnvironmentHealthAlerts({
 }: {
   enabled: boolean;
   localSessions: readonly Session[];
-  /** Unfiltered local sessions so schedule progress lookup works even when an Inbox filter is active. */
   scheduleSessions?: readonly Session[];
   errorSessionIds?: ReadonlySet<string>;
 }): UseEnvironmentHealthAlertsResult {
@@ -101,12 +90,10 @@ export function useEnvironmentHealthAlerts({
   );
   const [githubConnectOpen, setGithubConnectOpen] = useState(false);
 
-  // Reset per-session dismissals when account / data owner changes.
   useEffect(() => {
     setDismissedFingerprints(new Set());
   }, [dataOwnerId, dataOwnerGeneration]);
 
-  // Subscribe to global auxiliary-model chain + route health only while Inbox mode is active.
   useEffect(() => {
     if (!enabled) {
       setAuxiliaryHealth(null);
@@ -177,7 +164,6 @@ export function useEnvironmentHealthAlerts({
     };
   }, [enabled, dataOwnerId, dataOwnerGeneration]);
 
-  // Load and reactively refresh active schedule failures only while Inbox mode is active.
   useEffect(() => {
     if (!enabled) {
       setScheduleRuns([]);
@@ -214,6 +200,8 @@ export function useEnvironmentHealthAlerts({
       if (
         event.type === 'ready' ||
         event.type === 'changed' ||
+        event.type === 'read' ||
+        event.type === 'all-read' ||
         event.type === 'completed' ||
         event.type === 'failed' ||
         (event.type === 'skipped' && event.preRunCheckSucceeded === true)
@@ -227,7 +215,6 @@ export function useEnvironmentHealthAlerts({
     };
   }, [enabled, dataOwnerId, dataOwnerGeneration]);
 
-  // Load and reactively refresh paused local worktree cleanup requests without polling.
   useEffect(() => {
     if (!enabled) {
       setWorktreeSnapshot(undefined);
@@ -320,7 +307,6 @@ export function useEnvironmentHealthAlerts({
   useEffect(() => {
     const current = new Map(rawAlerts.map((alert) => [alert.fingerprint, alert.kind]));
     const previous = previousAlertFingerprints.current;
-    // Only a successful worktree read can retire a dismissed pause.
     if (!enabled || worktreeRecycles === undefined) {
       for (const [fingerprint, kind] of previous) {
         if (kind === 'worktree-recycle') current.set(fingerprint, kind);
@@ -375,8 +361,6 @@ export function useEnvironmentHealthAlerts({
     [locale, navigate, onDismiss, t],
   );
 
-  // Plugin-first GitHub connection dialog: surfaces Cindy's GitHub App / plugin connection
-  // as the primary flow, keeping local gh CLI tucked inside the alternative section.
   const githubSetupDialog = githubConnectOpen ? (
     <Dialog.Root open onOpenChange={setGithubConnectOpen}>
       <Dialog.Portal>

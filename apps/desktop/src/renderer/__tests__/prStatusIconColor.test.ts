@@ -55,9 +55,6 @@ describe('prStatusIconColor', () => {
   });
 });
 
-// Unit: shared PR corner dot predicate (shouldShowPrAttentionDot in maker-shared).
-// Covers DESIGN.md / exceptions/color.md rule: open/draft PRs with unresolved threads
-// or failed checks show one unified accent dot; merged/closed/unknown never do.
 describe('shouldShowPrAttentionDot', () => {
   it.each([
     ['open with unresolved threads', 'open', 3, 0, true],

@@ -22,9 +22,7 @@ const providerOAuthOwnerPrefix = (() => {
       return `provider-oauth-${[...entropy].map((value) => value.toString(16)).join('-')}`;
     }
   } catch {
-    // Older Electron/jsdom may not expose the Web Crypto methods.
   }
-  // Main also binds this token to event.sender; fallback uniqueness is not an auth boundary.
   return `provider-oauth-${Date.now().toString(36)}`;
 })();
 
@@ -33,10 +31,6 @@ function nextProviderOAuthOwnerId(): string {
   return `${providerOAuthOwnerPrefix}:${providerOAuthOwnerSequence}`;
 }
 
-/**
- * 管理某个通用 OAuth 登录的组件 ownership；Device Grant 流可同时订阅短期代码。
- * 代码只在组件内存中保留；切换供应商、取消或卸载都会清空。
- */
 export function useProviderOAuthDeviceCode(
   providerId: string | null,
   options?: { observeProgress?: boolean; browserLoginRef?: RefObject<OwnedProviderOAuthLogin | null> },
@@ -59,7 +53,6 @@ export function useProviderOAuthDeviceCode(
         }),
       ).catch(() => undefined);
     } catch {
-      // Cleanup is best-effort; synchronous bridge failures must not escape effect teardown.
     }
   }, []);
 

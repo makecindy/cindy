@@ -6,7 +6,6 @@ export const DESKTOP_DEV_VERDICT_PREFIX = 'DESKTOP_DEV_VERDICT';
 export const WORKTREE_ISOLATED_ARG = '--isolated=@worktree';
 export const SHARED_USERDATA_ARG = '--shared';
 export const DEFAULT_ISOLATED_ARG = '--isolated=dev';
-/** `--mock`: login-free UI mock data, in its own sandbox unless one is named. */
 export const UI_MOCK_ARG = '--mock';
 export const UI_MOCK_ISOLATED_ARG = '--isolated=ui-mock';
 const WORKTREE_NAME_DIGEST_LEN = 6;
@@ -95,10 +94,6 @@ export function resolveIsolatedArg(isolatedArg, rootDir, options) {
   return isolatedArg;
 }
 
-/**
- * Dev restart defaults to one stable isolated sandbox shared by every
- * checkout. The legacy official profile remains opt-in via --shared.
- */
 export function normalizeDesktopRestartArgv(argv = [], env = process.env) {
   if (argv.some((arg) => arg === '--isolated' || arg.startsWith('--isolated='))) {
     return argv;
@@ -169,8 +164,6 @@ export function printDesktopDevVerdict(verdict, writer = console.log) {
 }
 
 function isolatedNextIfNeeded(context, code) {
-  // 默认 dev 沙箱跨 checkout 共用：被另一个 worktree 的实例占着时，换成本 worktree
-  // 自己的沙箱就能并行启动，不必停掉别人的实例。
   return code === 'USERDATA_IN_USE' || shouldSuggestIsolatedNext({ isolated: context.isolated, code })
     ? { next: isolatedRestartNextCommand(context) }
     : {};
@@ -200,8 +193,6 @@ export function buildDesktopDevVerdictFromWhoami(report, context = {}) {
   }
 
   const code = 'WHOAMI_MISMATCH';
-  // 进程表读不到（spawnSync 溢出等）时 match 必然是 false。这种情况既不能算 ready，
-  // 也不能说「没起」：用独立 verdict 让上层能区分「真的没起」和「查不了」。
   if (report?.processScan?.ok === false) {
     return {
       state: 'failed',

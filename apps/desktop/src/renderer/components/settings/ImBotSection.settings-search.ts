@@ -2,7 +2,6 @@ import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { showCindyGroup } from './imBotVisibility';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const imBotSettings = defineSettings({
   imBot: {
     id: 'imBot',
@@ -24,7 +23,6 @@ export const imBotSettings = defineSettings({
       'settings.imBot.rows.projectModelHint',
       'settings.imBot.companionBots.title',
       'settings.imBot.companionBots.description',
-      // 2026-11-30 机器人列表与每个机器人的设置页(收到消息后 → 新任务默认 → 群聊和私聊 → 更多设置 → 连接)。
       'settings.imBot.bots.title',
       'settings.imBot.bots.description',
       'settings.imBot.bots.emptyTitle',
@@ -76,7 +74,6 @@ export const imBotSettings = defineSettings({
     aliases: ['Telegram', 'Telegram bot'],
   },
   cindyFeishu: {
-    // 官方飞书 / Lark 机器人; 卡片在端点下发前不渲染, 搜索落到「官方」分组兜底。
     id: 'imBot.cindy.feishu',
     isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
     fallbackTargetId: 'im-bot-apps',
@@ -85,7 +82,6 @@ export const imBotSettings = defineSettings({
     titleKey: 'settings.tina.prefs.providerFeishu',
     sectionKey: 'settings.imBot.groups.cindy',
     descriptionKey: 'settings.remoteControl.hook.feishu.description',
-    // 关联码只在关联中显示, 搜「关联码」也能找到这张卡。
     keywordKeys: [
       'settings.remoteControl.hook.feishu.bindCode.label', 'settings.remoteControl.hook.feishu.bindCode.hint',
       'settings.remoteControl.hook.feishu.disabledHint', 'settings.remoteControl.hook.feishu.chooseBot',
@@ -107,8 +103,6 @@ export const imBotSettings = defineSettings({
     aliases: ['Feishu', 'Lark', '工作电脑'],
   },
   cindyDiscord: {
-    // 官方 Discord 机器人(与「个人」栏的 Discord bot 无关); 卡片在端点下发前不渲染,
-    // 搜索落到「官方」分组兜底。
     id: 'imBot.cindy.discord',
     isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
     fallbackTargetId: 'im-bot-apps',
@@ -117,7 +111,6 @@ export const imBotSettings = defineSettings({
     titleKey: 'settings.tina.prefs.providerDiscord',
     sectionKey: 'settings.imBot.groups.cindy',
     descriptionKey: 'settings.remoteControl.hook.discord.description',
-    // 关联码只在关联中显示, 搜「关联码」也能找到这张卡。
     keywordKeys: [
       'settings.remoteControl.hook.discord.bindCode.label',
       'settings.remoteControl.hook.discord.bindCode.hint',
@@ -253,7 +246,6 @@ export const imBotSettings = defineSettings({
     keywordKeys: ['settings.imBot.rows.groupReplyHint'],
     aliases: ['Telegram', 'Telegram bot'],
   },
-  // 「插件」分栏只在装了 IM 入口插件时出现；没有时落到本页顶部。
   plugins: {
     id: 'imBot.plugins',
     tab: 'im-bot',

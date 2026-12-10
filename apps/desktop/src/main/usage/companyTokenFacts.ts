@@ -16,7 +16,6 @@ export function companyModelTokens(model: string, usage: TurnTokenDeltas): Compa
 
 let capture: (() => CaptureCompanyUsage | undefined) | undefined;
 
-/** The execution pipeline can run without Electron or an authenticated desktop. */
 export function installCompanyUsageCapture(factory: () => CaptureCompanyUsage | undefined) {
   capture = factory;
 }

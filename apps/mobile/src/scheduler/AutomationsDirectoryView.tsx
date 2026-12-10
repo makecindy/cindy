@@ -116,11 +116,6 @@ function statusDotColor(
   return colors.borderStrong;
 }
 
-/**
- * Lightweight, theme-native grayscale pill switch for virtualized automation lists on non-iOS.
- * Avoids instantiating a native Jetpack Compose Host per list item while
- * keeping a 44pt touch target and full switch accessibility semantics.
- */
 const CompactAutomationSwitch = memo(function CompactAutomationSwitch({
   accessibilityLabel,
   disabled,
@@ -327,14 +322,6 @@ const AutomationRow = memo(function AutomationRow({
   );
 });
 
-/**
- * Android / cross-platform automations directory aligned with iOS hierarchy:
- * - Full-width search bar stacked directly above the 3-segment status filter bar.
- * - Grouped list section header showing filtered count on the left and an inline
- *   anchored pull-down computer Menu on the right (with fallback to the sheet picker).
- * - Clean dot-separated row metadata, lightweight grayscale Toggle switch, and
- *   leading Run Now / trailing Delete SwipeActions via `ClassicSwipeable`.
- */
 export function AutomationsDirectoryView({
   wide,
   targets,

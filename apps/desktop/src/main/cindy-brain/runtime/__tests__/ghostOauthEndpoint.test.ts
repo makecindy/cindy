@@ -1,8 +1,3 @@
-/**
- * ghostOauthEndpoint 单测:/oauth 协议端点分派(规则 14,假体零 Electron)。
- * 覆盖:状态回查(零令牌字节)、client 凭证只写、connect 结构化透传、
- * 断开/默认账号、未声明 key 统一 404、坏 body / 超长 / 错误 method。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { GhostKvError } from '../../ghostKvStore.js';
@@ -77,8 +72,6 @@ function call(params: {
 }
 
 describe('OAuth credential install target guard', () => {
-  // Tier 1: stopping a referenced account only removes metadata. A failed vault
-  // write must not return 204 while the reference can still inject credentials.
   it('reports a failed account-reference removal instead of claiming it disconnected', async () => {
     expect(await call({ method: 'DELETE', pathname: '/oauth/acct/accounts/acc-1',
       manager: fakeManager({ disconnectAccount: () => false }) })).toEqual({ status: 500 });
@@ -218,7 +211,6 @@ describe('GET /oauth', () => {
       scopeStale: true,
     });
     expect(manager.listAccounts).toHaveBeenCalledWith(GHOST, 'acct', DECL);
-    // 端点契约:响应体里不可能出现 token 类字段。
     expect(outcome.body).not.toMatch(/token|secret/i);
   });
 
@@ -419,13 +411,13 @@ describe('POST /oauth/<key>/connect · scopes body(降面授权)', () => {
 
   it('超集 / 空数组 / 非数组 / 含非字符串 / body 非 JSON 对象 → 400 且不触发授权流', async () => {
     for (const body of [
-      JSON.stringify({ scopes: ['read.a', 'admin.z'] }), // 含未声明条目
-      JSON.stringify({ scopes: [] }), // 空数组
-      JSON.stringify({ scopes: 'read.a' }), // 非数组
-      JSON.stringify({ scopes: ['read.a', 42] }), // 含非字符串
-      JSON.stringify(['read.a']), // body 是数组不是对象
-      JSON.stringify('read.a'), // body 是标量
-      '{broken', // 坏 JSON
+      JSON.stringify({ scopes: ['read.a', 'admin.z'] }),
+      JSON.stringify({ scopes: [] }),
+      JSON.stringify({ scopes: 'read.a' }),
+      JSON.stringify({ scopes: ['read.a', 42] }),
+      JSON.stringify(['read.a']),
+      JSON.stringify('read.a'),
+      '{broken',
     ]) {
       const manager = fakeManager();
       const outcome = await connectWith(body, manager);

@@ -1,10 +1,3 @@
-/**
- * #10200: static native-Google route tests miss dynamically discovered Chat models.
- * E2E tier: production catalog builder -> PiAgent models.json -> official Pi binary
- * -> strict loopback Chat server -> translated text/error/done. No real account.
- * Only the destination is redirected after building the official Google spec;
- * model parameters and the production serializer are not mocked.
- */
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,11 +15,6 @@ const binary = process.env.CINDY_TEST_PI_BINARY ?? path.resolve('../../apps/pi-b
   `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'pi.exe' : 'pi');
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
-// #15133, E2E: production config -> PiAgent -> real Pi Responses parser -> read
-// receipt. Chat/native-Google tests cannot expose malformed Responses events.
-// Minimum failure: only function_call_arguments.done.arguments is omitted;
-// valid arguments must still execute exactly once and reach the next request.
-// Other non-string types share this failure result and stay in the unit matrix.
 it.skipIf(!existsSync(binary)).each(['valid', 'missing'] as const)(
   'diagnoses native Responses function arguments: %s', async mode => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-responses-arguments-'));
@@ -113,17 +101,17 @@ it.skipIf(!existsSync(binary)).each(['valid', 'missing'] as const)(
   }, 30_000,
 );
 
-// #15368, E2E: an oversized catalog value can reach the Messages API on the
-// first turn after a model switch. Exercise the saved connection and real SDK.
-it.skipIf(!existsSync(binary))('respects the MiniMax-M4 Messages limit after switching models', async () => {
+it.skipIf(!existsSync(binary)).each(['minimax-cn', 'minimax-global'])(
+  'sends MiniMax-M4 Messages efforts and limits through the %s preset', async presetId => {
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-minimax-output-'));
-  const seen: Array<{ model: string; maxTokens: number; path?: string }> = [];
+  const seen: Array<{ model: string; maxTokens: number; path?: string; thinking: unknown; effort?: string }> = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString());
-    seen.push({ model: body.model, maxTokens: body.max_tokens, path: req.url?.split('?')[0] });
-    if (body.model === 'MiniMax-M4' && body.max_tokens > 262_144) {
+    seen.push({ model: body.model, maxTokens: body.max_tokens, path: req.url?.split('?')[0],
+      thinking: body.thinking, effort: body.output_config?.effort });
+    if (presetId === 'minimax-cn' && body.model === 'MiniMax-M4' && body.max_tokens > 262_144) {
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
         type: 'error', error: { type: 'invalid_request_error', message: 'max tokens > 262144 (2013)' },
       }));
@@ -145,11 +133,14 @@ it.skipIf(!existsSync(binary))('respects the MiniMax-M4 Messages limit after swi
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
-    const config = { id: 'minimax-cn-saved', name: 'MiniMax', runtimes: { pi: {
-      baseUrl: 'https://api.minimaxi.com/anthropic', wireProtocol: 'anthropic-messages' as const,
-      piCatalogProviderId: 'minimax-cn', models: ['MiniMax-M3', 'MiniMax-M4'].map(id => ({ id, name: id })),
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
+    const runtime = preset.runtimes.pi!;
+    const config = { id: 'saved-minimax', name: preset.name, runtimes: { pi: {
+      ...runtime, catalogPresetId: preset.id,
+      models: runtime.models.filter(model => ['MiniMax-M3', 'MiniMax-M4'].includes(model.id))
+        .map(model => presetId === 'minimax-cn' ? model : { id: model.id, name: model.name }),
     } } };
-    const projected = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const projected = buildUserProvider(config, BUNDLED_CATALOG);
     for (const model of projected.models.pi!) {
       model.contextWindow = 1_048_576;
       model.maxOutput = 512_000;
@@ -159,25 +150,49 @@ it.skipIf(!existsSync(binary))('respects the MiniMax-M4 Messages limit after swi
     const provider = native.providers[0];
     expect(provider.models.map(model => model.contextWindow)).toEqual([1_048_576, 1_048_576]);
     provider.baseUrl = endpoint + '/anthropic';
-    handle = await new PiAgent({
+    const agent = new PiAgent({
       binaryPath: binary, logger, runtimeConfig: { endpoint },
       auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
         triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       resolvePiAgentHome: () => path.join(root, 'agent'), resolvePiGlobalContextHome: () => root,
       resolvePiNativeProviders: async () => native,
-    }).startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id, model: 'MiniMax-M3' });
-    for (const model of ['MiniMax-M3', 'MiniMax-M4']) {
-      if (model === 'MiniMax-M4') await handle.setModel!(model, { providerId: provider.id });
-      await handle.send({ type: 'user', content: 'Reply OK' });
-      const events: AgentEvent[] = [];
-      for await (const event of handle.events()) {
-        events.push(event);
-        if (event.type === 'done') break;
+    });
+    const m4 = projected.models.pi!.find(model => model.id === 'MiniMax-M4')!;
+    expect(m4.defaultEffort).toBe('max');
+    expect(m4.thinkingToggle).not.toBe(true);
+    handle = await agent.startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id,
+      model: m4.id });
+    async function turn(session: AgentSessionHandle) {
+      const before = seen.length;
+      await session.send({ type: 'user', content: 'Reply OK' });
+      for await (const event of session.events()) {
+        if (event.type === 'done') {
+          expect(event.data).toMatchObject({ status: 'completed' });
+          break;
+        }
       }
-      expect(seen.at(-1)).toEqual({ path: '/anthropic/v1/messages', model,
-        maxTokens: model === 'MiniMax-M4' ? 262_144 : 512_000 });
-      expect(events.at(-1)?.data).toMatchObject({ status: 'completed' });
+      expect(seen).toHaveLength(before + 1);
+      return seen.at(-1)!;
     }
+    const expected = { path: '/anthropic/v1/messages', model: m4.id, thinking: { type: 'adaptive' },
+      maxTokens: presetId === 'minimax-cn' ? 262_144 : 512_000 };
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'max' });
+    await expect(handle.setThinkingEnabled!(false)).rejects.toThrow('requires thinking');
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      await handle.setEffort!(effort);
+      expect(await turn(handle)).toMatchObject({ ...expected, effort });
+    }
+    await handle.setModel!('MiniMax-M3', { providerId: provider.id, thinkingEnabled: false });
+    expect(await turn(handle)).toMatchObject({ model: 'MiniMax-M3', maxTokens: 512_000 });
+    await handle.setModel!(m4.id, { providerId: provider.id });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'max' });
+    await handle.setModel!(m4.id, { providerId: provider.id, effort: 'xhigh' });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'xhigh' });
+    const resumeSessionId = handle.id;
+    await handle.close();
+    handle = await agent.startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id,
+      model: m4.id, resumeSessionId, effort: 'xhigh', thinkingEnabled: false });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'xhigh' });
   } finally {
     try { await handle?.close(); } finally {
       server.closeAllConnections();
@@ -187,8 +202,6 @@ it.skipIf(!existsSync(binary))('respects the MiniMax-M4 Messages limit after swi
   }
 }, 30_000);
 
-// #10434, E2E: the native map alone cannot prove that a UI switch with no
-// intensity default survives startup, off and on again in the actual Pi SDK.
 describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () => {
   it('sends enabled, disabled and enabled without reasoning_effort', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-mimo-switch-'));
@@ -221,8 +234,6 @@ describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () 
       const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
         { ...BUNDLED_CATALOG, providers: [projected] });
       const provider = native.providers[0];
-      // Redirect only the destination. Preserve the production model, adapter,
-      // capabilities and native level map; no real account or paid request.
       provider.baseUrl = `${endpoint}/v1`;
       const deps: AgentDeps = {
         auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' as const }),
@@ -261,8 +272,6 @@ describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () 
 });
 
 describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () => {
-  // #15028, E2E: only the SDK request proves which version path an inherited
-  // model endpoint produces. Exercise both models on one saved connection.
   it.each(['native-gemini', 'chat'])('streams %s on its own protocol path', async model => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-pi-protocol-'));
     const seen: string[] = [];
@@ -317,14 +326,10 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
 
   it.each([
     { status: 200, staleRoute: false },
-    // #10225: the route resolver drops this legacy path before the request.
     { status: 200, staleRoute: true },
     { status: 400, staleRoute: false },
     { status: 401, staleRoute: false },
-    // #11023: the private gateway URL is intentionally unavailable. The strict
-    // loopback reproduces its reported store rejection without a paid endpoint.
     { status: 200, staleRoute: false, customGateway: true },
-    // #12771: a second connection offering the same model retains native wire defaults.
     { status: 200, staleRoute: false, customGateway: true, neighbor: true },
   ])('settles HTTP $status (stale route: $staleRoute, custom: $customGateway, neighbor: $neighbor)', async ({ status, staleRoute, customGateway, neighbor }) => {
     const strictGateway = customGateway && !neighbor;
@@ -332,7 +337,6 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
     const agentHome = path.join(root, 'agent');
     const workingDir = path.join(root, 'work');
     mkdirSync(workingDir);
-    // #11108: production override -> real Pi -> paired, bounded wire IDs.
     const fixture = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixture, 'fixture');
     const longId = 'call_' + 'a'.repeat(2000);
@@ -393,8 +397,6 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
       const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, buildUserProvider(config)] };
       if (customGateway) {
         const custom = catalog.providers.at(-1)!;
-        // The persisted local override is sanitized and projected through the
-        // production catalog path, not injected into Pi's generated models.json.
         const parsed = sanitizeModelCatalogOverrides({ patches: {
           [`google-fixture:${modelId}`]: { perAgent: { pi: {
             supportsLongCacheRetention: false, supportsStore: false, maxToolCallIdLength: 64,
@@ -408,7 +410,6 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
       const provider = native.providers[0];
       expect(provider.models[0].api ?? provider.api).toBe('openai-completions');
       expect(provider.models[0].baseUrl ?? provider.baseUrl).toBe(upstream);
-      // Keep the selected API, model and compat intact; route the HTTP test only to loopback.
       provider.baseUrl = `${endpoint}/v1beta/openai`;
       const deps: AgentDeps = {
         auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' as const }),
@@ -463,7 +464,6 @@ describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () =>
         expect(events.some(event => event.type === 'error' && JSON.stringify(event.data)
           .includes(status === 401 ? 'API key not valid' : 'Missing required field'))).toBe(true);
       }
-      // Event completion, not a sleep: a 4xx must not enter the six-retry backoff.
       expect(elapsedMs).toBeLessThan(10_000);
     } finally {
       try {

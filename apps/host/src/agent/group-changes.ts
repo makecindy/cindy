@@ -7,7 +7,6 @@ const CHANGE_COALESCE_MS = 150;
 const VIEW_IDLE_MS = 2 * 60_000;
 const SCOPE_SPACING_MS = 250;
 export const MAX_ROOM_SCOPES = 4;
-// Chat Server admits 16 scopes per socket, including the private actor scope.
 const MAX_CONNECTION_ROOM_SCOPES = 15;
 const MAX_TARGETED_CHANGES = 32;
 
@@ -19,7 +18,6 @@ export interface HostGroupExecutionFeed {
   reconcile(roomId: string | null): void;
 }
 
-/** Controller reads start the feed. A focused Device Link view can keep its existing lease alive. */
 export function createHostGroupChanges(ports: {
   endpoint(): string | null | undefined;
   token(): string | null;
@@ -87,7 +85,6 @@ export function createHostGroupChanges(ports: {
     if (!current() || !actorId || !interested() || identityBlocked || retry) return;
     const delay = Math.max(retryNotBefore - Date.now(), retryDelay + Math.floor(Math.random() * retryDelay / 4));
     retryDelay = Math.min(RECONNECT_MAX_MS, retryDelay * 2);
-    // Large Retry-After values must not overflow Node's timer. connect checks the deadline again.
     retry = after(() => { retry = undefined; void connect(); }, Math.min(delay, VIEW_IDLE_MS));
   }
   function send(ws: WebSocket, value: object) {
@@ -95,7 +92,6 @@ export function createHostGroupChanges(ports: {
   }
 
   function desiredRoomScopes(): Map<string, string> {
-    // Execution and opened details keep their existing independent leases.
     const wanted = new Map([...rooms].filter(([id, room]) => roomLive(id, room)).map(([id, room]) => [id, room.cursor]));
     if (desktopView && desktopViewing()) {
       for (const [id, cursor] of desktopView.cursors) {
@@ -106,8 +102,6 @@ export function createHostGroupChanges(ports: {
     return wanted;
   }
 
-  // Reconcile only the latest interests. A rapid sequence of detail opens never queues a command per view.
-  // Use the existing unsubscribe frame so reaching the room cap never reconnects the account feed.
   function scheduleScopes() {
     if (reconcile || !ready || !socket || !interested()) return;
     const wanted = desiredRoomScopes();
@@ -147,8 +141,6 @@ export function createHostGroupChanges(ports: {
   function expireInterests() {
     clearTimeout(expire); expire = undefined;
     const now = Date.now();
-    // Check only scopes already established by a successful read. A Device Link
-    // subscribe frame alone cannot allocate a Chat Server scope or start a connection.
     if (listUntil && listUntil <= now) {
       if (ports.hasViewer?.()) listUntil = now + VIEW_IDLE_MS;
       else { listUntil = 0; listRooms.clear(); }
@@ -263,7 +255,6 @@ export function createHostGroupChanges(ports: {
           const roomId = typeof event.scope === 'string' && event.scope.startsWith('conversation:')
             ? event.scope.slice('conversation:'.length) : null;
           if (event.scope !== scope && (!roomId || !subscribedRooms.has(roomId))) {
-            // An in-flight room frame may cross its unsubscribe. It owns no current view.
             if (!roomId && (event.type === 'changes' || event.type === 'scope_error')) ws.terminate();
             return;
           }
@@ -296,8 +287,6 @@ export function createHostGroupChanges(ports: {
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
             || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { ws.terminate(); return; }
-          // List subscriptions invalidate a window read. They cannot add
-          // rooms to the executor's own execution and reconciliation scopes.
           if (!roomId || rooms.has(roomId)) executor?.listener.changes(roomId, event.changes);
           retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
@@ -330,7 +319,6 @@ export function createHostGroupChanges(ports: {
     } catch { if (generation === startingGeneration) scheduleRetry(); }
     finally {
       connecting = false;
-      // A new account or read may have arrived while an expired connection was still opening.
       if (generation !== startingGeneration) void connect();
     }
   }

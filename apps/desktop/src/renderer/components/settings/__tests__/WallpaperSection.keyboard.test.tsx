@@ -74,7 +74,6 @@ async function expectSelected(id: WallpaperId) {
 }
 
 describe('wallpaper keyboard navigation', () => {
-  // #15799: a running local playlist must not masquerade as a single custom file.
   it.each([false, true])('opens or selects the actual single wallpaper (saved=%s)', async existing => {
     saved.wallpaperId = 'custom';
     saved.customWallpaperUrl = 'cindy-media://client-wallpaper/' + 'a'.repeat(64) + '.webp';

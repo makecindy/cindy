@@ -2,7 +2,6 @@ import { Host, Switch as ExpoSwitch } from "@expo/ui";
 import { Platform, Switch as RNSwitch, View } from "react-native";
 import { useTheme } from "@/theme";
 
-/** iOS/Android 点开是系统 Switch;Web 没有原生 toolkit,继续用 RN Switch。 */
 export function usesExpoNativeSwitch(): boolean {
   return Platform.OS === "ios" || Platform.OS === "android";
 }

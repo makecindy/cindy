@@ -64,7 +64,6 @@ describe('device-link IPC diagnostics', () => {
       'transport summary',
       expect.objectContaining({ code: 'BACKPRESSURE', completed: 1000, elapsedMs: 30_000 }),
     );
-    // The success baseline accompanies failures at INFO in one combined line.
     expect(h.emit).toHaveBeenCalledWith(
       'transport summary ok',
       expect.objectContaining({ buckets: 1, completed: 1, channels: { [CHANNEL]: 1 } }),
@@ -77,8 +76,6 @@ describe('device-link IPC diagnostics', () => {
     h.diagnostics.flush();
   });
 
-  // Log-noise regression: 3 healthy peers x several channels wrote ~6 identical-timestamp
-  // INFO lines every 30s. A healthy interval must collapse to one DEBUG line.
   it('folds a healthy interval into one debug baseline line', async () => {
     const h = harness();
     for (const peer of ['peer-a', 'peer-b', 'peer-c']) {

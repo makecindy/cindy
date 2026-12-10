@@ -14,7 +14,6 @@ const ACTION_SIZE = 56;
 const GAP = spacing.md;
 const TRAILING_WIDTH = ACTION_SIZE + GAP * 2;
 
-/** Android section header shares task/project-row scroll arbitration via ClassicSwipeable. */
 export const SwipeableSectionHeader = memo(function SwipeableSectionHeader({
   rowKey,
   registry,

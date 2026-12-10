@@ -65,7 +65,6 @@ describe('BotDirectMessageCard', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  // Restore the pre-card interaction: a single trace opens the existing read-only view.
   it.each(['sent', 'received'])('shows only the %s trace and opens its conversation', (direction) => {
     render(<BotDirectMessageCard data={{ ...data, direction }} />);
     const label = direction === 'sent' ? 'sentTo' : 'receivedFrom';

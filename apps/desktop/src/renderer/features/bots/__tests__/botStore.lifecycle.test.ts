@@ -119,22 +119,16 @@ describe('Bot lifecycle deletion during database hydration', () => {
 
     expect(runBotLifecycleAction).toHaveBeenCalledOnce();
     expect(store.getBotProfiles()).toEqual([]);
-    // Obsolete renderer snapshots are neither read nor used as a writable store.
     expect(JSON.parse(window.localStorage.getItem('cindy.bots.v1') ?? '[]')).toEqual([bot]);
   });
 });
 
 
 describe('Bot profile snapshot ownership', () => {
-  // #9706 / unit: importing the real store before LocalDbGate must not read a
-  // database that has not been published. Existing tests only loaded on demand.
   it('defers module-import hydration to the ready-window consumer', () => {
     expect(startup.list).not.toHaveBeenCalled();
   });
 
-  // Unit regression: profile/message/turn-stop events can arrive during one slow
-  // list. Previous ownership tests allowed overlapping reads and missed the IPC
-  // amplification. Keep one read and one successor, never publish the stale page.
   it('coalesces refresh bursts into one successor and publishes the final profile', async () => {
     let release!: (rows: typeof bot[]) => void;
     let releaseNext!: (rows: typeof bot[]) => void;
@@ -153,7 +147,6 @@ describe('Bot profile snapshot ownership', () => {
     release([bot]);
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
     expect(store.getBotProfiles()).toEqual([]);
-    // Continued events during the successor still retain at most one next read.
     for (let i = 0; i < 20; i++) store.refreshBotProfiles();
     expect(list).toHaveBeenCalledTimes(2);
     releaseNext([{ ...bot, name: 'Intermediate profile' }]);
@@ -177,7 +170,6 @@ describe('Bot profile snapshot ownership', () => {
     expect(store.getBotProfiles()[0]?.id).toBe(bot.id);
   });
 
-  // #9978: a refresh failure must retain the known roster and its loaded truth.
   it('preserves a successful snapshot when a later refresh fails', async () => {
     const list = vi.fn().mockResolvedValueOnce([bot]).mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce([]);
@@ -225,7 +217,6 @@ describe('Bot profile snapshot ownership', () => {
     await store.ensureBotProfilesLoaded();
     expect(store.getBotProfiles()).toHaveLength(1);
     const previousHydration = store.ensureBotProfilesLoaded(true);
-    // A pending old-owner successor must be discarded at the boundary too.
     store.refreshBotProfiles();
     expect(list).toHaveBeenCalledTimes(2);
     owner.setDataOwnerGeneration('owner-b');
@@ -250,11 +241,9 @@ describe('Bot profile snapshot ownership', () => {
     await store.ensureBotProfilesLoaded();
     expect(list).toHaveBeenCalledOnce();
     owner.setDataOwnerGeneration('owner-a');
-    // Sign-in clears the projection without reloading it; nothing is listening outside Bots views.
     expect(store.getBotProfiles()).toEqual([]);
     await expect(store.ensureBotProfilesLoaded()).resolves.toMatchObject([{ id: 'bot-1' }]);
     expect(list).toHaveBeenCalledTimes(2);
-    // Already loaded: a plain entry does not re-read, an explicit refresh does.
     await store.ensureBotProfilesLoaded();
     expect(list).toHaveBeenCalledTimes(2);
     await store.ensureBotProfilesLoaded(true);

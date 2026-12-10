@@ -1,15 +1,39 @@
-import type { BotGroupDetail, BotGroupMessageView, BotGroupPlanView } from './botGroupChat.js';
+import type { BotGroupDetail, BotGroupExecutionFailureView, BotGroupMessageView, BotGroupPlanView } from './botGroupChat.js';
 
 export const GROUP_READING_PAGE_SIZE = 50;
 
 export interface GroupReadingPage {
   messages: BotGroupMessageView[];
   plans: BotGroupPlanView[];
-  /** Exclusive raw server cursor, including rows hidden by the presentation layer. */
+  executionFailures?: BotGroupExecutionFailureView[];
   next: string | null;
 }
 type WindowState = GroupReadingPage & { failed: boolean; loaded: boolean; before?: string | null; loadingBefore?: boolean };
-const empty: WindowState = { messages: [], plans: [], next: null, failed: false, loaded: false };
+const empty: WindowState = { messages: [], plans: [], executionFailures: [], next: null, failed: false, loaded: false };
+
+function mergeReadingFailures(
+  existing: readonly BotGroupExecutionFailureView[] | undefined,
+  incoming: readonly BotGroupExecutionFailureView[] | undefined,
+  incomingMessages?: readonly Pick<BotGroupMessageView, 'id'>[],
+): BotGroupExecutionFailureView[] {
+  if (!existing?.length && !incoming?.length) return [];
+  const replacedSources = incomingMessages ? new Set(incomingMessages.map(message => message.id)) : null;
+  const byKey = new Map<string, BotGroupExecutionFailureView>();
+  for (const item of existing ?? []) {
+    if (replacedSources?.has(item.sourceMessageId)) continue;
+    byKey.set(`${item.executionId}:${item.epoch}`, item);
+  }
+  for (const item of incoming ?? []) byKey.set(`${item.executionId}:${item.epoch}`, item);
+  return [...byKey.values()];
+}
+
+export function mergeBotGroupReadingFailures(
+  latestMessages: readonly Pick<BotGroupMessageView, 'id'>[],
+  latestFailures: readonly BotGroupExecutionFailureView[] | undefined,
+  readingFailures: readonly BotGroupExecutionFailureView[] | undefined,
+): BotGroupExecutionFailureView[] {
+  return mergeReadingFailures(readingFailures, latestFailures, latestMessages);
+}
 
 function parseSequence(value: string | number | bigint | null | undefined): bigint | null {
   if (typeof value === 'bigint') return value;
@@ -47,7 +71,6 @@ export function mergeReadingMessages(older: BotGroupMessageView[], newer: BotGro
   });
 }
 
-/** A visit owns its forward pages. The normal room subscription continues to own the latest page. */
 export class BotGroupUnreadWindow {
   private entry: string | null | undefined;
   private tailFloor: bigint | null = null;
@@ -68,13 +91,11 @@ export class BotGroupUnreadWindow {
   private listeners = new Set<() => void>();
   private pending = false;
   private firstRequest?: { after: string; page: Promise<GroupReadingPage> };
-  /** Warm the entry page alongside the latest-page verification. The verified cursor decides whether to use it. */
   prefetch(after: string, fetch: (cursor: string) => Promise<GroupReadingPage>) {
     if (this.closed || this.firstRequest?.after === after) return;
     const page = fetch(after);
     const request = { after, page };
     this.firstRequest = request;
-    // Discard a failed speculative prefetch (e.g. while offline) so later online load() fetches fresh.
     void page.catch(() => {
       if (this.firstRequest === request) this.firstRequest = undefined;
     });
@@ -107,8 +128,6 @@ export class BotGroupUnreadWindow {
           page = await request.page;
         } catch {
           if (this.closed) return;
-          // If an in-flight speculative prefetch rejected just as the room recovered online,
-          // retry once with a fresh verified fetch instead of landing on a retry-only error state.
           page = await fetch(after);
         }
       } else {
@@ -117,8 +136,15 @@ export class BotGroupUnreadWindow {
       if (this.closed) return;
       if (page.next !== null && BigInt(page.next) <= BigInt(after)) throw new Error('INVALID_PAGE_CURSOR');
       const plans = new Map([...this.state.plans, ...page.plans].map(plan => [plan.id, plan]));
-      this.publish({ ...this.state, messages: mergeReadingMessages(this.state.messages, page.messages), plans: [...plans.values()],
-        next: page.next, loaded: true, failed: false });
+      this.publish({
+        ...this.state,
+        messages: mergeReadingMessages(this.state.messages, page.messages),
+        plans: [...plans.values()],
+        executionFailures: mergeReadingFailures(this.state.executionFailures, page.executionFailures, page.messages),
+        next: page.next,
+        loaded: true,
+        failed: false,
+      });
     } catch {
       if (!this.closed) this.publish({ ...this.state, failed: true });
     } finally { this.pending = false; }
@@ -137,7 +163,13 @@ export class BotGroupUnreadWindow {
       if (this.closed) return;
       if (page.next !== null && BigInt(page.next) >= BigInt(cursor)) throw new Error('INVALID_PAGE_CURSOR');
       const plans = new Map([...page.plans, ...this.state.plans].map(plan => [plan.id, plan]));
-      this.publish({ ...this.state, before: page.next, messages: mergeReadingMessages(page.messages, this.state.messages), plans: [...plans.values()] });
+      this.publish({
+        ...this.state,
+        before: page.next,
+        messages: mergeReadingMessages(page.messages, this.state.messages),
+        plans: [...plans.values()],
+        executionFailures: mergeReadingFailures(this.state.executionFailures, page.executionFailures, page.messages),
+      });
     } finally {
       if (!this.closed) this.publish({ ...this.state, loadingBefore: false });
     }
@@ -146,7 +178,9 @@ export class BotGroupUnreadWindow {
     if (this.closed || !this.state.messages.length) return;
     const next = update(this.state.messages);
     if (next === this.state.messages) return;
-    this.publish({ ...this.state, messages: next });
+    const remainingIds = new Set(next.map(message => message.id));
+    const nextFailures = this.state.executionFailures?.filter(item => remainingIds.has(item.sourceMessageId));
+    this.publish({ ...this.state, messages: next, executionFailures: nextFailures });
   }
   reachesTail(tail: readonly BotGroupMessageView[], tailFloor?: string | number | bigint | null) {
     if (!this.state.loaded) return false;

@@ -427,8 +427,6 @@ it('does not carry an incoming invitation into another account', async () => {
   expect((screen.getByLabelText('sharedTask.invitation') as HTMLInputElement).value).toBe('');
 });
 
-// Unit, Greptile PR #14077 review #3: an explicit bypass refresh requested while a
-// background 5s poll is still in flight must not be dropped by the slot.loading guard.
 it('re-runs an explicit bypass refresh queued while a background list poll is in flight', async () => {
   vi.useFakeTimers();
   state.rawSessions.mockReturnValue([]);
@@ -444,7 +442,6 @@ it('re-runs an explicit bypass refresh queued while a background list poll is in
   state.account.mockImplementation(async ({ action }: { action: string }) => {
     if (action === 'owned') {
       ownedCalls++;
-      // Call #2 is the 5s background poll; hold it open so user's explicit tab refresh collides with it.
       if (ownedCalls === 2) return new Promise(resolve => { finishBgOwned = resolve; });
       return ownedItems;
     }
@@ -454,19 +451,15 @@ it('re-runs an explicit bypass refresh queued while a background list poll is in
 
   render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-  // Initial open probed other-pc and hit REMOTE_DISABLED -> other-pc is now in cooldown.
   expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(1);
   expect(screen.queryByText(owned[1].title)).toBeNull();
 
-  // Trigger the 5s background poll (bypassRemoteDisabledCooldown=false) and hold it in flight.
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(finishBgOwned).toBeTypeOf('function');
 
-  // Host re-enables remote control; user clicks the owned tab (explicit bypass) while bg poll is in flight.
   remoteDisabled = false;
   fireEvent.click(screen.getByRole('tab', { name: /sharedTask\.tabOwned/ }));
 
-  // Finish the in-flight background poll: slot.pendingBypass must immediately trigger a bypass reload.
   await act(async () => {
     finishBgOwned(ownedItems);
     await Promise.resolve();

@@ -1,6 +1,3 @@
-// Guard tier: engineering-conventions section 3.2. Existing cross-file
-// credential, permission, protocol, race, and design contracts are isolated
-// from runtime unit tests. No new input or assertion is introduced here.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -15,40 +12,71 @@ describe('注入接线(源码级守卫)', () => {
     expect(source).toContain(
       'deps.isMobileClientInvoke?.() === true || so.fromMobileClient === true',
     );
-    // 注入链:normalized → withHandoff → withPlanReconcile → withGoalInactiveNote
-    // → 引用说明 → 来源说明 → 客户端说明(元信息都在交接段之前)。
     expect(source).toContain('prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, deps.prepareSendUserMessage)');
     expect(source).toContain('prependNoteToWireUserMessage(withReplyQuoteNote as HandoffWireMessage, messageSourceNote)');
-    // 环境说明经 wireNoteMemory 去重后再前置(内容没变就不重复),链路位置不变。
-    expect(source).toContain("prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, plannedNotes['client-environment'])");
-    expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: pendingHandoff !== null })');
+    expect(source).toContain("prependNoteToWireUserMessage(withVoiceDictationNote as HandoffWireMessage, plannedNotes['client-environment'])");
+    expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached })');
     expect(source).toContain('readWireSourceDevice(so.sourceDevice)');
     expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
-    // 落库内容必须仍取 persistUserMessage.content —— 若改成 outgoing,提示语会写进
-    // 用户消息、污染界面显示的原话。
     expect(source).toContain('content: persistUserMessage.content');
     expect(source).not.toMatch(/content:\s*outgoing/);
   });
 
   it('来源判据经 deps 注入,不在事务里直接 import ALS', () => {
-    // 只看 import 与调用形态 —— deps 字段的注释里会提到这个函数名,那不算直连。
     expect(source).not.toMatch(/from '\.\.\/device-link\/invoke-context/);
     expect(source).not.toMatch(/isMobileControllerInvoke\s*\(/);
   });
 
-  it('注释不得把平台值说成安全边界(平台由对端 hello 自报,无服务端校验)', () => {
-    const files = [
-      'src/main/device-link/invoke-context.ts',
-      'src/main/device-link/controllerPlatform.ts',
-      'src/main/maker-ipc/makerSendTransaction.ts',
-    ].map((rel) => readFileSync(resolve(process.cwd(), rel), 'utf8'));
-    for (const text of files) {
+  it('平台值只用于体验分流,不参与安全 / 鉴权 / 权限边界(平台由对端 hello 自报,无服务端校验)', () => {
+    const invokeContextSource = readFileSync(
+      resolve(process.cwd(), 'src/main/device-link/invoke-context.ts'),
+      'utf8',
+    ).replace(/\r\n?/g, '\n');
+    const controllerPlatformSource = readFileSync(
+      resolve(process.cwd(), 'src/main/device-link/controllerPlatform.ts'),
+      'utf8',
+    ).replace(/\r\n?/g, '\n');
+    for (const text of [invokeContextSource, controllerPlatformSource, source]) {
       expect(text).not.toContain('不可伪造');
     }
-    // 三处都必须显式声明它只用于体验分流。
-    expect(files[0]).toContain('不是安全 / 鉴权 / 权限边界');
-    expect(files[1]).toContain('仅体验分流,不是安全边界');
-    expect(files[2]).toContain('不是安全判据');
+
+    const originStart = invokeContextSource.indexOf(
+      'export function readDeviceLinkModelSelectionOrigin(',
+    );
+    const originEnd = invokeContextSource.indexOf('\n}\n', originStart);
+    expect(originStart).toBeGreaterThan(-1);
+    expect(originEnd).toBeGreaterThan(originStart);
+    const originBody = invokeContextSource.slice(originStart, originEnd);
+    expect(originBody).toContain('!context.sharedTask && !isScopedPeer(context.controllerDeviceId)');
+    expect(originBody).not.toContain('controllerPlatform');
+    expect(originBody).not.toContain('isMobilePlatform');
+
+    const sourceDeviceStart = invokeContextSource.indexOf(
+      'export function readDeviceLinkInvokeSourceDevice(',
+    );
+    const sourceDeviceEnd = invokeContextSource.indexOf('\n}\n', sourceDeviceStart);
+    expect(sourceDeviceStart).toBeGreaterThan(-1);
+    expect(sourceDeviceEnd).toBeGreaterThan(sourceDeviceStart);
+    expect(invokeContextSource.slice(sourceDeviceStart, sourceDeviceEnd)).toContain(
+      'if (!context || context.sharedTask) return undefined;',
+    );
+
+    expect(controllerPlatformSource).toContain("const MOBILE_PLATFORMS = new Set(['ios', 'android']);");
+    expect(controllerPlatformSource).toContain("const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);");
+    const isMobileStart = controllerPlatformSource.indexOf('export function isMobilePlatform(');
+    const isMobileEnd = controllerPlatformSource.indexOf('\n}\n', isMobileStart);
+    expect(isMobileStart).toBeGreaterThan(-1);
+    expect(isMobileEnd).toBeGreaterThan(isMobileStart);
+    const isMobileBody = controllerPlatformSource.slice(isMobileStart, isMobileEnd);
+    expect(isMobileBody).toContain("typeof platform === 'string' && MOBILE_PLATFORMS.has(platform)");
+    expect(isMobileBody).not.toContain('!isDesktopPlatform');
+    expect(controllerPlatformSource).not.toMatch(/assert.*Access|sharedTask|isScopedPeer/);
+
+    const mobileInvokeCalls = source.match(/deps\.isMobileClientInvoke\?\.\(\)/g) ?? [];
+    expect(mobileInvokeCalls).toHaveLength(1);
+    expect(source).toContain(
+      'legacyMobile: deps.isMobileClientInvoke?.() === true || so.fromMobileClient === true,',
+    );
   });
 
   it('装配处每次调用现取,不提前求值缓存', () => {
@@ -59,7 +87,6 @@ describe('注入接线(源码级守卫)', () => {
     expect(register).toContain('isMobileClientInvoke: () => isMobileControllerInvoke()');
   });
 });
-
 
 describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   const register = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/register.ts'), 'utf8');
@@ -77,9 +104,6 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   );
 
   it('enqueue 与 steer 两个 IPC 边界都盖章,编辑时按编辑者重新盖章', () => {
-    // 手机会话页所有发送都走这两条,只在 invoke context 里读来源实际读不到(review P1)。
-    // 第三处是排队编辑(两个编辑入口共用 stampQueuedEditProvenance)；
-    // 第四处是异步问题答案入队(asyncQuestionInputDispatcher)。
     const stamps = register.match(/stampMobileClientOrigin\(/g) ?? [];
     expect(stamps.length).toBe(4);
     expect(register.match(/stampQueuedEditProvenance\(sid, updated, remote, editor\)/g)?.length).toBe(2);
@@ -87,11 +111,9 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   });
 
   it('device-link provenance is stamped at both queue input boundaries', () => {
-    // Plus the async question answer enqueue (asyncQuestionInputDispatcher).
     const stamps = register.match(/stampTrustedDeviceLinkQueuedOrigin\(/g) ?? [];
     expect(stamps.length).toBe(4);
     expect(register).toContain('deviceLinkInvoke,');
-    // 设备来源与 device-link 标记同点盖章(两处 IPC 边界)。
     expect(register.match(/deviceLinkInvoke,\r?\n\s+readDeviceLinkInvokeSourceDevice\(\),/g)?.length).toBe(2);
   });
 
@@ -125,11 +147,9 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
     const steer = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/makerSteerTransaction.ts'), 'utf8');
     expect(steer).toContain("isMobileControllerInvoke() || so.fromMobileClient === true");
     expect(steer).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
-    // 插话同样先接引用说明,再接来源说明(与 send 事务同序)。
     expect(steer).toContain('prependPrivateChatContext(normalized as HandoffWireMessage, steerReplyQuoteNote, sessionId,');
     expect(steer).toContain('prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)');
-    // steer 与 send 事务共用同一份环境说明去重记忆,投递成功后才记为已发送。
-    expect(steer).toContain("prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerPlannedNotes['client-environment'])");
+    expect(steer).toContain("prependNoteToWireUserMessage(withSteerVoiceDictationNote as HandoffWireMessage, steerPlannedNotes['client-environment'])");
     expect(steer).toContain('steerNotePlan?.commit()');
     expect(steer).toContain('readWireSourceDevice(so.sourceDevice)');
     expect(steer).toContain('await sess.steer(steerPayload as never');
@@ -142,14 +162,10 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   });
 
   it('直连 maker:steer 的 wire sendOpts 同样必须消毒', () => {
-    // 这个 channel 在 device-link allowlist 里开放,sendOpts 是调用方可控输入 ——
-    // 不剥的话传 `{ fromMobileClient: true }` 就能让非手机轮次收到伪造的手机说明
-    // (review P1/P2 各报一次)。契约与 maker:send 一致:该字段只由 main 盖章。
     expect(register).toContain(
       'const sanitizedSendOpts = attachMainOwnedInputBoundary(',
     );
     expect(register).toContain('stripMainOnlySendOpts(sendOpts)');
-    // coordinator 的内部调用**不得**被消毒 —— 那条路的 sendOpts 是 main 构造的透传值。
     expect(register).toContain('steerToAgent: (sessionId, message, sendOpts) => {');
     expect(register).toContain('const expectedText = trustedDesktopSteerText.getStore();');
   });

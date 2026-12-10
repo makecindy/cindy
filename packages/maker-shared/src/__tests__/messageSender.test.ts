@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`readMessageSender` / `messageSenderDisplay`，Desktop `UserMessage` 与 Mobile
- *   `messageNormalize` 都只按它决定一条 user 行是否画成「Agent 发来的消息」（左侧发送方一行 + 正文预览）。
- * - 规则依据：docs/product-rules/message-source.md（只认宿主盖章的 agentMeta.origin；插件派发以插件为准；
- *   群聊里人说的话不是 Agent 发的；系统合批不归属首个 Worker）。
- * - 现有覆盖缺口：messageSource.test.ts 只测来源标签与模型说明，没有任何用例判断「谁发的」用于呈现。
- * - 最小失败输入：手打的 `{"orcaSource":"worker","content":"x"}` 没有 origin（必须仍是本人消息）；
- *   `{kind:'orca',autoBridge:true}` 正文以 `[Auto-bridged: worker 异常终止]` 开头（必须显示为 failed、正文去掉前缀）。
- * - tier：unit（纯函数，node 环境）。
- */
 import { describe, expect, it } from 'vitest';
 
 import {

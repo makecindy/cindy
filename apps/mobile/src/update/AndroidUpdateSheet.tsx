@@ -23,6 +23,7 @@ import { indeterminateSweepRange, presentAndroidUpdate, type AndroidUpdatePresen
 import { androidUpdateSheetFrameWidth } from './androidUpdateSheetLayout';
 import { MobileNoticeBody } from './MobileNoticeBody';
 import { mobileReleaseNotesClient, type MobileReleaseNotes } from './mobileReleaseNotes';
+import { writePreviewedNoticeVersion } from './mobileReleaseNoticeStorage';
 import {
   mobileUpdateNoticeStore,
   registerAndroidUpdateSheetVisibilityReader,
@@ -31,7 +32,6 @@ import {
 import { UpdateSheetHeader } from './UpdateSheetHeader';
 
 const INDETERMINATE_FRACTION = 0.36;
-/** Same side inset as SheetSurface, so this card lines up with the other bottom sheets. */
 const SHEET_HORIZONTAL_PADDING = 20;
 
 registerAndroidUpdateSheetVisibilityReader(() => {
@@ -54,13 +54,8 @@ const PRIMARY_COPY: Record<PrimaryLabel, string> = {
   retry: 'update.android.retry',
 };
 
-/**
- * Android 应用内更新卡:发现更新、授权说明、下载进度与安装都在同一张内容高度的
- * Material 底部卡里切换。Mounted outside the business tree so forced updates have the same working installer.
- */
 export function AndroidUpdateSheet() {
   const state = useSyncExternalStore(androidInstaller.subscribe, androidInstaller.getSnapshot);
-  // close() resets to idle at once; keep the last card on screen while the sheet animates away.
   const lastShown = useRef<AndroidInstallState | null>(null);
   const visible = state.phase !== 'idle' && !state.silent;
   if (visible) lastShown.current = state;
@@ -68,7 +63,6 @@ export function AndroidUpdateSheet() {
 
   useEffect(() => {
     if (visible) {
-      // Android 官网整包更新卡优先级高于自动公告：弹出时主动收起自动公告，避免双 Sheet 叠层。
       mobileUpdateNoticeStore.dismissAutoNotice();
     }
   }, [visible]);
@@ -129,17 +123,33 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
   }, [i18n.language, noticeVersion, version]);
 
   const inProgressPhase = state.phase === 'downloading' || state.phase === 'installing';
+  const persistingPreviewRef = useRef(false);
+  const runAfterPersistingPreview = async (action: () => void | Promise<void>) => {
+    if (persistingPreviewRef.current) return;
+    persistingPreviewRef.current = true;
+    try {
+      if (noticeStatus === 'loaded' && structuredNotice?.version) {
+        await writePreviewedNoticeVersion(structuredNotice.version).catch(() => undefined);
+      }
+    } finally {
+      persistingPreviewRef.current = false;
+    }
+    await action();
+  };
+  const handlePrimaryPress = () => {
+    void runAfterPersistingPreview(() => androidInstaller.retry());
+  };
+  const handleBrowserPress = () => {
+    void runAfterPersistingPreview(() => androidInstaller.browser());
+  };
 
   return (
     <View
       style={[
         styles.card,
         !nativeSheet && styles.cardCompatible,
-        // Centered floating windows are a free-standing card, not a bottom-attached sheet.
         !nativeSheet && floating && styles.cardFloating,
-        // The Material container already pads for the navigation bar (same rule as SheetSurface).
         { paddingBottom: nativeSheet ? spacing.lg : Math.max(insets.bottom, spacing.md) + spacing.sm },
-        // Short windows (landscape, split screen): the details scroll and the actions stay reachable.
         { maxHeight: nativeSheet ? nativeSheet.height : viewport.height - insets.top },
         { width: androidUpdateSheetFrameWidth(Boolean(nativeSheet), viewport.width) },
       ]}
@@ -208,12 +218,11 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
         {view.primary ? (
           <MainWindowActionButton
             grow
-            // Large system fonts and narrow panes wrap the label instead of truncating the main action.
             numberOfLines={0}
             action={{
               busy: view.primary.busy,
               label: t(PRIMARY_COPY[view.primary.label]),
-              onPress: androidInstaller.retry,
+              onPress: handlePrimaryPress,
               tone: 'primary',
               testID: 'update.android.retry',
             }}
@@ -226,7 +235,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
       {view.browser ? (
         <Pressable
           accessibilityRole="button"
-          onPress={() => { void androidInstaller.browser(); }}
+          onPress={handleBrowserPress}
           style={({ pressed }) => [styles.browser, pressed && styles.pressed]}
           testID="update.android.browser"
         >
@@ -237,13 +246,11 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
   );
 }
 
-/** Thin determinate bar; unknown sizes sweep a short segment (held still when motion is reduced). */
 function ProgressTrack({ value }: { value: number | null }) {
   const styles = useThemedStyles(makeStyles);
   const reduceMotion = useReduceMotionEnabled();
   const [width, setWidth] = useState(0);
   const sweep = useRef(new Animated.Value(0)).current;
-  // Reduced motion (or not yet known) holds the segment still inside the track.
   const animating = value === null && reduceMotion === false && width > 0;
   useEffect(() => {
     if (!animating) return;
@@ -280,14 +287,11 @@ function ProgressTrack({ value }: { value: number | null }) {
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  // RNHostView measures this card by its contents. Stretch it explicitly so the
-  // loading row and the footer action use the full bottom-sheet width.
   card: {
     alignSelf: 'stretch',
     paddingHorizontal: SHEET_HORIZONTAL_PADDING,
     paddingTop: spacing.sm,
   },
-  // Foldable panes and floating windows use the compatibility shell, which has no Material container.
   cardCompatible: {
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,
@@ -307,7 +311,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: spacing.lg,
     padding: spacing.md,
   },
-  // Centers the 16pt glyph on the 20pt title line.
   noteIcon: { marginTop: 2 },
   noteText: { flex: 1, gap: 2 },
   noteTitle: { color: colors.textPrimary, fontSize: typeScale.bodySmall, fontWeight: fontWeight.medium, lineHeight: lineHeight.bodySmall },
@@ -325,8 +328,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   ready: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg },
   readyText: { color: colors.textSecondary, flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xl, width: '100%' },
-  // Secondary actions in a paired row are filled chips without a stroke (same as CompanionCardButton).
-  // Wrapped labels keep breathing room inside the pill and stay centered.
   actionButton: { paddingVertical: spacing.sm },
   actionLabel: { textAlign: 'center' },
   secondaryButton: { backgroundColor: colors.surfaceChip, borderColor: colors.surfaceChip },

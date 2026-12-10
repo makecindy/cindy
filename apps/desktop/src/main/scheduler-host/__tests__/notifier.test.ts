@@ -12,7 +12,6 @@ vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),
 }));
 
-// 手机推送真实实现在 device-link host(依赖 electron/ws 全家桶),这里只验分发。
 vi.mock('../../device-link', () => ({
   getMobileNotifyGeneration: vi.fn(() => 7),
   sendMobileSessionNotify: vi.fn(() => true),
@@ -52,6 +51,7 @@ function run(status: ScheduleRun['status']): ScheduleRun {
 }
 
 function createNotifier(opts?: {
+  shouldSendFeishuOwnerNotification?: (schedule: Schedule) => Promise<boolean>;
   hasUnrecoveredMatchingFailure?: (run: ScheduleRun) => Promise<boolean>;
   sendFeishuSessionNotification?: (sessionId: string, text: string) => Promise<void>;
   sendMarkdownText?: ReturnType<typeof vi.fn>;
@@ -68,6 +68,7 @@ function createNotifier(opts?: {
   const warn = vi.fn();
   const publishMarkdown = opts?.publishMarkdown ?? vi.fn(async () => undefined);
   const notifier = new DesktopNotifier({
+    shouldSendFeishuOwnerNotification: opts?.shouldSendFeishuOwnerNotification,
     hasUnrecoveredMatchingFailure: opts?.hasUnrecoveredMatchingFailure,
     sendFeishuSessionNotification: opts?.sendFeishuSessionNotification,
     getMainWindow: () => null as BrowserWindow | null,
@@ -188,21 +189,16 @@ describe('DesktopNotifier desktop status mapping', () => {
     },
   );
 
-  // 测试价值：生产入口 ScheduleNotifier.notify 需把已配置的单次 run 通知送入手机出口；
-  // Bug #10944；此前只断言手机发送发生，未验证携带独立 run 身份及 attention 豁免；
-  // 最小失败输入为 run.id=run-1 且桌面全局 toast 关闭；tier=unit；单独运行 2.60s。
   it('does not show a scheduler toast when the shared desktop gate is closed', async () => {
     const { notifier } = createNotifier({ shouldNotifyDesktop: () => false });
 
     await notifier.notify(schedule, run('success'));
 
     expect(showDesktopSessionEvent).not.toHaveBeenCalled();
-    // 手机推送不受桌面开关影响(手机端自持开关;发送侧防打扰在 device-link 收口)
     expect(sendMobileSessionNotify).toHaveBeenCalledWith({
       sessionId: 'session-1',
       title: '每日检查',
       kind: 'done',
-      // notify() 入口(任何 await 之前)捕获的链路代次,原样透传
       generation: 7,
       eventId: 'schedule-run:run-1',
       attentionExempt: true,
@@ -356,6 +352,17 @@ describe('DesktopNotifier desktop status mapping', () => {
 
 
 describe('Feishu notification origin receipt', () => {
+  it.each(['bound', 'unknown'] as const)('never substitutes an owner DM for %s channel output', async state => {
+    const sendFeishuSessionNotification = vi.fn(async () => undefined);
+    const { notifier, sendMarkdownText } = createNotifier({ sendFeishuSessionNotification,
+      shouldSendFeishuOwnerNotification: async () => {
+        if (state === 'unknown') throw new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        return false;
+      } });
+    await notifier.notify({ ...schedule, targetSessionId: 'original', notify: { desktop: false, feishu: true } }, run('success'));
+    expect(sendFeishuSessionNotification).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+  });
   it('passes the original run session to the receipt writer', async () => {
     const sendFeishuSessionNotification = vi.fn(async () => undefined);
     const { notifier, sendMarkdownText } = createNotifier({ sendFeishuSessionNotification });

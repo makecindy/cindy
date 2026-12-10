@@ -5,10 +5,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lightColors, motionDuration } from '@/theme/tokens';
 
-// #9510 black-box follow-up: the real overlay must release after a gate hides an
-// animating view. Existing startupSplashOverlay.test.ts is a node/source guard;
-// this unit file needs a DOM lifecycle and an Animated boundary that cancels on
-// detach (finished:false). No copied overlay logic, network, or real waiting.
 const fixture = vi.hoisted(() => ({
   gate: 'passthrough' as 'pending' | 'passthrough',
   orgSplash: null as import('@/auth/orgSplashCache').MobileActiveOrgSplash | null,
@@ -133,8 +129,6 @@ afterEach(() => {
 });
 
 describe('startup overlay interrupted by a blocking gate', () => {
-  // Once blocked content is available before theme selection, a real retry (or
-  // forced-update withdrawal) can restore this overlay while storage is pending.
   it('restores the native bridge after a blocked-screen retry before theme selection', async () => {
     fixture.gate = 'pending';
     await render();
@@ -165,7 +159,6 @@ describe('startup overlay interrupted by a blocking gate', () => {
     await render(false);
     expect(container.querySelector('img')).toBeNull();
     if (phase === 'native bridge') {
-      // Retry pending still needs the normal JS splash until real content is ready.
       expect(container.querySelector('[data-testid="splash"]')).not.toBeNull();
       release();
     }

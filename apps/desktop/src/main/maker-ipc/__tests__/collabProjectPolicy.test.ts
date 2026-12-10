@@ -195,9 +195,6 @@ describe('assertCollabProjectEnabled', () => {
   });
 
   it('allows remote project sessions for both agents without querying local fs policy', () => {
-    // 远端 workingDir 是远端机器路径, 本机 fs 的项目插件查询无意义 —— remote
-    // 跳过项目级查询 (isPluginEnabled 不带 workingDir 调用), 但用户级/全局级
-    // 开关仍生效。
     for (const agentKind of ['codex', 'claude-code'] as const) {
       const calls: Array<string | undefined> = [];
       expect(() =>
@@ -215,8 +212,6 @@ describe('assertCollabProjectEnabled', () => {
   });
 
   it('rejects remote sessions when collab is disabled at the user/global level', () => {
-    // review 回归:remote 提前 return 曾完全绕过 isPluginEnabled — 用户全局
-    // 禁用 Collab 时远端会话仍能建 Orca team, 与本地行为不一致。
     expect(() =>
       assertCollabProjectEnabled(
         { ...project, workingDir: '/remote/repo', remoteHostId: 'host-1', agentKind: 'codex' },

@@ -8,12 +8,10 @@ type ManagerInstallOptions = NonNullable<Parameters<GhostManager['install']>[1]>
 
 export type GhostPackageInstallOptions = Pick<ManagerInstallOptions,
   'trustOverride' | 'installOrigin' | 'registrySource' | 'pluginId' |
-  'reclaimLegacyBareInstance' | 'manifestSource' | 'beforePackagePlacement'> & {
-  /** Main verified this ID and digest when it inspected the package. */
+  'reclaimLegacyBareInstance' | 'manifestSource' | 'beforePackagePlacement' | 'notify'> & {
   ghostId: string;
   expectedPackageSha256: string;
   consent: { decision: GhostInstallConsentDecision; manifest: GhostManifest };
-  /** A null namespace is the explicit root market. */
   namespace: string | null;
   enable?: boolean;
 };
@@ -44,6 +42,7 @@ export function installApprovedGhostPackage(
       ...(options.registrySource ? { registrySource: options.registrySource } : {}),
       ...(options.pluginId ? { pluginId: options.pluginId } : {}),
       ...(options.reclaimLegacyBareInstance ? { reclaimLegacyBareInstance: true } : {}),
+      ...(options.notify === false ? { notify: false } : {}),
       ...(options.beforePackagePlacement ? { beforePackagePlacement: options.beforePackagePlacement } : {}),
     });
     if ('rejection' in result) return ports.reject(result.rejection);

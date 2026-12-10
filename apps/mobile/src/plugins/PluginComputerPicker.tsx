@@ -10,12 +10,6 @@ import {
   type ContextSheetSnap,
 } from "@/session/contextSheetModel";
 
-/**
- * Android computer picker for the installed plugin list. iOS uses the native menu in
- * `PluginDirectoryView.ios.tsx`. A system alert shows at most three buttons, so with two or more
- * computers it dropped choices and Cancel (Back could not close it) and upper-cased the names;
- * this reuses the new-task computer sheet and rows, so every choice, Back and the backdrop work.
- */
 export function PluginComputerPicker({
   visible,
   targets,
@@ -25,7 +19,6 @@ export function PluginComputerPicker({
 }: {
   visible: boolean;
   targets: readonly { deviceId: string; deviceName: string }[];
-  /** Current filter; empty means all computers. */
   deviceId: string;
   onSelect(deviceId: string): void;
   onClose(): void;

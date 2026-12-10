@@ -1,12 +1,3 @@
-/**
- * peerAppUpdate —— 在 Agent-Net 拓扑卡片里按需探测并触发 Cindy 更新(发起端状态)。
- * ---------------------------------------------------------------------------
- * - 非 dev 版本才探测：排除 0.0.0 / 0.0.0-* / *-dev / 非 semver、手机、非 Cindy App、离线或不可控设备。
- * - 不轮询：只在打开设备卡片(或本机卡片)时按需问一次，短时间内复用结果，不给 CDN / 对端施压。
- * - 老版本对端返回 CHANNEL_NOT_ALLOWED 时静默记为 unsupported(不显示更新图标，零误报)。
- * - 触发更新后状态保存在模块级 store：关掉卡片或离开设置页，更新照常进行；后台失败通过回调给 toast。
- */
-
 import {
   parsePeerAppUpdateInstallAccepted,
   parsePeerAppUpdateStatus,
@@ -83,7 +74,6 @@ export type StartPeerUpdateResult =
 const SEMVER_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DEV_PRERELEASE_PATTERN = /(?:^|[.-])dev(?:[.-]|$)/i;
 
-/** 非 dev / 非占位版本才展示与探测更新入口。 */
 export function isNonDevAppVersion(version: string | null | undefined): boolean {
   if (typeof version !== 'string') return false;
   const trimmed = version.trim();
@@ -97,7 +87,6 @@ export function isNonDevAppVersion(version: string | null | undefined): boolean 
   return true;
 }
 
-/** 该远端设备卡片是否允许探测更新。 */
 export function canProbePeerUpdate(node: TopologyNode): boolean {
   return (
     isCindyApp(node.app)
@@ -147,7 +136,6 @@ function clearAllState(): void {
   publish();
 }
 
-// 切换账号 / 登出时立即中止所有观察器并清空缓存，防止跨账号复用 __self__ 或迟到回包。
 subscribeDataOwnerGeneration(clearAllState);
 
 export const peerUpdateStore = {
@@ -253,7 +241,6 @@ function entryFromReply(reply: PeerAppUpdateReply): { entry: PeerUpdateEntry; st
   return { entry: entryFromStatus(status), status };
 }
 
-/** 设备重连后若版本号已变化，清掉旧缓存，避免继续显示旧的更新中或有新版状态。 */
 export function syncPeerUpdateVersion(targetId: string, observedVersion: string | null | undefined): void {
   const clean = observedVersion?.trim();
   if (!clean) return;
@@ -271,14 +258,12 @@ export function syncPeerUpdateVersion(targetId: string, observedVersion: string 
   }
 }
 
-/** 打开卡片时按需向对端（或本机）查一次更新状态。 */
 export function probePeerUpdate(
   targetId: string,
   options?: { force?: boolean; observedVersion?: string | null },
 ): Promise<PeerUpdateEntry> {
   syncPeerUpdateVersion(targetId, options?.observedVersion);
   const existing = entries.get(targetId);
-  // 仅在观察器仍在跟踪一次进行中的更新时跳过探测；只读看到的 downloading 或超时后的旧状态重新打开卡片应重新查询。
   if (existing?.kind === 'updating' && watchAbort.has(targetId)) return Promise.resolve(existing);
   const last = probedAt.get(targetId) ?? 0;
   if (
@@ -302,7 +287,6 @@ export function probePeerUpdate(
     if (probing.get(targetId) === req) probing.delete(targetId);
     if (!isDataOwnerGenerationCurrent(owner)) return { kind: 'unavailable' } as PeerUpdateEntry;
     const { entry } = entryFromReply(reply);
-    // 观察器仍在跟踪的新发起更新不被迟到的旧 probe 覆盖
     if (entries.get(targetId)?.kind === 'updating' && watchAbort.has(targetId) && entry.kind !== 'updating') {
       return entries.get(targetId)!;
     }
@@ -359,7 +343,6 @@ function watchUpdatingPeer(
         return;
       }
       if (!reply.ok) {
-        // relaunching 期间连接断开是预期行为（对端正在重启）；停止轮询，等重连后版本号刷新。
         if (phase === 'relaunching') {
           stop();
           return;
@@ -381,7 +364,6 @@ function watchUpdatingPeer(
         schedule();
         return;
       }
-      // 离开 downloading/relaunching：更新完成、渠道变化或后台失败
       probedAt.set(targetId, Date.now());
       setEntry(targetId, entry);
       stop();
@@ -394,7 +376,6 @@ function watchUpdatingPeer(
   schedule();
 }
 
-/** 二次确认后触发对端（或本机）内置更新。 */
 export async function startPeerUpdate(
   targetId: string,
   expectedVersion: string,
@@ -430,7 +411,6 @@ export async function startPeerUpdate(
   return { ok: true, state: accepted.state, targetVersion: accepted.targetVersion };
 }
 
-/** 更新对端（或本机）的空闲自动更新开关 / 更新时段，并同步刷新 store 中的策略快照。 */
 export async function updatePeerAutoUpdatePolicy(
   targetId: string,
   patch: {

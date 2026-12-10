@@ -1,19 +1,5 @@
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-/**
- * ConnectProviderCard — 零可用模型时新会话首屏的「连接供应商」引导卡。
- *
- * 出现条件由 useProviderOnboarding 统一判定(零已连接来源 && 未 dismiss);
- * 挂载方(NewMakerDraftRoute)只决定位置与 device-link gate。所有行为都是导航,
- * 不在卡内做 OAuth:
- *   - 推荐行:cloud → 设置定位 Cindy AI(?connect=xd);signed-out/local → /login。
- *   - 主列表/「其他供应商」折叠区按构建区域装配(cn=国内预设主列,global=OAuth
- *     三家主列,见 useProviderOnboarding.primaryRows 注释):内置渠道 → 向导授权步,
- *     预设 → 向导表单步(均 ?connect=<id>)。
- *   - 「我有 API key」→ 向导目录第一步(?wizard=1)。
- * 视觉:Card 抬起层 + 12px 容器 + chevron 动作行(参照 right-sidebar/EmptyState),
- * 全语义 token,light/dark 同步交付。
- */
 
 import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -55,8 +41,6 @@ export function ConnectProviderCard({ className, dismissible = true }: {
   const goConnect = (id: string) =>
     navigate(`/settings?tab=providers&connect=${encodeURIComponent(id)}`);
 
-  // 文案学 Hermes:副标题说「接下来会发生什么」(浏览器授权/填 key),
-  // 不复述模型目录信息——模型归属看行标题就够了。
   const renderRow = (row: ProviderOnboardingRow) =>
     row.kind === 'builtin' ? (
       <ProviderRow
@@ -94,8 +78,6 @@ export function ConnectProviderCard({ className, dismissible = true }: {
       </div>
 
       <div className="mt-4 flex flex-col">
-        {/* 本机 CLI 检测行置顶(hook 已保证 installed && loggedIn):本机有登录态
-            凭证 = 一键授权大概率直接成功,是最低摩擦路径,优先于推荐行。 */}
         {detectedRows.map(({ provider, detection }) => {
           const cliName = localCliDisplayName(detection.cli);
           return (
@@ -109,7 +91,6 @@ export function ConnectProviderCard({ className, dismissible = true }: {
             />
           );
         })}
-        {/* 推荐行:Cindy AI(cloud)/ 登录 Cindy(signed-out・local) */}
         <ProviderRow
           icon={rowIcon('xd', xdProvider?.name ?? 'Cindy AI')}
           label={

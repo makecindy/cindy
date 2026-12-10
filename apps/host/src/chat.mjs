@@ -1,11 +1,4 @@
 import { holdError } from './agent/profile-hold.ts';
-/**
- * Chat endpoint: one prompt in, the repo's own agent events out as SSE.
- *
- * Events come from the shared queue and message persistence stream. The stream
- * ends on the product terminal event, so a client reconnect sees a real end
- * rather than a hang.
- */
 
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -48,7 +41,6 @@ function parseChatBody(raw) {
   return body;
 }
 
-/** Read the request body with a hard cap; the API is loopback-only and JSON. */
 async function readBody(request, limitBytes = 1_000_000) {
   let size = 0;
   const chunks = [];
@@ -60,7 +52,6 @@ async function readBody(request, limitBytes = 1_000_000) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** The streaming compatibility entry uses the same durable input service as the UI. */
 export function createChatHandler(deps) {
   return async function handleChat(request, response) {
     let payload;
@@ -85,9 +76,6 @@ export function createChatHandler(deps) {
     };
     try {
       const stored = await deps.readSession(sessionId);
-      // /chat answers outside the service gate. A task it creates is a row in the database a desktop shares,
-      // so a held profile refuses it here, synchronously before the create call, with the answer the queue
-      // gives input while held; input to an existing task is refused by the queue as before.
       if (!stored) {
         const held = deps.profileHold?.();
         if (held) throw holdError(held);
@@ -103,15 +91,10 @@ export function createChatHandler(deps) {
         'cache-control': 'no-store', connection: 'keep-alive',
       });
       write({ type: 'session', sessionId, clientId });
-      // An owner boundary (logout, session invalidation, shutdown; agent/owner-boundary.ts) stops this
-      // input's turn as an interruption and the executor publishes no receipt for it: the stream ends here
-      // with the receipt a stopped turn gets (turn-executor.mjs, an abort without a terminal event).
       offBoundaryStop = deps.onBoundaryStop?.(() => {
         write({ type: 'input_receipt', sessionId, inputClientId: clientId, clientId, status: 'interrupted' });
         end();
       }) ?? (() => {});
-      // Once this input's terminal error is taken over by an automatic resume, the stream follows the
-      // resume's turns (their events name this input as autoResumeOf) and ends with the resume.
       let followingResume = false;
       unsubscribe = deps.events.subscribe(event => {
         if (event.type === 'auth_changed' && event.canEnterApp === false) { end(); return; }
@@ -121,23 +104,15 @@ export function createChatHandler(deps) {
           end();
           return;
         }
-        // Queue projections and questions remain task-wide; model events must
-        // belong to this exact input, not the turn ahead of it in the queue.
         const own = event.inputClientId === clientId || (followingResume && event.autoResumeOf === clientId);
         if (event.inputClientId && !own) return;
         write(event);
-        // Dispatch can fail after admission (session start, pre-send preparation).
-        // The queue then keeps this input as the recoverable head and publishes
-        // only a projection with an error: no agent terminal event will follow,
-        // so release the stream with the same receipt a reconnect would get.
         const recovery = event.type === 'input_projection' ? event.projection?.recovery : null;
         if (recovery?.kind === 'queue-head' && recovery.clientId === clientId) {
           write({ type: 'input_receipt', sessionId, clientId, status: 'interrupted' });
           end();
           return;
         }
-        // An interrupted input, or a silent-stop turn that settled without its continuation (recorded,
-        // agent/turn-executor.mjs endSilentStopTurn), ends the stream; so do those of a resume it follows.
         if (event.type === 'input_receipt' && own
           && (event.status === 'interrupted' || event.status === 'recorded')) {
           end();
@@ -146,25 +121,18 @@ export function createChatHandler(deps) {
         if (own && event.turnScope !== 'background'
           && !isTurnContinuationBoundaryEvent(event)
           && (event.type === 'done' || isTerminalTurnErrorEvent(event))) {
-          // The resume answers this input, or gives up with an interrupted receipt (input-queue.mjs).
           if (event.type === 'error' && event.autoResumePending) { followingResume = true; return; }
-          // A silent stop is decided later (agent/silent-stop.ts): the continuation, its banner or the
-          // recorded receipt ends the stream.
           if (event.type === 'done' && event.silentStopPending) return;
           end();
         }
       });
       const projection = await deps.enqueue(sessionId, { clientId, text: payload.prompt });
       write({ type: 'input_projection', sessionId, projection });
-      // A reconnect with the same clientId is idempotent. Previously recorded
-      // input is not evidence of successful completion; history holds its result.
       const status = await deps.inputStatus(sessionId, clientId);
       if (status === 'recorded' || status === 'interrupted') {
         write({ type: 'input_receipt', sessionId, clientId, status });
         end();
       }
-      // Return after durable admission. The SSE subscription owns the response,
-      // and disconnecting the caller never aborts the accepted background work.
       if (response.destroyed || response.writableEnded) cleanup();
     } catch (error) {
       cleanup();

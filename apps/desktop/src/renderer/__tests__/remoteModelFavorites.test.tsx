@@ -38,8 +38,6 @@ beforeEach(() => {
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
-// 回归:远控时模型面板每次打开都重新挂载，收藏从空列表开始、等读回来才出现。
-// 重新挂载先显示上次读到的收藏，后台读到新的再替换。
 it('a freshly mounted panel shows the last favorites while the fresh read is in flight', async () => {
   await act(async () => root.render(createElement(Probe, {})));
   act(() => root.unmount());
@@ -106,7 +104,6 @@ it('remote favorite add/update/remove use remote operations, never browser stora
   expect(local).not.toHaveBeenCalled();
   local.mockRestore();
 });
-// 回归：远控编辑必须把 ultrafast 原样送出。收成 true 后星标对不上，再改其它字段也会把档位丢掉。
 it('keeps ultrafast when a remote favorite is saved or edited', async () => {
   await act(async () => root.render(createElement(Probe, {})));
   await act(async () => view.store.update(item.uid, { fast: 'ultrafast' }));

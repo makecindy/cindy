@@ -137,29 +137,23 @@ export function readStartReviewRequest(value: unknown): StartReviewRequest {
 export interface PreparedReviewLaunch {
   message: UserMessage;
   reviewerCreateOpts: MakerSessionCreateOpts;
-  /** Fail closed if evidence changed after extraction but before provider start. */
   verifyBeforeStart(): Promise<ReviewFailureReason | null>;
-  /** Return why a completed result no longer represents the current source state. */
   verifyBeforePublish(): Promise<ReviewFailureReason | null>;
 }
 
 export interface ReviewFailureReason {
   code: ReviewFailureCode;
-  /** Internal diagnostic/IPC detail. Stable cards persist code instead of this English text. */
   message: string;
 }
 
 export interface PreparedReviewRun {
   sourceAgentKind: 'cc' | 'codex' | 'pi' | 'acp';
   prompt: string;
-  /** What the Reviewer task shows as its input. The full prompt is model input only. */
   inputSummary?: string;
-  /** The user's language; the follow-up turn in the source task keeps it. */
   replyLanguage?: ReviewReplyLanguage | null;
   targetKind: ReviewTargetKind;
   workspace?: ReviewRunMeta['workspace'];
   prepareLaunch(): Promise<PreparedReviewLaunch>;
-  /** Release transport staging once the Review prompt is durably accepted. */
   onAccepted?(): void;
   cleanup?(): Promise<void>;
 }
@@ -180,7 +174,6 @@ export interface ReviewCardWrite {
 
 export interface ReviewStartHandlerDeps {
   assertCaller(event: unknown): void;
-  /** Capture trusted invocation origin now; refresh source visibility at each launch boundary. */
   captureSourceAccessGuard(sourceSessionId: string): () => Promise<void>;
   waitUntilReady(sourceSessionId: string): Promise<void>;
   createRunId(): string;
@@ -212,21 +205,14 @@ export interface ReviewStartHandlerDeps {
   broadcastReviewerCreated(reviewerSessionId: string): void;
   persistReviewerPrompt(input: {
     reviewerSessionId: string;
-    /** Labels the Reviewer input as sent from its source task, a durable way back. */
     sourceSessionId: string;
-    /** Review card in the source task; clicking the Reviewer's source label jumps back to it. */
     sourceCardClientId?: string;
     runId: string;
-    /** Display text for the Reviewer task's first message. */
     prompt: string;
     sourceAgentKind: PreparedReviewRun['sourceAgentKind'];
   }): Promise<void>;
   drainPersistQueue(): Promise<void>;
   readReviewerResult(reviewerSessionId: string): Promise<string>;
-  /**
-   * Queue a verified, current conclusion with findings into the source task so its
-   * agent verifies and fixes them. Best effort: the published card stays the record.
-   */
   forwardResultToSource?(input: {
     sourceSessionId: string;
     reviewerSessionId: string;
@@ -240,7 +226,6 @@ export interface ReviewStartHandlerDeps {
 }
 
 export interface ReviewRunControl {
-  /** Record local user intent before the shared input coordinator aborts the Reviewer turn. */
   noteReviewerStopRequested(reviewerSessionId: string): boolean;
 }
 
@@ -250,9 +235,6 @@ function terminalErrorDetails(event: AgentEvent): {
 } {
   const data = event.data as { message?: unknown; reason?: unknown } | null;
   if (data?.reason === 'tool_use_loop_detected') {
-    // The producer message is a diagnostic fallback and may contain Chinese
-    // text plus an internal contract category. Persist the stable code so the
-    // Reviewer card renders through its localized failure catalog.
     return { failureCode: 'provider-failed' };
   }
   return typeof data?.message === 'string' && data.message
@@ -278,11 +260,6 @@ const REVIEW_SOURCE_LEASE_RELEASE_RETRY_MAX_MS = 5_000;
 const REVIEW_TERMINAL_CARD_RETRY_MS = 100;
 const REVIEW_TERMINAL_CARD_RETRY_MAX_MS = 5_000;
 
-/**
- * Register the host-owned Review lifecycle behind the same small IPC registry used
- * by production Electron and in-memory tests. Evidence collection stays in the
- * adapter; this module owns the concurrency gate and every terminal transition.
- */
 export function registerReviewStartHandler(
   registry: IpcHandlerRegistry,
   deps: ReviewStartHandlerDeps,
@@ -355,8 +332,6 @@ export function registerReviewStartHandler(
     }
 
     const release = (): Promise<void> => {
-      // A running card and its durable lease are one gate. Never expose the
-      // source for another /review until its terminal replacement is durable.
       if (pendingTerminalCard) return Promise.resolve();
       if (releasePromise) return releasePromise;
       const pending = (async () => {
@@ -369,8 +344,6 @@ export function registerReviewStartHandler(
             });
             sourceLeaseAcquired = false;
           } catch (error) {
-            // Keep the in-process gate occupied if the durable gate could not
-            // be released. A later process can reclaim it after owner death.
             deps.warn('review source lease release failed', {
               sourceSessionId: request.sourceSessionId,
               runId,
@@ -535,7 +508,6 @@ export function registerReviewStartHandler(
       const launch = await prepared.prepareLaunch();
       const startFailure = await launch.verifyBeforeStart();
       if (startFailure) throw new ReviewPreconditionError(startFailure);
-      // Evidence/fingerprint preparation can outlive the source's remote visibility.
       await assertSourceAccess();
       const reviewer = await deps.startReviewer(launch.reviewerCreateOpts);
       const linkedRunningMeta: ReviewRunMeta = { ...runningMeta, reviewerSessionId };
@@ -574,15 +546,11 @@ export function registerReviewStartHandler(
           completedResult = result;
           const staleReason = await launch.verifyBeforePublish();
           if (staleReason) {
-            // Keep the completed conclusion visible, with its failed freshness
-            // check. Clients cannot treat it as a verified current result.
             await updateSourceCard('failed', result, staleReason.message, staleReason.code);
             await closeReviewer();
             return;
           }
           await updateSourceCard('completed', result);
-          // Only a current conclusion goes back; a known zero needs no follow-up turn.
-          // An unknown count is forwarded so the source agent can judge it.
           if (parsed.findingsCount !== 0 && terminalCardPersisted && deps.forwardResultToSource) {
             await deps
               .forwardResultToSource({
@@ -642,10 +610,6 @@ export function registerReviewStartHandler(
         void terminalFinalization;
       });
 
-      // Install both terminal listeners before the reviewer becomes visible to
-      // the renderer. Otherwise an immediate user close can land between the
-      // created broadcast and listener registration, leaving the source gate
-      // permanently occupied.
       await deps.markReviewerStarted(reviewerSessionId, startedAt);
       await assertSourceAccess();
       if (settled) {
@@ -701,11 +665,6 @@ export function registerReviewStartHandler(
       }
       if (settled) {
         await terminalFinalization;
-        // A provider terminal event proves the turn crossed its dispatch boundary even
-        // when Session.send has not returned yet. The source card already owns that
-        // completed/failed outcome, so report the command as accepted instead of making
-        // Renderer restore `/review` and offer an accidental duplicate run. A bare close
-        // remains a startup rejection because it does not prove provider dispatch.
         if (settlementCause === 'provider-terminal') {
           return { ok: true as const, runId, reviewerSessionId };
         }

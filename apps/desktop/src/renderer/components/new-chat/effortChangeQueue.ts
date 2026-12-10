@@ -9,12 +9,6 @@ export function isSessionScopeCurrent(
   return sourceSessionId === currentSessionId;
 }
 
-/**
- * 本地 session 设置按用户操作顺序提交 SQLite / Renderer；runtime 投影不阻塞提交链。
- *
- * 每个 session 独立一条 lane，避免 A 会话的慢 IPC 阻塞 B。runtime 调用允许并发：旧调用
- * 晚完成时会重放当前 revision 的目标 effort，修复 Claude Code runtime 的迟到覆盖。
- */
 export interface EffortChangeCoordinator {
   enqueue<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   getCommittedEffort(sessionId: string): Effort | undefined;
@@ -22,15 +16,12 @@ export interface EffortChangeCoordinator {
   adoptExternalEffort(sessionId: string, effort: Effort, applyRuntime: ApplyRuntimeEffort): void;
   publishRuntimeEffort(sessionId: string, effort: Effort, applyRuntime: ApplyRuntimeEffort): void;
   suppressRuntimeEffort(sessionId: string): void;
-  /** runtime 同步失败：用户选择已持久化，但引擎实际档位未追上。 */
   isRuntimeDirty(sessionId: string): boolean;
-  /** 等待排队中的持久化和所有 runtime 投影都稳定下来。 */
   awaitRuntimeSettled(sessionId: string): Promise<void>;
 }
 
 export interface EffortChangePipeline {
   persist(sessionId: string, effort: Effort): Promise<unknown>;
-  /** Omit when persist also commits the live runtime in Main. */
   applyRuntime?: ApplyRuntimeEffort;
   onCommitted(sessionId: string, effort: Effort): void;
 }
@@ -73,8 +64,6 @@ function startRuntimeAttempt(
   try {
     attempt = target.applyRuntime(sessionId, target.effort);
   } catch {
-    // 会话不存在和 deferred credential switch 都会正常返回。只有真正的 runtime
-    // 控制调用失败才会走到这里；保留已持久化的用户选择，发送侧再明确阻止旧 runtime。
     if (revision === lane.runtimeRevision) lane.runtimeDirty = true;
     return;
   }
@@ -129,8 +118,6 @@ export function createEffortChangeCoordinator(): EffortChangeCoordinator {
       lane.committedEffort = effort;
       lane.runtimeDirty = false;
 
-      // 首次 props 水合不主动触碰 runtime；只有本组件曾发布过 runtime 目标时，
-      // 外部 SSoT 更新才需要抢占旧 attempt，并立即投影以覆盖 adoption 前的迟到完成。
       if (!lane.latestRuntimeTarget) return;
       lane.runtimeRevision += 1;
       const target = { effort, applyRuntime };
@@ -156,14 +143,10 @@ export function createEffortChangeCoordinator(): EffortChangeCoordinator {
     },
     async awaitRuntimeSettled(sessionId) {
       const lane = getLane(sessionId);
-      // commit 会在 runtime 任务入队前完成；先等待它，覆盖“刚改档位就发送”的窗口。
-      // 每次 snapshot 后复查，确保迟到调用触发的重放也已经落定，而不是人为设次数上限。
       for (;;) {
         const commitTail = lane.commitTail;
         await commitTail;
         const runtimeAttempts = [...lane.runtimeAttempts];
-        // runtime failure is represented by runtimeDirty and must be handled by the
-        // caller's dedicated toast path, not leak as a generic dispatch rejection.
         if (runtimeAttempts.length > 0) await Promise.allSettled(runtimeAttempts);
         if (commitTail === lane.commitTail && lane.runtimeAttempts.size === 0) return;
       }
@@ -171,8 +154,6 @@ export function createEffortChangeCoordinator(): EffortChangeCoordinator {
   };
 }
 
-// ChatInput 会随路由卸载，但 Main 进程中的 Agent session 不会。把协调状态放在模块单例中，
-// 才不会因离开再返回会话而忘记一次尚未恢复的 runtime 同步失败。
 const sharedEffortChangeCoordinator = createEffortChangeCoordinator();
 
 export function getEffortChangeCoordinator(): EffortChangeCoordinator {

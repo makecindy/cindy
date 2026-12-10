@@ -1,13 +1,3 @@
-/**
- * PrLinkHoverPopover — 聊天消息内 PR / MR 链接的悬停详情浮窗。
- *
- * 与会话顶栏 GitContextBadge 共用同一套浮窗主体（PrSummaryPopoverContent）、
- * 状态缓存（PrRefsContext）与延迟节拍（300ms 进 / 300ms 出）：
- *   - 静止态零订阅、零 IPC、不改链接样式（遵守 DESIGN.md §14.5 常显下划线约束）
- *   - 鼠标悬停满 300ms 后挂载浮窗；若缓存未命中，按需向本机 / 远程补查单条 PR/MR 状态
- *   - 保持链接原有的左键/中键/修饰键打开与右键菜单语义；点击或打开右键菜单时立即收起浮窗
- */
-
 import {
   useCallback,
   useEffect,
@@ -36,10 +26,6 @@ import {
 import type { PrGuidanceAction } from '@/features/cc-agent/gitContextPrVisuals';
 import { useChatSessionFile } from './ChatSessionFileContext';
 
-/**
- * PR status context for a chat link: which status bucket to read and, for a task on another
- * computer, which device answers. Shared by the hover popover and the inline GitHub chip.
- */
 export function usePrLinkContext(sessionId?: string) {
   const fileCtx = useChatSessionFile();
   const effectiveSessionId = sessionId ?? fileCtx.sessionId;
@@ -52,14 +38,12 @@ export function usePrLinkContext(sessionId?: string) {
   return { effectiveSessionId, cacheSessionId, session, deviceLinkDeviceId };
 }
 
-/** 同屏多条 PR/MR 链接间切换时，保证只展开一枚悬停浮窗且切换无缝。 */
 let activeHoverClose: (() => void) | null = null;
 
 export interface PrLinkHoverTriggerProps {
   onPointerEnter: (event: PointerEvent<HTMLAnchorElement>) => void;
   onPointerLeave: (event: PointerEvent<HTMLAnchorElement>) => void;
   onPointerDown: (event: PointerEvent<HTMLAnchorElement>) => void;
-  /** 点击激活或右键菜单弹出前调用，立即收起浮窗并抑制原地重弹。 */
   onDismiss: () => void;
 }
 

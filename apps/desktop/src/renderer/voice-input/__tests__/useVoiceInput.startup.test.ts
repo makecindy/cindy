@@ -116,9 +116,6 @@ function chunk(index: number, amplitude = 512): PcmChunk {
   };
 }
 
-// useVoiceInput.start() 同步 claim 录音后立刻返回是否占用;启动流程(采集、授权
-// 确认、连接)在后台继续,测试里捕获的 starting 是 claim 结果,启动收尾由 act
-// 的刷新覆盖。
 function mount() {
   const connection = deferred<{ ok: true; runId: string }>();
   const mute = deferred<{ ok: true }>();
@@ -178,9 +175,6 @@ afterEach(() => {
 });
 
 describe('local voice capture independent of startup checks and cloud', () => {
-  // discussion_r4560895062 / unit: existing drains fail after a run already
-  // exists; Send may instead wait for startup, then its extra audio barrier.
-  // The real stop promise must reject that same attempt, not release Send.
   it('rejects Send when ASR fails in the post-start audio barrier', async () => {
     const h = mount();
     await act(async () => { h.mute.resolve({ ok: true }); h.result.current.start(); });
@@ -209,9 +203,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.stop).not.toHaveBeenCalled();
   });
 
-  // discussion_r4560047246: the real stop promise must reject Send when
-  // readiness fails after PCM arrives. Existing failures happen before stop
-  // or after a runId exists, missing this pending-start continuation (unit).
   it('rejects Send when readiness fails while stop waits for the pending start', async () => {
     const h = mount();
     const readiness = deferred<{ ok: false; error: string }>();
@@ -241,9 +232,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.stop).not.toHaveBeenCalled();
   });
 
-  // #6656 / discussion_r4548420426. Unit: the real stop promise gates Send.
-  // Existing tests only fail after stop IPC; ASR can fail earlier while the
-  // worklet or append-audio barrier drains. That same attempt must reject.
   it.each(['worklet', 'audio queue'] as const)('rejects Send when ASR errors during %s drain', async barrier => {
     const h = mount();
     await act(async () => {
@@ -279,10 +267,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.stop).not.toHaveBeenCalled();
   });
 
-  // #6656 / discussion_r4525445800: Main can emit refining/error before its
-  // stop IPC resolves. Existing startup tests never changed state during that
-  // reply. Unit: the real hook's public promise must gate Send until completion
-  // and reject failure, while a cancelled generation still ignores its reply.
   it('keeps the send continuation waiting for refinement after the stop IPC', async () => {
     mocks.settings.refinementEnabled = true;
     const h = mount();
@@ -365,9 +349,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'cancelled-stop' });
   });
 
-  // discussion_r4526952158: Main may dispose a failed ASR run and still reject
-  // cancel IPC. Admission is already revoked, so local cleanup cannot rely on
-  // a later done event; the public control must become usable again.
   it('finishes local cancellation and allows another recording when cancel IPC rejects', async () => {
     const h = mount();
     await act(async () => {
@@ -390,10 +371,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     await act(async () => { await h.result.current.cancel(); });
   });
 
-  // PR #6656 error cleanup also serves rich editors, whose event admission
-  // differs from textarea owners. Prior startup cases ended healthy runs.
-  // Minimal unit input: accepted run -> state(error) -> error -> unmount;
-  // native cancel must keep its run ID and must not dismiss the error notice.
   it('cleans a failed rich-editor run without turning its error into a successful completion', async () => {
     const h = mount();
     await act(async () => {
@@ -433,7 +410,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
       await vi.advanceTimersByTimeAsync(COMPOSER_LONG_PRESS_VOICE_INPUT_MS);
     });
     expect(h.api.prewarm).not.toHaveBeenCalled();
-    // Opening even an authorized device can switch Bluetooth headphones to call audio.
     expect(mocks.prepareMicrophone).not.toHaveBeenCalled();
     expect(mocks.startEngine).not.toHaveBeenCalled();
     expect(h.api.muteSystemAudio).not.toHaveBeenCalled();
@@ -604,9 +580,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.appendAudio).toHaveBeenLastCalledWith(chunk(1, 40));
   });
 
-  // Regression, 2026-11-11: the cue used to start together with the microphone
-  // request. Starting idle speakers delayed the first captured audio by about
-  // 450 ms, so the cue now follows the first retained PCM.
   it('retains all 8 seconds while both cloud and system mute are pending; signals ready and plays the cue only after PCM', async () => {
     const h = mount();
     const cue = vi.fn();
@@ -647,8 +620,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     });
     expect(mocks.startEngine).toHaveBeenCalledTimes(1);
     expect(h.api.start).not.toHaveBeenCalled();
-    // System mute touches the speakers too: without a cue it still waits for
-    // the microphone, which has not produced a frame yet.
     expect(h.api.muteSystemAudio).not.toHaveBeenCalled();
     await act(async () => {
       h.mute.resolve({ ok: true });
@@ -832,11 +803,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.appendAudio).toHaveBeenCalledExactlyOnceWith(chunk(0));
   });
 
-  // 测试价值：真实 useVoiceInput 连续 start/stop 后必须仍能停止当前麦克风。
-  // 依据：2026-11-09 旧 done 把新输入置为 done，后续 start 覆盖仍在采集的 engine。
-  // 缺口：已有 immediate-restart 测试只模拟旧 start 返回，没有旧 run 的 IPC 事件。
-  // 最小输入：A stop → B start → A done → B start 返回 → B stop；另保留早到 auth。
-  // tier: unit，mock 设备/IPC、假时钟；修复前定向墙钟 1.47s（16 过/1 失败）。
   it('ignores a cancelled run finishing while the next microphone is already open', async () => {
     const h = mount();
     await act(async () => { h.result.current.start(); });
@@ -849,7 +815,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     await act(async () => { h.result.current.start(); });
     const stopCount = mocks.stopEngine.mock.calls.length;
     await act(async () => {
-      // main can finish the cancelled connection after the next capture starts.
       h.connection.resolve({ ok: true, runId: 'old' });
     });
     act(() => {
@@ -895,13 +860,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.start).not.toHaveBeenCalled();
   });
 
-  // 回归测试：挂载 useVoiceInput 时仅预热 main 侧凭证缓存，不得提前触发共享 AudioContext 构造；
-  // 真正触发语音准备（prepare）时（含编辑器与 textTarget 两种入口）才按需预热共享 AudioContext。
-  // 依据：CN-AWGZ-B4NP 视图切换 commit 阶段同步 new AudioContext() 阻塞主线程 20ms；
-  // 且 useFieldVoiceInput 以 editor=null + textTarget 调用，prepare() 不得早退。
-  // 缺口：既有 startup 测试未断言挂载期不调用 prewarmVoiceInputAudio，也未覆盖 textTarget 的 prepare()。
-  // 最小输入：mount()（editor 及 textTarget 两条路径）断言 mount 期 prewarmAudio 未调用 → prepare() 各调用一次。
-  // tier: unit（jsdom + fake timers）。
   it('defers shared AudioContext prewarm on mount until voice input is prepared for both editor and textTarget', () => {
     const h = mount();
     expect(h.api.prewarm).toHaveBeenCalledOnce();
@@ -910,7 +868,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     h.result.current.prepare();
     expect(mocks.prewarmAudio).toHaveBeenCalledOnce();
 
-    // textTarget 模式（useFieldVoiceInput 入口：editor=null）：挂载同样不预热，prepare() 必须生效。
     mocks.prewarmAudio.mockClear();
     h.api.prewarm.mockClear();
     const fieldHook = renderHook(() =>

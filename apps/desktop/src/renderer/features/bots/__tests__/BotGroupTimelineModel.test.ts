@@ -41,7 +41,6 @@ const page = (from: number, to: number) => Array.from({ length: to - from + 1 },
   msg({ id: `m${from + index}`, sequence: from + index, content: `第 ${from + index} 条` }));
 
 describe('push refresh merge', () => {
-  // Unit: edits/deletions of already opened history must arrive without reloading every page.
   it('applies historical message projections and discards all pages across a history reset', () => {
     const first: BotGroupLoadedTimeline = { group: { ...detail(page(10, 12), true), historyRevision: 'a' }, older: page(1, 3), olderPlans: [], olderHasMore: true };
     const edited = { ...first.older[0]!, content: 'edited remotely' };
@@ -53,13 +52,10 @@ describe('push refresh merge', () => {
   });
   it('keeps rows pushed out of the latest page instead of leaving a gap', () => {
     const first: BotGroupLoadedTimeline = { group: detail(page(1, 3), true), older: [], olderPlans: [], olderHasMore: false };
-    // Two new messages arrive; a three-message page no longer covers 1 and 2.
     const merged = mergeBotGroupLatestPage(first, detail(page(3, 5), true));
     expect(merged.group.messages.map((message) => message.id)).toEqual(['m3', 'm4', 'm5']);
     expect(merged.older.map((message) => message.id)).toEqual(['m1', 'm2']);
-    // What the old latest page said about earlier history moves with them.
     expect(merged.olderHasMore).toBe(true);
-    // Unchanged rows keep their objects (memoized rows do not re-render).
     expect(merged.older[0]).toBe(first.group.messages[0]);
     expect(merged.group.messages[0]).toBe(first.group.messages[2]);
   });
@@ -81,7 +77,6 @@ describe('push refresh merge', () => {
     expect(merged.older).toBe(first.older);
   });
 
-  // bot-group-chat.md §10「话题未读与提示」: older pages are not re-read, yet a Thread read meanwhile must lose its badge.
   it('gives Thread roots on pages opened with 「查看更早」 the unread state of the latest Thread list', () => {
     const root = msg({ id: 'm2', sequence: 2, replyCount: 2, threadUnread: { count: 2, mentioned: true, latest: 21 } });
     const first: BotGroupLoadedTimeline = { group: detail(page(10, 12), true), older: [msg({ id: 'm1', sequence: 1 }), root], olderPlans: [], olderHasMore: true };
@@ -89,7 +84,6 @@ describe('push refresh merge', () => {
     const read = mergeBotGroupLatestPage(first, { ...detail(page(10, 12), true), threads: [{ ...thread, unread: { count: 0, mentioned: false } }] });
     expect(read.older[1]!.threadUnread).toEqual({ count: 0, mentioned: false });
     expect(read.older[0]).toBe(first.older[0]);
-    // The same list again changes nothing.
     expect(mergeBotGroupLatestPage(read, { ...detail(page(10, 12), true), threads: [{ ...thread, unread: { count: 0, mentioned: false } }] })).toBe(read);
   });
 
@@ -104,14 +98,11 @@ describe('push refresh merge', () => {
   });
 
   it('starts over from a latest page that no longer reaches the rows on screen, so no gap hides between them', () => {
-    // Opened older pages and the old latest page; then more than a page arrives at once (4-6 never seen).
     const first: BotGroupLoadedTimeline = { group: detail(page(10, 12), true), older: page(1, 3), olderPlans: [], olderHasMore: true };
     const merged = mergeBotGroupLatestPage(first, detail(page(16, 18), true));
     expect(merged.group.messages.map((message) => message.id)).toEqual(['m16', 'm17', 'm18']);
-    // As on first load: 「查看更早」 reads on from right below the new page (13-15 included).
     expect(merged.older).toEqual([]);
     expect(merged.olderHasMore).toBe(true);
-    // A page that still reaches the one on screen keeps the rows below it.
     expect(mergeBotGroupLatestPage(first, detail(page(12, 14), true)).older.map((message) => message.id))
       .toEqual(['m1', 'm2', 'm3', 'm10', 'm11']);
   });
@@ -137,11 +128,9 @@ describe('optimistic sends', () => {
   });
 
   it('never lets a later send of the same words claim the message an earlier send already became', () => {
-    // 'a' settled into srv-a and left the pending list; 'b' (same words) is still on its way.
     const adopted = new Map([['srv-a', pendingBotGroupMessageId('a')]]);
     const displayed = [own('srv-a', 3, '好')];
     expect(matchBotGroupPendingSends([send('b', '好')], displayed, adopted).size).toBe(0);
-    // Its own echo still settles it, and so does a re-render while 'a' itself is still pending.
     expect([...matchBotGroupPendingSends([send('b', '好')], [...displayed, own('srv-b', 4, '好')], adopted)]).toEqual([['b', 'srv-b']]);
     expect([...matchBotGroupPendingSends([send('a', '好')], displayed, adopted)]).toEqual([['a', 'srv-a']]);
   });
@@ -193,7 +182,6 @@ describe('Telegram-style layout', () => {
     expect(activeLayout.get('d2-1')).toEqual({ continued: false, dateDivider: nextDay, inlineDate: false });
     expect(activeLayout.get('d2-2')).toEqual({ continued: false, dateDivider: null, inlineDate: false });
 
-    // When NEW unread boundary lands on an active day's first message, fold the date inline to avoid stacking dividers.
     const unreadLayout = layoutBotGroupTimeline(active, { unreadBoundaryId: 'd2-1' });
     expect(unreadLayout.get('d2-1')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
 
@@ -221,7 +209,6 @@ describe('names in multi-owner groups', () => {
     expect(botGroupMemberBaseName(theirs)).toBe('Cindy');
   });
 
-  // 依据: bot-group-chat.md §5 企业身份与外部群标识; 覆盖跨组织企业名中点拼接与群昵称覆盖 (unit tier).
   it('appends · OrgName for external enterprise humans without a group nickname, and respects nickname overrides', () => {
     const externalOrg = { ...human, name: '林知行', orgName: '星辰科技', showOrgName: true, external: true };
     const nicknamed = { ...externalOrg, name: '阿行', nickname: '阿行', showOrgName: undefined };
@@ -267,7 +254,6 @@ describe('plan hand-offs', () => {
       ],
     };
     const plans = new Map([['p1', plan]]);
-    // Step 1 was redone after the user asked: its first hand-off is replaced, still step 1.
     const numbers = botGroupHandoffStepNumbers([
       msg({ id: 'h1', planId: 'p1' }),
       msg({ id: 'h1-redo', planId: 'p1' }),
@@ -275,7 +261,6 @@ describe('plan hand-offs', () => {
       msg({ id: 'h3', planId: 'p1' }),
     ], plans);
     expect(Object.fromEntries(numbers)).toEqual({ h1: 1, 'h1-redo': 1, h2: 2, h3: 3 });
-    // Only the newest page is loaded: the third step is still the third step.
     expect(Object.fromEntries(botGroupHandoffStepNumbers([msg({ id: 'h3', planId: 'p1' })], plans))).toEqual({ h3: 3 });
   });
 });

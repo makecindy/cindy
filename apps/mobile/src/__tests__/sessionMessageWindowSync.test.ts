@@ -55,13 +55,7 @@ function historyFixture() {
   return { input, state, presentation };
 }
 
-// #6519 / #6527, unit: execute the production history sync entry, including its
-// visit fence and success marking, then assert the production presentation.
-// Legacy AST callback cases bypassed this import boundary. Empty history plus a
-// failed sibling read, reconnect, or late visit is the smallest missing input.
 describe('history confirmation and empty presentation', () => {
-  // Unit regression #14561: cached rows give the reader a place to start, not
-  // proof that the latest page still ends there.
   it.each([
     ['downgraded outline', true],
     ['offline raw cache', false],
@@ -107,15 +101,13 @@ describe('history confirmation and empty presentation', () => {
     f.input.readLatest.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] history'));
     await expect(syncSessionMessageWindow(f.input)).rejects.toThrow('history');
     expect(f.presentation(cached)).toEqual({ syncingWhileEmpty: true, emptyMessage: undefined });
-    expect(f.presentation({ ...cached, status: 'stopped' })).toEqual({
+    expect(f.presentation({ ...cached, status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
     await syncSessionMessageWindow(f.input);
     expect(f.presentation(cached)).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
 
-  // #14561: navigation can retain the same task and connection, but its
-  // raw history must be confirmed again after focus or foreground changes.
   it.each(['detail-blur', 'app-background'] as const)('does not reuse raw confirmation after %s', async (reason) => {
     const f = historyFixture();
     const lifecycle = createSessionMessageLifecycleController();
@@ -151,7 +143,7 @@ describe('history confirmation and empty presentation', () => {
     await syncSessionMessageWindow(f.input);
     expect(f.presentation()).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
     f.input.historyConfirmation.key = JSON.stringify(['d1', 's2', 2]);
-    expect(f.presentation({ status: 'stopped' })).toEqual({
+    expect(f.presentation({ status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
     expect(f.presentation()).toEqual({ syncingWhileEmpty: true, emptyMessage: undefined });
@@ -180,7 +172,7 @@ describe('history confirmation and empty presentation', () => {
     else f.input.isCurrent.mockReturnValue(false);
     history.resolve({ ...page, messages: [] });
     await result;
-    expect(f.presentation({ status: 'stopped' })).toEqual({
+    expect(f.presentation({ status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
   });

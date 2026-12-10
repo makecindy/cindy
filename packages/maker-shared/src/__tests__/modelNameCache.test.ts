@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:createModelNameCache 的 setScope / record / get / clearScope,
- *   观察冷启动(新实例读回存储)时能否拿到可读名、隔离边界与失败降级。
- * - Bug／规则依据:冷启动或新建远端任务首帧露出原始模型 ID(对标 xdanger/cindy#141);
- *   credentials-and-local-storage.md 账号隔离与登出清理。
- * - 现有覆盖缺口:此前两端都没有持久化的模型展示名,没有对应测试。
- * - 最小失败输入:`constructor` / `__proto__` 模型 ID、两个供应商同一模型 ID 不同名、
- *   换账号后旧代次写入、setItem 抛 QuotaExceededError、201 条不同模型。
- * - tier:unit(纯内存 fake 存储,无真实 I/O)。
- */
 import { describe, expect, it } from 'vitest';
 
 import { createModelNameCache, type ModelNameCacheStorage } from '../modelNameCache';
@@ -48,9 +37,7 @@ describe('model name cache', () => {
 
     const restarted = createModelNameCache({ storage, keyPrefix: PREFIX });
     restarted.setScope('owner-1');
-    // 同步存储:setScope 返回后立刻可读,首帧不需要等待。
     expect(restarted.get(opus)).toBe('Claude Opus 5.5');
-    // 权威目录改名后刷新为新名字。
     restarted.record(opus, 'Claude Opus 5.5 (1M)');
     await restarted.flush();
     const again = createModelNameCache({ storage, keyPrefix: PREFIX });
@@ -67,18 +54,13 @@ describe('model name cache', () => {
     cache.record({ ...opus, providerId: undefined, pluginId: 'acme', modelId: 'plugin-model' }, 'Acme Fast');
 
     expect(cache.get({ ...opus, providerId: 'vendor-a', modelId: 'shared-id' })).toBe('Vendor A Model');
-    // 显式来源只精确命中:没有记录过的供应商,哪怕同 ID 也不借名字。
     expect(cache.get({ ...opus, providerId: 'vendor-c', modelId: 'shared-id' })).toBeUndefined();
-    // 跟随默认路由但各来源名字不一致:不猜。
     expect(cache.get({ ...opus, providerId: null, modelId: 'shared-id' })).toBeUndefined();
-    // 插件归属与供应商互不相通。
     expect(cache.get({ ...opus, providerId: 'acme', modelId: 'plugin-model' })).toBeUndefined();
     expect(cache.get({ ...opus, providerId: undefined, pluginId: 'acme', modelId: 'plugin-model' })).toBe('Acme Fast');
-    // 另一台设备 / 本机不共用。
     expect(cache.get({ ...opus, deviceId: 'mac-b', providerId: 'vendor-a', modelId: 'shared-id' })).toBeUndefined();
     expect(cache.get({ ...opus, deviceId: null, providerId: 'vendor-a', modelId: 'shared-id' })).toBeUndefined();
 
-    // 跟随默认路由、所有来源名字一致时可以采用。
     cache.record(opus, 'Claude Opus 5.5');
     expect(cache.get({ ...opus, providerId: null })).toBe('Claude Opus 5.5');
 
@@ -126,7 +108,6 @@ describe('model name cache', () => {
     await cache.flush();
 
     cache.setScope('owner-2');
-    // 换账号前捕获的代次:旧账号目录的回写不能落到新账号下。
     expect(cache.record(opus, 'Old Account Name', staleGeneration)).toBe(false);
     expect(cache.get(opus)).toBeUndefined();
     void cache.clearScope('owner-1');
@@ -134,7 +115,6 @@ describe('model name cache', () => {
     expect(storage.data.has(PREFIX + 'owner-1')).toBe(false);
     expect([...storage.data.keys()].some((key) => key.includes('owner-2'))).toBe(false);
 
-    // 清理当前账号:内存立即失效,在途写入作废。
     cache.record(opus, 'Owner 2 Name');
     const before = cache.getGeneration();
     void cache.clearScope('owner-2');
@@ -152,7 +132,6 @@ describe('model name cache', () => {
     expect(() => cache.record(opus, 'Claude Opus 5.5')).not.toThrow();
     await cache.flush();
     expect(cache.get(opus)).toBe('Claude Opus 5.5');
-    // 存储恢复后下一次写入补上。
     storage.failWrites = false;
     cache.record({ ...opus, modelId: 'claude-sonnet-5-5' }, 'Claude Sonnet 5.5');
     await cache.flush();
@@ -189,7 +168,6 @@ describe('model name cache', () => {
     expect(restarted.get({ ...opus, modelId: 'model-200' })).toBe('Model 200');
     expect(restarted.get({ ...opus, modelId: 'model-0' })).toBeUndefined();
 
-    // 未变化的重复写入不落盘。
     let writes = 0;
     const counting = { ...storage, getItem: (k: string) => storage.getItem(k), removeItem: (k: string) => storage.removeItem(k),
       setItem: (k: string, v: string) => { writes += 1; storage.setItem(k, v); } };
@@ -198,7 +176,6 @@ describe('model name cache', () => {
     quiet.record({ ...opus, modelId: 'model-200' }, 'Model 200');
     await quiet.flush();
     expect(writes).toBe(0);
-    // 模型 ID 本身不是可读名,不写入。
     expect(quiet.record({ ...opus, modelId: 'raw-slug' }, 'raw-slug')).toBe(false);
   });
 
@@ -210,13 +187,11 @@ describe('model name cache', () => {
     cache.subscribe(() => { notified += 1; });
     cache.setScope('owner-1');
     expect(cache.get(opus)).toBeUndefined();
-    // 读取还没完成就切到另一个账号:owner-1 的内容不能出现在 owner-2 下。
     cache.setScope('owner-2');
     await cache.flush();
     expect(cache.get(opus)).toBeUndefined();
 
     cache.setScope('owner-1');
-    // 读取完成前写入的新名字优先于已保存的旧名字。
     cache.record({ ...opus, modelId: 'claude-sonnet-5-5' }, 'Claude Sonnet 5.5');
     await cache.flush();
     expect(cache.get(opus)).toBe('Claude Opus 5.5');

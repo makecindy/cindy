@@ -20,12 +20,10 @@ function deps(overrides: Partial<Parameters<typeof runStartupOtaUpdate>[0]> = {}
   };
 }
 
-/** fetch 到一个与当前运行版本不同的新 update。 */
 function fetchedNewUpdate(id = 'next-update') {
   return vi.fn(async () => ({ isNew: true, manifest: { id } }));
 }
 
-/** check 报告有可用更新(带 manifest,与线上真实返回一致)。 */
 function checkAvailable(id?: string) {
   return vi.fn(async () => ({ isAvailable: true, ...(id ? { manifest: { id } } : {}) }));
 }
@@ -206,7 +204,7 @@ describe('runStartupOtaUpdate', () => {
   });
 
   it('check 超时 → error(fail-open)', async () => {
-    const d = deps({ checkForUpdateAsync: vi.fn((): Promise<{ isAvailable: boolean }> => new Promise(() => {})) }); // 永不 resolve
+    const d = deps({ checkForUpdateAsync: vi.fn((): Promise<{ isAvailable: boolean }> => new Promise(() => {})) });
     await expect(runStartupOtaUpdate(d, { checkTimeoutMs: 20 })).resolves.toBe('error');
   });
 
@@ -251,7 +249,6 @@ describe('runEmergencyOtaRecovery', () => {
     await expect(runEmergencyOtaRecovery(d)).resolves.toBe('fetched');
     expect(d.fetchUpdateAsync).toHaveBeenCalledOnce();
     expect(d.recordReload).toHaveBeenCalledWith('fixed-update');
-    // 后台恢复只把 update 变成 pending,交给下一次冷启动;重启本身绝不在这里发生。
     expect(d.reloadAsync).not.toHaveBeenCalled();
   });
 

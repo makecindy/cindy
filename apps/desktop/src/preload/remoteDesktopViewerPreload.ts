@@ -1,5 +1,3 @@
-/** Remote viewer: window chrome, appearance and peer-bound desktop operations only. */
-
 import { contextBridge, ipcRenderer } from 'electron';
 
 import type { AppearanceSettings } from '../shared/appearanceSettings';
@@ -75,11 +73,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.send('theme:apply-vibrancy', { familyId, isDark });
     },
   },
-  // macOS 原生全屏时红绿灯会隐藏；资源窗口自己的标题栏据此撤销左侧让位。
   onFullscreenChange: fanOutFullscreenChange,
   getFullscreenState: (): Promise<boolean> => ipcRenderer.invoke('get-fullscreen-state'),
-  // 资源监视器是独立 renderer，localStorage 默认是空的。没有这条主进程线索时，
-  // 首启亮色门会把已登录用户的暗色主题锁成浅色。
   authHasPersistedSessionHintSync: (): boolean =>
     ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
   remoteDesktopViewer: {

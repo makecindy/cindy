@@ -3,7 +3,6 @@ import type { MakerVendor } from '@/lib/ccAgent.types';
 
 import { AGENT_OPTIONS } from './agentOptions';
 
-/** Agent identity adapter; selection visuals and keyboard handling belong to SegmentedControl. */
 export function VendorSegmentedSwitcher({
   value,
   onChange,

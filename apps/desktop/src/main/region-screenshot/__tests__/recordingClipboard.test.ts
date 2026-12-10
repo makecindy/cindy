@@ -37,11 +37,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-// User-requested clipboard export: saving tests cannot cover native file formats
-// or retention after preview close. Production entry copyRegionRecording must
-// retain verified bytes, publish a file list, then release only its previous ref.
-// Minimal failures: invalid bytes, OS rejection, or owner replacement during ingest.
-// Tier: unit; real validation and native-command builder, injected OS/storage I/O.
 it('copies a retained file on Windows, escaping the path and cleaning old refs only after success', async () => {
   await copyRegionRecording(gif, 'gif', () => true);
   expect(mock.put).toHaveBeenCalledWith(expect.objectContaining({
@@ -65,10 +60,6 @@ it('passes the macOS file path as an argument rather than AppleScript source', a
   ], expect.any(Object), expect.any(Function));
 });
 
-// Regression (Linux parity): Linux recording copy previously threw unconditionally.
-// Must publish RFC 2483 text/uri-list via Electron's native clipboard without
-// shelling out to xclip/wl-copy, percent-encoding special chars and rolling back on error.
-// Tier: unit (mocked Electron clipboard + cache ledger).
 it('copies a retained file on Linux as text/uri-list without external tools and rolls back invalid paths', async () => {
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
   mock.put.mockResolvedValueOnce({
@@ -129,9 +120,6 @@ it('keeps successful clipboard bytes referenced if old-reference cleanup fails',
   expect(mock.rollback).not.toHaveBeenCalled();
 });
 
-// PR #7300 owner boundary: clipboard tests do not cover the native save dialog.
-// Unit, real save entry: invalidate while the dialog is pending; no old clip may
-// be written to the newly selected path. Reuse this export suite and fake only I/O.
 it('cancels recording export when ownership changes before the save dialog returns', async () => {
   let current = true;
   const filePath = path.join('recordings', 'clip.gif');

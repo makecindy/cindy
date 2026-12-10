@@ -11,21 +11,6 @@ import {
   type MainCompileCacheRuntime,
 } from '../mainCompileCache.js';
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：mainCompileCacheAllowed / startMainCompileCache；决定主进程是否执行
- *   用户可写目录里的 V8 字节码，以及 userData 里留下哪些缓存目录。
- * - Bug／规则依据：用户 2026-11-22 选定的安全边界（正式版只在 Windows 用户目录安装时开启，
- *   macOS、Linux 与受保护目录不开）；credentials-and-local-storage「跨重启数据要有生命周期」；
- *   PR #12070 review：启动环境的 NODE_COMPILE_CACHE 会先于应用代码开启缓存。
- * - 现有覆盖缺口：新模块，无相邻覆盖。
- * - 最小失败输入：macOS 正式版被放行；Windows 同前缀的兄弟目录（C:\Users\me2）被当成用户目录；
- *   清理误删当前构建或漏删未启用时的旧目录；不允许的安装上环境已开启缓存却不报告或被当作自己的缓存；
- *   只有 bootstrap 块重建时构建标识不变（旧条目在同一目录里累积）。
- * - tier：unit；纯函数加 mkdtemp 下的少量目录，Node 编译缓存经注入的假实现，不影响测试进程。
- * - 实测耗时：单文件约 1 秒（pnpm --dir apps/desktop exec vitest run src/main/__tests__/mainCompileCache.test.ts）。
- */
-
 const ENABLED = constants.compileCacheStatus.ENABLED;
 const ALREADY_ENABLED = constants.compileCacheStatus.ALREADY_ENABLED;
 const DISABLED = constants.compileCacheStatus.DISABLED;
@@ -46,8 +31,6 @@ describe('mainCompileCacheAllowed', () => {
   });
 });
 
-// PR #12070 review: a build id that misses a chunk change lets stale entries pile up in one
-// directory, because Node keys entries by module file name and pruning keeps the current id.
 describe('mainBundleBuildId', () => {
   const bundle = ['index.js', 'index-CAagRGb6.js', 'bootstrap-electron-BTXpvRje.js', 'dbWorker.js'];
   const idOf = (names: string[], version = '0.0.0') => mainBundleBuildId(version, 'bundle', () => names);
@@ -76,7 +59,6 @@ describe('startMainCompileCache', () => {
     userDataDir = null;
   });
 
-  /** Creates `main-compile-cache/<entry>` directories; entries may name a flavor namespace. */
   async function profileWithEntries(...entries: string[][]): Promise<string> {
     userDataDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-main-compile-cache-'));
     for (const entry of entries) await mkdir(path.join(userDataDir, 'main-compile-cache', ...entry), { recursive: true });
@@ -101,8 +83,6 @@ describe('startMainCompileCache', () => {
     return { calls, runtime };
   }
 
-  // PR #12070 review: a protected install launched through a junction under the profile only
-  // looks per-user by its lexical path. The decision uses canonical paths and fails closed.
   it.each<[string, (target: string) => string, string]>([
     ['real per-user install', (target) => target, 'enabled'],
     ['protected install reached through a junction under the profile', (target) => target.replace('C:\\Users\\me\\Apps\\Cindy', 'C:\\Program Files\\Cindy'), 'not-allowed'],
@@ -121,12 +101,6 @@ describe('startMainCompileCache', () => {
   const devInstall = { isPackaged: false, platform: process.platform, resourcesPath: os.tmpdir(), homeDir: os.homedir() };
   const macInstall = { isPackaged: true, platform: 'darwin' as const, resourcesPath: '/Applications/Cindy.app/Contents/Resources', homeDir: '/Users/me' };
 
-  // PR #12070 review cases:
-  // - NODE_COMPILE_CACHE turns the cache on before app code runs; on a disallowed install it is
-  //   reported, never adopted. Its directory is unknown and may sit inside a namespace, so a
-  //   pre-enabled cache prunes nothing; on an allowed install it is the cache in use and is flushed.
-  // - A source run and the installed app may share one userData at the same time; each prunes only
-  //   its own flavor namespace, so neither deletes the cache the other is using.
   const all = ['0.0.0-legacy', 'packaged', 'source'];
   const namespaces = ['packaged', 'source'];
   it.each([
@@ -136,7 +110,6 @@ describe('startMainCompileCache', () => {
     ['install not allowed: never enables and empties only its own flavor', macInstall, ENABLED, undefined, 'not-allowed', 0, 0, ['0.1.0-old', '0.2.0-new'], [], namespaces],
     ['install not allowed, launch environment enabled it: reported, not adopted, nothing pruned', macInstall, ENABLED, '/tmp/env-cache', 'enabled-by-environment', 0, 0, ['0.1.0-old', '0.2.0-new'], ['0.9.0-pkg'], all],
   ] as const)('%s', async (_name, install, nodeStatus, launchDir, status, enableCalls, flushes, sourceLeft, packagedLeft, rootLeft) => {
-    // A layout from earlier builds of this feature sits directly under the root.
     const dir = await profileWithEntries(['source', '0.1.0-old'], ['source', '0.2.0-new'], ['packaged', '0.9.0-pkg'], ['0.0.0-legacy']);
     const { calls, runtime } = fakeRuntime(nodeStatus, launchDir);
     const buildId = install.isPackaged ? '0.9.0-pkg' : '0.2.0-new';

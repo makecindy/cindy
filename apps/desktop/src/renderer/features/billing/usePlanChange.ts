@@ -34,11 +34,6 @@ export type PlanChangeState = {
   targetPlan: PlanChangeTargetSnapshot | null;
   error: boolean;
   quoteFailureReason: PlanChangeQuoteFailureReason | null;
-  /**
-   * True when the rendered change is a pre-request snapshot that could not be
-   * re-read from the server (confirm and the recovery read both failed). A
-   * stale quote must not be confirmable until a fresh read succeeds.
-   */
   stale: boolean;
 };
 
@@ -54,11 +49,6 @@ const INITIAL_STATE: PlanChangeState = {
   stale: false,
 };
 
-/**
- * Every phase is derived from the server status. Unknown statuses can never
- * reach here: the main-process projection rejects them, so the renderer only
- * sees the closed enum.
- */
 function phaseForPlanChange(change: BillingPlanChange): PlanChangePhase {
   switch (change.status) {
     case 'QUOTED':
@@ -93,10 +83,7 @@ export function usePlanChange(
   const [state, setState] = useState<PlanChangeState>(INITIAL_STATE);
   const stateRef = useRef(state);
   const mountedRef = useRef(true);
-  // 会话代次：切换账号或重新挂载后，旧账号/旧会话的迟到响应不得覆盖新状态。
   const sessionRef = useRef(0);
-  // 请求锁按会话持有：旧会话的在途刷新不阻断新目标的重新报价，
-  // 且旧请求结束时不会误释放新会话已持有的锁。
   const inFlightRef = useRef<number | null>(null);
   const settledNotifiedRef = useRef(new Set<string>());
   const onSettledRef = useRef(onSettled);
@@ -152,8 +139,6 @@ export function usePlanChange(
   const startQuote = useCallback(
     async (targetOfferCode: string, targetPlan: PlanChangeTargetSnapshot | null) => {
       if (!accountId || inFlightRef.current === sessionRef.current) return;
-      // 每次重新选择目标都是新的结算会话：新代次 + 新幂等键，旧会话在途响应作废，
-      // 服务端自动撤销旧未完成变更。
       const session = ++sessionRef.current;
       const idempotencyKey = newBillingIdempotencyKey('plan-change');
       setState({
@@ -205,7 +190,6 @@ export function usePlanChange(
       try {
         applyChange(await billingApi.confirmPlanChange(change.planChangeId), session);
       } catch (error) {
-        // 明确的业务拒绝没有发起支付；展示原因并结束本次确认，不把它当网络未知结果。
         if (quoteFailureReason(error) === 'RENEWAL_PREPAID') {
           if (mountedRef.current && session === sessionRef.current) {
             setState((value) => ({
@@ -217,14 +201,10 @@ export function usePlanChange(
           }
           return;
         }
-        // The confirm may have landed server-side even though the response was
-        // lost. Re-read the change before restoring anything local, so a
-        // progressed change is never re-rendered as a confirmable quote.
         let latest: BillingPlanChange | null = null;
         try {
           latest = await billingApi.refreshPlanChange(change.planChangeId);
         } catch {
-          // Fall back to the pre-request snapshot below.
         }
         if (!mountedRef.current || session !== sessionRef.current) return;
         if (latest) {
@@ -233,9 +213,6 @@ export function usePlanChange(
             setState((value) => ({ ...value, error: true }));
           }
         } else {
-          // Offline fallback: the snapshot may lag the server. Mark it stale so
-          // the dialog swaps confirm for a resync action, and let the poll
-          // effect keep retrying the read until connectivity returns.
           setState((value) => ({
             ...value,
             phase: phaseForPlanChange(change),
@@ -265,7 +242,6 @@ export function usePlanChange(
     });
   }, [applyChange, withRequestLock]);
 
-  /** Cancels a quoted change or a scheduled downgrade (撤销). */
   const cancelChange = useCallback(
     async (planChangeId: string) => {
       if (inFlightRef.current === sessionRef.current) return;
@@ -294,8 +270,6 @@ export function usePlanChange(
   }, []);
 
   useEffect(() => {
-    // 套餐变更会话只属于当前打开的 Dialog：切换账号或重新挂载都从空状态开始，
-    // 不从本地存储或服务端恢复历史二维码。
     mountedRef.current = true;
     sessionRef.current += 1;
     inFlightRef.current = null;
@@ -308,9 +282,6 @@ export function usePlanChange(
   }, [accountId]);
 
   useEffect(() => {
-    // Poll while waiting for a payment, and also while showing a stale
-    // snapshot so the dialog resynchronizes on its own once the server is
-    // reachable again.
     if (
       !state.open ||
       (state.phase !== 'AWAITING_PAYMENT' && state.phase !== 'PENDING_PROVIDER' && !state.stale)

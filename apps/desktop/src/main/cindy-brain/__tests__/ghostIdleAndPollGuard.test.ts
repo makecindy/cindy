@@ -1,10 +1,3 @@
-// - Bug / 规则依据: 性能报告 GLOBAL-BGGY-NGBV（非常驻插件隐藏逻辑页永不闲置回收导致 20+ Tab 堆积，
-//   以及外部插件空载每 ~0.55s 轮询 cindy_helper 历史工具）。
-// - 覆盖缺口: 此前 GhostRuntime 仅支持被动 stop，缺少闲置熄灯与空载重复轮询节流观测回归。
-// - 最小失败输入: 非常驻运行态插件静置超过宽限期 vs 常驻/面板挂载/在途活动插件；
-//   同参空载连续轮询 vs 分页/前景交互调用。
-// - Tier: unit（全进程内依赖注入 + vi.useFakeTimers，零真实等待/子进程）。
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost.js';
@@ -83,11 +76,9 @@ describe('GhostIdleReaper', () => {
 
     for (const id of Object.keys(states)) reaper.onRuntimeStateChanged(id, 'running');
 
-    // Before the 5-minute grace window expires, nothing is stopped.
     now += 4 * 60_000 + 59_000;
     expect(reaper.sweep()).toEqual([]);
 
-    // Past 5 minutes: only idle-plugin is reclaimed; all protected plugins remain running.
     now += 2_000;
     expect(reaper.sweep()).toEqual(['idle-plugin']);
     expect(stopped).toEqual(['idle-plugin']);
@@ -97,7 +88,6 @@ describe('GhostIdleReaper', () => {
     expect(states['event-plugin']).toBe('running');
     expect(states['recent-plugin']).toBe('running');
 
-    // Once recent-plugin ages past 5 minutes from its last activity, it is reclaimed too.
     now += 4 * 60_000;
     expect(reaper.sweep()).toEqual(['recent-plugin']);
 
@@ -147,7 +137,6 @@ describe('PluginHostToolPollGuard', () => {
       warn: (message, meta) => warns.push({ message, meta }),
     });
 
-    // Pagination (distinct args) is never paced even at high frequency.
     for (let i = 0; i < 6; i++) {
       const res = await guard.pace({
         pluginId: 'conversation-map',
@@ -162,7 +151,6 @@ describe('PluginHostToolPollGuard', () => {
     expect(sleeps).toEqual([]);
     expect(warns).toEqual([]);
 
-    // Identical idle polls below threshold pass immediately.
     for (let i = 0; i < 3; i++) {
       now += 550;
       const res = await guard.pace({
@@ -176,7 +164,6 @@ describe('PluginHostToolPollGuard', () => {
       expect(res.suppressInfoLog).toBe(false);
     }
 
-    // 4th identical poll within 10s crosses threshold -> paced to 2500ms interval + 1 WARN + INFO suppressed.
     now += 550;
     const paced1 = await guard.pace({
       pluginId: 'conversation-map',
@@ -199,7 +186,6 @@ describe('PluginHostToolPollGuard', () => {
       pacedIntervalMs: 2_500,
     });
 
-    // 5th identical poll within warn window is paced too, without duplicate WARN spam.
     now += 550;
     const paced2 = await guard.pace({
       pluginId: 'conversation-map',
@@ -213,7 +199,6 @@ describe('PluginHostToolPollGuard', () => {
     expect(paced2.isIdlePoll).toBe(true);
     expect(warns).toHaveLength(1);
 
-    // Active foreground user gesture bypasses pacing immediately.
     foreground = true;
     const fg = await guard.pace({
       pluginId: 'conversation-map',
@@ -236,7 +221,6 @@ describe('PluginHostToolPollGuard', () => {
       warnIntervalMs: 60_000,
     });
 
-    // Two initial polls pass immediately (2nd at t=100_550 sets nextAllowedAt=103_050).
     await guard.pace({
       pluginId: 'conversation-map',
       server: 'cindy_helper',
@@ -253,7 +237,6 @@ describe('PluginHostToolPollGuard', () => {
       current: () => true,
     });
 
-    // At t=101_100, fire 3 concurrent unawaited polls (simulating setInterval without await).
     await vi.advanceTimersByTimeAsync(550);
     const wokeAt: number[] = [];
     const p1 = guard
@@ -293,15 +276,12 @@ describe('PluginHostToolPollGuard', () => {
         return res;
       });
 
-    // Advance past 1st wake slot (103_050): only p1 should have woken.
     await vi.advanceTimersByTimeAsync(1_950);
     expect(wokeAt).toEqual([103_050]);
 
-    // Advance 2_500ms to 2nd wake slot (105_550): only p2 wakes.
     await vi.advanceTimersByTimeAsync(2_500);
     expect(wokeAt).toEqual([103_050, 105_550]);
 
-    // Advance 2_500ms to 3rd wake slot (108_050): p3 wakes.
     await vi.advanceTimersByTimeAsync(2_500);
     expect(wokeAt).toEqual([103_050, 105_550, 108_050]);
 
@@ -354,30 +334,25 @@ describe('PluginHostToolPollGuard', () => {
       args: {},
     };
 
-    // 1st call passes unpaced (sets nextAllowedAt = 202_500).
     const first = await handlePluginHostToolRequest('conversation-map', req, () => true, ports);
     expect(first.isError).toBe(false);
     expect(runtimeCalls).toBe(1);
 
-    // 2nd call at t=200_500 enters 2_000ms defaultCancellableSleep (8 x 250ms ticks).
     await vi.advanceTimersByTimeAsync(500);
     const secondPromise = handlePluginHostToolRequest('conversation-map', req, () => true, ports);
     await Promise.resolve();
     const callsAtSleepStart = getGhostCalls;
 
-    // Advance 1_750ms (7 x 250ms sleep ticks): zero getGhost disk lookups during sleep.
     await vi.advanceTimersByTimeAsync(1_750);
     expect(getGhostCalls).toBe(callsAtSleepStart);
     expect(runtimeCalls).toBe(1);
 
-    // Final 250ms wakes the call, re-verifies authorization, and executes runtime once.
     await vi.advanceTimersByTimeAsync(250);
     const second = await secondPromise;
     expect(second.isError).toBe(false);
     expect(runtimeCalls).toBe(2);
     expect(getGhostCalls).toBeGreaterThan(callsAtSleepStart);
 
-    // 3rd call at t=203_000 sleeps 2_000ms, but ownerGeneration flips at 250ms -> wakes early and denies without running runtime.
     await vi.advanceTimersByTimeAsync(500);
     const thirdPromise = handlePluginHostToolRequest('conversation-map', req, () => true, ports);
     await Promise.resolve();
@@ -389,7 +364,6 @@ describe('PluginHostToolPollGuard', () => {
     const firstBlock = third.content[0];
     expect(firstBlock && firstBlock.type === 'text' ? firstBlock.text : '').toContain('PERMISSION_DENIED');
     expect(runtimeCalls).toBe(2);
-    // Only the post-wake assertCurrent / catch checks ran (no 250ms polling reads).
     expect(getGhostCalls - callsBeforeAbortSleep).toBeLessThanOrEqual(3);
   });
 
@@ -423,7 +397,6 @@ describe('PluginHostToolPollGuard', () => {
       },
     });
 
-    // First 5 polls at 550ms cadence are below threshold and refresh activity.
     for (let i = 0; i < 5; i++) {
       now += 550;
       const res = await guard.pace({
@@ -438,9 +411,6 @@ describe('PluginHostToolPollGuard', () => {
     }
     const activityBeforeThrottling = lastActivityAt;
 
-    // Sustained 550ms polling for >5 minutes: even after the 10s window drops from 6 to ~4
-    // requests per 10s due to 2.5s pacing, every poll stays `isIdlePoll: true` and never
-    // refreshes `lastActivityAt`.
     for (let i = 0; i < 130; i++) {
       now += 550;
       const res = await guard.pace({
@@ -457,11 +427,9 @@ describe('PluginHostToolPollGuard', () => {
     expect(lastActivityAt).toBe(activityBeforeThrottling);
     expect(now - lastActivityAt).toBeGreaterThanOrEqual(5 * 60_000);
 
-    // GhostIdleReaper reaps the continuously idle-polling plugin once 5 minutes have elapsed.
     expect(reaper.sweep()).toEqual(['conversation-map']);
     reaper.dispose();
 
-    // After a genuine quiet window (>= 10s with no arrivals), idle-poll latch clears cleanly.
     now += 10_500;
     const afterQuiet = await guard.pace({
       pluginId: 'conversation-map',
@@ -486,7 +454,6 @@ describe('PluginHostToolPollGuard', () => {
     });
 
     const executedAt: number[] = [];
-    // 1st call executes immediately at t=300_000.
     await guard.pace({
       pluginId: 'conversation-map',
       server: 'cindy_helper',
@@ -496,7 +463,6 @@ describe('PluginHostToolPollGuard', () => {
     });
     executedAt.push(Date.now());
 
-    // Fire 7 unawaited calls every 550ms, saturating maxDelayMs (5_000ms) well before they finish.
     const pending: Array<Promise<unknown>> = [];
     for (let i = 0; i < 7; i++) {
       await vi.advanceTimersByTimeAsync(550);
@@ -515,7 +481,6 @@ describe('PluginHostToolPollGuard', () => {
       );
     }
 
-    // Advance fake clock until all 7 queued calls have been serially paced out.
     for (let step = 0; step < 12; step++) {
       await vi.advanceTimersByTimeAsync(2_500);
     }

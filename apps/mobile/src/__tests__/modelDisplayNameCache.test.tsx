@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:真实 useModelDisplayName + isModelCatalogPending + composerModelLabel,
- *   观察输入框模型药丸在冷启动(AsyncStorage 已有上次的名字、目录还没返回)时显示可读名,
- *   而不是模型 ID 尾段;目录失败、显式换来源、换账号时不借用。
- * - Bug／规则依据:对标 xdanger/cindy#141 首帧露 slug;credentials-and-local-storage.md 账号隔离与登出清理。
- * - 现有覆盖缺口:composerSummaryLocaleRefresh 只覆盖目录到达前退回 ID 尾段,没有跨重启的展示名。
- * - 最小失败输入:AsyncStorage 里有 user-1 的 Claude Opus 5.5,目录 loading 时挂载药丸。
- * - tier:unit(jsdom,AsyncStorage 用内存 fake)。
- */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -68,7 +58,6 @@ async function show(props: Parameters<typeof Pill>[0]) {
 }
 
 async function seedPreviousLaunch(accountKey: string) {
-  // 上一次启动由同一份生产缓存写入 AsyncStorage。
   const previous = createModelNameCache({
     storage: { getItem: async (k) => store.get(k) ?? null, setItem: async (k, v) => { store.set(k, v); }, removeItem: async (k) => { store.delete(k); } },
     keyPrefix: MOBILE_MODEL_DISPLAY_NAME_PREFIX,
@@ -102,7 +91,6 @@ describe('输入框模型药丸的展示名缓存', () => {
     });
 
     expect(await show({ target, catalog: loading })).toBe('Claude Opus 5.5');
-    // 权威目录到位:用目录名并写回缓存。
     expect(await show({ target, catalogName: 'Claude Opus 5.5 (1M)', catalog: { loading: false, error: null, ready: true } }))
       .toBe('Claude Opus 5.5 (1M)');
     expect(store.get(MOBILE_MODEL_DISPLAY_NAME_PREFIX + encodeURIComponent(accountKey))).toContain('Claude Opus 5.5 (1M)');

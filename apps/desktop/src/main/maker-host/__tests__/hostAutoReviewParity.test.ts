@@ -1,13 +1,3 @@
-/**
- * Host vs desktop: Auto-review and tool-loop review against one local mock gateway (release
- * table row 4). The desktop reviewers are built below exactly as maker-host/index.ts builds them
- * (a source-shape check holds the copy to it), over the Desktop bindings of the shared one-shot
- * requests and router; the Host ones come from apps/host/src/agent/auto-review.ts. Only the
- * Desktop-only reads are fixtures here (the gateway key, the network, the endpoint); the
- * settings file, owner, catalog and credential store are the real shared modules, read by both.
- * For each scenario both sides send the same request sequence (path, model, credential and
- * body) and reach the same result. No real model is called.
- */
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -30,8 +20,6 @@ vi.mock('../../model-access/gatewayKeyRejection.js', () => ({ reportCindyGateway
 vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomProviderKey: () => null }));
 vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaReadyForSession: async () => { throw new Error('no local runtime'); } }));
 vi.mock('../../utility-model/UtilityModelSelection.js', () => ({ getUtilityModelChainProfiles: () => { throw new Error('legacy profile chain read'); } }));
-// This gateway-only fixture has no subscription accounts. Keep the real catalog
-// shared with Host, without loading Desktop's UI/provider-service assembly.
 vi.mock('../createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../active-catalog.js');
   return { getDesktopSelectableCatalog: () => getActiveCatalog() };
@@ -47,14 +35,11 @@ import { getModelAccessCredentialsStore } from '../../model-access/credentialsSt
 import { ownerScopedUserDataPath } from '../../appSessionState.js';
 import { setXdGatewayModels } from '../active-catalog.js';
 
-// Real temporary profiles and settings files, for both sides.
-// An explicit bound instead of the 5 s / 10 s defaults, wide enough for the loaded full desktop pool.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const fakeMaker = { listAvailableAgents: () => [] } as unknown as Maker;
 const getMaker = () => fakeMaker;
 
-// ---- maker-host/index.ts, verbatim ----
 const requestAutoReviewText = createAutoReviewModelRouter({
   logger: desktopMakerLogger,
   createAuxiliaryFallback: createCustomAutoReviewFallback,
@@ -66,11 +51,9 @@ export const reviewAutoPermissionAction: AutoReviewDelegate = createAutoPermissi
   resolveRequestTimeoutMs: () => AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   requestText: (request, prompt, { signal }) => requestAutoReviewText(prompt, signal, request.sessionId),
 });
-/** 工具循环疑似命中时走共享辅助模型链复核;Claude Code 与 Pi/Codex 共用。 */
 const reviewToolLoop = createToolLoopReviewer({
   requestText: (prompt, opts) => requestUtilityText(getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),
 });
-// ---- end of the copy ----
 
 type Recorded = { path?: string; authorization?: string; model?: unknown; body: unknown };
 const recorded: Recorded[] = [];
@@ -96,12 +79,10 @@ beforeAll(async () => {
   h.root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-auto-review-parity-')));
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete process.env[key];
   process.env.NO_PROXY = '127.0.0.1,localhost';
-  // The Host owner setup puts both launchers' owner-scoped reads in this profile.
   const ownerModule = '../../../../../host/src/agent/claude-auth.mjs';
   const { configureHostOwner } = (await import(/* @vite-ignore */ ownerModule)) as { configureHostOwner(o: { userDataDir: string; ownerId: string | null }): void };
   configureHostOwner({ userDataDir: h.root, ownerId: 'auto-review-parity' });
   getModelAccessCredentialsStore().setServerCredentials(h.url);
-  // The account's gateway models, so catalog pins (the automatic chain) resolve on both sides.
   setXdGatewayModels(['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'].map(id => ({ id, agents: ['claude-code', 'codex', 'pi'] })));
   const hostModule = '../../../../../host/src/agent/auto-review.ts';
   const { createHostAutoReview } = (await import(/* @vite-ignore */ hostModule)) as { createHostAutoReview(o: unknown): typeof host };
@@ -196,7 +177,6 @@ describe('the Host reviews as the desktop reviews', () => {
     expect(requests.length).toBeGreaterThanOrEqual(2);
   });
 
-  // The copy above is only evidence while it matches what the desktop builds.
   it('copies the desktop reviewers exactly as maker-host/index.ts builds them', () => {
     const read = (file: string) => fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
     const block = (text: string, start: string) => {

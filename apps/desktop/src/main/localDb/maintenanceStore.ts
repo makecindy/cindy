@@ -23,7 +23,6 @@ export type DbSlimmingRequestPhase =
   | 'rollback-completed'
   | 'committed';
 
-/** Cross-restart request owned by main. It never accepts a database path from Renderer. */
 export interface DbSlimmingRequestRecord {
   version: 1;
   id: string;
@@ -32,10 +31,8 @@ export interface DbSlimmingRequestRecord {
   scannedAt: number;
   archivedBeforeMs: number;
   archiveAgeMonths: DbSlimmingArchiveAge;
-  /** Optional so an update can still finish a cleanup scheduled by an older build. */
   includeActiveTasks?: boolean;
   activeTaskCount?: number;
-  /** Exact committed active-task targets whose external history sidecars must also be removed. */
   activeTaskIds?: string[];
   deletedTaskCount: number;
   archivedTaskCount: number;
@@ -48,7 +45,6 @@ export interface DbSlimmingRequestRecord {
   rollbackFailureReason?: DbSlimmingFailureReason;
 }
 
-/** The marker was readable, but its JSON or validated record shape is invalid. */
 export class InvalidDbSlimmingRequestMarkerError extends Error {
   constructor(cause?: unknown) {
     super('invalid database slimming request marker');
@@ -57,7 +53,6 @@ export class InvalidDbSlimmingRequestMarkerError extends Error {
   }
 }
 
-/** Persisted result keeps the privileged backup path out of the Renderer contract. */
 export type DbSlimmingResultRecord =
   | (Extract<DbSlimmingResult, { status: 'completed' }> & {
       ownerId: string;
@@ -169,9 +164,6 @@ export function adoptDbSlimmingBackup(
     try {
       writeDbSlimmingBackupIndex(userDataDir, index);
     } catch {
-      // The first index write already made the new verified backup authoritative.
-      // Keeping already-removed paths in stalePaths is safe and lets a future
-      // adoption retry the idempotent cleanup without invalidating the backup.
     }
   }
 }

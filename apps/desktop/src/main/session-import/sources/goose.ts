@@ -1,11 +1,3 @@
-/**
- * Goose（Block）来源适配器（换引擎续做）。
- *
- * - 新版 SQLite：`~/.local/share/goose/sessions/sessions.db`（via snapshotSqlite，不抢锁），
- *   同时兼容 macOS `~/Library/Application Support/Block/goose/data/sessions` 与 Windows `%APPDATA%/Block/goose/data/sessions`；
- * - 旧版 JSONL：同目录 `*.jsonl`（首行为会话头，后续每行为 `{ role, created, content: [...] }`）。
- */
-
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
@@ -137,7 +129,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
       }
     }
 
-    // 旧版 JSONL 文件
     const files = await walkFiles(dir, (name) => name.endsWith('.jsonl'), { maxDepth: 2 });
     for (const f of files) {
       if (f.size === 0) continue;

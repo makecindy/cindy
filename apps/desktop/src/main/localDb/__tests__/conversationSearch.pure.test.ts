@@ -275,8 +275,6 @@ describe('conversationSearch.pure', () => {
 
   it('hides synthetic UI trigger rows from search previews and keyword matching', async () => {
     const { UI_ACTION_TRIGGER_PREFIX } = await import('../../../shared/interruptedTurn.js');
-    // 隐藏续跑指令(合成 user 行)对用户不可见,搜索 preview/snippet 也不能露出,
-    // 否则用户搜 continue/task 等常见词会看到隐藏英文指令。
     const synthetic = `${UI_ACTION_TRIGGER_PREFIX}Please continue the interrupted task.`;
     expect(visibleMessageTextForConversationSearch('user', synthetic)).toBe('');
     expect(normalizeConversationContentPreview('user', synthetic, 'continue')).toMatchObject({

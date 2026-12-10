@@ -6,8 +6,6 @@ import type { LiziMcpSessionContext } from '../types.js';
 
 const parse = (result: unknown) => JSON.parse((result as { content: { text: string }[] }).content[0].text);
 
-// Production entry: the cindy_helper `create_task_worktree` tool. It binds the worktree to the
-// calling task only, so the task identity it forwards and the callers it refuses are the contract.
 describe('create_task_worktree MCP', () => {
   it('creates the worktree for the calling task and refuses callers that cannot own one', async () => {
     let context: Partial<LiziMcpSessionContext> = { sessionId: 'caller' };
@@ -45,7 +43,6 @@ describe('create_task_worktree MCP', () => {
       });
       expect(createTaskWorktree).toHaveBeenLastCalledWith({ callerSessionId: 'caller', repoDir: '/repo' });
 
-      // A base that could not be refreshed must say so instead of passing as the latest code.
       createTaskWorktree.mockResolvedValueOnce({
         ok: true,
         worktreePath: '/repo/.cindy-worktrees/brave-ada',
@@ -60,8 +57,6 @@ describe('create_task_worktree MCP', () => {
       expect(stale.warning).toContain('stale-remote-ref');
       expect(stale).not.toHaveProperty('temporary_location');
 
-      // A repository the system purges (a clone in a /tmp scratchpad) lost its worktree files and
-      // left a recycle pause behind; the agent must hear it, alongside any stale-base warning.
       createTaskWorktree.mockResolvedValueOnce({
         ok: true,
         worktreePath: '/tmp/scratchpad/engine/.cindy-worktrees/brave-ada',
@@ -84,7 +79,6 @@ describe('create_task_worktree MCP', () => {
       expect(temporary.warning).toContain('system temporary folder');
       expect(temporary.warning).toContain('Multibox: Unity Client/Library/ left behind');
 
-      // #9513:base_ref is optional; when given it reaches the host as the explicit base branch.
       expect(await call({ repo_dir: '/repo', base_ref: 'release/2.x' })).toMatchObject({ ok: true });
       expect(createTaskWorktree).toHaveBeenLastCalledWith({
         callerSessionId: 'caller',
@@ -99,7 +93,6 @@ describe('create_task_worktree MCP', () => {
       createTaskWorktree.mockClear();
       for (const [next, errorCode] of [
         [{ sessionId: undefined }, 'NO_SESSION_CONTEXT'],
-        // Remote Claude/Codex tasks never see control tools; remote Pi keeps them, so the tool refuses.
         [{ sessionId: 'caller', remoteHostId: 'ssh-host', agentKind: 'pi' }, 'UNSUPPORTED_CAPABILITY'],
         [{ sessionId: 'caller', mcpCallerKind: 'descendant' }, 'ROOT_REQUIRED'],
       ] as const) {

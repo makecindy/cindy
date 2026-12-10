@@ -1,7 +1,3 @@
-/**
- * configure_provider_group / configure_provider_policy 的调用方适配：只把 Agent 与插件的修改翻译成设置页用的
- * 管理命令(provider-group/management.ts)。数据、冲突检查与生效流程都属于原命令，这里只补设置页在界面上做的约束。
- */
 import type { ProviderGroupChange, ProviderPolicyChange, ProviderSettingsRequest } from '@cindy/mcps';
 import type {
   ProviderGroupManagementCommand,
@@ -29,7 +25,6 @@ export interface ProviderSettingsPorts {
   remote(device: string, request: ProviderManagementRequest, assertCurrent: () => void): Promise<unknown>;
 }
 
-/** 提交前拒绝：与设置页不提供的操作一致，什么都没写。 */
 function invalid(message: string): never {
   throw new Error(`[INVALID_CHANGE] ${message}`);
 }
@@ -39,7 +34,6 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-/** 回包里的组设置按存储规则校正一次，作为写回时的 expectedConfig。 */
 function groupConfigOf(view: Record<string, unknown>, providerId: string): ProviderGroupConfig | null {
   if (view.config === null || view.config === undefined) return null;
   const config = normalizeProviderGroupConfig(view.config, providerId);
@@ -47,7 +41,6 @@ function groupConfigOf(view: Record<string, unknown>, providerId: string): Provi
   return config;
 }
 
-/** 同一台电脑(分享来的按分享者那台)的成员按首次出现的位置成组，与设置页的列表一致。 */
 function deviceBuckets(members: readonly ProviderGroupMember[]): Array<[string, ProviderGroupMember[]]> {
   const buckets = new Map<string, ProviderGroupMember[]>();
   for (const member of members) {
@@ -63,10 +56,6 @@ function localDeviceIndex(buckets: ReadonlyArray<[string, ProviderGroupMember[]]
   return buckets.findIndex(([key]) => key === PROVIDER_GROUP_LOCAL_MEMBER_KEY);
 }
 
-/**
- * 设置页能做的组修改，按 ProviderGroupSection / ProviderGroupAddDialog 的规则套到读到的组上。
- * 返回要保存的完整组设置；不合规则时抛 INVALID_CHANGE。
- */
 export function applyProviderGroupPatch(
   providerId: string,
   current: ProviderGroupConfig | null,
@@ -74,7 +63,6 @@ export function applyProviderGroupPatch(
   candidates: readonly ProviderGroupCandidate[] = [],
 ): ProviderGroupConfig {
   if (!current && !change.add?.length) invalid('这个供应商还没有供应组；先用 candidates 查可加入项，再用 add 新建。');
-  // 第一次建组：本机默认在组里(ProviderGroupAddDialog)。
   const next: ProviderGroupConfig = current
     ? { ...current, members: current.members.map(member => ({ ...member })) }
     : { strategy: DEFAULT_ROUTE_STRATEGY, autoSwitch: true, members: [{
@@ -130,7 +118,6 @@ export function applyProviderGroupPatch(
     }
     const before = deviceBuckets(next.members);
     const after = deviceBuckets(change.order.map(key => byKey.get(key)!));
-    // 设置页拖动时本机与别的电脑各占各的位置(ProviderGroupSection reorderDevices)。
     if (localDeviceIndex(before) !== localDeviceIndex(after)) invalid('本机所在的位置不能和其它电脑互换。');
     next.members = after.flatMap(([, members]) => members);
   }
@@ -153,7 +140,6 @@ function readErrorCode(error: unknown): string {
   return PUBLIC_READ_CODES.has(code) ? code : 'UNAVAILABLE';
 }
 
-/** Caller adapter only: the settings page's management commands own data and business rules. */
 export async function runProviderSettingsRequest(request: ProviderSettingsRequest, ports: ProviderSettingsPorts,
   assertCurrent: () => void, redactAccountNames = false): Promise<Record<string, unknown>> {
   const deviceId = request.device ?? 'local';
@@ -189,7 +175,6 @@ export async function runProviderSettingsRequest(request: ProviderSettingsReques
     const result = record(await group({ action: 'delete-if-current', providerId, expectedConfig: current }));
     return { ...scope, deleted: true, group: redactView(result, redactAccountNames) };
   }
-  // 设置页只在供应商支持 Fast 开关时显示组级开关(ProviderShareManagePage fastPolicySupported)。
   if (change.allowFast !== undefined && !(await fastPolicy()).supported) {
     throw new Error('[UNSUPPORTED_CAPABILITY] Fast policy is not available for this provider');
   }
@@ -200,13 +185,11 @@ export async function runProviderSettingsRequest(request: ProviderSettingsReques
     candidates = list as ProviderGroupCandidate[];
   }
   const config = applyProviderGroupPatch(providerId, current, change, candidates);
-  // expectedConfig 是这次读到的组：读后被设置页或其他电脑改过时，原命令拒绝写入(PROVIDER_GROUP_CHANGED)。
   const saved = record(await group({ action: 'save-if-current', providerId, config, expectedConfig: current }));
   return { ...scope, saved: true, group: redactView(saved, redactAccountNames) };
 
   async function runPolicy(change: ProviderPolicyChange): Promise<Record<string, unknown>> {
     if (change.action === 'get') {
-      // 两个开关在设置页各自读取、各自失败；一个读不到不影响另一个。
       const settle = async <T>(read: () => Promise<T>): Promise<T | { error: string }> => {
         try {
           return await read();

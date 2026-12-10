@@ -2,11 +2,14 @@ import { canMentionBotGroupMember, chatGroupMentionRoster } from '@cindy/maker-s
 import { describe, expect, it } from 'vitest';
 import {
   ambiguousBotGroupMentionLabels,
+  botGroupMentionRanges,
   botGroupReplyMention,
   filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
+  hasLeadingBotGroupMention,
   insertBotGroupMemberMention,
   insertBotGroupMention,
+  prependBotGroupMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
   splitBotGroupMentionSegments,
@@ -26,7 +29,6 @@ const members = [
 ];
 
 describe('resolveBotGroupMentions', () => {
-  // Group identity: two namesakes from different organizations share a short alias.
   it('uses the visible organization name for candidate search and typed mentions', () => {
     const roster = chatGroupMentionRoster(['Alpha', 'Beta'].map(orgName => ({
       isSelf: orgName === 'Beta',
@@ -43,8 +45,6 @@ describe('resolveBotGroupMentions', () => {
     expect(resolveBotGroupMentions('@Ann', { ...input, members: roster.slice(1) }).botIds).toEqual(['Beta']);
   });
 
-  // User decision: Everyone addresses humans; All Teammates is an independent
-  // broadcast. Existing tests cover only one broadcast kind (unit regression).
   it('keeps human and companion broadcasts separate, including a picked namesake', () => {
     const input = { members: [...members, { botId: 'namesake', name: '所有伙伴' }],
       allLabels: ['所有人'], allBotLabels: ['所有伙伴'] };
@@ -95,9 +95,6 @@ describe('resolveBotGroupMentions', () => {
     expect(resolveBotGroupMentions('@Cindy hi', { members: renamed, allLabels: [] }).botIds).toEqual([]);
   });
 
-  // Incident 2026-11-13 (unit regression): someone typed @Cindy for the group's own Cindy and
-  // Chris's companion 「Cindy (Chris)」 answered too, because a typed name addressed every member
-  // sharing it. User decision: one @ names one identity; a still-shared name names nobody.
   it('names one identity per typed @: the full name wins over a short name, and a shared name names nobody', () => {
     const roster = [
       { botId: 'chris-cindy', name: 'Cindy (Chris)', displayName: 'Cindy' },
@@ -107,13 +104,11 @@ describe('resolveBotGroupMentions', () => {
     const input = { members: roster, allLabels: [] };
     expect(resolveBotGroupMentions('@Cindy 看下，@Cindy (Chris) 也看下', input).botIds).toEqual(['group-cindy', 'chris-cindy']);
     expect(ambiguousBotGroupMentionLabels('@Cindy 看下', input)).toEqual([]);
-    // Without a member whose full name is 「Cindy」 the short name is shared by two companions.
     const companions = { members: [roster[0]!, roster[2]!], allLabels: [] };
     expect(resolveBotGroupMentions('@Cindy 看下 @Cindy (Alex Chen)', companions).botIds).toEqual(['alex-cindy']);
     expect(ambiguousBotGroupMentionLabels('@Cindy 看下 @Cindy (Alex Chen)', companions)).toEqual(['Cindy']);
     expect(splitBotGroupRelaySteps('@Cindy 出方案', companions)).toBeNull();
     expect(splitBotGroupRelaySteps('@Cindy 出方案', input)).toEqual([{ botId: 'group-cindy', task: '出方案' }]);
-    // A pick settles it for that token only.
     const tracked = [{ botId: 'chris-cindy', label: 'Cindy', start: 0 }];
     expect(resolveBotGroupMentions('@Cindy @Cindy', { ...companions, tracked }).botIds).toEqual(['chris-cindy']);
     expect(ambiguousBotGroupMentionLabels('@Cindy', { ...companions, tracked })).toEqual([]);
@@ -148,7 +143,6 @@ describe('stale explicit picks', () => {
     const secondRemoved = retainBotGroupTrackedMentions('@Ann @Ann', '@Ann', { ...input, editStart: 4 });
     expect(secondRemoved).toEqual(tracked);
     expect(resolveBotGroupMentions('@Ann', { ...input, tracked: secondRemoved }).botIds).toEqual(['departed']);
-    // Pasting the same characters over the picked token creates a manual token.
     expect(retainBotGroupTrackedMentions('@Ann @Ann', '@Ann @Ann', { ...input, editStart: 0, editEnd: 4 })).toEqual([]);
   });
 
@@ -187,16 +181,13 @@ describe('stale explicit picks', () => {
       const draft = `@${name} 看下`;
       const input = { members, allLabels, tracked };
       expect(resolveBotGroupMentions(draft, input)).toEqual({ all: false, botIds: ['namesake'] });
-      // An edit elsewhere keeps the pick; resolving alone is not enough if retaining drops it.
       const edited = `${draft} @小满`;
       const kept = retainBotGroupTrackedMentions(draft, edited, { ...input, editStart: draft.length });
       expect(kept).toEqual(tracked);
       expect(resolveBotGroupMentions(edited, { ...input, tracked: kept })).toEqual({ all: false, botIds: ['namesake', 'xiaoman'] });
-      // Retyping the token forgets the pick, and a typed reserved word addresses everyone.
       const retyped = retainBotGroupTrackedMentions(draft, draft, { ...input, editStart: 0, editEnd: name.length + 1 });
       expect(retyped).toEqual([]);
       expect(resolveBotGroupMentions(draft, { ...input, tracked: retyped })).toEqual({ all: true, botIds: [] });
-      // A departed pick stays an explicit target for the host to reject, never everyone.
       expect(resolveBotGroupMentions(draft, { members: [], allLabels, tracked })).toEqual({ all: false, botIds: ['namesake'] });
     }
   });
@@ -239,8 +230,6 @@ describe('mention picker helpers', () => {
   });
 });
 
-// bot-group-chat.md §7.0: a 分工 request that writes out its steps becomes the card as written;
-// anything else must stay with the organizer, so a mention inside a sentence never splits work.
 describe('splitBotGroupRelaySteps', () => {
   const split = (text: string) => splitBotGroupRelaySteps(text, { members, allLabels: ['所有人'] });
 
@@ -249,7 +238,6 @@ describe('splitBotGroupRelaySteps', () => {
     ['punctuation and connectors', '做登录页：@阿布 出方案，然后 @小满 实现；最后 @咪咪 测一遍。',
       [['abu', '出方案'], ['xiaoman', '实现'], ['mimi', '测一遍']]],
     ['one teammate', '@Ann review the diff', [['ann', 'review the diff']]],
-    // A connector only leads into the next step: the last step keeps it, and words merely ending in one keep theirs.
     ['a last step ending like a connector', '@阿布 出方案，then @Ann decide what to do next', [['abu', '出方案'], ['ann', 'decide what to do next']]],
     ['a word ending like a connector', '@Ann add context\n@阿布 实现', [['ann', 'add context'], ['abu', '实现']]],
   ] as const)('reads %s', (_label, text, expected) => {
@@ -261,7 +249,6 @@ describe('splitBotGroupRelaySteps', () => {
     ['a step without a task', '@阿布，@小满 实现'],
     ['everyone', '@所有人 出方案，@小满 实现'],
     ['no mention', '做一个登录页'],
-    // A teammate renamed after being picked no longer reads as one: its step must not vanish.
     ['an @ that is no longer a teammate', '@Old 出方案，@小满 实现，@阿布 测一遍'],
     ['an @ inside a task', '@小满 实现，@Old 测一遍'],
   ])('leaves %s to the organizer', (_label, text) => {
@@ -309,9 +296,6 @@ describe('group presentation', () => {
   });
 });
 
-// Unit: desktop avatar/name click-to-mention inserts at caret/end with valid boundaries,
-// dedupes repeat clicks on the same member without blocking namesakes, and stays distinct
-// from automatic quote-reply prefixes.
 describe('insertBotGroupMemberMention and canMentionBotGroupMember', () => {
   it.each([
     { label: 'empty draft', text: '', selection: { start: 0, end: 0 }, expected: '@小满 ', caret: 4 },
@@ -370,5 +354,53 @@ describe('insertBotGroupMemberMention and canMentionBotGroupMember', () => {
     { label: 'read-only archived group', member: { botId: 'u1', name: 'Alice', actorKind: 'human' as const, isSelf: false, status: 'active' as const }, opts: { readOnly: true }, expected: false },
   ])('canMentionBotGroupMember returns $expected for $label', ({ member, opts, expected }) => {
     expect(canMentionBotGroupMember({ avatar: '', avatarColor: '', ...member }, opts)).toBe(expected);
+  });
+});
+
+describe('prependBotGroupMention', () => {
+  it.each([
+    { label: '小满', text: '@小满 已修复', expected: '@小满 已修复', leading: true },
+    { label: '小满', text: '@小满，已修复', expected: '@小满，已修复', leading: true },
+    { label: '小满', text: '@小满: 已修复', expected: '@小满: 已修复', leading: true },
+    { label: '小满', text: '@小满\n已修复', expected: '@小满\n已修复', leading: true },
+    { label: '小满', text: '@小满', expected: '@小满', leading: true },
+    { label: '小满', text: '＠小满 已修复', expected: '@小满 已修复', leading: true },
+    { label: '小满', text: '  ＠小满，已修复，另见＠阿布', expected: '  @小满，已修复，另见＠阿布', leading: true },
+    { label: '小满', text: '＠小满', expected: '@小满', leading: true },
+    { label: '小满', text: '  @小满 已修复', expected: '  @小满 已修复', leading: true },
+    { label: '小满', text: '@小满满 已修复', expected: '@小满 @小满满 已修复', leading: false },
+    { label: '小满', text: '＠小满满 已修复', expected: '@小满 ＠小满满 已修复', leading: false },
+    { label: 'Alice', text: '@Alice2 done', expected: '@Alice @Alice2 done', leading: false },
+    { label: 'Alice', text: '@Alice_dev done', expected: '@Alice @Alice_dev done', leading: false },
+    { label: 'Alice', text: '@Alice-Wu done', expected: '@Alice @Alice-Wu done', leading: false },
+    { label: 'Alice', text: '@Alice.Smith done', expected: '@Alice @Alice.Smith done', leading: false },
+    { label: 'scope', text: '@scope/pkg updated', expected: '@scope @scope/pkg updated', leading: false },
+    { label: '小满', text: '已修复', expected: '@小满 已修复', leading: false },
+    { label: '小满', text: '已修复，请 @小满 确认', expected: '@小满 已修复，请 @小满 确认', leading: false },
+    { label: '  ', text: '已修复', expected: '已修复', leading: false },
+  ])('handles "$text" for "$label"', ({ label, text, expected, leading }) => {
+    expect(hasLeadingBotGroupMention(text, label)).toBe(leading);
+    expect(prependBotGroupMention(text, label)).toBe(expected);
+  });
+
+  it('keeps the normalized leading mention recognizable by both display parsers', () => {
+    const text = prependBotGroupMention('  ＠小满，已修复', '小满');
+    expect(splitBotGroupMentionSegments(text, ['小满'])).toEqual([
+      { text: '  ', mention: false },
+      { text: '@小满', mention: true },
+      { text: '，已修复', mention: false },
+    ]);
+    expect(botGroupMentionRanges(text, '小满')).toEqual([{ start: 2, end: 5 }]);
+  });
+
+  it.each([
+    ['@Alice Smith 已修复', 'Alice Smith', '@Alice @Alice Smith 已修复'],
+    ['＠Alice Smith 已修复', 'Alice Smith', '@Alice ＠Alice Smith 已修复'],
+    ['@Alice · Org done', 'Alice · Org', '@Alice @Alice · Org done'],
+    ['@Alice (Taylor) done', 'Alice (Taylor)', '@Alice @Alice (Taylor) done'],
+    ['@Alice Smithy done', 'Alice Smith', '@Alice Smithy done'],
+    ['@Alice done', 'Alice Smith', '@Alice done'],
+  ])('compares the complete leading name in %s against %s', (text, other, expected) => {
+    expect(prependBotGroupMention(text, 'Alice', [other])).toBe(expected);
   });
 });

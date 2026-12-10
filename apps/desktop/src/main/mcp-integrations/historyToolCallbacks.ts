@@ -6,8 +6,6 @@ import { isDbClientNotReadyError } from '../localDb/client/current.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
 import { readChatHistoryMessages, type ChatHistoryReaderDeps } from './remoteChatHistory.js';
 
-/** Shared helper history callbacks. Desktop and Node supply transport and the
- * same task-action authorizer; querying, pagination and Bot scope live here. */
 export function createHistoryToolCallbacks(deps: {
   authorizeCall: ToolCallAuthorizer;
   invokeRemote: ChatHistoryReaderDeps['invokeRemote'];

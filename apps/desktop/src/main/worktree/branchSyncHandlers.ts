@@ -11,7 +11,6 @@ import {
   type BranchSyncReply,
 } from '../../shared/worktreeBranchSync';
 
-/** Shared request validation for the desktop IPC handlers and the Node Host binding. */
 export function parseBranchSyncRequest(input: unknown): BranchSyncRequest {
   const body = requireObject(input);
   const baseRepo = requireString(body.baseRepo, 'baseRepo');
@@ -34,7 +33,6 @@ export function parseBranchSyncRequest(input: unknown): BranchSyncRequest {
   return { baseRepo, branch, ...(strategy ? { strategy } : {}) };
 }
 
-/** Do not return raw Git output: remote URLs may contain credentials. */
 export function branchSyncFailureMessage(error: unknown): string {
   let reason: BranchSyncFailureReason = 'git';
   if (error instanceof GitExecError) {
@@ -53,7 +51,6 @@ export function branchSyncFailureMessage(error: unknown): string {
   return BRANCH_SYNC_ERROR_PREFIX + reason;
 }
 
-/** Small IPC boundary, testable without loading Electron or the WorktreeManager. */
 export function createBranchSyncHandlers<Event>(deps: {
   assertTrustedAppRendererEvent(event: Event): void;
   isDeviceLinkInvoke(): boolean;
@@ -76,8 +73,6 @@ export function createBranchSyncHandlers<Event>(deps: {
     operations.delete(id);
   }
 
-  // Each poll fits inside the existing invoke budget. Only the initial request
-  // starts work; lost replies, changed peers and expired tokens never replay it.
   async function wait(operationId: string): Promise<BranchSyncReply> {
     const operation = operations.get(operationId)!;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +89,6 @@ export function createBranchSyncHandlers<Event>(deps: {
     }
   }
   function request(event: Event, input: unknown): BranchSyncRequest {
-    // Remote invokes already passed the same-account device-link allowlist.
     if (!deps.isDeviceLinkInvoke()) deps.assertTrustedAppRendererEvent(event);
     return parseBranchSyncRequest(input);
   }
@@ -149,15 +143,11 @@ export function createBranchSyncHandlers<Event>(deps: {
             (error: unknown) => ({ error }),
           );
         operations.set(id, { scope, req, outcome });
-        // Retain terminal outcomes briefly for a delayed continuation. Running
-        // downloads are bounded by Git inactivity, not by polling wall time.
         void outcome.then(() => {
           activeOperations -= 1;
           const timer = setTimeout(() => forgetCompleted(id), 5 * 60_000);
           timer.unref?.();
           completed.set(id, timer);
-          // Bound retained outcomes independently; never evict active work or
-          // reject a new fetch just because earlier fetches completed quickly.
           if (completed.size > 64) forgetCompleted(completed.keys().next().value!);
         });
       }

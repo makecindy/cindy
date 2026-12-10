@@ -1,16 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-/**
- * 插件卡片(GhostToolCard)的宿主交互面:
- *   - GhostCardPromptPanel:data-ghost-prompt 动作的提示词输入面板(与老基座
- *     ChatImageActions 的 imgPrompt popover 同体验:textarea + 回车发送/Esc 取消),
- *     锚在被点按钮下方。
- *
- * 按 DESIGN.md 关闭规则点外部不关闭(免得误点丢掉已输入的提示词):遮罩只
- * 拦截点击,并 preventDefault 保住焦点,让回车 / Esc 仍有效。
- * 遮罩与输入面板一并 portal 到 document.body，避免外层 MessageStream 的
- * contain: size layout style 既截断 fixed inset-0 遮罩、又建立独立层叠上下文把面板压在遮罩下方。
- */
 import { Button } from '@/components/ui/button';
 import { ListComposerTextarea } from '@/components/new-chat/ListComposerTextarea';
 import { useTranslation } from 'react-i18next';
@@ -20,7 +9,6 @@ import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
-/** 吞掉卡片外的点击。锚定在卡片上的输入浮层保持透明。 */
 function BlockingScrim() {
   return (
     <div
@@ -137,7 +125,6 @@ export function GhostCardPromptPanel({
             maxLength={GHOST_CARD_ACTION_PROMPT_MAX_LEN}
             onChange={(e) => onTextChange(e.target.value)}
             onKeyDown={(e) => {
-              // 中文输入法组词中的 Enter 不能触发发送(同老基座)。
               if (e.nativeEvent.isComposing) return;
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();

@@ -111,8 +111,6 @@ export function createHostCompanionStart(ports: {
     };
     check();
     opts.id ??= id;
-    // Group input already holds the server lease. A home move fences new claims,
-    // while a leased turn keeps running under its original account and epoch.
     if (!groupAccess) await ports.reconcile(botId!, check);
     check();
     await prepareBotWorkspaceRuntime(opts as MakerSessionCreateOpts);

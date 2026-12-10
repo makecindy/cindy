@@ -1,18 +1,3 @@
-/**
- * PtyManager 单测 —— 用 fake PtySpawnFn + fake WebContents 完全替代 node-pty / Electron。
- *
- * 覆盖：
- *   1. create 生命周期：spawn 调用 + emitData 转发 + emitExit 转发 + 保留 exitState
- *   2. write 微任务批处理：连续多次 write → 一次 pty.write
- *   3. resize：合法值转发 + 非法值忽略 + cols/rows 同值短路
- *   4. dispose：未 exit 时 kill + 解订阅 + 移出 Map；已 exit 时只清理状态
- *   5. restart：必须先 exit；新 PTY 接管同 id
- *   6. owner destroyed：自动 dispose 该 owner 全部 session
- *   7. exit 后再 write 静默忽略
- *
- * 也覆盖 shellResolver 的真集成（不 mock）：要求 process.env.SHELL 兜底链能跑通。
- */
-
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,8 +10,6 @@ import { getDesktopHostTerminalService } from '../terminalService.desktop';
 import * as appSessionState from '../../appSessionState';
 import { createTerminalToolExecutor } from '../terminalToolAccess';
 import type { InstalledGhost } from '../../../shared/ghost';
-
-// ---------- Fake IPty ----------
 
 interface FakePty extends IPty {
   __triggerData: (chunk: string) => void;
@@ -100,8 +83,6 @@ function makeFakePty(spawnArgs: { command: string; args: string[]; cols?: number
   return fake;
 }
 
-// ---------- Fake WebContents ----------
-
 interface FakeWC {
   isDestroyed: () => boolean;
   once: (event: string, cb: () => void) => void;
@@ -124,8 +105,6 @@ function makeFakeWebContents(): FakeWC {
   };
   return wc;
 }
-
-// ---------- Test setup ----------
 
 let lastSpawn: FakePty | null = null;
 let allSpawns: FakePty[] = [];
@@ -167,7 +146,6 @@ beforeEach(() => {
   allSpawns = [];
   dataPayloads = [];
   exitPayloads = [];
-  // 确保 shell auto-detect 在 *nix 上能拿到 zsh / bash / sh 之一（CI 环境）
   if (!process.env.SHELL) process.env.SHELL = '/bin/sh';
 });
 
@@ -212,7 +190,7 @@ describe('PtyManager.create', () => {
 
     expect(exitPayloads).toHaveLength(1);
     expect(exitPayloads[0].payload).toEqual({ id: 't1', exit: { code: 42, signal: null } });
-    expect(mgr.has('t1')).toBe(true); // 仍在 Map 里，等 dispose
+    expect(mgr.has('t1')).toBe(true);
   });
 
   it('同 id 第二次 create(运行中)是幂等的,返回现有 metadata 不重 spawn', () => {
@@ -221,9 +199,8 @@ describe('PtyManager.create', () => {
     const first = mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner });
     expect(allSpawns).toHaveLength(1);
 
-    // 模拟 session 切换后重新 mount:同 id 再 create,**不应** spawn 第二次
     const second = mgr.create({ id: 't1', cwd: '/elsewhere', cols: 120, rows: 40, owner });
-    expect(allSpawns).toHaveLength(1); // 没有新 spawn
+    expect(allSpawns).toHaveLength(1);
     expect(second.pid).toBe(first.pid);
     expect(second.shellId).toBe(first.shellId);
   });
@@ -235,7 +212,6 @@ describe('PtyManager.create', () => {
     mgr.create({ id: 't1', cwd: '/tmp', owner: ownerOld });
     mgr.create({ id: 't1', cwd: '/tmp', owner: ownerNew });
 
-    // 触发 onData → emit 应推到 ownerNew 而不是 ownerOld
     lastSpawn!.__triggerData('hello');
     expect(dataPayloads).toHaveLength(1);
     expect(dataPayloads[0].target).toBe(ownerNew);
@@ -250,21 +226,13 @@ describe('PtyManager.create', () => {
   });
 });
 
-// 生产入口与价值：复用界面 PTY 的 create/read/list/stop，允许断开后凭游标续读。
-// 需求 22 要求宿主托管命令与作业；旧覆盖只有窗口推送，未覆盖续读、内存上限或无窗口 owner。
-// 最小失败输入：两次读取同一游标、缓冲溢出、replace 环境及停止后写入；tier: unit，注入 fake PTY。
 describe('PtyManager host process lifecycle', () => {
-  // Unused-capability cleanup must not allocate the singleton or subscribe to
-  // account changes. Minimal input: cache miss during cleanup; unit, no PTY.
   it('does not create a Desktop terminal service just to clean an unused plugin', () => {
     const subscribe = vi.spyOn(appSessionState, 'onAppSessionInvalidated');
     expect(getDesktopHostTerminalService(false)).toBeUndefined();
     expect(subscribe).not.toHaveBeenCalled();
   });
 
-  // Performance contract for #9825: ordinary UI terminals must keep their old
-  // push-only path. The existing managed-job tests do not cover an unused reader.
-  // Minimal input: one UI PTY emitting a 32 KiB frame; unit, injected fake PTY.
   it('does not retain or measure UI output when no managed reader was requested', () => {
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
@@ -355,10 +323,7 @@ describe('PtyManager host process lifecycle', () => {
   });
 });
 
-// 需求 22 的作用域与断开恢复不能仅由 UI 推送测试覆盖；同一生产服务、fake PTY、unit。
 describe('HostTerminalService caller ownership', () => {
-  // start() realpaths the cwd. A literal POSIX tmp path resolves to <drive>:\tmp on Windows, which
-  // exists only when an earlier test in the same shard happened to create it; use a real directory.
   const terminalCwd = realpathSync(tmpdir());
   function scope(key: string, current: () => boolean = () => true): HostTerminalScope {
     return { key, revision: 'r1', pluginId: key, defaultCwd: terminalCwd, environment: { PATH: '/usr/bin' },
@@ -370,9 +335,6 @@ describe('HostTerminalService caller ownership', () => {
       lastSpawn = fake; allSpawns.push(fake); return fake;
     } });
   }
-  // Performance contract: HostTerminalService is new in this PR; UI create is
-  // covered separately. Unit fake PTYs expose admission, settlement and cleanup
-  // without starting processes. Previous ownership cases never reached capacity.
   it('rejects the eleventh concurrent start with capacity details and releases a slot only on exit', async () => {
     const host = service(), a = scope('quota');
     const results = await Promise.allSettled(Array.from({ length: 11 }, () => host.start(a, {})));
@@ -546,9 +508,7 @@ describe('PtyManager.write batching', () => {
     mgr.write('t1', 'a');
     mgr.write('t1', 'b');
     mgr.write('t1', 'c');
-    // microtask 还没 flush
     expect(lastSpawn!.__writes).toEqual([]);
-    // 让 microtask 跑
     await Promise.resolve();
     expect(lastSpawn!.__writes).toEqual(['abc']);
   });
@@ -569,7 +529,6 @@ describe('PtyManager.write batching', () => {
     const mgr = makeManager();
     mgr.write('nope', 'data');
     await Promise.resolve();
-    // 没有任何 spawn 被调用
     expect(allSpawns).toHaveLength(0);
   });
 
@@ -661,7 +620,7 @@ describe('PtyManager.restart', () => {
 
     expect(allSpawns).toHaveLength(2);
     expect(lastSpawn).not.toBe(oldPty);
-    expect(lastSpawn!.cols).toBe(100); // 沿用旧 cols/rows
+    expect(lastSpawn!.cols).toBe(100);
     expect(lastSpawn!.rows).toBe(30);
     expect(result.pid).toBe(12345);
     expect(mgr.has('t1')).toBe(true);
@@ -683,8 +642,6 @@ describe('PtyManager.restart', () => {
 });
 
 describe('PtyManager.spawn env scrubbing', () => {
-  // 跟 ENV_KEYS_TO_STRIP 名单同步,任何一项被遗漏都意味着 shell startup script 可能
-  // 误以为是 iTerm / VSCode terminal 走错代码路径,导致 OSC 序列乱码渲染。
   const STRIPPED_KEYS = [
     'TERMINFO',
     'TERMINFO_DIRS',
@@ -709,7 +666,6 @@ describe('PtyManager.spawn env scrubbing', () => {
   ];
 
   it('父进程的 terminal app / shell integration 标记必须被剥掉', () => {
-    // 模拟从 iTerm/Code dev 启动 Electron 时继承的脏 env
     for (const k of STRIPPED_KEYS) process.env[k] = `mock-${k}`;
     process.env.PATH = '/usr/bin:/bin';
 
@@ -723,7 +679,7 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 
   it('TERM 一定被设为 xterm-256color(覆盖父进程旧值)', () => {
-    process.env.TERM = 'screen-256color'; // 模拟父 terminal 是 screen
+    process.env.TERM = 'screen-256color';
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 't1', cwd: '/tmp', owner });
@@ -743,18 +699,15 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 
   it('opts.env 可以塞回某个被剥的变量(显式覆盖)', () => {
-    process.env.TERM_PROGRAM = 'Apple_Terminal'; // 父进程注入
+    process.env.TERM_PROGRAM = 'Apple_Terminal';
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({
       id: 't1',
       cwd: '/tmp',
       owner,
-      env: { TERM_PROGRAM: 'xdt-maker' }, // 调用方显式塞回
+      env: { TERM_PROGRAM: 'xdt-maker' },
     });
-    // ENV_KEYS_TO_STRIP 在 opts.env 之后执行 —— 所以即使 opts.env 显式塞回,
-    // 仍会被剥。这是有意设计:不让调用方意外引入 host 标记。
-    // 这条 case 验证"剥永远生效",不是"opts.env 能塞回"。
     expect(lastSpawn!.__spawnEnv.TERM_PROGRAM).toBeUndefined();
   });
 
@@ -898,7 +851,7 @@ describe('PtyManager.disposeOwner (webContents destroyed)', () => {
     const owner = makeFakeWebContents();
     mgr.create({ id: 't1', cwd: '/tmp', owner: owner as unknown as WebContents });
     const captured = lastSpawn!;
-    owner.__destroyed = true; // 模拟已经销毁但还没触发 'destroyed'
+    owner.__destroyed = true;
     captured.__triggerData('late data');
     expect(dataPayloads).toHaveLength(0);
   });
@@ -994,7 +947,7 @@ describe('PtyManager fallback owner transfer (RSB 子窗口销毁不杀 PTY)', (
     sidebar.__triggerDestroyed();
     expect(pty.__killed).toBe(false);
 
-    fallback = null; // app 退出:主窗销毁时已无接管者
+    fallback = null;
     mainWin.__triggerDestroyed();
     expect(pty.__killed).toBe(true);
     expect(mgr.has('t1')).toBe(false);

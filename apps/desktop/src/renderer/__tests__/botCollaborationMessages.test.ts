@@ -1,15 +1,3 @@
-/**
- * botCollaborationMessages.test.ts
- * ---------------------------------------------------------------------------
- * 伙伴后台任务在消息流里的投影：主进程把结构化标记写进
- * `agent_meta.botCollaboration`，mapServerMessages 据此派生唯一任务卡与补充消息留痕。
- *
- * 这组用例锁住三件事：
- *  - 判据只认结构化标记，不认正文（否则任何人贴一段方括号文本就能冒充别的伙伴）；
- *  - 给 agent 读的完成指令不会泄漏到用户时间线；
- *  - 历史目标侧镜像不再重复投影任务卡。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -79,15 +67,11 @@ describe('readBotDirectMessageMeta', () => {
 
 describe('readBotDelegationCompletionBody(已移除) —— 完成回执不再有机读正文', () => {
   it('机读协议文本不再出现:完成回执统一走 synthetic-trigger 隐藏行', () => {
-    // 旧协议把 [Cindy Bot delegation …] 机读块落进可见时间线;新协议下这类
-    // 正文不存在了,这里只钉住取代它的隐藏前缀确实是全端统一的那一个。
     expect(UI_ACTION_TRIGGER_PREFIX).toBe('[UI_ACTION_TRIGGER]');
   });
 });
 
 describe('mapServerMessages — Bot collaboration', () => {
-  // Unit regression: a host refresh must remove stale cached attribution, not
-  // merge it into an ordinary user message. Existing cases only add origins.
   it('replaces cached sender identity with the authoritative user message source', () => {
     const [cached] = makerChatStore.__mapServerMessagesForTest([row({
       clientId: 'user-source-refresh',
@@ -114,7 +98,6 @@ describe('mapServerMessages — Bot collaboration', () => {
     expect(refreshed.sourceDevice).toBeUndefined();
     expect(refreshed.content).toBe(authoritative.content);
 
-    // A genuine partner message still gains its host-stamped label on refresh.
     const [partner] = makerChatStore.__mergeMessagesForTest([cached], [refreshed]);
     expect(partner.automationOrigin).toEqual(cached.automationOrigin);
   });
@@ -196,8 +179,6 @@ describe('mapServerMessages — Bot collaboration', () => {
   });
 
   it('hides the delegation completion instruction from the visible stream', () => {
-    // 完成回传是给模型的内部指令,不是给人的消息:可见终态由协作卡承载。
-    // 它复用 synthetic-trigger 隐藏行判定,和「继续任务」那类合成指令同一条链。
     const [mapped] = makerChatStore.__mapServerMessagesForTest([
       row({
         clientId: 'bot-delegation-completion:delegation-1',
@@ -205,8 +186,6 @@ describe('mapServerMessages — Bot collaboration', () => {
         content: `${UI_ACTION_TRIGGER_PREFIX}[协作回执] 你委派给「Planner」的工作已完成。\n\n结果:\n方案定三条。`,
       }),
     ]);
-    // 行保留在时序里(error-tail 判定需要它),但正文清空、标成合成指令,
-    // MessageStream 对它渲染 null —— 用户看不到任何机读文本。
     expect(mapped.isSyntheticTrigger).toBe(true);
     expect(mapped.content).toBe('');
     expect(mapped.systemCardType).toBeUndefined();

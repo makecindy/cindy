@@ -9,15 +9,6 @@ const log = createLogger('voice-input-model-selection');
 type ModelSelectionResult = VoiceInputModelSelectionResultData;
 type ModelSelectionPatch = Parameters<typeof window.electronAPI.voiceInput.setModelSelection>[0];
 
-/**
- * Voice service source + model selection state (settings "服务来源" card).
- *
- * Wraps the `voice-input:model-selection:get|set` IPC pair. The selection is
- * persisted in the main-owned `voice-input-models.json` with sparse override
- * semantics: writing `null` for a field clears the user override so the value
- * re-follows the current product default (see configuration design
- * principles — reset never snapshots defaults).
- */
 export function useVoiceInputModelSelection(): {
   ready: boolean;
   selection: ModelSelectionResult['selection'] | null;
@@ -71,12 +62,10 @@ export function useVoiceInputModelSelection(): {
   }, [refresh]);
 
   const applyPatch = useCallback(async (patch: ModelSelectionPatch) => {
-    // A read started before this edit must not restore its old snapshot.
     refreshGenerationRef.current += 1;
     setSaving(true);
     try {
       const next = await window.electronAPI.voiceInput.setModelSelection(patch);
-      // Also invalidate reads started while this write was pending.
       refreshGenerationRef.current += 1;
       if (mountedRef.current) setResult(next);
       return true;
@@ -84,7 +73,6 @@ export function useVoiceInputModelSelection(): {
       const message = error instanceof Error ? error.message : String(error);
       log.warn('voice input model selection save failed', { message });
       toast.error(t('settings.voiceInput.saveFailed', { message }));
-      // Re-sync so the UI never renders an optimistic value main rejected.
       await refresh();
       return false;
     } finally {
@@ -93,9 +81,6 @@ export function useVoiceInputModelSelection(): {
   }, [refresh, t]);
 
   const setServiceMode = useCallback(async (mode: VoiceInputServiceModeData) => {
-    // The default mode is 'cindy': selecting it clears the override so the
-    // user keeps following future product defaults; only 'byok' is persisted
-    // as an explicit customization.
     await applyPatch({ serviceMode: mode === 'byok' ? 'byok' : null });
   }, [applyPatch]);
 
@@ -107,8 +92,6 @@ export function useVoiceInputModelSelection(): {
     await applyPatch({ refinerProvider: provider || null });
   }, [applyPatch]);
 
-  // BYOK fallback is explicit opt-in: an empty selection clears the override
-  // so the primary refiner runs alone (the product default).
   const setRefinerFallbackProvider = useCallback(async (provider: string) => {
     await applyPatch({ refinerProviderChain: provider ? [provider] : null });
   }, [applyPatch]);

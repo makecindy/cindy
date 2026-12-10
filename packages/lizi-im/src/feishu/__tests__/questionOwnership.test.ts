@@ -3,7 +3,6 @@ import { createFeishuScope, runInScope } from '../moduleScope.js';
 import { registerQuestion, closeQuestion, forgetBoundAccount } from '../outbound.js';
 import { parseCardAction } from '../cardActionParser.js';
 
-// Production parser + per-account registry: never grant general controls to a question respondent.
 describe('Feishu question ownership', () => {
   it('accepts the exact requester, rejects others, and invalidates after settlement or account replacement', () => {
     runInScope(createFeishuScope({ host: null, guests: true }), () => {

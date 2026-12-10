@@ -74,7 +74,6 @@ function ledger<T>(name: string, cap: number, valid: (value: unknown) => boolean
     log: createLogger('scheduled-feishu-delivery'),
     normalize(raw) {
       const stored = (raw as { entries?: Entry<T>[] }).entries;
-      // Newer clients may retain more history. Authorization files keep their strict limit.
       const entries = name === 'runs' && Array.isArray(stored) && stored.length > cap ? stored.slice(-cap) : stored;
       if (!Array.isArray(entries) || entries.length > cap || entries.some(e => !e || !/^[a-f0-9]{64}$/.test(e.key) || !valid(e.value)))
         throw new Error('Invalid delivery ledger');
@@ -96,21 +95,13 @@ const runs = ledger<RunDelivery>('runs', 1024, value => !!value && typeof value 
 let cachedGrants: { identity: string; entries: Map<string, Grant> } | undefined;
 export type ScheduleGrantLookup = { readable: true; grant?: Grant } | { readable: false };
 
-/**
- * Distinguish a confirmed absence from a ledger we cannot read right now. An
- * unreadable file must never look like "no grants": cleanup that depends on it
- * has to be retried instead of being marked done.
- */
 export function inspectScheduleGrant(id: string): ScheduleGrantLookup {
-  // The ledger writer atomically replaces its file. Recheck identity on every send,
-  // including changes by another process. Only the bounded no-follow reader loads grants.
   try {
     const path = ownerScopedUserDataPath('scheduled-feishu-grants.json');
     let stat;
     try {
       stat = lstatSync(path, { bigint: true });
     } catch (error) {
-      // A missing ledger is a confirmed empty ledger.
       return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? { readable: true } : { readable: false };
     }
     if (!stat.isFile()) return { readable: true };
@@ -158,20 +149,13 @@ export async function writeScheduleGrant(
   }, { assertCurrent: check, assertWritable: options?.assertWritable });
 }
 
-/**
- * Remove grants whose plan no longer exists. A delete that could not clean its
- * grant while the profile was held leaves the entry behind; the next admitted
- * write finishes it here, bounded so a large ledger cannot stall that write.
- */
 export interface OrphanGrantSweep {
   pruned: number;
-  /** True only when the ledger was read and every orphan (up to the bound) is gone. */
   settled: boolean;
 }
 
 export async function pruneOrphanScheduleGrants(check: () => void, limit = 16): Promise<OrphanGrantSweep> {
   const before = grants.inspect();
-  // Unreadable means "cannot decide yet", not "nothing to clean": keep the debt.
   if (before.status !== 'ready') return { pruned: 0, settled: false };
   if (before.value.entries.length === 0) return { pruned: 0, settled: true };
   check();

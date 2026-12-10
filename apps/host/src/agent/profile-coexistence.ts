@@ -13,27 +13,8 @@ import {
 } from '../../../desktop/src/main/processIdentity.js';
 import { explicitPorts } from './explicit-ports.js';
 
-/**
- * The Host and a desktop that opens the same profile's database (coexistence plan A, release table).
- *
- * Until a desktop started beside a running Host connects to it (plan B), the Host refuses to start
- * on a profile a desktop is using, and while it runs it rescans: once a desktop that opens the
- * database is live there, it accepts no new sends until the desktop is gone. Desktops are found with
- * the desktop's own scan of `.dev-instances` and the Chromium SingletonLock (concurrentInstanceScan.ts),
- * which keeps its stale-PID proofs in this process. The Host does not register in `.dev-instances`.
- *
- * Allowed beside the Host: a record that says `runtime: 'client'` (a client of a Host, which never
- * opens the database). Everything else is a desktop that opens the database: a record without
- * `runtime` (older desktops), a `passive: true` dev instance (it skips migrations and the scheduler but
- * opens and writes the same database: localDb/index.ts 171–197), a record that cannot be read, a PID
- * seen only through the SingletonLock.
- */
 export const HOST_PROFILE_IN_USE_BY_DESKTOP = 'HOST_PROFILE_IN_USE_BY_DESKTOP';
 
-/**
- * The Host's start refused because a desktop that opens this profile's database is running. Its own
- * code: `DB_SCHEMA_LOCKED` names the database migration lease, which this is not.
- */
 export class HostProfileInUseError extends Error {
   readonly code = HOST_PROFILE_IN_USE_BY_DESKTOP;
   constructor(message: string) {
@@ -49,9 +30,7 @@ export interface ProfileScanPorts {
   lstat(file: string): Promise<{ isDirectory(): boolean; mtimeMs?: number }>;
   selfPid(): number;
   isPidAlive(pid: number): boolean;
-  /** The OS identity of live PIDs (one `ps` or PowerShell query for the batch). */
   readProcessIdentities(pids: readonly number[]): Promise<ReadonlyMap<number, ProcessIdentitySnapshot | null>>;
-  /** Best-effort deletion of a proven-stale registry record (see concurrentInstanceScan). */
   unlink(file: string): Promise<void>;
 }
 
@@ -89,22 +68,10 @@ const STARTUP_RECHECK_DELAYS_MS = [500, 1_000, 2_000];
 const STARTUP_RECHECK_BUDGET_MS = 10_000;
 type ReportRound = (round: number, elapsedMs: number, result: StartupScanResult) => void;
 
-/**
- * One scan of a profile for desktops that open its database. Returns their PIDs (empty: none).
- *
- * Runtime scans cache positive identities. An uncertain startup rereads both the registry and the OS.
- * Between runtime scans, a live PID's OS identity is kept with the record
- * text (or the SingletonLock target and time) it was read for, and asked again only when that
- * changes. While a desktop runs, its record does not change, so a rescan starts no `ps`. An identity
- * the OS did not give is not kept (it is asked again; meanwhile the PID counts as live, as the scan
- * treats it). Throws when the registry exists but cannot be read, as the desktop's scan does.
- */
 export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts = nodeProfileScanPorts,
-  clock: StartupScanClock = startupClock) {
+  clock: StartupScanClock = startupClock, { includeClients = false } = {}) {
   const identities = new Map<string, ProcessIdentitySnapshot>();
 
-  // Capture only the provenance the shared scanner actually read. Its canonical/backup
-  // handling, profile matching and PID-reuse decisions stay authoritative.
   async function discover(identityFor: (pid: number, registration?: Registration) => ProcessIdentitySnapshot | null) {
     const registrations = new Map<number, Registration>();
     let lock: { pid: number; target: string } | undefined;
@@ -126,7 +93,6 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
       },
       unlink: file => ports.unlink(file),
       lstat: async file => {
-        // The shared scanner asks for the lock identity only after this stat (also when it fails).
         let mtimeMs: number | undefined;
         try { const stat = await ports.lstat(file); mtimeMs = stat.mtimeMs; return stat; }
         finally {
@@ -136,14 +102,13 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
       },
       readProcessIdentity: pid => identityFor(pid, registrations.get(pid)),
     }), profileDir);
-    return new Map(live.filter(pid => !registrations.get(pid)?.client).map(pid => [pid, registrations.get(pid)!]));
+    return new Map(live.filter(pid => includeClients || !registrations.get(pid)?.client).map(pid => [pid, registrations.get(pid)!]));
   }
 
   async function scanRound(previous?: Map<number, Registration>) {
     const candidates = await discover(() => null);
     const key = (pid: number, entry: Registration) => `${pid}\u0000${entry.fingerprint}`;
     const query = new Map(candidates);
-    // A vanished registration alone cannot clear a still-live, unidentified PID.
     for (const [pid, entry] of previous ?? []) if (!query.has(pid) && ports.isPidAlive(pid)) query.set(pid, entry);
     const keys = new Set([...query].map(([pid, entry]) => key(pid, entry)));
     for (const cached of identities.keys()) if (previous || !keys.has(cached)) identities.delete(cached);
@@ -154,7 +119,6 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
       }
     }
     const identityFor = (pid: number, entry?: Registration) => entry ? identities.get(key(pid, entry)) ?? null : null;
-    // Re-read after the OS query. A replacement record cannot inherit its predecessor's evidence.
     const blockers = await discover(identityFor);
     for (const [pid, entry] of query) {
       if (!blockers.has(pid) && ports.isPidAlive(pid) &&
@@ -178,7 +142,6 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
       const delay = STARTUP_RECHECK_DELAYS_MS[round - 1];
       if (result !== 'unknown' || delay === undefined) return [...blockers.keys()];
 
-      // Budget the wait for another observation. A completed scan always decides.
       if (now + delay <= retryDeadline) {
         await clock.sleep(delay);
         if (clock.now() <= retryDeadline) {
@@ -192,7 +155,6 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
   };
 }
 
-/** A client of a Host. Anything else (a passive instance, an unreadable record, no field) is not. */
 function allowedBesideHost(raw: string | undefined): boolean {
   if (raw === undefined) return false;
   try {
@@ -202,9 +164,7 @@ function allowedBesideHost(raw: string | undefined): boolean {
 }
 
 export interface CoexistenceState {
-  /** `clear`: no desktop opens this profile's database; `desktop-running`: one does (PIDs below). */
   state: 'clear' | 'desktop-running';
-  /** PIDs only: no paths or command lines. */
   desktops: number[];
 }
 
@@ -216,7 +176,6 @@ export interface CoexistenceTimers {
 }
 
 export interface CoexistenceMonitor {
-  /** Start rescanning on the interval and on registry changes. */
   start(): void;
   scanNow(): Promise<void>;
   state(): CoexistenceState;
@@ -225,14 +184,8 @@ export interface CoexistenceMonitor {
 
 export interface CoexistenceMonitorOptions {
   scan(): Promise<number[]>;
-  /** The `.dev-instances` directory; watched while it exists, rescanned on the interval regardless. */
   registryDir: string;
-  /**
-   * After every scan: `desktop-running` closes the gate (or keeps it closed); `clear` comes only
-   * after two clean scans in a row and repeats on each later clean scan, so a reopen that had to wait
-   * (a turn still running) is tried again. Both must be safe to receive repeatedly.
-   */
-  onScan(state: CoexistenceState): void;
+  onScan(state: CoexistenceState): void | Promise<void>;
   log: { warn(message: string, fields?: Record<string, unknown>): void };
   intervalMs?: number;
   debounceMs?: number;
@@ -243,12 +196,6 @@ export interface CoexistenceMonitorOptions {
 export const COEXISTENCE_RESCAN_MS = 10_000;
 const WATCH_DEBOUNCE_MS = 250;
 
-/**
- * Rescans every 10 seconds and on changes in `.dev-instances` (debounced). One scan at a time; a
- * trigger during a scan runs one more after it. A desktop is reported at once; clear only after two
- * clean scans in a row, so a desktop restarting (old record gone, new one not yet written) does not
- * open the gate in between. A scan that fails is reported as a desktop (fail closed), with no PIDs.
- */
 export function createCoexistenceMonitor(options: CoexistenceMonitorOptions): CoexistenceMonitor {
   const timers: CoexistenceTimers = options.timers ?? {
     setInterval: (fn, ms) => { const handle = setInterval(fn, ms); handle.unref?.(); return handle; },
@@ -273,7 +220,7 @@ export function createCoexistenceMonitor(options: CoexistenceMonitorOptions): Co
         if (debounce !== null) timers.clearTimeout(debounce);
         debounce = timers.setTimeout(() => { debounce = null; void scanNow(); }, options.debounceMs ?? WATCH_DEBOUNCE_MS);
       });
-    } catch { watcher = null; } // no registry yet: the interval scan keeps looking
+    } catch { watcher = null; }
   }
 
   async function runScan() {
@@ -293,7 +240,7 @@ export function createCoexistenceMonitor(options: CoexistenceMonitorOptions): Co
       if (cleanScans >= 2) state = { state: 'clear', desktops: [] };
     }
     ensureWatcher();
-    if (!stopped) options.onScan(state);
+    if (!stopped) await options.onScan(state);
   }
 
   function scanNow(): Promise<void> {
@@ -338,13 +285,34 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
     releaseDesktopHold(): Promise<boolean>;
   };
   reconcileWorktreesAfterRelease?(): Promise<void> | undefined;
+  holdHandoff?(transition: () => void): Promise<void>;
   getPlugins(): ProfilePluginRuntime | null;
   refreshPlugins(): Promise<void> | undefined;
   setState(state: { state: CoexistenceState['state'] | 'waiting-for-turns'; desktops: number[] }): void;
   onInputReleased(): void;
 }
 
-/** The input and plugin gates share the actual monitor's scan and rebuild boundaries. */
+export function createHostProfileHoldInput(ports: {
+  queue: { isHeldForDesktop(): boolean; releaseDesktopHold(): Promise<boolean> };
+  hold(message: string): void;
+  holds: { notify(): void };
+  afterHold(): void;
+  mayRelease(): Promise<boolean>;
+}): HostProfileCoexistenceOptions['input'] {
+  return {
+    isHeldForDesktop: () => ports.queue.isHeldForDesktop(),
+    holdForDesktop: message => {
+      ports.hold(message);
+      ports.holds.notify();
+      ports.afterHold();
+    },
+    async releaseDesktopHold() {
+      if (!await ports.mayRelease()) return false;
+      return ports.queue.releaseDesktopHold();
+    },
+  };
+}
+
 export function createHostProfileCoexistenceMonitor(options: HostProfileCoexistenceOptions): CoexistenceMonitor {
   const { input, log, isCurrent, getPlugins, setState } = options;
   let releasingInput = false;
@@ -354,7 +322,6 @@ export function createHostProfileCoexistenceMonitor(options: HostProfileCoexiste
     try {
       await options.reconcileWorktreesAfterRelease?.();
     } catch (error) {
-      // The queue is already open. A worktree repair failure must not skip the resume callbacks.
       log.warn('worktree provisioning reconcile after profile release failed', {
         error: error instanceof Error ? error.name : 'UnknownError',
       });
@@ -373,13 +340,18 @@ export function createHostProfileCoexistenceMonitor(options: HostProfileCoexiste
   }
   const monitor = createCoexistenceMonitor({
     ...options,
-    onScan: state => {
+    onScan: async state => {
       if (!isCurrent()) return;
       if (state.state === 'desktop-running') {
         if (!input.isHeldForDesktop()) log.warn('a desktop opened this profile; new sends are held', { pids: state.desktops });
-        input.holdForDesktop(options.message);
-        getPlugins()?.pauseForDesktop(options.message);
-        setState({ ...state });
+        const hold = () => {
+          if (!isCurrent()) return;
+          input.holdForDesktop(options.message);
+          getPlugins()?.pauseForDesktop(options.message);
+        };
+        hold();
+        if (options.holdHandoff) await options.holdHandoff(() => {});
+        if (isCurrent()) setState({ ...state });
         return;
       }
       if (!input.isHeldForDesktop()) {

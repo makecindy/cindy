@@ -27,20 +27,12 @@ class WindowsDesktopArtifactsMissing extends Error {
   }
 }
 
-/** Match Cargo's Windows target to the architecture of the running Electron. */
 export function windowsCargoTarget(arch: NodeJS.Architecture = process.arch): string {
   if (arch === 'arm64') return 'aarch64-pc-windows-msvc';
   if (arch === 'x64') return 'x86_64-pc-windows-msvc';
   throw new Error('Unsupported Windows desktop architecture: ' + arch);
 }
 
-/**
- * The packaged helper is already present in resources. In source mode, build
- * both targets into a private userData cache, then arrange the executable under
- * a stable `resources/tools/remote-desktop` shape so the Rust service and the
- * Main-only addon derive the same installation identity. The cache directory is
- * stable across source edits; its source digest decides when it needs rebuilding.
- */
 async function resolveArtifacts(
   options: { allowBuild?: boolean } = {},
 ): Promise<WindowsDesktopArtifacts> {
@@ -104,9 +96,6 @@ async function resolveArtifacts(
     const binary = path.join(helperDir, 'cindy-windows-desktop-host.exe');
     const input = path.join(helperDir, 'cindy-windows-desktop-input.exe');
     const stamp = path.join(installRoot, 'source.sha256');
-    // Windows keeps a loaded Node-API addon open. Give each source revision
-    // its own addon filename so a running dev process can rebuild without
-    // trying to unlink the addon it currently has loaded.
     const versionedAddon = path.join(
       helperDir,
       `cindy-windows-desktop-host-${sourceHash.slice(0, 16)}.node`,
@@ -119,15 +108,11 @@ async function resolveArtifacts(
           await fs.access(versionedAddon);
           return { binary, addon: versionedAddon, input };
         } catch {
-          // Existing caches used the fixed addon name. Keep them usable until
-          // the next source build creates a revisioned name.
           await fs.access(legacyAddon);
           return { binary, addon: legacyAddon, input };
         }
       }
     } catch {
-      // Build below. A partial cache is disposable and never becomes visible
-      // until both final files and the stamp have been written.
     }
     if (!allowBuild) throw new WindowsDesktopArtifactsMissing();
     await fs.mkdir(helperDir, { recursive: true });
@@ -157,10 +142,6 @@ async function resolveArtifacts(
         ],
         { timeout: 180_000, windowsHide: true },
       );
-    // The host package exposes both a binary and a cdylib. Building both in
-    // one Cargo target collides on Windows because the linker gives them the
-    // same PDB filename. Keep their target directories separate so source
-    // mode can build deterministically even when the cache is cold.
     await buildCargo(
       hostRoot,
       path.join(buildDir, 'host-bin'),
@@ -182,9 +163,6 @@ async function resolveArtifacts(
     ]);
     await Promise.all([fs.rm(binary, { force: true }), fs.rm(input, { force: true })]);
     await Promise.all([fs.rename(temporaryBinary, binary), fs.rename(temporaryInput, input)]);
-    // A previous run may already have produced this revision while its stamp
-    // write was interrupted. Reuse that file rather than unlinking a loaded
-    // addon; otherwise a live Electron process would turn recovery into EPERM.
     try {
       await fs.access(versionedAddon);
       await fs.rm(temporaryAddon, { force: true });
@@ -204,17 +182,9 @@ export interface WindowsDesktopConnection {
   close(): void;
 }
 
-/**
- * The helper's own name for the setup step that failed, plus an OS error
- * number — `service-create 5`, or `elevate-child/protected-acl 0` when the
- * failure happened inside the hidden elevated child. It carries no path,
- * account name or other machine content, so it is safe to log and to show in
- * settings. Without it every failure looks the same from outside.
- */
 export type WindowsDesktopDetail = string;
 const DETAIL = /^[a-z-]+(?:\/[a-z-]+)? -?\d+$/;
 
-/** Reads the diagnostic the helper appends to a status word or an error line. */
 export function readWindowsDesktopDetail(output: unknown): WindowsDesktopDetail | undefined {
   if (typeof output !== 'string') return undefined;
   const line = output.trim().split('\n').at(-1)?.trim() ?? '';
@@ -224,7 +194,6 @@ export function readWindowsDesktopDetail(output: unknown): WindowsDesktopDetail 
   return DETAIL.test(detail) ? detail : undefined;
 }
 
-/** A setup failure that kept the helper's step code, for the caller to report. */
 export class WindowsDesktopSetupError extends Error {
   constructor(readonly detail?: WindowsDesktopDetail) {
     super('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
@@ -236,9 +205,6 @@ export async function readWindowsDesktopSupport(): Promise<WindowsDesktopSupport
   if (process.platform !== 'win32') return undefined;
   let stdout: string;
   try {
-    // Status is queried by ordinary remote-desktop capability reads. Do not
-    // make those reads compile three Rust targets; an explicit setup action
-    // below is the point where a missing or stale source cache is built.
     const { binary } = await resolveArtifacts({ allowBuild: false });
     ({ stdout } = await exec(binary, ['--status'], {
       timeout: REMOTE_DESKTOP_OFFER_BUDGET.platformStatusMs,
@@ -265,9 +231,6 @@ export async function readWindowsDesktopSupport(): Promise<WindowsDesktopSupport
     return 'ready';
   }
   if (status === 'missing') return 'missing';
-  // Anything else means the helper could not even work out where it would
-  // install — a broken or incomplete copy of Cindy rather than a setup the
-  // user can complete, so it reads as unavailable with the step in the log.
   log.warn('lock-screen setup unavailable:', readWindowsDesktopDetail(stdout) ?? status);
   return 'unavailable';
 }
@@ -303,8 +266,6 @@ export async function openWindowsDesktopConnection(
 ): Promise<WindowsDesktopConnection> {
   if (process.platform !== 'win32') throw new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
   const { binary, addon } = await resolveArtifacts();
-  // Fixed packaged Node-API addon, loaded only by Main. It opens the pipe in
-  // this process and checks the SCM service identity before sending anything.
   const native = requireNative(addon) as {
     DesktopConnection: { open(binary: string, init: string): Promise<WindowsDesktopConnection> };
   };

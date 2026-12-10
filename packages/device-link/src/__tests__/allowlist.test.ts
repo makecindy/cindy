@@ -1,7 +1,3 @@
-/**
- * allowlist 单测:守住「默认拒绝」语义 + 关键 channel 准入 / 拒绝边界。
- * 这是远程控制的安全闸门,回归必须显式。
- */
 import { describe, it, expect } from 'vitest';
 import { TASK_MIGRATION_CHANNEL } from '../taskMigration.js';
 import { PEER_APP_UPDATE_CHANNEL } from '../peerAppUpdate.js';
@@ -35,6 +31,11 @@ import {
 } from '../remoteResources.js';
 
 describe('REMOTE_INVOKE_ALLOWLIST', () => {
+  it('admits Worker project context but not project labels', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:worker:project-context')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:worker:project-label')).toBe(false);
+  });
+
   it('allows the scoped same-account peer app update channel while keeping raw update IPCs forbidden', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(PEER_APP_UPDATE_CHANNEL)).toBe(true);
     for (const raw of ['update-check-now', 'update-get-status', 'update-auto-settings-set', 'relaunch-to-update']) {
@@ -62,29 +63,23 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   });
 
   it('allows the read-only task context-window bounds query but no generic session write', () => {
-    // 只读边界查询：控制端据此才能在远程任务上给出「更大」的档位。
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:get-context-window-bounds')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:set-context-window-budget')).toBe(true);
-    // 通用写入口不因这条查询放开。
     expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:sessions:update')).toBe(false);
   });
   it('allows native window numbers without exposing model preference mutations', () => {
-    // #11716/#4477 protocol boundary: only this structured numeric read is remote.
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:model-context-limit:get')).toBe(true);
     for (const channel of ['maker:model-context-limit:set', 'maker:model-context-limit:reset', 'maker:model-compaction:set']) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(false);
     }
   });
   it('lets owner controllers use the host model groups but never edit them remotely', () => {
-    // model-groups.md §6.3：读、选路、提交、记绑定、代写说明在被控端执行；改模式只在本机。
-    // 放开 set 等于让手机或另一台电脑改写这台电脑的全局配置。
     for (const channel of [
       'model-groups:get', 'model-groups:resolve', 'model-groups:commit', 'model-groups:bind-session', 'model-groups:route-note',
     ]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(true);
     }
     expect(REMOTE_INVOKE_ALLOWLIST.has('model-groups:set')).toBe(false);
-    // 说明由被控端代写，裸写消息仍然不开。
     expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:messages:create')).toBe(false);
   });
   it('allows the reduced teammate directory while keeping native configuration local', () => {
@@ -121,7 +116,6 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(topicForPush(PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
     expect(PUSH_FORWARD_ALLOWLIST.has(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)).toBe(true);
     expect(topicForPush(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
-    // The local Electron push carries icons and settings-only fields; it must never cross device-link.
     expect(PUSH_FORWARD_ALLOWLIST.has('maker:plugin-engines-changed')).toBe(false);
   });
 
@@ -172,7 +166,6 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   it('放行会话未读已读回执(控制端看完会话,清被控端灵动岛 / 角标 / 侧栏未读)', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('notification:clear-session-attention')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('agent-island:completion-action')).toBe(true);
-    // mark 方向不放行:未读的产生真相只在被控端 main,远程不得凭空标未读。
     expect(REMOTE_INVOKE_ALLOWLIST.has('notification:mark-session-attention')).toBe(false);
   });
 
@@ -251,7 +244,6 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
 
   it('放行用量历史跨设备合并的原始用量行只读读取', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:device-rows')).toBe(true);
-    // 本机聚合入口仍只对受信 renderer 开放, 不经隧道暴露。
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:history')).toBe(false);
   });
 
@@ -274,7 +266,6 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   });
 
   it('放行被控端项目顺序读写(显示偏好,真相在被控端)', () => {
-    // #6916: only the host display-name read is remotely callable; local preferences stay local.
     expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:list')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:set')).toBe(false);
     expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:delete')).toBe(false);
@@ -299,7 +290,6 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
 
   it('放行网关 API key presence-only 探测(只回 boolean,不回密钥材料)', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:api-key:present')).toBe(true);
-    // 真正的密钥读写仍绝不放行(下方「绝不放行」与不变式守卫共同看住)。
     expect(REMOTE_INVOKE_ALLOWLIST.has('api-key:save')).toBe(false);
     expect(REMOTE_INVOKE_ALLOWLIST.has('api-key:get')).toBe(false);
   });
@@ -313,8 +303,6 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   it('放行窄口径文本文件预览(只读 + 大小上限 + forbidden/oversize reason)', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('text-file:read-preview')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('read-file-for-attachment')).toBe(false);
-    // 同理:read-file-bytes 回整个文件的原始字节(PDF 预览用),调用方永远是被控端
-    // 本机 renderer,远程控制端不需要、也不得拿到这条通道。
     expect(REMOTE_INVOKE_ALLOWLIST.has('read-file-bytes')).toBe(false);
   });
 
@@ -364,10 +352,6 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     ]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(ch)).toBe(true);
     }
-    // 通用删除与 reveal 不放行：discard-precreated 只接受 sessionId + 已登记的
-    // 精确 path，或 create 前已持久化且与被控端元数据匹配的 recoveryKey，并由
-    // 被控端复核 ownership/dirty/live refs；其余删除仍只在被控端状态变更流程
-    // 内部触发。reveal 是本机 shell 副作用(shell.showItemInFolder)。
     expect(REMOTE_INVOKE_ALLOWLIST.has('worktree:reveal')).toBe(false);
     expect(REMOTE_INVOKE_ALLOWLIST.has('worktree:get-for-session')).toBe(false);
     expect(REMOTE_INVOKE_ALLOWLIST.has('worktree:list-all')).toBe(false);
@@ -377,7 +361,6 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   it('放行订阅控制帧(push 驱动:subscribe / unsubscribe)', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('device-link:subscribe')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('device-link:unsubscribe')).toBe(true);
-    // 常量与字面量一致(契约稳定)
     expect(DL_SUBSCRIBE_CHANNEL).toBe('device-link:subscribe');
     expect(DL_UNSUBSCRIBE_CHANNEL).toBe('device-link:unsubscribe');
   });
@@ -403,13 +386,8 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   });
 
   it('放行个人 Telegram bot 的跨设备上下线(窄口径例外),但本地那条 IPC 仍绝不放行', () => {
-    // 放行的是两条 device-link 专用通道:被控端 dispatch 拦截执行, 只切轮询。
     expect(REMOTE_INVOKE_ALLOWLIST.has(DL_TELEGRAM_STATUS_CHANNEL)).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has(DL_TELEGRAM_SET_ONLINE_CHANNEL)).toBe(true);
-    // 本地 IM IPC 一律不得入表:它们在 im/host.ts 统一挂了
-    // assertTrustedAppRendererEvent(只认真实 sender), 是有意拦住 IM 凭证/配置面的
-    // 闸门。未来若有人图省事把 telegramBot:* 加进来, 这条直接红 —— 尤其
-    // disconnect / set-config 会清凭证或换 token, 远程绝不该碰。
     for (const ch of [
       'telegramBot:set-online',
       'telegramBot:disconnect',
@@ -447,31 +425,16 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   });
 
   it('不变式守卫:全表扫描,任何命中危险模式的 channel 都不得入表(挡未来误加)', () => {
-    // 把「永不放行」的类别从 prose 注释固化成可执行不变式:未来若有人往 allowlist 里
-    // 误加 auth:* / shell:* / 裸写库 / 全局设置写 / 本机 UI 副作用等,这条直接红。
-    // 模式刻意避开合法项:maker:set-model(per-session 运行时切换)不以 `:set` 结尾,
-    // maker:schedule:create(业务 handler)无 `local-db:` 前缀。
     const FORBIDDEN: Array<{ re: RegExp; why: string }> = [
       { re: /^auth:/, why: '顶层账号鉴权' },
       { re: /^shell:/, why: 'shell 副作用' },
       { re: /^(window[-:]|page-zoom|find-in-page)/, why: '窗口 / UI' },
       { re: /api-key|safe-storage/, why: '密钥 / 安全存储' },
       { re: /^local-db:.*:(create|update|delete)$/, why: 'local-db 裸写' },
-      // maker:goal:set 是 per-session 业务写(入参带 sessionId、goal-host 按会话管理),
-      // 不属「全局设置写」;显式豁免,其余任何 :set 结尾 channel 仍然拦。
       { re: /^(?!maker:goal:set$).*:set$/, why: '全局设置写' },
       { re: /execute-desktop-command|open-session-in-new-window|show-open-directory-dialog/, why: '本机 UI 副作用' },
       { re: /updater|release-notes|session-import|migration/, why: 'updater / 导入 / 迁移' },
     ];
-    // 显式豁免:
-    //  - `maker:goal:set` 是 per-session 域动作(入参带 sessionId,只影响单个任务的
-    //    目标状态机),与 compat-mode:set / memory:set 这类全局设置写不同类,同类的
-    //    maker:set-permission-mode 本就放行;仅命名撞上 `:set$` 模式。
-    //  - `maker:api-key:present` 是 presence-only 探测:只回 { present: boolean },
-    //    不回、也永不扩展为读取密钥材料(handler 见 desktop authHandlers.ts)。密钥类
-    //    通用读写(api-key:save/get、safe-storage)仍被本模式看住,禁止再加同前缀通道。
-    // 单任务迁移仅允许同账号控制端，通过校验后的快照附件与持久交接状态机执行；
-    // 不提供通用导入、调用方指定任意目标路径或裸写库接口。
     const FORBIDDEN_EXEMPT = new Set(['maker:goal:set', 'maker:api-key:present', TASK_MIGRATION_CHANNEL]);
     for (const ch of REMOTE_INVOKE_ALLOWLIST) {
       if (FORBIDDEN_EXEMPT.has(ch)) continue;
@@ -532,14 +495,12 @@ describe('PUSH_FORWARD_ALLOWLIST', () => {
 
   it('不转发任意未列 channel(防意外泄露本机 UI 事件)', () => {
     expect(PUSH_FORWARD_ALLOWLIST.has('maker:desktop-command-triggered')).toBe(false);
-    // 死条目已移除:发射点不 tap、控制端不消费,放白名单只会误导。
     expect(PUSH_FORWARD_ALLOWLIST.has('maker:auth:state-changed')).toBe(false);
   });
 });
 
 describe('INVOKE_TIMEOUT_OVERRIDES_MS', () => {
   it('desktop-cmd:run 隧道超时必须大于被控端执行预算(30s CMD + 5s kill 宽限)', () => {
-    // 对撞回归:隧道默认 30s == 被控端命令超时 30s → 慢命令结果被丢弃且看不到 timedOut 语义。
     expect(INVOKE_TIMEOUT_OVERRIDES_MS['desktop-cmd:run']).toBeGreaterThan(35_000);
   });
 
@@ -559,9 +520,6 @@ describe('INVOKE_TIMEOUT_OVERRIDES_MS', () => {
   });
 
   it('maker:compact-session 隧道超时必须大于 pi 压缩执行预算(10min + 回程余量,不 30s 截断)', () => {
-    // 被控端在请求穿过 relay 后才开始跑 PI_COMPACT_TIMEOUT_MS(10min);控制端若只给
-    // 相同预算,压缩恰好到上限时会先 INVOKE_TIMEOUT 并被误判为设备无响应(codex P2)。
-    // 严格大于 10min,锁住「带余量」的语义,防止回退成无余量的同值。
     expect(INVOKE_TIMEOUT_OVERRIDES_MS['maker:compact-session']).toBeGreaterThan(10 * 60_000);
   });
 

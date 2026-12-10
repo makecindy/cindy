@@ -2,13 +2,11 @@ import { sql, type SQLWrapper } from 'drizzle-orm';
 
 type RunTable = 'failed' | 'schedule_runs';
 
-/** Older public schedules can have a NULL source. */
 export const publicSchedule = sql`schedules.source IS NOT 'bot'`;
 
 export const unreadTerminalRunWhere = () =>
   sql`schedule_runs.read_at IS NULL AND schedule_runs.status IN ('success', 'failed', 'aborted', 'interrupted')`;
 
-/** Old precheck failures can have only the fixed host prefix and no valid hook metadata. */
 function precheckSourceSql(alias: RunTable) {
   const row = sql.raw(alias);
   return sql`CASE
@@ -18,7 +16,6 @@ function precheckSourceSql(alias: RunTable) {
   END`;
 }
 
-/** SQL counterpart of classifyScheduleFailure. Only detailed failure classification needs stderr. */
 export function failureKindSql(alias: RunTable) {
   const row = sql.raw(alias);
   return sql<'precheck' | 'rate-limit' | 'execution'>`CASE ${precheckSourceSql(alias)}
@@ -28,7 +25,6 @@ export function failureKindSql(alias: RunTable) {
     ELSE 'execution' END`;
 }
 
-/** A healthy check also recovers an Agent interrupted before it could bind a session or finish its hook. */
 export function failureRecoveredSql(alias: RunTable) {
   const row = sql.raw(alias);
   return sql<boolean>`CASE WHEN ${row}.status IN ('failed', 'interrupted') THEN EXISTS (
@@ -53,7 +49,6 @@ export function failureRecoveredSql(alias: RunTable) {
 const publicRuns = sql`FROM schedule_runs JOIN schedules ON schedules.id = schedule_runs.schedule_id
   WHERE ${publicSchedule}`;
 
-/** Shared sidebar window. Aborted and recovered rows consume slots, including unbound runs. */
 export const recentUnreadRunIds = sql`(SELECT schedule_runs.id ${publicRuns} AND ${unreadTerminalRunWhere()}
   ORDER BY schedule_runs.fired_at DESC, schedule_runs.id DESC LIMIT 200)`;
 
@@ -65,8 +60,6 @@ export function latestUnresolvedFailureId(sessionId: SQLWrapper, kind: 'failed' 
     ORDER BY failed.fired_at DESC, failed.id DESC LIMIT 1)`;
 }
 
-// Only the newest eligible run of each kind can add a dot. If it misses the window,
-// every older one does too. The native index separately retains the last real failure.
 function hasSidebarUnread(status: 'failed' | 'interrupted' | 'success') {
   const alwaysIncludedId = status === 'success'
     ? sql`latest.run_id`
@@ -74,7 +67,6 @@ function hasSidebarUnread(status: 'failed' | 'interrupted' | 'success') {
   const eligible = status === 'success'
     ? sql`schedule_runs.status = 'success'`
     : sql`schedule_runs.status = ${status} AND NOT ${failureRecoveredSql('schedule_runs')}`;
-  // A zero legacy receipt is falsy in the renderer, but absent from the SQL unread window.
   return sql`EXISTS (SELECT 1 FROM (
     SELECT schedule_runs.id ${publicRuns} AND schedule_runs.session_id = latest.session_id
       AND (schedule_runs.read_at IS NULL OR (schedule_runs.read_at = 0 AND schedule_runs.id = ${alwaysIncludedId}))
@@ -84,7 +76,6 @@ function hasSidebarUnread(status: 'failed' | 'interrupted' | 'success') {
     ELSE candidate.id IN (SELECT id FROM recent) END)`;
 }
 
-/** For a batch of known session rows, materialize the native window only on the first historical candidate. */
 export const scheduleUnreadSessionStatus = sql<'error' | 'done' | null>`(
   WITH recent(id) AS MATERIALIZED ${recentUnreadRunIds}
   SELECT CASE

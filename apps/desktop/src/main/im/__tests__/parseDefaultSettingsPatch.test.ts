@@ -1,10 +1,3 @@
-/**
- * IM 默认设置 patch 的 IPC 白名单解析。
- *
- * 核心是最后那条**字段全覆盖**守卫: 这层白名单漏一个键就是"设置项切了没反应"
- * (renderer 乐观更新 → 这里丢键 → handler 回读旧值发回 → UI 弹回原档, 无任何
- * 报错)。群聊权限档(groupPermissionMode)正是这么静默失效过一次。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -60,7 +53,6 @@ describe('parseImDefaultSettingsPatch', () => {
       },
     });
     expect(parsed.agents).toEqual({
-      // 字符串两端空白收敛, 空白串的 providerId 归 null(隐式默认路由)
       'claude-code': { model: 'm-cc', effort: 'high', providerId: 'p1' },
       codex: { model: 'm-codex', effort: 'low', providerId: null },
       pi: { model: 'm-pi', effort: 'medium', providerId: null },
@@ -72,12 +64,7 @@ describe('parseImDefaultSettingsPatch', () => {
     expect(() => parseImDefaultSettingsPatch([])).toThrow(/object/);
   });
 
-  /**
-   * 守卫: ImDefaultSettings 的每个顶层键都必须被这层白名单解析出来。
-   * 新增设置项只改 shared 类型 + store + UI 而漏了 IPC 解析时, 这里红。
-   */
   it('parses every top-level ImDefaultSettings key (no silently dropped field)', () => {
-    // 每个键给一个「与出厂值不同」的合法值,才能证明解析结果确实来自入参。
     const nonDefault: ImDefaultSettings = {
       agentKind: 'codex',
       permissionMode: 'plan',
@@ -97,8 +84,6 @@ describe('parseImDefaultSettingsPatch', () => {
     expect(parsed).toEqual(nonDefault);
   });
 
-  // 回归：IM 新对话默认模型支持插件引擎(acp)，覆盖本地/远程插件引擎保存、清空及非法 providerId/model 校验。
-  // 最小失败输入与 tier：unit，agents.acp 带合法 acp-plugin: providerId / 置空清除 / 传普通 providerId。
   it('parses, clears, and validates plugin engine (acp) default routes', () => {
     const pluginRoute = {
       providerId: 'acp-plugin:_ns__local__agy-acp:agy',

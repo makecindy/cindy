@@ -5,7 +5,6 @@ export interface CindyRealtimePerMinuteEstimate {
   readonly currency: CindyRealtimeCurrency;
   readonly min: number;
   readonly max: number;
-  /** Formatted estimated cost range per minute without unit, e.g. "$0.02–$0.05" or "¥0.15–¥0.35". */
   readonly rangeLabel: string;
   readonly source: 'live' | 'fallback';
   readonly tier?: CindyRealtimeTier;
@@ -40,11 +39,6 @@ export interface RealtimeVoicePricingInput {
 const CINDY_REALTIME_ID = 'cindy/realtime';
 const CINDY_REALTIME_PRO_ID = 'cindy/realtime-pro';
 
-// Conversational per-minute token model calibrated against OpenAI Realtime GA
-// tokenization (~600 audio input tokens/min, ~1,200 audio output tokens/min)
-// with server_vad silence unbilled and multi-turn prompt caching:
-// - Low: relaxed back-and-forth (~20s user + ~35s assistant speech/min, mostly cached)
-// - High: dense multi-turn conversation with fresh context & partial cache misses
 const AUDIO_IN_TOKENS_LOW = 350;
 const AUDIO_OUT_TOKENS_LOW = 700;
 const TEXT_IN_TOKENS_LOW = 1_000;
@@ -57,12 +51,6 @@ const TEXT_IN_TOKENS_HIGH = 2_500;
 const TEXT_OUT_TOKENS_HIGH = 250;
 const CACHE_READ_TOKENS_HIGH = 8_000;
 
-/**
- * Fallback conversational per-minute cost reference for Cindy AI Gateway hidden
- * realtime aliases when live server pricing is unavailable (e.g. unupgraded
- * server, pre-sync cold start, or older paired Desktop host). Actual charges are
- * strictly billed by token usage.
- */
 const FALLBACK_PER_MINUTE_ESTIMATES: Readonly<
   Record<CindyRealtimeTier, Readonly<Record<CindyRealtimeCurrency, CindyRealtimePerMinuteEstimate>>>
 > = {
@@ -182,12 +170,6 @@ function displayItemRate(
   return undefined;
 }
 
-/**
- * Derive a live per-minute conversational cost estimate from Gateway / server
- * model pricing metadata (`displayPricing`, audio/text token rates, or duration
- * rates, adjusted by `costDiscount`). Returns `null` when currency or realtime
- * pricing rates are unavailable so callers can fall back cleanly.
- */
 export function estimateRealtimePerMinuteFromModelPricing(
   input: RealtimeVoicePricingInput | null | undefined,
   tier?: CindyRealtimeTier,
@@ -197,7 +179,6 @@ export function estimateRealtimePerMinuteFromModelPricing(
   const multiplier = normalizedDiscountMultiplier(input.costDiscount);
   const items = input.displayPricing?.items;
 
-  // Priority 1: explicit per-minute server pricing rows.
   if (items && items.length > 0) {
     const minuteItems = items
       .filter(
@@ -227,7 +208,6 @@ export function estimateRealtimePerMinuteFromModelPricing(
     }
   }
 
-  // Priority 2: audio + text token pricing (OpenAI Realtime GA / Gateway standard).
   const audioIn =
     nonNegativeFinite(input.inputCostPerAudioToken) ??
     displayItemRate(items, 'token', (label) => label === 'input audio tokens');
@@ -264,7 +244,6 @@ export function estimateRealtimePerMinuteFromModelPricing(
     return buildLiveEstimate(low, high, currency, tier);
   }
 
-  // Priority 3: per-second audio/duration pricing.
   const secIn =
     nonNegativeFinite(input.inputCostPerAudioPerSecond) ??
     nonNegativeFinite(input.inputCostPerSecond) ??

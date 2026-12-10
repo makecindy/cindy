@@ -1,23 +1,3 @@
-/**
- * Unit tests (tier: unit) for multi-computer live status & remote desktop Cindy update stores/presentation.
- *
- * Rationale & coverage gap:
- * - Verifies `machineStatusStore` classifies `CHANNEL_NOT_ALLOWED` / `UNSUPPORTED_CAPABILITY`
- *   as `update-required`, enforces 15s cooldown & single-flight deduplication, preserves prior
- *   ready reading on transient background errors, and clears state on account switch.
- * - Verifies `peerAppUpdateStore` gates probing to non-dev desktop Cindy, maps protocol states
- *   and error codes (`PEER_APP_UPDATE_VERSION_CHANGED`, `PEER_APP_UPDATE_BUSY`), tracks background
- *   update progress (`downloading` -> `relaunching` -> `up-to-date`), drops a stalled `updating` entry
- *   once the bounded watcher runs out, stops cleanly on disconnect
- *   during relaunch, and clears watchers/state on account switch.
- * - Verifies list batches stop claiming devices after blur / account switch, untracked `updating`
- *   entries are re-probed and tracked, terminal `failed` updates surface `errorCode`, and a changed
- *   reported app version invalidates the cached update entry and fences in-flight probes started for
- *   an older version, and one list pass keeps its status and
- *   update batches under a single 4-request cap.
- * - Verifies `machineStatusPresentation` formats real byte/percent/idle/power values without
- *   fabricating null metrics.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DeviceLinkError,
@@ -76,7 +56,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** 模拟页面失焦 / 切后台:批量探测的 shouldContinue 读它。 */
 let leaving = false;
 
 describe('machineStatusStore', () => {
@@ -91,13 +70,11 @@ describe('machineStatusStore', () => {
       noResultCache: true,
     });
 
-    // Within cooldown: reuses cached reading without another RPC.
     clock += MACHINE_STATUS_COOLDOWN_MS - 1;
     const cached = await probeMachineStatus(invoke, 'mac-1', { now: () => clock });
     expect(cached).toEqual(first);
     expect(invoke).toHaveBeenCalledTimes(1);
 
-    // Old desktop without maker:machine:status -> update-required.
     const oldInvoke = vi.fn().mockRejectedValueOnce(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'blocked'));
     const oldEntry = await probeMachineStatus(oldInvoke, 'old-mac', { now: () => clock });
     expect(oldEntry.kind).toBe('update-required');
@@ -122,7 +99,6 @@ describe('machineStatusStore', () => {
     expect(machineStatusStore.getSnapshot().entries.size).toBe(0);
   });
 
-  // 最小失败输入:6 台设备、首批 4 个请求未返回时离开页面 / 切换账号 —— 修复前仍会继续请求 d5、d6。
   it.each([
     ['leaves the screen', () => { leaving = true; }],
     ['switches account', () => { setMobileAuthOwner('account-b'); }],
@@ -145,7 +121,6 @@ describe('machineStatusStore', () => {
     expect(invoke).toHaveBeenCalledTimes(4);
   });
 
-  // 最小失败输入:6 台电脑同时查状态和更新 —— 修复前两批各占 4 路,同一时刻 8 个后台请求。
   it('keeps the status and update batches of one list pass under one shared 4-request cap', async () => {
     let active = 0;
     let peak = 0;
@@ -195,7 +170,6 @@ describe('peerAppUpdateStore', () => {
   it('probes, triggers install, watches downloading -> relaunching, and converges on observed version', async () => {
     vi.useFakeTimers();
     const invoke = vi.fn()
-      // initial probe: available
       .mockResolvedValueOnce({
         version: PEER_APP_UPDATE_VERSION,
         state: 'available',
@@ -204,21 +178,18 @@ describe('peerAppUpdateStore', () => {
         busy: true,
         platform: 'darwin',
       })
-      // install accepted: downloading
       .mockResolvedValueOnce({
         version: PEER_APP_UPDATE_VERSION,
         accepted: true,
         state: 'downloading',
         targetVersion: '2.4.0',
       })
-      // watch tick 1: relaunching
       .mockResolvedValueOnce({
         version: PEER_APP_UPDATE_VERSION,
         state: 'relaunching',
         currentVersion: '2.3.1',
         targetVersion: '2.4.0',
       })
-      // watch tick 2: target disconnected while relaunching (expected)
       .mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'restarting'));
 
     const probed = await probeMobilePeerUpdate(invoke, 'mac-1');
@@ -247,10 +218,8 @@ describe('peerAppUpdateStore', () => {
     });
 
     await vi.advanceTimersByTimeAsync(4_000);
-    // Watcher stopped after disconnect during relaunch; no extra timers left.
     expect(vi.getTimerCount()).toBe(0);
 
-    // Device reconnects with new version 2.4.0 -> immediately converges to up-to-date.
     syncMobilePeerUpdateVersion('mac-1', '2.4.0');
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-1')).toEqual({
       kind: 'up-to-date',
@@ -288,8 +257,6 @@ describe('peerAppUpdateStore', () => {
     );
   });
 
-  // 最小失败输入:按 2.3.1 发起的查询还没返回,设备上报版本变成 2.5.0 —— 修复前新查询并入旧请求,
-  // 旧请求返回的 available 2.4.0 被写回缓存并重启冷却,过期胶囊一直挂着。
   it('fences an in-flight probe started for an older reported version', async () => {
     const releases: ((value: unknown) => void)[] = [];
     const invoke = vi.fn(() => new Promise((resolve) => { releases.push(resolve); }));
@@ -308,8 +275,6 @@ describe('peerAppUpdateStore', () => {
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-7')).toEqual({ kind: 'up-to-date', currentVersion: '2.5.0' });
   });
 
-  // 最小失败输入:确认更新后电脑端一直停在 downloading(60 次跟踪全部用完)—— 修复前缓存停在
-  // updating,电脑一直在线时没有任何查询再触发,界面永远显示「更新中」。
   it('drops a stalled update once the bounded watcher runs out and lets the next probe rediscover it', async () => {
     vi.useFakeTimers();
     const stalled = {
@@ -331,8 +296,6 @@ describe('peerAppUpdateStore', () => {
     expect(invoke).toHaveBeenCalledTimes(62);
   });
 
-  // 最小失败输入:首次 probe 就遇到电脑端下载中(本机没有跟踪)—— 修复前此后的普通 probe 一律跳过,
-  // 下载失败后仍一直显示「更新中」。
   it('keeps tracking an update it did not start and re-probes once tracking has ended', async () => {
     vi.useFakeTimers();
     const invoke = vi.fn()
@@ -357,8 +320,6 @@ describe('peerAppUpdateStore', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // 最小失败输入:缓存 available 2.3.1 → 2.4.0,设备经别的途径升到 2.5.0 —— 修复前旧胶囊保留,
-  // 且 15s 冷却内不会重新查询。
   it('drops a stale cached update when the device reports a different version and re-probes at once', async () => {
     let clock = 50_000;
     const invoke = vi.fn()
@@ -368,7 +329,6 @@ describe('peerAppUpdateStore', () => {
       .mockResolvedValueOnce({ version: PEER_APP_UPDATE_VERSION, state: 'up-to-date', currentVersion: '2.5.0' });
 
     await probeMobilePeerUpdate(invoke, 'mac-5', { now: () => clock });
-    // Same version reported again: cache and cooldown stay in place.
     syncMobilePeerUpdateVersion('mac-5', '2.3.1');
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-5')).toMatchObject({ kind: 'available' });
 
@@ -380,7 +340,6 @@ describe('peerAppUpdateStore', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
-  // 最小失败输入:下载失败的终态只带 errorCode(不带 lastErrorCode)—— 修复前用户收不到失败提示。
   it('surfaces a terminal failed status reported through errorCode', async () => {
     vi.useFakeTimers();
     const onBackgroundError = vi.fn();
@@ -404,8 +363,6 @@ describe('peerAppUpdateStore', () => {
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-4')).toEqual({ kind: 'unavailable' });
   });
 
-  // PR #14415 r4758083636: 缺失或非法 targetVersion 的 available/ready/downloading/relaunching
-  // 必须记为 unavailable（与桌面端一致并允许重试），不得伪造 up-to-date 或 currentVersion。
   it.each(['available', 'ready', 'downloading', 'relaunching'] as const)(
     'treats %s status without targetVersion as unavailable instead of up-to-date or fabricating targetVersion',
     async (state) => {
@@ -420,8 +377,6 @@ describe('peerAppUpdateStore', () => {
     },
   );
 
-  // PR #14415 r4760742535: install 返回 VERSION_CHANGED/NO_UPDATE 时若已有在途 status 探测,
-  // 必须作废旧探测并发起新请求,旧探测迟到返回不得覆盖新缓存。
   it('supersedes an in-flight status probe when install fails with a stale target version', async () => {
     let resolveStaleProbe!: (value: unknown) => void;
     const staleProbe = new Promise((resolve) => {
@@ -440,7 +395,6 @@ describe('peerAppUpdateStore', () => {
     const firstProbe = probeMobilePeerUpdate(invoke, 'mac-stale-race');
     const installResult = await startMobilePeerUpdate(invoke, 'mac-stale-race', '2.4.0', '2.3.1');
     expect(installResult).toEqual({ ok: false, code: 'PEER_APP_UPDATE_VERSION_CHANGED' });
-    // 恢复探测已重新发出新 RPC,而不是复用还在途的 firstProbe。
     expect(invoke).toHaveBeenCalledTimes(3);
     await Promise.resolve();
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-stale-race')).toMatchObject({
@@ -496,7 +450,6 @@ describe('machineStatusPresentation', () => {
     expect(formatDeviceListLiveMetrics(partial, t)).toBe('');
     expect(formatDeviceListLiveHeadline(partial, t)).toBeNull();
 
-    // Anomaly-only alert stays silent on healthy machines and surfaces the highest severe metric.
     expect(formatDeviceListHighLoadAlert(sampleStatus, t)).toBeNull();
     expect(formatDeviceListHighLoadAlert({
       ...sampleStatus,
@@ -504,10 +457,9 @@ describe('machineStatusPresentation', () => {
     }, t)).toBe('devices.management.liveStatus.cpuLabel 91%');
     expect(formatDeviceListHighLoadAlert({
       ...sampleStatus,
-      disk: { freeBytes: 25 * GB, totalBytes: 512 * GB }, // ~95% used
+      disk: { freeBytes: 25 * GB, totalBytes: 512 * GB },
     }, t)).toBe('devices.management.liveStatus.diskLabel 95%');
 
-    // PR #14415 r4761336693: runningTasks === null 时必须保留列表已知忙碌态,不得按 0 误判为空闲。
     expect(resolveLiveDeviceBusy(partial, true)).toBe(true);
     expect(resolveLiveDeviceBusy(partial, false)).toBe(false);
     expect(resolveLiveDeviceBusy({ runningTasks: 0 }, true)).toBe(false);

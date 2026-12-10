@@ -1,7 +1,3 @@
-/**
- * Electron-free history query handler shared by Desktop and Node Host.
- * Reuses MCP's strict input validation and the exact same readers/formatters on the source host.
- */
 import {
   XdtHelperToolRegistry,
   registerListSessionsTool,
@@ -16,7 +12,6 @@ import { searchChatHistoryHybrid } from '../chatHistorySearch.js';
 import { capReferenceMessageRows } from './history.js';
 import { requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 
-/** Reuse MCP's strict input validation and the exact same readers/formatters on the source host. */
 export function createHistoryQueryHandler(
   deps: Pick<XdtHelperHistoryDeps, 'listSessions' | 'searchChatHistory' | 'listTeammates'>,
 ) {
@@ -47,7 +42,6 @@ export function createHistoryQueryHandler(
     if (Array.isArray(result.hits)) {
       result.hits = result.hits.map((hit) => ({
         ...hit,
-        // Snippets are bounded; full text remains available via get_chat_history.
         context: capReferenceMessageRows(
           hit.context.map((row: Record<string, unknown>) => ({ ...row, agentMeta: null })),
           2000,
@@ -58,7 +52,6 @@ export function createHistoryQueryHandler(
   };
 }
 
-/** Default remote-visible-only history query handler wired to the owner's local DB readers. */
 export function createDefaultHistoryQueryHandler() {
   return createHistoryQueryHandler({
     listTeammates: async (args) => ({ ok: true, page: await readTeammateDirectory({ ...args, remoteVisibleOnly: true }) }),

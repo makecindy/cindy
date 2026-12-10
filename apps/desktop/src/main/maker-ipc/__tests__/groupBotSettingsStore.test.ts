@@ -97,18 +97,15 @@ describe('groupBotSettingsStore', () => {
     expect(afterSecond.runtime.consecutiveGuestReplies).toBe(2);
     expect(afterSecond.runtime.guestPaused).toBe(true);
 
-    // Owner speaks at seq 42 -> resets counter & unpauses
     const afterOwner = noteGroupBotOwnerActivity(GROUP_ID, BOT_ID, '42');
     expect(afterOwner.runtime.consecutiveGuestReplies).toBe(0);
     expect(afterOwner.runtime.guestPaused).toBe(false);
     expect(afterOwner.runtime.lastOwnerSeq).toBe('42');
 
-    // Older or duplicate owner seq does not reset again
     recordGroupBotGuestReply(GROUP_ID, BOT_ID);
     const staleOwner = noteGroupBotOwnerActivity(GROUP_ID, BOT_ID, '42');
     expect(staleOwner.runtime.consecutiveGuestReplies).toBe(1);
 
-    // Hit limit again, then manually resume
     recordGroupBotGuestReply(GROUP_ID, BOT_ID);
     expect(readGroupBotSettingsEntry(GROUP_ID, BOT_ID).runtime.guestPaused).toBe(true);
     const resumed = resumeGroupBotGuests(GROUP_ID, BOT_ID);

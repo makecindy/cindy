@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const translate = (key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key;
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }), useOptionalAuthDeviceId: () => null }));
-// Creation tests supply a local-only location catalog; device presence is covered by the route hook tests.
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
@@ -24,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   generateDraft: vi.fn(),
   galleryPortrait: vi.fn(async (_index: number) => 'data:image/png;base64,cG9ydHJhaXQ='),
   defaultModel: 'cindy-selected-model',
+  defaultHarness: 'codex',
+  defaultModelGroup: undefined as string | undefined,
   withDefaultBackup: false,
   navigate: vi.fn(),
   search: '',
@@ -51,7 +52,7 @@ vi.mock('../botStore', () => ({
   addBotProfileAndWait: mocks.addBotProfileAndWait,
   useBotProfiles: () => mocks.profiles,
   subscribeBotGlobalModel: () => () => {},
-  getEffectiveBotModelChain: () => mocks.defaultModel ? [{ harness: 'codex', model: mocks.defaultModel, providerId: 'openai', effort: 'high', fastMode: false }, ...(mocks.withDefaultBackup ? [{ harness: 'pi', model: 'hidden-backup', providerId: 'backup-provider', effort: 'high', fastMode: false }] : [])] : [],
+  getEffectiveBotModelChain: () => mocks.defaultModel ? [{ harness: mocks.defaultHarness, model: mocks.defaultModel, providerId: 'openai', effort: 'high', fastMode: false, ...(mocks.defaultModelGroup ? { modelGroup: mocks.defaultModelGroup } : {}) }, ...(mocks.withDefaultBackup ? [{ harness: 'pi', model: 'hidden-backup', providerId: 'backup-provider', effort: 'high', fastMode: false }] : [])] : [],
   refreshBotProfiles: vi.fn(),
   retryBotInvitation: vi.fn(),
   getEffectiveBotModelSettings: () => ({
@@ -135,6 +136,8 @@ beforeEach(() => {
   mocks.devices = [];
   mocks.galleryPortrait.mockClear();
   mocks.defaultModel = 'cindy-selected-model';
+  mocks.defaultHarness = 'codex';
+  mocks.defaultModelGroup = undefined;
   mocks.withDefaultBackup = false;
   mocks.generateDraft.mockReset();
   mocks.generateDraft.mockResolvedValue({
@@ -222,8 +225,6 @@ describe('name-only creation', () => {
     expect(mocks.generateDraft).not.toHaveBeenCalled();
   });
 
-  // #10298: creation publishes its own optimistic profile before the request settles.
-  // The existing immediate-success fixture never rendered this pending state.
   it.each(['success', 'failure'] as const)('does not report its pending profile as a duplicate: %s', async outcome => {
     let resolve!: (value: unknown) => void;
     let reject!: (error: Error) => void;
@@ -240,13 +241,12 @@ describe('name-only creation', () => {
     fireEvent.click(submit);
     expect(submit.disabled).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
-    // A programmatic second submit must still be blocked during the request.
     fireEvent.submit(submit.closest('form')!);
     expect(mocks.addBotProfileAndWait).toHaveBeenCalledTimes(1);
     await act(async () => {
       if (outcome === 'success') resolve(profile);
       else {
-        mocks.profiles = []; // Production rolls back its optimistic projection on failure.
+        mocks.profiles = [];
         reject(new Error('Create failed'));
       }
     });
@@ -310,6 +310,38 @@ describe('name-only creation', () => {
     })));
   });
 
+  it('requires an explicit supported model when the Host client inherits an ACP model', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    mocks.defaultHarness = 'acp';
+    render(<BotRosterView inline />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Host buddy' } });
+    const submit = screen.getByRole('button', { name: 'bots.guided.generate' });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(submit);
+    expect(screen.getByRole('alert').textContent).toBe('bots.guided.modelRequired');
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'choose-custom-codex-model' }));
+    fireEvent.click(submit);
+    await waitFor(() => expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith(expect.objectContaining({
+      capabilities: expect.objectContaining({ harness: 'codex', model: 'custom-model' }),
+    })));
+  });
+
+  it('passes a grouped ACP default to Host resolution in client mode', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    mocks.defaultHarness = 'acp';
+    mocks.defaultModelGroup = 'local-fallback';
+    render(<BotRosterView inline />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Grouped buddy' } });
+    const submit = screen.getByRole('button', { name: 'bots.guided.generate' });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Grouped buddy', prepareInvitation: true,
+    })));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('renders creation directly in the empty state and prevents duplicate names', async () => {
     mocks.profiles = [{ id: 'existing', name: 'Mika', invitation: { stage: 'ready' } }];
     render(<BotRosterView inline />);
@@ -330,8 +362,6 @@ describe('name-only creation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'open-model-panel' }));
     for (const id of ['provider-list', 'model-list']) {
       const list = screen.getByTestId(id);
-      // jsdom has no layout; supply dimensions but let the real Dialog/Popover
-      // and react-remove-scroll decide whether to cancel the browser's wheel.
       Object.defineProperties(list, {
         scrollHeight: { value: 1000 },
         clientHeight: { value: 100 },
@@ -375,8 +405,6 @@ describe('name-only creation', () => {
 });
 
 
-// Tier 1: submit the desktop creation form through the issuing host's one-use editor.
-// The local-only creation cases above do not cover target loss or an interrupted receipt.
 describe('creating on another computer', () => {
   const peer = { deviceId: 'desk-b', name: 'Desk B', online: true, remoteControlEnabled: true, controlEnabled: true };
   function open() {

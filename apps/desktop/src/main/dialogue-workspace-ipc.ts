@@ -23,7 +23,6 @@ export function customDialogueWorkspaceRoot(
   return paths.join(selected, 'dialogues', ownerKey);
 }
 
-/** Use an exclusive probe: never overwrite an existing user file. */
 export async function checkDialogueDirectoryWritable(directory: string): Promise<void> {
   await fs.mkdir(directory, { recursive: true });
   const probe = path.join(directory, '.cindy-write-probe-' + randomUUID());
@@ -70,7 +69,6 @@ export function createDialogueWorkspaceHandlers(deps: Deps) {
       const scope = deps.captureScope();
       const { directory, isCustomized } = deps.read();
       if (isCustomized) {
-        // The picker already created this root. Recreating it could write beneath an offline mount.
         if (!(await fs.stat(directory)).isDirectory()) {
           throwIpcError('PRECONDITION_FAILED', 'dialogue workspace directory unavailable');
         }

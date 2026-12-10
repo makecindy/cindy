@@ -1,15 +1,7 @@
-/* cindy-updater UI — strictly grayscale per docs/design-rules/cindy-design-system.md (Ollama-inspired).
-   No chromatic colors. No shadows. No gradients.
-   Border radius: 12px containers OR 9999px interactive — nothing in between. */
-
 :root {
   color-scheme: light dark;
   font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 
-  /* Light mode palette — matches .pen frames Light Mode - Updater - *.
-     Surface (#f8f8f6) is the warm off-white from docs/design-rules/cindy-design-system.md §2; we deliberately
-     avoid pure #ffffff because (a) the project memory bans #ffffff backgrounds
-     and (b) Surface is what carries Ollama's warmth — pure white reads cold. */
   --card-bg: #f8f8f6;
   --card-border: #d7d7d4;
   --text-primary: #262626;
@@ -18,16 +10,11 @@
   --chip-bg: #e5e5e5;
   --chip-text: #262626;
   --btn-bg: #ffffff;
-  /* btn-bg uses Card #ffffff intentionally even though the no-pure-white
-     memory rule disfavors it — buttons need the one-step lift off the
-     Surface bg to read as buttons, mirroring xdt-maker's existing White Pill
-     pattern in renderer/styles/globals.css (login-card-bg, etc.). */
   --btn-border: #d4d4d4;
   --btn-text: #404040;
   --progress-track: #d7d7d4;
   --progress-fill: #525252;
 
-  /* Failed-state narrow exception (docs/design-rules/cindy-design-system.md §2 Toast/ConfirmDialog scope) */
   --chip-failed-bg: #fee2e2;
   --chip-failed-border: #ef4444;
   --chip-failed-text: #b91c1c;
@@ -38,8 +25,6 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    /* Dark Surface — matches xdt-maker main content area
-       (renderer/styles/globals.css `--content-area: 60 2% 12%`). */
     --card-bg: #1f1f1e;
     --card-border: #3c3c3a;
     --text-primary: #d4d4d4;
@@ -75,12 +60,6 @@ body {
   margin: 0;
   padding: 0;
   height: 100%;
-  /* Window is opaque (tauri.conf.json `transparent: false`). Both html and
-     body match card-bg so any sub-pixel rendering gap stays the same color
-     instead of revealing desktop or default OS backdrop. Win11 auto-rounds
-     the outer corners of decoration-less windows for us — no CSS radius
-     needed (and adding one would re-create the "transparent corner leak"
-     this fix is meant to undo). */
   background: var(--card-bg);
   color: var(--text-primary);
   font-size: 14px;
@@ -139,8 +118,6 @@ body {
   background: var(--chip-failed-bg);
   color: var(--chip-failed-text);
   border: 1px solid var(--chip-failed-border);
-  /* The 1px border eats 2px of inner space; trim padding to keep the
-     vertical rhythm identical to the borderless chips. */
   padding: 3px 11px;
 }
 
@@ -150,8 +127,6 @@ body {
   font-weight: 400;
   line-height: 1.4;
   color: var(--text-secondary);
-  /* Use only as much vertical space as one line — the spacer below absorbs
-     the rest so footer stays pinned. */
   min-height: 20px;
 }
 
@@ -174,15 +149,10 @@ body {
   width: 0%;
   transition: width 200ms ease;
 }
-/* Snap instantly when moving backwards (e.g. 100% extract → 0% replace).
-   JS toggles this class for one frame around backward width updates. */
 .progress-fill.no-transition {
   transition: none;
 }
 
-/* Indeterminate phases (waiting / launching): a 30%-wide bar slides L→R
-   and back, matching the .pen "30% fill biased left" sketch but animated
-   so the user sees motion. */
 .progress-fill[data-state="indeterminate"] {
   width: 30%;
   animation: indeterminate-slide 1.4s linear infinite;

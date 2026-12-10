@@ -1,10 +1,3 @@
-/**
- * sessionToCamel 的 legacy totalCostUsd 兼容投影:
- * 与 totalMoney 同一 combine 语义 —— 结构化累计仍是 USD 时并入标量投影,
- * 否则(CNY 无法表达进 USD 字段)保持冻结历史值。守住 device-link v1 /
- * 手机端等只消费 totalCostUsd 的读方在全量 reseed 后不丢新增 USD 花费。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { sessionToCamel, setSessionRuntimeProjector, type SessionRowWithCount } from '../mapper';
@@ -28,7 +21,6 @@ describe('host interruption evidence on serialized session rows', () => {
     const project = (interruption: typeof session) =>
       projectSessionActivity({ sessionId: session.id, interruption, attention: false });
     expect(project(session)).toMatchObject({ phase: 'error', attention: true });
-    // Viewing sends a read receipt, not a turn-ended patch.
     expect(project({ ...session })).toMatchObject({ phase: 'error', attention: true });
     expect(project({ ...session, lastTurnEndedAt: 1000 })).toMatchObject({
       phase: 'idle',
@@ -44,10 +36,6 @@ describe('host interruption evidence on serialized session rows', () => {
     });
   });
 
-  // Production entry: the session serialization every desktop window, phone and remote controller
-  // reads. Rule: 2026-12-05 owner request — a task being continued after restart must not look
-  // failed. Minimal failing input: a pre-boot interruption in the startup batch was serialized
-  // with `interruptedTurnStartedAt`, forcing the shared projection to a red error.
   it('serves an interruption that is being continued automatically as waiting, and as red once released', () => {
     setSessionInterruptionBootAtForTests(2000);
     const pending = new Set(['s-1']);
@@ -58,7 +46,6 @@ describe('host interruption evidence on serialized session rows', () => {
     expect(waiting).toMatchObject({ interruptedTurnStartedAt: null, autoContinuePending: true });
     expect(projectSessionActivity({ sessionId: 's-1', interruption: waiting, attention: false }))
       .toMatchObject({ phase: 'idle', attention: false });
-    // The registry only affects real pre-boot interruptions.
     expect(sessionToCamel(sessionRow({ source: 'desktop', activeTurnStartedAt: 1000, lastTurnEndedAt: 1000 })).autoContinuePending)
       .toBeUndefined();
 
@@ -265,8 +252,6 @@ describe('sessionToCamel runtime projection', () => {
     expect(session.runtimeEffective?.effort).toBeNull();
   });
 
-  // Regression (2026-11-18): every full read ran the built-in projection on DSH tasks, which
-  // mapped agent_kind 'acp' to Claude Code, so the open task showed the built-in picker as disconnected.
   it('keeps a plugin-engine task as stored while built-in tasks still get the runtime route', () => {
     const { projectScheduledPreferences } = createSessionRuntimeProjection({ broadcastSessionPatched: vi.fn() });
     setSessionRuntimeProjector(createSessionRuntimeProjector({

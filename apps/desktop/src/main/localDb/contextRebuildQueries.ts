@@ -3,11 +3,6 @@ import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
 
-/**
- * The reads context recovery makes before it rebuilds a task, moved unchanged from
- * ipc/messages.ts (which keeps exporting them) so the Node Host can load them without Electron.
- */
-
 const messageRowid = sql<number>`rowid`;
 
 export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
@@ -53,7 +48,6 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
   }
 }
 
-/** 换窗身份用：不受 handoff 400 行窗口限制，找最近一条非 rewind 的 user。 */
 export async function findLatestUserMessageForRebuild(sessionId: string): Promise<{
   clientId: string;
   role: string;
@@ -99,7 +93,6 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
           agentMeta = parsed as Record<string, unknown>;
         }
       } catch {
-        // 非法 JSON 视为无 meta
       }
     }
     let content: unknown = r.content;
@@ -110,7 +103,6 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
       try {
         content = JSON.parse(r.content);
       } catch {
-        // 与 messageToCamel 同口径
       }
     }
     const text =

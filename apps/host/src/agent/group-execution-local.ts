@@ -18,7 +18,6 @@ type LocalExecutionPorts = Pick<ChatExecutionCorePorts, 'deviceName' | 'ensureLa
   | 'prepareReplyFiles' | 'prepareReplyImages' | 'statFile' | 'translate' | 'taskCardStore' | 'assistantSessionStore'
   | 'storedReply' | 'inputSender' | 'registerToolAuthority' | 'denyTool' | 'workspaces' | 'media' | 'groupBotSettings'>;
 
-/** Shared by Host lanes and the tools that consult their live group grant. */
 export function createHostGroupToolAuthority(translate: ChatExecutionCorePorts['translate']) {
   const deny = (temporary = false) => new GroupToolDenial(
     translate(temporary ? 'groupTools.verificationUnavailable' : 'groupTools.authorizationRequired'), temporary,
@@ -52,7 +51,6 @@ export function createHostGroupToolAuthority(translate: ChatExecutionCorePorts['
   };
 }
 
-/** Bind filesystem, SQLite and media reads to the same captured Host account. */
 export function createHostGroupExecutionLocal(ports: {
   owner: CurrentDbClientSnapshot;
   current: () => boolean;

@@ -1,9 +1,3 @@
-/**
- * 另一台电脑上的供应商组，只读(docs/product-rules/provider-groups.md §10)：设置页里同账号另一台电脑的
- * 供应商被建成了组时，详情里列出组内电脑与它们的状态(在线、正在运行几个任务、冷却到何时)。
- * 修改从供应商详情的「远程与分享」进入同账号管理页。状态没有推送，打开期间定时重读。
- * 与组所在电脑上的列表一样按电脑聚合：一台电脑有几个账号时先列电脑，账号收在它下面(providerGroupPresentation.ts)。
- */
 import { ChevronRight, Monitor } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -42,10 +36,6 @@ interface ViewBudget {
   monoUntil: number;
 }
 
-/**
- * A view carries the optional host display budget. The fixed deadlines start
- * at the request start; a missing stamp keeps the old-host lifecycle.
- */
 function viewBudget(view: ProviderGroupView, startedAt: ViewRequestStart): ViewBudget | undefined {
   const remaining = view.providerContinuity?.remainingMs;
   if (typeof remaining !== 'number' || !Number.isFinite(remaining)) return undefined;
@@ -85,8 +75,6 @@ async function readMemberStatuses(
 ) {
   const keys = new Set(members.map(member => member.key));
   for (const key of snapshots.keys()) if (!keys.has(key)) snapshots.delete(key);
-  // Cold rows get a lightweight availability read first. Warm rows already have something
-  // to show. Put enrichment behind queued base reads and bound work on the shared link.
   const queue = Array.from(keys, memberKey => ({ memberKey, details: !!liveSnapshot(snapshots.get(memberKey)) }));
   queue.sort((a, b) => Number(a.details) - Number(b.details));
   let nextJob = 0;
@@ -120,7 +108,6 @@ async function readMemberStatuses(
 
 function useRemoteProviderGroupView(deviceId: string, providerId: string) {
   const [view, setView] = useState<ProviderGroupView | null>(null);
-  /** The last acknowledged view budget is over; never let it outlive it. */
   const [retired, setRetired] = useState(false);
   const [versions, setVersions] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [failed, setFailed] = useState(false);
@@ -131,7 +118,6 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
   const [revision, setRevision] = useState(0);
   const changed = useCallback(() => setRevision(value => value + 1), []);
 
-  // Retire each row at its own source deadline, even while a sibling is still loading.
   useEffect(() => {
     let remaining = Infinity;
     for (const snapshot of snapshots.current.values()) {
@@ -167,9 +153,6 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
     if (row.expired) return true;
     if (row.wallUntil === null || row.monoUntil === null) return false;
     if (Date.now() < row.wallUntil && performance.now() < row.monoUntil) return false;
-    // Latch a boundary observed on either clock; a later wall rollback must not
-    // revive the same source. This is a ref latch, not React state or a read
-    // notification.
     row.expired = true;
     return true;
   };
@@ -230,11 +213,6 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
         () => canApply() && (!budget || !budgetExpired(budget)), changed, () => setMemberFailed(true));
     } catch {
       if (!canApply()) return;
-      // A failed re-read is not live status evidence. Mark the last snapshot
-      // stale so running/cooling/quota are not presented as current; a later
-      // successful live read replaces it with a fresh source. Keep the original
-      // deadline: repeated failures must not renew or shorten it, and an old
-      // host without a stamp keeps its original lifecycle.
       setFailed(true);
       snapshots.current.clear();
     } finally {
@@ -258,7 +236,6 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
         if (timer === undefined) return;
         window.clearInterval(timer);
         timer = undefined;
-        // Invalidate already dispatched reads before their workers can dequeue another member.
         seq.current += 1;
         inFlight.current = false;
       } else if (timer === undefined) {
@@ -292,22 +269,15 @@ export function RemoteProviderGroupMembers({
 }: {
   deviceId: string;
   providerId: string;
-  /** 目录里带的组设置：状态还没读到时先按它列出组内电脑。 */
   config: ProviderGroupConfig;
 }) {
   const { t } = useTranslation();
   const { view, versions, failed, memberFailed, expired, snapshots } = useRemoteProviderGroupView(deviceId, providerId);
-  // While the view is still inside its own budget, its config is the last
-  // acknowledged group-owner snapshot. Once that budget ends, keep the
-  // navigation/config fallback from the current catalog prop instead.
   const members = expired ? config.members : view?.config?.members ?? config.members;
-  // 目录续期快照只能证明上次读到的状态；下线/冷却/运行数可能已变化，
-  // 不能把它当成实时组状态展示。失败或自身预算到期都只保留加载态。
   const staleView = failed || expired || view?.providerContinuity?.stale === true;
   const statusOf = (member: ProviderGroupMember) => staleView
     ? undefined
     : view?.rosterOnly ? liveSnapshot(snapshots.get(member.key)) : view?.members.find((m) => m.key === member.key);
-  // local 指组所在电脑，不是查看端；分享来源不能按同账号设备查版本。
   const appVersionOf = (member: ProviderGroupMember) => member.kind === 'local' ? versions.get(deviceId)
     : member.kind === 'device' && member.agentDeviceId ? versions.get(member.agentDeviceId) : undefined;
   return (
@@ -360,7 +330,6 @@ export function RemoteProviderGroupMembers({
 
 type VersionStatus = Pick<ProviderGroupMemberStatus, 'appVersion' | 'guestSupport'>;
 
-/** 组所在电脑没回版本时，用查看端设备目录里的版本补上。 */
 function withAppVersion(
   status: ProviderGroupMemberStatus | undefined,
   appVersion: string | undefined,
@@ -368,11 +337,9 @@ function withAppVersion(
   return status?.appVersion ? status : appVersion ? { ...status, appVersion } : status;
 }
 
-/** 组内电脑的称呼与来源；只有一个账号的电脑行与多个账号时的电脑这一层共用。 */
 function useMemberNames(member: ProviderGroupMember, status: ProviderGroupMemberStatus | undefined) {
   const { t } = useTranslation();
   const ownerNameOf = useProviderShareOwnerNameOf();
-  // 分享来的电脑只用分享者的昵称称呼，不用电脑名(provider-sharing.md §6)。
   const ownerName = member.kind === 'share' ? (status?.ownerName ?? ownerNameOf(member.agentDeviceId)) : null;
   const label = member.kind === 'share'
     ? providerShareComputerName(t, ownerName)
@@ -385,7 +352,6 @@ function useMemberNames(member: ProviderGroupMember, status: ProviderGroupMember
   return { label, source };
 }
 
-/** 一台电脑上有几个账号时，电脑这一层：只说是哪台、来源与版本，状态与额度在下面每个账号上。 */
 function DeviceHeader({
   members,
   statuses,
@@ -432,9 +398,7 @@ function MemberRow({
   status: ProviderGroupMemberStatus | undefined;
   appVersion?: string;
   first: boolean;
-  /** 同一台电脑上有几个账号时，这是第几个(从 1 起)：行收在电脑下面，只写账号；不传就是一台电脑一行。 */
   account?: number;
-  /** 组所在电脑：组里的「组所在电脑自己」读它的账号额度。 */
   ownerDeviceId: string;
 }) {
   const { t, i18n } = useTranslation();
@@ -442,21 +406,18 @@ function MemberRow({
   const accountName = account === undefined
     ? null
     : providerGroupAccountName(member, status) ?? t('providerGroup.member.accountFallback', { index: account });
-  // 组所在电脑看它能用，这台电脑却连不上(换电脑时会跳过它)：不显示成能用。
   const unreachableHere = status?.unreachableHere === true;
   const ready = !unreachableHere && (status?.state === 'available' || status?.state === 'full');
   const quotaExhausted = !unreachableHere && status?.state === 'cooling' && status.usageLimit != null;
   const running = status?.running ?? 0;
   const appendRunning = running > 0 && status != null
     && (unreachableHere || (status.state !== 'available' && status.state !== 'full'));
-  // 点这一行展开这台的剩余额度(2026-10-10 用户要求)；收起时不读。
   const [quotaOpen, setQuotaOpen] = useState(false);
   const quotaId = useId();
   const selfDeviceId = useOptionalAuthDeviceId();
   const versionStatus = withAppVersion(status, appVersion);
   const content = (
     <>
-      {/* 账号行的图标、版本与来源都在电脑那一层，这里不重复。 */}
       {accountName === null && (
         <span
           aria-hidden="true"
@@ -524,7 +485,6 @@ function MemberRow({
       >
         {accountName === null ? content : (
           <>
-            {/* 收在电脑下面的账号：空出图标那一列，分隔线从账号名起，看得出这几个账号在同一台电脑上。 */}
             <span aria-hidden="true" className="w-7 shrink-0" />
             <span className="ml-3 flex min-w-0 flex-1 items-center gap-3 border-t border-[var(--settings-theme-card-border)] py-2.5 pr-3">
               {content}

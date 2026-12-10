@@ -1,6 +1,3 @@
-// 浏览器自动化 Desktop 装配；共用主体见 browser.ts。维护者指南：
-// packages/browser-control-runtime/upstream/MAINTAINING.md
-// Set the runtime directory before the browser package reads its eager config.
 import './browser-runtime-env.js';
 import nodePath from 'node:path';
 import { app, ipcMain } from 'electron';
@@ -12,6 +9,7 @@ import * as writer from '../browser-recipes/writer.desktop.js';
 import { RsbWebviewBackend } from './browser-backend/rsb-webview-backend.js';
 import { getRsbBrowserBridge } from '../rsb-browser-bridge/index.js';
 import { getActiveRsbSessionId, setActiveRsbSessionId } from '../rsb-browser-bridge/active-session.js';
+import type { AdditionalListHost } from '../rsb-browser-bridge/renderer-bridge.js';
 import type { RsbBrowserBridgeTabOp } from '../../shared/rsbBrowserBridge.js';
 import { requireObject, optionalNullableString } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -19,15 +17,17 @@ import { createLogger } from '../logger.js';
 export { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
 const logger = createLogger('mcp/cindy_browser');
 let mainWindowAccessor: (op?: RsbBrowserBridgeTabOp) => Electron.WebContents | null = () => null;
+let additionalListHostsAccessor: (sessionId: string) => AdditionalListHost[] = () => [];
 let ensureHost: (sessionId?: string) => Promise<void> = () => Promise.resolve();
 let isDetached = () => false;
 export function setMainWindowAccessorForBackend(accessor: typeof mainWindowAccessor) { mainWindowAccessor = accessor; }
+export function setAdditionalListHostsAccessorForBackend(accessor: typeof additionalListHostsAccessor) { additionalListHostsAccessor = accessor; }
 export function setEnsureHostForBackend(impl: typeof ensureHost) { ensureHost = impl; }
 export function setIsDetachedForBackend(impl: typeof isDetached) { isDetached = impl; }
 export function createDesktopEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>) {
   return new RsbWebviewBackend({ registry: getRsbBrowserBridge(),
     getActiveSessionId: () => getActiveRsbSessionId(), artifactRoot: () => nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'),
-    resolveUploadRoots, bridge: { getHostWebContents: op => mainWindowAccessor(op), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
+    resolveUploadRoots, bridge: { getHostWebContents: op => mainWindowAccessor(op), getAdditionalListHostsForSession: id => additionalListHostsAccessor(id), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
 }
 const runtime = createBrowserRuntime({ tempDir: () => app.getPath('temp'), settings,
   recipes: { ...loader, ...writer }, secretIo: genericOAuthSecretIo,

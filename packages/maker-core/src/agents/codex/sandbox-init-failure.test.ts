@@ -56,7 +56,6 @@ describe('commandInvokesBwrap', () => {
 });
 
 describe('annotateSandboxInitFailure', () => {
-  // review P1:用户命令自身调用 bwrap 时,诊断行来自内层 bwrap,不得归因外层沙箱。
   it('skips annotation when the failed command itself invokes bwrap', () => {
     const text = 'bwrap: unknown option --bogus\n';
     expect(annotateSandboxInitFailure(text, true, 'bwrap --bogus ls')).toBe(text);

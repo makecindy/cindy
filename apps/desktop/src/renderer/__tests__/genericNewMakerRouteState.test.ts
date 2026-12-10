@@ -136,7 +136,6 @@ describe('per-device workspace memory when switching computers in new task', () 
       remoteHostId: null,
       explicitNoProject: false,
     });
-    // Another account never sees owner-a's paths.
     expect(resolveDeviceSwitchWorkspace('owner-b', 'studio-a')).toEqual({
       workingDir: null,
       remoteHostId: null,
@@ -148,7 +147,6 @@ describe('per-device workspace memory when switching computers in new task', () 
     rememberDeviceTaskWorkspace('owner-a', 'studio-a', { remoteHostId: null, workingDir: '/studio/app' });
     rememberDeviceTaskWorkspace('owner-a', null, { remoteHostId: null, workingDir: null });
 
-    // Local explicit dialogue overrides the local default directory fallback.
     expect(resolveDeviceSwitchWorkspace('owner-a', null, '/local/default')).toEqual({
       workingDir: null,
       remoteHostId: null,
@@ -173,7 +171,6 @@ describe('per-device workspace memory when switching computers in new task', () 
       explicitNoProject: true,
     });
 
-    // Legacy single-entry record (pre-upgrade) still restores when switching to that computer.
     localStorage.setItem(
       'cindy:lastCreatedTaskWorkspace:v1:owner-a',
       JSON.stringify({
@@ -315,7 +312,6 @@ describe('without a previous creation, new task inherits the current task comput
     expect(
       readNewMakerDialogueTargetRequest(makeGenericNewMakerRouteState('/bots/bot-local')),
     ).toMatchObject({ deviceId: null });
-    // Production excludes source=bot from sessionsStore, even after loading.
     expect(localSessionIds.size).toBe(0);
     for (const path of ['/bots/bot-local/session/local-task', '/bots/bot-local/history/old-task']) {
       expect(readNewMakerDialogueTargetRequest(makeGenericNewMakerRouteState(path))).toMatchObject({
@@ -328,7 +324,6 @@ describe('without a previous creation, new task inherits the current task comput
     'uses execution provenance rather than cache presence on %s',
     (path) => {
       expect(makeGenericNewMakerRouteState(path)).toEqual({ workspacePrompt: 'generic' });
-      // Loaded SSH rows still belong to another host; keep the existing draft.
       localSessionIds.add('task-a');
       sshHosts.set('task-a', 'ssh-a');
       expect(makeGenericNewMakerRouteState(path)).toEqual({ workspacePrompt: 'generic' });
@@ -336,13 +331,11 @@ describe('without a previous creation, new task inherits the current task comput
       expect(readNewMakerDialogueTargetRequest(makeGenericNewMakerRouteState(path))).toMatchObject({
         deviceId: null,
       });
-      // Bot-owned rows come from a separate projection, not the ordinary cache.
       localSessionIds.clear();
       botSessions.set('bot-a', [{ id: 'task-a', role: 'canonical' }]);
       expect(readNewMakerDialogueTargetRequest(makeGenericNewMakerRouteState(path))).toMatchObject({
         deviceId: null,
       });
-      // Explicit SSH evidence must also win over a lingering Bot projection.
       localSessionIds.add('task-a');
       sshHosts.set('task-a', 'ssh-b');
       expect(makeGenericNewMakerRouteState(path)).toEqual({ workspacePrompt: 'generic' });
@@ -409,9 +402,6 @@ describe('without a previous creation, new task inherits the current task comput
     expect(readNewMakerDialogueTargetRequest(state)).not.toBeNull();
   });
 
-  // Regression (#12247 review): after preselecting a local plugin engine from the quota panel,
-  // the immediately following generic new-task navigation must land on this computer instead of
-  // restoring a previous remote/SSH workspace.
   it('routes to the local computer once after preselecting a local plugin engine', () => {
     rememberCreatedTaskWorkspace('owner-a', {
       deviceId: 'computer-a',
@@ -427,20 +417,12 @@ describe('without a previous creation, new task inherits the current task comput
       deviceName: null,
       preserveWorkspaceIfSameDevice: true,
     });
-    // One-shot: subsequent ordinary generic navigation still recalls the remembered workspace.
     expect(makeGenericNewMakerRouteState('/cc-agent/task-a')).toEqual({
       workspacePrompt: 'generic',
       restoreLastCreatedWorkspace: true,
     });
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: resolveNewTaskSecondaryWindowDeviceId；验证在新窗口打开通用新建页时，
-  //   向副窗传递的 bootDevice 与同窗新建一致（远程任务传设备 ID、本机任务或插件引擎预选传 'local'、有上次工作区或无关路由不传）。
-  // - Bug／规则依据: 左侧导航「新建」支持在新窗口打开，源窗口路由上的设备归属不能在打开副窗时丢失。
-  // - 现有覆盖缺口: 此前仅覆盖同窗 makeGenericNewMakerRouteState，未覆盖跨窗 bootDevice 推导。
-  // - 最小失败输入: 无上次创建记录时在远程任务、本机任务和无关页面打开新窗口，以及有上次记录时触发本地插件引擎一次性路由。
-  // - tier: unit（jsdom）。
   it('derives the secondary-window bootDevice hint consistently with generic new-task routing', () => {
     origins.set('remote-task', 'computer-a');
     localSessionIds.add('local-task');
@@ -462,15 +444,6 @@ describe('without a previous creation, new task inherits the current task comput
     expect(resolveNewTaskSecondaryWindowDeviceId('/cc-agent/remote-task')).toBeUndefined();
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: resolveNewTaskSecondaryWindowLaunch / parseNewTaskSecondaryWindowTarget /
-  //   makeNewTaskSecondaryWindowRouteState；验证尚无创建记录时，源窗口在 /cc-agent/new、/settings 或
-  //   同机远程任务页上已选的远程电脑、远程目录与显式仅对话会跨窗口保留，且切到其他电脑或存在上次创建记录时不泄漏。
-  // - Bug／规则依据: PR #13368 review (P1) — newMakerDraft.sanitize 在新窗口冷启动时会清空 deviceLinkDeviceId
-  //   和远程 workingDir，若不显式透传远程草稿目标，新窗口会静默回退到本机或丢失同机远程项目。
-  // - 现有覆盖缺口: 此前仅验证有任务归属时的 bootDevice，未覆盖源窗口远程草稿在保留态、同机远程任务与切回本机时的跨窗行为。
-  // - 最小失败输入: 无 lastCreatedTaskWorkspace 时在 /cc-agent/new 选中 computer-a 与 /remote/app 后新窗口打开。
-  // - tier: unit（jsdom）。
   it('preserves transient remote draft target and workspace across secondary windows without cross-device leakage', () => {
     patchDraft({
       deviceLinkDeviceId: 'computer-a',
@@ -497,7 +470,6 @@ describe('without a previous creation, new task inherits the current task comput
       });
     }
 
-    // Same-device remote task inherits both the computer and the active remote project.
     origins.set('remote-a-task', 'computer-a');
     const sameDeviceLaunch = resolveNewTaskSecondaryWindowLaunch('/cc-agent/remote-a-task');
     expect(sameDeviceLaunch.bootDeviceId).toBe('computer-a');
@@ -506,7 +478,6 @@ describe('without a previous creation, new task inherits the current task comput
       deviceName: 'Computer A',
     });
 
-    // Different remote task must not inherit computer-a's workingDir onto computer-b.
     origins.set('remote-b-task', 'computer-b');
     const otherDeviceLaunch = resolveNewTaskSecondaryWindowLaunch('/cc-agent/remote-b-task');
     expect(otherDeviceLaunch).toEqual({
@@ -514,7 +485,6 @@ describe('without a previous creation, new task inherits the current task comput
       bootDeviceId: 'computer-b',
     });
 
-    // Remote explicit dialogue on /cc-agent/new preserves explicitNoProject across windows.
     patchDraft({
       deviceLinkDeviceId: 'computer-a',
       deviceLinkDeviceName: 'Computer A',
@@ -539,7 +509,6 @@ describe('without a previous creation, new task inherits the current task comput
       explicitNoProject: true,
     });
 
-    // Moving from a remote draft to a local task must not let sanitized remote explicitNoProject suppress local defaults.
     localSessionIds.add('local-task');
     const toLocalLaunch = resolveNewTaskSecondaryWindowLaunch('/cc-agent/local-task');
     expect(toLocalLaunch.bootDeviceId).toBe(NEW_TASK_LOCAL_BOOT_DEVICE);
@@ -551,7 +520,6 @@ describe('without a previous creation, new task inherits the current task comput
     expect(toLocalRequest).toMatchObject({ deviceId: null, deviceName: null });
     expect(toLocalRequest?.preserveWorkspaceIfSameDevice).toBeUndefined();
 
-    // Recorded lastCreatedTaskWorkspace still takes precedence over an in-memory remote draft.
     rememberCreatedTaskWorkspace('owner-a', {
       deviceId: null,
       deviceName: null,
@@ -563,7 +531,6 @@ describe('without a previous creation, new task inherits the current task comput
       bootDeviceId: undefined,
     });
 
-    // Guard against prefix spoofing and applying remote hints onto local boot targets.
     expect(parseNewTaskSecondaryWindowTarget('/cc-agent/new/other')).toBeNull();
     expect(parseNewTaskSecondaryWindowTarget('/cc-agent/new-session')).toBeNull();
     expect(

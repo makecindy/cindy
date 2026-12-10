@@ -5,14 +5,8 @@ import { isBotDeletionReceipt } from '../localDb/ipc/botRemoteSettingsResource.j
 import { TEAMMATES_REMOTE_COLLECTION_ID } from '../localDb/ipc/botRemoteResourceProjection.js';
 import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb/client/rpcAdmission.js';
 
-/**
- * ordinary / visible: listed tasks; background: owner-readable tasks omitted from
- * default lists (including hidden companion and plugin tasks). hidden: denied by
- * the current owner scope; missing: no record. Account/device authorization is upstream.
- */
 export type RemoteBotSessionAccess = 'ordinary' | 'visible' | 'hidden' | 'background' | 'missing';
 
-/** 列表类 channel:插件后台隐藏任务不出现在这些结果里(与本机任务列表同口径)。 */
 const BACKGROUND_EXCLUDED_LIST_CHANNELS = new Set([
   PROJECT_ARCHIVE_CHANNEL,
   'local-db:sessions:list',
@@ -27,22 +21,11 @@ let batchLookup: RemoteBotSessionBatchLookup | null = null;
 export function setRemoteBotSessionLookup(value: Lookup | null, batch: RemoteBotSessionBatchLookup | null = null): void {
   lookup = value;
   batchLookup = value ? batch : null;
-  // Joined requests keep the lookup they were issued against; new ones use the new one.
   pendingPushAccess.clear();
 }
 
-/**
- * Push 授权的同轮合并读取(DataLoader 形状,不是缓存)。
- *
- * 同一次同步分发(多控制端扇出、一次批量 flush、一轮离线回放)里的 push 在调用时登记
- * 要查的任务 ID,本轮微任务结束时合并成一次批量读取;读取发出后的登记进入下一轮。
- * 因此每条 push 的授权读取都在它到达 wire 边界之后才发出,结果只交给已登记的请求,
- * 读取结算后不保留——隐藏/删除/换账号之后到达的 push 必然重新读库,与逐条读取同样新鲜。
- * 按 DB 准入等级分轮,后台读不会搭上交互读的轮次(反之亦然)。
- */
 interface PushAccessRound {
   readonly ids: Set<string>;
-  /** Settles per ID so an injected single lookup failure stays scoped to that ID. */
   readonly result: Promise<ReadonlyMap<string, Promise<RemoteBotSessionAccess>>>;
 }
 const pendingPushAccess = new Map<DbRpcAdmissionClass, PushAccessRound>();
@@ -55,7 +38,6 @@ function readSessionAccess(
     const rows = batch(ids, kind);
     for (const id of ids) access.set(id, rows.then((map) => map.get(id) ?? 'hidden'));
   } else {
-    // Injected single-lookup consumers keep the previous one-at-a-time read shape.
     let previous: Promise<unknown> = Promise.resolve();
     for (const id of ids) {
       const current = previous.then(() => single(id, kind));
@@ -117,7 +99,6 @@ function sessionIds(value: unknown): string[] {
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
 }
 
-/** Resolve channel-specific Bot IDs before checking generic Session references. */
 export async function assertRemoteBotInvocationAllowed(args: unknown[], channel = '', response?: unknown): Promise<void> {
   if (channel === 'local-db:bots:dm-thread:list' || channel === 'local-db:bots:dm-thread:ensure') {
     const body = record(args[0]);
@@ -141,8 +122,6 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
     if (ids !== undefined && (!Array.isArray(ids) || ids.length > 50 || ids.some((id) => typeof id !== 'string' || !id || id.length > 512))) {
       throw new Error('[INVALID_PARAMS] Invalid history session IDs');
     }
-    // The source query applies visibility before ranking/pagination. Looking up
-    // requested IDs here would distinguish hidden sessions from missing ones.
     return;
   }
   if (channel === 'maker:review:start') {
@@ -155,8 +134,6 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
     }
     return;
   }
-  // Review queries nest the target under payload; recheck it before execution
-  // and on cached/queued replies just like top-level Session reads.
   if (channel === 'git-review:remote-op') {
     const id = record(record(args[0])?.payload)?.sessionId;
     if (typeof id !== 'string' || !id.trim() || id.length > 256) {
@@ -170,9 +147,6 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
   if (channel === 'local-db:task-tags:execute') {
     const request = record(args[0]);
     const targets = request?.sessionIds;
-    // Match taskTagsTx's ids(..., 100) / text(..., 128) before any DB lookup.
-    // Only sessionIds is consumed by this channel; unrelated object fields must
-    // not manufacture additional authorization queries.
     if (!request || args.length !== 1 || (
       targets !== undefined && (
         !Array.isArray(targets) || !targets.length || targets.length > 100 ||
@@ -190,9 +164,6 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
   }
   if (!lookup) return;
   if (channel === 'maker:bot-direct-message-thread:get') {
-    // The first argument is an opaque thread ID, not a Session. The local service
-    // still checks membership; remote access additionally requires a visible viewer.
-    // Dispatch calls this again for in-flight, cached and queued reply delivery.
     const viewerBotId = args[1];
     if (typeof viewerBotId !== 'string' || await lookup(viewerBotId, 'bot') !== 'visible') {
       throw new Error('[NOT_FOUND] Resource does not exist');
@@ -210,7 +181,6 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
     const row = record(arg);
     const ref = record(row?.ref) ?? record(row?.resourceRef);
     if (ref?.kind !== 'bot' || typeof ref.id !== 'string') continue;
-    // An authorized deletion can hide its own target before the receipt is sent.
     if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL && ref.collectionId === TEAMMATES_REMOTE_COLLECTION_ID
       && isBotDeletionReceipt(response, ref.id)) continue;
     if (await lookup(ref.id, 'bot') === 'hidden') throw new Error('[NOT_FOUND] Resource does not exist');
@@ -223,8 +193,6 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
     const row = record(value);
     if (!row || !Array.isArray(row.results)) return value;
-    // Recheck exact records at delivery; a companion's sidebar visibility is not
-    // permission to read this owner's task. The device/account boundary is upstream.
     const ids = [...new Set(row.results.flatMap(item => {
       const id = record(record(item)?.session)?.id;
       return typeof id === 'string' ? [id] : [];
@@ -241,7 +209,6 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   }
   if (channel === DL_HISTORY_QUERY_CHANNEL) {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
-    // Rechecked on normal, cached and queued delivery by the existing dispatch path.
     const row = record(value);
     if (!row || row.ok !== true) return value;
     if (Array.isArray(row.teammates)) {
@@ -272,9 +239,6 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     }
     const visible = (id: unknown) => typeof id === 'string'
       && (access.get(id) === 'ordinary' || access.get(id) === 'visible' || access.get(id) === 'background');
-    // The page and its foreign references share one fresh, source-owned lookup.
-    // Missing or hidden page members invalidate pagination; optional parents
-    // and originating task references are simply omitted, including on cached/queued delivery after a hide.
     if (entries.some((item) => !visible(listing ? record(item)?.id : record(item)?.sessionId))) {
       throw new Error('[NOT_FOUND] History page is no longer available');
     }
@@ -295,12 +259,9 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     const allowed = new Set(entries.map((hit) => record(hit)?.sessionId));
     return { ...row,
       sessions: Object.fromEntries(Object.entries(record(row.sessions) ?? {}).filter(([id]) => allowed.has(id))),
-      // Hidden results must not reveal their content, metadata or candidate count.
       pool_size: undefined,
     };
   }
-  // Status replies contain only the requested tasks. Recheck them on each delivery before
-  // the full-row projection, which also reads and authorizes originating sessions and bots.
   const statusRows = channel === 'local-db:sessions:get-many' ? record(value)?.sessions : undefined;
   if (Array.isArray(statusRows)) {
     if (!lookup) throw new Error('[HOST_NOT_READY] Task visibility is not ready');
@@ -381,7 +342,6 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       if (activeBatchLookup) {
         accessByKind.set(kind, await activeBatchLookup(ids, kind));
       } else {
-        // Injected single-lookup consumers must not recreate the per-row RPC burst.
         const access = new Map<string, RemoteBotSessionAccess>();
         for (const id of ids) access.set(id, await activeLookup(id, kind));
         accessByKind.set(kind, access);
@@ -407,7 +367,6 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   return projected;
 }
 
-/** New history shapes keep the existing source-owned access rules on every delivery. */
 async function assertHistoryReferences(ids: unknown[], kind: 'session' | 'bot'): Promise<void> {
   if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
   if (ids.length > 1000 || ids.some(id => typeof id !== 'string' || !id || id.length > 512))
@@ -420,11 +379,6 @@ async function assertHistoryReferences(ids: unknown[], kind: 'session' | 'bot'):
     throw new Error('[NOT_FOUND] History page is no longer available');
 }
 
-/**
- * Called at delivery, including buffered batches and offline replay. The read is
- * shared only with pushes reaching the wire boundary in the same pass (see
- * readPushSessionAccess); it is never reused once issued.
- */
 export async function projectRemoteBotPush(value: unknown, channel = ''): Promise<unknown | null> {
   if (channel === TASK_ACTIVITY_SNAPSHOT) {
     const selected = record(record(value)?.selected);

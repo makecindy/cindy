@@ -41,12 +41,10 @@ export function providerShareFavoriteRegionsOf(items: readonly Pick<ModelFavorit
   }))];
 }
 
-/** 原收藏就是未完成清理的持久线索，不依赖另写一份可能同样失败的清理队列。 */
 export function getProviderShareFavoriteRegions(ownerId: string | null): Source['region'][] {
   return providerShareFavoriteRegionsOf(accessHostModelFavorites(ownerId));
 }
 
-/** 可用来源立即发布；删除收藏需要退出回执或 Main 对成员终止的确认。 */
 export function reconcileProviderShareFavorites(next: ProviderShareReceivedSnapshot): boolean {
   if (!next || !isDataOwnerPushStampCurrent(next.ownerStamp)) return false;
   let cleanupFailed = false;
@@ -62,7 +60,6 @@ export function reconcileProviderShareFavorites(next: ProviderShareReceivedSnaps
         ? next.shareBudgetRegions[source.shareId] : undefined) ?? source.region;
       const replaced = next.confirmedRegions.includes(confirmationRegion) && current?.owner.region === source.region
         && current.memberId !== source.memberId;
-      // List omission suspends the projection; the favorite cannot grant access.
       if (!left.has(source.memberId) && !replaced) continue;
       accessHostModelFavorites(next.ownerStamp.dataOwnerId, { kind: 'remove', expected: item });
     }
@@ -79,11 +76,6 @@ export function useProviderShareFavoriteCleanupFailed(): boolean {
   return !!state.membership && isDataOwnerPushStampCurrent(state.membership.ownerStamp) && state.cleanupFailed;
 }
 
-/**
- * 聚合收藏只解析当前账号仍可用的原授权；同名供应商或重新申请的分享不能接管旧副本。
- * 分享者电脑暂时离线时仍解析(与选择器同一条 providerSharePickerState 规则)：收藏随目录置灰，
- * 不因在线状态来回变化而消失；只有在线但版本过旧(hostCapable=false)的分享不解析。
- */
 export function useProviderShareFavoriteSources(routed?: ReadonlyMap<string, ControlledModelFavoriteSource>): ReadonlyMap<string, string> {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const current = state.membership && isDataOwnerPushStampCurrent(state.membership.ownerStamp)
@@ -96,10 +88,6 @@ export function useProviderShareFavoriteSources(routed?: ReadonlyMap<string, Con
   ), [current, routed]);
 }
 
-/**
- * 按 `share:<shareId>` 反查写入收藏时应使用的来源键（与 useProviderShareFavorites 同一套有效成员判定）。
- * `wireLimit = true` 时（远控写入被控电脑）遵守收藏通道的 512 字节上限，超长的不提供星标。
- */
 export function useProviderShareFavoriteKeysByDevice(
   routed?: ReadonlyMap<string, ControlledModelFavoriteSource>,
   wireLimit = false,
@@ -192,7 +180,6 @@ export function useProviderShareFavorites(
       const item = { ...before, ...patch };
       accessHostModelFavorites(owner.dataOwnerId, {
         kind: 'update', expected: before,
-        // 速度是三态。收成 true 后，星标对不上 ultrafast，再点会再加一条。
         item: {
           ...item,
           effort: item.effort ?? undefined,

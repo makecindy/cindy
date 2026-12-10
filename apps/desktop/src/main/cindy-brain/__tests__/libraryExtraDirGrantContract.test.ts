@@ -69,7 +69,16 @@ describe('library extraDirs harness grant timing', () => {
   it('Claude rebuilds next send without fresh; Codex refuses old app-server; Pi writes the current-turn permission file', () => {
     expect(claudeSource).toContain('pendingRewindTo = durableSdkSessionId');
     expect(claudeSource).toContain('directoryGrantRebuild ? {} : { resumeSessionAt: resumeAt }');
-    expect(claudeSource).toContain('下一 turn 生效,不用 fresh:true');
+    const rebuildStart = claudeSource.indexOf('const directoryGrantRebuild =');
+    const rebuildBuildQueryStart = claudeSource.indexOf('q = await buildQuery({', rebuildStart);
+    const rebuildBuildQueryEnd = claudeSource.indexOf('});', rebuildBuildQueryStart);
+    expect(rebuildStart).toBeGreaterThan(-1);
+    expect(rebuildBuildQueryStart).toBeGreaterThan(rebuildStart);
+    expect(rebuildBuildQueryEnd).toBeGreaterThan(rebuildBuildQueryStart);
+    const rebuildBuildQuery = claudeSource.slice(rebuildBuildQueryStart, rebuildBuildQueryEnd);
+    expect(claudeSource).toContain('activeQueryDirectoryGeneration !== autoReviewDirectoryGeneration');
+    expect(rebuildBuildQuery).toContain('forkSession: true');
+    expect(rebuildBuildQuery).not.toMatch(/\bfresh\s*:/);
     expect(claudeSource).not.toMatch(/directoryGrantRebuild[\s\S]{0,80}fresh:\s*true/);
     expect(claudeSource).not.toContain('extraDirsCopyFallbackEnabled = true');
     expect(codexSource).toContain('Codex reference directories require app-server 0.144.6 or newer');

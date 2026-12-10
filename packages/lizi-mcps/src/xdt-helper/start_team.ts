@@ -1,11 +1,3 @@
-/**
- * xdt-helper/start_team.ts —— 启动 multi-worker workflow, 为当前 Lead session
- * 创建 orca workflow 记录。
- *
- * 与旧粗粒度入口不同: 本工具不创建 worker (改由 create_worker 负责),
- * 也不接受 delegate_task 参数 (派活改用 send_to_worker)。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';

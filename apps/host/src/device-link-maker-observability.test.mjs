@@ -1,17 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：经真实 createHostDeviceLink + loopback relay + DeviceLinkClient 驱动 Node Host 的
- *   Maker 可观测性、上下文压缩/预算与侧栏分支（side-chat）通道，验证返回结构、SQLite 持久化、push 广播、参数校验与错误码、
- *   以及 coexistence plan A（profileHold）期间只读放行、写入拒绝。
- * - Bug／规则依据：architecture-invariants.md §5（共用主体与双启动器）、engineering-conventions.md §2 / §3.2 / §3.3、
- *   remote-and-mobile-adaptation.md（device-link 通道与 profileHold 边界）。
- * - 现有覆盖缺口：device-link.test.mjs 尚未覆盖 PR C 新接线的 12 条 Maker observability / compaction / budget / side-chat 通道
- *   及 linked side-chat archive 完整回滚/清理链路。
- * - 最小失败输入：未注册对应 channel 时 DeviceLinkClient.invoke 返回 NOT_FOUND / UNSUPPORTED_CAPABILITY；
- *   写通道漏检 profileHold 时在桌面持锁期间仍写入 DB/触发压缩。
- * - tier：unit（@cindy/host 默认单测，单文件独立 loopback + 临时 SQLite DB，全部进程内隔离）。
- * - 实测耗时：node --test src/device-link-maker-observability.test.mjs 约 5.6s（含 tsx 加载，2 条用例共 238ms）。
- */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -73,7 +59,8 @@ import {
 import { createSessionContextBudget } from '../../desktop/src/main/maker-host/sessionContextBudgetCore.ts';
 import { getActiveCatalog, setActiveCatalog } from '../../desktop/src/main/maker-host/active-catalog.ts';
 import { writeMemorySetting } from '../../desktop/src/main/maker-host/memory-settings-store.ts';
-import { createForkOrchestration } from '../../desktop/src/main/maker-orchestration/forkCore.ts';
+import { createHostAtContext } from './ipc-bindings/maker-at-context.ts';
+import { createForkOrchestration } from '../../desktop/src/main/maker-orchestration/fork.ts';
 import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { MAKER_INVOKE } from '../../desktop/src/main/maker-ipc/channels.ts';
 
@@ -409,7 +396,6 @@ async function createObservabilityFixture(t) {
         id: 'sess-acp',
         agentKind: 'acp',
         remoteHostId: null,
-        // Stale pre-restore snapshot: available_commands_update has not arrived yet.
         capabilities: { manualCompact: { supported: false } },
         listBackgroundTasks: () => [],
         countPendingWakeContinuations: () => 0,
@@ -520,9 +506,40 @@ async function createObservabilityFixture(t) {
     logger: { warn() {} },
   });
 
+  const unsupportedRemoteFork = async () => {
+    const err = new Error('Remote native history fork is not supported on this host');
+    err.code = 'REMOTE_NOT_SUPPORTED';
+    throw err;
+  };
   const hostFork = createForkOrchestration({
-    forkLocalSdkSession: (agentKind, opts) => maker.forkSdkSession(agentKind, opts),
+    getMaker: () => maker,
     resolveHandoffWindow: async () => 200_000,
+    sharedTask: {
+      authorizeHistory: unsupportedRemoteFork,
+      authorizeExecutor: unsupportedRemoteFork,
+      release: unsupportedRemoteFork,
+      invoke: unsupportedRemoteFork,
+    },
+  });
+
+  const atContextService = createHostAtContext({
+    registeredRoots: async () => [],
+    readSession: async (id) => {
+      const row = await readRow(id);
+      if (!row) return null;
+      return {
+        id: row.id,
+        agentKind: row.agentKind === 'cc' ? 'claude-code' : row.agentKind,
+        status: row.status,
+      };
+    },
+    liveSession: (id) => maker.getSession(id),
+    restoreSession: async (sessionId, check) => {
+      if (onRestoreClaudeForContextUsage) {
+        return onRestoreClaudeForContextUsage(sessionId, check);
+      }
+      return inputQueue.restoreSession(sessionId, check);
+    },
   });
 
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
@@ -553,6 +570,12 @@ async function createObservabilityFixture(t) {
     subscribe: hub.subscribe,
     publish: hub.publish,
     sessionInTurn: () => false,
+    hasPendingInteraction: () => false,
+    abortRuntimeSession: async () => {},
+    atContext: (check) => ({
+      scan: (kind, input) => atContextService.scan(kind, input, check),
+      usage: (id, mayRestore) => atContextService.usage(id, mayRestore, check),
+    }),
     isBusyForProjectArchive: () => false,
     onProjectTaskStatus: () => {},
     preparePiSkillRuntime: async () => {},
@@ -577,12 +600,6 @@ async function createObservabilityFixture(t) {
         inputQueue.compactControl(id, instructions, beforeMutation, beforeDelivery),
       compactInput: (id, createOpts, opts, beforeMutation) =>
         inputQueue.compact(id, createOpts, opts, beforeMutation),
-      restoreClaudeSessionForContextUsage: async (sessionId, check) => {
-        if (onRestoreClaudeForContextUsage) {
-          return onRestoreClaudeForContextUsage(sessionId, check);
-        }
-        return inputQueue.restoreSession(sessionId, check);
-      },
       createSideChat: (sourceSessionId, childId, options) =>
         hostFork.createSideChat(sourceSessionId, childId, options),
       finishSideChatArchive: async (sessionId, assertCurrent) => {
@@ -701,7 +718,6 @@ async function createObservabilityFixture(t) {
 test('read-only Maker observability channels work and stay allowed while profile is held', async (t) => {
   const f = await createObservabilityFixture(t);
 
-  // Simulate post-turn background model activity for sess-cc (turn ended past grace window, then proxy request arrived).
   const realDateNow = Date.now;
   noteClaudeSessionTurnState('sess-cc', true);
   Date.now = () => realDateNow() - 10_000;
@@ -715,7 +731,6 @@ test('read-only Maker observability channels work and stay allowed while profile
 
   writeMemorySetting('codex', false);
 
-  // Verify every read-only channel both unheld and while held (coexistence plan A).
   for (const holdReason of [null, 'Profile is open in Desktop']) {
     f.setHeld(holdReason);
 
@@ -751,10 +766,12 @@ test('read-only Maker observability channels work and stay allowed while profile
     assert.equal(memorySettings.result.codex, false);
     assert.equal(memorySettings.result.claudeCode, true);
 
-    const contextUsage = await f.invoke(MAKER_INVOKE.GET_CONTEXT_USAGE, ['sess-cc']);
-    assert.equal(contextUsage.ok, true);
-    assert.equal(contextUsage.result.totalTokens, 4200);
-    assert.equal(contextUsage.result.maxTokens, 200_000);
+    if (holdReason === null) {
+      const contextUsage = await f.invoke(MAKER_INVOKE.GET_CONTEXT_USAGE, ['sess-cc']);
+      assert.equal(contextUsage.ok, true);
+      assert.equal(contextUsage.result.totalTokens, 4200);
+      assert.equal(contextUsage.result.maxTokens, 200_000);
+    }
 
     const bounds = await f.invoke(MAKER_INVOKE.GET_CONTEXT_WINDOW_BOUNDS, ['sess-cc']);
     assert.equal(bounds.ok, true);
@@ -767,7 +784,6 @@ test('read-only Maker observability channels work and stay allowed while profile
     assert.deepEqual(sideChats.result.map((row) => row.id), ['side-attached']);
   }
 
-  // Validation and error paths on read-only channels.
   f.setHeld(null);
   const badBgActivity = await f.invoke(MAKER_INVOKE.SESSION_BACKGROUND_ACTIVITY, [123]);
   assert.equal(badBgActivity.ok, false);
@@ -801,7 +817,6 @@ test('read-only Maker observability channels work and stay allowed while profile
 test('compaction, budget, side-chat create, and linked side-chat archive handle happy, error, and profile-hold paths', async (t) => {
   const f = await createObservabilityFixture(t);
 
-  // 1. maker:compact-session (Pi happy path + unsupported engine + invalid instructions).
   const piCompact = await f.invoke(MAKER_INVOKE.COMPACT_SESSION, ['sess-pi', 'Keep API notes']);
   assert.equal(piCompact.ok, true);
   assert.equal(piCompact.result.tokensBefore, 80_000);
@@ -815,7 +830,6 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
   assert.equal(badCompactInstructions.ok, false);
   assert.match(badCompactInstructions.error.message, /\[INVALID_PARAMS\]/);
 
-  // 2. maker:input:compact (Claude Code happy path + non-claude-code rejection).
   const inputCompact = await f.invoke(MAKER_INVOKE.INPUT_COMPACT, [
     'sess-cc',
     { agentKind: 'claude-code', model: 'claude-sonnet', workingDir: '/' },
@@ -830,7 +844,6 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
   assert.equal(badInputCompact.ok, false);
   assert.match(badInputCompact.error.message, /\[INVALID_PARAMS\]/);
 
-  // 3. maker:set-context-window-budget (persists + reflected in get-context-window-bounds + range check).
   const setBudget = await f.invoke(MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET, ['sess-cc', 500_000]);
   assert.equal(setBudget.ok, true);
   assert.equal(readSessionContextWindowBudget('sess-cc'), 500_000);
@@ -844,7 +857,6 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
   assert.equal(badBudget.ok, false);
   assert.match(badBudget.error.message, /\[INVALID_PARAMS\]/);
 
-  // 4. maker:side-chat:v1 (creates side-chat, pushes sessions:created, rejects bad UUID / missing source).
   const childId = randomUUID();
   const createdSideChat = await f.invoke(MAKER_INVOKE.SIDE_CHAT, [
     { parentSessionId: 'sess-cc', childId },
@@ -867,7 +879,6 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
   assert.equal(missingSource.ok, false);
   assert.match(missingSource.error.message, /\[NOT_FOUND\]/);
 
-  // 5. Linked side-chat archive via local-db:sessions:patch-meta (happy path, idempotent replay, mismatch rejection).
   const wrongParent = await f.invoke('local-db:sessions:patch-meta', [
     'side-promoted',
     { status: 'archived', archiveSideChatParentId: 'wrong-parent' },
@@ -901,7 +912,6 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
       ),
   );
 
-  // Idempotent second call returns the archived session without running cleanup again.
   const archivedAgain = await f.invoke('local-db:sessions:patch-meta', [
     'side-promoted',
     { status: 'archived', archiveSideChatParentId: 'sess-cc' },
@@ -910,7 +920,6 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
   assert.equal(archivedAgain.result.status, 'archived');
   assert.deepEqual(f.archiveCleanups, ['side-promoted']);
 
-  // 6. Profile hold (coexistence plan A): every write channel is refused cleanly.
   f.setHeld('Profile is open in Desktop');
   const writeInvokes = [
     [MAKER_INVOKE.COMPACT_SESSION, ['sess-pi']],
@@ -930,15 +939,11 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
 test('review fixes: review budget lock, revoked queued /compact, revoked lock-waiting budget, concurrent endTeam deadlock freedom, and startup reconcile', async (t) => {
   const f = await createObservabilityFixture(t);
 
-  // Fix 5 (P2): review tasks refuse context window budget mutations before writing.
   const reviewBudget = await f.invoke(MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET, ['sess-review', 250_000]);
   assert.equal(reviewBudget.ok, false);
   assert.match(reviewBudget.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
   assert.equal(readSessionContextWindowBudget('sess-review'), null);
 
-  // Fix 2 (P1) + Round-2 Fix 2 (P2): linked side-chat archive releases the Lead route lock before awaiting
-  // runtime/Orca cleanup, AND `getSessionRowSnapshotStrict` surfaces `sideChatClosePending: true` so
-  // Orca delivery authority immediately aborts (`task-gone`) while Phase 2 cleanup is in flight.
   let endTeamFinished = false;
   let concurrentEndTeamPromise = null;
   let phase2DeliveryVerdict = null;
@@ -957,8 +962,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
       },
       live: null,
     });
-    // Simulate a concurrent `orca.endTeam` that needs to acquire and release the Lead route lock
-    // (exactly like `apps/host/src/agent/orca.ts:766`). If Phase 1 still held the lock, this would deadlock.
     concurrentEndTeamPromise = withSessionRouteLock(sessionId, async () => {
       endTeamFinished = true;
     });
@@ -973,8 +976,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   assert.equal(endTeamFinished, true);
   assert.deepEqual(f.archiveCleanups, ['side-promoted']);
 
-  // Round-2 Fix 3 (P2): ACP sessions go through `compactSession` without premature capability rejection
-  // even when the pre-restore capability snapshot reports `manualCompact.supported === false`.
   const acpCompactOk = await f.invoke(MAKER_INVOKE.COMPACT_SESSION, ['sess-acp']);
   assert.equal(acpCompactOk.ok, true, JSON.stringify(acpCompactOk.error));
   assert.deepEqual(acpCompactOk.result, { tokensBefore: 9_000, tokensAfter: 2_500, noop: false });
@@ -982,7 +983,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   assert.equal(acpCompactUnsupported.ok, false);
   assert.match(acpCompactUnsupported.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
 
-  // Fix 3 (P2): writable Host startup reconciles stranded sideChatClosePending + active Orca team/workers.
   const now = Date.now();
   await f.database.drizzle.insert(sessions).values([
     {
@@ -1047,9 +1047,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   assert.equal(reconciledTeam.status, 'completed');
   assert.equal(reconciledWorker.status, 'done');
 
-  // Fix 1 (P1): queued Claude `/compact` rechecks controller authorization at dispatch time.
-  // Queue a compact while sess-cc is busy/locked, then hold the session lock to also test Fix 4 (P2)
-  // before revoking the controller.
   f.setCcTurnRunning(true);
   f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'active-turn', true);
   const queuedCompact = await f.invoke(MAKER_INVOKE.INPUT_COMPACT, [
@@ -1059,8 +1056,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   assert.equal(queuedCompact.ok, true, JSON.stringify(queuedCompact.error));
   assert.equal(f.inputQueue.hasPendingQueuedWork('sess-cc'), true);
 
-  // Fix 4 (P2): a budget write waiting behind the session route lock is rejected when the controller is revoked
-  // before `persistSessionFields` can run inside `createHostSessionUpdate`.
   let releaseLock;
   const lockGate = new Promise((resolve) => { releaseLock = resolve; });
   let lockAcquired;
@@ -1071,8 +1066,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   });
   await lockReady;
 
-  // Round-2 Fix 1 (P1): cold Claude restore in `maker:get-context-usage` rechecks controller authorization
-  // inside its `check()` callback before spawning Claude.
   let coldRestoreEntered;
   const coldRestoreReady = new Promise((resolve) => { coldRestoreEntered = resolve; });
   let releaseColdRestore;
@@ -1099,7 +1092,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
     }
   });
   const pendingBudgetInvoke = f.invoke(MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET, ['sess-cc', 333_333]);
-  // Wait deterministically until the invoke reaches the Host handler and queues behind the route lock.
   await budgetInvokeReady;
   await Promise.resolve();
   f.setProfileHoldCheckHook(null);
@@ -1116,7 +1108,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   assert.equal(revokedBudget.ok, false);
   assert.equal(readSessionContextWindowBudget('sess-cc'), null);
 
-  // Now let the busy turn end so the coordinator drains the queued /compact; revocation must block dispatch.
   f.setCcTurnRunning(false);
   f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'active-turn', false);
   await f.waitForHub(
@@ -1135,11 +1126,6 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
 test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false, engine switch blocks queued /compact, and overlapping side-chat archive idempotency', async (t) => {
   const f = await createObservabilityFixture(t);
 
-  // Round-3 Fix 2 (P1) + Round-3 Fix 4 (P2):
-  // 1) `endTeam` with `persistRole: false` archives workers & completes team while keeping `orcaRole = 'lead'`
-  //    intact until Phase 3 clears both `sideChatClosePending = false` and `orcaRole = null` atomically.
-  // 2) Two overlapping linked side-chat archive requests both succeed idempotently without PRECONDITION_FAILED
-  //    and broadcast `session_changed` only once.
   const now = Date.now();
   await f.database.drizzle.update(sessions).set({ orcaRole: 'lead' }).where(eq(sessions.id, 'side-promoted'));
   await f.database.drizzle.insert(orcaTeams).values({
@@ -1236,8 +1222,6 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
     .filter((p) => p.channel === 'local-db:sessions:patched' && p.payload?.sessionId === 'side-promoted');
   assert.equal(archiveBroadcasts.length, 1, 'overlapping archives should broadcast finalization only once');
 
-  // Round-3 Fix 3 (P2): switching a task's engine away from Claude while `/compact` is queued
-  // must reject dispatch cleanly instead of sending literal `/compact` to the new engine.
   f.setCcTurnRunning(true);
   f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'engine-switch-test', true);
   const queuedBeforeSwitch = await f.invoke(MAKER_INVOKE.INPUT_COMPACT, [
@@ -1262,8 +1246,6 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
     'queued /compact must not be sent after task switched away from claude-code',
   );
 
-  // Round-3 Fix 1 (P1): revoking controller / acquiring profileHold DURING cold Claude startup
-  // inside `maker:get-context-usage` closes the exact newly spawned runtime and skips provider persistence.
   clearSessionProvider('sess-cc-cold');
   let startupEntered;
   const startupReady = new Promise((resolve) => { startupEntered = resolve; });

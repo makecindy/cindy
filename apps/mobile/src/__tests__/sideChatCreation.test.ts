@@ -42,8 +42,6 @@ beforeEach(() => {
   remoteSessionStore.clear();
 });
 
-// Unit, mobile counterpart of #12799. A normal task snapshot cannot exercise
-// editing before a host fork, losing its receipt, or restoring its identity.
 it('opens a writable child before the fork replies, retains the draft and binds the same session', async () => {
   const maker = slowFork();
   const preview = startSideChatCreation(parent, device, maker);
@@ -90,9 +88,6 @@ it('ignores an old account’s late reply and keeps its unfinished IDs private',
   expect(remoteSessionStore.getSessions()).toEqual([]);
 });
 
-// Unit: active main-task menu entry skips the picker and jumps straight into a new
-// side chat, while side-chat/non-active contexts retain the picker and duplicate
-// native dismissal callbacks never create two follow-ups.
 it.each([
   [{ source: undefined, status: 'active' as const }, 'create'],
   [{ source: 'desktop', status: 'active' as const }, 'create'],
@@ -115,14 +110,12 @@ it('consumes a pending menu tap once and re-evaluates live task state at dismiss
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, { ...input, usePickerFallback: true })).toBe('picker');
 
-  // Task archived while the menu sheet is dismissing falls back to the picker.
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, {
     ...input,
     session: { ...parent, status: 'archived' },
   })).toBe('picker');
 
-  // Task becoming ineligible before dismissal cancels the pending action.
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, { ...input, canUseSideChats: false })).toBeNull();
   expect(pending.pending).toBe(false);
@@ -135,7 +128,6 @@ it('exposes persisted draft IDs for summary counts across restart and reconciles
   remoteSessionStore.clear();
 
   expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([preview.id]);
-  // Reconciles once the host confirms that child so a later deletion leaves no ghost draft.
   expect(await readPendingSideChatIds(device.deviceId, parent.id, new Set([preview.id]))).toEqual([]);
   expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
 });

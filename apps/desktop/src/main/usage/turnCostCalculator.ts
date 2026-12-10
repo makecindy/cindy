@@ -1,7 +1,3 @@
-/**
- * 单轮费用计算。定价先看实际 billing route，再看模型；模型名不再决定来源。
- */
-
 import {
   isByokProviderId,
   providerWireProtocolForApi,
@@ -33,13 +29,13 @@ export interface TurnTokenDeltas {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreateTokens: number;
-  /** cacheCreateTokens 中按 1h TTL 写入的部分；缺省视为全部 5m 写入。 */
   cacheCreate1hTokens?: number;
 }
 
 export interface TurnUsageSegment extends TurnTokenDeltas {
   id?: string;
   model?: string;
+  requestModel?: string;
   modelConfirmed?: boolean;
   priceVariant?: PriceVariant;
   ambiguousPriceVariant?: true;
@@ -75,6 +71,10 @@ export function normalizeTurnUsageSegments(value: unknown): TurnUsageSegment[] {
       continue;
     if (typeof raw.id === 'string' && raw.id) segment.id = raw.id;
     if (typeof raw.model === 'string' && raw.model.trim()) segment.model = raw.model.trim();
+    if (typeof raw.requestModel === 'string') {
+      const requestModel = raw.requestModel.trim();
+      if (requestModel && requestModel.length <= 512) segment.requestModel = requestModel;
+    }
     if (raw.ambiguousPriceVariant === true) segment.ambiguousPriceVariant = true;
     if (typeof raw.modelConfirmed === 'boolean') segment.modelConfirmed = raw.modelConfirmed;
     if (
@@ -112,18 +112,12 @@ export function sumTurnUsageSegments(segments: readonly TurnUsageSegment[]): Tur
 
 export type BillingRoute = 'xd-gateway' | 'provider-api' | 'subscription' | 'unknown';
 
-/**
- * 将显式选择的 provider 映射为计费来源。`access.kind` 是目录已有的产品语义，
- * 不能把所有显式 provider 都推断成按量 API：OpenAI / xAI 等内置 OAuth 来源
- * 本身是订阅，SDK 即使上报 cost 也不能写进实际支出。
- */
 export function billingRouteForExplicitProvider(
   providerId: string | null,
   accessKind: 'subscription' | 'api' | 'managed' | null | undefined,
 ): BillingRoute | null {
   if (!providerId) return null;
   if (providerId === 'xd') return 'xd-gateway';
-  // 保留旧目录 / LKG 缺 access 时对 Anthropic 的历史订阅判定。
   if (providerId === 'anthropic' || accessKind === 'subscription') return 'subscription';
   return 'provider-api';
 }
@@ -132,17 +126,11 @@ export interface TurnPricingContext {
   providerId: string | null;
   billingRoute: BillingRoute;
   region: CindyRegion;
-  /** Captured when the request starts, so logout cannot reclassify an in-flight enterprise turn. */
   accessKind?: 'subscription' | 'api' | 'managed' | null;
-  /** Selected request model when upstream may return a different routed backend model name. */
   selectedModel?: string;
-  /** Model-level flag marking opaque upstream routing whose names must not drive SDK fallback billing. */
   opaqueModelId?: boolean;
-  /** Normalized model IDs on this route with opaque upstream routing (multi-model Claude turns). */
   opaqueModelIds?: readonly string[];
-  /** True when the turn's runtime route targets the verified official Anthropic API. */
   officialAnthropicApi?: boolean;
-  /** Per-model official Anthropic flags when a model's explicit route differs from the runtime default. */
   officialAnthropicModels?: Readonly<Record<string, boolean>>;
 }
 
@@ -166,7 +154,6 @@ function defaultWireProtocolForAgent(agent: AgentKind): ProviderWireProtocol {
   return 'openai-responses';
 }
 
-/** True only for verified official https://api.anthropic.com Anthropic Messages endpoints. */
 export function isOfficialAnthropicMessagesEndpoint(endpoint: {
   baseUrl: string | undefined;
   wireProtocol?: ProviderWireProtocol;
@@ -338,7 +325,6 @@ export function isAnthropicModel(normalizedModel: string): boolean {
   );
 }
 
-/** token × quote → quote 币种金额。缺少实际使用桶的价格时拒绝猜价。 */
 export function computeGatewayTurnCost(
   tokens: TurnTokenDeltas & Pick<TurnUsageSegment, 'requestBoundaryUnknown'>,
   price: ModelPriceQuote | undefined,
@@ -349,8 +335,6 @@ export function computeGatewayTurnCost(
   const priority = variant === 'priority' || variant === 'fast';
   const tariff = priority ? price.priority : price;
   if (!tariff) return null;
-  // A cumulative gap can span several requests, each on a different band.
-  // Leave a tiered quote unavailable until we have actual request boundaries.
   if (tokens.requestBoundaryUnknown && tariff.inputTokenPriceBands?.length) return null;
   const totalInputTokens = tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreateTokens;
   const band = tariff.inputTokenPriceBands
@@ -360,28 +344,16 @@ export function computeGatewayTurnCost(
         (candidate.maxInputTokens === undefined || totalInputTokens < candidate.maxInputTokens),
     )
     .sort((a, b) => b.minInputTokens - a.minInputTokens)[0];
-  // Provider reference bands describe the complete set of ranges for which the
-  // provider published a price. Falling back to the baseline outside every band
-  // would silently extend a bounded quote (for example <200k) to the model's
-  // whole context window. Gateway bands remain overlays because its legacy
-  // threshold fields intentionally omit the baseline range.
   if (tariff.inputTokenPriceBands?.length && !band && price.source !== 'gateway') {
     return null;
   }
   const inputPrice = band?.inputPerMtok ?? tariff.inputPerMtok;
   const outputPrice = band?.outputPerMtok ?? tariff.outputPerMtok;
   const cacheReadPrice = band?.cacheReadPerMtok ?? tariff.cacheReadPerMtok;
-  // Gateway currently publishes no dedicated Priority cache-write field. Its
-  // contract keeps cache creation on the standard tariff while Fast changes
-  // input/output/cache-read prices. Do not turn every cached Claude Fast
-  // request into an unpriceable turn merely because that redundant field is
-  // absent from the Priority overlay.
   const cacheCreatePrice =
     band?.cacheCreatePerMtok ??
     tariff.cacheCreatePerMtok ??
     (priority && price.source === 'gateway' ? price.cacheCreatePerMtok : undefined);
-  // 1h TTL 写入有独立且更高的单价。报价未声明 1h 单价时
-  // （如 Gateway）沿用 5m 单价，不让本来可计价的轮次变成无价。
   const cacheCreate1hPrice =
     band?.cacheCreate1hPerMtok ?? tariff.cacheCreate1hPerMtok ?? cacheCreatePrice;
   const cacheCreate1hTokens = Math.min(tokens.cacheCreate1hTokens ?? 0, tokens.cacheCreateTokens);
@@ -443,9 +415,6 @@ export function computePriceQuoteTurnMoney(
     price.source === 'subscription-reference' ||
     price.source === 'provider-reference' ||
     price.source === 'user-override';
-  // 币种是本地推断出来的时候，金额仍是真实计费(kind 保持 actual-cost，否则会被并进
-  // 订阅价值统计)，但不能再自称精确：报价数值来自服务端、币种却是猜的，这一笔与账单
-  // 能不能对上取决于猜得对不对。标 approximate + 原因，让 UI 与对账口径看得见。
   const currencyInferred = price.currencyInferred === true;
   const baseReasons =
     price.source === 'subscription-reference'
@@ -478,11 +447,6 @@ export function resolveTurnCost(args: {
   const { rawModel, agent = 'claude-code', tokens, sdkCostDelta, pricing, context, segments } = args;
   const model = normalizeModelIdForPricing(rawModel);
 
-  // An explicit provider API route is authoritative. User-defined providers may legitimately
-  // expose namespaced model ids such as `xai/grok-4.5`; treating the prefix alone as proof of a
-  // subscription would discard both the provider's SDK cost and the user's price override.
-  // Prefix inference remains the compatibility fallback for routes whose upstream is not an
-  // explicitly selected provider API (for example a bridge sub-agent inside an XD session).
   if (
     context.billingRoute === 'subscription' ||
     (context.billingRoute !== 'provider-api' && isSubscriptionDirectRoute(model))
@@ -491,9 +455,6 @@ export function resolveTurnCost(args: {
   }
 
   if (context.billingRoute === 'xd-gateway') {
-    // 长上下文档不看模型 id 后缀：computeGatewayTurnCost 按本轮实际 input token 落进
-    // quote 的 inputTokenPriceBands，比 `[1m]` 这类后缀更权威（后缀只表示会话开了大
-    // 窗口，不代表这一轮真的超过阈值）。
     const quote = getModelPriceQuote(pricing, 'xd', model);
     if (!quote) {
       return { model, money: null, source: 'sdk-fallback' };
@@ -541,9 +502,6 @@ export function resolveTurnCost(args: {
     tokens.outputTokens > 0 ||
     tokens.cacheReadTokens > 0 ||
     tokens.cacheCreateTokens > 0;
-  // 非 Anthropic 官方连接且有 token 增量时，供应商报价（发现价、参考表或用户覆写）比
-  // Claude Code SDK 的客户端模型估值更权威；Anthropic 官方连接只让用户显式覆写覆盖
-  // SDK 账单。只有缺失可报价明细（非不透明模型）或仅有 cost 增量时仍退回 SDK。
   if (
     providerQuote &&
     hasTokenDeltas &&
@@ -562,8 +520,6 @@ export function resolveTurnCost(args: {
     }
   }
 
-  // 声明为 opaqueModelId（如网关路由分组）且没有有效供应商报价时，禁止把 SDK 兜底
-  // 估值记成 actual-cost，留空让界面明确呈现缺失价格。
   const sdkAmount = Math.max(0, sdkCostDelta ?? 0);
   if (context.billingRoute === 'provider-api' && sdkAmount > 0 && !isOpaqueModel) {
     return { model, money: usdMoney(sdkAmount), source: 'sdk' };
@@ -586,10 +542,8 @@ export interface ResolvedModelCost {
 }
 
 export interface ClaudeTurnCostResolution {
-  /** Actual provider/Gateway spend only. Never includes reference-price estimates. */
   turnMoney: RegionalMoney | null;
   actualByCurrency: RegionalMoney[];
-  /** Reference-price value only. Kept out of actual spend/session ledgers. */
   estimatedTurnMoney: RegionalMoney | null;
   perModel: ResolvedModelCost[];
 }
@@ -612,8 +566,6 @@ export function resolveClaudeTurnCostSinks(
     context.opaqueModelId === true ||
     (selectedModel !== undefined &&
       context.opaqueModelIds?.some((id) => normalizeModelIdForPricing(id) === selectedModel) === true);
-  // selectedModel and opaqueModelId describe the session's selected main model; subagent
-  // requests must resolve quotes and opaque checks for their own model IDs instead.
   const subagentContext: TurnPricingContext = {
     providerId: context.providerId,
     billingRoute: context.billingRoute,
@@ -698,8 +650,6 @@ export function resolveClaudeTurnCostSinks(
                 segments: priceableSegments,
                 isMainRequest,
               });
-              // Provider-reported cost is already represented once. The
-              // unpriceable residual below carries token facts only.
               remainingCost = 0;
             }
             const residual = {
@@ -725,9 +675,6 @@ export function resolveClaudeTurnCostSinks(
                 model,
                 costUsdDelta: remainingCost,
                 ...residual,
-                // Never collapse an unmatched aggregate or unfinished request
-                // into one synthetic provider call. Only explicitly completed
-                // request segments above are eligible for token pricing.
                 segments: [],
                 isMainRequest,
               });

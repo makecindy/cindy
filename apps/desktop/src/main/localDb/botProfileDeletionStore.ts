@@ -1,6 +1,7 @@
 import { markDefaultBotOffered, withDefaultBotProvisioningLock } from '../maker-ipc/botDefaultProvisioning.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getDbClient } from './client/current.js';
+import type { BotsDeleteProfileResult } from './client/tx/types.js';
 
 export async function commitBotProfileDeletion(input: {
   botId: string;
@@ -8,7 +9,7 @@ export async function commitBotProfileDeletion(input: {
   keepTaskHistory: boolean;
   projectSessionIds?: string[];
   assertCurrent?(): void;
-}): Promise<{ sessionIds: string[]; status: 'archived' | 'deleted' }> {
+}): Promise<BotsDeleteProfileResult> {
   const client = getDbClient();
   const owner = activeOwnerScopeKey();
   if (isAppSessionBoundaryPending()) throw new Error('Account is changing');

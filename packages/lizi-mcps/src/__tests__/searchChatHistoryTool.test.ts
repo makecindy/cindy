@@ -1,8 +1,3 @@
-/**
- * search_chat_history 工具单测 —— schema 校验 + payload 整形(host 回调 mock 掉)。
- * 验证工具层契约: 默认值、ISO 转换、omit-when-null、向量诊断字段、游标往返、错误码映射。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -28,7 +23,6 @@ function makeResult(over: Partial<SearchChatHistoryResult> = {}): SearchChatHist
   };
 }
 
-/** 构造 registry + mock deps; 返回 registry 和被捕获的 searchChatHistory mock。 */
 function setup(result: SearchChatHistoryResult | { ok: false; errorCode: string; message: string }) {
   const searchChatHistory = vi.fn(async (_args: SearchChatHistoryArgs) => {
     if ('ok' in result && result.ok === false) return result as never;
@@ -54,8 +48,6 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('search_chat_history tool', () => {
-  // 测试价值：经 MCP registry 调用真实 search_chat_history；命中上下文里只含一种图片地址时也要给提示，
-  // 两种地址分开断言，删掉任一种识别都会失败。最小失败输入：上下文只含一个图片地址。tier：unit。
   it.each([
     ['cindy-media', 'cindy-media://blobs/' + 'b'.repeat(64) + '.jpg'],
     ['xdt-image', 'xdt-image://s1/legacy-cache.jpg'],
@@ -93,7 +85,7 @@ describe('search_chat_history tool', () => {
     await registry.call('search_chat_history', { query: '  登录报错  ' });
     expect(searchChatHistory).toHaveBeenCalledTimes(1);
     const args = searchChatHistory.mock.calls[0][0];
-    expect(args.query).toBe('登录报错'); // trim
+    expect(args.query).toBe('登录报错');
     expect(args.roles).toEqual(['user', 'assistant', 'ask_user', 'plan_review']);
     expect(args.contextRadius).toBe(2);
     expect(args.limit).toBe(10);
@@ -103,7 +95,6 @@ describe('search_chat_history tool', () => {
   });
 
   it('unwraps XML-style {item:[...]} folded session_ids and roles arrays', async () => {
-    // glm 兼容层把数组参数序列化成 <item> 重复标签(同 #6369/images 病),不得报 INVALID_ARGS。
     const { registry, searchChatHistory } = setup(makeResult());
     const res = await registry.call('search_chat_history', {
       query: '登录报错',
@@ -125,7 +116,6 @@ describe('search_chat_history tool', () => {
 
   it('日历上不存在的日期 → INVALID_ARGS, 不静默滚到下个月; 合法闰日照常查询', async () => {
     const { registry, searchChatHistory } = setup(makeResult());
-    // new Date('2024-02-30') 会被归一化成 2024-03-01, 查询范围静默偏移。
     for (const from of ['2024-02-30', ' 2024-02-30']) {
       const res = await registry.call('search_chat_history', { query: 'x', from });
       expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
@@ -147,9 +137,9 @@ describe('search_chat_history tool', () => {
           sessionId: 's1',
           role: 'assistant',
           createdAt: ts,
-          snippet: null, // 纯向量命中 → 应被 omit
+          snippet: null,
           score: 0.5,
-          ftsRank: null, // omit
+          ftsRank: null,
           vectorRank: 1,
           vectorDistance: 0.12,
           context: [
@@ -158,10 +148,10 @@ describe('search_chat_history tool', () => {
               sessionId: 's1',
               role: 'user',
               content: { text: 'hi' },
-              toolUseId: null, // omit
-              agentMeta: null, // omit
+              toolUseId: null,
+              agentMeta: null,
               createdAt: ts - 1000,
-              rewindAt: null, // omit
+              rewindAt: null,
               isHit: false,
             },
             {
@@ -188,13 +178,12 @@ describe('search_chat_history tool', () => {
     expect(out.ok).toBe(true);
     const hit = out.hits[0];
     expect(hit.createdAt).toBe('2026-05-01T08:00:00.000Z');
-    expect('snippet' in hit).toBe(false); // null → omit
-    expect('ftsRank' in hit).toBe(false); // null → omit
+    expect('snippet' in hit).toBe(false);
+    expect('ftsRank' in hit).toBe(false);
     expect(hit.vectorRank).toBe(1);
     expect(hit.vectorDistance).toBe(0.12);
     expect(hit.score).toBe(0.5);
 
-    // context[0]: 技术字段全 null → 全 omit, 只剩核心字段
     const c0 = hit.context[0];
     expect(c0).toEqual({
       id: 'm0',
@@ -204,7 +193,6 @@ describe('search_chat_history tool', () => {
       createdAt: '2026-05-01T07:59:59.000Z',
       isHit: false,
     });
-    // context[1]: 命中本身, 带 toolUseId / agentMeta
     const c1 = hit.context[1];
     expect(c1.isHit).toBe(true);
     expect(c1.toolUseId).toBe('tool-123');
@@ -212,7 +200,7 @@ describe('search_chat_history tool', () => {
 
     expect(out.sessions).toEqual({ s1: { workingDir: '/repo', agentKind: 'cc', title: 'T' } });
     expect(out.vector_used).toBe(true);
-    expect('vector_skip_reason' in out).toBe(false); // null → omit
+    expect('vector_skip_reason' in out).toBe(false);
     expect(out.pool_size).toBe(1);
     expect(out.pool_capped).toBe(false);
     expect(out.nextCursor).toBeNull();
@@ -287,8 +275,6 @@ describe('search_chat_history cloud companion rooms', () => {
     expect(payload.cloud_failed).toEqual([{ teammateId: 'bot_b', teammateName: 'Vela', code: 'TIMEOUT' }]);
   });
 
-  // 测试价值：经 MCP registry 调用真实 search_chat_history；图片地址只出现在其他电脑伙伴的 cloud_hits 里、
-  // 本机没有命中时，也要给 image_view_hint（Codex 审阅指出）。最小失败输入：一条云端伙伴消息只含图片地址。tier：unit。
   it('adds the image viewing hint when only a cloud companion hit has a managed image', async () => {
     const hits = [{ ...room, text: 'see cindy-media://blobs/' + 'c'.repeat(64) + '.png' }];
     const { payload } = await call({}, { session: 's1', hits });
@@ -315,7 +301,6 @@ describe('search_chat_history cloud companion rooms', () => {
     expect(payload.cloud_incomplete).toBe(true);
     expect(payload.cloud_continue_to).toBe(new Date(8_000).toISOString());
 
-    // The parts of one long message share a time, and continuing by time would skip the rest of them.
     parts = [long('p1', 9_000), long('p2', 9_000), long('p3', 9_000), long('later', 8_000)];
     const split = JSON.parse(((await registry.call('search_chat_history', { query: 'brew' })).content[0] as { text: string }).text);
     expect(split.cloud_hits.map((hit: { messageId: string }) => hit.messageId)).toEqual(['p1', 'p2', 'p3']);

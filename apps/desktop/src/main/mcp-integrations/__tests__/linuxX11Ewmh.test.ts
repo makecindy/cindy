@@ -10,11 +10,6 @@ import {
   parseLinuxX11EwmhSnapshot,
 } from '../linuxX11Ewmh';
 
-// 依据：B12 要求为 Linux X11 补齐 Computer Use 的 EWMH (_NET_CLIENT_LIST + /proc) 回退，
-// 仅限本地 X11（拒绝 Wayland/XWayland 与远程 TCP DISPLAY），且外部解释器固定绝对路径 /usr/bin/python3。
-// 覆盖缺口：此前仅有 Win32 回退，无 Linux X11 EWMH 实现与单测。
-// 最小失败输入：Wayland/远程 DISPLAY 校验、EWMH JSON 解析与缺省字段过滤。
-// tier: unit。
 describe('Linux X11 EWMH fallback helpers', () => {
   it('pins python3 to a fixed absolute system path', () => {
     expect(LINUX_X11_EWMH_PYTHON_PATH).toBe('/usr/bin/python3');
@@ -59,7 +54,6 @@ describe('Linux X11 EWMH fallback helpers', () => {
             IsIconic: false,
             IsOnScreen: true,
           },
-          // Invalid PID must be dropped cleanly.
           {
             WindowId: 99,
             ProcessId: 0,
@@ -105,11 +99,6 @@ describe('Linux X11 EWMH fallback helpers', () => {
     expect(() => parseLinuxX11EwmhSnapshot('{bad json')).toThrow();
   });
 
-  // Review (#14382): _NET_CLIENT_LIST_STACKING is bottom-to-top; capping at 256
-  // must retain the topmost windows and mark truncation, and WM_NAME must decode
-  // according to actual X11 property type (UTF8_STRING / STRING Latin-1 / COMPOUND_TEXT).
-  // Minimal failing input: Truncated=true payload + 300-window stacking slice + b"Caf\xe9".
-  // Tier: unit.
   it('propagates window truncation metadata from the EWMH snapshot payload', () => {
     const truncated = parseLinuxX11EwmhSnapshot(
       JSON.stringify({
@@ -167,11 +156,6 @@ print("py-ewmh-checks: ok")
     expect(out).toContain('py-ewmh-checks: ok');
   });
 
-  // 依据：评审 #14382 (PRRT_kwDOTgdRUs696mcS) 指出大量中文/emoji 标题跨越 stdout 分块时，
-  // ensure_ascii=False 会让调用方按块 toString('utf8') 把多字节字符切坏成 U+FFFD。
-  // 覆盖缺口：此前单测仅测单个短标题，未验证 Python 实际 JSON 输出为纯 ASCII 及跨分块解码无损。
-  // 最小失败输入：80 个 512 字符中文/emoji 标题，按 17 字节分块逐块 toString('utf8') 后解析。
-  // tier: unit。
   it('emits ASCII-escaped JSON from the Python EWMH entrypoint so chunked UTF-8 reads never corrupt CJK or emoji titles', () => {
     let hasPython = false;
     try {
@@ -215,13 +199,9 @@ ns["main"]([])
     const rawBuf = execFileSync(LINUX_X11_EWMH_PYTHON_PATH, ['-I', '-B', '-c', runner], {
       timeout: 5_000,
     });
-    // Every byte must be pure 7-bit ASCII so arbitrary chunk splits cannot bisect multi-byte UTF-8.
-    // Scan the whole buffer and assert once: the escaped payload is ~300 KB, and one matcher call
-    // per byte made this test exceed its 5s budget on loaded Linux CI runners.
     const firstNonAscii = rawBuf.findIndex((byte) => byte >= 0x80);
     expect(firstNonAscii).toBe(-1);
 
-    // Reproduce computer.ts runProcess per-chunk toString('utf8') across odd 17-byte boundaries.
     let reassembled = '';
     for (let offset = 0; offset < rawBuf.length; offset += 17) {
       reassembled += rawBuf.subarray(offset, offset + 17).toString('utf8');
@@ -235,11 +215,6 @@ ns["main"]([])
     }
   });
 
-  // 依据：评审 #14382 (PRRT_kwDOTgdRUs696mcW) 指出 X11 转发的远端窗口带有远端机器的 _NET_WM_PID，
-  // 未核对 WM_CLIENT_MACHINE 直接读本机 /proc/<pid> 会把无关本机进程错配到远端窗口。
-  // 覆盖缺口：此前无 WM_CLIENT_MACHINE 本机主机核对与远端窗口去 PID 关联测试。
-  // 最小失败输入：WM_CLIENT_MACHINE="remote-server" 且 _NET_WM_PID 与本机进程 PID 4200 重合。
-  // tier: unit。
   it('verifies WM_CLIENT_MACHINE against local hostnames and never associates remote X11 windows with local PIDs', () => {
     const snapshot = parseLinuxX11EwmhSnapshot(
       JSON.stringify({
@@ -270,7 +245,6 @@ ns["main"]([])
           },
           {
             WindowId: 0x202,
-            // Even if a stale/foreign PID number appears alongside RemoteClient=true, parser must never bind local PID/process.
             ProcessId: 4200,
             ClientMachine: 'remote-buildbox',
             RemoteClient: true,

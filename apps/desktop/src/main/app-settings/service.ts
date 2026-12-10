@@ -11,21 +11,13 @@ export interface AppSettingsSection {
   reset?(guard?: AppSettingsWriteGuard): unknown | Promise<unknown>;
 }
 
-/**
- * A save based on an earlier read. The section checks it where the value is persisted, with no
- * wait before its first write, so a save that another window or controller has overtaken fails
- * instead of overwriting the newer value.
- */
 export interface AppSettingsWriteGuard {
-  /** Throws if the setting changed since that read. */
   assertUnchanged(): void;
-  /** The values that read returned, for a section the app window persists and compares itself. */
   readonly expected?: Readonly<Record<string, unknown>>;
 }
 
 const isNotApplied = (result: unknown): boolean => !!result && typeof result === 'object' && 'ok' in result && result.ok === false;
 
-/** Explicit setting sections, not arbitrary IPC or file access. Adapters own side effects. */
 export function createAppSettingsService(sections: readonly AppSettingsSection[]) {
   const byId = new Map(sections.map(section => [section.id, section]));
   if (byId.size !== sections.length) throw new Error('Duplicate settings section');
@@ -56,7 +48,6 @@ export function createAppSettingsService(sections: readonly AppSettingsSection[]
       await assertCurrent();
       result = await section.reset(write.guard);
     }
-    // Later checks and the read below can still fail; the caller learns the value was saved.
     if ((input.operation === 'update' || input.operation === 'reset') && !isNotApplied(result)) write.onPersisted?.();
     await assertCurrent();
     if (isNotApplied(result)) {

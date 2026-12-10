@@ -1,19 +1,3 @@
-/**
- * deviceLinkControllerScenarios.test.ts —— device-link「控制端镜像」端到端集成(Tier 1)。
- * ---------------------------------------------------------------------------
- * 把过去要两台真机手测的**控制端那一半**变成 CI 可跑:用**真实** makerChatStore +
- * remoteProjectsStore + makerTransport + initGlobalListeners,只在唯一外部缝
- * `window.electronAPI.deviceLink.{invoke,onRemotePush}` 注入一个**忠实的 FakeHost**
- * (被控端单一真相源的内存替身)。覆盖一条连贯的镜像回路:
- *   1. 打开远程会话 → 经隧道拉被控端历史(控制端本机无该 row)。
- *   2. 被控端实时 push(messages:created)→ 控制端就地追加(同本机 reducer)。
- *   3. push 丢失(fire-and-forget)→ 控制端缺这条 → reconcile 重拉权威页 → heal 补回、去重、保序。
- *   4. 被控端改设置(sessions:patched push)→ 控制端镜像(remoteProjectsStore)就地收敛,不乐观预测。
- *   5. 经隧道 maker:create-session 建会话 → 拿回 sessionId、出现在该设备会话列表。
- *
- * 与既有聚焦单测的关系:reconcileRemoteMessages / remoteHistoryOriginReconcile 锁单点行为,
- * 本套锁「多步骤交织」的整体回路(live push 与丢帧 heal 同时发生时仍正确)。node 环境、不引 RTL。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Message, Session } from '@/lib/ccAgent.types';
@@ -29,7 +13,6 @@ vi.mock('@/lib/messageService', () => ({
   updateContent: vi.fn(async () => ({}) as unknown),
 }));
 vi.mock('@/lib/sessionService', () => ({
-  // 远程会话:控制端本机 DB 没有该 row → 本地 get 抛 NOT_FOUND(线上同款);远程走隧道。
   get: vi.fn(async () => {
     throw new Error('[NOT_FOUND] Session 不存在');
   }),
@@ -59,8 +42,6 @@ import { getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { readCachedMessages, clearCachedMessages } from '@/features/device-link/mirrorCacheClient';
 import { clearSystemSessionAttention, setRemoteReceiptDisplayReady } from '@/lib/sessionAttentionStore';
-
-// ─── 忠实的被控端内存替身(单一真相源)───────────────────────────────────────────
 
 const TEST_OWNER_STAMP = { dataOwnerId: 'test-owner', ownerGeneration: 0 } as const;
 type RemotePush = {
@@ -135,7 +116,7 @@ function makeFakeHost(deviceId: string, deviceName: string) {
       case 'maker:input:get-projection':
         return emptyProjection(args[0] as string);
       default:
-        return null; // set-* 等:ok/no-op
+        return null;
     }
   });
 
@@ -145,7 +126,6 @@ function makeFakeHost(deviceId: string, deviceName: string) {
     enableHistoryView: (streaming = false) => { historyViewEnabled = true; historyViewStreaming = streaming; },
     disableHistoryView: () => { historyViewEnabled = false; },
     invoke,
-    /** 注册控制端 onRemotePush 回调(被控端经此向控制端转发广播)。 */
     registerPush(cb: (p: RemotePush) => void): () => void {
       pushCb = (push) => cb({ ...push, ownerStamp: push.ownerStamp ?? TEST_OWNER_STAMP });
       return () => {
@@ -159,7 +139,6 @@ function makeFakeHost(deviceId: string, deviceName: string) {
       sessionsMeta.set(sid, m);
       messages.set(sid, [...history]);
     },
-    /** 被控端产生一条消息;lossy=true 模拟 push 丢帧(只落库、不转发)。 */
     hostMessage(sid: string, msg: Message, opts?: { lossy?: boolean }): void {
       const arr = messages.get(sid) ?? [];
       arr.push(msg);
@@ -170,17 +149,14 @@ function makeFakeHost(deviceId: string, deviceName: string) {
       messages.set(sid, (messages.get(sid) ?? []).filter((row) => !clientIds.includes(row.clientId)));
       pushCb?.({ deviceId, channel: 'local-db:messages:deleted', payload: { sessionId: sid, clientIds } });
     },
-    /** 被控端改某会话设置 → 广播 sessions:patched(控制端镜像收敛)。 */
     hostPatch(sid: string, patch: Record<string, unknown>): void {
       sessionsMeta.set(sid, { ...(sessionsMeta.get(sid) ?? {}), ...patch });
       pushCb?.({ deviceId, channel: 'local-db:sessions:patched', payload: { sessionId: sid, patch } });
     },
-    /** 被控端 turn 结束落库累计 cost → usage:session-spend-changed(sessionSpendBroadcaster tap)。 */
     hostSessionSpend(sid: string, totalCostUsd: number): void {
       sessionsMeta.set(sid, { ...(sessionsMeta.get(sid) ?? {}), totalCostUsd });
       pushCb?.({ deviceId, channel: 'usage:session-spend-changed', payload: { sessionId: sid, totalCostUsd } });
     },
-    /** 被控端 turn 结束落库累计 token → usage:session-tokens-changed。 */
     hostSessionTokens(sid: string, totalTokens: number): void {
       sessionsMeta.set(sid, { ...(sessionsMeta.get(sid) ?? {}), totalTokenUsage: totalTokens });
       pushCb?.({ deviceId, channel: 'usage:session-tokens-changed', payload: { sessionId: sid, totalTokens } });
@@ -266,7 +242,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       clearSystemSessionAttention(s);
       setRemoteReceiptDisplayReady(s, scenario !== 'hidden');
       const sync = makerChatStore.reconcileRemoteMessages(s, { force: scenario === 'force' });
-      // Attach immediately: interaction errors may arrive before the page does.
       const settled = sync.catch(() => false);
       await flush();
       expect(receipts()).toHaveLength(0);
@@ -380,10 +355,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     }
   });
 
-  // A durable push both invalidates the view (page read at +500 ms) and arms the
-  // lost-push repair (+1.5 s). The repair must only read when nothing read the
-  // latest page after the push: a running turn used to cost two page reads plus an
-  // interaction snapshot per notice on the host.
   it.each(['covered', 'uncovered'])('reads the latest page once per durable push (%s)', async (scenario) => {
     vi.useFakeTimers();
     const s = sid();
@@ -398,14 +369,11 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       expect(getRemoteHistoryView(s)!.getSnapshot().ready).toBe(true);
       const reads = () => host.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view').length;
       const interactions = () => host.invoke.mock.calls.filter(([, channel]) => channel === 'maker:get-pending-interactions').length;
-      // The initial read and the push must not share a millisecond: only a read
-      // issued strictly after the push counts as covering it.
       await vi.advanceTimersByTimeAsync(10);
       const readsBefore = reads();
       const interactionsBefore = interactions();
       const next = dbMessage(s, 'next', 'next answer', '2026-06-15T00:00:01Z');
       if (scenario === 'covered') {
-        // messages:created invalidates the view; that read covers the repair.
         host.hostMessage(s, next);
         await vi.advanceTimersByTimeAsync(600);
         expect(reads()).toBe(readsBefore + 1);
@@ -413,8 +381,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
         expect(reads()).toBe(readsBefore + 1);
         expect(interactions()).toBe(interactionsBefore);
       } else {
-        // The created push was lost; a later sealed text event is durable but does
-        // not invalidate the view, so the repair is the only read of the row.
         host.hostMessage(s, next, { lossy: true });
         host.push('maker:event', { sessionId: s, persistId: 'client-next',
           event: { type: 'text', source: 'claude-code', data: { text: 'next answer', isFinal: true } } });
@@ -433,8 +399,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     }
   });
 
-  // A read that began after the push but failed, or that began before a later push
-  // in the same repair window, certifies nothing: the repair must still read.
   it.each(['read-failed', 'later-push'])('repairs when the covering read cannot certify the push (%s)', async (scenario) => {
     vi.useFakeTimers();
     const s = sid();
@@ -460,12 +424,10 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
         });
         host.hostMessage(s, next);
         await vi.advanceTimersByTimeAsync(600);
-        expect(reads()).toBe(readsBefore + 1); // the invalidation read, which failed
+        expect(reads()).toBe(readsBefore + 1);
         await vi.advanceTimersByTimeAsync(2_000);
-        expect(reads()).toBe(readsBefore + 2); // the repair read must still happen
+        expect(reads()).toBe(readsBefore + 2);
       } else {
-        // Created push (and its 500 ms read) first; a second durable push whose
-        // created frame was lost arrives afterwards inside the same repair window.
         host.hostMessage(s, dbMessage(s, 'early', 'early answer', '2026-06-15T00:00:00.500Z'));
         await vi.advanceTimersByTimeAsync(600);
         expect(reads()).toBe(readsBefore + 1);
@@ -622,8 +584,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     };
     host.push('maker:input:projection', { ...emptyProjection(s), pendingQueue: [queued] });
     expect(makerChatStore.getSnapshot(s).pendingQueue).toHaveLength(1);
-    // The queue may be cancelled or its DB push may be lost. Neither proves a
-    // local send; only authoritative history may introduce the scheduled row.
     const origin = { kind: 'scheduler' as const, scheduleId: 'schedule', scheduleName: 'PR check', runId: 'run' };
     if (persisted) host.hostMessage(s, {
       ...dbMessage(s, 'scheduled-db', 'Check the PR', '2026-09-17T00:00:00Z', 'user'),
@@ -688,7 +648,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     makerChatStore.ensureInitialMessages(s);
     await flush();
     host.hostMessage(s, dbMessage(s, 'missed', 'new history', '2026-09-08T00:00:01Z'), { lossy: true });
-    // Invalid text must not throw or prevent the independent history repair.
     host.push('maker:session-sync', { sessionId: s, event: { type: 'text' }, resyncRequired: true });
     host.push('maker:session-sync', { sessionId: s, resyncRequired: true });
     resolveFirst([old]);
@@ -722,8 +681,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       }));
       return original(...args);
     });
-    // Both the final text event and persistence push were lost. A sealed Host
-    // block has no in-flight snapshot; history alone must repair the same row.
     if (inactive === true) makerChatStore.leaveView(s);
     host.push('maker:session-sync', { sessionId: s, resyncRequired: true });
     if (inactive) {
@@ -776,8 +733,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     await vi.waitFor(() => {
       expect(current()).toMatchObject({ content: 'current thought', isStreaming: true, thinkingStartedAt: startedAt });
     });
-    // Child-agent thinking stays inline in the real Host projection. Its
-    // getSessionThinkingSnapshots() row is synthetic, with no terminal marker.
     const liveSnapshot: Message = {
       ...dbMessage(s, 'history-live:live-thought', '', new Date(startedAt).toISOString(), 'thinking'),
       clientId: 'live-thought', agentMeta: { parentUuid: 'toolu_worker' },
@@ -796,7 +751,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     });
     expect(makerChatStore.getSnapshot(s).messages.filter(row => row.clientId === 'live-thought')).toHaveLength(1);
 
-    // A lost final event is still healed once the Host returns a durable row.
     host.seedSession(s, {}, [user, { ...liveSnapshot, id: 'stored-thought',
       content: { kind: 'thinking', text: 'completed thought', durationMs: 2000, finishedAt: startedAt + 2000 } }]);
     await makerChatStore.reconcileRemoteMessages(s, { force: true });
@@ -825,8 +779,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     const durable = { ...dbMessage(s, 'thought', '', new Date(startedAt).toISOString(), 'thinking'),
       content: { kind: 'thinking', text: 'sealed thought', durationMs: 2000, finishedAt: startedAt + 2000 } };
     host.seedSession(s, {}, [user, durable, dbMessage(s, 'current', '# Current answer\nold text', '2026-09-08T00:00:04Z')]);
-    // The live current block is valid even if the same history page contains
-    // an older copy. No terminal event/persistence echo for the thought arrived.
     const snapshot = (resyncRequired: boolean) => host.push('maker:session-sync', {
       sessionId: s, persistId: 'client-current', resyncRequired,
       event: { type: 'text', data: { text: 'current live snapshot', isFullText: true, isFinal: false } },
@@ -1016,8 +968,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     host.hostMessage(s, durable);
     expect(makerChatStore.getSnapshot(s).streamingClientId).toBe('live');
     expect(makerChatStore.getSnapshot(s).messages.at(-1)?.isStreaming).toBe(false);
-    // The assembly pointer outlives persistence. It must not prevent repair of
-    // a later durable correction whose push was lost.
     host.seedSession(s, {}, [{ ...durable, content: 'corrected durable' }]);
     host.push('maker:session-sync', { sessionId: s, resyncRequired: true });
     await flush();
@@ -1064,7 +1014,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       } else {
         remoteProjectsStore.setDeviceSessions(other.deviceId, 'Mac B', [{ id: s } as Session]);
         await flush();
-        // B's page is independent of the unfinished A intent.
         expect(getRemoteHistoryView(s)?.getSnapshot().ready).toBe(true);
         remoteProjectsStore.removeDevice(other.deviceId);
         remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
@@ -1109,7 +1058,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       : scenario === 'intent' ? 'local-db:messages:view-intent' : 'local-db:messages:view';
     host.invoke.mockImplementation(async (device, channel, args) => {
       if (device === other.deviceId) return other.invoke(device, channel, args);
-      // Capture the old response before migration, including an old-Host failure.
       const value = await original(device, channel, args);
       if (pause && channel === channelToPause && (scenario !== 'intent' || (args[1] as unknown[]).length)) {
         pause = false;
@@ -1127,7 +1075,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       if (scenario !== 'initial') {
         const work = oldView.getSnapshot().items.find((item) => item.type === 'work')!;
         if (scenario === 'older') {
-          // Give the real pagination entry point an older cursor to request.
           host.seedSession(s, {}, Array.from({ length: 25 }, (_, index) =>
             dbMessage(s, `past-${index}`, `past ${index}`, new Date(Date.UTC(2026, 5, 14) + index * 1000).toISOString(), 'user')));
           await oldView.refresh();
@@ -1164,7 +1111,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       expect(newView.getSnapshot().error).toBeNull();
       expect(makerChatStore.getSnapshot(s).messages.map((row) => row.content)).toEqual(['new source']);
       const reads = host.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view').length;
-      // A retained old reference cannot issue more page/detail reads.
       await oldView.refresh();
       expect(host.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view')).toHaveLength(reads);
       if (scenario === 'intent') {
@@ -1226,7 +1172,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
         expect(getLatestMessageTodoState(makerChatStore.getSnapshot(s).messages).hasPlanEvent).toBe(true);
         expect(makerChatStore.getSnapshot(s).messages.every((row) => row.cacheHydrated)).toBe(true);
       }
-      // A push arriving during the cache handoff is not part of the stale cache.
       if (scenario === 'rewound') host.hostMessage(s, dbMessage(s, 'live', 'live output', '2026-06-15T00:00:02.000Z'));
       finishPage();
       await flush();
@@ -1241,7 +1186,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
         expect(state.historyLoaded).toBe(true);
         expect(state.messages.some((row) => row.cacheHydrated)).toBe(false);
         expect(getLatestMessageTodoState(state.messages).hasPlanEvent).toBe(false);
-        // Successful structured history now replaces the mirror snapshot instead of deleting it.
         expect(clearCachedMessages).not.toHaveBeenCalled();
         if (scenario === 'rewound') {
           expect(state.messages.map((row) => row.content)).toEqual(['current text', 'live output']);
@@ -1285,7 +1229,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
       host.invoke.mockImplementation(invoke);
       host.seedSession(s, {}, [dbMessage(s, 'new', 'new text', '2026-06-15T00:00:01.000Z')]);
-      // Re-prefetch must work even without a mounted view to reactivate it.
       makerChatStore.ensureInitialMessages(s);
       await vi.advanceTimersByTimeAsync(0);
       expect(makerChatStore.getSnapshot(s).messages.map((row) => row.content)).toEqual(['new text']);
@@ -1348,9 +1291,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       expect(JSON.stringify(plan.insertion)).toContain('Collect logs');
       expect(view.getSnapshot().hasMore).toBe(false);
       expect(view.getSnapshot().details.size).toBe(0);
-      // Resuming starts a new receipt sync. Reactivation already sent a page in
-      // the same synchronous step, after every earlier signal, so the sync joins
-      // it instead of queueing a second read of the same page.
       expect(host.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view')).toHaveLength(entry === 'resumed' ? 4 : 3);
       expect(host.invoke.mock.calls.some(([, channel]) => channel === 'local-db:messages:list' || channel === 'local-db:messages:work-details')).toBe(false);
     } finally {
@@ -1414,8 +1354,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       return invoke(device, channel, args);
     });
     const observed: boolean[] = [];
-    // MessageStream subscribes to this view while its parent reads the light
-    // store. Check both at the same notification, before any React scheduling.
     const unsubscribe = view.subscribe(() => {
       const loading = view.getSnapshot().loading && older;
       expect(makerChatStore.getSnapshot(s).isLoadingMore).toBe(loading);
@@ -1542,8 +1480,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
         await flush();
         expect(finish).toBeTypeOf('function');
       }
-      // The final text and terminal push were both lost. The same persistId is
-      // now sealed in the Host DB; the controller still has the streaming prefix.
       host.hostMessage(s, dbMessage(s, 'answer', 'authoritative sealed answer', '2026-06-15T00:00:04.000Z'), { lossy: true });
       const readsBeforeRecovery = host.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view').length;
       let forced: Promise<boolean> | undefined;
@@ -1730,9 +1666,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     await first;
     await flush();
 
-    // The duplicate force is coalesced into one in-flight read. A trailing
-    // refresh is allowed after it settles so a view replacement during the
-    // first read cannot leave the session on a stale snapshot.
     expect(pageCalls).toBe(2);
     expect(maxActivePages).toBe(1);
     getRemoteHistoryView(s)?.setActive(false);
@@ -1767,7 +1700,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       return value;
     });
     if (path === 'raw-fallback') {
-      // A failed visible detail requires fallback; folded historical work does not.
       const view = getRemoteHistoryView(s)!;
       await view.refresh();
       const group = view.getSnapshot().items.find((item) => item.type === 'work')!;
@@ -1797,36 +1729,30 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
 
   it('完整镜像回路:开会话见历史 → live push 追加 → 丢帧 reconcile heal → 设置变更镜像', async () => {
     const s = sid();
-    // 被控端已有 1 条历史 + 注册到远程项目(getSessionDeviceId 命中 → 传输层走隧道)。
     host.seedSession(s, { model: 'claude-sonnet-4-6' }, [dbMessage(s, 'h1', '历史', '2026-06-15T00:00:00.000Z')]);
     remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
 
-    // 1) 打开会话 → 经隧道拉到被控端历史(本机无该 row)。
     makerChatStore.ensureInitialMessages(s);
     await flush();
     await flush();
     expect(host.invoke).toHaveBeenCalledWith(DEVICE_ID, 'local-db:messages:list', expect.anything());
     expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-h1']);
 
-    // 2) 被控端实时 push 两条 → 控制端就地追加。
     host.hostMessage(s, dbMessage(s, 'a1', '你好', '2026-06-15T00:00:01.000Z'));
     host.hostMessage(s, dbMessage(s, 'a2', '在', '2026-06-15T00:00:02.000Z'));
     await flush();
     expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-h1', 'client-a1', 'client-a2']);
 
-    // 3) 第三条 push 丢失(断连窗口)→ 控制端缺这条。
     host.hostMessage(s, dbMessage(s, 'a3', '丢了的回复', '2026-06-15T00:00:03.000Z'), { lossy: true });
     await flush();
     expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-h1', 'client-a1', 'client-a2']);
 
-    // reconcile(重连 / turn 结束触发)→ 以被控端为准重拉 → 补回 a3、不重复 a1/a2、保序。
     makerChatStore.reconcileRemoteMessages(s);
     await flush();
     expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual([
       'client-h1', 'client-a1', 'client-a2', 'client-a3',
     ]);
 
-    // 4) 被控端改 model → sessions:patched push → 控制端镜像(remoteProjectsStore)收敛。
     host.hostPatch(s, { model: 'claude-opus-4-8' });
     await flush();
     const mirrored = remoteProjectsStore.getMergedRemoteSessions().find((x) => x.id === s);
@@ -1838,8 +1764,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     host.seedSession(s, {});
     remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
 
-    // 被控端 sessionSpendBroadcaster 落库后 tap 转发(裸 UPDATE 不发 sessions:patched,
-    // 控制端只有这条通道能看到累计值增长)。
     host.hostSessionSpend(s, 1.23);
     host.hostSessionTokens(s, 45_000);
     await flush();
@@ -1859,7 +1783,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     await flush();
     await flush();
 
-    // 被控端又产生 a2(push 到达),a3(push 丢失)。
     host.hostMessage(s, dbMessage(s, 'a2', '收到', '2026-06-15T00:00:02.000Z'));
     host.hostMessage(s, dbMessage(s, 'a3', '继续', '2026-06-15T00:00:03.000Z'), { lossy: true });
     await flush();
@@ -1877,23 +1800,19 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     const list = (await host.invoke(DEVICE_ID, 'local-db:sessions:list', [])) as Session[];
     expect(list.map((x) => x.id)).toContain(res.sessionId);
 
-    // 注册进控制端镜像后,传输层认其为远程会话(后续读写走隧道)。
     remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', list.map((x) => ({ id: x.id }) as Session));
     expect(remoteProjectsStore.getSessionDeviceId(res.sessionId!)).toBe(DEVICE_ID);
   });
 
   it('本机会话零回归:未注册 origin → 读写不经隧道', async () => {
     const s = sid();
-    makerChatStore.ensureInitialMessages(s); // 本机空库
+    makerChatStore.ensureInitialMessages(s);
     await flush();
     await flush();
     expect(host.invoke).not.toHaveBeenCalledWith(DEVICE_ID, 'local-db:messages:list', expect.anything());
     expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
   });
 
-  // Codex review(PR #6251)：控制端断线期间被控端又跑了一轮并失败(错误 B)，控制端漏收新一轮启动、
-  // B 的事件与落库信号，重连投影只带来 B 的文案。关闭时按已加载历史的尾部认领：尾部已是 B 的行才
-  // 标 B；尾部仍是 A(文案不同)则什么都不标，绝不把 A 当成 B 标掉。
   it.each([
     ['tail already holds B', true],
     ['tail still holds A', false],
@@ -1922,8 +1841,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     expect(makerChatStore.getSnapshot(s).error).toBeNull();
     expect(makerChatStore.getSnapshot(s).errorPersistId).toBeNull();
 
-    // 断线期间被控端跑了一轮并失败：B 已落库时控制端没收到推送；B 还没落库时被控端只有 A。
-    // 重连后打开任务重拉历史，再收到带 B 文案的投影。
     if (tailIsB) {
       host.hostMessage(s, errorRow('b', 'remote error B', '2026-10-16T00:00:02Z'), { lossy: true });
     }
@@ -1940,8 +1857,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     expect(dismissed).toEqual(tailIsB ? [[DEVICE_ID, 'local-db:messages:dismiss-error', [s, 'err-b']]] : []);
   });
 
-  // 人工 review(PR #6251)：同文案的 B 在被控端落库前就被关掉，兜底只能标尾部的 A；B 的落库
-  // 信号到达后经隧道读被控端历史，确认是同文案的 error 行再经隧道补标。
   it('dismisses a same-text remote error row through the tunnel once it persists after close', async () => {
     const s = sid();
     const errorRow = (id: string, ts: string): Message => ({
@@ -1976,8 +1891,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     expect(makerChatStore.getSnapshot(s).disposedErrorPersistId).toBe('err-b');
   });
 
-  // 离开远端会话后（leaveView 使 HistoryViewController 失活），后台持久推送不应继续触发
-  // 1.5s 修复对账去打远端 local-db:messages:view / get-pending-interactions；切回时由 enterView 统一追平。
   it('skips background repair RPCs on an inactive left HistoryView and reconciles on resume', async () => {
     vi.useFakeTimers();
     const s = sid();
@@ -2015,7 +1928,6 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     }
   });
 
-  // 从未打开过的远端后台会话仅因实时事件建了切片时，收到 resyncRequired 不应拉起 ensureInitialMessages / HistoryViewController。
   it('does not promote an unopened background remote session into ensureInitialMessages on session-sync resyncRequired', async () => {
     const s = sid();
     host.enableHistoryView();

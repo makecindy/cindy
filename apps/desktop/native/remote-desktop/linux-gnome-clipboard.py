@@ -68,8 +68,8 @@ def harden():
         return
     try:
         libc = ctypes.CDLL(None)
-        libc.prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE
-        libc.prctl(1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG
+        libc.prctl(4, 0, 0, 0, 0)
+        libc.prctl(1, signal.SIGTERM, 0, 0, 0)
     except Exception:
         pass
 
@@ -428,7 +428,6 @@ class GnomeClipboardSession:
             self.owned_formats = prev_formats
             self.owned_content = prev_content
             raise ClipboardError("DESKTOP_CLIPBOARD_WRITE_FAILED")
-        # Wait for Mutter to confirm session ownership and service eager clipboard manager reads.
         deadline = time.monotonic() + 0.5
         while time.monotonic() < deadline and not self.closed:
             self.backend.pump_events()
@@ -445,7 +444,6 @@ class GnomeClipboardSession:
             raise ClipboardError("DESKTOP_CLIPBOARD_WRITE_FAILED")
         if self.generation == before_generation:
             self.generation += 1
-        # Brief grace period for Mutter's clipboard manager to cache the offer.
         self.pump(0.03)
         self.assert_unlocked()
         if not self.session_is_owner:
@@ -471,7 +469,6 @@ class GnomeClipboardSession:
             return {"id": req_id, "error": "DESKTOP_CLIPBOARD_UNAVAILABLE"}
 
     def shutdown(self):
-        # Allow any in-flight clipboard-manager transfer to complete briefly before stopping.
         if self.active_writes and not self.closed:
             deadline = time.monotonic() + 0.3
             while self.active_writes and time.monotonic() < deadline and not self.closed:
@@ -539,7 +536,6 @@ class GioMutterBackend:
         return fds.get(index)
 
     def probe(self):
-        # Verify Mutter RemoteDesktop and GNOME ScreenSaver exist without starting a session.
         props = self._call(
             RD_NAME,
             RD_PATH,
@@ -689,7 +685,6 @@ def main():
     session = GnomeClipboardSession(backend)
     try:
         backend.start(session)
-        # Allow the initial SelectionOwnerChanged signal to populate owner_types.
         deadline = time.monotonic() + 0.15
         while time.monotonic() < deadline and not session.closed and session.owner_events == 0:
             session.pump(0.01)

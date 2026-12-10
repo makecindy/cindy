@@ -100,8 +100,6 @@ beforeEach(() => {
   disk.read.mockClear();
 });
 describe("bounded debug files readable from the app container", () => {
-  // Unit: a remote upload's start/end consent applies to records, not file
-  // creation time; the manual full export tests cannot expose leaked older lines.
   it("includes only complete records in the chosen range", async () => {
     const now = Date.now();
     const old = JSON.stringify({ at: now - 100_000, args: ["old"] });
@@ -114,9 +112,6 @@ describe("bounded debug files readable from the app container", () => {
     expect(ungzip(Buffer.concat(chunks), { to: "string" })).toBe(selected + "\n");
     expect(await compressMobileDebugRange(now - 60_000, now)).toBe(size);
   });
-  // Unit: window pruning must skip only a rotated file known to precede the
-  // cutoff; streamed gzip must retain UTF-8 records crossing chunk boundaries.
-  // The old whole-file reader did not bound synchronous work or skip files.
   it("skips earlier rotations and yields between 32 KiB reads without losing boundary records", async () => {
     const now = Date.now();
     const since = now - 60_000;
@@ -126,8 +121,6 @@ describe("bounded debug files readable from the app container", () => {
     const boundary = `${dir}/mobile-debug-${now - 120_000}-0.ndjson`;
     const latest = `${dir}/mobile-debug-${now - 30_000}-0.ndjson`;
     disk.files.set(excluded, JSON.stringify({ at: now - 170_000 }) + "\n");
-    // Non-ASCII characters and many records ensure at least one boundary cuts
-    // through a record, rather than coincidentally aligning with every newline.
     const line = JSON.stringify({ at: since, args: ["中文😀".repeat(200)] }) + "\n";
     const selected = line.repeat(40);
     disk.files.set(boundary, selected);

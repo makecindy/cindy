@@ -47,7 +47,6 @@ function heritageDisplay(skin: FoldDesktopSkin) {
     ? retroMacArtwork.displays[skin]
     : null;
 }
-/** Resizes artwork around one opening, so its edges keep their proportion. */
 function SlicedArtwork({
   source,
   opening,
@@ -67,8 +66,6 @@ function SlicedArtwork({
   const targetY = [0, target.y, target.y + target.height, size.height].map(
     PixelRatio.roundToNearestPixel,
   );
-  // Native image sampling can expose the backing between fractional slices.
-  // Overdraw one physical pixel toward the following tile; its image covers it.
   const overlap = 1 / PixelRatio.get();
   return (
     <>
@@ -109,8 +106,6 @@ function SlicedArtwork({
     </>
   );
 }
-// Only the middle of a widened trackpad stretches horizontally. The outer
-// tenths contain the rounded corners, recessed rim and feather into the case.
 const TRACKPAD_CENTER = { x: 0.1, y: 0, width: 0.8, height: 1 };
 function PointingControlArtwork({
   source,
@@ -149,9 +144,6 @@ const VIEWPORTS = {
   macii: { x: 0.072, y: 0.082, width: 0.856, height: 0.73 },
   powerbook: { x: 0.08, y: 0.11, width: 0.84, height: 0.765 },
   thinkpad: { x: 0.07, y: 0.107, width: 0.86, height: 0.805 },
-  // Measured inner glass edges in the 1536×1024 sources, including their
-  // antialiased transition. An inset inside the black glass leaves a second
-  // black frame in the case slices, outside the live desktop.
   classic: {
     x: 170 / 1536,
     y: 144 / 1024,
@@ -166,8 +158,6 @@ const VIEWPORTS = {
   },
   edge: { x: 67 / 1536, y: 68 / 1024, width: 1404 / 1536, height: 886 / 1024 },
 };
-// Source openings describe the artwork; target openings reserve less case area
-// without cropping away the original shell, badge or floppy slot.
 const EXPANDED_VIEWPORTS = {
   iceblue: { x: 0.085, y: 0.1, width: 0.83, height: 0.73 },
   classic: { x: 0.065, y: 0.08, width: 0.87, height: 0.76 },
@@ -184,19 +174,14 @@ function adjacentSkin(
   ];
 }
 
-// Keep the opening at the MacBook proportions tuned on Duo. Host displays with
-// different ratios are fitted inside it by the viewer, without moving the case.
 const MACBOOK_DISPLAY_ASPECT = 1.54;
 
-/** CRTs follow their glass opening; MacBook has a fixed, top-aligned opening. */
 export function retroDesktopViewport(
   region: LayoutRect,
   skin: RetroDesktopSkin = "classic",
   safeRegion: LayoutRect = region,
   aspectRatio?: number,
 ): LayoutRect {
-  // Video runs behind the system status area and floating controls. Applying
-  // safe insets here creates a black header above the desktop on Duo.
   if (skin === "macbook") {
     return {
       ...region,
@@ -242,7 +227,6 @@ export function retroDesktopViewport(
   };
 }
 
-/** A non-interactive case around the live desktop; it never replaces the viewer. */
 export function FoldDesktopBezel({
   region,
   skin = "classic",
@@ -276,8 +260,6 @@ export function FoldDesktopBezel({
             importantForAccessibility="no-hide-descendants"
             style={{
               position: "absolute",
-              // Draw above the lower case so the shadow can cross the fold
-              // seam without being cut off by the deck's opaque background.
               zIndex: 1,
               left: viewport.x,
               top: viewport.y + viewport.height,
@@ -315,7 +297,6 @@ export function FoldDesktopBezel({
         },
       ]}
     >
-      {/* Resize the original case around the very same opening used by the viewer. */}
       {viewport ? (
         <SlicedArtwork
           source={source}
@@ -335,7 +316,6 @@ export function FoldDesktopBezel({
   );
 }
 
-/** A dedicated swipe rail keeps skin navigation out of the remote pointer gesture. */
 export function FoldDesktopSkinSwitch({
   skin,
   onChange,
@@ -405,7 +385,6 @@ export function FoldDesktopSkinSwitch({
   );
 }
 
-/** Hardware keeps its historical material in either theme; its palmrest is a larger invisible input surface. */
 export function FoldDesktopDeck({
   keys,
   skin,
@@ -567,7 +546,6 @@ export function FoldDesktopDeck({
         }}
       >
         <RemoteKeySurface
-          // A new skin starts clean: locked modifiers must not carry across.
           key={skin}
           {...keys}
           testID="remoteDesktop.retroKeys"
@@ -582,7 +560,6 @@ export function FoldDesktopDeck({
           }
         />
       </View>
-      {/* Last, so a swipe on the rail stays clear of the keys below it. */}
       <View
         style={{
           position: "absolute",
@@ -598,7 +575,6 @@ export function FoldDesktopDeck({
   );
 }
 
-/** Sits where the G, H and B keys meet, as on the original keyboard. */
 function Trackpoint({ rects }: { rects: KeyRect[] }) {
   const g = rects.find((rect) => rect.id === "KeyG");
   if (!g) return null;
@@ -637,8 +613,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.control,
     backgroundColor: lightColors.surfaceListExpanded,
   },
-  // Native Image keeps its asset's intrinsic size unless both dimensions are
-  // explicit; absoluteFill alone does not constrain a bundled bitmap.
   artwork: { ...StyleSheet.absoluteFill, width: "100%", height: "100%" },
   legend: {
     fontFamily: monoFont,

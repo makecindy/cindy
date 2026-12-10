@@ -46,7 +46,6 @@ const notifySlotVisibility = (slot: SlotVisibility) => {
 const updateSlotVisibility = () => { for (const slot of observedSlots.values()) notifySlotVisibility(slot); };
 let stopRegionObservation: (() => void) | undefined;
 
-/** One browser observer per window; offscreen history does not hold native-state demand. */
 function observeSlotVisibility(element: Element, changed: (visible: boolean) => void): () => void {
   if (typeof IntersectionObserver === 'undefined') { changed(true); return () => {}; }
   if (!slotObserver) {
@@ -94,7 +93,6 @@ export const EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES: PluginUiMessageCandidates = {
   userMenu: NO_ENTRIES, assistantMenu: NO_ENTRIES,
 };
 
-/** One list owner reads the directory; dormant message rows do not consume Context. */
 export function usePluginUiMessageCandidates(sessionId?: string | null): PluginUiMessageCandidates {
   const directory = useContext(DirectoryContext);
   const messageBody = !!directory.get('message.body')?.length;
@@ -149,14 +147,12 @@ function compiledDirectory(ghosts: readonly InstalledGhost[]) {
   if (!value) { value = compileDirectory(ghosts); compiledDirectories.set(ghosts, value); }
   return value;
 }
-/** Read the existing owner projection; never subscribe once more at a placement. */
 export const readPluginUiEntries = (position: GhostHostUiPosition) => compiledDirectory(readInstalledGhostsSnapshot()).entries.get(position) ?? NO_ENTRIES;
 function windowCandidates(ghosts: readonly InstalledGhost[]) {
   const { entries, settings } = compiledDirectory(ghosts);
   return { settings, sidebarSections: entries.get('sidebar.section') ?? NO_ENTRIES,
     titlebarEntries: entries.get('window.titlebar') ?? NO_ENTRIES };
 }
-/** The existing panel owner feeds changes; the window root adds no subscription. */
 export function usePluginUiWindowCandidates() {
   const [candidates, setCandidates] = useState(() => windowCandidates(readInstalledGhostsSnapshot()));
   const current = useRef(candidates);
@@ -164,8 +160,6 @@ export function usePluginUiWindowCandidates() {
     const next = windowCandidates(ghosts), previous = current.current;
     if (previous.settings === next.settings && previous.sidebarSections === next.sidebarSections &&
         previous.titlebarEntries === next.titlebarEntries) return;
-    // Broadcasts deserialize the entire roster. Compare only actual window
-    // candidates, so an unrelated plugin cannot invalidate the routed shell.
     if (JSON.stringify(previous) === JSON.stringify(next)) return;
     current.current = next;
     setCandidates(next);
@@ -183,7 +177,6 @@ export function usePluginUiComposerCandidates(allowInline = false) {
     completion: directory.get('composer.completion') ?? NO_ENTRIES };
 }
 
-/** One window subscription, compiled only when the original installed projection changes. */
 export function PluginUiProvider({ children, host: hostNode, enabled = true }: { children: ReactNode; host?: ReactNode; enabled?: boolean }) {
   const ghosts = useInstalledGhosts(enabled);
   const directory = compiledDirectory(ghosts);
@@ -212,7 +205,6 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
 
-/** Mounted by the existing menu only while it is open; closed history rows have no consumers. */
 export function PluginUiMessageMenuItem({ entry, sessionId, clientId, disabled, className, onSelect }: {
   entry: PluginUiEntry; sessionId: string | null; clientId?: string; disabled?: boolean;
   className?: string; onSelect(): void;
@@ -257,7 +249,6 @@ export function PluginUiMenu({ sessionId, ghostId }: { sessionId?: string | null
     </DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>;
 }
 
-/** Only an open menu with actual candidates mounts this live directory consumer. */
 export function PluginUiSessionMenuItems({ sessionId, disabled, className }: { sessionId: string; disabled: boolean; className?: string }) {
   const entries = useEntries('session.menu', { sessionId });
   const { t } = useTranslation();
@@ -299,7 +290,6 @@ function ComposerHeaderLabel({ title, icon }: { title: string; icon?: string }) 
   return icon ? <Icon size={14} aria-hidden="true" /> : <span className="min-w-0 truncate">{title}</span>;
 }
 
-/** The two native positions share one action owner, scoped to this editor. */
 export function PluginUiComposerActionScope({ sessionId, editor, disabled, children }: {
   sessionId: string | null; editor: Editor | null; disabled: boolean; children: ReactNode;
 }) {
@@ -465,7 +455,6 @@ function WorkdirPopoverPage({ entry, sessionId, path, close }: {
     sessionId={sessionId} composerPlacement={JSON.stringify([id])} input={input} context={context} onUnavailable={close} /></Suspense>;
 }
 
-/** Keep the native directory action as the only click target until a plugin contributes. */
 export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirectory }: {
   sessionId: string; path: string; children: ReactNode; onOpenDirectory(): void;
 }) {
@@ -579,7 +568,6 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;
 }
 
-/** No candidate means no View, effect, IPC, SQL or plugin callback. */
 export function PluginUiSlot({ position, toolbarGroup, ...target }: Target & {
   position: GhostHostUiPosition; toolbarGroup?: 'inline' | 'legacy';
 }) {
@@ -654,7 +642,6 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
       const hidden = new Set(keys);
       const hiddenWidths = widths.filter(item => hidden.has(item.key));
       const contentWidth = hiddenWidths.reduce((sum, item) => sum + item.width, 0) + Math.max(0, keys.length - 1) * gap;
-      // Content-sized shelf; only wrap once its bounded width is exhausted.
       const width = keys.length ? Math.min(HEADER_OVERFLOW_MAX_WIDTH, bounds.width, Math.ceil(contentWidth + 10)) : 0;
       const triggerLeft = lane.right - used;
       const offset = keys.length ? Math.max(bounds.left, Math.min(triggerLeft, bounds.right - width)) - triggerLeft : 0;
@@ -722,7 +709,6 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
   const hasInline = entries.some(entry => entry.inlineComposerAction);
   useEffect(() => {
     const element = root.current;
-    // Observe the original message row, whose size is independent of a plugin hiding its control.
     if (element) return observeSlotVisibility(
       element.closest(hasInline ? '[data-chat-input-root]' : '[data-message-client-id]') ?? element.parentElement ?? element, setActive);
   }, [hasInline]);
@@ -759,7 +745,7 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: Plugi
     try {
       if (next) localStorage.setItem(storageKey, 'true');
       else localStorage.removeItem(storageKey);
-    } catch { /* Keep the section interactive when storage is unavailable. */ }
+    } catch { }
   }
   const [visible, setVisible] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -774,7 +760,6 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: Plugi
   const title = state?.title ?? entry.contribution.title;
   if (state?.visible === false) return null;
   return <div ref={root} className="min-w-0">
-    {/* Ordinary action hover frame: DESIGN §5 Step 2 pill; the chevron is an intrinsic icon. */}
     <button type="button" aria-expanded={expanded} disabled={!available || state?.disabled}
       onClick={toggleExpanded} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
       className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-sidebar-item-hover disabled:opacity-40">
@@ -788,14 +773,12 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: Plugi
   </div>;
 }
 
-/** One explicit selection owns the body; the original stays the default and fallback. */
 export function PluginUiBody({ children, position, ...target }: Target & { children: ReactNode; position: 'message.body' | 'tool.body' }) {
   const entries = useEntries(position, target);
   if (!entries.length || !target.sessionId) return <>{children}</>;
   return <PluginUiBodyChoice entries={entries} sessionId={target.sessionId} clientId={target.clientId} context={target.context}>{children}</PluginUiBodyChoice>;
 }
 
-/** Return the original element itself when the list has no candidate for this body. */
 export function renderPluginUiBody(options: (Target & { position: 'message.body' | 'tool.body' }) | undefined, children: ReactNode): ReactNode {
   return options ? <PluginUiBody {...options}>{children}</PluginUiBody> : children;
 }

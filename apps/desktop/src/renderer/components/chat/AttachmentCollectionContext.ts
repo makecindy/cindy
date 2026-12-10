@@ -3,7 +3,6 @@ import type { PreviewItem } from '@cindy/maker-shared/attachment-preview';
 import type { ImageLightbox } from './ImageLightbox';
 
 export type AttachmentCollectionItem = PreviewItem & {
-  /** Media URLs are already resolved by the opening surface; files retain host paths. */
   media?: boolean;
   image?: Partial<Pick<
     ComponentProps<typeof ImageLightbox>,

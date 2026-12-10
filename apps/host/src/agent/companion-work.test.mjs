@@ -21,8 +21,6 @@ function roomWork(api, props = {}) {
   });
 }
 
-// §3.2 unit through the owner-room dispatcher. A lost claim and a newer
-// queued message in the same room used to starve the old execution indefinitely.
 test('reads the original claim until expiry, then claims the same execution ahead of a newer one', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const first = row('first', '2026-04-01T00:00:01Z');
@@ -54,7 +52,7 @@ test('reads the original claim until expiry, then claims the same execution ahea
   await setImmediate();
   assert.ok(reads.length > 1, 'observe the original pending lease before continuing');
   assert.equal(writes.length, 1, 'later work cannot pass a running original lease');
-  first.status = 'queued'; // authority says its old lease can be acquired with a new epoch
+  first.status = 'queued';
   first.epoch++;
   t.mock.timers.tick(61_000);
   await setImmediate();
@@ -64,8 +62,6 @@ test('reads the original claim until expiry, then claims the same execution ahea
   assert.equal(first.status, 'succeeded');
 });
 
-// §3.2 unit through the same dispatcher. A blocked first file used to expire
-// the lease and any missing file used to reject the entire input.
 test('renews during slow attachment reads and delivers text with desktop attachment degradation', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const execution = row('files', '2026-04-01T00:00:01Z');
@@ -111,8 +107,6 @@ test('renews during slow attachment reads and delivers text with desktop attachm
   assert.equal(renewals.length, 6, 'one final lease check and none after terminal settlement');
 });
 
-// §3.2 unit (B2 review P3-4): a rejected source read carries a retry deadline
-// past the lease. It must leave the oldest execution queued instead of failing it.
 test('reclaims the same execution when a pre-delivery rate limit outlasts its lease', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000 });
   const first = row('limited', '2026-04-01T00:00:01Z');

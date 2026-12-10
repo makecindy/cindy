@@ -2,18 +2,9 @@ import UIKit
 import UserNotifications
 import UserNotificationsUI
 
-/// The expanded view of a question alert: the task, the whole question however
-/// long, and what each option means. The buttons under it are the system's own,
-/// set here when the alert is opened, so nothing has to be registered ahead of
-/// time; pressing one is forwarded to the app, which answers the computer in the
-/// background. Each option's row and its button carry the same number, so the
-/// explanation in the card and the button below read as one choice.
-/// iPhone and iPad only: Apple Watch does not run this extension and shows the
-/// alert's ordinary buttons.
 final class NotificationViewController: UIViewController, UNNotificationContentExtension {
   static let optionPrefix = "option:"
 
-  /// The app's neutral palette (apps/mobile/src/theme/tokens.ts): black and white, no accent.
   private enum Palette {
     static func pair(_ light: UInt32, _ dark: UInt32) -> UIColor {
       UIColor { traits in
@@ -29,7 +20,6 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     static let textTertiary = pair(0x686864, 0x999999)
   }
 
-  /// The app's text roles (mobile-design-guide §3), scaled with the system text size.
   private enum Role {
     case kicker, question, option, note
 
@@ -41,7 +31,6 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
       case .note: return UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .regular))
       }
     }
-    /// Line height at the current text size: the role's ratio, never tighter than the font's own.
     var lineHeight: CGFloat {
       let (size, height): (CGFloat, CGFloat)
       switch self {
@@ -73,7 +62,6 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     return label
   }
 
-  /// Text in its role's font, colour and line height.
   private static func set(_ text: String, on label: UILabel, as role: Role) {
     let font = role.font
     let height = role.lineHeight
@@ -83,7 +71,6 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     paragraph.lineBreakMode = label.numberOfLines == 1 ? .byTruncatingTail : .byWordWrapping
     label.attributedText = NSAttributedString(string: text, attributes: [
       .font: font, .foregroundColor: role.color, .paragraphStyle: paragraph,
-      // Centre the glyphs in the taller line instead of leaving all the extra space above.
       .baselineOffset: (height - font.lineHeight) / 4,
     ])
   }
@@ -98,8 +85,6 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     stack.setCustomSpacing(10, after: question)
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
-    // No bottom constraint: the system sizes this view from `preferredContentSize`, and a view
-    // that is momentarily too short must not squeeze the text.
     NSLayoutConstraint.activate([
       stack.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.inset.height),
       stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.inset.width),
@@ -112,14 +97,12 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     fitContent()
   }
 
-  /// Asks for exactly the height the text needs at the width the system gave.
   private func fitContent() {
     let width = view.bounds.width
     guard width > 0 else { return }
     let text = stack.systemLayoutSizeFitting(
       CGSize(width: width - 2 * Self.inset.width, height: UIView.layoutFittingCompressedSize.height),
       withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-    // The rows end on their own padding, so the bottom needs less than the top.
     let bottom = options.arrangedSubviews.isEmpty ? Self.inset.height : 4
     let height = ceil(text.height) + Self.inset.height + bottom
     if abs(preferredContentSize.height - height) > 0.5 || preferredContentSize.width != width {
@@ -134,13 +117,10 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     let details = action?["details"] as? [String] ?? []
     Self.set(content.title, on: task, as: .kicker)
     task.isHidden = content.title.isEmpty
-    // The alert text is shortened to fit a push and lists the options; the question travels beside it.
     let whole = (action?["question"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     Self.set(whole ?? Self.questionOnly(content.body, options: labels), on: question, as: .question)
 
     options.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    // The buttons below already name every option. The card repeats them only to say what they
-    // mean; with nothing to add, the question stands alone.
     if details.contains(where: { !$0.isEmpty }) {
       for (index, label) in labels.enumerated() {
         options.addArrangedSubview(Self.separator())
@@ -153,7 +133,6 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
       UNNotificationAction(identifier: Self.optionPrefix + String(index), title: label, options: [],
                            icon: UNNotificationActionIcon(systemImageName: "\(index + 1).circle"))
     }
-    // Keep the alert's own buttons ("Reply", "Open task", in the app's language) after the options.
     UNUserNotificationCenter.current().getNotificationCategories { [weak self] categories in
       let own = categories.first { $0.identifier == content.categoryIdentifier }?.actions ?? []
       DispatchQueue.main.async { self?.extensionContext?.notificationActions = answers + own.map(Self.withIcon) }
@@ -168,7 +147,6 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     completion(.dismissAndForwardAction)
   }
 
-  /// The alert body is the question followed by "1. …" lines; the card shows those as rows or buttons.
   private static func questionOnly(_ body: String, options: [String]) -> String {
     var lines = body.components(separatedBy: "\n")
     for (index, label) in options.enumerated().reversed() where lines.last == "\(index + 1). \(label)" {
@@ -216,7 +194,6 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
     }
     let row = UIStackView(arrangedSubviews: [badge, text])
     row.axis = .horizontal
-    // The symbol is drawn for the label's font, so sharing a baseline centres the number on the label.
     row.alignment = .firstBaseline
     row.spacing = 10
     row.isLayoutMarginsRelativeArrangement = true

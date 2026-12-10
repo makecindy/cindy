@@ -39,7 +39,6 @@ export function createPersistentImageCache(ports: Pick<ReturnType<typeof createI
             offset += bytesRead;
           }
           assertCurrent();
-          // A damaged cache is a miss, not an indefinitely broken image.
           if (
             bytes.length > maxBytes ||
             createHash('sha256').update(bytes).digest('hex') !== hit.hash
@@ -54,7 +53,6 @@ export function createPersistentImageCache(ports: Pick<ReturnType<typeof createI
         assertCurrent();
         const verified = sniffMediaMime(bytes, mimeType);
         if (!verified?.startsWith('image/')) return;
-        // Never attach bytes to a remote content hash that they do not actually match.
         if (
           expectedHash && createHash('sha256').update(bytes).digest('hex') !== expectedHash
         )

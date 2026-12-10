@@ -2,13 +2,10 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-// Exported from the desktop Live Activity's Palette and mascot renderer by
-// scripts/export-agent-activity-artwork.mjs. No independently drawn phone skin.
 private enum AgentActivityPalette {
   static let running = Color("agent-island-running")
   static let attention = Color("agent-island-attention")
   static let completed = Color("agent-island-completed")
-  // The system island is black in either appearance, as on macOS.
   static let islandText = Color.white
   static let islandSecondary = Color.white.opacity(0.62)
 }
@@ -30,8 +27,6 @@ private extension CindyAgentActivityAttributes.ContentState {
   }
 }
 
-/// Dark tints of the companion hue families; mirrors the desktop Live Activity's
-/// `companionHueColor` and `agentIslandCompanionHueColor` in the macOS island helper.
 private func companionHueColor(_ hue: String) -> Color {
   let rgb: (Double, Double, Double)
   switch hue {
@@ -48,7 +43,6 @@ private func companionHueColor(_ hue: String) -> Color {
   return Color(red: rgb.0 / 255, green: rgb.1 / 255, blue: rgb.2 / 255)
 }
 
-/// Companion avatar as the Mac island draws it: artwork, or its emoji / initial on the hue.
 private struct CompanionAvatarView: View {
   let companion: CindyAgentActivityAttributes.Companion
   let size: CGFloat
@@ -78,8 +72,6 @@ private struct CompanionAvatarView: View {
   }
 }
 
-/// Who the activity is about: the companion once its task needs the user or has
-/// replied (same rule as macOS), otherwise Cindy in the pose for the status.
 private struct AgentActivityMascot: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
@@ -89,7 +81,6 @@ private struct AgentActivityMascot: View {
     identity
       .frame(width: size, height: size)
       .overlay(alignment: .bottomTrailing) {
-        // An avatar has no pose, so it always carries the status dot.
         if showBadge || showsCompanion {
           Circle().fill(state.tint)
             .frame(width: max(5, size * 0.3), height: max(5, size * 0.3))
@@ -101,8 +92,6 @@ private struct AgentActivityMascot: View {
 
   @Environment(\.redactionReasons) private var redactionReasons
 
-  /// The avatar identifies the companion, so it follows the lock-screen privacy
-  /// setting like the privacy-sensitive title: when the system redacts, show Cindy.
   private var showsCompanion: Bool {
     state.companion != nil && state.status != "running" && !redactionReasons.contains(.privacy)
   }
@@ -117,7 +106,6 @@ private struct AgentActivityMascot: View {
   }
 }
 
-/// Same counts as the desktop Live Activity: waiting + unread results · running.
 private struct AgentActivityCounts: View {
   let state: CindyAgentActivityAttributes.ContentState
   let size: CGFloat
@@ -150,8 +138,6 @@ private struct AgentActivityCounts: View {
   }
 }
 
-/// Explain the left-hand total without changing the compact counts or APNs schema.
-/// Pending includes both questions and approvals; unread can include error results.
 private struct AgentActivityAttentionBreakdown: View {
   let state: CindyAgentActivityAttributes.ContentState
 
@@ -171,12 +157,6 @@ private struct AgentActivityAttentionBreakdown: View {
   }
 }
 
-// No view here reads `context.isStale`: the stale date is an internal deadline,
-// never a state the user sees. The service ends the activity when it passes,
-// and the app does when it is next opened and still cannot confirm the content.
-// Until then the activity keeps showing the last content it received.
-
-/// Lock Screen and banner presentation of the aggregate task.
 private struct AgentActivityBanner: View {
   let context: ActivityViewContext<CindyAgentActivityAttributes>
 
@@ -198,9 +178,6 @@ private struct AgentActivityBanner: View {
   }
 }
 
-/// The small family: Apple Watch's Smart Stack, and wherever else the system
-/// asks for it. Two lines only. The system supplies the background there, so
-/// text uses system styles rather than the phone palette.
 @available(iOS 18.0, *)
 private struct AgentActivityGlance: View {
   let context: ActivityViewContext<CindyAgentActivityAttributes>
@@ -234,8 +211,6 @@ private struct AgentActivityFamilyContent: View {
 
 @MainActor
 private enum AgentActivityPresentation {
-  // Fallback for a payload whose task URL does not parse: the installed app's
-  // own scheme (including CN/beta variants).
   private static var homeURL: URL? {
     guard let scheme = Bundle.main.object(forInfoDictionaryKey: "CindyURLScheme") as? String else { return nil }
     return URL(string: "\(scheme):///")
@@ -256,7 +231,6 @@ private enum AgentActivityPresentation {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    // Keep text inside the bottom region's rounded mask.
     .padding(.horizontal, 12)
     .padding(.bottom, 8)
     .contentShape(Rectangle())
@@ -296,21 +270,16 @@ private enum AgentActivityPresentation {
         AgentActivityMascot(state: context.state, size: 27, showBadge: true)
       }
       .keylineTint(context.state.tint)
-      // No URL or Link: let iOS foreground the app without changing its route.
     }
   }
 }
 
-/// iOS 17: Lock Screen, banner and Dynamic Island.
 struct CindyAgentActivityWidget: Widget {
   var body: some WidgetConfiguration {
     AgentActivityPresentation.configuration
   }
 }
 
-/// iOS 18+: the same activity, also offered in the small family so a paired
-/// Apple Watch shows the task title and status in its Smart Stack. The bundle
-/// registers exactly one of the two widgets.
 @available(iOS 18.0, *)
 struct CindyAgentActivityGlanceWidget: Widget {
   var body: some WidgetConfiguration {

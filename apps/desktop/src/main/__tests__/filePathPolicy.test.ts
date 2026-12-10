@@ -1,17 +1,3 @@
-/**
- * filePathPolicy.test.ts
- * ---------------------------------------------------------------------------
- * Directory-confinement policy for the auto-loaded xdt-file:// media protocol.
- * Pure functions — no Electron / real fs. Platform is injected so Windows path
- * semantics (backslashes, case-insensitivity, drive letters) are exercised on
- * a POSIX runner too (rule 15: macOS / Windows parity).
- *
- * Covers: sensitive-dir hit rejected, normal media path allowed, `..` collapse
- * into a sensitive dir rejected, prefix confusion (/data/foobar NOT inside
- * /data/foo) allowed, and macOS firmlink coverage (realpath'd /private/etc and
- * firmlinked home still match).
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -20,10 +6,6 @@ import {
   buildWin32SystemBlocklist,
   isPathAllowedAgainst,
 } from '../filePathPolicy';
-
-// ---------------------------------------------------------------------------
-// isPathAllowedAgainst — containment + prefix-boundary (platform injected)
-// ---------------------------------------------------------------------------
 
 describe('isPathAllowedAgainst — prefix boundary + `..` collapse', () => {
   const bl = ['/data/foo'];
@@ -42,7 +24,6 @@ describe('isPathAllowedAgainst — prefix boundary + `..` collapse', () => {
   it('collapses `..` before the check so escapes back into a blocked dir are caught', () => {
     expect(isPathAllowedAgainst('/data/foo/../foo/secret.svg', bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst('/data/bar/../foo/secret.svg', bl, 'linux')).toBe(false);
-    // `..` that lands OUTSIDE the blocked dir stays allowed.
     expect(isPathAllowedAgainst('/data/foo/../bar/ok.png', bl, 'linux')).toBe(true);
   });
 
@@ -55,19 +36,15 @@ describe('isPathAllowedAgainst — prefix boundary + `..` collapse', () => {
     const wbl = ['C:\\Windows'];
     expect(isPathAllowedAgainst('C:\\Windows\\System32\\a.png', wbl, 'win32')).toBe(false);
     expect(isPathAllowedAgainst('c:\\windows\\system32\\a.png', wbl, 'win32')).toBe(false);
-    // prefix confusion: C:\Windows123 is NOT inside C:\Windows
     expect(isPathAllowedAgainst('C:\\Windows123\\a.png', wbl, 'win32')).toBe(true);
     expect(isPathAllowedAgainst('D:\\photos\\a.png', wbl, 'win32')).toBe(true);
   });
 
   it('win32: extended-length / device-namespace prefixes cannot bypass the blocklist', () => {
     const wbl = ['C:\\Windows'];
-    // \\?\ (extended-length) and \\.\ (device namespace) must canonicalize to
-    // the same C:\Windows form — otherwise they slip straight past the entry.
     expect(isPathAllowedAgainst('\\\\?\\C:\\Windows\\System32\\a.svg', wbl, 'win32')).toBe(false);
     expect(isPathAllowedAgainst('\\\\.\\C:\\Windows\\System32\\a.svg', wbl, 'win32')).toBe(false);
     expect(isPathAllowedAgainst('\\\\?\\c:\\windows\\system32\\a.svg', wbl, 'win32')).toBe(false);
-    // innocuous extended-length path stays allowed
     expect(isPathAllowedAgainst('\\\\?\\D:\\photos\\a.svg', wbl, 'win32')).toBe(true);
   });
 
@@ -75,14 +52,9 @@ describe('isPathAllowedAgainst — prefix boundary + `..` collapse', () => {
     const wbl = ['\\\\server\\share'];
     expect(isPathAllowedAgainst('\\\\?\\UNC\\server\\share\\secret.svg', wbl, 'win32')).toBe(false);
     expect(isPathAllowedAgainst('\\\\server\\share\\secret.svg', wbl, 'win32')).toBe(false);
-    // a different share is not inside the blocked one
     expect(isPathAllowedAgainst('\\\\server\\other\\ok.svg', wbl, 'win32')).toBe(true);
   });
 });
-
-// ---------------------------------------------------------------------------
-// buildSystemPathBlocklist — unchanged legacy behavior
-// ---------------------------------------------------------------------------
 
 describe('buildSystemPathBlocklist', () => {
   it('posix: temp-safe (no bare /var — macOS temp is /var/folders)', () => {
@@ -95,7 +67,6 @@ describe('buildSystemPathBlocklist', () => {
     const list = buildWin32SystemBlocklist({});
     expect(list).toContain('C:\\Windows');
     expect(list).toContain('C:\\Program Files');
-    // de-dupes when ProgramFiles === ProgramFiles(x86) (32-bit Windows)
     const collapsed = buildWin32SystemBlocklist({
       SystemRoot: 'C:\\Windows',
       ProgramFiles: 'C:\\PF',
@@ -106,19 +77,12 @@ describe('buildSystemPathBlocklist', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// buildSensitiveMediaBlocklist — credential dirs + firmlink double-coverage
-// ---------------------------------------------------------------------------
-
 describe('buildSensitiveMediaBlocklist (linux)', () => {
   const identity = (p: string) => p;
   const HOME = '/home/alice';
   const bl = buildSensitiveMediaBlocklist({
     platform: 'linux',
     homeDir: HOME,
-    // Hermetic: pin env to {} so the ambient process.env (CI runs under pnpm and
-    // sets XDG_CONFIG_HOME / npm_config_* etc.) can't leak in and repoint
-    // configBase away from `${HOME}/.config`, breaking home-relative asserts.
     env: {} as NodeJS.ProcessEnv,
     realpathSync: identity,
   });
@@ -127,35 +91,25 @@ describe('buildSensitiveMediaBlocklist (linux)', () => {
     for (const rel of ['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.azure']) {
       expect(isPathAllowedAgainst(`${HOME}/${rel}/x.svg`, bl, 'linux')).toBe(false);
     }
-    // single credential FILES directly in $HOME (exact match, not the whole $HOME)
     for (const f of ['.npmrc', '.netrc', '.git-credentials', '.pypirc']) {
       expect(isPathAllowedAgainst(`${HOME}/${f}`, bl, 'linux')).toBe(false);
     }
-    // package-manager credential files nested under non-secret dirs (exact only)
     for (const f of ['.cargo/credentials.toml', '.cargo/credentials', '.m2/settings.xml', '.m2/settings-security.xml', '.config/containers/auth.json']) {
       expect(isPathAllowedAgainst(`${HOME}/${f}`, bl, 'linux')).toBe(false);
     }
-    // but the rest of ~/.cargo (bin/cache) and ~/.m2 (repo) stay allowed
     expect(isPathAllowedAgainst(`${HOME}/.cargo/bin/rustc`, bl, 'linux')).toBe(true);
     expect(isPathAllowedAgainst(`${HOME}/.m2/repository/x/y.jar`, bl, 'linux')).toBe(true);
-    // a same-named file nested elsewhere is NOT blocked (exact home entry only)
     expect(isPathAllowedAgainst(`${HOME}/projects/app/.npmrc`, bl, 'linux')).toBe(true);
     expect(isPathAllowedAgainst(`${HOME}/.config/gcloud/creds.png`, bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst('/etc/shadow.png', bl, 'linux')).toBe(false);
-    // legitimate loads stay allowed
     expect(isPathAllowedAgainst(`${HOME}/Downloads/pic.png`, bl, 'linux')).toBe(true);
     expect(isPathAllowedAgainst(`${HOME}/projects/app/out.pdf`, bl, 'linux')).toBe(true);
     expect(isPathAllowedAgainst('/mnt/vol/repo/img.png', bl, 'linux')).toBe(true);
-    // GNOME/libsecret keyrings (current + legacy locations)
     expect(isPathAllowedAgainst(`${HOME}/.local/share/keyrings/login.keyring`, bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${HOME}/.gnome2/keyrings/default.keyring`, bl, 'linux')).toBe(false);
-    // the rest of ~/.local/share (non-keyring app data) stays allowed
     expect(isPathAllowedAgainst(`${HOME}/.local/share/myapp/asset.png`, bl, 'linux')).toBe(true);
-    // does NOT block the whole ~/.config (Linux userData lives there)
     expect(isPathAllowedAgainst(`${HOME}/.config/xdt-maker/cache/a.png`, bl, 'linux')).toBe(true);
-    // does NOT block bare /var (temp lives at /var/folders on macOS)
     expect(isPathAllowedAgainst('/var/folders/xx/T/attach.png', bl, 'linux')).toBe(true);
-    // browser profiles
     expect(isPathAllowedAgainst(`${HOME}/.config/google-chrome/Default/hist.png`, bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${HOME}/.config/chromium/Default/hist.png`, bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${HOME}/.config/google-chrome/Default/hist.png`, bl, 'linux')).toBe(false);
@@ -170,24 +124,18 @@ describe('buildSensitiveMediaBlocklist (linux)', () => {
       env: { XDG_CONFIG_HOME: XDG } as NodeJS.ProcessEnv,
       realpathSync: identity,
     });
-    // redirected config home: real profile roots live under $XDG_CONFIG_HOME
     expect(isPathAllowedAgainst(`${XDG}/google-chrome/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/chromium/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/gcloud/creds.png`, xdgBl, 'linux')).toBe(false);
-    // gcloud ignores $XDG_CONFIG_HOME (only $CLOUDSDK_CONFIG overrides it):
-    // the home-anchored default must stay covered even with XDG redirected.
     expect(isPathAllowedAgainst(`${HOME}/.config/gcloud/creds.png`, xdgBl, 'linux')).toBe(false);
-    // non-stable Chrome channels also blocked
     expect(isPathAllowedAgainst(`${XDG}/google-chrome-beta/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/google-chrome-unstable/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/google-chrome-canary/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/google-chrome-for-testing/Default/hist.png`, xdgBl, 'linux')).toBe(false);
-    // Edge Linux channels (stable/beta/dev) blocked under the same bases
     expect(isPathAllowedAgainst(`${XDG}/microsoft-edge/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/microsoft-edge-beta/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/microsoft-edge-dev/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${HOME}/.config/microsoft-edge/Default/hist.png`, bl, 'linux')).toBe(false);
-    // other mainstream Chromium browsers (Brave / Vivaldi / Opera)
     expect(isPathAllowedAgainst(`${XDG}/BraveSoftware/Brave-Browser/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/vivaldi/Default/hist.png`, xdgBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${XDG}/opera/Default/hist.png`, xdgBl, 'linux')).toBe(false);
@@ -207,7 +155,6 @@ describe('buildSensitiveMediaBlocklist (linux)', () => {
     ]) {
       expect(isPathAllowedAgainst(`${HOME}/${rel}`, bl, 'linux')).toBe(false);
     }
-    // non-browser sandboxed apps keep their media readable
     expect(isPathAllowedAgainst(`${HOME}/.var/app/org.gimp.GIMP/data/out.png`, bl, 'linux')).toBe(true);
     expect(isPathAllowedAgainst(`${HOME}/snap/vlc/common/thumb.png`, bl, 'linux')).toBe(true);
   });
@@ -221,7 +168,6 @@ describe('buildSensitiveMediaBlocklist (linux)', () => {
       realpathSync: identity,
     });
     expect(isPathAllowedAgainst(`${UDD}/Default/hist.png`, uddBl, 'linux')).toBe(false);
-    // siblings outside the profile root stay allowed
     expect(isPathAllowedAgainst('/home/alice/chrome-profiles-archive/pic.png', uddBl, 'linux')).toBe(true);
   });
 
@@ -234,12 +180,9 @@ describe('buildSensitiveMediaBlocklist (linux)', () => {
       env: { CHROME_CONFIG_HOME: CHROME, XDG_CONFIG_HOME: XDG } as NodeJS.ProcessEnv,
       realpathSync: identity,
     });
-    // profiles under $CHROME_CONFIG_HOME are blocked …
     expect(isPathAllowedAgainst(`${CHROME}/google-chrome/Default/hist.png`, chBl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${CHROME}/chromium/Default/hist.png`, chBl, 'linux')).toBe(false);
-    // … and the $XDG_CONFIG_HOME base stays covered too (both prefixes denied).
     expect(isPathAllowedAgainst(`${XDG}/google-chrome/Default/hist.png`, chBl, 'linux')).toBe(false);
-    // gcloud/gh still derive from XDG (not CHROME_CONFIG_HOME).
     expect(isPathAllowedAgainst(`${XDG}/gcloud/creds.png`, chBl, 'linux')).toBe(false);
   });
 });
@@ -249,7 +192,7 @@ describe('buildSensitiveMediaBlocklist (darwin)', () => {
   const bl = buildSensitiveMediaBlocklist({
     platform: 'darwin',
     homeDir: HOME,
-    env: {} as NodeJS.ProcessEnv, // hermetic — see linux fixture note
+    env: {} as NodeJS.ProcessEnv,
     realpathSync: (p) => p,
   });
 
@@ -263,14 +206,11 @@ describe('buildSensitiveMediaBlocklist (darwin)', () => {
     expect(
       isPathAllowedAgainst(`${HOME}/Library/Application Support/Microsoft Edge/Default/hist.png`, bl, 'darwin'),
     ).toBe(false);
-    // Safari (default macOS browser): profile + sandboxed container roots
     expect(isPathAllowedAgainst(`${HOME}/Library/Safari/History.png`, bl, 'darwin')).toBe(false);
     expect(
       isPathAllowedAgainst(`${HOME}/Library/Containers/com.apple.Safari/Data/hist.png`, bl, 'darwin'),
     ).toBe(false);
-    // legitimate: user Downloads and Pictures stay allowed
     expect(isPathAllowedAgainst(`${HOME}/Downloads/photo.png`, bl, 'darwin')).toBe(true);
-    // the rest of ~/Library/Containers (other apps) stays allowed
     expect(
       isPathAllowedAgainst(`${HOME}/Library/Containers/com.example.App/Data/pic.png`, bl, 'darwin'),
     ).toBe(true);
@@ -295,7 +235,6 @@ describe('buildSensitiveMediaBlocklist (darwin)', () => {
         isPathAllowedAgainst(`${HOME}/Library/Application Support/${rel}/Default/hist.png`, bl, 'darwin'),
       ).toBe(false);
     }
-    // the rest of Application Support (e.g. our own userData) stays allowed
     expect(
       isPathAllowedAgainst(`${HOME}/Library/Application Support/xdt-maker/cache/a.png`, bl, 'darwin'),
     ).toBe(true);
@@ -305,7 +244,6 @@ describe('buildSensitiveMediaBlocklist (darwin)', () => {
 describe('buildSensitiveMediaBlocklist — firmlink / symlink double-coverage', () => {
   it('macOS: realpath-resolved /private/etc and firmlinked home both match', () => {
     const HOME = '/Users/alice';
-    // Simulate macOS firmlinks: /etc→/private/etc, /Users/alice→data volume.
     const firmlink: Record<string, string> = {
       '/etc': '/private/etc',
       [`${HOME}/.ssh`]: '/System/Volumes/Data/Users/alice/.ssh',
@@ -315,12 +253,10 @@ describe('buildSensitiveMediaBlocklist — firmlink / symlink double-coverage', 
       homeDir: HOME,
       realpathSync: (p) => firmlink[p] ?? p,
     });
-    // A target that has been realpath'd (as the handler does) still matches.
     expect(isPathAllowedAgainst('/private/etc/x.pdf', bl, 'darwin')).toBe(false);
     expect(
       isPathAllowedAgainst('/System/Volumes/Data/Users/alice/.ssh/id_rsa.svg', bl, 'darwin'),
     ).toBe(false);
-    // and the un-resolved forms too (double-coverage keeps both)
     expect(isPathAllowedAgainst('/etc/x.pdf', bl, 'darwin')).toBe(false);
     expect(isPathAllowedAgainst(`${HOME}/.ssh/id_rsa.svg`, bl, 'darwin')).toBe(false);
   });
@@ -328,21 +264,15 @@ describe('buildSensitiveMediaBlocklist — firmlink / symlink double-coverage', 
   it('missing roots under a symlinked home map through the nearest existing ancestor', () => {
     const HOME = '/home/alice';
     const REAL_HOME = '/mnt/data/home/alice';
-    // home exists (symlinked to the data volume); nothing under it exists yet,
-    // so every home-derived root hits the ENOENT fallback at build time.
     const realpathSync = (target: string): string => {
       if (target === HOME) return REAL_HOME;
       if (target.startsWith(`${HOME}/`)) throw new Error('ENOENT');
       return target;
     };
     const bl = buildSensitiveMediaBlocklist({ platform: 'linux', homeDir: HOME, env: {} as NodeJS.ProcessEnv, realpathSync });
-    // ~/.ssh created later: the handler realpath's the file to the data volume,
-    // which must still be denied via the ancestor-mapped variant.
     expect(isPathAllowedAgainst(`${REAL_HOME}/.ssh/id_rsa.png`, bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst(`${REAL_HOME}/.config/google-chrome/Default/hist.png`, bl, 'linux')).toBe(false);
-    // literal (un-resolved) forms stay covered
     expect(isPathAllowedAgainst(`${HOME}/.ssh/id_rsa.png`, bl, 'linux')).toBe(false);
-    // normal media on the data volume stays allowed
     expect(isPathAllowedAgainst(`${REAL_HOME}/Downloads/pic.png`, bl, 'linux')).toBe(true);
   });
 });
@@ -365,9 +295,7 @@ describe('buildSensitiveMediaBlocklist — env-redirected credential dirs', () =
     for (const dir of ['gcloud', 'gh', 'gnupg', 'docker', 'azure']) {
       expect(isPathAllowedAgainst(`/srv/creds/${dir}/token.png`, bl, 'linux')).toBe(false);
     }
-    // siblings of the redirected roots stay allowed
     expect(isPathAllowedAgainst('/srv/creds-archive/pic.png', bl, 'linux')).toBe(true);
-    // defaults remain covered alongside the redirects
     expect(isPathAllowedAgainst(`${HOME}/.config/gcloud/creds.png`, bl, 'linux')).toBe(false);
   });
 
@@ -384,25 +312,19 @@ describe('buildSensitiveMediaBlocklist — env-redirected credential dirs', () =
         AZURE_FEDERATED_TOKEN_FILE: '/var/run/secrets/azure/token',
         NPM_CONFIG_USERCONFIG: '/work/npmrc',
         REGISTRY_AUTH_FILE: '/work/auth.json',
-        KUBECONFIG: '/tmp/kubeconfig:/tmp/kube2.yaml', // POSIX `:`-separated list
+        KUBECONFIG: '/tmp/kubeconfig:/tmp/kube2.yaml',
       } as NodeJS.ProcessEnv,
       realpathSync: (p) => p,
     });
-    // exact credential files denied (device-link media:fetch has no ext whitelist)
     expect(isPathAllowedAgainst('/work/aws-creds', bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst('/work/aws-config', bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst('/work/sa.json', bl, 'linux')).toBe(false);
-    // workload-identity token files (AWS OIDC / Azure federated) denied too
     expect(isPathAllowedAgainst('/var/run/secrets/aws-token', bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst('/var/run/secrets/azure/token', bl, 'linux')).toBe(false);
-    // npm userconfig override (registry tokens) denied too
     expect(isPathAllowedAgainst('/work/npmrc', bl, 'linux')).toBe(false);
-    // podman/skopeo registry auth override denied too
     expect(isPathAllowedAgainst('/work/auth.json', bl, 'linux')).toBe(false);
-    // both entries of the KUBECONFIG list denied
     expect(isPathAllowedAgainst('/tmp/kubeconfig', bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst('/tmp/kube2.yaml', bl, 'linux')).toBe(false);
-    // parent dirs NOT over-blocked — sibling media in the same folder stays allowed
     expect(isPathAllowedAgainst('/work/diagram.png', bl, 'linux')).toBe(true);
     expect(isPathAllowedAgainst('/tmp/screenshot.png', bl, 'linux')).toBe(true);
   });
@@ -415,7 +337,6 @@ describe('buildSensitiveMediaBlocklist — env-redirected credential dirs', () =
       realpathSync: (p) => p,
     });
     expect(isPathAllowedAgainst('/work/lower-npmrc', bl, 'linux')).toBe(false);
-    // parent dir not over-blocked
     expect(isPathAllowedAgainst('/work/diagram.png', bl, 'linux')).toBe(true);
   });
 
@@ -429,7 +350,6 @@ describe('buildSensitiveMediaBlocklist — env-redirected credential dirs', () =
     });
     expect(isPathAllowedAgainst('/run/user/1000/containers/auth.json', bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst('/home/alice/.cfg/containers/auth.json', bl, 'linux')).toBe(false);
-    // non-auth content under the runtime dir stays allowed
     expect(isPathAllowedAgainst('/run/user/1000/containers/thumb.png', bl, 'linux')).toBe(true);
   });
 
@@ -443,7 +363,6 @@ describe('buildSensitiveMediaBlocklist — env-redirected credential dirs', () =
     });
     expect(isPathAllowedAgainst('/opt/cargo/credentials.toml', bl, 'linux')).toBe(false);
     expect(isPathAllowedAgainst('/opt/cargo/credentials', bl, 'linux')).toBe(false);
-    // non-secret cargo content under the redirected home stays allowed
     expect(isPathAllowedAgainst('/opt/cargo/registry/cache/x.crate', bl, 'linux')).toBe(true);
   });
 
@@ -486,14 +405,12 @@ describe('buildSensitiveMediaBlocklist (win32)', () => {
         'win32',
       ),
     ).toBe(false);
-    // gcloud / GitHub CLI credential roots under %APPDATA% (Windows defaults)
     expect(
       isPathAllowedAgainst('C:\\Users\\alice\\AppData\\Roaming\\gcloud\\creds.png', bl, 'win32'),
     ).toBe(false);
     expect(
       isPathAllowedAgainst('C:\\Users\\alice\\AppData\\Roaming\\GitHub CLI\\hosts.png', bl, 'win32'),
     ).toBe(false);
-    // OS credential stores / DPAPI (Credential Locker, Protect, Vault) under both roots
     for (const root of ['Roaming', 'Local']) {
       for (const store of ['Credentials', 'Protect', 'Vault']) {
         expect(
@@ -505,7 +422,6 @@ describe('buildSensitiveMediaBlocklist (win32)', () => {
         ).toBe(false);
       }
     }
-    // legitimate: userData (AppData\Roaming\xdt-maker) and Downloads stay allowed
     expect(
       isPathAllowedAgainst('C:\\Users\\alice\\AppData\\Roaming\\xdt-maker\\cache\\a.png', bl, 'win32'),
     ).toBe(true);
@@ -530,7 +446,6 @@ describe('buildSensitiveMediaBlocklist (win32)', () => {
         isPathAllowedAgainst(`C:\\Users\\alice\\AppData\\Local\\${rel}\\Default\\fav.png`, bl, 'win32'),
       ).toBe(false);
     }
-    // Opera lives under %APPDATA% (Roaming), not %LOCALAPPDATA%
     expect(
       isPathAllowedAgainst(
         'C:\\Users\\alice\\AppData\\Roaming\\Opera Software\\Opera Stable\\Default\\fav.png',
@@ -551,7 +466,6 @@ describe('buildSensitiveMediaBlocklist (win32)', () => {
       } as NodeJS.ProcessEnv,
       realpathSync: (p) => p,
     });
-    // real Chrome/Edge/Firefox profiles live under the redirected roots → blocked
     expect(
       isPathAllowedAgainst('D:\\Redirected\\Local\\Google\\Chrome\\User Data\\Default\\fav.png', redirected, 'win32'),
     ).toBe(false);

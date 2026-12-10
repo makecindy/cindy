@@ -27,7 +27,6 @@ export function botGroupRemoteItem(group: BotGroupSummary) {
   return projectItem(group, readPosition);
 }
 
-/** The same rule for anything else that reaches a phone about a group, such as a step push. */
 export async function botGroupMembersVisibleRemotely(memberBotIds: readonly string[]): Promise<boolean> {
   const visibility = await remoteVisibility(memberBotIds);
   return memberBotIds.every(botId => visibility.get(botId) === true);
@@ -44,6 +43,7 @@ export function registerBotGroupRemoteResourceProvider(service: () => BotGroupCh
     },
     remoteVisibility,
     readPosition,
+    markFailureRead: (key, at) => markBotReadPositions({ [key]: at }),
     markRead: (groupId, at) => markBotReadPositions({ [`group:${groupId}`]: at }),
   }));
 }

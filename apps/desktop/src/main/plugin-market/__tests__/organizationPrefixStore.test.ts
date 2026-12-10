@@ -89,8 +89,6 @@ describe('createOrganizationPrefixStore', () => {
     expect(fs.readdirSync(dir)).toEqual([]);
   });
 
-  // 这个文件是可重建的缓存(下次市场列表成功就能重新填)。若 remember 在内容损坏时
-  // 也拒写,一次损坏就会让所有组织插件的特权被永久拒绝,唯一恢复路径是用户手动删文件。
   it('rebuilds over a corrupt file instead of staying permanently unavailable', () => {
     const dir = makeTempDir();
     const file = storePath(dir);
@@ -102,7 +100,6 @@ describe('createOrganizationPrefixStore', () => {
     expect(store.lookup('org-acme')).toEqual({ kind: 'known', pluginPrefix: 'acme' });
   });
 
-  // 版本不认也算内容损坏:同样要能被重建,不能把用户卡在永久 unavailable。
   it('rebuilds over a document whose version is not recognized', () => {
     const dir = makeTempDir();
     const file = storePath(dir);
@@ -114,9 +111,6 @@ describe('createOrganizationPrefixStore', () => {
     expect(store.lookup('org-acme')).toEqual({ kind: 'known', pluginPrefix: 'acme' });
   });
 
-  // 空 orgId 不是一个组织。调用方本该在个人身份下压根不查,但若哪天有人写成
-  // `lookup(orgId ?? '')`,不能让它命中一条 `""` 键的条目而得出"有组织"的结论 ——
-  // 那是与 installed=false 同类的 fail-open。
   it('never treats an empty orgId as a real organization', () => {
     const dir = makeTempDir();
     const file = storePath(dir);

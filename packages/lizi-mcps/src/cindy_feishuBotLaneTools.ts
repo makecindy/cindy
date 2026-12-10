@@ -1,38 +1,16 @@
-/**
- * cindy_feishu_bot 的轮次内直通工具 —— Agent 在飞书 / Lark 轮次里直接驱动 Open API。
- *
- * 作用域不来自模型参数:渠道在 provider 开始这一轮前登记逐轮作用域(当前 chat / 触发者
- * 是不是用户 / 这条连接自己的 transport),终态释放(桌面 `im/shared/channelToolScope.ts`)。
- * 没有活跃作用域的调用一律 fail closed —— 桌面任务、hook 会话、轮次结束后的迟到调用都
- * 调不动任何 chat。个人设置页 bot 与伙伴自有连接共用这组工具,出站永远走触发本轮的那个 bot。
- *
- * 目标的纪律(与 cindy_telegram_bot 同一信任模型):
- *   - 具名发送工具永远发到本轮所在的 chat / 话题(不接受 chat_id 参数);
- *   - 带 message_id 的工具默认指向触发消息;指定别的 message_id 时先确认它就在本 chat
- *     (只有**本人私聊**触发的轮次放开 —— 群轮次即使用户触发也不放开:群历史 / 引用块把成员
- *     可控文本注入本人轮次,注入可借用户身份把内容发到别的群);
- *   - 置顶 / 取消置顶 / 撤回需要用户触发;
- *   - `call_api` 默认把 chat 钉在当前对话;非本人触发只能读取、在本对话里发消息 / 回复 / 表情 /
- *     上传;鉴权、应用管理、租户管理类接口任何人都不开放;
- *   - `send_file` 在非本人触发的轮次只能发当前任务工作目录内的文件(按 realpath 判定,
- *     与 cindy_telegram_bot 的 send_media 同一裁决)。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import type { FeishuBotLaneScope } from './types.js';
+import type { FeishuBotLaneScope, FeishuReplyFileScope } from './types.js';
 
 const TEXT_MAX_CHARS = 30_000;
 const EMOJI_TYPE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
-/** 任何人都不能经 Agent 调的接口族:换 token / 用户授权 / 应用与租户管理。 */
 const HARD_BLOCKED_PATH_RE = /^open-apis\/(auth|authen|application|admin|tenant|passport|mina|apaas)\b/;
 
-/** 非本人触发的轮次允许的非 GET 接口:在本对话里发消息 / 回复 / 表情,上传图片与文件。 */
 const GUEST_WRITE_PATH_RE =
   /^open-apis\/im\/v1\/(messages(\/[^/]+\/(reply|reactions(\/[^/]+)?))?|images|files)$/;
 
@@ -71,7 +49,6 @@ interface ApiErrorLike {
   message?: string;
 }
 
-/** Open API 错误原样回给模型(业务码 + msg 足够它自纠);其它异常不泄内部细节。 */
 function failure(err: unknown, action: string): ToolResult {
   const e = (err ?? {}) as ApiErrorLike;
   if (e.name === 'FeishuApiError') {
@@ -98,15 +75,10 @@ function normalizePath(path: string): string {
   return path.trim().replace(/^\/+/, '').split('?')[0];
 }
 
-/** 本人私聊轮次可以越出当前对话(与 Telegram call_api 同一裁决)。 */
 function mayLeaveChat(scope: FeishuBotLaneScope): boolean {
   return scope.requesterIsOwner && scope.chatKind === 'direct';
 }
 
-/**
- * message_id 参数 → 本轮可操作的消息 id。缺省回落触发消息;指定别的 id 时(除本人私聊)
- * 先读一遍确认它就在当前 chat,读不到或不在 → 拒绝。
- */
 async function resolveMessageId(
   scope: FeishuBotLaneScope,
   value: string | undefined,
@@ -131,16 +103,11 @@ async function resolveMessageId(
   return { ok: true, messageId };
 }
 
-/** candidate 是 root 本身或在 root 之内(两者都应是 realpath)。 */
 function withinDir(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-/**
- * 非本人触发的轮次只能发当前任务工作目录内的文件:两端都取 realpath,工作目录里指向外面的
- * symlink 也拦下。返回校验过的真实路径(出站用它,避免校验后再被换指向),不允许时返回 null。
- */
 async function realPathInsideWorkingDir(workingDir: string | undefined, absPath: string): Promise<string | null> {
   if (!workingDir) return null;
   try {
@@ -157,13 +124,6 @@ function readString(obj: unknown, key: string): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }
 
-/**
- * call_api 的目标钉死:除本人私聊轮次外,path / params / data 里出现的 chat_id 都必须是当前
- * chat;消息列表等按 container 选对话的接口,container_id_type 只能是 chat、container_id 必须是
- * 当前 chat(否则可借 `GET messages?container_id=<别的群>` 读别的群历史);`messages` 创建接口
- * 缺 receive_id 时自动补成当前 chat,指定别的 receive_id(含按 open_id 私发给别人)一律拒绝;
- * 带 message_id 的路径按 resolveMessageId 校验归属。
- */
 async function pinCallApiTarget(
   scope: FeishuBotLaneScope,
   path: string,
@@ -208,6 +168,7 @@ async function pinCallApiTarget(
 export function registerFeishuLaneTools(
   server: McpServer,
   getLaneScope: () => FeishuBotLaneScope | null,
+  getReplyFileScope?: () => FeishuReplyFileScope | null,
 ): void {
   const replyArg = z
     .string()
@@ -279,12 +240,27 @@ export function registerFeishuLaneTools(
     },
     async ({ path: absPath, display_name }) => {
       const scope = getLaneScope();
-      if (!scope) return noScope();
+      const reply = !scope ? getReplyFileScope?.() : null;
+      if (!scope && !reply) return noScope();
       if (!path.isAbsolute(absPath)) {
         return result({ ok: false, errorCode: 'PATH_NOT_ABSOLUTE', error: 'path 必须是绝对路径' }, true);
       }
+      if (reply) {
+        try {
+          const sent = await reply.sendFile(absPath, display_name);
+          if (!sent.ok || !sent.messageId) {
+            const code = sent.reason ?? 'DELIVERY_UNKNOWN';
+            return result({ ok: false, errorCode: code,
+              error: code === 'DELIVERY_UNKNOWN'
+                ? '附件未取得可确认的成功回执；状态已保留，请核对原对话记录，不要盲目重发。'
+                : '附件未送达，请按错误处理；不能报告已完成附件交付。',
+            }, true);
+          }
+          return result({ ok: true, messageId: sent.messageId });
+        } catch (err) { return failure(err, 'send_file'); }
+      }
+      if (!scope) return noScope();
       let sendPath = absPath;
-      // 非本人触发的轮次只能发本任务工作目录里的文件: 群成员不能借 bot 把本机任意文件发进群。
       if (!scope.requesterIsOwner) {
         const real = await realPathInsideWorkingDir(scope.workingDir, absPath);
         if (!real) return denied('非绑定用户触发的轮次只能发送当前任务工作目录内的文件。');

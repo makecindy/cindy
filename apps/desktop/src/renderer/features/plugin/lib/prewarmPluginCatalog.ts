@@ -3,7 +3,6 @@ import { resolveSystemLocale } from '../../../../shared/locale';
 
 const scheduled = new Set<string>();
 
-/** Main window only; the caller also gates this on AuthContext.canEnterApp. */
 export function schedulePluginCatalogPrewarm(input: {
   mode: 'signed-out' | 'local' | 'cloud'; ownerId: string | null; generation: number; locale: string;
 }) {

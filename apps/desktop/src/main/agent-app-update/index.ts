@@ -1,8 +1,3 @@
-/**
- * Desktop wiring for the Agent app-update tools. Session facts (caller authority,
- * running tasks, Host cards) come from Maker Host; updater work goes through the
- * existing updateService entry points only.
- */
 import { app } from 'electron';
 
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
@@ -42,7 +37,6 @@ import {
 } from './agentAppUpdateService.js';
 import { addRestartRecord, listRestartRecords, removeRestartRecord } from './restartRecords.js';
 
-/** Owner binding: broadcast scope for current-ness checks and the owner's own marker path. */
 interface DesktopAgentAppUpdateOwner extends AgentAppUpdateOwner {
   readonly scope: DataOwnerBroadcastScope;
   readonly markerPath: string;
@@ -132,7 +126,6 @@ function getService(): AgentAppUpdateService {
         {
           broadcastOwnerScope: scope,
           shouldBroadcast: () => isOwnerCurrent(owner),
-          // Re-checked around the write; an account switch rolls the row back.
           beforePublish: async () => assertOwnerCurrent(owner),
         },
       );
@@ -145,12 +138,10 @@ function getService(): AgentAppUpdateService {
   return service;
 }
 
-/** Maker Host supplies live-session facts once its Maker exists. */
 export function setAgentAppUpdateSessionHost(host: AgentAppUpdateSessionHost | null): void {
   sessionHost = host;
 }
 
-/** cindy_helper app_update callbacks. */
 export function createAgentAppUpdateCallbacks(
   isCurrentSession: AppUpdateCallbacks['isCurrentSession'],
 ): AppUpdateCallbacks {
@@ -162,7 +153,6 @@ export function createAgentAppUpdateCallbacks(
   };
 }
 
-/** Called after the owner's database is ready; reports an install started before the last restart. */
 export async function deliverPendingAgentAppUpdateResult(): Promise<void> {
   try {
     await getService().deliverPendingResult();

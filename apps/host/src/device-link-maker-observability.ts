@@ -1,10 +1,3 @@
-/**
- * Host Device Link registration for Maker observability, context control, and side-chat channels.
- *
- * Read-only channels remain available while a Desktop holds this profile (coexistence plan A);
- * write channels (`maker:compact-session`, `maker:input:compact`, `maker:set-context-window-budget`,
- * `maker:side-chat:v1`, and linked side-chat archive) refuse writes while held.
- */
 import { and, count, eq } from 'drizzle-orm';
 import {
   DL_HISTORY_QUERY_CHANNEL,
@@ -12,7 +5,6 @@ import {
   remoteAgentErrorCode,
 } from '@cindy/device-link';
 import type { AgentKind, Catalog } from '@cindy/model-providers';
-import type { ContextUsageData } from '@cindy/maker-core';
 import type { BackgroundTaskOutputTailResult } from '../../desktop/src/shared/backgroundTaskOutput.js';
 import type { Session } from '../../desktop/src/renderer/lib/ccAgent.types.js';
 import { dbToMakerAgentKind } from '../../desktop/src/shared/agentKindConversion.js';
@@ -50,7 +42,6 @@ import {
   snapshotSessionBackgroundTasks,
   type SessionBackgroundTasksSource,
 } from '../../desktop/src/main/maker-ipc/sessionBackgroundTasksSnapshot.js';
-import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-ipc/sharedTaskContextUsage.js';
 import { listSideChats } from '../../desktop/src/main/maker-orchestration/side-chat-list.js';
 import { requireString, throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 
@@ -60,7 +51,6 @@ const SIDE_CHAT_UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-
 export interface LiveSessionObservability extends SessionBackgroundTasksSource {
   agentKind?: string;
   remoteHostId?: string | null;
-  getContextUsage?(): Promise<ContextUsageData>;
 }
 
 export type SessionContextWindowBoundsResolver = (input: {
@@ -73,45 +63,31 @@ export type SessionContextWindowBoundsResolver = (input: {
 }) => SessionContextWindowBounds | null;
 
 export interface HostMakerObservabilityPorts {
-  /** Live session lookup for background task snapshots, output tail, and context usage. */
   getLiveSession?(sessionId: string): LiveSessionObservability | undefined;
-  /** Active sessions list (used to exclude SSH remote sessions from local output tail reads). */
   listActiveSessions?(): ReadonlyArray<{ id: string; remoteHostId?: string | null }>;
-  /** Lazy restore for cold Claude Code context-usage queries when the profile is not held. */
-  restoreClaudeSessionForContextUsage?(sessionId: string, assertCurrent: () => Promise<void>): Promise<LiveSessionObservability | undefined>;
-  /** Agent native + Maker memory status reader (`maker:memory:get`). */
   getAgentMemoryStatus?(agentKind: 'claude-code' | 'codex' | 'pi'): Promise<unknown>;
-  /** Persisted memory settings reader (`maker:memory:get-settings`). Defaults to shared store. */
   readMemorySettings?(): unknown;
-  /** Session context window bounds resolver (`maker:get-context-window-bounds`). */
   resolveSessionContextWindowBounds?: SessionContextWindowBoundsResolver;
-  /** History discovery/search handler (`local-db:history:query`). Defaults to DB readers. */
   queryHistory?(value: unknown): Promise<unknown>;
-  /** Manual session compaction (`maker:compact-session`). */
   compactSession?(
     sessionId: string,
     instructions?: string,
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
   ): Promise<unknown>;
-  /** Claude Code `/compact` through the input queue (`maker:input:compact`). */
   compactInput?(
     sessionId: string,
     createOpts: unknown,
     opts?: unknown,
     beforeMutation?: () => Promise<void>,
   ): Promise<unknown>;
-  /** Review-task settings lock check (`maker:set-context-window-budget`). Defaults to DB source check. */
   assertReviewSettingsUnlocked?(sessionId: string): Promise<void>;
-  /** Session context window budget write (`maker:set-context-window-budget`). */
   setContextWindowBudget?(sessionId: string, budget: number | null, assertWriteAllowed?: () => void): Promise<void>;
-  /** Side-chat creation (`maker:side-chat:v1`). */
   createSideChat?(
     sourceSessionId: string,
     childId: string | undefined,
     options: { assertCurrent: () => Promise<void>; beforeNativeWrite: () => Promise<void> },
   ): Promise<Session>;
-  /** Linked side-chat archive runtime & Orca cleanup (`local-db:sessions:patch-meta`). */
   finishSideChatArchive?(sessionId: string, assertCurrent: () => Promise<void>): Promise<void>;
 }
 
@@ -155,16 +131,11 @@ async function selectSessionWithCount(
   return { ...row, messageCount: counts?.total ?? 0 };
 }
 
-/**
- * Registers the Maker observability, context control, and side-chat Device Link channels on the Node Host.
- */
 export function registerHostMakerObservabilityChannels(
   ctx: HostMakerObservabilityContext,
   ports: HostMakerObservabilityPorts = {},
 ): void {
   const queryHistory = ports.queryHistory ?? createDefaultHistoryQueryHandler();
-
-  // ── Read-only observability (allowed while profile is held) ──────────────
 
   ctx.register(MAKER_INVOKE.SESSION_BACKGROUND_ACTIVITY, ([sessionId]) => {
     ctx.assertCurrent();
@@ -236,83 +207,6 @@ export function registerHostMakerObservabilityChannels(
     return readMemorySettings();
   });
 
-  ctx.register(MAKER_INVOKE.GET_CONTEXT_USAGE, async ([sessionId, createOpts]) => {
-    ctx.assertCurrent();
-    if (typeof sessionId !== 'string' || sessionId.length === 0) {
-      throwIpcError('INVALID_PARAMS', 'sessionId required');
-    }
-    const caller = getDeviceLinkInvokeContext();
-    const sharedTask = caller?.sharedTask;
-    const sharedTaskAccess = createSharedTaskContextUsageGuard(sharedTask, sessionId);
-    const assertControllerAccess = caller && !sharedTask && !isScopedPeer(caller.controllerDeviceId)
-      ? ctx.captureControllerAccess(caller.controllerDeviceId, false)
-      : undefined;
-    assertControllerAccess?.();
-    sharedTaskAccess.assertCurrent();
-    let sess = ports.getLiveSession?.(sessionId);
-    if (!sess) {
-      const wantsLazyStart = Boolean(createOpts) || Boolean(sharedTask);
-      if (!wantsLazyStart) {
-        throwIpcError('NOT_FOUND', `Session ${sessionId} is not running`);
-      }
-      const [row] = await getDbClient().drizzle
-        .select({ agentKind: sessions.agentKind, remoteHostId: sessions.remoteHostId })
-        .from(sessions)
-        .where(eq(sessions.id, sessionId))
-        .limit(1);
-      ctx.assertCurrent();
-      assertControllerAccess?.();
-      sharedTaskAccess.assertCurrent();
-      if (!row) {
-        throwIpcError('NOT_FOUND', `Session ${sessionId} is not running`);
-      }
-      if (row.agentKind !== 'cc') {
-        const displayKind = row.agentKind === 'acp' ? 'acp' : dbToMakerAgentKind(row.agentKind);
-        throwIpcError('UNSUPPORTED_CAPABILITY', `Agent ${displayKind} does not support context usage`);
-      }
-      if (row.remoteHostId || !ports.restoreClaudeSessionForContextUsage) {
-        throwIpcError('NOT_FOUND', `Session ${sessionId} is not running`);
-      }
-      // Spawning a cold Claude CLI runtime writes profile state; refuse while a Desktop holds it.
-      ctx.refuseWhileHeld();
-      const check = async () => {
-        ctx.assertCurrent();
-        ctx.refuseWhileHeld();
-        assertControllerAccess?.();
-        sharedTaskAccess.assertCurrent();
-      };
-      try {
-        sess = await ports.restoreClaudeSessionForContextUsage(sessionId, check);
-        await check();
-      } catch (err) {
-        if (isIpcError(err)) throw err;
-        throwIpcError('INTERNAL', err instanceof Error ? err.message : 'context usage lazy create failed');
-      }
-      if (!sess) {
-        throwIpcError('NOT_FOUND', `Session ${sessionId} is not running`);
-      }
-    }
-    if (sess.agentKind !== 'claude-code' && sess.agentKind !== 'pi' && sess.agentKind !== 'acp') {
-      throwIpcError('UNSUPPORTED_CAPABILITY', `Agent ${sess.agentKind} does not support context usage`);
-    }
-    if (typeof sess.getContextUsage !== 'function') {
-      throwIpcError('UNSUPPORTED_CAPABILITY', `Agent ${sess.agentKind} does not support context usage`);
-    }
-    try {
-      const usage = await sess.getContextUsage();
-      ctx.assertCurrent();
-      assertControllerAccess?.();
-      sharedTaskAccess.assertCurrent();
-      return usage;
-    } catch (err) {
-      if (isIpcError(err)) throw err;
-      if (err instanceof Error && err.name === 'NotSupportedError') {
-        throwIpcError('UNSUPPORTED_CAPABILITY', err.message);
-      }
-      throwIpcError('INTERNAL', err instanceof Error ? err.message : 'context usage query failed');
-    }
-  });
-
   ctx.register(MAKER_INVOKE.GET_CONTEXT_WINDOW_BOUNDS, async ([sessionId, route]) => {
     ctx.assertCurrent();
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
@@ -357,8 +251,6 @@ export function registerHostMakerObservabilityChannels(
     return rows;
   });
 
-  // ── Context compaction & budget (write — refused while profile is held) ──
-
   ctx.register(MAKER_INVOKE.COMPACT_SESSION, async ([sessionId, instructions]) => {
     ctx.assertCurrent();
     ctx.refuseWhileHeld();
@@ -394,7 +286,6 @@ export function registerHostMakerObservabilityChannels(
     if (!ports.compactInput) {
       throwIpcError('PRECONDITION_FAILED', 'Input compaction is unavailable');
     }
-    // Re-verify controller authorization when a queued /compact later reaches dispatch.
     const result = await ports.compactInput(sessionId, createOpts, opts, async () => {
       assertAccess();
     });
@@ -441,8 +332,6 @@ export function registerHostMakerObservabilityChannels(
     });
   });
 
-  // ── Side-chat creation (write — refused while profile is held) ───────────
-
   ctx.register(MAKER_INVOKE.SIDE_CHAT, async ([input]) => {
     ctx.assertCurrent();
     const caller = assertOwnedSameAccountCaller(MAKER_INVOKE.SIDE_CHAT);
@@ -484,11 +373,6 @@ export function registerHostMakerObservabilityChannels(
   });
 }
 
-/**
- * Linked side-chat archive (`local-db:sessions:patch-meta` with `archiveSideChatParentId`),
- * matching Desktop's `archiveLinkedSideChatInDb` fencing, durable close-pending rollover,
- * runtime/Orca cleanup, and profile-hold write refusal.
- */
 export async function archiveLinkedSideChatOnHost(
   sessionId: string,
   parentId: string,
@@ -513,9 +397,6 @@ export async function archiveLinkedSideChatOnHost(
     .where(eq(sessions.id, sessionId))
     .limit(1);
   const [requested] = await readActiveTeam();
-  // Phase 1 (under the Lead route lock): validate, fence, and durably commit status='archived'
-  // with sideChatClosePending=true. Release the route lock BEFORE running runtime/Orca cleanup so
-  // a concurrent `orca.endTeam(sessionId)` waiting for this route lock cannot AB/BA deadlock.
   const alreadyArchived = await withSessionRouteLock(sessionId, async () => {
     assertArchiveCurrent();
     const row = await selectSessionWithCount(client.drizzle, sessionId);
@@ -549,11 +430,8 @@ export async function archiveLinkedSideChatOnHost(
   });
   if (alreadyArchived) return alreadyArchived;
 
-  // Phase 2 (unlocked): sideChatClosePending=true is already durable as the fence;
-  // close the live runtime and end any active Orca team without holding the Lead route lock.
   await finishSideChatArchive(sessionId, async () => { assertArchiveCurrent(); });
 
-  // Phase 3 (under the Lead route lock): clear the durable pending marker and broadcast.
   return withSessionRouteLock(sessionId, async () => {
     assertArchiveCurrent();
     const cleared = await client.drizzle.update(sessions)
@@ -567,8 +445,6 @@ export async function archiveLinkedSideChatOnHost(
     const finalRow = await selectSessionWithCount(client.drizzle, sessionId);
     assertArchiveCurrent();
     if (cleared.changes !== 1) {
-      // Idempotent overlap: a concurrent linked side-chat archive already cleared the
-      // pending marker and finalized the archived row (rather than restoring it to active).
       if (finalRow && finalRow.status === 'archived' && !finalRow.sideChatClosePending) {
         return sessionToCamel(finalRow);
       }

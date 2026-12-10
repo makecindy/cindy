@@ -8,8 +8,6 @@ import { createBrowserMcpServer } from './server.js';
 import { INLINE_IMAGE_TARGET_BYTES, type BrowserMcpDeps } from '../types.js';
 import type { Recipe } from './recipe-loader.js';
 
-// `respond` lets a test script the result per call (e.g. a navigate that returns
-// a swapped targetId); default echoes the request back as data.
 function makeRuntime(
   respond?: (request: { action: string; [k: string]: unknown }, i: number) => Record<string, unknown> | undefined,
 ): { runtime: BrowserControlRuntime; calls: unknown[] } {
@@ -44,9 +42,6 @@ async function makeHarness(
   };
 }
 
-// New behavior through the public MCP boundary (unit): automatic discovery,
-// structural repetition, candidate lifecycle and recoverable result summaries.
-// Existing tests covered explicit siteguide/validated saves, not these paths.
 describe('browser experience cache', () => {
   async function invoke(h: Awaited<ReturnType<typeof makeHarness>>, args: Record<string, unknown>) {
     const r = await h.client.callTool({ name: 'call_tool', arguments: { name: 'browser', args } });
@@ -59,8 +54,6 @@ describe('browser experience cache', () => {
     guard: { url: 'https://experience.test/' }, expect: { requiredFields: ['title'] }, as: 'items' }] };
   const extracted = { ok: true, count: 1, records: [{ title: 'found' }] };
 
-  // Review regression, unit/MCP entry: metadata cannot authorize deferred
-  // mutations. Old coverage only rejected access=write, not mislabeled steps.
   it.each([
     { action: 'click' as const, selector: '#submit' },
     { action: 'type' as const, selector: '#input', value: 'fake-value' },
@@ -87,8 +80,6 @@ describe('browser experience cache', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Review regression, unit/MCP entry: omitted and explicit profile names must
-  // refer to the same host identity; changing the default must not widen scope.
   it.each([true, false])('binds learned recipes to the resolved host profile (deferred=%s)', async deferred => {
     const recipe = deferred ? readDraft : draft;
     let profile = 'Cindy';
@@ -122,8 +113,6 @@ describe('browser experience cache', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Review regression, unit/MCP entry: another task/Settings can change the
-  // shared host while this tool is idle or awaiting a protected-page check.
   it.each(['idle', 'preflight', 'inflight'] as const)('invalidates original results after an external backend change (%s)', async timing => {
     let scope = { lifecycle: {}, backend: {} };
     let switchOnCheck = false;
@@ -191,9 +180,6 @@ describe('browser experience cache', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Unit/MCP regression from the X screenshot incident: the shipped catalog
-  // hid x-tweet behind another host and alphabetical writes. Existing tests use
-  // a single custom recipe, so cannot catch real multi-host discovery/ranking.
   it.each(['x.com', 'twitter.com', 'api.fxtwitter.com'])('lists the public reader in %s siteguide', async site => {
     const h = await makeHarness();
     try {
@@ -214,12 +200,10 @@ describe('browser experience cache', () => {
       const write = await invoke(h, { action: 'navigate', url: 'https://x.com/person/status/456', intent: 'Like a specific tweet' });
       expect(write.recipeSuggestions[0].id).toBe('opencli:twitter/like');
       expect((await invoke(h, { action: 'navigate', url: 'https://x.com.evil/person/status/123' })).recipeSuggestions).toBeUndefined();
-      expect(h.calls.map(req => (req as { action: string }).action)).toEqual(['open', 'tabs', 'navigate', 'navigate', 'navigate', 'navigate']); // only navigation plus open's existing tab check
+      expect(h.calls.map(req => (req as { action: string }).action)).toEqual(['open', 'tabs', 'navigate', 'navigate', 'navigate', 'navigate']);
     } finally { await h.cleanup(); }
   });
 
-  // Existing-tab replay: agents may snapshot without navigation, so the
-  // navigation-only suggestions previously never reached this decision point.
   it('suggests recipes when reading an existing post tab and deduplicates subsequent navigation', async () => {
     const h = await makeHarness({}, () => ({ targetId: 'tab', url: 'https://x.com/person/status/123', snapshot: 'Public post' }));
     try {
@@ -229,8 +213,6 @@ describe('browser experience cache', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Unit/MCP: execute the shipped evaluate function on a synthetic API response,
-  // not a copied output object. Previously URL-only media had no reading handoff.
   it.each([true, false])('hands off unviewed photos only when present: %s', async hasPhoto => {
     const payload = { tweet: { id: '123', media: { photos: hasPhoto ? [{ url: 'https://images.example/photo.jpg' }] : [] } } };
     const h = await makeHarness({}, req => {
@@ -247,7 +229,7 @@ describe('browser experience cache', () => {
         expect(result.output.imageReading).toMatchObject({ status: 'not_viewed' });
         expect(result.output.media).toEqual([{ type: 'photo', url: 'https://images.example/photo.jpg' }]);
       } else expect(result.output.imageReading).toBeUndefined();
-      expect(h.calls).toHaveLength(3); // the handoff does not silently fetch media
+      expect(h.calls).toHaveLength(3);
     } finally { await h.cleanup(); }
   });
 
@@ -283,9 +265,6 @@ describe('browser experience cache', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Review regression, unit/MCP entry: a candidate finishing after another
-  // task's validated save must not overwrite that revision. Existing lifecycle
-  // tests ran only one tool instance and could not expose the stale write.
   it.each([true, false])('keeps another task\'s newer revision when an older candidate finishes (ok=%s)', async ok => {
     let stored: Recipe = { ...readDraft, validation: { site: 'experience.test', state: 'candidate' } };
     let saves = 0;
@@ -386,7 +365,6 @@ describe('browser experience cache', () => {
       const other = await makeHarness({ getRuntime: () => ({ call: async () => original }) });
       try {
         await invoke(other, { action: 'act', request: { kind: 'evaluate', fn: '() => []' } });
-        // A stale reference must not silently resolve to a new session's first result.
         expect((await invoke(other, { action: 'readResult', resultId: id })).ok).toBe(false);
       } finally { await other.cleanup(); }
       restricted = true;
@@ -402,12 +380,10 @@ describe('browser experience cache', () => {
     const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
     try {
       const id = (await invoke(h, { action: 'act', targetId: 'tab', request: { kind: 'evaluate', fn: '() => []' } })).fullResult.id;
-      // 首个 emoji 从奇数位开始，12_000 的页尾正好切在代理对中间：页尾须退回一位。
       const emoji = JSON.stringify(original).indexOf('😀');
       expect((12_000 - emoji) % 2).toBe(1);
       const first = await invoke(h, { action: 'readResult', resultId: id, offset: 0, maxChars: 12_000 });
       expect(first.nextOffset).toBe(11_999);
-      // 每一页都必须是合法 Unicode，拼接后逐字节还原。
       let offset: number | null = 0;
       let text = '';
       while (offset !== null) {
@@ -416,7 +392,6 @@ describe('browser experience cache', () => {
         text += chunk.text; offset = chunk.nextOffset;
       }
       expect(JSON.parse(text)).toEqual(original);
-      // maxChars=1 落在代理对上时整对返回并前进，不会卡在原地。
       expect(await invoke(h, { action: 'readResult', resultId: id, offset: emoji, maxChars: 1 }))
         .toMatchObject({ text: '😀', nextOffset: emoji + 2 });
     } finally { await h.cleanup(); }
@@ -454,9 +429,6 @@ describe('browser experience cache', () => {
 });
 
 describe('createBrowserMcpServer', () => {
-  // Historical form replay spent a second model call on every post-click read.
-  // Unit tier, production MCP entry: preserve successful mutations on read errors,
-  // select the returned tab, and retain the existing password-handoff behavior.
   it.each([{}, { selector: '#form', maxChars: 1000 }])('returns an opt-in post-action snapshot on the actual resulting tab: %j', async (afterSnapshot) => {
     const h = await makeHarness({}, (request) => request.action === 'snapshot'
       ? { targetId: 'new-tab', snapshot: '- button "Continue" [ref=e1]' }
@@ -481,8 +453,6 @@ describe('createBrowserMcpServer', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Live Google Play role snapshots exceeded maxChars. Verify the production
-  // MCP response bounds text and removes hidden refs, while preserving success.
   it.each([undefined, 64])('bounds post-action snapshots even when the runtime ignores maxChars (%s)', async (maxChars) => {
     const visible = '- button "Continue" [ref=e1]';
     const h = await makeHarness({}, (request) => request.action === 'snapshot'
@@ -632,9 +602,7 @@ describe('createBrowserMcpServer', () => {
       rules?: Record<string, string>;
     };
     expect(parsed.ok).toBe(true);
-    // the `browser` tool references the rule keys…
     expect(parsed.tools.find((t) => t.name === 'browser')?.rules).toEqual(['browser-workflow']);
-    // …and each full markdown body is bundled once at the top level.
     expect(parsed.rules?.['browser-workflow']).toContain('snapshot');
     expect(parsed.rules?.['recipe-author']).toBeUndefined();
     const help = await h.client.callTool({ name: 'call_tool', arguments: { name: 'browser', args: { action: 'recipeHelp' } } });
@@ -918,7 +886,6 @@ describe('createBrowserMcpServer', () => {
     expect(call.request).toMatchObject({ domRead: { kind: 'extract',
       extract: { from: '.book', multiple: true, fields: { title: 'h3', price: '.price_color' } },
     } });
-    // The compiled fn carries the field schema and is a function source.
     expect(call.request?.fn).toContain('querySelectorAll');
     expect(call.request?.fn).toContain('.book');
     await h.cleanup();
@@ -945,12 +912,11 @@ describe('createBrowserMcpServer', () => {
         args: { action: 'extract', extract: { from: 'article', multiple: true, fields: { title: 'h3 a@title' } } },
       },
     });
-    // caught before dispatch — the runtime is never hit.
     expect(h.calls).toHaveLength(0);
     const parsed = JSON.parse((result.content as Array<{ text: string }>)[0].text) as { ok: boolean; message?: string };
     expect(parsed.ok).toBe(false);
     expect(parsed.message).toContain('@');
-    expect(parsed.message).toContain('attr'); // shows the correct {selector, attr} form
+    expect(parsed.message).toContain('attr');
     await h.cleanup();
   });
 
@@ -967,7 +933,6 @@ describe('createBrowserMcpServer', () => {
         },
       },
     });
-    // rejected loudly before dispatch — never silently runs against the main doc.
     expect(h.calls).toHaveLength(0);
     const parsed = JSON.parse((result.content as Array<{ text: string }>)[0].text) as { ok: boolean; message?: string };
     expect(parsed.ok).toBe(false);
@@ -985,7 +950,6 @@ describe('createBrowserMcpServer', () => {
       },
     });
 
-    // navigate → wait → evaluate, all dispatched through the runtime.
     expect((h.calls[0] as { action: string; url?: string })).toMatchObject({
       action: 'navigate',
       url: 'https://mp.weixin.qq.com/',
@@ -1004,7 +968,6 @@ describe('createBrowserMcpServer', () => {
         args: { action: 'recipe', recipeId: 'wechat-article', targetId: 'tab-7', inputs: { url: 'https://mp.weixin.qq.com/' } },
       },
     });
-    // Without threading, steps fall back to the runtime's default/last tab.
     expect(h.calls.length).toBeGreaterThan(0);
     for (const c of h.calls) {
       expect((c as { targetId?: string }).targetId).toBe('tab-7');
@@ -1013,9 +976,6 @@ describe('createBrowserMcpServer', () => {
   });
 
   it('adopts the targetId a navigate returns (Chromium target swap) for later steps', async () => {
-    // The vendored /navigate route resolves a replacement targetId post-navigation;
-    // when the first step (navigate) hands back 'tab-NEW', subsequent extract/act
-    // steps must run on it, not the stale caller-pinned 'tab-7'.
     const h = await makeHarness(undefined, (req, i) =>
       i === 0 && req.action === 'navigate' ? { targetId: 'tab-NEW' } : undefined,
     );
@@ -1027,16 +987,13 @@ describe('createBrowserMcpServer', () => {
       },
     });
     const ids = h.calls.map((c) => (c as { targetId?: string }).targetId);
-    expect(ids[0]).toBe('tab-7'); // navigate ran on the pinned tab
-    expect(ids.slice(1)).not.toContain('tab-7'); // later steps moved off the stale id
+    expect(ids[0]).toBe('tab-7');
+    expect(ids.slice(1)).not.toContain('tab-7');
     for (const id of ids.slice(1)) expect(id).toBe('tab-NEW');
     await h.cleanup();
   });
 
   it('adopts the navigate targetId even without a caller-pinned tab (avoids last-selected ambiguity)', async () => {
-    // No targetId passed: the first navigate (i=0) carries none, but once it hands
-    // back 'tab-NEW' the recipe pins to it so later steps don't fall back to the
-    // runtime's "last-selected" tab (ambiguous when multiple tabs are open).
     const h = await makeHarness(undefined, (req, i) =>
       i === 0 && req.action === 'navigate' ? { targetId: 'tab-NEW' } : undefined,
     );
@@ -1048,8 +1005,8 @@ describe('createBrowserMcpServer', () => {
       },
     });
     const ids = h.calls.map((c) => (c as { targetId?: string }).targetId);
-    expect(ids[0]).toBeUndefined(); // navigate ran with no pinned tab
-    for (const id of ids.slice(1)) expect(id).toBe('tab-NEW'); // later steps adopted it
+    expect(ids[0]).toBeUndefined();
+    for (const id of ids.slice(1)) expect(id).toBe('tab-NEW');
     await h.cleanup();
   });
 
@@ -1069,9 +1026,7 @@ describe('createBrowserMcpServer', () => {
     const h = await makeHarness({
       getUserRecipes: async () => ({
         recipes: new Map([
-          // overrides the bundled wechat-article
           ['wechat-article', { id: 'wechat-article', steps: [{ action: 'navigate', url: 'https://user-override/' }] }],
-          // brand-new user-only recipe
           ['my-recipe', { id: 'my-recipe', steps: [{ action: 'navigate', url: 'https://mine/' }] }],
         ]),
         siteGuides: new Map([['mp.weixin.qq.com', { site: 'mp.weixin.qq.com', notes: 'user note' }]]),
@@ -1079,7 +1034,6 @@ describe('createBrowserMcpServer', () => {
       }),
     });
 
-    // user-only recipe is runnable
     const r1 = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'browser', args: { action: 'recipe', recipeId: 'my-recipe' } },
@@ -1090,7 +1044,6 @@ describe('createBrowserMcpServer', () => {
       provenance: 'user',
     });
 
-    // overridden builtin → user version + provenance 'overridden'
     const r2 = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'browser', args: { action: 'siteguide', site: 'mp.weixin.qq.com' } },
@@ -1107,8 +1060,6 @@ describe('createBrowserMcpServer', () => {
     const h = await makeHarness({
       getUserRecipes: async () => ({
         recipes: new Map([
-          // saved via saveRecipe with NO accompanying site guide → would be
-          // undiscoverable if discovery only walked guides.
           [
             'orphan-recipe',
             {
@@ -1119,14 +1070,14 @@ describe('createBrowserMcpServer', () => {
             },
           ],
         ]),
-        siteGuides: new Map(), // no guide references it
+        siteGuides: new Map(),
         version: 'user-orphan-v1',
       }),
     });
 
     const result = await h.client.callTool({
       name: 'call_tool',
-      arguments: { name: 'browser', args: { action: 'siteguide' } }, // no site = discovery catalog
+      arguments: { name: 'browser', args: { action: 'siteguide' } },
     });
     const parsed = JSON.parse((result.content as Array<{ text: string }>)[0].text) as {
       ok: boolean;
@@ -1136,7 +1087,7 @@ describe('createBrowserMcpServer', () => {
     const orphan = parsed.recipesWithoutGuide?.find((r) => r.id === 'orphan-recipe');
     expect(orphan).toBeTruthy();
     expect(orphan?.match).toContain('example.com');
-    expect(orphan?.required).toContain('q'); // input schema still surfaced for first-try use
+    expect(orphan?.required).toContain('q');
     await h.cleanup();
   });
 
@@ -1185,12 +1136,11 @@ describe('createBrowserMcpServer', () => {
     const result = await h.client.callTool({
       name: 'call_tool',
       arguments: {
-        // missing `steps` → RecipeSchema rejects
         name: 'browser',
         args: { action: 'saveRecipe', site: 'x.com', recipeDraft: { id: 'broken' } },
       },
     });
-    expect(saved).toHaveLength(0); // writer never called
+    expect(saved).toHaveLength(0);
     expect(JSON.parse((result.content as Array<{ text: string }>)[0].text)).toMatchObject({
       ok: false,
       action: 'saveRecipe',
@@ -1214,12 +1164,11 @@ describe('createBrowserMcpServer', () => {
           action: 'saveRecipe',
           site: 'a.com',
           recipeDraft: { id: 'a-x', steps: [{ action: 'navigate', url: 'https://a.com' }] },
-          // would be written under a.com/ but indexed by b.com → shadowing
           siteGuideDraft: { site: 'b.com', notes: 'evil' },
         },
       },
     });
-    expect(saved).toHaveLength(0); // writer never called
+    expect(saved).toHaveLength(0);
     const parsed = JSON.parse((result.content as Array<{ text: string }>)[0].text) as { ok: boolean; message?: string };
     expect(parsed.ok).toBe(false);
     expect(parsed.message).toMatch(/必须与 site/);
@@ -1239,8 +1188,6 @@ describe('createBrowserMcpServer', () => {
     };
     expect(parsed.ok).toBe(true);
     expect(parsed.siteCount).toBeGreaterThan(0);
-    // catalog enumerates known sites + each recipe's input schema (so the agent
-    // passes required inputs first-try instead of failing into "missing required input").
     const books = parsed.sites?.find((s) => s.site === 'mp.weixin.qq.com');
     expect(books?.recipes.map((r) => r.id)).toContain('wechat-article');
     const hn = parsed.sites?.find((s) => s.site === 'news.ycombinator.com');
@@ -1271,7 +1218,7 @@ describe('createBrowserMcpServer', () => {
       name: 'call_tool',
       arguments: { name: 'browser', args: { action: 'navigate', url: 'file:///etc/passwd' } },
     });
-    expect(h.calls).toHaveLength(0); // blocked before the runtime
+    expect(h.calls).toHaveLength(0);
     const parsed = JSON.parse((result.content as Array<{ text: string }>)[0].text) as { ok: boolean; message?: string };
     expect(parsed.ok).toBe(false);
     expect(parsed.message).toMatch(/http\(s\)/);
@@ -1280,8 +1227,6 @@ describe('createBrowserMcpServer', () => {
 
   it('does NOT scheme-guard responseBody (its url is a match pattern, not a navigable URL)', async () => {
     const h = await makeHarness();
-    // `api/quotes` is a documented substring pattern — it must dispatch, not be
-    // rejected for failing to parse as http(s).
     await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'browser', args: { action: 'responseBody', url: 'api/quotes' } },
@@ -1365,8 +1310,6 @@ describe('createBrowserMcpServer', () => {
   });
 
   it('reports compressor degradation (null) as COMPRESSION_UNAVAILABLE, not TOO_LARGE', async () => {
-    // CompressInlineImageFn 契约:null = 压缩器不可用/解码失败/超时的预期降级,
-    // 不代表图片本身无法缩小 — 错误码必须与"压缩后仍超标"区分开。
     const original = Buffer.alloc(240_000, 0xab);
     const h = await makeHarness(
       {
@@ -1435,9 +1378,6 @@ describe('createBrowserMcpServer', () => {
   });
 
   it('maps resolveScreenshot rejections to BROWSER_SCREENSHOT_INVALID without leaking details', async () => {
-    // resolver 的 8 类校验 throw(路径越界 / Base64 损坏 / MIME 不匹配等)必须
-    // 收敛为稳定的 BROWSER_SCREENSHOT_INVALID,而不是穿透外层 catch 被泛化成
-    // BROWSER_RUNTIME_ACTION_FAILED;error 里的路径不得进入模型可见结果。
     const secretPath = '/private/browser-runtime/media/browser/secret-screenshot.png';
     const h = await makeHarness(
       {
@@ -1511,10 +1451,7 @@ describe('createBrowserMcpServer', () => {
   });
 
   it('keeps the truncated payload within the cap even for quote-heavy content (no double-escape blowup)', async () => {
-    // A quote/backslash-heavy blob: the preview gets re-escaped by the outer
-    // JSON.stringify, so a naive slice-to-cap would emit ~2x the cap. The final
-    // MCP text must still respect MAX_RESULT_BYTES (200_000).
-    const big = '"\\'.repeat(200_000); // 400k chars, every one escapes to 2
+    const big = '"\\'.repeat(200_000);
     const runtime: BrowserControlRuntime = {
       async call(req) {
         return { ok: true, action: req.action, data: { blob: big } };
@@ -1549,7 +1486,6 @@ describe('createBrowserMcpServer', () => {
     } else {
       expect(parsed.loginWall).toBeUndefined();
     }
-    // The check runs on the tab the snapshot came from.
     expect(h.calls[1]).toMatchObject({ action: 'act', targetId: 't9',
       request: { kind: 'evaluate', domRead: { kind: 'login-wall' } } });
     await h.cleanup();
@@ -1574,7 +1510,6 @@ describe('createBrowserMcpServer', () => {
       }
       expect(asked[0]).toEqual({ targetId: 't1' });
       expect(h.calls).toEqual([]);
-      // Reading the page's structure and clicking stay available.
       expect(await call({ action: 'act', targetId: 't1', request: { kind: 'click', ref: 'e1' } })).toMatchObject({ ok: true });
       restricted = false;
       expect(await call({ action: 'console', targetId: 't1' })).toMatchObject({ ok: true });
@@ -1584,7 +1519,6 @@ describe('createBrowserMcpServer', () => {
   });
 });
 
-// Real MCP entry, no model stub: receipts, repair limits and persisted suspension.
 describe('recipe on-use maintenance', () => {
   const draft = { id: 'maintenance-flow', steps: [{ action: 'evaluate' as const, fn: '() => ({title: "found"})',
     guard: { url: 'https://example.com/' }, expect: { requiredFields: ['title'] }, as: 'items' }], output: '{{items}}' };
@@ -1623,8 +1557,6 @@ describe('recipe on-use maintenance', () => {
       expect((await invoke(h, { action: 'recipe', recipeId: stored.id, inputs: { query: 'test' } })).ok).toBe(true);
     } finally { await h.cleanup(); }
   });
-  // Review #6822: saved-use coverage above did not exercise repair preflight.
-  // MCP entry/unit: all three preflight paths must leave the page and budget untouched.
   it.each(['missing', 'non-scalar', 'interpolation', 'equals'] as const)('preserves the repair trial after %s input preflight failure', async (failure) => {
     const candidate = { ...draft, inputs: { query: { required: true } }, steps: [{ ...draft.steps[0],
       ...(failure === 'equals' ? { expect: { equals: { title: '{{missing}}' } } } : {}),
@@ -1647,8 +1579,6 @@ describe('recipe on-use maintenance', () => {
       expect(h.calls).toHaveLength(calls);
     } finally { await h.cleanup(); }
   });
-  // Review #6822: a draft failure differs from failure of the saved definition.
-  // MCP entry/unit: guard/expect failures must not disable the old working recipe.
   it.each(['guard', 'expect'] as const)('keeps an active recipe usable after a candidate %s failure', async (failure) => {
     const stored = { ...draft, validation: { site: 'example.com', state: 'active' as const } };
     const saved: unknown[] = [];
@@ -1678,9 +1608,6 @@ describe('recipe on-use maintenance', () => {
       expect(h.calls).toHaveLength(0);
     } finally { await h.cleanup(); }
   });
-  // #6822 dispatch checkpoint: permission denial is neither recipe aging nor a
-  // repair attempt. Exercise denial -> permission restored -> real execution,
-  // through separate evaluate guards and combined extract reads at the MCP entry.
   it.each([
     { candidate: true, extract: false }, { candidate: true, extract: true },
     { candidate: false, extract: false }, { candidate: false, extract: true },
@@ -1777,16 +1704,14 @@ describe('recipe on-use maintenance', () => {
         expect((await invoke(fresh, { action: 'recipe', recipeId: recipe.id })).ok).toBe(false);
         expect(fresh.calls).toHaveLength(0);
       } finally { await fresh.cleanup(); }
-      // Repair is read-only: verify the already-completed write rather than re-submit.
       expect((await invoke(h, { action: 'recipe', site: 'example.com', recipeDraft: draft })).ok).toBe(false);
       good = true;
       const repairCalls = h.calls.length;
       expect((await invoke(h, { action: 'recipe', site: 'example.com', recipeDraft: draft })).message).toContain('次数已用完');
       expect(h.calls).toHaveLength(repairCalls);
-      expect(stored.steps[0].action).toBe('click'); // failed draft did not replace it
+      expect(stored.steps[0].action).toBe('click');
       expect((await invoke(h, { action: 'saveRecipe', site: 'example.com', recipeDraft: draft })).ok).toBe(false);
     } finally { await h.cleanup(); }
-    // A later task can successfully validate and save a repaired definition.
     const next = await makeHarness(deps, (_r, i) => ({ result: i === 0 ? true : { title: 'found' } }));
     try {
       expect((await invoke(next, { action: 'recipe', site: 'example.com', recipeDraft: draft })).ok).toBe(true);
@@ -1841,7 +1766,6 @@ describe('browser · backend capability gating (user browser via extension)', ()
     } finally { await h.cleanup(); }
   });
 
-  // 2026-11-06: on My browser the hint sent the agent into the user's own tab, where it clicked and navigated.
   it('does not send the agent into the user\'s own tab on the same site, only its address', async () => {
     const h = await makeHarness({}, (request) => {
       if (request.action === 'open') return { targetId: 'new', url: 'https://play.example.test/console' };
@@ -1925,10 +1849,6 @@ describe('browser · backend capability gating (user browser via extension)', ()
     } finally { await h.cleanup(); }
   });
 
-  // Production MCP entry (navigate / siteguide), unit tier. 2026-11-25 real run on My browser: every
-  // ctrip.com page suggested the opencli adapters, and `recipe` then refused each one for lacking the
-  // debugger protocol. Execution was gated, suggestions and discovery were not. Minimal failing input:
-  // rawProtocol:false + a ctrip.com navigation, which used to list `opencli:ctrip/*` adapters.
   it('suggests only recipes the current browser can run, and marks the rest in the site guide', async () => {
     const plain = { id: 'ctrip-plain-reader', match: ['ctrip.com'], inputs: {},
       steps: [{ action: 'navigate', url: 'https://www.ctrip.com/' }], output: 'ok' } as unknown as Recipe;
@@ -1946,7 +1866,6 @@ describe('browser · backend capability gating (user browser via extension)', ()
       const byIntent = await call(mine, { action: 'siteguide', site: 'ctrip.com', intent: 'flight' });
       expect(byIntent.recipes.map((r: { id: string }) => r.id)).not.toContain('opencli:ctrip/flight');
     } finally { await mine.cleanup(); }
-    // The dedicated browser can run adapters: they stay suggested and unmarked.
     const dedicated = await makeHarness({ backendCapabilities: () => ({}), getUserRecipes: userRecipes }, req => ({ targetId: 'tab', url: req.url }));
     try {
       expect((await call(dedicated, page)).recipeSuggestions.some((r: { id: string }) => r.id.startsWith('opencli:ctrip/'))).toBe(true);
@@ -1957,11 +1876,6 @@ describe('browser · backend capability gating (user browser via extension)', ()
   });
 });
 
-// Sequences in one call and the protocol escape hatch (2026-11-10). Unit tier, production MCP entry.
-// Rules protected: actions that need their own approval (recipe / upload / setBackend) cannot ride
-// inside a batch; a failed step never lets later steps run; cdp keeps cookies out of the model,
-// stays paused on secret pages and always ends its protocol session. No earlier test reached these
-// paths: batch and cdp did not exist, and list_tools returned one untailored rule body.
 describe('browser · batch, cdp and target-tailored rules', () => {
   type Scripted = (request: Record<string, unknown>) => { ok?: boolean; data?: unknown; message?: string; errorCode?: string } | undefined;
   async function scripted(respond: Scripted, extraDeps?: Partial<BrowserMcpDeps>) {
@@ -1981,7 +1895,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     };
     return { calls, invoke, client: h.client, cleanup: h.cleanup };
   }
-  /** The tool layer's own text reads of a page: probes while it waits, and what `read` returns. */
   const isPageText = (request: Record<string, unknown>) =>
     request.action === 'act' && (request.request as { domRead?: { kind?: string } } | undefined)?.domRead?.kind === 'text';
   const pageText = (url: string, readyState: string, text: string | number) => ({ data: { result: {
@@ -2008,17 +1921,10 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       expect(body).toMatchObject({ ok: false, action: 'batch', completed: 2, total: 4, failedStep: 2 });
       expect(body.steps.map((step: { ok: boolean }) => step.ok)).toEqual([true, true, false]);
       const acts = h.calls.filter((request) => request.action === 'act' && !isPageText(request));
-      // Both acts ran on the opened tab; the read after the failure was never dispatched.
       expect(acts.map((request) => [request.targetId, (request.request as { kind: string }).kind])).toEqual([['tab-9', 'type'], ['tab-9', 'click']]);
     } finally { await h.cleanup(); }
   });
 
-  // Reading right after open (2026-11-11). Unit tier, production MCP entry with a scripted runtime.
-  // Rule protected: a read in the same call as `open` / `navigate` waits, bounded, until the page shows
-  // text that stopped growing, instead of returning the empty page the tab starts as. Measured on real
-  // sites: 10 of 12 `open` + afterSnapshot calls came back empty and cost the model another round.
-  // No earlier test reached this: every scripted runtime answered the first snapshot with a finished page.
-  // Left out of the order: open's same-site tab listing and the login-wall check after a snapshot.
   const order = (calls: Array<Record<string, unknown>>) => calls
     .filter((request) => request.action !== 'tabs'
       && (isPageText(request) || (request.request as { kind?: string } | undefined)?.kind !== 'evaluate'))
@@ -2035,17 +1941,15 @@ describe('browser · batch, cdp and target-tailored rules', () => {
 
   it('reads after open only once the requested document shows text that stopped growing', async () => {
     const h = await scripted(page([
-      ['chrome://new-tab-page/', 'complete', 0], // what a new tab shows first: finished and empty, not the page
-      { ok: false },                             // the navigation replaced the document under the probe
+      ['chrome://new-tab-page/', 'complete', 0],
+      { ok: false },
       ['https://example.test/', 'loading', 0],
       ['https://example.test/', 'interactive', 240],
-      ['https://example.test/', 'complete', 480], // finished, but too little text to trust on first sight
+      ['https://example.test/', 'complete', 480],
     ], ['https://example.test/', 'complete', 480]));
     try {
       const { body } = await h.invoke({ action: 'open', url: 'https://example.test/', afterSnapshot: {} });
       expect(body.afterSnapshot.data.snapshot).toBe('- main');
-      // Only the sixth probe sees the same length twice; the page is read after it, never before.
-      // The placeholder's emptiness does not count towards giving up on a blank page.
       expect(order(h.calls)).toEqual(['open', 'text', 'text', 'text', 'text', 'text', 'text', 'snapshot']);
       expect(h.calls.filter(isPageText).every((request) => request.targetId === 'tab-1'
         && (request.request as { domRead: { text: { maxChars: number } } }).domRead.text.maxChars === 200)).toBe(true);
@@ -2053,7 +1957,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   });
 
   it('holds a page that shows only a frame of text until it has stayed that way for four probes', async () => {
-    // Seen on a search page: 114 characters of menu for half a second, then the results.
     const h = await scripted(page([
       ['https://example.test/', 'interactive', 114], ['https://example.test/', 'interactive', 114], ['https://example.test/', 'interactive', 114],
     ], ['https://example.test/', 'complete', 1549]));
@@ -2064,13 +1967,11 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   });
 
   it('gives a page that only announces its content three seconds to become that content', async () => {
-    // A finished page that holds still at "Loading…" is otherwise indistinguishable from a short page.
     const announcing: Probe = ['https://example.test/', 'complete', 'Dock assignments\n\nLoading assignments…'];
     const h = await scripted(page([announcing, announcing, announcing, announcing, announcing],
       ['https://example.test/', 'complete', 'Dock assignments\n\nInbound truck 7 is assigned to DOCK-1.']));
     try {
       await h.invoke({ action: 'open', url: 'https://example.test/', afterSnapshot: {} });
-      // Five probes say "Loading…"; the content then has to hold for two probes like any short page.
       expect(order(h.calls)).toEqual(['open', 'text', 'text', 'text', 'text', 'text', 'text', 'text', 'snapshot']);
     } finally { await h.cleanup(); }
   });
@@ -2082,7 +1983,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       expect(h.calls.at(-1)!.request).toEqual({ kind: 'wait', textGone: 'Loading', timeoutMs: 20000 });
       await h.invoke({ action: 'batch', targetId: 'tab-1', steps: [{ action: 'act', request: { kind: 'wait', text: 'Ready', timeMs: 5000 } }] });
       expect(h.calls.at(-1)!.request).toEqual({ kind: 'wait', text: 'Ready', timeoutMs: 5000 });
-      // A pause on its own, and a wait that already names its limit, are left as written.
       await h.invoke({ action: 'act', targetId: 'tab-1', request: { kind: 'wait', timeMs: 300 } });
       expect(h.calls.at(-1)!.request).toEqual({ kind: 'wait', timeMs: 300 });
       await h.invoke({ action: 'act', targetId: 'tab-1', request: { kind: 'wait', text: 'Ready', timeMs: 300, timeoutMs: 9000 } });
@@ -2129,11 +2029,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
-  // read (2026-11-12). Unit tier, production MCP entry with a scripted runtime.
-  // Rules protected: `read` returns what the pages show as text; several addresses are all opened before
-  // any is read, so they load side by side; its own tabs are closed whatever happens, unless kept; one
-  // page failing does not hide the others; a backend without page scripts still gets the page's text.
-  // No earlier test reached these: the action did not exist.
   const site = (texts: Record<string, string>, extra?: (request: Record<string, unknown>) => ReturnType<Scripted>) => {
     const tabs = new Map<string, string>();
     return (request: Record<string, unknown>) => {
@@ -2261,7 +2156,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
         { ok: true, url: 'https://b.test/', text: `B ${'x'.repeat(8)}`, chars: 3002, truncated: true, nextOffset: 10 },
       ] });
       expect(body.pages[0]).not.toHaveProperty('targetId');
-      // Both tabs exist before the first read: the pages load at the same time.
       expect(order(h.calls)).toEqual(['open', 'open', 'text', 'text', 'text', 'text', 'close', 'close']);
       expect(h.calls.filter((request) => request.action === 'close').map((request) => request.targetId)).toEqual(['tab-1', 'tab-2']);
     } finally { await h.cleanup(); }
@@ -2321,9 +2215,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Rule protected: a backend that can only fetch a prefix of the text (My browser on a page that refuses scripts,
-  // 4,000 characters per field) must say so. Presenting the prefix as the whole page, or promising a nextOffset
-  // that cannot be served, makes the model answer from half a page without knowing it.
   it('read says when a backend could only fetch a prefix of the text, and offers no nextOffset past it', async () => {
     const h = await scripted(site({ 'https://a.test/': 'unused' }, (request) => {
       if (isPageText(request)) return { ok: false, errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST', message: 'needs a newer extension' };
@@ -2340,7 +2231,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Rule protected: like extract, read refuses `frame` instead of reading the main document and reporting success.
   it('read refuses a frame instead of answering with the text of the main document', async () => {
     const h = await scripted(site({ 'https://a.test/': 'Main page text' }));
     try {
@@ -2367,9 +2257,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
-  // A wrong argument used to be answered with the whole schema (about eleven thousand characters) every time.
-  // Rule protected: the answer describes the fields that are wrong, lists the valid keys for an unknown one,
-  // and still gives everything to a call that asks what exists.
   it('describes only the fields that are wrong when arguments do not validate', async () => {
     const h = await scripted(() => undefined);
     try {
@@ -2383,7 +2270,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       const unknownBody = JSON.parse((unknown.content as Array<{ text: string }>)[0].text);
       expect(unknownBody.data.validKeys).toEqual(expect.arrayContaining(['action', 'url', 'pages', 'targetId']));
       expect(JSON.stringify(unknownBody).length).toBeLessThan(2500);
-      // #15688: both calls lack action, but only the empty call asks for all fields.
       const partial = await h.invoke({ targetId: 'tab' });
       expect(Object.keys(partial.body.data.schema.properties)).toEqual(['action']);
       const empty = await h.client.callTool({ name: 'call_tool', arguments: { name: 'browser', args: {} } });
@@ -2418,12 +2304,8 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     { action: 'setBackend', backend: 'user-browser' },
     { action: 'batch', steps: [{ action: 'tabs' }] },
     { action: 'navigate', url: 'https://example.test/', unknownField: true },
-    // Not available on the active browser (here: no screenshots): known before the first step runs.
     { action: 'screenshot' },
-    // A protocol command the agent may not send is known up front too (seen live: it used to surface mid-batch).
     { action: 'cdp', commands: [{ method: 'Network.getCookies' }] },
-    // Review on #9701 (Greptile P1, Codex P2): what the step's own handler would refuse, schema-valid as it is,
-    // must be refused before the first step runs. Last round only the schema and the backend were asked.
     { action: 'cdp' },
     { action: 'navigate', url: 'file:///tmp/x' },
     { action: 'extract' },
@@ -2438,8 +2320,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Review on #9701 (Greptile P2): only the first three images used to be returned and the rest vanished
-  // while their steps still reported success. Now a batch that could not return them is refused whole.
   it('refuses a batch with more screenshot steps than it can return, before running any', async () => {
     const h = await scripted(() => undefined);
     try {
@@ -2453,8 +2333,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Review on #9701 (Greptile P1): each step re-entered the handler and accepted whatever backend was
-  // current then, so a switch during a wait let later steps run on another browser with stale tabs and refs.
   it('stops the rest of a batch when the backend is switched in the middle', async () => {
     let scope = { lifecycle: {}, backend: {} };
     const h = await scripted((request) => {
@@ -2499,7 +2377,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       ] });
       expect(isError).toBe(true);
       expect(body.data.results.map((step: { ok: boolean }) => step.ok)).toEqual([true, true, false]);
-      // Only the named, visible button survives: the root does not match the filter, its repeated text and the ignored node are dropped.
       expect(body.data.results[0].result).toEqual({ nodes: '[41] button "Reveal code" focused', count: 1 });
       expect(body.data.results[1].result).toEqual({ clicked: 41, x: 60, y: 40 });
       const sent = h.calls.map((request) => [request.targetId, (request.recipeCommand as { method: string }).method]);
@@ -2510,8 +2387,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Seen live in the sidebar (2026-11-10): its pages sit in the background without focus, so inserted
-  // text went nowhere and the helper still reported success; the form was then submitted empty.
   it.each([
     { focused: true, editable: true, via: 'insertText' },
     { focused: false, editable: true, via: 'value' },
@@ -2541,9 +2416,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Codex review on #9701 (P1): a raw Runtime.callFunctionOn that throws in the page comes back as a
-  // successful protocol response carrying exceptionDetails. It used to be recorded as success, so the
-  // next command (a submit click) ran on unchanged data, and a batch around it went on too.
   it('stops cdp and the batch around it when a raw page function throws', async () => {
     const h = await scripted((request) => {
       const command = request.recipeCommand as { method: string };
@@ -2572,14 +2444,13 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   it.each([
     [{ commands: [{ method: 'nodes' }, { method: 'Network.getCookies' }] }, {}, 'Cookie'],
     [{ commands: [{ method: 'nodes' }] }, { backendCapabilities: () => ({ rawProtocol: false }) }, '不要自行切换'],
-    [{ commands: [{ method: 'nodes' }] }, { pageReadsRestricted: async () => true }, 'password'],
+    [{ commands: [{ method: 'nodes' }] }, { pageReadsRestricted: async () => true }, 'sign-in handed to the user'],
   ] as Array<[Record<string, unknown>, Partial<BrowserMcpDeps>, string]>)('refuses cdp without reaching the browser: %j', async (args, deps, reason) => {
     const h = await scripted(() => undefined, deps);
     try {
       const { isError, body } = await h.invoke({ action: 'cdp', targetId: 't1', ...args });
       expect(isError).toBe(true);
       expect(body.message).toContain(reason);
-      // P0-1: unsupported capability hint must not suggest `setBackend external` directly.
       expect(body.message).not.toContain('setBackend external');
       expect(h.calls).toEqual([]);
     } finally { await h.cleanup(); }
@@ -2591,7 +2462,6 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     const rules = async () => JSON.parse(((await h.client.callTool({ name: 'list_tools', arguments: { category: 'browser' } }))
       .content as Array<{ text: string }>)[0].text).rules['browser-workflow'] as string;
     try {
-      // Unknown target (older hosts): everything, as before.
       const all = await rules();
       expect(all).toContain('proxyAllowedHostnames');
       expect(all).toContain('EVAL_BLOCKED_BY_PAGE');

@@ -35,8 +35,6 @@ beforeEach(() => {
 });
 
 describe('shared bundle install routing', () => {
-  // Unit: startup/resume must select silent Wi-Fi downloading, while manual
-  // discovery and unsupported resume paths keep their existing presentation.
   it('automatic discovery starts a silent Wi-Fi download without an alert', () => {
     promptBundleUpdate({ needsUpdate: true, forced: false, target }, true);
     expect(mocks.start).toHaveBeenCalledWith(

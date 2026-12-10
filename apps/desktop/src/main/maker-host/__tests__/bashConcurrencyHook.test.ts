@@ -152,7 +152,6 @@ describe('bash concurrency hooks', () => {
   it('sets a PreToolUse matcher timeout comfortably above the queue wait ceiling', () => {
     const gate = makeGate();
     const hooks = createBashConcurrencyHooks(gate, fakeLogger);
-    // gate 默认排队上限 120s;matcher timeout 必须显著大于它,否则 SDK 会先掐 hook
     expect(hooks.PreToolUse![0].timeout).toBeGreaterThanOrEqual(300);
   });
 });

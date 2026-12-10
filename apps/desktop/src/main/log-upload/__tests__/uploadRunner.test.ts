@@ -1,12 +1,3 @@
-/**
- * 上报编排的锁：标记收尾语义、节流、以及「不该上传时零请求」。
- *
- * 标记收尾是本功能里最容易静默丢数据的地方，所以每种 outcome 都单独钉住「标记被清除还是被
- * 还原」：
- *  - 成功且非空 ⇒ 清除
- *  - 采到 0 条 / 上传失败 / 授权读不出来 / 节流 ⇒ 还原（下次启动重试）
- *  - 明确拒绝（未同意 / 开关关闭 / 未配置）⇒ 清空全部
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AUTO_UPLOAD_MIN_INTERVAL_MS, MAX_LOGS_PER_BATCH } from '../limits';
@@ -31,7 +22,6 @@ function record(msg = 'infra line'): UploadRecord {
   };
 }
 
-/** 默认覆盖标准 claim 的锚点，成功路径照旧 resolve；测「未覆盖」时显式传别的集合。 */
 function collected(records: UploadRecord[], coveredAnchors = [1_775_000_000_000]): CollectResult {
   return {
     records,
@@ -146,11 +136,6 @@ describe('成功路径', () => {
     expect(markers.releaseClaimed).not.toHaveBeenCalled();
   });
 
-  /**
-   * 2026-08-04 review P1：同一天两次崩溃、当天日志超大时,采集窗口可能只覆盖靠前那次;
-   * 上报虽非空,但没含靠后那次崩溃。这时**只清覆盖到的**标记,没覆盖到的保留待补传 ——
-   * 否则一次成功上报把没采到的崩溃现场永久清掉。
-   */
   it('⚠️ 只清覆盖到的标记：未覆盖的崩溃标记保留待补传', async () => {
     const coveredAt = 1_775_000_000_000;
     const missedAt = 1_775_000_500_000;
@@ -168,7 +153,6 @@ describe('成功路径', () => {
     });
 
     expect(outcome.kind).toBe('uploaded');
-    // 覆盖到的那条被清除,没覆盖到的被还原(保留),而不是一起清掉。
     expect(markers.resolveClaimed).toHaveBeenCalledTimes(1);
     expect(markers.resolveClaimed).toHaveBeenCalledWith(covered);
     expect(markers.releaseClaimed).toHaveBeenCalledTimes(1);
@@ -254,11 +238,6 @@ describe('不该上传时：零请求 + 标记处置', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  /**
-   * 2026-08-04 review P1：`not-configured` 不是用户撤回授权,而是这个构建传不了(无版本/dev 包
-   * 没有 config,或注入异常)。dev/正式版共享 userData —— 若清标记,用户先用没配上报的构建打开
-   * 就会把正式版还没补传的崩溃现场永久删掉。所以只 release(保留),绝不 clearAll。
-   */
   it('⚠️ 未配置目标 + 崩溃补传：保留标记，不清空（dev/正式版共享 userData）', async () => {
     const { deps, markers } = harness({
       gate: {
@@ -278,7 +257,7 @@ describe('不该上传时：零请求 + 标记处置', () => {
     expect(outcome).toEqual({ kind: 'skipped-not-configured' });
     expect(markers.clearAll).not.toHaveBeenCalled();
     expect(markers.resolveClaimed).not.toHaveBeenCalled();
-    expect(markers.releaseClaimed).toHaveBeenCalledTimes(2); // 两条都还原保留
+    expect(markers.releaseClaimed).toHaveBeenCalledTimes(2);
   });
 
   it('授权读不出来 ⇒ unknown：不上传但**还原**标记（不能用一次读取失败丢掉崩溃现场）', async () => {
@@ -375,7 +354,6 @@ describe('节流（崩溃-重启-崩溃循环）', () => {
 
     expect(first.kind).toBe('uploaded');
     expect(second).toEqual({ kind: 'skipped-throttled' });
-    // 被节流的那条不是丢弃,是还原后下次再传。
     expect(markers.releaseClaimed).toHaveBeenCalledTimes(1);
   });
 
@@ -399,18 +377,6 @@ describe('节流（崩溃-重启-崩溃循环）', () => {
   });
 });
 
-/**
- * 测试价值（runUpload 透传多锚点与部分失败标记语义回归锁）
- * - 生产入口与可观察结果：经 `runUpload` 接入真实 `sendLogs`，验证 `crash-backfill` 将完整
- *   `request.anchors` 透传给发送层，第 2 批返回 503 时第 1 批已送达全部崩溃现场且 pending marker
- *   被还原保留；全批 200 时正常清除标记；手动路径不传崩溃锚点。
- * - Bug／规则依据：生产崩溃补传多批中途失败丢现场问题，以及
- *   `docs/dev-rules/log-upload-and-redaction.md` §1.3 待补传标记原子清除不变量。
- * - 现有覆盖缺口：相邻 `uploadRunner.test.ts` 用例均 mock 掉 `send`，未验证 `request.anchors`
- *   透传至真实 `sendLogs` 及多批中断时的端到端标记收尾。
- * - 最小失败输入：3 批共 1500 条日志含两个崩溃锚点，第 2 批返回 503；修复前第 1 批仅旧日志且不含崩溃现场。
- * - tier：unit（内存 `fetchImpl` fake，无 I/O，单文件 < 5s）。
- */
 describe('锚点透传与真实 sendLogs 分批收尾', () => {
   it('多锚点 crash-backfill 第 2 批失败：第 1 批已送达两处崩溃现场，仍返回 failed 并保留全部标记；全成功后再清除', async () => {
     const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
@@ -425,7 +391,6 @@ describe('锚点透传与真实 sendLogs 分批收尾', () => {
       msg: i === 200 ? 'CRASH-A-FATAL' : i === 1450 ? 'CRASH-B-FATAL' : `line-${i}`,
     }));
 
-    // 第一次补传：第 2 批 503 中断
     const failFetch = vi
       .fn<(input: string, init?: RequestInit) => Promise<Response>>()
       .mockResolvedValueOnce({ status: 200 } as Response)
@@ -451,11 +416,9 @@ describe('锚点透传与真实 sendLogs 分批收尾', () => {
     }).__logs__;
     expect(firstBatchLogs.some((l) => l.msg === 'CRASH-A-FATAL')).toBe(true);
     expect(firstBatchLogs.some((l) => l.msg === 'CRASH-B-FATAL')).toBe(true);
-    // 关键不变量：部分成功必须保留全部 pending marker，不得清除
     expect(first.markers.resolveClaimed).not.toHaveBeenCalled();
     expect(first.markers.releaseClaimed).toHaveBeenCalledTimes(2);
 
-    // 下次启动重试：全部 3 批 200 成功 ⇒ 清除全部已覆盖标记
     resetThrottleForTests();
     const okFetch = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
       async () => ({ status: 200 } as Response),

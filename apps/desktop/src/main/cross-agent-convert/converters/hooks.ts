@@ -1,6 +1,3 @@
-/** Codex-bound hooks use the same compatibility plan for detection and writing.
- * The reverse import retains its event-level merge and no-overwrite script copies.
- */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -29,7 +26,6 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-/** 复制 srcDir 下所有文件到 dstDir（不递归子目录的子目录是 OK 的：hooks 默认平铺）。已存在文件跳过。 */
 async function copyHookScripts(srcDir: string, dstDir: string): Promise<{ copied: number; skipped: number }> {
   let copied = 0;
   let skipped = 0;
@@ -60,7 +56,6 @@ async function copyHookScripts(srcDir: string, dstDir: string): Promise<{ copied
   return { copied, skipped };
 }
 
-/** A sibling hard link publishes complete bytes and fails if the user already owns the name. */
 async function publishNewFile(staged: string, file: string): Promise<boolean> {
   try {
     try {
@@ -123,14 +118,12 @@ async function convertToCodex(item: MigrationItem): Promise<ConvertOutcome> {
   return { status: 'success' };
 }
 
-/** to-claude: 读 Codex JSON / TOML hooks + 复制脚本 → merge 进 settings.json hooks 段 */
 async function convertToClaude(item: MigrationItem): Promise<ConvertOutcome> {
-  const codexHooksJson = item.source; // <wd>/.codex/hooks.json
+  const codexHooksJson = item.source;
   const codexHooksDir = path.join(path.dirname(codexHooksJson), 'hooks');
-  const claudeSettingsPath = item.target; // <wd>/.claude/settings.json
+  const claudeSettingsPath = item.target;
   const claudeHooksDir = path.join(path.dirname(claudeSettingsPath), 'hooks');
 
-  // 先解析 codex hooks.json
   let codexHooks: Record<string, unknown> = {};
   try {
     const parsed = await readHookJson(codexHooksJson);
@@ -142,7 +135,6 @@ async function convertToClaude(item: MigrationItem): Promise<ConvertOutcome> {
   const tomlEvents = await readCodexTomlHooks(path.dirname(codexHooksJson));
   codexHooks = appendHookEvents(codexHooks, missingHookEvents(tomlEvents, [codexHooks]));
 
-  // merge 到 settings.json hooks 段
   let settings: Record<string, unknown> = {};
   const hadSettings = await exists(claudeSettingsPath);
   if (hadSettings) {
@@ -151,12 +143,10 @@ async function convertToClaude(item: MigrationItem): Promise<ConvertOutcome> {
       settings = parsed as Record<string, unknown>;
     }
   }
-  // 存量错误嵌套 settings.hooks.hooks 一并拍平修复
   const rawHooks = isPlainObject(settings.hooks) ? settings.hooks : {};
   const existingHooks = unwrapNestedClaudeHooks(rawHooks);
   const repaired = existingHooks !== rawHooks;
 
-  // 配置解析成功后才复制脚本，语法错误不能留下部分写入
   let scriptResult = { copied: 0, skipped: 0 };
   try {
     scriptResult = await copyHookScripts(codexHooksDir, claudeHooksDir);

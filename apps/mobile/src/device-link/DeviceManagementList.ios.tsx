@@ -182,8 +182,6 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
         </Text>
       </HStack>
     ) : updateTarget ? (
-      // 可更新标记本身就是入口:外观是与 Android 同色的小胶囊,热区保持 44pt;点按直接弹出更新确认。
-      // 不用系统 bordered 样式:它在列表行里会退化成只有图标,并把胶囊底色撑满整个热区。
       <Button
         onPress={() => onRequestPeerUpdate ? onRequestPeerUpdate(updateTarget) : onOpen(device)}
         modifiers={[

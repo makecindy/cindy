@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：经真实 `HostTerminalService` + `RemoteTerminalHostService` 验证远程终端的
- *   权限开关拦截、PTY 全生命周期（open/write/resize/exit/restart/close）、跨控制端隔离、输出背压与
- *   环形缓冲截断、断线/关闭/空闲超时回收，以及日志不泄露任何终端交互内容。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/device-link-remote-terminal.md 与
- *   docs/dev-rules/log-upload-and-redaction.md。
- * - 现有覆盖缺口：`ptyManager.test.ts` 仅覆盖本地 UI 与宿主作业，未覆盖远程终端的开关门控、背压截断与回收。
- * - 最小失败输入：开关关闭时调用 open、突发输出超过 pending/ring 上限、断线或空闲后 PTY 残留、或日志打印用户输入输出。
- * - tier：unit（内存 fake PTY + vi.useFakeTimers()，无真实子进程）。
- */
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -170,12 +159,10 @@ describe('RemoteTerminalHostService', () => {
     expect(harness.spawned).toHaveLength(1);
     const pty = harness.spawned[0]!;
 
-    // Controller B cannot access Controller A's terminal session.
     await expect(
       service.handleInvoke('phone-b', { op: 'write', sessionId: opened.sessionId, data: 'whoami\r' }, sendPush),
     ).rejects.toThrow('REMOTE_TERMINAL_NOT_FOUND');
 
-    // Oversized input is rejected before reaching PTY.
     await expect(
       service.handleInvoke(
         'phone-a',
@@ -187,7 +174,7 @@ describe('RemoteTerminalHostService', () => {
     const secretInput = 'TOP_SECRET_TOKEN_XYZ=12345\r';
     const secretOutput = 'SECRET_STDOUT_LEAK_GUARD_999\r\n';
     await service.handleInvoke('phone-a', { op: 'write', sessionId: opened.sessionId, data: secretInput }, sendPush);
-    await Promise.resolve(); // flush PtyManager microtask write batch
+    await Promise.resolve();
     expect(pty.__writes).toEqual([secretInput]);
 
     await service.handleInvoke(
@@ -202,7 +189,6 @@ describe('RemoteTerminalHostService', () => {
     expect(pushes).toHaveLength(1);
     expect(pushes[0]!.event).toMatchObject({ type: 'data', chunk: secretOutput });
 
-    // Exit & restart flow
     pty.__triggerExit({ exitCode: 0 });
     expect(pushes[pushes.length - 1]!.event).toEqual({
       type: 'exit',
@@ -219,12 +205,10 @@ describe('RemoteTerminalHostService', () => {
     expect(restarted.generation).not.toBe(opened.generation);
     expect(harness.spawned).toHaveLength(2);
 
-    // Close cleans up PTY cleanly
     await service.handleInvoke('phone-a', { op: 'close', sessionId: opened.sessionId }, sendPush);
     expect(harness.spawned[1]!.__killed).toBe(true);
     expect(service.activeSessionCount()).toBe(0);
 
-    // Privacy check: no terminal input, output, or cwd appeared in any logger call.
     const serializedLogs = JSON.stringify([
       ...loggerCalls.info.mock.calls,
       ...loggerCalls.warn.mock.calls,
@@ -256,7 +240,6 @@ describe('RemoteTerminalHostService', () => {
     const opened = (await service.handleInvoke('phone-a', { op: 'open' }, sendPush)) as RemoteTerminalOpenReply;
     const pty = harness.spawned[0]!;
 
-    // Flood 2 KiB synchronously (exceeds both 256B pending and 512B ring).
     for (let i = 0; i < 32; i += 1) {
       pty.__triggerData(`line-${String(i).padStart(2, '0')}-${'a'.repeat(55)}\n`);
     }
@@ -274,7 +257,6 @@ describe('RemoteTerminalHostService', () => {
     ).toBe(true);
     expect(pushes.some((p) => p.event.type === 'data' && p.event.truncated === true && (p.event.droppedBytes ?? 0) > 0)).toBe(true);
 
-    // Reconnect re-attach + read with stale cursor reports resetRequired + truncated + bounded tail.
     const reattached = (await service.handleInvoke(
       'phone-a',
       { op: 'open', sessionId: opened.sessionId },
@@ -315,13 +297,11 @@ describe('RemoteTerminalHostService', () => {
     const s2 = (await service.handleInvoke('phone-b', { op: 'open' }, sendPush)) as RemoteTerminalOpenReply;
     expect(service.activeSessionCount()).toBe(2);
 
-    // controllerGone disposes only phone-a's PTY.
     service.controllerGone('phone-a');
     expect(harness.spawned[0]!.__killed).toBe(true);
     expect(harness.spawned[1]!.__killed).toBe(false);
     expect(service.activeSessionCount()).toBe(1);
 
-    // Ping keeps phone-b alive past half-timeout, then letting it sit triggers watchdog.
     await vi.advanceTimersByTimeAsync(6_000);
     await service.handleInvoke('phone-b', { op: 'ping', sessionId: s2.sessionId }, sendPush);
     expect(service.activeSessionCount()).toBe(1);
@@ -331,7 +311,6 @@ describe('RemoteTerminalHostService', () => {
     expect(service.activeSessionCount()).toBe(0);
     expect(pushes.some((p) => p.sessionId === s2.sessionId && p.event.type === 'closed' && p.event.reason === 'idle-timeout')).toBe(true);
 
-    // closeAll('disabled') notifies and kills active sessions immediately.
     const s3 = (await service.handleInvoke('phone-a', { op: 'open' }, sendPush)) as RemoteTerminalOpenReply;
     expect(s1.sessionId).not.toBe(s3.sessionId);
     service.closeAll('disabled');
@@ -359,7 +338,6 @@ describe('RemoteTerminalHostService', () => {
     const opened = (await service.handleInvoke('phone-a', { op: 'open' }, sendPush)) as RemoteTerminalOpenReply;
     const pty = harness.spawned[0]!;
 
-    // 4096 CJK characters = 12288 UTF-8 bytes (> 8 KiB maxPushBytes)
     const cjkPayload = '汉'.repeat(4096);
     pty.__triggerData(cjkPayload);
 
@@ -376,7 +354,6 @@ describe('RemoteTerminalHostService', () => {
     }
     expect(dataPushes.map((d) => d.chunk).join('')).toBe(cjkPayload);
 
-    // Read catch-up matches the exact same complete payload without gaps.
     const readReply = (await service.handleInvoke(
       'phone-a',
       { op: 'read', sessionId: opened.sessionId, cursor: 0, generation: opened.generation },
@@ -398,7 +375,6 @@ describe('RemoteTerminalHostService', () => {
     });
     const sendPush = vi.fn();
 
-    // Fire 5 concurrent open requests from the same controller; only 2 may succeed.
     const results = await Promise.allSettled([
       service.handleInvoke('phone-a', { op: 'open' }, sendPush),
       service.handleInvoke('phone-a', { op: 'open' }, sendPush),
@@ -412,12 +388,10 @@ describe('RemoteTerminalHostService', () => {
     expect(rejected).toHaveLength(3);
     expect(harness.spawned).toHaveLength(2);
 
-    // Invalid relative cwd must not leak pending quota.
     await expect(
       service.handleInvoke('phone-b', { op: 'open', cwd: 'relative/path' }, sendPush),
     ).rejects.toThrow(/REMOTE_TERMINAL_INVALID/);
 
-    // Concurrent opens with the same explicit sessionId coalesce into one PTY spawn.
     const [r1, r2] = (await Promise.all([
       service.handleInvoke('phone-b', { op: 'open', sessionId: 'shared-sid-1' }, sendPush),
       service.handleInvoke('phone-b', { op: 'open', sessionId: 'shared-sid-1' }, sendPush),
@@ -443,7 +417,6 @@ describe('RemoteTerminalHostService', () => {
     const sendPush = vi.fn();
 
     const openPromise = service.handleInvoke('phone-a', { op: 'open' }, sendPush);
-    // Revoke immediately while resolveWorkingDir is still awaiting fs.realpath/stat.
     allowed = false;
     service.controllerGone('phone-a');
 

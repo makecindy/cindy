@@ -1,7 +1,3 @@
-/**
- * 设置 → 任务导入 的 IPC。扫描只读；只有用户勾选并确认后才写入。
- */
-
 import { ipcMain } from 'electron';
 
 import { throwIpcError } from '../utils/ipcValidate.js';

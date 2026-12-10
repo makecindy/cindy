@@ -10,8 +10,6 @@ test('missing text and artwork textures never dereference null or shift label in
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-privacy-textures-'));
   const root = path.dirname(fileURLToPath(import.meta.url));
   try {
-    // Compile the actual rendering fragments against failing texture providers.
-    // This exercises both the allocation and centered draw paths under UBSan.
     const main = fs.readFileSync(path.join(root, 'main.cpp'), 'utf8');
     const fragment = (start, end) => {
       const from = main.indexOf(start);
@@ -174,8 +172,6 @@ int main() {
   }
 });
 
-// The production watchdog must never drop a persistent cover on Main's death.
-// Compile its actual body with fake OS/clock dependencies; no real session is locked.
 test('away watchdog locks on heartbeat loss and uncovers only after compositor lock ownership', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-away-watchdog-'));
   const root = path.dirname(fileURLToPath(import.meta.url));

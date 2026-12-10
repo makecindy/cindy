@@ -1,16 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：Host 的启动钩子（start-options.ts 的 prepareStartOptions、onStartFailed、
- *   onStartCleanupSucceeded、onClose，经 runtime.ts 交给 Maker）在 profile 里写下和删掉的租约文件，
- *   以及桌面用同一份代码（runtimeLeases 的 readWorktreeRuntimePaths，两端在启动时配置相同的 profile 和 app-data 路径）读到的受保护目录。
- * - 规则依据：桌面 maker-host/index.ts 对每个本机任务在共享 Skill 链接之前取租约、取后复查已取消的
- *   预建，并在启动失败（运行时确定没起来）、启动清理成功和关闭时释放；同一 profile 的窗口回收
- *   worktree 前读这些租约。Host 不在桌面的实例登记表里，它的租约靠写入进程的进程号和进程身份受保护。
- * - 最小失败输入：不取租约或不记下；关闭、清理成功不释放；运行时可能还活着时也释放；复查放到取租约
- *   之前或去掉；userData 与 appData 接反。
- * - tier：integration（起本测试自己的 Node 子进程充当 Host，按记下的子进程句柄停它；临时 profile，
- *   不登录、不调模型）。
- */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
@@ -31,8 +18,6 @@ import { createPrecreatedCancellation } from '../../../desktop/src/main/worktree
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 const agentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -46,7 +31,6 @@ function fixture(t) {
   const worktree = path.join(root, 'repo', '.cindy-worktrees', 'task-1');
   const plain = path.join(root, 'plain');
   for (const dir of [profile, appData, worktree, plain]) fs.mkdirSync(dir, { recursive: true });
-  // The desktop window sharing this profile: its instance registry exists from its startup.
   fs.mkdirSync(path.join(profile, '.dev-instances'), { recursive: true });
   configureUserDataDir(profile);
   configureAppDataDir(appData);
@@ -66,15 +50,11 @@ function age(file, ms) {
   fs.utimesSync(file, then, then);
 }
 
-// runtimeLeases counts evidence older than the boot (minus a 10-minute margin) as abandoned
-// before it looks at the heartbeat grace. Fix the uptime so an aged lease is judged by the grace
-// alone, whatever this machine's real uptime is.
 function upFor(t, seconds) {
   t.mock.method(os, 'uptime', () => seconds);
 }
 const LONG_UPTIME_S = 30 * 24 * 3600;
 
-// The Host side, in its own process: the Host's own start hooks, its own profile and app data.
 const hostProbe = `
   const { configureHostOwner } = await import('./src/agent/claude-auth.mjs');
   const { configureAppDataDir } = await import('../desktop/src/main/userDataPath.ts');
@@ -104,14 +84,12 @@ function startHost(t, f) {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const exited = new Promise(resolve => child.once('exit', resolve));
-  // Stopped only through this handle, i.e. the process this test started.
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
   });
   let out = '';
   let err = '';
   child.stderr.on('data', chunk => { err += chunk; });
-  // Bounded by the test timeout; a child that exits first rejects with its stderr.
   const waitFor = line => new Promise((resolve, reject) => {
     const check = () => {
       if (!out.split(/\r?\n/).includes(line)) return;
@@ -154,11 +132,8 @@ test('a lease the Host process holds is protected in the desktop view, and the H
     assert.equal(typeof lease.processIdentity.executablePath, 'string');
     assert.ok(path.isAbsolute(lease.processIdentity.executablePath));
   } else {
-    // Windows' OS probe may exceed the production acquisition bound. Even then,
-    // the assertions below must prove the lease protects the worktree until close.
     assert.equal(process.platform, 'win32', 'the Host records its OS identity on POSIX');
   }
-  // No desktop registration: identity or the PID/heartbeat fallback must protect it.
   assert.deepEqual(fs.readdirSync(path.join(f.profile, '.dev-instances')), []);
   assert.deepEqual([...await f.desktop.readWorktreeRuntimePaths()], [physical]);
 
@@ -178,14 +153,11 @@ test('a lease left by a Host that is gone stays protective through the heartbeat
   const [name] = leaseFiles(f.leaseDir);
   const file = path.join(f.leaseDir, name);
   assert.ok(name, 'a crashed Host leaves its lease file');
-  // As the desktop's own leases after a crash: a detached child may still use the directory
-  // until the last heartbeat is older than the grace (one hour) or the machine has rebooted.
   assert.deepEqual([...await f.desktop.readWorktreeRuntimePaths()], [physical]);
   age(file, 59 * 60_000);
   assert.deepEqual([...await f.desktop.readWorktreeRuntimePaths()], [physical]);
   age(file, 61 * 60_000);
   assert.deepEqual([...await f.desktop.readWorktreeRuntimePaths()], []);
-  // Abandoned leases are ignored, not deleted (the desktop's explicit reclaim path deletes).
   assert.deepEqual(leaseFiles(f.leaseDir), [name]);
 });
 
@@ -223,7 +195,6 @@ test('a lease left from before the machine booted counts as abandoned at once, i
   await host.crash();
   const [name] = leaseFiles(f.leaseDir);
   const file = path.join(f.leaseDir, name);
-  // Up for five minutes: anything older than 15 minutes (boot plus the 10-minute margin) predates it.
   upFor(t, 5 * 60);
   age(file, 14 * 60_000);
   assert.deepEqual([...await f.desktop.readWorktreeRuntimePaths()], [physical]);
@@ -251,7 +222,6 @@ test('the Maker the Host assembles releases the lease on a dead start failure, a
     userDataDir: f.profile,
     harnessRoot: fixtureHarnessRoot(f.profile),
     gateway: null,
-    // Never spawned: only the Maker's start hooks run.
     binaryPath: path.join(f.profile, 'claude'),
     piBinaryPath: path.join(f.profile, 'pi'),
     mcpRuntime: mcp,
@@ -273,7 +243,6 @@ test('the Maker the Host assembles releases the lease on a dead start failure, a
     return opts;
   };
 
-  // A failure whose runtime may still be alive keeps the lease until its cleanup succeeds.
   let opts = await begin('maybe-alive');
   await hooks.onStartFailed({ sessionId: 'maybe-alive', options: opts, stage: 'start', error: new Error('x'), runtimeMayBeAlive: true });
   assert.equal(leaseFiles(f.leaseDir).length, 1);
@@ -301,12 +270,10 @@ test('a creation cancelled by another local instance is caught after the lease i
   t = lifoCleanup(t);
   const f = fixture(t);
   const start = startOptionsFor(t, f, 'lease-cancel');
-  // The desktop window seals the cancellation in the shared profile.
   f.desktopCancellation.sealPrecreatedSessionCancellation('cancelled-task');
   const opts = { agentKind: 'claude-code', providerId: 'fixture-provider', model: 'fixture-model', workingDir: f.worktree };
   await assert.rejects(start.prepareStartOptions('cancelled-task', opts),
     /^Error: PRECONDITION_FAILED: Worktree creation was cancelled; create a new task$/);
-  // The recheck runs after the lease is taken, as on the desktop; Maker then reports the failure.
   assert.equal(leaseFiles(f.leaseDir).length, 1);
   await start.onStartFailed({ sessionId: 'cancelled-task', options: opts, stage: 'prepare', error: new Error('x'), runtimeMayBeAlive: false });
   assert.deepEqual(leaseFiles(f.leaseDir), []);

@@ -1,12 +1,5 @@
 import { validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
 import { inspectSettingsJson } from './maker-host/inspect-settings-json.js';
-/**
- * Stores Android automation choices that affect new agent sessions globally.
- *
- * File: <userData>/android-automation-settings.json
- * Defaults keep Android on the automatic path: no pinned device and no custom
- * ADB binary. Persisted values are user overrides only.
- */
 
 import { app } from 'electron';
 import path from 'node:path';

@@ -5,7 +5,6 @@ const EXTENDED_HOST_UI_POSITIONS = [
   'composer.attachment', 'sidebar.section',
   'window.titlebar', 'workdir.menu',
 ] as const;
-/** Cindy placement and Host capabilities; page content stays in MCP Apps resources. */
 export const HOST_UI_POSITIONS = [
   'composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu',
   'turn.footer', 'message.body', 'tool.body', ...EXTENDED_HOST_UI_POSITIONS,
@@ -19,7 +18,6 @@ export interface GhostHostUiView {
   title: string;
   resourceUri: string;
   scope?: 'global' | 'task';
-  /** Only for a task's primary page. Omit to wait for SDK initialization. */
   readyWhen?: 'document-load';
   [key: string]: unknown;
 }
@@ -40,18 +38,12 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   position: string;
   kind?: 'button' | 'select' | 'status';
   presentation?: 'sidebar' | 'popover';
-  /** Opt-in native presentation for an existing task-scoped composer button. */
   composerAction?: 'inline';
-  /** Queue successive inline actions, or replace the previous action (default). */
   concurrency?: 'queue' | 'replace';
-  /** Inline actions require an explicit true declaration or published visibility. */
   visible?: boolean;
-  /** Composer header action template; actual items come from native state. */
   dynamicItems?: boolean;
   icon?: string;
-  /** Append the plugin name to a sidebar.section title unless explicitly false. */
   showPluginName?: boolean;
-  /** Status bar button label in host typography steps. Unknown values use the default. */
   fontSize?: 12 | 13 | 14;
   options?: { label: string; value: string }[];
   match?: GhostHostUiMatch;
@@ -103,7 +95,6 @@ export function isGhostHostUiSettingValue(field: GhostHostUiSetting, value: unkn
 }
 export const isHostUiPosition = (value: string): value is GhostHostUiPosition =>
   (HOST_UI_POSITIONS as readonly string[]).includes(value);
-/** Unsupported presentation hints leave the installed contribution on its original path. */
 export function isInlineComposerAction(item: GhostHostUiContribution, views: GhostHostUi['views']): boolean {
   return item.composerAction === 'inline' &&
     (item.position === 'composer.header' || item.position === 'composer.toolbar') &&
@@ -121,7 +112,6 @@ export function matchesGhostHostUiAttachment(accept: GhostHostUiContribution['ac
 export const isHostUiCapability = (value: string): value is GhostHostUiCapability =>
   (HOST_UI_CAPABILITIES as readonly string[]).includes(value);
 
-/** Validate known fields; future fields/positions remain data and confer no authority. */
 export function parseGhostHostUi(
   raw: unknown,
   resources: ReadonlySet<string>,
@@ -236,8 +226,6 @@ export function parseGhostHostUi(
   return raw as GhostHostUi;
 }
 
-/** Historical unknown extensions cannot invalidate previously understood authority.
- * New-package validation still uses parseGhostHostUi without this projection. */
 export function parseStoredGhostHostUi(
   raw: unknown,
   resources: ReadonlySet<string>,
@@ -264,7 +252,6 @@ export function parseStoredGhostHostUi(
   return parse(compatible);
 }
 
-/** Stable approval subjects include only understood authority, never future data or translated titles. */
 export function hostUiApprovalSubjects(host: GhostHostUi): { key: string; detail: string }[] {
   const result: { key: string; detail: string }[] = [];
   for (const view of host.views ?? []) result.push({ key: `view:${view.id}`,

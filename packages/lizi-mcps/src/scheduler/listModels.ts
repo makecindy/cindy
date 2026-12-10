@@ -1,11 +1,3 @@
-/**
- * scheduler/listModels.ts — schedule_list_models tool
- *
- * 新建 / 修改本机定时任务前查可选的运行位置与模型:本机,以及同账号其它电脑与分享来的
- * 供应商(与模型面板同一份候选)。schedule_create / schedule_update 的 agentDeviceId、
- * model、providerId 取这里列出的值。host 未注入 listModels 时不注册。
- */
-
 import { z } from 'zod';
 
 import { AGENT_KIND } from './_enums.js';
@@ -13,7 +5,6 @@ import { buildJsonResult } from './_shared.js';
 import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
-/** MCP 侧本机位置的写法,与 schedule_create / schedule_update 的 agentDeviceId 同一口径。 */
 export const LOCAL_SCHEDULE_AGENT_DEVICE = 'local';
 
 const CUSTOM_ROUTE_SCHEDULE_GUIDANCE =

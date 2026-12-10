@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 协同 Worker 面板与任务输入框共用被控电脑的来源名单，包括控制端自身和仅主机加载的分享。
- * 旧主机继续沿用直接读取与可读性限制。
- */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -29,8 +25,6 @@ vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   }),
 }));
 
-// #15145: the production route reads the shared device snapshot, including
-// outside AuthProvider. Keep the self-source refresh and legacy-host assertions.
 beforeEach(() => setCurrentAuthDeviceId('self-pc'));
 
 afterEach(() => {
@@ -47,9 +41,6 @@ afterEach(() => {
 });
 
 describe('useWorkerAgentDevices', () => {
-  // PR #8028 review r4429879562 / unit: a single failed push refresh must not
-  // leave B's source menu empty until an unrelated event. Existing cases only
-  // recover after another push. Use the mounted production route and fake time.
   it('retries a transient refresh without another push or disturbing another host', async () => {
     vi.useFakeTimers();
     const listeners = new Set<(event: { deviceId: string; channel: string }) => void>();
@@ -121,10 +112,6 @@ describe('useWorkerAgentDevices', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
-  // #8010 / unit: mounted production route + provider/capability hooks, with only
-  // the transport faked. Earlier cases did not exercise refresh of live consumers.
-  // Review gap: local provider/agent events must invalidate A's catalog and runtime roster via B.
-  // Minimum input: B using A, an unrelated host/source, plus B's home catalog.
   it.each(['peer reset', 'local providers', 'local agents'])('refreshes B source catalogs after %s without evicting B home or an unrelated task host', async trigger => {
     const resetListeners = new Set<(event: { deviceId: string }) => void>();
     const providerListeners = new Set<() => void>();
@@ -189,8 +176,6 @@ describe('useWorkerAgentDevices', () => {
     expect(agentListeners.size).toBe(0);
   });
 
-  // #8010 review / unit: a degraded directory confirms shares, not missing PCs.
-  // Retain prior PC names but apply actual share removals, then complete revocation.
   it.each(['complete', 'host switch'])('retains known computers during degradation, then applies %s without stale sources', async next => {
     let push!: (event: { deviceId: string; channel: string }) => void;
     const invoke = vi.fn().mockResolvedValue({ status: 'complete', locations: [
@@ -255,8 +240,6 @@ describe('useWorkerAgentDevices', () => {
       devices: [{ deviceId: 'self-pc', name: 'self-pc' }],
     });
   });
-  // #8010, unit: use the real route discovery hook, not controller received shares.
-  // The old tests below exercise only the legacy-host fallback.
   it('uses B sources including self and B-only shares, and clears revoked sources without falling back to A', async () => {
     let push!: (event: { deviceId: string; channel: string }) => void;
     const favoriteSource = { shareId: 'only-host', memberId: 'member-b', providerId: 'shared', owner: { region: 'global' } };
@@ -319,7 +302,6 @@ describe('useWorkerAgentDevices', () => {
     );
     expect(result.current).toEqual({
       leadAgentDeviceId: 'studio',
-      // 当前位置掉线也保留，换得回来。
       devices: [
         { deviceId: 'office', name: 'Office' },
         { deviceId: 'studio', name: 'Studio' },
@@ -344,11 +326,9 @@ describe('useWorkerAgentDevices', () => {
 
   it("keeps the controlled computer's catalog when this computer cannot read the Lead's location", () => {
     mocks.devices = [{ deviceId: 'office', name: 'Office', online: true }];
-    // Lead 的 Agent 就在控制端自己：设备互联连不到自己。
     expect(renderHook(() =>
       useWorkerAgentDevices({ controlledDeviceId: 'host', leadAgentDeviceId: 'self-pc' }),
     ).result.current).toEqual({ leadAgentDeviceId: null, devices: undefined });
-    // 只有被控电脑收到的分享。
     expect(renderHook(() =>
       useWorkerAgentDevices({ controlledDeviceId: 'host', leadAgentDeviceId: 'share:only-host' }),
     ).result.current).toEqual({ leadAgentDeviceId: null, devices: undefined });

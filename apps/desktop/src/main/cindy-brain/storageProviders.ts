@@ -22,8 +22,6 @@ function snapshot(result: Record<string, unknown>, name: string): StorageSnapsho
   return { name: handoffDiskName(path.posix.basename(name)), bytes: Buffer.from(result.content, 'base64') };
 }
 
-/** Adapters to existing stores only. No new storage directory or copy of their
- * state; every provider keeps its established limits and permission checks. */
 export function createHostStorageProviders(ports: Ports): HostStorageProvider[] {
   return [
     { id: 'kv', operations: ['read', 'write'], available: () => true,

@@ -68,12 +68,7 @@ const themePackage = {
   'light.json': { id: 'mist', name: 'Mist', type: 'light', colors: { surface: '#ffffff' } },
 };
 
-/** Unit, real ZIP/disk: invoke the registered production handler. Reader tests
- * do not cover IPC authorization or stale-session publication. Minimal inputs:
- * a one-theme package and a session change while its inspection is pending. */
 describe('Cindy file IPC', () => {
-  // Unit, registered production IPC plus real installed ZIP metadata: a selected
-  // resource failing restore must not hide newly installed valid themes.
   it.each(['list', 'broadcast'])('still returns installed theme metadata when selected appearance restore fails (%s)', async mode => {
     expect(await invoke(await file(themePackage))).toEqual({ type: 'theme', names: ['Mist'] });
     state.refresh.mockClear(); state.send.mockClear(); state.otherSend.mockClear();
@@ -92,10 +87,6 @@ describe('Cindy file IPC', () => {
     expect(state.refresh).toHaveBeenCalledOnce();
   });
 
-  // Unit, both production import entries and real ZIP/disk: an already-open
-  // second window must receive new definitions and same-ID palette updates.
-  // Existing list/broadcast tests call broadcast themselves, hiding the missing
-  // installation publication. One theme plus two live consumers reproduces it.
   it.each(['file', 'agent'])('publishes installed and updated palettes to all live windows (%s)', async mode => {
     const install = async (source: string) => mode === 'file' ? invoke(source)
       : importThemePackageFromTask({ filePath: source, workingDir: root }, {

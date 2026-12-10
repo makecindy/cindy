@@ -1,4 +1,3 @@
-/** 同账号供应商管理。沿用 provider-group:remote，由组所在电脑校验并执行。 */
 import type {
   ProviderGroupCommandResult,
   ProviderGroupLocalCommand,
@@ -26,7 +25,6 @@ export type ProviderManagementResult<R extends ProviderManagementRequest> =
       ? ProviderShareCommandResult[C['action']]
       : never;
 
-/** respondedAt 用于把分享链接的有效时间换算到控制端，避免两台电脑时钟不同。 */
 export interface ProviderManagementReply {
   result: unknown;
   respondedAt: number;

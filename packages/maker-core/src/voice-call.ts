@@ -14,16 +14,13 @@ export interface VoiceCallActiveTaskSummary {
 export interface VoiceCallMainChatTurn {
   role: string;
   content: string;
-  /** Optional formatted timestamp so historical turns are never mistaken for live state. */
   at?: string;
 }
 
 export interface VoiceCallPendingInteractionSummary {
   requestId: string;
   kind: 'permission' | 'question' | 'confirm';
-  /** Redacted, single-line summary of what awaits user input. */
   summary: string;
-  /** Optional concise choice labels (at most 4). */
   options?: readonly string[];
 }
 
@@ -49,9 +46,7 @@ export type VoiceCallTaskErrorKind =
 export interface VoiceCallTaskProgress {
   elapsedSec: number;
   summary: string;
-  /** Optional non-terminal progress kind ('waiting_interaction' bypasses initial milestone delay). */
   kind?: 'milestone' | 'waiting_interaction';
-  /** Structured interaction summary when `kind === 'waiting_interaction'`. */
   interaction?: VoiceCallPendingInteractionSummary;
 }
 
@@ -77,9 +72,7 @@ export interface VoiceCallLiveSessionState {
   activeTurnRunning: boolean;
   currentActionSummary?: string | null;
   pendingInteractionCount?: number;
-  /** Redacted summary of the first pending interaction awaiting user confirmation/input. */
   pendingInteraction?: VoiceCallPendingInteractionSummary | null;
-  /** Host-maintained active voice handoffs awaiting terminal replies. */
   inFlightHandoffs?: readonly VoiceCallInFlightHandoff[];
   canSteer?: boolean;
   canStop?: boolean;
@@ -90,13 +83,9 @@ export interface VoiceCallLiveSessionState {
 export interface NativeVoiceCallReference {
   companionName: string;
   identity: string;
-  /** Absent / 'companion' = Companion chat; 'session' = ordinary task session. */
   targetKind?: 'companion' | 'session';
-  /** Current ordinary task title when `targetKind === 'session'`. */
   taskTitle?: string;
-  /** Current project name when `targetKind === 'session'` in a project workspace. */
   projectName?: string;
-  /** Current working directory path when `targetKind === 'session'` in a project workspace. */
   workingDir?: string;
   userName?: string;
   userContext?: string;
@@ -105,10 +94,8 @@ export interface NativeVoiceCallReference {
   userMemory?: string;
   botMemory?: string;
   activeTasks?: readonly VoiceCallActiveTaskSummary[];
-  /** Live execution state and pending queue of the current chat at snapshot time. */
   liveSessionState?: VoiceCallLiveSessionState;
   mainChat?: readonly VoiceCallMainChatTurn[];
-  /** Recent turns from the current live call when auto-reconnecting a dropped realtime socket. */
   callResumeTurns?: readonly VoiceCallMainChatTurn[];
 }
 
@@ -138,10 +125,6 @@ function singleLine(raw: string | undefined, maxChars: number): string {
   return truncateText(collapsed, maxChars);
 }
 
-/**
- * Collapse control characters and whitespace into one bounded line so untrusted
- * titles, summaries, or queue labels cannot inject fake section headers.
- */
 export function inlineUntrusted(raw: string | undefined, maxChars: number): string {
   const cleaned = (raw ?? '')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
@@ -150,11 +133,6 @@ export function inlineUntrusted(raw: string | undefined, maxChars: number): stri
   return truncateText(cleaned, maxChars);
 }
 
-/**
- * Wrap untrusted external/user/tool text in a dynamic `<<<` / `>>>` fence
- * strictly wider than any `<` or `>` run inside `raw`, preventing boundary
- * breakout in linear time.
- */
 export function fenceQuotedText(raw: string): string {
   const text = raw ?? '';
   let longest = 0;
@@ -184,11 +162,6 @@ function utf8ByteLength(text: string): number {
 const COMPACT_ACTIVE_TASKS_EMPTY_FINGERPRINT = 'NOTHING_LIVE';
 const DEFAULT_COMPACT_ACTIVE_TASKS_MAX_BYTES = 1_200;
 
-/**
- * Build a compact, byte-budgeted, timestamp-free summary and stable fingerprint
- * for cross-task live/attention work. Returns `fingerprint: "NOTHING_LIVE"` and
- * an empty summary when no other tasks are actively running or awaiting input.
- */
 export function buildCompactActiveTasksSummary(
   tasks: readonly VoiceCallActiveTaskSummary[],
   options: { zh?: boolean; maxBytes?: number } = {},
@@ -250,7 +223,6 @@ export function buildCompactActiveTasksSummary(
     const lineBytes = utf8ByteLength(line) + (lines.length > 0 ? 1 : 0);
     if (usedBytes + lineBytes > maxBytes) {
       if (lines.length === 0) {
-        // Fit at least one truncated item inside budget.
         let truncated = line;
         while (truncated.length > 8 && utf8ByteLength(truncated) > maxBytes) {
           truncated = `${truncated.slice(0, Math.max(1, truncated.length - 4)).trimEnd()}…`;
@@ -338,11 +310,6 @@ const VOICE_TASK_ERROR_MESSAGES: Record<
   },
 };
 
-/**
- * Format a sanitized structured failure payload for background task error rows
- * so the voice model reports the actual failure class without leaking raw stack
- * traces, tokens, or filesystem paths.
- */
 export function formatVoiceCallErrorResult(input: {
   kind: VoiceCallTaskErrorKind;
   retryable?: boolean;
@@ -365,11 +332,6 @@ function isChineseVoiceLocale(locale: string | undefined, fallbackText: string):
   return /[\u4e00-\u9fff]/.test(fallbackText);
 }
 
-/**
- * Sanitize a stored display name before embedding it into a spoken opening
- * greeting. Drops URLs, emails, control characters, and overly long strings
- * so TTS and realtime models read it naturally.
- */
 function sanitizeVoiceGreetingUserName(raw: string | undefined): string {
   const cleaned = (raw ?? '')
     .replace(/https?:\/\/\S+/gi, ' ')
@@ -378,15 +340,10 @@ function sanitizeVoiceGreetingUserName(raw: string | undefined): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned || cleaned.length > 24) return '';
-  // Skip bare numeric/hex identifiers that read awkwardly aloud.
   if (/^[0-9a-f_-]{8,}$/i.test(cleaned)) return '';
   return cleaned;
 }
 
-/**
- * Build a short, warm, localized spoken opening greeting played right after the
- * entry sound cue so the user clearly knows recording is ready and they can speak.
- */
 export function buildVoiceOpeningGreeting(
   reference?: Partial<
     Pick<
@@ -607,16 +564,6 @@ function formatMainChatBlock(
   return lines.join('\n');
 }
 
-/**
- * Format the message delivered to the companion's canonical main task when
- * handing off work from a live voice call.
- *
- * Security boundary: `original` remains the owner's verified utterance (used
- * for persisted content and Auto-review intent). Prior turns come strictly from
- * the host's own `VoiceCallRecord.turns` so the main task can resolve spoken
- * pronouns/omissions without trusting the voice model's `supplement` as a user
- * instruction.
- */
 export function formatVoiceCallHandoffMessage(input: {
   original: string;
   supplement?: string;
@@ -646,11 +593,6 @@ export function formatVoiceCallHandoffMessage(input: {
   return sections.join('\n\n');
 }
 
-/**
- * Build a concise, bounded vocabulary hint string for realtime input
- * transcription (e.g. companion name, active project names, and recent task
- * titles) so proper nouns and technical terms are transcribed accurately.
- */
 export function buildRealtimeTranscriptionPrompt(input: {
   companionName?: string;
   activeTasks?: readonly VoiceCallActiveTaskSummary[];
@@ -690,7 +632,6 @@ export function buildRealtimeTranscriptionPrompt(input: {
   return terms.join(', ');
 }
 
-/** Linear scan for fenced code blocks; a lazy-fence regex backtracks quadratically on long fence runs. */
 function unwrapSpeechCodeFences(input: string): string {
   let output = '';
   let cursor = 0;
@@ -740,11 +681,6 @@ function stripTrailingLineWhitespace(input: string): string {
   return lines.join('\n');
 }
 
-/**
- * Strip long deep-link URLs and heavy Markdown formatting from a main-task
- * reply before feeding it to the realtime speech model so the model focuses on
- * concrete spoken takeaways instead of URL noise.
- */
 export function sanitizeVoiceCallResultForSpeech(
   raw: string,
   maxChars = 16_000,
@@ -759,11 +695,6 @@ export function sanitizeVoiceCallResultForSpeech(
   return truncateText(cleaned, maxChars);
 }
 
-/**
- * Deterministically summarize in-flight main-task rows (`tool_use` and
- * non-final `assistant` intermediate messages) into a concise, privacy-safe
- * milestone for optional spoken progress updates during long handoffs.
- */
 export function summarizeVoiceCallTaskProgress(
   events: readonly VoiceCallTaskProgressEvent[],
   options: { zh?: boolean } = {},
@@ -806,7 +737,6 @@ export function summarizeVoiceCallTaskProgress(
         ? (input.args as Record<string, unknown>)
         : undefined;
 
-    // Ignore meta tool-discovery steps; they are noisy rather than meaningful milestones.
     if (
       toolName === 'Skill' ||
       toolName === 'ToolSearch' ||
@@ -1099,7 +1029,6 @@ function buildEnglishSessionNativeRules(taskTitle: string, projectName?: string)
   ].join('\n');
 }
 
-/** Instructions for the native speech transport of the same independent call. */
 export function nativeVoiceCallInstructions(
   reference: string | NativeVoiceCallReference,
 ): string {
@@ -1240,8 +1169,6 @@ function parseActions(text: string): Action[] {
   });
 }
 
-/** Providers sometimes answer a single-object turn as one pretty printed object
- * instead of one object per line. Accept that shape; prose stays rejected. */
 function parseSingleAction(text: string): Action | undefined {
   const trimmed = text
     .trim()
@@ -1277,11 +1204,6 @@ function parseReply(text: string): Action[] {
   }
 }
 
-/**
- * A bounded, call-local dialogue. The host supplies its existing model transport
- * and task dispatcher; this context has no filesystem, shell, memory-write or
- * permission tools. Work is always accepted by the ordinary task runtime.
- */
 export class VoiceCallContext {
   readonly record: VoiceCallRecord;
   private stopped = false;
@@ -1311,7 +1233,6 @@ export class VoiceCallContext {
         delivery?: VoiceCallHandoffDelivery;
       }): Promise<boolean>;
       changed(record: VoiceCallRecord, persist: boolean): void;
-      /** A native speech dialogue owns generation; task/record ownership stays here. */
       result?(taskId: string, text: string): void;
     },
   ) {
@@ -1328,15 +1249,12 @@ export class VoiceCallContext {
     this.deps.changed(structuredClone(this.record), persist);
   }
 
-  /** Reserve the item's speaking position without publishing an empty transcript bubble. */
   beginNativeTurn(id: string): void {
     if (this.stopped || !id || id.length > 256 || this.nativeStarts.has(id)) return;
-    // A session accepts up to 2,000 input and 2,000 output items, including silent ones.
     if (this.nativeStarts.size >= 4_000) return;
     this.nativeStarts.set(id, { index: this.nativeStarts.size, createdAt: Date.now() });
   }
 
-  /** Input transcription and assistant text may arrive in either order. */
   recordNativeTurn(id: string, role: VoiceCallTurn['role'], text: string, complete = true): boolean {
     if (this.stopped || !id || id.length > 256 || text.length > 32_000) return false;
     const previous = this.record.turns.find(turn => turn.id === id);
@@ -1373,7 +1291,6 @@ export class VoiceCallContext {
       ? this.dispatch(turn, supplement, override || undefined, delivery) : Promise.resolve(false);
   }
 
-  /** Remove a queued handoff that was explicitly cancelled before execution. */
   cancelHandoff(id: string): boolean {
     if (this.stopped) return false;
     const idx = this.record.handoffs.findIndex(
@@ -1393,7 +1310,6 @@ export class VoiceCallContext {
     this.publish();
   }
 
-  /** The id belongs to the host's accepted ASR input, never to model output. */
   submit(id: string, text: string, forceHandoff = false): Promise<boolean> {
     const existing = this.sends.get(id);
     if (existing) return existing;
@@ -1434,10 +1350,6 @@ export class VoiceCallContext {
               turn
           )
             return true;
-          // Only the spoken reply failed; the utterance itself was accepted.
-          // Flagging the user turn makes every client drop the whole call, so a
-          // single unusable model reply ends a live conversation. A rejected
-          // task admission is reported by dispatchOnce, which still flags it.
           return false;
         }
       });
@@ -1499,7 +1411,6 @@ export class VoiceCallContext {
     if (!previous) this.record.handoffs.push(handoff);
     handoff.state = "sending";
     this.publish();
-    // Closing the call does not abort a dispatch already accepted by the host.
     const accepted = await this.deps
       .handoff({
         id,
@@ -1529,8 +1440,6 @@ export class VoiceCallContext {
       "You are the same companion speaking in a separate live voice call.",
       "Use the supplied identity and the user language. Be concise and conversational.",
       'Return NDJSON only: one {"say":"one complete spoken sentence"} per line for conversation.',
-      // Handoff is an execution boundary, not a length/genre classifier. A
-      // recap or suggested plan based on available context belongs in this call.
       'Only when the user requests an actual action requiring tools (such as accessing files/apps, web research, sending, saving, scheduling or delegation), or explicitly asks for work to continue in the background/main task, return exactly one {"handoff":"context and desired outcome for your main task"}. Do not claim work is accepted or complete.',
       "Answer summaries, explanations, advice, brainstorming, draft wording and suggested plans directly with say when the supplied conversation/reference is sufficient. The words summary, plan, report, document or code alone are not a reason to hand off.",
       "For example, summarize what I just did means recap available context in the call; save that recap to a file or research it in the background requires handoff. If necessary context is missing or the intended action is ambiguous, ask a short clarifying question with say; do not silently turn an ordinary question into background work.",
@@ -1569,8 +1478,6 @@ export class VoiceCallContext {
         instructions,
         controller.signal,
         (text) => {
-          // Only validated complete say lines can be spoken early. Partial JSON,
-          // handoffs and model-supplied control text never reach playback.
           const boundary = text.lastIndexOf("\n");
           if (boundary < 0) return;
           try {
@@ -1583,7 +1490,6 @@ export class VoiceCallContext {
                 false,
               );
           } catch {
-            /* Wait for a complete structured sentence. */
           }
         },
       );
@@ -1614,15 +1520,10 @@ export class VoiceCallContext {
           !validated &&
           !this.stopped &&
           !controller.signal.aborted &&
-          // A rejected handoff already published its own terminal state on the
-          // user turn; a synthetic reply failure would duplicate that receipt.
           !this.record.handoffs.some(
             (item) => item.inputId === turn.id && item.state === "failed",
           )
         ) {
-          // Nothing was spoken. Publishing the empty failed reply is what tells
-          // clients the turn is over; without it the call waits in "thinking"
-          // for a sentence that will never arrive.
           this.record.turns.push(reply);
           reply.complete = true;
           reply.failed = true;

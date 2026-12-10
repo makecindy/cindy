@@ -1,10 +1,3 @@
-/**
- * 群聊时间线里各成员消息的附件（docs/product-rules/bot-group-chat.md §8）。
- *
- * 复用会话消息的附件条（MessageRenderer 的 AttachmentStrip）：图片按原始比例显示缩略图，
- * 经远程媒体从电脑取件，点开进入与聊天相同的看图器；文件是「类型图标 + 文件名」的小条。
- * 所有类型经已有来源授权后进入标准预览；未就绪附件保留原状态。
- */
 import { useAuth } from "@/auth/AuthContext";
 import {
   chatServerMediaCacheKey,
@@ -46,10 +39,6 @@ import {
 } from "./messagePayload";
 import type { ResolveRemoteMediaFn } from "./remoteMedia";
 
-/**
- * A group attachment in the shape session messages render; an image without an address is a file.
- * An authorized HTTPS image or a locally cached copy loads directly; `cindy-media://` and older media addresses are fetched from the computer.
- */
 export function botGroupAttachmentForDisplay(
   attachment: BotGroupAttachment,
   cacheKey?: string,
@@ -61,7 +50,6 @@ export function botGroupAttachmentForDisplay(
         uri: attachment.url,
         ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
         ...(cacheKey ? { cacheKey } : {}),
-        // `file://` is a copy this phone already cached for a server image (see cachedServerImage).
         previewable: attachment.url.startsWith("file://") || isPayloadDirectPreviewableUrl(attachment.url),
       }
     : {
@@ -72,7 +60,6 @@ export function botGroupAttachmentForDisplay(
       };
 }
 
-/** The message's pictures as one gallery, keyed like the strip's open payloads. */
 export function botGroupAttachmentGallery(
   messageId: string,
   attachments: readonly NormalizedAttachment[],
@@ -105,14 +92,12 @@ export function BotGroupMessageAttachments({
   previewServerImages = true,
 }: {
   messageId: string;
-  /** Chat Server conversation ID for session-scoped preview URL reuse and stable cache keys. */
   roomId?: string;
   historyRevision?: string;
   attachments: readonly BotGroupAttachment[];
   align: "left" | "right";
   onResolveRemoteMedia: ResolveRemoteMediaFn;
   resolveServerMedia?: ResolveChatServerMedia;
-  /** Cloud transcripts keep the tap-only contract in cloud-companions.md §3.1. */
   previewServerImages?: boolean;
 }) {
   const { t } = useTranslation();
@@ -178,7 +163,6 @@ export function BotGroupMessageAttachments({
       : null);
   return (
     <>
-      {/* Sent order: an attachment the computer has not fetched yet keeps its place with its state. */}
       {runs.map((run, index) =>
         run.kind === "pending" ? (
           <PendingAttachment
@@ -225,11 +209,6 @@ export function BotGroupMessageAttachments({
   );
 }
 
-/**
- * The message's attachments in sent order. `AttachmentStrip` draws its pictures before its
- * files, so a strip only ever holds neighbours of one display kind; each attachment not on
- * the computer yet stands alone.
- */
 export function botGroupAttachmentRuns(
   attachments: readonly BotGroupAttachment[],
 ): Array<
@@ -261,7 +240,6 @@ export function botGroupAttachmentRuns(
   return runs;
 }
 
-/** The same file chip, plus the computer's loading / unavailable state; tapping explains it. */
 function PendingAttachment({
   attachment,
   align,
@@ -311,16 +289,8 @@ function PendingAttachment({
   );
 }
 
-// The timeline thumbnail and the original are different bytes; keep them apart in the image cache.
-// No ":" — per-room cleanup (isChatServerMediaCacheKeyForRoom) splits keys on it.
 const CHAT_SERVER_THUMBNAIL_CACHE_SUFFIX = "~thumbnail";
 
-/**
- * Bytes an earlier visit or launch already left in the image cache for this attachment, so the
- * timeline shows them at once without an authorization round trip per image. The image cache is
- * wiped on logout, account switch and lost room access (`registerChatServerNativeImageCacheClearer`),
- * and keys carry the account and the persisted room history revision.
- */
 async function cachedServerImage(baseKey: string): Promise<{ uri: string; thumbnail: boolean } | null> {
   const ExpoImage = await import("expo-image").then((m) => m.Image).catch(() => null);
   if (!ExpoImage) return null;
@@ -331,7 +301,6 @@ async function cachedServerImage(baseKey: string): Promise<{ uri: string; thumbn
   return null;
 }
 
-// Bound passive authorization across mounted messages; no account data or URLs are cached here.
 type PreviewJob = {
   run(signal: AbortSignal): Promise<void>;
   controller: AbortController;
@@ -377,10 +346,6 @@ function drainPreviews() {
   }
 }
 
-/**
- * Reuses short-lived authorized preview URLs within the active account session & room
- * via the bounded LRU cache (`chatServerMediaCache`); opening still always re-authorizes.
- */
 function ServerAttachments({
   roomId,
   historyRevision,
@@ -430,10 +395,7 @@ function ServerAttachments({
     },
   );
   const failedPreviewIds = useRef(new Set<string>());
-  // Keep the failed preview identity across retries so a concurrent renewal can repair it.
   const retriedPreviews = useRef(new Map<string, ChatServerMedia>());
-  // A thumbnail that failed to render (e.g. storage without image processing) is replaced by the
-  // original on the retry, so a preview never ends up worse than before thumbnails existed.
   const originalPreviewIds = useRef(new Set<string>());
   const retryPreview = useRef<((id: string) => void) | null>(null);
   const [previewVersions, setPreviewVersions] = useState<
@@ -513,8 +475,6 @@ function ServerAttachments({
               previewsRef.current = { ...previewsRef.current, [id]: preview };
               setPreviews(previewsRef.current);
               failedPreviewIds.current.delete(id);
-              // A renewed authorization can return the same URL after a transient CDN failure.
-              // Remount only the failed image too, resetting its native error state.
               if (previousPreview && retriedPreviews.current.get(id) === previousPreview)
                 setPreviewVersions((versions) => ({
                   ...versions,
@@ -524,7 +484,6 @@ function ServerAttachments({
           } catch {
             if (current() && previewsRef.current[id] === previousPreview)
               failedPreviewIds.current.delete(id);
-            // Keep the chip / fallback available for an explicit retry on tap.
           }
         }),
       );
@@ -614,7 +573,6 @@ function ServerAttachments({
   };
   return (
     <>
-      {/* Stretch like a session strip, so the chip keeps the same width as in a task message. */}
       {displayRuns.map((run) =>
         run.kind === "pending" ? (
           <PendingAttachment
@@ -665,8 +623,6 @@ function ServerAttachments({
                 const useOriginal = !wasLocal && currentPreview.thumbnail
                   && !originalPreviewIds.current.has(attachment.id);
                 if (previousFailure && !useOriginal) return;
-                // Renew a failed local rendition first. A failed remote thumbnail still gets
-                // one original request, even if obtaining the thumbnail used the local retry.
                 retriedPreviews.current.set(attachment.id, currentPreview);
                 if (useOriginal || (wasLocal && !currentPreview.thumbnail)) {
                   originalPreviewIds.current.add(attachment.id);
@@ -710,8 +666,6 @@ function ServerAttachments({
             const hadFailure =
               failedPreviewIds.current.has(filePreview.id) ||
               retriedPreviews.current.has(filePreview.id);
-            // Opening reads the original for the viewer; a healthy timeline thumbnail stays, so
-            // the list neither re-downloads the full image nor swaps its cached rendition.
             const keepThumbnail =
               previewsRef.current[filePreview.id]?.thumbnail === true && !hadFailure;
             if (previewServerImages && value.category === "image" && epochValid && !keepThumbnail) {

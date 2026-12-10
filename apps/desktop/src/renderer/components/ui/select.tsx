@@ -10,7 +10,6 @@ export interface SelectOption {
   label: string;
   disabled?: boolean;
   title?: string;
-  /** Secondary line under the label in the open list; the trigger shows the label only. */
   description?: string;
   endAdornment?: ReactNode;
 }
@@ -18,36 +17,20 @@ export interface SelectOption {
 export interface SelectProps {
   id?: string;
   'data-setting-id'?: string;
-  /** Settings search checker reason, forwarded to the trigger. */
   'data-settings-search-action'?: string;
   label: string;
-  /** Displayed when there is no selected option. Defaults to the field label. */
   placeholder?: string;
   value: string;
   options?: ReadonlyArray<SelectOption>;
-  /** Labelled option groups (e.g. commands / keys); use instead of options. */
   groups?: ReadonlyArray<{ label?: string; options: ReadonlyArray<SelectOption> }>;
-  /** Optional non-interactive status indicators, kept outside the searchable label. */
   triggerAdornment?: ReactNode;
-  /** Compact pickers can ellipsize labels; ordinary form fields retain wrapping. */
   truncateOptions?: boolean;
   onValueChange(value: string): void;
   onOpenChange?(open: boolean): void;
   disabled?: boolean;
   className?: string;
-  /** Size a compact trigger's menu independently; ordinary fields keep equal width. */
   contentClassName?: string;
-  /**
-   * Trigger height: default 36px; compact 32px for narrow drawers and dense lists; inline
-   * 24px, frameless and in the surrounding text colour, for a value that sits inside a line
-   * of text (plugin UI slots, provider run location, Cindy device picker). DESIGN.md §4.
-   */
   size?: 'default' | 'compact' | 'inline';
-  /**
-   * Trigger width preset: 220px / 320px, full width for stacked fields, or 120px (`xs`) for a
-   * short value paired inline with another control (DESIGN.md §4 Desktop settings controls).
-   * Settings use a preset; className is for layout (shrink / flex), not ad-hoc widths or heights.
-   */
   width?: 'xs' | 'sm' | 'md' | 'full';
   'aria-describedby'?: string;
   'aria-invalid'?: AriaAttributes['aria-invalid'];
@@ -55,25 +38,16 @@ export interface SelectProps {
   error?: boolean;
 }
 
-/** Width presets, also for SelectParts triggers that compose their own rows. */
 export const SELECT_WIDTHS = { xs: 'w-[120px]', sm: 'w-[220px]', md: 'w-[320px]', full: 'w-full' } as const;
 
 const SELECT_BUTTON_SIZES = { default: 'lg', compact: 'md', inline: 'xs' } as const;
 
-/** Inline trigger: fits its value, no frame or fill at rest, surrounding text colour;
- * the secondary hover/pressed fill and focus ring still mark it as a control. */
 const SELECT_INLINE_TRIGGER =
   'w-fit gap-1 px-1.5 text-inherit [--button-face-bg:transparent] [--button-face-border:transparent]';
 
-/** An inline trigger is only as wide as its value, so its list fits the options instead:
- * at least the trigger width, at most 18rem and the space available. */
 const SELECT_INLINE_CONTENT =
   'w-max min-w-[var(--radix-select-trigger-width)] max-w-[min(18rem,var(--radix-select-content-available-width))]';
 
-/** Desktop single-value field (DESIGN.md §4): standard secondary Button,
- * equal-width Radix panel, 12px container / 8px rows and semantic theme colors.
- * Use with FormField for a visible label; className sizes the trigger only.
- */
 export function Select({
   id,
   'data-setting-id': settingId,

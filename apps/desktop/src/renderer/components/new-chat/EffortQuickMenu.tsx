@@ -18,7 +18,6 @@ type WriteResult = void | boolean | Promise<void | boolean>;
 
 export interface EffortQuickMenuSpeed {
   value: SpeedValue;
-  /** 该 (模型, 引擎) 支持超快时给三档,否则只有 标准 / 快速。 */
   ultrafast: boolean;
   onChange: (value: SpeedValue) => WriteResult;
 }
@@ -26,13 +25,6 @@ export interface EffortQuickMenuSpeed {
 const speedKeyOf = (value: SpeedValue): SpeedKey =>
   value === 'ultrafast' ? 'ultrafast' : value ? 'fast' : 'standard';
 
-/**
- * EffortQuickMenu —— **推理强度拉杆 + 速度档**的小浮层内容。
- *
- * 两个入口共用这一份:输入框模型胶囊右侧的强度按钮,和模型面板里每一行行尾的强度标。
- * 它只是配置的另一种入口:档位、当前值与写入全部由调用方给,这里不判定能力。
- * 拖动时右上角的档名跟手变化;写入在途时先显示目标值,写入被拒再落回原值。
- */
 export function EffortQuickMenu({
   efforts,
   effort,
@@ -50,34 +42,24 @@ export function EffortQuickMenu({
   externalDragPos = null,
   className,
 }: {
-  /** 该 (模型, 引擎) 支持的档位,低 → 高;不足两档时不画拉杆。 */
   efforts: readonly Effort[];
   effort: Effort | null;
   recommended?: Effort | null;
-  /** 覆盖推荐档位后缀文案（例如自定义智能路由展示「路由默认」）。 */
   recommendedLabel?: string;
-  /** effort 为 null 时的混合自定义展示文案（例如自定义路由各来源强度不同时展示「自定义」）。 */
   unselectedLabel?: string | null;
   canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => WriteResult;
-  /** null = 不支持调速,整行不画。 */
   speed: EffortQuickMenuSpeed | null;
-  /** 可选底部极简作用域提示（例如「仅当前任务」）。 */
   hint?: string | null;
-  /** 可选恢复混合自定义配置的重置入口（仅在混合路由被任务级覆写时提供）。 */
   resetAction?: { label: string; onClick: () => void } | null;
-  /** 可选底部右侧跳转入口（例如直达「智能路由设置」）。 */
   action?: { label: string; onClick: () => void } | null;
   disabled?: boolean;
-  /** 外部手势驱动的连续坐标(0..efforts.length-1),透传给内部拉杆同步预览。 */
   externalDragPos?: number | null;
-  /** 外层尺寸类;缺省是小浮层自己的固定宽度。 */
   className?: string;
 }) {
   const { t } = useTranslation();
   const [preview, setPreview] = useState<Effort | null>(null);
-  // 写入在途的目标值:以「发起时的已保存值」为凭据,已保存值一变(写成了或被别处改了)就让位。
   const [pendingEffort, setPendingEffort] = useState<{ base: Effort | null; next: Effort } | null>(null);
   const [pendingSpeed, setPendingSpeed] = useState<{ base: SpeedValue; next: SpeedValue } | null>(null);
   useEffect(() => {
@@ -249,16 +231,11 @@ export function EffortQuickMenu({
   );
 }
 
-/** 浮层卡片的材质:与模型配置浮层同一套(12px 容器、菜单阴影、共享菜单面板底色)。 */
 export const EFFORT_QUICK_MENU_SURFACE_CLASS = cn(
   'w-auto rounded-xl border p-3 shadow-[shadow:var(--shadow-menu)]',
   'border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
 );
 
-/**
- * 行尾强度标点开的小浮层:锚在那枚标上,portal 到 body(Radix popper,模型面板的外层收起判定
- * 认它是自己人)。Esc / 点外面只收它;再点一次那枚标也是收起,由那次点击自己切换。
- */
 export function EffortQuickMenuPopover({
   anchor,
   label,
@@ -267,9 +244,7 @@ export function EffortQuickMenuPopover({
   children,
 }: {
   anchor: HTMLElement;
-  /** 读屏用的浮层名(模型名 + 选项)。 */
   label: string;
-  /** 调用方所在浮层层级的 z-index 类(在模态里要压过它)。 */
   className?: string | undefined;
   onClose: () => void;
   children: ReactNode;
@@ -300,10 +275,6 @@ export function EffortQuickMenuPopover({
   );
 }
 
-/**
- * 模型行行尾的「引擎 · 强度 · 速度」标的可点形态:内置模型行与插件引擎的行共用。
- * 几何与纯文字版一致(-mx 抵掉内距),可点与不可点的行尾标对齐在同一条线上。
- */
 export function RowQuickConfigButton({
   open,
   className,

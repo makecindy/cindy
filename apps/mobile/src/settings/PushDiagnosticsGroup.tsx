@@ -9,7 +9,6 @@ import { readIosPushDiagnostic, type PushDiagnostic } from '@/notifications/push
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { spacing, typeScale, lineHeight, fontWeight } from '@/theme/tokens';
 
-/** No mount-time token read. Sensitive result lives only in the focused screen. */
 export function PushDiagnosticsGroup() {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -40,7 +39,6 @@ export function PushDiagnosticsGroup() {
     const isCurrent = () => focused.current && generation.current === current && AppState.currentState === 'active';
     pending.current = true;
     setBusy(true);
-    // Late native results after timeout, backgrounding or navigation cannot reveal a token.
     const timeout = setTimeout(() => {
       if (!isCurrent()) return;
       clear();

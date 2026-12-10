@@ -8,13 +8,7 @@ function unavailable() {
   return Object.assign(new Error('CREDENTIAL_STORE_UNAVAILABLE'), { code: 'CREDENTIAL_STORE_UNAVAILABLE' });
 }
 
-/** Preserve Electron's existing Keychain/DPAPI format instead of inventing a
- * second vault or exporting its master key into Node. Secrets use stdio only.
- * Linux keeps its display-independent Secret Service adapter.
- */
 export function createNativeCredentialCodec(options) {
-  // Share Desktop's atomic identity claim, including CRLF markers and races
-  // with an isolated desktop launch. Never guess a key for an unreadable marker.
   const identity = resolveDevKeychainDecision({
     isPackaged: false,
     isolated: false,

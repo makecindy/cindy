@@ -34,13 +34,10 @@ export interface ModelPickerAccountInfo {
   capacity?: SubscriptionAccountView['capacity'];
 }
 interface ModelPickerAccount extends ModelPickerAccountInfo {
-  /** Account pool kind (OpenAI or Anthropic), also for providers Cindy created for accounts. */
   kind?: SubscriptionProvider;
-  /** Available quota snapshots, without claiming any account was allocated. */
   members?: ModelPickerAccountInfo[];
 }
 
-// Unknown/ambiguous selection must not fall back to the CLI default account.
 const UNASSIGNED: ModelPickerAccount = { usage: null };
 
 function pickerAccountInfo(account: SubscriptionAccountView): ModelPickerAccountInfo {
@@ -56,11 +53,7 @@ function pickerAccountInfo(account: SubscriptionAccountView): ModelPickerAccount
   };
 }
 
-// Keyed by provider id: built-in subscriptions and, since 2026-11-13, providers Cindy created for
-// subscription accounts (each shows its own accounts).
 type Accounts = Partial<Record<string, ModelPickerAccount | null>>;
-// A remote favorite and its rail can mount together. Share only the in-flight
-// read, scoped by owner/device/task; completed reads are never cached here.
 const accountFlights = new Map<
   string,
   Promise<readonly [string, ModelPickerAccount | null]>
@@ -71,7 +64,6 @@ const Context = createContext<{ deviceId: string | null; accounts: Accounts; ena
   enabled: false,
 });
 
-/** Shared account presentation for every picker entry; never changes execution bindings. */
 export function ModelPickerAccountProvider({
   enabled,
   deviceId,
@@ -114,9 +106,6 @@ function ScopedModelPickerAccount({
     preview: Accounts;
   } | null>(null);
   useEffect(() => {
-    // Clear only when the owner/directory/task scope changes. Background refreshes
-    // keep the last complete view until the next snapshot is ready; the render
-    // guard below prevents a previous scope from being displayed in the meantime.
     setResult(null);
     let epoch = 0;
     let pending = false;
@@ -153,7 +142,6 @@ function ScopedModelPickerAccount({
                           },
                         ])
                         .then((value) => value as SubscriptionPoolView);
-                // A created provider has no CLI default login to preview: read its own accounts.
                 if (builtin) {
                   const preview = await command('preview');
                   if (preview.providerId !== providerId) return [providerId, UNASSIGNED] as const;
@@ -204,7 +192,6 @@ function ScopedModelPickerAccount({
     const unsubscribe =
       deviceId === null
         ? window.electronAPI?.subscriptionAccounts?.onChanged?.((event) => {
-            // Change events name the account pool kind, shared by created providers of that kind.
             if (providerIds.includes(event.providerId) || providerIds.some((id) => !isBuiltinSubscription(id)))
               void refresh();
           })
@@ -244,14 +231,10 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
   const selfDeviceId = useOptionalAuthDeviceId();
   const { t } = useTranslation();
   const target = deviceId === selfDeviceId ? null : deviceId;
-  // The task's executing computer knows its native-session binding. Its answer
-  // takes precedence over picker previews, including a group's next pool pick.
   const session = useSessionSubscriptionAccount(
     providerId,
     target === undefined ? preview.deviceId : target,
   );
-  // A task that has not run yet gets its account when the next message is sent, not here:
-  // show the same pool preview as a new task instead of an "unassigned" status.
   const display =
     preview.enabled && session?.state !== 'unassigned' ? sessionAccountDisplay(session, t) : null;
   if (display) {
@@ -274,7 +257,6 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
     : null;
 }
 
-/** A rail can show several computers while the main list shows only one directory. */
 export function ModelPickerAccountBoundary({
   providerId,
   subscriptionPool = false,
@@ -282,7 +264,6 @@ export function ModelPickerAccountBoundary({
   children,
 }: {
   providerId: string;
-  /** A provider Cindy created for subscription accounts (2026-11-13). */
   subscriptionPool?: boolean;
   deviceId: string | null;
   children: ReactNode;

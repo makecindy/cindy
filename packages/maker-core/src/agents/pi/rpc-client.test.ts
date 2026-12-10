@@ -114,9 +114,7 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
       textChars: 'hello world'.length,
       thinkingChars: '思考中'.length,
     });
-    // 事件仍照常透传,诊断不改变协议行为。
     expect(onEvent).toHaveBeenCalledTimes(1);
-    // 隐私:任何日志载荷里不得出现消息正文。
     const serializedLogs = JSON.stringify([
       logger.info.mock.calls,
       logger.warn.mock.calls,
@@ -128,16 +126,13 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
 
   it('flushes an unsettled turn histogram at the next agent_start (no cross-turn bleed)', () => {
     const { logger, feed } = createProcessWithMocks();
-    // 第一轮:abort 类结束,收不到 agent_settled。
     feed({ type: 'agent_start' });
     feed({ type: 'message_update', assistantMessageEvent: { type: 'text_delta' } });
-    // 第二轮开始:先冲刷上一轮直方图并清零。
     feed({ type: 'agent_start' });
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram (no agent_settled)', {
       frames: { agent_start: 1, message_update: 1 },
     });
     feed({ type: 'agent_settled' });
-    // 第二轮直方图不含第一轮的 message_update 计数。
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram', {
       frames: { agent_start: 1, agent_settled: 1 },
     });
@@ -167,14 +162,11 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     });
     const serializedLogs = JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls]);
     expect(serializedLogs).not.toContain(smuggled);
-    // 直方图键同样被归一化。
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram', {
       frames: { '(other)': 1, message_end: 1, agent_settled: 1 },
     });
   });
 
-  // #15066, unit: identical counts in the opposite order cannot establish
-  // that the interrupted reply followed a tool receipt.
   it('does not claim a later tool receipt preceded the assistant message', () => {
     const { feed, child, onExit } = createProcessWithMocks();
     feed({ type: 'agent_start' });
@@ -187,8 +179,6 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     expect(diagnostic).not.toContain('following assistant reply');
   });
 
-  // #15085, unit: exact frame counts belong in the local histogram. A count
-  // that resembles an HTTP status must not reclassify the terminal error.
   it.each([502, 503, 504, 529])('keeps a count of %i out of retry classification', count => {
     const { feed, child, onExit, logger } = createProcessWithMocks();
     feed({ type: 'agent_start' });
@@ -251,7 +241,6 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     logger.info.mockClear();
     feed({ type: 'agent_start' });
     feed({ type: 'agent_settled' });
-    // 第二轮直方图不包含第一轮计数(settled 后已清零)。
     expect(logger.info).toHaveBeenCalledWith('pi rpc turn frame histogram', {
       frames: { agent_start: 1, agent_settled: 1 },
     });
@@ -317,7 +306,6 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     child.stderr.emit('data', Buffer.from('obsolete warning\n'));
     child.stderr.emit('data', Buffer.from(`sessionToken=${'a'.repeat(4000)}\n`));
     child.stderr.emit('data', Buffer.from(`${'x'.repeat(4000)}\n`));
-    // Split a synthetic credential across byte chunks, not logical stderr lines.
     child.stderr.emit('data', Buffer.from('Error: Failed to load extension; api_key=sk-ant-'));
     child.stderr.emit('data', Buffer.from('FAKEONLY0123456789\n'));
     child.emit('close', 1, null);

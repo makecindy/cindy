@@ -1,6 +1,3 @@
-/** Unit: real group pick/client + M admission; only transport/local provider I/O is replaced.
- * Gap: an O outage previously blocked a new same-account task despite a healthy C↔M path.
- * Minimal input: one acknowledged route, O offline, then a distinct task. No paid/native invocation. */
 import { describe, expect, it, vi } from 'vitest';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import { normalizeProviderGroupConfig, parseProviderGroupRemotePick } from '../../../shared/providerGroup.js';
@@ -75,7 +72,7 @@ describe('same-account group continuity routing', () => {
     f.clock.wall = f.clock.mono = 300_000; f.clock.ownerOnline = false; f.clock.running = 3;
     expect(await f.pick('new-task')).toMatchObject({ kind: 'member', member: { agentDeviceId: 'M' } });
     expect(f.livePick).toHaveBeenCalledTimes(1);
-    expect(f.inspect).toHaveBeenCalledTimes(2); // inspect and serialized admission both read M.
+    expect(f.inspect).toHaveBeenCalledTimes(2);
     expect(f.bind).toHaveBeenCalledExactlyOnceWith('O', f.grant, 'new-task', expect.any(Function));
     f.clock.wall = f.clock.mono = 1_800_001;
     await expect(f.pick('expired-task')).rejects.toThrow('owner offline');
@@ -198,15 +195,6 @@ describe('same-account group continuity routing', () => {
     expect(f.bind).toHaveBeenCalledTimes(1);
   });
 
-  // Test value
-  // - Production entry: createGroupContinuityClient.pick (used by provider-group/service.ts).
-  // - Rule: one task must not be admitted/bound twice; the bounded flight table may backpressure
-  //   new picks but must not bypass coalescing for a new key.
-  // - Gap: at 512 in-flight picks the old code started a new key without installing a flight, so
-  //   two identical concurrent picks for one task each ran admission.
-  // - Minimal failing input: 512 distinct in-flight picks through the public client, then two
-  //   identical owner-offline picks for one new task.
-  // - Tier: unit, in-memory client/executor.
   it('backpressures new picks instead of admitting one task twice when the flight table is full', async () => {
     const f = fixture();
     await f.pick('warm');
@@ -224,15 +212,6 @@ describe('same-account group continuity routing', () => {
     await Promise.all(fills);
   });
 
-  // Test value
-  // - Production entry: createGroupContinuityClient.pick.
-  // - Rule: provider-groups.md short-outage section: one target's explicit failure must not clear
-  //   another target's still-valid context; Fast is enforced by the executor at admission.
-  // - Gap: a Fast binding failure is produced only for the selected member (send/caps/ack), but
-  //   the old non-retryable branch invalidated every prepared member for the provider.
-  // - Minimal failing input: two prepared executors, a Fast binding failure on the next live pick,
-  //   then owner offline and a new task that should use the remaining prepared executor.
-  // - Tier: unit, in-memory client/executor.
   it('keeps other prepared executors when one Fast policy binding fails', async () => {
     const f = fixture();
     const second = { ...f.config.members[0], key: 'device:M2:openai', agentDeviceId: 'M2' };
@@ -265,15 +244,6 @@ describe('same-account group continuity routing', () => {
     expect(secondBind).toHaveBeenCalledTimes(1);
   });
 
-  // Test value
-  // - Production entry: createGroupContinuityClient.pick.
-  // - Rule: an explicit ACCESS_REVOKED / REMOTE_DISABLED refusal is owner authority even when its
-  //   message mentions Fast policy; it must invalidate prepared rows like any other refusal.
-  // - Gap: a text-only Fast exemption would let a refusal containing "Fast policy" bypass the
-  //   provider-wide invalidation.
-  // - Minimal failing input: warm one executor, then a live pick rejects with the explicit code
-  //   plus Fast text; taking the owner offline must not find that prepared row.
-  // - Tier: unit, in-memory client/executor.
   it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED'] as const)(
     'still invalidates prepared rows for an explicit %s refusal mentioning Fast policy', async (code) => {
       const f = fixture();
@@ -426,17 +396,6 @@ describe('same-account group continuity routing', () => {
     expect(f.bind).not.toHaveBeenCalled();
   });
 
-  // Test value
-  // - Production entry: createGroupContinuityClient.pick (provider-group/service.ts
-  //   assignFromRemoteGroup / resolveSwitchTarget consume its result kind).
-  // - Rule: an authoritative owner answer that no member is available, or that the group is
-  //   gone, must reach the caller as that result. Retiring the routes it prepared is local state,
-  //   not a caller account/link change.
-  // - Gap: the refusal cases above cover thrown errors and a warm member pick, but not the
-  //   successful `none`/`unavailable` returns whose remember() advances this flight's own epoch.
-  // - Minimal failing input: warm one prepared member, then return {kind:'unavailable'}; the
-  //   post-flight scope check observed its own epoch advance and threw ACCESS_REVOKED.
-  // - Tier: unit (real client/executor; transport and clock only).
   it('returns its own authoritative none/unavailable answer instead of a scope error', async () => {
     const f = fixture();
     await f.pick('warm');
@@ -444,7 +403,6 @@ describe('same-account group continuity routing', () => {
     const [first, joined] = await Promise.all([f.pick('no-member'), f.pick('no-member')]);
     expect(first).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs: 5_000_000 } });
     expect(joined).toEqual(first);
-    // The authoritative answer retired the prepared route; an owner outage cannot admit it now.
     f.clock.ownerOnline = false;
     await expect(f.pick('after-unavailable')).rejects.toThrow('owner offline');
     expect(f.bind).not.toHaveBeenCalled();
@@ -473,17 +431,6 @@ describe('same-account group continuity routing', () => {
     expect(f.bind).not.toHaveBeenCalled();
   });
 
-  // Test value
-  // - Production entry/observable result: createGroupContinuityClient.pick (the real routing
-  //   entry used by provider-group/service.ts); a new task still lands on a previously
-  //   acknowledged M after O goes offline.
-  // - Rule: provider-groups.md short-outage section: choose only among previously confirmed
-  //   M, and one target's failure must not clear another target's context.
-  // - Coverage gap: the old case used a single-member fixture and faked a local member that
-  //   was not in the group config. This case uses one real config containing local + M.
-  // - Minimal failing input: prepare M, then let the next live pick return that config local
-  //   member (no continuity), then take O offline and admit M.
-  // - Tier: unit (in-memory routing fakes), same file as the other routing cases.
   it('keeps the configured M prepared when a live pick selects the same config local member', async () => {
     const f = fixture({ withLocal: true });
     expect(f.config.members.map(candidate => candidate.kind)).toEqual(['local', 'device']);
@@ -498,14 +445,6 @@ describe('same-account group continuity routing', () => {
     expect(f.bind).toHaveBeenCalledExactlyOnceWith('O', f.grant, 'after-local', expect.any(Function));
   });
 
-  // Test value
-  // - Production entry: createGroupContinuityClient.pick/forgetGroup (used by provider-group/service.ts).
-  // - Rule: the short-outage contract ends a group's prepared routing context when a live directory
-  //   read confirms deletion, including replies from picks already in flight.
-  // - Gap: forgetGroup only deleted stored rows; a late successful pick could remember its old grant
-  //   and a subsequent owner outage could admit a new task through the deleted group.
-  // - Minimal failing input: pending live pick, forgetGroup, then its old member+continuity reply.
-  // - Tier: unit (real client/executor; transport and provider deps only).
   it('does not let a late pre-deletion pick resurrect the forgotten group', async () => {
     const f = fixture();
     let release!: () => void;
@@ -524,7 +463,6 @@ describe('same-account group continuity routing', () => {
     await expect(f.pick('after-delete')).rejects.toThrow('owner offline');
     expect(f.bind).not.toHaveBeenCalled();
 
-    // A new positive O confirmation after the deletion must still be usable.
     f.clock.ownerOnline = true;
     expect(await f.pick('fresh')).toMatchObject({ kind: 'member', member: { agentDeviceId: 'M' } });
     f.clock.ownerOnline = false;
@@ -550,13 +488,6 @@ describe('same-account group continuity routing', () => {
       .toMatchObject({ kind: 'member', member: { agentDeviceId: 'M2' } });
   });
 
-  // Test value
-  // - Production entry: createGroupContinuityClient.pick rejection path after forgetGroup.
-  // - Rule: a deletion starts a new generation; a late failure callback from the old
-  //   generation must not clear rows created by a new online O confirmation.
-  // - Gap: the old provider-wide invalidate deleted rows regardless of the flight's epoch.
-  // - Minimal failing input: old pick pending, forgetGroup, new positive pick, then old rejection.
-  // - Tier: unit (real client/executor; transport and provider deps only).
   it('does not let an old pick failure clear a post-deletion confirmation', async () => {
     const f = fixture();
     let rejectOld!: (error: unknown) => void;
@@ -572,14 +503,6 @@ describe('same-account group continuity routing', () => {
     expect(await f.pick('after-old-failure')).toMatchObject({ kind: 'member', member: { agentDeviceId: 'M' } });
   });
 
-  // Test value
-  // - Production entry: createGroupContinuityClient.pick/forgetGroup (used by service.ts).
-  // - Rule: unrelated failed operations or unknown deletions must not retire another
-  //   target's valid routing context; only real memory pressure may be a capacity error.
-  // - Gap: a 512-entry scope table unconditionally evicted the healthy scope even when
-  //   only one positive row existed and the other operations never created rows.
-  // - Minimal failing input: one healthy context + 512 unknown forgets + 512 failed owner picks.
-  // - Tier: unit (real client/executor; transport and clock only).
   it('does not let unrelated forgets or failed picks exhaust a healthy route', async () => {
     const f = fixture();
     await f.pick('healthy-warm');
@@ -611,16 +534,6 @@ describe('same-account group continuity routing', () => {
     expect(f.client.readConfig('full-0', 'openai')).toEqual(f.config);
   });
 
-  // Test value
-  // - Production entry: createGroupContinuityClient.pick + real M executor inspect/admission;
-  //   only transport and clock/capture inputs are controlled.
-  // - Rule: at the 512-row bound, only a genuinely new positive row may reclaim a slot;
-  //   an uncapturable online pick or a refresh of an existing key must not evict a
-  //   still-valid neighbour.
-  // - Gap: followup3 deleted the oldest row before checking peer capture and key existence.
-  // - Minimal failing input: 512 warm models, then one uncapturable O2 online pick and one
-  //   existing model-1 refresh in the same full table; O offline and model-0 must still admit.
-  // - Tier: unit integration (real client/executor; fake transport/metadata capture).
   it('does not evict a neighbour when an uncapturable pick or existing-key refresh needs no new row', async () => {
     const clock = { wall: 0, mono: 0, online: true };
     const configFor = (agentDeviceId: string) => normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true,
@@ -664,8 +577,6 @@ describe('same-account group continuity routing', () => {
       wall: () => clock.wall, mono: () => clock.mono });
     const input = (model: string, sessionId: string) => ({ providerId: 'openai', agentKind: 'codex' as const,
       model, exclude: [] as string[], allowOffline: true, sessionId });
-    // Both phases share one 512-row warmup. Phase 1 only observes the intact table; phase 2
-    // resets the counters, so sharing cannot mask either regression.
     for (let i = 0; i < 512; i += 1) await client.pick('O', input('model-' + i, 'warm-' + i));
 
     expect(await client.pick('O2', input('new-model', 'new-online'))).toMatchObject({ kind: 'member',
@@ -732,8 +643,6 @@ describe('same-account group continuity routing', () => {
     await expect(executor.handle('O', { action: 'continuity-revoke', id: grant.id })).resolves.toEqual({ ok: true });
     await expect(executor.handle('O', { action: 'continuity-prepare', grant }))
       .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
-    // Unit gap: revoke can arrive before its delayed prepare. At full capacity,
-    // no positive entry exists yet, but the original explicit revoke still fences it.
     const delayed = { ...grant, id: 'not-yet-prepared', controller: 'C3' };
     await expect(executor.handle('O-late', { action: 'continuity-revoke', id: delayed.id })).resolves.toEqual({ ok: true });
     await expect(executor.handle('O-late', { action: 'continuity-prepare', grant: delayed }))
@@ -767,24 +676,19 @@ describe('same-account group continuity routing', () => {
       await executor.handle('O', { action: 'continuity-prepare', grant: { ...base, id } });
       executor.invalidate(entry => entry.grant.id === id);
     }
-    // The oldest unexpired victim fence must not be evicted by the full table.
     await expect(executor.handle('O', { action: 'continuity-prepare', grant: victim }))
       .rejects.toThrow('ACCESS_REVOKED');
-    // A genuinely new grant from the same origin gets bounded temporary busy.
     await expect(executor.handle('O', { action: 'continuity-prepare', grant: { ...base, id: 'fresh' } }))
       .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
-    // An already-acknowledged survivor is still idempotent and usable.
     await expect(executor.handle('O', { action: 'continuity-prepare', grant: survivor }))
       .resolves.toMatchObject({ id: 'survivor' });
     await expect(executor.handle('C', { action: 'continuity-admit', id: survivor.id,
       ownerDeviceId: 'O', sessionId: 'survivor' })).resolves.toMatchObject({ id: 'survivor' });
-    // A neighbor origin is not fenced by another origin's closed table.
     const neighbor = { ...base, id: 'neighbor', controller: 'C2' };
     await expect(executor.handle('O2', { action: 'continuity-prepare', grant: neighbor }))
       .resolves.toMatchObject({ id: 'neighbor' });
     await expect(executor.handle('C2', { action: 'continuity-admit', id: neighbor.id,
       ownerDeviceId: 'O2', sessionId: 'neighbor' })).resolves.toMatchObject({ id: 'neighbor' });
-    // After the original window, both the tombstone and the temporary fence expire.
     clock.wall = clock.mono = 1_800_000;
     await expect(executor.handle('O', { action: 'continuity-prepare', grant: victim }))
       .resolves.toMatchObject({ id: 'victim' });
@@ -893,10 +797,8 @@ describe('same-account group continuity routing', () => {
       livePick, invoke, capture: () => () => true, ownerMayRespond: () => clock.ownerOnline,
       retryable: () => true, wall: () => clock.wall, mono: () => clock.mono,
     });
-    // 在线预热两个执行机 M1、M2 的连续性上下文。
     await client.pick('O', { providerId: 'openai', sessionId: 'warm-1', agentKind: 'codex', model: 'model', exclude: [] });
     await client.pick('O', { providerId: 'openai', sessionId: 'warm-2', agentKind: 'codex', model: 'model', exclude: [] });
-    // 组主机离线后，两台执行机均 running=0：连续 4 次离线派发应交替分散到 M1/M2，而非反复压在 M1。
     clock.ownerOnline = false;
     const picked: string[] = [];
     for (let i = 0; i < 4; i += 1) {

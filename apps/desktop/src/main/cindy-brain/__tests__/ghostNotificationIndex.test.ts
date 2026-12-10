@@ -1,6 +1,3 @@
-/** Unit: repeated focus events must not scan unrelated installations. Existing
- * gateway tests cover delivery, not discovery lifetime. Watch events and clock
- * are controlled; no real waits. A stale hint must never survive invalidation. */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';

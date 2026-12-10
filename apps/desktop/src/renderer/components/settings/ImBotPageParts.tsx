@@ -1,10 +1,3 @@
-/**
- * 「IM 机器人」页的共用零件(主页列表 → 聊天软件子页 → 更深一层的设置页)。
- *
- * 导航是页面内状态(ImBotSection 持有): 子页与更深一层都在同一个设置 tab 里换内容,
- * 返回按钮逐级退回。各渠道组件经 useImBotNav 打开自己的更深一层页面, 不直接改 URL。
- */
-
 import { Bot, ChevronDown, ChevronRight } from 'lucide-react';
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -25,15 +18,11 @@ import { maskBotImContextId } from '@/features/bots/botImConnectionClient';
 import type { BotImChannel, BotImConnectionView } from '../../../shared/botImConnection';
 
 export interface ImBotNav {
-  /** 当前打开的更深一层页面; null = 聊天软件子页本身。 */
   page: string | null;
   open(page: string): void;
-  /** 从当前子页跳转到「项目与模型」，点返回时回到当前子页。 */
   openProjects(): void;
   back(): void;
-  /** 当前所在聊天软件的名称(供更深一层页面的返回按钮标注上一级)。 */
   appName?: string;
-  /** 本机已在「伙伴 → 消息平台」配置的伙伴专属机器人(只读展示，升级不丢设置)。 */
   companionConnections: readonly BotImConnectionView[];
 }
 
@@ -51,7 +40,6 @@ export function useImBotNav(): ImBotNav {
   return useContext(ImBotNavContext);
 }
 
-/** 更深一层的设置页: 返回到聊天软件子页, 标题下 24px 开始内容。 */
 export function ImBotSubPage({ title, description, children }: { title: ReactNode; description?: ReactNode; children: ReactNode }) {
   const { t } = useTranslation();
   const nav = useImBotNav();
@@ -84,7 +72,6 @@ const DOT_COLOR: Record<ImBotStatusTone, string> = {
   off: 'var(--settings-badge-needs-config)',
 };
 
-/** 行内状态: 小圆点 + 一句话(颜色只在点上, 文字保持次级色便于阅读)。 */
 export function ImBotStatusText({ tone, children }: { tone: ImBotStatusTone; children: ReactNode }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5" role="status" aria-live="polite">
@@ -94,7 +81,6 @@ export function ImBotStatusText({ tone, children }: { tone: ImBotStatusTone; chi
   );
 }
 
-/** 「怎么创建机器人」: 默认收起的步骤说明 + 外链。 */
 export function ImBotSetupGuide({ title, steps, linkLabel, onOpenLink, settingId }: {
   title: string;
   steps: Array<{ title?: string; body: string }>;
@@ -135,7 +121,6 @@ export function ImBotSetupGuide({ title, steps, linkLabel, onOpenLink, settingId
   );
 }
 
-/** 自己的机器人还没连上时的填写页外壳。id 是设置搜索的落点(personal-im-<channel>)。 */
 export function ImBotPersonalWay({ id, children }: { id: string; children: ReactNode }) {
   return (
     <SettingsSection id={id} className="scroll-mt-4">
@@ -144,19 +129,12 @@ export function ImBotPersonalWay({ id, children }: { id: string; children: React
   );
 }
 
-/**
- * 一个机器人的设置页（2026-11-30 产品定稿，参照微信群插件）：各平台同一套顺序 ——
- * 收到消息后 → 新任务默认（项目 / 模型 / 权限并排）→ 群聊和私聊（逐行展开单独改）→ 更多设置 → 连接。
- * 交给伙伴后「新任务默认」「群聊和私聊」收起：说什么、用什么模型都来自伙伴。各平台只填自己的内容。
- */
 export function ImPersonalBotLayout({ id, receive, toCompanion, defaults, chats, more, connection }: {
-  /** 设置搜索的落点(personal-im-<channel>)。 */
   id: string;
   receive: ReactNode;
   toCompanion: boolean;
   defaults: ReactNode;
   chats?: ReactNode;
-  /** 「更多设置」里的几行(群聊里什么时候回复、名字和性格、通知……)；没有就不显示这一组。 */
   more?: ReactNode;
   connection: ReactNode;
 }) {
@@ -184,7 +162,6 @@ export function ImPersonalBotLayout({ id, receive, toCompanion, defaults, chats,
   );
 }
 
-/** 宽内容(表单、选择器、原有设置块)放进一张卡里, 保持与设置行同样的内边距。 */
 export function ImBotBlockCard({ children }: { children: ReactNode }) {
   return (
     <SettingsCard>
@@ -193,7 +170,6 @@ export function ImBotBlockCard({ children }: { children: ReactNode }) {
   );
 }
 
-/** 选了项目(或官方机器人使用「项目与模型」)时的「模型与权限」直达行，避免隐藏后找不到修改入口。 */
 export function ImProjectModelLinkRow({
   summary,
   settingId,
@@ -224,10 +200,6 @@ const COMPANION_CONN_TONE: Record<BotImConnectionView['status']['kind'], ImBotSt
   error: 'error',
 };
 
-/**
- * 机器人列表里的伙伴专属机器人（在伙伴「消息平台」里配置，交给那位伙伴回复）。一行一个，标题是机器人自己的
- * 名字，提示里写状态与交给谁；点开去伙伴的设置。没有就什么都不渲染。
- */
 export function ImCompanionBotRows({ channel }: { channel: Exclude<BotImChannel, 'imessage'> }) {
   const nav = useImBotNav();
   const inRouter = useInRouterContext();
@@ -274,7 +246,6 @@ function ImCompanionBotRowsBody({
         return (
           <SettingsRow
             key={conn.id}
-            // 与列表里其他机器人同样带头像位; 伙伴专属机器人用交给的那位伙伴的头像。
             lead={bot ? <BotAvatar bot={bot} size="sm" className="h-8 w-8" /> : <SettingsRowIcon><Bot size={16} aria-hidden /></SettingsRowIcon>}
             title={identity ?? t('settings.imBot.list.companionBot')}
             hint={

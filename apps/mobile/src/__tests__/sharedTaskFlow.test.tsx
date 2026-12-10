@@ -1,43 +1,51 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { parseSharedTaskInvitation, sharedTaskHostPeer } from '@cindy/device-link';
 import { writeClipboardText } from '@/session/messageActions';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { ApiError } from '@/api/client';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { palettes, type ThemeMode } from '@/theme/tokens';
+import { compositeFill, contrastRatio } from './wallpaperContrast';
+import { wallpaperReadingFill } from '@/theme/wallpaper';
 import { Platform } from 'react-native';
 import { clearSharedTaskInvitationIntent, receiveSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
 import SharedSessionScreen from '../../app/shared-session';
 
 const h = vi.hoisted(() => ({
+  mode: 'light' as ThemeMode, selected: 'none' as 'custom' | 'none',
   params: {} as { sessionId?: string; deviceId?: string; sharedTaskId?: string; expectedOwnedSharedTaskId?: string; mode?: string }, generation: 1,
   router: { replace: vi.fn(), push: vi.fn() }, alert: vi.fn(), revoked: vi.fn(),
   link: { sharedTaskAvailable: true, invoke: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), readDeviceList: vi.fn() },
-  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn() },
+  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
   store: { getSessions: vi.fn(), removeDevice: vi.fn(), setDeviceSessions: vi.fn(), upsertDeviceSession: vi.fn() },
   t: (key: string, options?: { title?: string; link?: string }) => key === 'sharedTask.invitationMessage' ? `Join “${options?.title}”\n${options?.link}\nOpen the link, or paste it into Join Shared Task in Cindy.` : options?.title ? key + ':' + options.title : key,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t }) }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined) } }));
-// PR #8182: shared invitations contain bearer tokens. The selected device relay
-// must differ from the official sharing origin so copy/admission tests catch
-// accidentally sending the token to a relay operator (real screen, unit tier).
 vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://own-relay.example.test', getOfficialDeviceLinkApiBaseUrl: () => 'https://relay.example.test', APP_SCHEME: 'cindy' }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, Laptop: () => null, Link: () => null, Users: () => null, Clock: () => null, FileText: () => null, Square: () => null, X: () => null }));
 vi.mock('@/device-link/accessRevoked', () => ({ markDeviceAccessRevoked: h.revoked }));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
-  return { Stack: { Screen: () => null }, useLocalSearchParams: () => h.params, useRouter: () => h.router, useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) };
+  return { Stack: {
+    Screen: ({ options }: { options?: { headerStyle?: { backgroundColor?: string }; headerBlurEffect?: string } }) =>
+      createElement('header', { 'data-native-fill': options?.headerStyle?.backgroundColor, 'data-material': options?.headerBlurEffect }),
+    Toolbar: Object.assign(() => null, { Button: () => null }),
+  }, useLocalSearchParams: () => h.params, useRouter: () => h.router, useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) };
 });
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: true, accountGeneration: h.generation, user: { name: 'Account Guest' } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
 vi.mock('@/device-link/useSharedTaskApi', () => ({ useSharedTaskApi: () => h.api }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: h.store }));
+vi.mock('@/session/SessionHeaderNativeControls', () => ({
+  SessionHeaderNativeBlur: ({ height }: { height: number }) => createElement('div', { 'data-testid': 'sharedTask.headerBlur', 'data-height': height }),
+}));
+vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 88 }));
 vi.mock('@/session/messageActions', () => ({ writeClipboardText: vi.fn() }));
-// Workflow/authorization tests; platform dialog rendering has separate coverage.
 vi.mock('@/session/useSharedTaskConfirmation', async () => {
   const { showConfirm } = await import('@/platform/chrome/showActionMenu');
   return { useSharedTaskConfirmation: () => ({ confirm: showConfirm, dialog: null }) };
@@ -50,15 +58,16 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   Modal: ({ children }: { children?: ReactNode }) => createElement('div', { role: 'dialog' }, children),
   AccessibilityInfo: { setAccessibilityFocus: vi.fn() }, findNodeHandle: () => null,
-  View: ({ children, testID, accessibilityElementsHidden }: { children?: ReactNode; testID?: string; accessibilityElementsHidden?: boolean }) => createElement('div', { 'data-testid': testID, hidden: accessibilityElementsHidden }, children),
+  View: ({ children, testID, style, accessibilityElementsHidden }: { children?: ReactNode; testID?: string; style?: unknown; accessibilityElementsHidden?: boolean }) => createElement('div', { 'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat()).backgroundColor, hidden: accessibilityElementsHidden }, children),
   KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  Pressable: ({ children, onPress, accessibilityLabel }: { children?: ReactNode; onPress(): void; accessibilityLabel?: string }) => createElement('button', { onClick: onPress, 'aria-label': accessibilityLabel }, children),
-  ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+  Pressable: ({ children, onPress, accessibilityLabel, accessibilityState }: { children?: ReactNode; onPress(): void; accessibilityLabel?: string; accessibilityState?: { selected?: boolean } }) => createElement('button', { onClick: onPress, 'aria-label': accessibilityLabel, 'aria-selected': accessibilityState?.selected }, children),
+  ScrollView: ({ children, style, contentContainerStyle }: { children?: ReactNode; style?: unknown; contentContainerStyle?: unknown }) =>
+    createElement('main', { 'data-fill': Object.assign({}, ...[style, contentContainerStyle].flat()).backgroundColor }, children),
   StyleSheet: { create: (value: unknown) => value },
 }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => children }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+  Text: ({ children, style }: { children?: ReactNode; style?: unknown }) => createElement('span', { 'data-ink': Object.assign({}, ...[style].flat()).color }, children),
   TextInput: ({ accessibilityLabel, multiline, maxLength, value, onChangeText }: { accessibilityLabel: string; multiline?: boolean; maxLength?: number; value: string; onChangeText(value: string): void }) => createElement(multiline ? 'textarea' : 'input', { 'aria-label': accessibilityLabel, maxLength, value, onInput: (e: { currentTarget: HTMLInputElement }) => onChangeText(e.currentTarget.value), onChange: () => {} }),
 }));
 vi.mock('@/components/MobilePrimitives', () => ({
@@ -69,14 +78,19 @@ vi.mock('@/components/MobilePrimitives', () => ({
   MainWindowEmptyState: ({ title, copy, children }: { title: string; copy: string; children?: ReactNode }) => createElement('section', null, title, copy, children),
 }));
 vi.mock('@/platform/chrome/SimpleStackHeader', () => ({ SimpleStackHeader: ({ title, onBack }: { title: string; onBack(): void }) => createElement('header', null, title, createElement('button', { onClick: onBack }, 'back')), simpleScreenSafeAreaEdges: () => [], simpleScrollInsetProps: {}, simpleScrollScreenSafeAreaEdges: () => [] }));
-vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
+vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }),
+  useThemedStyles: (make: (colors: typeof palettes.light) => unknown) => make(palettes[h.mode]) }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: h.selected, appearance: { visibility: 100, blur: 0 } }),
+}));
+vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => createElement('i', { 'data-testid': 'wallpaper' }) }));
 let element: HTMLDivElement;
 let root: Root;
 const detail = { sharedTaskId: 'shared', sessionId: 'task', hostDeviceId: 'desktop', status: 'active', title: 'Design review', memberLabels: [{ memberId: 'member', displayName: 'Guest' }] };
 const owned = (id: string) => ({ sharedTaskId: id.replaceAll(' ', '-'), sessionId: 'task', title: id, ownerAccountId: 'owner', hostDeviceId: 'host' });
 async function render() { await act(async () => root.render(createElement(SharedSessionScreen))); }
 async function click(label: string) {
-  // The account page has a Join tab and a Join submit action; use the latter.
   const buttons = [...element.querySelectorAll('button')];
   const button = (label === 'sharedTask.join' ? buttons.reverse() : buttons).find((button) => button.textContent === label || button.getAttribute('aria-label') === label);
   expect(button, label).toBeDefined(); await act(async () => button!.click());
@@ -89,7 +103,7 @@ const confirmation = () => h.alert.mock.lastCall![2] as { style: string; onPress
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers(); vi.resetAllMocks(); clearSharedTaskInvitationIntent(); h.params = {}; h.generation = 1;
-  Platform.OS = 'android';
+  h.selected = 'none'; h.mode = 'light'; Platform.OS = 'android';
   setMobileAuthOwner('owner'); h.link.sharedTaskAvailable = true;
   h.api.list.mockResolvedValue([]); h.api.get.mockResolvedValue(detail);
   h.store.getSessions.mockReturnValue(['host', 'desktop', sharedTaskHostPeer('shared', 'desktop'), sharedTaskHostPeer('guest-task', 'host'), sharedTaskHostPeer('Already-joined', 'host')]
@@ -100,6 +114,56 @@ beforeEach(() => {
   element = document.createElement('div'); root = createRoot(element);
 });
 afterEach(async () => { await act(async () => root.unmount()); clearSharedTaskInvitationIntent(); setMobileDebugSink(undefined); vi.useRealTimers(); });
+it.each(['dark', 'light'] as const)('keeps the native iOS shared-task header transparent with feathered blur over artwork in %s mode', async mode => {
+  const header = await vi.importActual<typeof import('@/platform/chrome/SimpleStackHeader')>('@/platform/chrome/SimpleStackHeader');
+  const live = vi.spyOn(await import('@/platform/chrome/SimpleStackHeader'), 'SimpleStackHeader').mockImplementation(header.SimpleStackHeader);
+  onTestFinished(() => { live.mockRestore(); });
+  Platform.OS = 'ios'; h.mode = mode; h.params = { mode: 'manage' };
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    const bar = element.querySelector('header[data-native-fill]')!;
+    expect(bar.getAttribute('data-native-fill')).toBe('transparent');
+    expect(bar.getAttribute('data-material')).toBeNull();
+    expect(Boolean(element.querySelector('[data-testid="sharedTask.headerBlur"]'))).toBe(selected !== 'none');
+  }
+});
+
+it.each(['dark', 'light'] as const)('backs Android shared-task management content in %s mode', async mode => {
+  h.mode = mode; h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([owned('Owned report'), { ...owned('Already joined'), ownerAccountId: 'other' }]);
+  const fill = wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    for (const [tab, name, note] of [
+      ['sharedTask.tabOwned', 'Owned report', 'sharedTask.ownedManageIntro'],
+      ['sharedTask.joinedTab', 'Already joined', 'sharedTask.joinedManageIntro'],
+    ] as const) {
+      await click(tab);
+      const selectedTab = element.querySelector(`button[aria-label="${tab}"]`)!;
+      expect(selectedTab.getAttribute('aria-selected')).toBe('true');
+      expect(selectedTab.querySelector('span')?.dataset.ink).toBe(palettes[mode].textPrimary);
+      expect(element.querySelector<HTMLSpanElement>('button[aria-selected="false"] span')?.dataset.ink).toBe(palettes[mode].textTertiary);
+      for (const label of ['settings.title', 'sharedTask.title', 'sharedTask.managementIntro', tab, name, note]) {
+        const text = [...element.querySelectorAll('span')].find(span => span.textContent === label)!;
+        expect(text, label).toBeTruthy();
+        const backing = text.closest<HTMLElement>(`[data-fill="${fill}"]`);
+        expect(Boolean(backing), label).toBe(selected === 'custom');
+        if (backing) {
+          const frame = mode === 'dark' ? '#ffffff' : '#000000';
+          expect(contrastRatio(text.dataset.ink!, compositeFill(backing.dataset.fill, frame)), label).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      expect(element.querySelector('main')!.closest(`[data-fill="${fill}"]`)).toBeNull();
+    }
+  }
+  h.selected = 'custom'; h.params = {};
+  await render();
+  const intro = [...element.querySelectorAll('span')].find(span => span.textContent === 'sharedTask.joinIntro')!;
+  expect(intro.closest(`[data-fill="${fill}"]`)).toBeTruthy();
+
+});
 it.each(['cindy-make', 'cindy-make-merge'])('hides cold %s shares from both account management lists', async source => {
   h.params = { mode: 'manage' };
   let shares = [owned('Legacy owned'), { ...owned('Legacy joined'), ownerAccountId: 'other' }];
@@ -432,8 +496,6 @@ it('replaces stale guest state only for confirmed membership loss and can join a
   await click('sharedTask.returnToTasks');
   expect(h.router.replace).toHaveBeenCalledWith('/devices');
 });
-// #11276: a private row must close on its original host while existing rows retain their route.
-// Unit through the actual management screen, one successful close and one retryable failure.
 it.each([false, true])('closes only confirmed owned tasks and retains failures for retry (private=%s)', async privateFirst => {
   h.params = { sessionId: 'task', deviceId: 'host' };
   h.api.isPrivateOwner.mockImplementation((id: string) => privateFirst && id === 'one');
@@ -489,7 +551,6 @@ it.each(['ios', 'android'] as const)('%s refreshes members after the host reconc
   ] };
   h.link.invoke.mockImplementation(async (_peer, _channel, [command]) => {
     if (command.action === 'remove') {
-      // SharedTaskHost verified the guest is absent while sharing stays active.
       currentDetail = { ...currentDetail, memberLabels: currentDetail.memberLabels.slice(1) };
       return { ok: true };
     }
@@ -590,4 +651,123 @@ it.each([
   }
   expect(h.revoked).not.toHaveBeenCalled();
   expect(h.link.closeLink).not.toHaveBeenCalled();
+});
+
+it('explains Agent-Net transport blockers when entering a joined task and links to connection settings', async () => {
+  const joinedTask = { sharedTaskId: 'shared', sessionId: 'task', title: 'Agent-Net task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other' });
+  h.api.transportBlockReason.mockReturnValue('agent-net-disabled');
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+  await click('sharedTask.openConnectionSettings');
+  expect(h.router.push).toHaveBeenCalledWith('/settings/connection');
+});
+
+it.each([
+  ['only-encrypted-blocks-legacy', 'sharedTask.onlyEncryptedBlocksLegacy', true],
+  ['relay-blocks-legacy', 'sharedTask.relayBlocksLegacy', true],
+  ['agent-net-update-required', 'sharedTask.agentNetUpdateRequired', false],
+] as const)('surfaces %s when entering a joined task', async (blocker, expectedKey, showsSettingsAction) => {
+  const joinedTask = { sharedTaskId: 'shared', sessionId: 'task', title: 'Blocked task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other' });
+  h.api.transportBlockReason.mockReturnValue(blocker);
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain(expectedKey);
+  if (showsSettingsAction) expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+  else expect(element.textContent).not.toContain('sharedTask.openConnectionSettings');
+});
+
+it.each([
+  ['DEVICE_OFFLINE', 'sharedTask.hostOffline'],
+  ['REMOTE_DISABLED', 'sharedTask.hostRemoteDisabled'],
+] as const)('reports %s instead of a generic retry message when entering a task fails', async (code, expectedKey) => {
+  const joinedTask = { sharedTaskId: 'shared', sessionId: 'task', title: 'Remote task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other' });
+  h.api.transportBlockReason.mockReturnValue(null);
+  h.link.openLink.mockRejectedValue({ code });
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(element.textContent).toContain(expectedKey);
+  expect(element.textContent).not.toContain('sharedTask.retry');
+});
+
+it('blocks legacy task entry before api.get fails with AGENT_NET_SHARING_ROUTE_REQUIRED and distinguishes relay vs preference policy on fallback fetch error', async () => {
+  const joinedTask = { sharedTaskId: 'legacy-shared', sessionId: 'task', title: 'Legacy task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockRejectedValue(new Error('AGENT_NET_SHARING_ROUTE_REQUIRED'));
+  h.api.transportBlockReason.mockReturnValue('only-encrypted-blocks-legacy');
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(h.api.get).not.toHaveBeenCalled();
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain('sharedTask.onlyEncryptedBlocksLegacy');
+  expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+
+  h.api.transportBlockReason.mockReturnValue(null);
+  h.api.transportPolicy.mockReturnValue({ relayEnforcesAgentNet: true, onlyEncrypted: false });
+  await click('sharedTask.enterTask');
+  expect(h.api.get).toHaveBeenCalledWith('legacy-shared');
+  expect(element.textContent).toContain('sharedTask.relayBlocksLegacy');
+  expect(element.textContent).not.toContain('sharedTask.onlyEncryptedBlocksLegacy');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+
+  h.api.transportPolicy.mockReturnValue({ relayEnforcesAgentNet: false, onlyEncrypted: true });
+  await click('sharedTask.enterTask');
+  expect(element.textContent).toContain('sharedTask.onlyEncryptedBlocksLegacy');
+  expect(element.textContent).not.toContain('sharedTask.relayBlocksLegacy');
+
+  h.api.transportPolicy.mockReturnValue({ relayEnforcesAgentNet: false, onlyEncrypted: false });
+  await click('sharedTask.enterTask');
+  expect(element.textContent).toContain('sharedTask.legacyChannelBlocked');
+  expect(element.textContent).not.toContain('sharedTask.onlyEncryptedBlocksLegacy');
+});
+
+it('explains Agent-Net blocker instead of invitationUnavailable when joining a legacy-schema host without sessionSource while Agent-Net is off', async () => {
+  h.params = {};
+  h.store.getSessions.mockReturnValue([]);
+  h.api.list.mockResolvedValue([]);
+  h.api.join.mockResolvedValue({ sharedTaskId: 'shared', memberId: 'member', status: 'joined', created: true });
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other', sessionSource: undefined });
+  h.api.transportBlockReason.mockReturnValue('agent-net-disabled');
+  h.link.openLink.mockRejectedValue({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+  await render();
+  await fill('sharedTask.invitation', invitationLink);
+  await click('sharedTask.join');
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).not.toContain('sharedTask.invitationUnavailable');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+});
+
+it('still leaves and reports invitationUnavailable when joining a hidden cindy-make shared task', async () => {
+  h.params = {};
+  h.store.getSessions.mockReturnValue([]);
+  h.api.list.mockResolvedValue([]);
+  h.api.join.mockResolvedValue({ sharedTaskId: 'shared', memberId: 'member', status: 'joined', created: true });
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other', sessionSource: 'cindy-make' });
+  h.api.leave.mockResolvedValue({ memberId: 'member', status: 'left' });
+  h.api.transportBlockReason.mockReturnValue('agent-net-disabled');
+  await render();
+  await fill('sharedTask.invitation', invitationLink);
+  await click('sharedTask.join');
+  expect(h.api.leave).toHaveBeenCalledWith('shared');
+  expect(element.textContent).toContain('sharedTask.invitationUnavailable');
+  expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
 });

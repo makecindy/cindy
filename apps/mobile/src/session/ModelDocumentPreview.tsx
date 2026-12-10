@@ -9,7 +9,6 @@ import { spacing, textStyles, useTheme } from "@/theme";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 import { MOBILE_MODEL_JS } from "./documentPreviewAssets.generated";
 
-/** Receives an already authorized local copy. The viewer cannot fetch other files or networks. */
 export function ModelDocumentPreview({
   uri,
   name,
@@ -108,7 +107,6 @@ export function ModelDocumentPreview({
           )}
         </View>
       ) : null}
-      {/* 缩放与旋转靠模型自带的捏合 / 拖动;载入完成前不摆点不动的工具。 */}
       {ready && !failed ? (
         <PreviewToolbar>
           <PreviewIconButton

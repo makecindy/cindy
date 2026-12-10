@@ -17,9 +17,7 @@ export function createClient(
     timing?: Partial<DeviceLinkTiming>;
     desktop?: boolean;
     platform?: string;
-    /** 自建中转的设备签名钩子(与 Desktop / Mobile 传给 DeviceLinkClient 的同一选项)。 */
     frameAuth?: () => DeviceLinkFrameAuth | null;
-    /** 与 Desktop / Mobile 注入的编解码同一选项；缺省时走未声明压缩能力的旧路径。 */
     transferCodec?: DeviceLinkTransferCodec;
   } = {},
   buildClient = (config: DeviceLinkClientOptions) => new DeviceLinkClient(config),
@@ -47,7 +45,6 @@ export function createClient(
       return ws;
     },
     peerFailurePolicy: host || options.desktop ? "legacy" : "isolate-peer",
-    // Bounded real-time waits, never fake socket/timer events. Interop overrides these.
     timing: {
       reconnectBaseMs: 30,
       reconnectMaxMs: 100,
@@ -60,7 +57,6 @@ export function createClient(
       congestionBackoffMaxMs: 600,
       ...options.timing,
     },
-    // No raw relay errors or tokens in test output; assertions report stages instead.
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
   client.onStatusChange((status) => statuses.push(status));

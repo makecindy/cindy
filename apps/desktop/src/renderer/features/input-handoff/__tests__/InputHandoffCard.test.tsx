@@ -93,7 +93,6 @@ describe('InputHandoffCard', () => {
     const email = screen.getByLabelText('Email') as HTMLInputElement;
     expect(email.type).toBe('email');
     expect(email.autocomplete).toBe('email');
-    // The eye only shows the password; the autofill hint stays.
     fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.showPassword' }));
     expect(password.type).toBe('text');
     expect(password.autocomplete).toBe('current-password');
@@ -143,11 +142,9 @@ describe('InputHandoffCard', () => {
       'inputHandoff.action.picture',
     ]);
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'someone@example.test' } });
-    // Continue answers from any field, unlike Return in an earlier one.
     screen.getByLabelText('Email').focus();
     fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.continue' }));
     await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(1));
-    // Cancel only closes the dialog; the handoff stays on the strip.
     fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.close' }));
     expect(screen.queryByTestId('input-handoff-dialog')).toBeNull();
     expect(mocks.resolve).not.toHaveBeenCalledWith('req1', expect.objectContaining({ action: 'cancel' }));
@@ -267,7 +264,6 @@ describe('InputHandoffCard', () => {
     const { rerender } = render(
       <InputHandoffCard sessionId="s1" snapshot={step({ liveView: true })} />,
     );
-    // A task on this computer: the window is right here.
     expect(screen.queryByRole('button', { name: 'inputHandoff.action.liveView' })).toBeNull();
     mocks.hostDeviceId = 'mac';
     rerender(<InputHandoffCard sessionId="s1" snapshot={step()} />);
@@ -300,7 +296,6 @@ describe('InputHandoffCard', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('WDJB-MJHT'));
     fireEvent.click(screen.getByRole('button', { name: /inputHandoff\.deviceCode\.open/ }));
     await waitFor(() => expect(openExternal).toHaveBeenCalledWith('https://github.com/login/device'));
-    // A link whose shown origin does not match is never offered.
     rerender(
       <InputHandoffCard
         sessionId="s1"
@@ -338,7 +333,6 @@ describe('InputHandoffCard', () => {
         left: 0, top: 0, width: 240, height: 240, right: 240, bottom: 240, x: 0, y: 0, toJSON: () => ({}),
       });
       render(<InputHandoffCard sessionId="s1" snapshot={qrStep()} />);
-      // Nothing is fetched until the owner opens it.
       expect(mocks.openPicture).not.toHaveBeenCalled();
       fill('inputHandoff.action.scan');
       const code = await screen.findByTestId('input-handoff-qr-code');
@@ -387,9 +381,6 @@ describe('InputHandoffCard', () => {
       );
     });
 
-    // ask_owner kind=scan with the agent's screenshot (2026-10-30): Cindy cannot see that
-    // screen, so it says where the picture came from, never claims to continue by itself,
-    // has nothing to tap, and the owner hands back after scanning.
     it('labels a code from the agent\'s screenshot and lets the owner hand back after scanning', async () => {
       answerWith('https://login.example.com/qr?t=1', 'https://login.example.com/qr?t=1');
       render(<InputHandoffCard sessionId="s1" snapshot={qrStep({ agentPicture: true, agentControlled: true, source: { app: 'Cindy', origin: 'https://login.example.com' } })} />);
@@ -433,7 +424,6 @@ describe('InputHandoffCard', () => {
       expect(screen.queryByRole('button', { name: 'inputHandoff.action.liveView' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.openRemoteDesktop' }));
       await waitFor(() => expect(mocks.openRemoteDesktop).toHaveBeenCalledWith({ deviceId: 'mac', name: 'Studio', handoff: 'req1' }));
-      // Working on the window takes the card, so other devices show it as being handled.
       expect(mocks.resolve).toHaveBeenCalledWith('req1', expect.objectContaining({ action: 'claim', expectedRevision: 4 }));
     });
 
