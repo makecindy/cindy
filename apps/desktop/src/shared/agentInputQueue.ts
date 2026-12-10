@@ -357,6 +357,7 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
 }
 
 export interface AgentInputProjection extends InputDeliveryProjection {
+  hostProjectionVersion?: { host: string; sequence: number };
   sessionId: string;
   unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
   withdrawnQueueClientIds?: string[];
@@ -374,6 +375,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   queueEditLocks: string[];
   queueAbortPending: boolean;
   error: string | null;
+  errorInstanceId?: string;
   errorPersistId?: string | null;
   errorReason?: string | null;
   reconnectHandoff?: ReconnectHandoff;

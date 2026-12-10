@@ -1318,7 +1318,7 @@ test('held MR reads preserve the plugin registry and reject a retired connection
     log: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} },
     isProfileHeld: () => true,
     getLoginEmail: () => null, getSession: () => undefined,
-    requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: () => {},

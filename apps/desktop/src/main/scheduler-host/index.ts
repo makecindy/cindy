@@ -62,6 +62,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
   createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
+  runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   canTick?: SchedulerOptions['canTick'];
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
@@ -229,6 +230,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       getMaxConcurrentRuns: () => computeDynamicMaxConcurrentRuns(),
       captureFireContext: runtime.captureFireContext,
       createBackgroundInterval: runtime.createBackgroundInterval,
+      runInBackground: (work) => runtime.runInBackground(work),
       canTick: runtime.canTick,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
       assertMutationAdmitted: runtime.assertMutationAdmitted,

@@ -78,6 +78,7 @@ test('account reuse list reads approved installations without changes and revali
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     requestFileConfirmation: async () => ({ confirmed: false, reason: 'session_closed' }),
+    invalidateFileConfirmations: () => {},
     publish: () => { effects.notifications++; },
   });
   try {
@@ -96,6 +97,7 @@ test('account reuse list reads approved installations without changes and revali
     t.mock.method(GhostOauthAccountManager.prototype, 'getFreshAccessToken', () => { effects.refresh++; throw Error('refresh'); });
     effects.writes = effects.deletes = effects.notifications = 0;
     const service = createHostGhostsIpcService({ getPlugins: () => runtime, getOwnerId: () => options.ownerId,
+      getMaker: () => assert.fail('background task runtime'),
       assertWritable: () => assert.fail('write gate'), isOwnerCurrent: () => runtime.current(), isOwnerBoundaryPending: () => false,
       publishPush: () => { effects.notifications++; }, validateTaskConfig: async () => assert.fail('task config'),
       getProvisionIdentity: () => null, getAuxiliaryModelLabel: () => null, getBuiltinGhostsDir: () => path.join(root, 'builtin') });

@@ -315,6 +315,18 @@ export interface BotProfileFolderSeed {
   config: Record<string, unknown>;
 }
 
+export async function seedMissingBotProfileFiles(
+  userDataDir: string,
+  botId: string,
+  seed: BotProfileFolderSeed,
+  assertWritable?: () => void,
+): Promise<boolean> {
+  const at = (relative: string) => resolveInside(userDataDir, botId, relative);
+  await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource, assertWritable);
+  await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`, assertWritable);
+  return writeTextIfAbsent(at(SLOT.soul), seed.identitySource, assertWritable);
+}
+
 export interface BotProfileFolderMigration {
   seeded: boolean;
   skillsMoved: boolean;
@@ -338,9 +350,7 @@ export async function migrateBotProfileFolder(
     await fs.access(soulPath);
   } catch {
     try {
-      await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource, assertWritable);
-      await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`, assertWritable);
-      seeded = await writeTextIfAbsent(soulPath, seed.identitySource, assertWritable);
+      seeded = await seedMissingBotProfileFiles(userDataDir, botId, seed, assertWritable);
     } catch (cause) {
       seedFailure = cause;
     }

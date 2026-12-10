@@ -1,5 +1,6 @@
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
-import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
+import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
@@ -11,7 +12,10 @@ import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInpu
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { nextHostProjectionVersion } from './turn-error-receipts.ts';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
@@ -26,14 +30,15 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
-import { bindTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
+import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
-import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -324,17 +329,24 @@ export function createInputQueue(deps) {
     function assertTaskNotBeingRemoved(id) {
       if (states.get(id)?.removalHolds) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
     }
-    function project(value) {
+    function project(projection) {
+      const value = { ...projection, hostProjectionVersion: nextHostProjectionVersion() };
       const error = states.get(value.sessionId)?.persistenceError;
-      if (!error) return value;
+      if (!error) {
+        if (!value.error) return value;
+        const errorPersistId = executor.readErrorBinding(value.sessionId, value.errorInstanceId) ?? null;
+        const pendingCoordinatorReceipt = !errorPersistId && executor.isCoordinatorErrorReceipt(value.sessionId, value.errorInstanceId);
+        return { ...value, errorPersistId, ...(pendingCoordinatorReceipt ? { errorInstanceId: undefined } : {}) };
+      }
       const releaseError = profileHold && !ownerStopping &&
         (profileHold === drainingHold || typeof profileHold.reason !== 'string');
       const message = releaseError ? releaseFailure().message : error;
       const { tailRecovery: _tailRecovery, ...rest } = value;
-      return { ...rest, error: message, queuePaused: true };
+      return { ...rest, error: message, errorInstanceId: undefined, errorPersistId: null, queuePaused: true };
     }
-    function publish(value) {
-      if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value) });
+    function publish(value, ownerStamp) {
+      if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value),
+        ...(ownerStamp && { ownerStamp }) });
     }
     function persistenceFailed(id, error) {
       const state = stateFor(id);
@@ -392,7 +404,7 @@ export function createInputQueue(deps) {
       assertCurrent();
       if (!stored?.companionEligible) return snapshot;
       const upgraded = items.map(item => legacyControllerInput(item) ? { ...item, durableDelivery: true } : item);
-      return Array.isArray(snapshot) ? upgraded : { ...snapshot, items: upgraded };
+      return Array.isArray(snapshot) ? upgraded : inheritSnapshotLoadedDbClient({ ...snapshot, items: upgraded }, snapshot);
     });
     function sealDiscardedInput(id, item) {
       if (stateFor(id).deleted || (closing && profileHold && !ownerStopping)) return;
@@ -462,6 +474,12 @@ export function createInputQueue(deps) {
         noteHostTurnContinuationFailed: (id, generation) => coordinator.noteHostTurnContinuationFailed(id, generation),
       },
       isProfileHeld: () => profileHold !== null,
+      isCoordinatorErrorCurrent: (id, instance) => !states.get(id)?.persistenceError &&
+        coordinator.getProjection(id).errorInstanceId === instance,
+      publishCoordinatorProjection: (id, ownerStamp) => {
+        const active = deps.readOwnerStamp?.();
+        if (active?.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, active)) publish(coordinator.getProjection(id), ownerStamp);
+      },
       resumeOriginOf: id => resumeOrigins.get(id),
       resumeAnswered: (id, origin) => { if (resumeOrigins.get(id) === origin) resumeOrigins.delete(id); },
       autoResumePendingOf: (id, origin) => {
@@ -636,6 +654,35 @@ export function createInputQueue(deps) {
       state.commands = result;
       return result;
     }
+    function captureErrorDismissal(id, expectedTailRecoveryId, state, admission) {
+      if (expectedTailRecoveryId === undefined || state.persistenceError || isDeviceLinkInvoke()) return;
+      const handle = coordinator.getProjection(id);
+      if (handle.tailRecovery?.id !== expectedTailRecoveryId) return;
+      const ownerStamp = deps.readOwnerStamp?.();
+      if (!ownerStamp?.dataOwnerId) return;
+      const persistId = executor.reservedErrorRow(id, handle.errorInstanceId, ownerStamp);
+      if (!persistId) return;
+      const holdGeneration = profileHoldGeneration;
+      const clearBoundary = coordinator.getClearBoundaryMs(id);
+      const isDismissalOwnerCurrent = () => isCurrent() && matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), ownerStamp);
+      const isDismissalCurrent = () => isDismissalOwnerCurrent() && !closing && !ownerStopping && !profileHold
+        && profileHoldGeneration === holdGeneration && states.get(id) === state && !state.deleted && !state.closed
+        && state.admission === admission && coordinator.getClearBoundaryMs(id) === clearBoundary;
+      return async () => {
+        try {
+          await executor.whenTurnErrorPersisted(id, persistId);
+          if (!isDismissalCurrent()) return;
+          await dismissHostErrorMessage(id, persistId, message => {
+            if (isDismissalOwnerCurrent()) deps.hub?.publish({ type: 'message_created', sessionId: id,
+              messageId: message.id, message, ownerStamp });
+          }, undefined, () => {
+            if (!isDismissalCurrent()) throwIpcError('PRECONDITION_FAILED', 'Error dismissal was superseded');
+          });
+        } catch (error) {
+          if (isDismissalCurrent()) log.warn('Host error dismissal did not commit', { sessionId: id, error: errorText(error) });
+        }
+      };
+    }
     function parseControlBoundary(id, opts) {
       return {
         expectedInputGeneration: coordinator.getGeneration(id),
@@ -660,11 +707,11 @@ export function createInputQueue(deps) {
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
     }
-    function commandWithRouteLock(id, fn, callerSignal) {
+    function commandWithRouteLock(id, fn, callerSignal, options) {
       const route = inputRouteSignal(id);
       const signal = callerSignal ? AbortSignal.any([route, callerSignal]) : route;
       return command(id, (state, admission) =>
-        withSessionRouteLock(id, () => fn(state, admission, signal), signal));
+        withSessionRouteLock(id, () => fn(state, admission, signal), signal), options);
     }
     async function mutate(id, fn, boundary, readAfterUnlock = false) {
       return command(id, async (state, admission) => {
@@ -681,7 +728,7 @@ export function createInputQueue(deps) {
         return project(coordinator.getProjection(id));
       });
     }
-    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
+    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority, stopRuntime) {
       assertAuthority?.();
       if (lifecycle !== 'service-shutdown') turnNotificationRegistry.onUserAction(id);
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
@@ -696,7 +743,7 @@ export function createInputQueue(deps) {
       await coordinator.ensureQueueRestored(id);
       assertAuthority?.();
       holdIfHeld(id);
-      coordinator.stop(id, options, lifecycle);
+      coordinator.stop(id, options, lifecycle, stopRuntime);
       await state.aborting;
       await goalPause;
       await state.commands.catch(() => {});
@@ -781,13 +828,21 @@ export function createInputQueue(deps) {
       }
       return projection;
     }
-    function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind) {
+    function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind, expectedSession) {
+      if (expectedSession && exclusiveTurnBlocked(id)) return;
       return commandWithRouteLock(id, async (state, admission, routeSignal) => {
+        let storedReview;
         const check = () => {
           routeSignal.throwIfAborted();
           refuseWhileHeld();
           assertCurrent();
           assertAuthority();
+          if (expectedSession && (coordinator.hasExternalInputBlock(id) || deps.interactions?.pending(id)?.length))
+            throw new ReviewInputPausedError('Review source input is paused');
+          if (expectedSession && (deps.getMaker().getSession(id) !== expectedSession ||
+              isSessionSharedTaskActive(id) || deps.readDispatchRoute?.(expectedSession) || deps.hasPendingCredentialSwitch?.(id)))
+            throwIpcError('PRECONDITION_FAILED', 'Review source changed');
+          if (storedReview) deps.assertProviderExecutionSupported?.(id, storedReview.providerId, storedReview.sdkSessionId);
           assertTaskNotBeingRemoved(id);
           if (closing || state.closed || state.admission !== admission) {
             throwIpcError('PRECONDITION_FAILED', `${kind} input was cancelled`);
@@ -795,19 +850,29 @@ export function createInputQueue(deps) {
         };
         check();
         if (exclusiveTurnBlocked(id)) return;
-        const row = await deps.readSession(id);
+        const row = await deps.readSession(id, expectedSession ? { forHandoff: true } : undefined);
         check();
         if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId || row.groupLane
             || !mayStartQueuedDispatch(id)) {
           throwIpcError('PRECONDITION_FAILED', `${kind} requires an active local task`);
         }
-        await deps.applyPendingAgentSwitch?.(id, {
-          routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
-        });
-        check();
-        const next = await deps.readSession(id);
-        check();
-        const session = await executor.restoreSession(id, storedSessionOptions(next), check);
+        let session;
+        if (expectedSession) {
+          storedReview = row;
+          session = deps.getMaker().getSession(id);
+          if (!session || session !== expectedSession || row.source !== 'desktop' || row.agentKind !== 'codex' ||
+              row.botId || row.orcaRole || row.orcaRemoteLead || row.sdkSessionId !== session.sdkSessionId ||
+              !Object.hasOwn(row, 'activeTurnStartedAt') || row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0))
+            return;
+        } else {
+          await deps.applyPendingAgentSwitch?.(id, {
+            routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
+          });
+          check();
+          const next = await deps.readSession(id);
+          check();
+          session = await executor.restoreSession(id, storedSessionOptions(next), check);
+        }
         check();
         if (exclusiveTurnBlocked(id)) return;
         const assertMarkerCurrent = () => {
@@ -828,10 +893,12 @@ export function createInputQueue(deps) {
         });
         if (kind === 'Learn' && result) executor.recheckLearnDrain(id, result);
         return result;
-      }, signal);
+      }, signal, expectedSession ? { restoreQueue: false } : undefined);
     }
     const api = {
       goalInputBlocked: exclusiveTurnBlocked,
+      withReviewTurn: (session, signal, assertAuthority, dispatch) =>
+        withExclusiveTurn(session.id, signal, assertAuthority, dispatch, 'Review', session),
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
         withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Goal'),
       withLearnTurn: (id, signal, assertAuthority, dispatch) =>
@@ -903,6 +970,14 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      archiveWorkerRuntime(id, origin, assertAuthority) {
+        return stop(id, undefined, undefined, assertAuthority, sessionId => {
+          autoResume.resetForExplicitStop(sessionId);
+          const closing = executor.archiveWorkerRuntime(sessionId, origin, assertAuthority);
+          stateFor(sessionId).aborting = closing;
+          return closing;
+        });
+      },
       refreshCompanionResources(id) {
         assertCurrent();
         companionResourceRefreshes.set(id, {});
@@ -931,6 +1006,11 @@ export function createInputQueue(deps) {
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
       recordStartupError: (id, message, requestId, category) => executor.recordStartupError(id, message, requestId, category),
       discardWorkingDirectoryRecovery: id => executor.discardWorkingDirectoryRecovery(id),
+      workingDirectoryRecovery() {
+        assertCurrent();
+        if (closing || ownerStopping) throw new Error('input runtime is closing');
+        return executor.workingDirectoryRecovery;
+      },
       liveHistory: id => executor.liveHistory(id),
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,
@@ -1036,10 +1116,20 @@ export function createInputQueue(deps) {
       }),
       restoreSession: (id, check) => commandWithRouteLock(id, async () => {
         await check(); assertCurrent();
-        const session = await executor.restoreSession(id, storedSessionOptions(await deps.readSession(id)), check);
+        const options = storedSessionOptions(await deps.readSession(id));
+        await check(); assertCurrent();
+        const [extraDirs, writableDirs] = await Promise.all([
+          deps.readSessionExtraDirs?.(id), deps.readSessionWritableDirs?.(id),
+        ]);
+        await check(); assertCurrent();
+        if (extraDirs?.length) Object.assign(options, directoryGrantsForRuntime(extraDirs));
+        if (writableDirs?.length) options.writableDirs = writableDirs;
+        const session = await executor.restoreSession(id, options, check);
         await check(); assertCurrent(); return session;
       }),
       enqueueDurableWrite: (id, label, fn) => command(id, () => executor.enqueueDurableWrite(id, label, fn)),
+      readErrorBinding: (id, instance) => isCurrent() && !states.get(id)?.persistenceError
+        ? executor.readErrorBinding(id, instance) : undefined,
       projection: id => project(coordinator.getProjection(id)),
       async getProjection(id) {
         if (closing && profileHold && !ownerStopping && states.has(id)) {
@@ -1484,24 +1574,33 @@ export function createInputQueue(deps) {
           return api.projection(id);
         });
       },
-      retryLastError: (id, opts) => command(id, async () => {
+      retryLastError: (id, opts) => command(id, async (state, admission) => {
         refuseWhileHeld();
         const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
         if (expectedTailRecoveryId !== undefined && stateFor(id).persistenceError) return api.projection(id);
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
           ? opts.confirmedRecoveryClientId.trim() : undefined;
-        return project(await coordinator.retryLastError(id, undefined, undefined, {
+        const dismiss = captureErrorDismissal(id, expectedTailRecoveryId, state, admission);
+        const projection = await coordinator.retryLastError(id, undefined, undefined, {
           ownerConfirmed: opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId),
           confirmedRecoveryClientId,
           expectedTailRecoveryId,
           ...(expectedTailRecoveryId === undefined ? {} : { tailRecoveryVisible: () => !stateFor(id).persistenceError }),
-        }));
+        });
+        if (dismiss && projection.error === null && projection.recovery === null) void dismiss();
+        return project(projection);
       }),
-      clearError: (id, opts) => command(id, () => {
-        const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
-        if (expectedTailRecoveryId !== undefined && stateFor(id).persistenceError) return api.projection(id);
-        return project(coordinator.clearError(id, { expectedTailRecoveryId }));
-      }),
+      async clearError(id, opts) {
+        let dismiss;
+        const projection = await command(id, (state, admission) => {
+          const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
+          if (expectedTailRecoveryId !== undefined && state.persistenceError) return api.projection(id);
+          dismiss = captureErrorDismissal(id, expectedTailRecoveryId, state, admission);
+          return project(coordinator.clearError(id, { expectedTailRecoveryId }));
+        });
+        await dismiss?.();
+        return projection;
+      },
       steer(id, item, control, options) {
         assertLearnRevisionAvailable(id);
         const expectedClearBoundary = readExpectedClearBoundary(options);
@@ -1639,13 +1738,32 @@ export function createInputQueue(deps) {
           assertEditBoundary(id, boundary);
           assertLearnRevisionAvailable(id);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-            remote ? updated => {
-              const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
-              return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-            } : undefined, sessionRefDevices);
+            (updated, previous) => {
+              const stamped = remote
+                ? stampTrustedDeviceLinkQueuedOrigin(
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    true,
+                    source,
+                  )
+                : updated;
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
+              if (rebind) {
+                const generation = coordinator.getGeneration(id);
+                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
+                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                  }
+                  await rebind();
+                }, rebind));
+              }
+              return stamped;
+            }, sessionRefDevices);
         }, boundary);
       },
       updateContent(id, clientId, item) {
+        const remote = isDeviceLinkInvoke();
+        const source = readDeviceLinkInvokeSourceDevice();
+        const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id);
         return command(id, async (state, admission) => {
           const assertEditAdmitted = () => {
@@ -1667,7 +1785,26 @@ export function createInputQueue(deps) {
           const pausedBeforeWrite = pauseForWrite(id);
           try {
             assertEditAdmitted();
-            const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
+            const result = coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
+              const stamped = remote
+                ? stampTrustedDeviceLinkQueuedOrigin(
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    true,
+                    source,
+                  )
+                : updated;
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
+              if (rebind) {
+                const generation = coordinator.getGeneration(id);
+                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
+                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                  }
+                  await rebind();
+                }, rebind));
+              }
+              return stamped;
+            });
             accepted = result.updated;
             if (accepted) {
               const refs = attachments?.collectRefs(prepared.item) ?? new Set();
@@ -1724,12 +1861,12 @@ export function createInputQueue(deps) {
           return clientId === null ? coordinator.releaseHold(id) : coordinator.hold(id, clientId);
         });
       },
-      setExpanded: (id, expanded) => command(id, () => coordinator.setExpanded(id, expanded)),
+      setExpanded: (id, expanded) => command(id, () => project(coordinator.setExpanded(id, expanded))),
       setInteractionLock: (id, lock, locked) => command(id, () => {
         if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning lock is managed by the host');
         }
-        return setInteractionLock(id, lock, locked);
+        return project(setInteractionLock(id, lock, locked));
       }),
       setWorktreeProvisioningLock: (id, locked) => {
         setInteractionLock(
@@ -1745,7 +1882,7 @@ export function createInputQueue(deps) {
         return command(id, () => {
           refuseWhileHeld();
           assertControlBoundary(id, boundary);
-          return coordinator.setEditLock(id, clientId, locked);
+          return project(coordinator.setEditLock(id, clientId, locked));
         });
       },
       clearSession: id => stop(id, { keepQueue: false }),

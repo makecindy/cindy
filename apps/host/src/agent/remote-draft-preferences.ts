@@ -12,7 +12,16 @@ import {
 } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChain.js';
 import { sanitizeLocalCustomModelGroupSelection } from '../../../desktop/src/shared/modelGroups.js';
-import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
+import {
+  isPluginEngineEffort,
+  isPluginEnginePermissionModeId,
+  pluginEngineKeyFromProviderId,
+} from '../../../desktop/src/shared/pluginEngines.js';
+import {
+  isSharedPermissionMode,
+  resolvePermissionModeForOptions,
+  type SharedPermissionMode,
+} from '@cindy/maker-shared/permission-mode';
 import { ownerScopedPath, isOwnerBoundaryPending } from '../../../desktop/src/main/ownerContext.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
@@ -39,6 +48,44 @@ function isBooleanRecord(value: unknown): value is Record<string, boolean> {
   return isRecord(value) && Object.values(value).every(item => typeof item === 'boolean');
 }
 
+const BUILTIN_VENDOR_PERMISSION_MODES: Record<'cc' | 'codex' | 'pi', readonly string[]> = {
+  cc: ['ask', 'default', 'acceptEdits', 'auto', 'bypassPermissions'],
+  codex: ['ask', 'default', 'auto', 'bypassPermissions'],
+  pi: ['ask', 'default', 'auto', 'bypassPermissions'],
+};
+
+function isPersistableDraftPermissionMode(value: unknown): value is SharedPermissionMode {
+  return isSharedPermissionMode(value) && value !== 'plan';
+}
+
+function resolveVendorPermissionMode(vendor: 'cc' | 'codex' | 'pi', mode: SharedPermissionMode): string {
+  return resolvePermissionModeForOptions(mode, BUILTIN_VENDOR_PERMISSION_MODES[vendor], 'ask');
+}
+
+function applyPermissionModeToSnapshot(next: NewMakerDraftSnapshot, mode: SharedPermissionMode): void {
+  next.permissionMode = mode;
+  const nextLastByVendor = { ...next.lastByVendor };
+  for (const vendor of ['cc', 'codex', 'pi'] as const) {
+    const existing = nextLastByVendor[vendor];
+    if (!existing) continue;
+    nextLastByVendor[vendor] = {
+      ...existing,
+      permissionMode: resolveVendorPermissionMode(vendor, mode),
+    };
+  }
+  next.lastByVendor = nextLastByVendor;
+  if (next.selectedPluginEngine) {
+    const pluginPermission = isPluginEnginePermissionModeId(mode) && mode !== 'plan' ? mode : undefined;
+    next.selectedPluginEngine = {
+      providerId: next.selectedPluginEngine.providerId,
+      modelId: next.selectedPluginEngine.modelId,
+      ...(pluginPermission ? { permissionMode: pluginPermission } : {}),
+      ...(next.selectedPluginEngine.effort ? { effort: next.selectedPluginEngine.effort } : {}),
+      ...(next.selectedPluginEngine.deviceId ? { deviceId: next.selectedPluginEngine.deviceId } : {}),
+    };
+  }
+}
+
 function normalizeBuiltInRoute(raw: unknown): NewMakerDraftSnapshot['selectedRoute'] {
   const route = normalizeBotModelChain([raw])[0];
   return route && (route.harness === 'claude' || route.harness === 'codex' || route.harness === 'pi')
@@ -53,10 +100,13 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     for (const vendor of ['cc', 'codex', 'pi'] as const) {
       const prefs = raw.lastByVendor[vendor];
       if (!isRecord(prefs)) continue;
+      const vendorPermission = isPersistableDraftPermissionMode(prefs.permissionMode)
+        ? resolveVendorPermissionMode(vendor, prefs.permissionMode)
+        : undefined;
       lastByVendor[vendor] = {
         ...(typeof prefs.model === 'string' ? { model: prefs.model } : {}),
         ...(typeof prefs.effort === 'string' ? { effort: prefs.effort } : {}),
-        ...(typeof prefs.permissionMode === 'string' ? { permissionMode: prefs.permissionMode } : {}),
+        ...(vendorPermission ? { permissionMode: vendorPermission } : {}),
         ...(prefs.providerId === null || typeof prefs.providerId === 'string' ? { providerId: prefs.providerId } : {}),
       };
     }
@@ -76,9 +126,11 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
   const selectedModelGroup = sanitizeLocalCustomModelGroupSelection(raw.selectedModelGroup);
   const selectedPluginEngine = sanitizeRemoteSelectedPluginEngine(raw.selectedPluginEngine);
+  const permissionMode = isPersistableDraftPermissionMode(raw.permissionMode) ? raw.permissionMode : undefined;
   return {
     ...(selectedRoute ? { selectedRoute } : {}),
     ...(selectedModelGroup ? { selectedModelGroup } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
     ...(selectedPluginEngine ? { selectedPluginEngine } : {}),
     lastByVendor,
     ...(isBooleanRecord(raw.modelChosenByVendor) ? { modelChosenByVendor: raw.modelChosenByVendor } : {}),
@@ -179,13 +231,27 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       modelGroup = valid;
     }
   }
-  if (pref.agent === undefined && pref.modelId === undefined && hasModelGroup) {
+  const hasPermissionMode = 'permissionMode' in pref && pref.permissionMode !== undefined;
+  let permissionMode: SharedPermissionMode | undefined;
+  if (hasPermissionMode) {
+    if (pref.active !== true || pref.taskProviderId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'permissionMode requires active draft without taskProviderId');
+    }
+    if (!isPersistableDraftPermissionMode(pref.permissionMode)) {
+      throwIpcError('INVALID_PARAMS', 'permissionMode must be a valid new-task permission mode');
+    }
+    permissionMode = pref.permissionMode;
+  }
+  if (pref.agent === undefined && pref.modelId === undefined && (hasModelGroup || hasPermissionMode)) {
     await mutate(next => {
-      if (modelGroup === null) delete next.selectedModelGroup;
-      else {
-        next.selectedModelGroup = modelGroup;
-        delete next.selectedPluginEngine;
+      if (hasModelGroup) {
+        if (modelGroup === null) delete next.selectedModelGroup;
+        else {
+          next.selectedModelGroup = modelGroup;
+          delete next.selectedPluginEngine;
+        }
       }
+      if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
     });
     return getHostNewMakerDefaults('claude-code');
   }
@@ -222,13 +288,18 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         previous.modelId === modelId &&
         (previous.deviceId ?? undefined) === deviceId;
       const resolvedEffort = effort ?? (sameEngineModel ? previous?.effort : undefined);
+      const carriedPermission = permissionMode ?? previous?.permissionMode ?? next.permissionMode;
       next.selectedPluginEngine = {
         providerId,
         modelId,
+        ...(isPluginEnginePermissionModeId(carriedPermission) && carriedPermission !== 'plan'
+          ? { permissionMode: carriedPermission }
+          : {}),
         ...(isPluginEngineEffort(resolvedEffort) ? { effort: resolvedEffort } : {}),
         ...(deviceId ? { deviceId } : {}),
       };
       delete next.selectedModelGroup;
+      if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
     });
     return getHostNewMakerDefaults('claude-code');
   }
@@ -263,12 +334,17 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       const alreadyChosen = next.modelChosenByVendor?.[vendor] === true;
       const keepsChoice = !marks && alreadyChosen;
       const keepsEffort = keepsChoice && modelId !== previous.model;
+      const inheritedPermission =
+        previous.permissionMode === undefined && isPersistableDraftPermissionMode(next.permissionMode)
+          ? resolveVendorPermissionMode(vendor, next.permissionMode)
+          : undefined;
       next.lastByVendor = {
         ...next.lastByVendor,
         [vendor]: {
           ...previous,
           ...(keepsChoice ? {} : { model: modelId, providerId: providerId ?? null }),
           effort: effort !== undefined && !keepsEffort ? effort : previous.effort,
+          ...(inheritedPermission ? { permissionMode: inheritedPermission } : {}),
         },
       };
       if (marks) next.modelChosenByVendor = { ...next.modelChosenByVendor, [vendor]: true };
@@ -310,6 +386,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       if (modelGroup === null) delete next.selectedModelGroup;
       else next.selectedModelGroup = modelGroup;
     }
+    if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
   });
   return getHostNewMakerDefaults(agent);
 }

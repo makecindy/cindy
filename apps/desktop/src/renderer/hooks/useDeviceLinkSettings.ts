@@ -12,6 +12,10 @@ import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
+  isDeviceLinkDirectoryStopped,
+  isDeviceLinkPermissionDeniedError,
+} from '@/features/device-link/deviceLinkDirectoryGuard';
+import {
   getCachedDeviceLinkDeviceList,
   renameDeviceLinkDevice,
   removeDeviceLinkDevice,
@@ -210,6 +214,9 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
   const mounted = useRef(true);
   const refreshGeneration = useRef(0);
   const settledRefreshGeneration = useRef(0);
+  const statusEventVersionRef = useRef(0);
+  const listBlockedByStoppedRef = useRef(initialCache?.state?.linkStatus === 'stopped');
+  const listBlockedByPermissionRef = useRef(false);
   const disabledControlDeviceIdsRef = useRef<string[]>(initialDisabledIds);
   const ownershipEventVersion = useRef(0);
   const enabledEventVersion = useRef(0);
@@ -223,6 +230,9 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     if (seenOwnerRef.current === ownerGeneration) return;
     seenOwnerRef.current = ownerGeneration;
     refreshGeneration.current += 1;
+    statusEventVersionRef.current += 1;
+    listBlockedByStoppedRef.current = false;
+    listBlockedByPermissionRef.current = false;
     latestList.current = { devices: null, ok: false };
     disabledControlDeviceIdsRef.current = [];
     setEnabledState(false);
@@ -258,13 +268,31 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
   const refresh = useCallback(
     async (showSpinner = false) => {
       if (!active) return;
+      if (!showSpinner && (listBlockedByStoppedRef.current || listBlockedByPermissionRef.current)) return;
       const generation = ++refreshGeneration.current;
+      const statusVersionAtStart = statusEventVersionRef.current;
       const owner = getDataOwnerGeneration();
       const api = currentDeviceLinkApi();
+      const isCurrentRefresh = () =>
+        mounted.current &&
+        generation === refreshGeneration.current &&
+        statusVersionAtStart === statusEventVersionRef.current &&
+        isDataOwnerGenerationCurrent(owner);
       if (showSpinner) setRefreshing(true);
       try {
+        if (showSpinner && (listBlockedByStoppedRef.current || listBlockedByPermissionRef.current)) {
+          const stopped = await isDeviceLinkDirectoryStopped();
+          if (!isCurrentRefresh()) return;
+          if (stopped) {
+            listBlockedByStoppedRef.current = true;
+            return;
+          }
+          listBlockedByStoppedRef.current = false;
+          listBlockedByPermissionRef.current = false;
+        }
         const { devices: list } = await window.electronAPI.deviceLink.listDevices();
-        if (!mounted.current || generation !== refreshGeneration.current || !isDataOwnerGenerationCurrent(owner)) return;
+        if (!isCurrentRefresh() || listBlockedByStoppedRef.current) return;
+        listBlockedByPermissionRef.current = false;
         settledRefreshGeneration.current = generation;
         latestList.current = { devices: list, ok: true };
         writeCachedDevices(api, owner, list, true);
@@ -272,8 +300,16 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
         setListError(null);
       } catch (err) {
         log.warn('listDevices failed', err);
-        if (!mounted.current || generation !== refreshGeneration.current || !isDataOwnerGenerationCurrent(owner)) return;
+        if (!isCurrentRefresh()) return;
         settledRefreshGeneration.current = generation;
+        if (isDeviceLinkPermissionDeniedError(err)) {
+          listBlockedByPermissionRef.current = true;
+          latestList.current = { devices: null, ok: false };
+          writeCachedDevices(api, owner, null, false);
+          setDevices(null);
+          setListError(null);
+          return;
+        }
         latestList.current = { ...latestList.current, ok: false };
         const ipcErr = extractIpcError(err);
         setListError(
@@ -323,9 +359,15 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       }
     }
 
+    const initiallyStopped = warm?.state?.linkStatus === 'stopped';
+    listBlockedByStoppedRef.current = initiallyStopped;
+    listBlockedByPermissionRef.current = false;
+
     let controllerRevision = 0;
     let disposed = false;
     let latestEnabled = warm?.state?.enabled ?? warm?.seedEnabled ?? false;
+    let latestLinkStatus: DeviceLinkLinkStatus =
+      warm?.state?.linkStatus ?? warm?.seedLinkStatus ?? 'stopped';
     let latestStandby = warm?.state?.standby ?? false;
     let latestControlledBy = warm?.state?.controlledBy ?? [];
 
@@ -355,6 +397,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     const loadState = () => {
       const ownershipVersionAtGetState = ownershipEventVersion.current;
       const enabledVersionAtGetState = enabledEventVersion.current;
+      const statusVersionAtGetState = statusEventVersionRef.current;
       const controllerRevisionAtGetState = controllerRevision;
       void window.electronAPI.deviceLink
         .getState()
@@ -362,15 +405,33 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
           if (disposed || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
           const nextEnabled =
             enabledEventVersion.current === enabledVersionAtGetState ? s.remoteControlEnabled : latestEnabled;
+          const statusIsFresh = statusEventVersionRef.current === statusVersionAtGetState;
+          const nextLinkStatus = statusIsFresh ? s.linkStatus : latestLinkStatus;
           const nextStandby =
             ownershipEventVersion.current === ownershipVersionAtGetState ? s.standby === true : latestStandby;
           const nextControllers =
             controllerRevision === controllerRevisionAtGetState ? (s.controlledBy ?? []) : latestControlledBy;
           latestEnabled = nextEnabled;
+          latestLinkStatus = nextLinkStatus;
           latestStandby = nextStandby;
           latestControlledBy = nextControllers;
           if (enabledEventVersion.current === enabledVersionAtGetState) setEnabledState(nextEnabled);
-          setLinkStatus(s.linkStatus);
+          if (statusIsFresh) {
+            setLinkStatus(s.linkStatus);
+            if (s.linkStatus === 'stopped') {
+              listBlockedByStoppedRef.current = true;
+              refreshGeneration.current += 1;
+              latestList.current = { devices: null, ok: false };
+              writeCachedDevices(api, owner, null, false);
+              setDevices(null);
+              setListError(null);
+            } else {
+              const wasBlocked = listBlockedByStoppedRef.current || listBlockedByPermissionRef.current;
+              listBlockedByStoppedRef.current = false;
+              listBlockedByPermissionRef.current = false;
+              if (wasBlocked) void refresh();
+            }
+          }
           setConnectionIssue(s.connectionIssue ?? null);
           if (ownershipEventVersion.current === ownershipVersionAtGetState) setStandby(nextStandby);
           if (controllerRevision === controllerRevisionAtGetState) setControlledBy(nextControllers);
@@ -379,7 +440,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
           setRevokedControllers(nextRevoked);
           writeCachedStateFull(api, owner, {
             enabled: nextEnabled,
-            linkStatus: s.linkStatus,
+            linkStatus: nextLinkStatus,
             connectionIssue: s.connectionIssue ?? null,
             standby: nextStandby,
             controlledBy: nextControllers,
@@ -391,24 +452,43 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
         .catch((err) => log.warn('getState failed', err));
     };
     loadState();
-    void refresh();
+    if (!initiallyStopped) void refresh();
 
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged(() => {
-      if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+      if (
+        disposed ||
+        !isDataOwnerGenerationCurrent(owner) ||
+        listBlockedByStoppedRef.current ||
+        listBlockedByPermissionRef.current
+      )
+        return;
       void refresh();
     });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged((p) => {
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+      if (p.dataPathChangedDeviceId && p.status === latestLinkStatus) return;
+      statusEventVersionRef.current += 1;
+      latestLinkStatus = p.status;
       setLinkStatus(p.status);
       if (p.status === 'stopped') {
+        listBlockedByStoppedRef.current = true;
+        refreshGeneration.current += 1;
+        latestList.current = { devices: null, ok: false };
+        setDevices(null);
+        setListError(null);
         writeCachedStatePatch(api, owner, { linkStatus: 'stopped', controlledBy: [] });
         writeCachedDevices(api, owner, null, false);
       } else {
+        const wasBlocked = listBlockedByStoppedRef.current || listBlockedByPermissionRef.current;
+        listBlockedByStoppedRef.current = false;
+        listBlockedByPermissionRef.current = false;
         writeCachedStatePatch(api, owner, { linkStatus: p.status });
-      }
-      if (p.status === 'online') {
-        loadState();
-        void refresh();
+        if (p.status === 'online') {
+          loadState();
+          void refresh();
+        } else if (wasBlocked) {
+          void refresh();
+        }
       }
     });
     const offIssue = window.electronAPI.deviceLink.onConnectionIssue((p) => {
@@ -420,7 +500,9 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
       applyDisabledControlDeviceIds(p.disabledControlDeviceIds ?? []);
     });
-    const timer = setInterval(() => void refresh(), POLL_INTERVAL_MS);
+    const timer = setInterval(() => {
+      if (!listBlockedByStoppedRef.current && !listBlockedByPermissionRef.current) void refresh();
+    }, POLL_INTERVAL_MS);
     return () => {
       disposed = true;
       mounted.current = false;

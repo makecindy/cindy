@@ -54,6 +54,22 @@ export class ProviderGroupUsageLimitError extends Error {
   }
 }
 
+export class ProviderGroupMemberBlockedError extends Error {
+  readonly code = 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' as const;
+  readonly reason: 'paused' | 'removed';
+
+  constructor(reason: 'paused' | 'removed', cause?: unknown) {
+    super(
+      reason === 'paused'
+        ? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available'
+        : '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member was removed from the group and no replacement is available',
+      { cause },
+    );
+    this.name = 'ProviderGroupMemberBlockedError';
+    this.reason = reason;
+  }
+}
+
 export const PROVIDER_GROUP_FULL_ERROR =
   '[REMOTE_AGENT_GROUP_FULL] every computer in the provider group that can run this task has reached its concurrency limit';
 

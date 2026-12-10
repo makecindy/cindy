@@ -4,6 +4,9 @@ export class ScheduleQueueInterruptedError extends Error {}
 
 export interface PreRunHookCompletionOutcome {
   quietFailure?: boolean;
+  persistentBackoffMs?: number;
+  consecutivePersistentFailures?: number;
+  persistentFailureCategory?: string;
 }
 
 export interface ChildRunInput {
