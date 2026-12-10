@@ -12,9 +12,13 @@ function fixture(count: number, bodySize: number, beforeHydrate?: () => void) {
   const state = { revision: '1', scope: 'local', live: false, running: false, marker: 'before' };
   const hydrated: string[] = [];
   const batches: number[] = [];
-  const anchor = async (_session: string, id: string) => {
+  const storedRow = (id: string) => {
     const row = source.find(candidate => candidate.id === id);
     if (!row) throwIpcError('NOT_FOUND', 'History range changed');
+    return row;
+  };
+  const anchor = async (_session: string, id: string) => {
+    const row = storedRow(id);
     return row.role === 'thinking' ? { ...row, content: '' } : row;
   };
   const outline = async (session: string, opts: { after?: string; limit: number }) => {
@@ -27,7 +31,10 @@ function fixture(count: number, bodySize: number, beforeHydrate?: () => void) {
       beforeHydrate?.();
       batches.push(ids.length);
       hydrated.push(...ids);
-      return Promise.all(ids.map(async id => ({ ...await anchor(_session, id), content: state.marker + content })));
+      return ids.map(id => {
+        const row = storedRow(id);
+        return { ...row, historyContentStamp: undefined, content: typeof row.content === 'string' ? state.marker + row.content : row.content };
+      });
     } });
   const read = (parentToolUseId: string, after?: string, session = 's') => api.details(session,
     { key: parentToolUseId, firstMessageId: '0', lastMessageId: String(count - 1), parentToolUseId }, after);
@@ -42,6 +49,20 @@ it.each([[200, 100], [500, 100], [1024, 100], [8192, 32], [32768, 8]])(
     expect(batches).toEqual([expectedBatch]);
     expect(page.messages).toHaveLength(expectedBatch === 100 ? 100 : expectedBatch - 1);
     expect(page.hasMore).toBe(expectedBatch < 100);
+  });
+
+it.each([{ hints: true, maxCalls: 2 }, { hints: false, maxCalls: 3 }])(
+  'batches short rows after a near-budget continuation row (hints: $hints)', async ({ hints, maxCalls }) => {
+    const { read, source, state, batches } = fixture(150, 200);
+    state.marker = '';
+    source[3].content = 'x'.repeat(250000);
+    if (hints) {
+      for (const row of source) row.historyContentStamp = `${JSON.stringify(row.content).length}:7878`;
+    }
+    const page = await read('a', '0');
+    expect(page.messages.map(row => row.id)).toEqual(Array.from({ length: 33 }, (_, index) => String(3 * (index + 1))));
+    expect(page).toMatchObject({ hasMore: true, nextCursor: '99' });
+    expect(batches.length).toBeLessThanOrEqual(maxCalls);
   });
 
 it('resolves earlier results through a nested Agent declared after the first outline batch', async () => {
