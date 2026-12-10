@@ -229,6 +229,7 @@ function draftKey(sessionId: string): string {
 export function setComposerDraftOwner(ownerId: string | null): void {
   const ownerChanged = activeDataOwnerId !== ownerId;
   if (ownerChanged) {
+    syncBridge.stageConfirmedImeText({ captured: true });
     pendingDraftAttachments.clear();
     setBotGroupThreadAttachmentUrls([]);
     for (const timer of persistTimers.values()) clearTimeout(timer);
@@ -418,8 +419,13 @@ export function watchRemoteComposerDraft(deviceId: string, sessionKey: string): 
   return syncBridge.watchRemoteDraft(deviceId, sessionKey);
 }
 
-export function setComposerDraftImeComposing(active: boolean, sessionId?: string | null): void {
-  syncBridge.setImeComposing(active, sessionId);
+export function setComposerDraftImeComposing(
+  active: boolean,
+  sessionId?: string | null,
+  endReason?: 'confirmed' | 'cancelled',
+  confirmedText?: JSONContent | null,
+): void {
+  syncBridge.setImeComposing(active, sessionId, endReason, confirmedText);
 }
 
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {

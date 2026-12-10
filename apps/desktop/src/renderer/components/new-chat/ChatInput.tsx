@@ -1947,7 +1947,7 @@ export function ChatInput({
           return false;
         },
         compositionend: (view) => {
-          setComposerDraftImeComposing(false);
+          setComposerDraftImeComposing(false, storageKeyForDraftRef.current, 'confirmed', view.state.doc.toJSON());
           setTimeout(() => {
             if (view.isDestroyed || view.composing) return;
             promoteTrailingPlainListParagraph(view);
@@ -2533,9 +2533,6 @@ export function ChatInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
-  useEffect(() => () => {
-    setComposerDraftImeComposing(false);
-  }, []);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -2807,6 +2804,9 @@ export function ChatInput({
       }
     };
   }, [editor]);
+  useEffect(() => () => {
+    setComposerDraftImeComposing(false, storageKeyForDraftRef.current, 'cancelled');
+  }, []);
 
   const voiceInput = useVoiceInput(editor, disabled, messages, voiceInputOptions);
   if (voiceInput.isBusy) {

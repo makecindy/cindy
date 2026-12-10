@@ -313,6 +313,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   let imeComposing = false;
   const imeDeferredTextKeys = new Map<string, string>();
   const imeCommittedTextByKey = new Map<string, JSONContent | null>();
+  const imeLocalBaselineByKey = new Map<string, JSONContent | null>();
+  const imeConfirmedTextKeys = new Map<string, { localKey: string; generation: number; text?: JSONContent | null }>();
+  let imeComposingLocalKey: string | null = null;
   let imeSettleTimer: ReturnType<typeof setTimeout> | null = null;
   let deferredIncomingEvents: Array<{
     event: ComposerDraftChangedEvent;
@@ -479,6 +482,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function stageLocalTextEdit(localKey: string, text: JSONContent | null): void {
     if (imeComposing || resolveTarget(localKey, false)?.kind !== 'local') return;
+    const confirmed = imeConfirmedTextKeys.get(scopedKey(localKey));
+    if (confirmed) {
+      if (confirmed.generation === ownerGeneration) confirmed.text = text;
+      return;
+    }
     const retained = writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), scopedKey(localKey), {
       v: 1, text: text ?? { type: 'doc', content: [] }, updatedAt: Date.now(),
     });
@@ -620,6 +628,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     dirtyRemoteTextByKey.delete(key);
     imeDeferredTextKeys.delete(key);
     imeCommittedTextByKey.delete(key);
+    imeLocalBaselineByKey.delete(key);
+    imeConfirmedTextKeys.delete(key);
     pendingRemoteClearsByKey.delete(key);
     pendingRemoteRemovedByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
@@ -1535,6 +1545,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     queuedLocalTextByKey.delete(key);
     imeDeferredTextKeys.delete(key);
     imeCommittedTextByKey.delete(key);
+    imeLocalBaselineByKey.delete(key);
+    imeConfirmedTextKeys.delete(key);
     pendingRemoteRemovedByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
@@ -1589,29 +1601,37 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
-  function setImeComposing(active: boolean, localKey?: string | null): void {
+  function setImeComposing(
+    active: boolean,
+    localKey?: string | null,
+    endReason: 'confirmed' | 'cancelled' = 'confirmed',
+    confirmedText?: JSONContent | null,
+  ): void {
     if (active) {
       if (imeSettleTimer !== null) releaseImeHold({ leaveToPendingTimer: true });
       imeComposing = true;
+      imeComposingLocalKey = localKey ?? null;
       if (localKey && adapter.getActiveOwnerId()) {
         const key = scopedKey(localKey);
         adapter.flushEditor(localKey);
-        imeCommittedTextByKey.set(key, adapter.getDraftSnapshot(localKey).text);
+        const text = adapter.getDraftSnapshot(localKey).text;
+        imeCommittedTextByKey.set(key, text);
+        imeLocalBaselineByKey.set(key, text);
+        imeConfirmedTextKeys.delete(key);
         imeDeferredTextKeys.set(key, localKey);
       }
       return;
     }
-    imeComposing = false;
-    for (const [key, localKey] of imeDeferredTextKeys) {
-      if (resolveTarget(localKey, false)?.kind !== 'local') continue;
-      const before = imeCommittedTextByKey.get(key);
-      adapter.flushEditor(localKey);
-      const text = adapter.getDraftSnapshot(localKey).text;
-      if (JSON.stringify(text ?? null) === JSON.stringify(before ?? null)) continue;
-      if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), scopedKey(localKey), {
-        v: 1, text: text ?? { type: 'doc', content: [] }, updatedAt: Date.now(),
-      })) log.warn('could not retain unconfirmed local draft');
+    if (endReason === 'cancelled') {
+      if (!imeComposing || (imeComposingLocalKey !== null && localKey !== imeComposingLocalKey)) return;
+    } else if (localKey) {
+      const key = scopedKey(localKey);
+      if (imeLocalBaselineByKey.has(key)) {
+        imeConfirmedTextKeys.set(key, { localKey, generation: ownerGeneration, text: confirmedText });
+      }
     }
+    imeComposing = false;
+    imeComposingLocalKey = null;
     if (deferredIncomingEvents.length > 0) {
       const pending = deferredIncomingEvents;
       deferredIncomingEvents = [];
@@ -1619,7 +1639,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         handleIncomingEvent(item.event, item.remoteDeviceId, item.ownerStamp);
       }
     }
-    startImeSettle();
+    if (endReason === 'cancelled') releaseImeHold({ leaveToPendingTimer: true });
+    else startImeSettle();
   }
 
   function isTextSynced(key: string, revKey: string, textDoc: JSONContent | null): boolean {
@@ -1653,9 +1674,28 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     releaseImeHold({ leaveToPendingTimer: false });
   }
 
+  function stageConfirmedImeText({ captured = false }: { captured?: boolean } = {}): void {
+    for (const [key, confirmed] of imeConfirmedTextKeys) {
+      if (confirmed.generation !== ownerGeneration || resolveTarget(confirmed.localKey, false)?.kind !== 'local') continue;
+      if (!imeLocalBaselineByKey.has(key)) continue;
+      const before = imeLocalBaselineByKey.get(key);
+      const useCaptured = captured && confirmed.text !== undefined;
+      if (!useCaptured) adapter.flushEditor(confirmed.localKey);
+      const text = useCaptured ? confirmed.text : adapter.getDraftSnapshot(confirmed.localKey).text;
+      if (JSON.stringify(text ?? null) === JSON.stringify(before ?? null)) continue;
+      if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, {
+        v: 1, text: text ?? { type: 'doc', content: [] }, updatedAt: Date.now(),
+      })) log.warn('could not retain unconfirmed local draft');
+    }
+    imeConfirmedTextKeys.clear();
+  }
+
   function releaseImeHold({ leaveToPendingTimer }: { leaveToPendingTimer: boolean }): void {
     cancelImeSettle();
+    stageConfirmedImeText();
+    const activeKey = imeComposing && imeComposingLocalKey ? scopedKey(imeComposingLocalKey) : null;
     imeCommittedTextByKey.clear();
+    for (const key of [...imeLocalBaselineByKey.keys()]) if (key !== activeKey) imeLocalBaselineByKey.delete(key);
     const pending = [...imeDeferredTextKeys.entries()];
     imeDeferredTextKeys.clear();
     for (const [key, localKey] of pending) {
@@ -1862,6 +1902,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     deferredIncomingEvents = [];
     imeDeferredTextKeys.clear();
     imeCommittedTextByKey.clear();
+    imeLocalBaselineByKey.clear();
+    imeConfirmedTextKeys.clear();
+    imeComposingLocalKey = null;
     cancelImeSettle();
   }
 
@@ -1878,6 +1921,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   return {
     hydrateOwner,
     stageLocalTextEdit,
+    stageConfirmedImeText,
     syncRemoteDraft,
     watchRemoteDraft,
     pushText,
