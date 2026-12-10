@@ -96,7 +96,8 @@ test('confirmed files and inline strings cross both endpoints, while cancellatio
   const file = path.join(directory.path, 'owned.bin');
   const raw = Buffer.alloc(256 * 1024 + 1, 0xfe);
   await fs.writeFile(file, raw);
-  const attachments = [{ name: '原文', base64: 'YQ==', url: 'synthetic:unresolved' }, { name: '第二份', base64: 'YQ' }, { name: '附件', path: file, base64: 'YQ' }];
+  const managedAttachment = { name: '附件', path: file, base64: 'YQ' };
+  const attachments = [{ name: '原文', base64: 'YQ==', url: 'synthetic:unresolved' }, { name: '第二份', base64: 'YQ' }, managedAttachment];
   const grant = await authorizeReviewExplicitArtifacts({ workingDir: directory.path, attachments,
     resolvePath: async name => name === file ? { absPath: file, managed: true } : null, confirm: async () => true });
   const snapshotNames = async () => (await fs.readdir(os.tmpdir())).filter(name => name.startsWith('cindy-review-artifacts-v2-' + process.pid + '-'));
@@ -155,9 +156,9 @@ test('confirmed files and inline strings cross both endpoints, while cancellatio
   }
   assert.equal(opened, successfulAdmissions);
   await assert.rejects(transfer(false, false), /Source cannot read/);
-  attachments[2]!.path = 'x'.repeat(256 * 1024);
+  managedAttachment.path = 'x'.repeat(256 * 1024);
   await assert.rejects(transfer(false), /Invalid or expired/);
-  attachments[2]!.path = file;
+  managedAttachment.path = file;
   attachments[0]!.base64 = 'YQ';
   await assert.rejects(transfer(false), /Inline review attachment changed/);
   attachments[0]!.base64 = 'YQ==';
