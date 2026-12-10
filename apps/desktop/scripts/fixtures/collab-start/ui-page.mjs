@@ -4,6 +4,7 @@ export default {
   name: 'collab-start',
   entry: './fixture.tsx',
   authRegion: 'global',
+  orcaTeamMode: true,
   viewport: { width: 640, height: 760 },
   real: 'CreateWorkerPopover, worker roles and their memory, ModelSelector trigger and saved-selection recovery, PermissionSelector, WorkerProjectField, execution device field, ConfirmDialog, Radix Dialog, translations and themes',
   notCovered:

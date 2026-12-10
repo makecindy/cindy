@@ -30,6 +30,7 @@ function teamWithFirst(): OrcaActiveTeamCreationState {
 
 function hostCreation() {
   vi.stubEnv('DEV', true);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
   const createWorker = vi.fn(async () => ({
     workerId: 'next-worker', workerSessionId: 'next-session', dispatched: false,
   }));

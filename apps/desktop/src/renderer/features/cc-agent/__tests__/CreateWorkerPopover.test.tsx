@@ -429,6 +429,7 @@ function installRemoteHost(kind: 'memoryHost' | 'oldHost', initial: WorkerCreati
 
 describe('CreateWorkerPopover', () => {
   beforeEach(() => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
     (window as unknown as { electronAPI: unknown }).electronAPI = { workerPrefsOwnerScopeKey };
     window.localStorage.clear();
     resetProviderModelMemoryForTest();
@@ -456,22 +457,26 @@ describe('CreateWorkerPopover', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
     window.localStorage.clear();
     resetProviderModelMemoryForTest();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
   it.each([
-    [false, 'global', false],
-    [false, 'cn', false],
-    [false, 'dev', true],
-    [true, 'global', true],
-  ] as const)('offers the team switch for the expected build (DEV %s, region %s)', async (dev, region, available) => {
+    [false, 'global', '1', false],
+    [false, 'cn', '1', false],
+    [false, 'dev', undefined, false],
+    [false, 'dev', '1', true],
+    [true, 'global', undefined, false],
+    [true, 'global', '0', false],
+    [true, 'global', '1', true],
+  ] as const)('offers the team switch for the expected build (DEV %s, region %s, switch %s)', async (dev, region, flag, available) => {
     vi.stubEnv('DEV', dev);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
     mocks.region = region;
     onTestFinished(() => {
       mocks.region = 'global';
-      vi.unstubAllEnvs();
     });
     await act(async () => { render(<CreateWorkerPopover
       leadSessionId="lead"

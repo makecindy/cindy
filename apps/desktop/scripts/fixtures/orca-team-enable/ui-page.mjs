@@ -4,6 +4,7 @@ export default {
   name: 'orca-team-enable',
   entry: '../collab-start/fixture.tsx',
   authRegion: 'dev',
+  orcaTeamMode: true,
   viewport: { width: 1320, height: 840 },
   real: 'Start Collaboration dialog, internal team switch, per-member editor, team queue, and progress dialog',
   notCovered: 'Actual Host writes, live devices, native folders, worktrees, and cross-computer creation',
