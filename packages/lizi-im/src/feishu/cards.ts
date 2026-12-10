@@ -330,10 +330,11 @@ export function buildReplyCardV2(spec: ReplyCardSpec): unknown {
         : []
       : mixedBodyElements(text, spec.imageMap ?? new Map(), spec.appendImageKeys, spec.shareBaseUrl);
   const elements: unknown[] = [];
-  const hasExpandedPlan = Boolean(!spec.process && spec.plan && spec.plan.items.length > 0);
+  const plan = spec.process ? spec.process.plan : spec.plan;
+  const hasPlan = !!plan?.items.length;
   if (spec.process) elements.push(processPanelElement(spec.process, spec.shareBaseUrl));
-  else if (hasExpandedPlan && spec.plan) elements.push(planPanelElement(spec.plan, true));
-  if (body.length === 0 && !hasExpandedPlan) {
+  else if (plan && hasPlan) elements.push(planPanelElement(plan, true));
+  if (body.length === 0 && !hasPlan) {
     body.push({ tag: 'markdown', content: transportMessages.streaming.emptyReply });
   }
   elements.push(...body);

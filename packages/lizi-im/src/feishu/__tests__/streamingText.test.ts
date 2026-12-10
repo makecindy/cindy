@@ -339,6 +339,7 @@ describe('feishu streaming text', () => {
       expanded: false,
       header: { title: { content: '过程记录 · 1/1 · 2s' } },
     });
+    expect(els).toHaveLength(1);
     expect(els[0]?.elements?.[0]?.content).toContain('✓ 执行校验');
   });
 
