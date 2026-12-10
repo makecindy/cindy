@@ -22,7 +22,7 @@ export function createDelegatedPersonalization(
   async function invoke(channel: 'personalization:get' | 'personalization:migrate' | 'personalization:device-save' | 'personalization:web-save' | 'personalization:profile-proof', owner: SettingsOwnerStamp, tail: unknown[]) {
     const hostOwner = readOwner();
     const current = () => {
-      if (boundaryPending() || !owner.dataOwnerId || hostOwner.dataOwnerId !== owner.dataOwnerId
+      if (boundaryPending() || hostOwner.dataOwnerId !== owner.dataOwnerId
         || !matchesHostIpcOwnerStamp(hostOwner, readOwner())) throw new Error('OWNER_CHANGED');
     };
     current();

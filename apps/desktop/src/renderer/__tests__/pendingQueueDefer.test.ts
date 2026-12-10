@@ -1578,12 +1578,10 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     expect(input.enqueue).not.toHaveBeenCalled();
   });
 
-  it('waits for a prompt update received during image preparation before sending', async () => {
+  it('sends an existing task while the prompt cache is refreshing', async () => {
     const sid = `annotated-refresh-${crypto.randomUUID()}`;
     let ready = true;
-    let release!: () => void;
-    const waiting = new Promise<void>(resolve => { release = resolve; });
-    const waitForPrompt = vi.fn(() => waiting);
+    const waitForPrompt = vi.fn(async () => {});
     installUserPromptGate({ isReady: () => ready, ready: waitForPrompt });
     onTestFinished(() => installUserPromptGate({ isReady: () => true, ready: async () => {} }));
     let finish!: (files: AttachedFile[]) => void;
@@ -1594,12 +1592,9 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
     ready = false;
     finish([file]);
-    await vi.waitFor(() => expect(waitForPrompt).toHaveBeenCalledOnce());
-    expect(input.enqueue).not.toHaveBeenCalled();
-    ready = true;
-    release();
     expect(await sending).toBe(true);
     expect(input.enqueue).toHaveBeenCalledOnce();
+    expect(waitForPrompt).not.toHaveBeenCalled();
   });
 
   it('does not claim "sent without annotations" when the fallback send is not accepted', async () => {

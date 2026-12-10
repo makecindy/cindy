@@ -1,7 +1,8 @@
-import type { CreateSessionOptions } from '@cindy/maker-core';
+import { assembleSystemPromptSections, TASK_SYSTEM_PROMPT, type CreateSessionOptions } from '@cindy/maker-core';
 import { builtinAgentKindOrNull } from '../../../desktop/src/main/maker-host/engineKind.js';
 
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { createPersonalizationService } from '../../../desktop/src/main/host-settings/personalization-service.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { freezeSessionProviderAtStart, getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../../desktop/src/main/maker-host/session-model-interface.js';
@@ -34,6 +35,7 @@ export interface HostStartOptionsPorts {
   refreshModels?: () => void;
   reloadCodexSkills?: (workingDir: string) => Promise<unknown>;
   beforeLocalCodexSessionStart?: () => Promise<unknown>;
+  personalizationChanged?: (owner: { dataOwnerId: string | null; ownerGeneration: number }) => void;
 }
 
 function providerNotReady(): Error {
@@ -48,6 +50,17 @@ function providerNotReady(): Error {
 
 export function createHostStartOptions(ports: HostStartOptionsPorts) {
   const owner = activeOwnerScopeKey();
+  const prompts = createPersonalizationService({
+    userDataDir: getUserDataDir,
+    assertOwner: stamp => {
+      const current = getActiveDataOwnerPushStamp();
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
+        || stamp.dataOwnerId !== current.dataOwnerId || stamp.ownerGeneration !== current.ownerGeneration) {
+        throw new Error('PERSONALIZATION_OWNER_CHANGED');
+      }
+    },
+    changed: stamp => ports.personalizationChanged?.(stamp),
+  });
   configureSessionModelInterfaceStorage(() => ownerScopedPath('model-interface-snapshots'));
   const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
   const releaseLease = async (sessionId: string, options: CreateSessionOptions) => {
@@ -64,7 +77,31 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     logger: ports.logger,
   });
 
+  async function preparePersonalization(opts: CreateSessionOptions): Promise<void> {
+    const ownerCurrent = () => activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending();
+    if (!ownerCurrent()) throw providerNotReady();
+    if (!opts.remoteHostId && (!opts.agentDeviceId || opts.agentDeviceId === 'local') && !opts.hostStartupPreferences) {
+      const stamp = getActiveDataOwnerPushStamp();
+      const check = () => {
+        const current = getActiveDataOwnerPushStamp();
+        if (!ownerCurrent() || current.dataOwnerId !== stamp.dataOwnerId || current.ownerGeneration !== stamp.ownerGeneration)
+          throw providerNotReady();
+      };
+      let snapshot = prompts.inspect(stamp, check);
+      if (snapshot.status !== 'ready') throw new Error('PERSONALIZATION_UNREADABLE');
+      if (!snapshot.value.initialized) snapshot = await prompts.migrate(stamp, null, check);
+      check();
+      if (snapshot.status !== 'ready') throw new Error('PERSONALIZATION_UNREADABLE');
+      opts.userPrompt = snapshot.value.userPrompt;
+      opts.hostStartupPreferences = { userPrompt: opts.userPrompt, makerMemoryEnabled: opts.makerMemoryEnabled, displayReasoning: opts.displayReasoning };
+      if (opts.agentKind !== 'pi' && opts[TASK_SYSTEM_PROMPT]) {
+        opts.userPrompt = assembleSystemPromptSections(opts.userPrompt, [{ name: 'task', order: 0, text: opts[TASK_SYSTEM_PROMPT] }]);
+      }
+    }
+  }
+
   async function prepareStartOptions(sessionId: string, opts: CreateSessionOptions): Promise<void> {
+    await preparePersonalization(opts);
     const ownerCurrent = () => activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending();
     if (!ownerCurrent()) throw providerNotReady();
     if (ports.ensureProviderCatalog) {
@@ -146,6 +183,7 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     readStoredSessionContextWindowBudget: budget.readStoredSessionContextWindowBudget,
     contextWindowBudgetChangesEffectiveWindow: budget.contextWindowBudgetChangesEffectiveWindow,
     resolveSessionContextWindowBounds: budget.resolveSessionContextWindowBounds,
+    preparePersonalization,
     prepareStartOptions,
     onBeforeStart,
     async onStartFailed({ sessionId, options, runtimeMayBeAlive, error }: SessionStartFailureContext): Promise<void> {

@@ -26,7 +26,6 @@ import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js'
 import { cindyMakeManager } from '../cindy-make/manager.js';
 import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
-import { isManagedCloudInstance } from '../host-settings/personalization.js';
 import { clearCodexAccountUsageSnapshot, peekClaudeSubscriptionUsageSnapshot } from '../usageBroadcaster.js';
 
 import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval.js';
@@ -2325,7 +2324,7 @@ export function getMaker(): Maker {
             );
           }
           freezeSessionProviderAtStart(sessionId, opts.providerId);
-          if (!opts.hostStartupPreferences && isManagedCloudInstance()) await captureHostPersonalization(opts);
+          if (!opts.hostStartupPreferences && !opts.remoteHostId && (!opts.agentDeviceId || opts.agentDeviceId === 'local')) await captureHostPersonalization(opts);
           const interfaceProvider = getActiveCatalog().providers.find(p => p.id === opts.providerId);
           const interfaceKind = builtinAgentKindOrNull(opts.agentKind);
           const interfaceModel = interfaceKind ? interfaceProvider?.models[interfaceKind]?.find(m => m.id === opts.model) : undefined;

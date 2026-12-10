@@ -1,4 +1,4 @@
-import { isAppSessionBoundaryPending, peekCommittedAppSession } from '../appSessionState.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, peekCommittedAppSession } from '../appSessionState.js';
 import { manageAppPreferences } from '../app-settings/preferences.js';
 import type { OverrideSettingsCommitOptions, OverrideSettingsMutation } from '../maker-host/override-settings-file.js';
 import type { PersonalizationSettings, SettingsOwnerStamp, HostSettingState } from '../../shared/hostSettings.js';
@@ -69,38 +69,41 @@ export async function readPersonalization(): Promise<HostSettingState<Personaliz
 }
 
 export async function windowUserPrompt(attempts = 3, pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms))): Promise<string> {
-  const stamp = currentSettingsOwner();
-  if (!stamp) throw new HostSettingsError('OWNER_CHANGED');
+  if (isAppSessionBoundaryPending()) throw new HostSettingsError('OWNER_CHANGED');
+  const stamp = getActiveDataOwnerPushStamp();
+  const check = () => {
+    const current = getActiveDataOwnerPushStamp();
+    if (isAppSessionBoundaryPending() || current.dataOwnerId !== stamp.dataOwnerId || current.ownerGeneration !== stamp.ownerGeneration)
+      throw new HostSettingsError('OWNER_CHANGED');
+  };
   for (let attempt = 1; ; attempt += 1) {
     try {
-      assertSettingsOwner(stamp);
-      if (isManagedCloudInstance() && stamp?.dataOwnerId) {
-        const owner = { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
-        const check = () => assertSettingsOwner(stamp);
-        const existing = delegatedPersonalization
-          ? await delegatedPersonalization.inspect(stamp)
-          : personalizationService.inspect(owner, check);
-        check();
-        const needsMigration = 'status' in existing ? existing.status === 'ready' && !existing.value.initialized : !existing.initialized;
-        if (needsMigration) {
-          let legacy: string | null = null;
-          try { legacy = (await manageAppPreferences('user-prompt')).userPrompt || null; }
-          catch (error) {
-            if (!(error instanceof Error) || error.message !== 'PREFERENCE_WINDOW_NOT_READY') throw error;
-          }
-          check();
-          if (delegatedPersonalization) await delegatedPersonalization.migrate(stamp, legacy);
-          else await personalizationService.migrate(owner, legacy, check);
-          check();
+      check();
+      const existing = delegatedPersonalization
+        ? await delegatedPersonalization.inspect(stamp)
+        : personalizationService.inspect(stamp, check);
+      check();
+      if ('status' in existing && existing.status !== 'ready') throw new Error('PERSONALIZATION_UNREADABLE');
+      const initialized = 'status' in existing ? existing.value.initialized : existing.initialized;
+      if (initialized) return 'status' in existing ? existing.value.userPrompt : existing.userPrompt;
+      let legacy: string | null = null;
+      if (stamp.dataOwnerId) {
+        try { legacy = (await manageAppPreferences('user-prompt')).userPrompt || null; }
+        catch (error) {
+          if (!(error instanceof Error) || error.message !== 'PREFERENCE_WINDOW_NOT_READY') throw error;
         }
       }
-      const snapshot = await readPersonalization();
-      assertSettingsOwner(stamp);
-      if (snapshot.status === 'ready') return snapshot.value.userPrompt;
-    } catch { assertSettingsOwner(stamp); }
+      check();
+      const migrated = delegatedPersonalization
+        ? await delegatedPersonalization.migrate(stamp, legacy)
+        : await personalizationService.migrate(stamp, legacy, check);
+      check();
+      if ('status' in migrated && migrated.status !== 'ready') throw new Error('PERSONALIZATION_UNREADABLE');
+      return 'status' in migrated ? migrated.value.userPrompt : migrated.userPrompt;
+    } catch { check(); }
     if (attempt >= attempts) throw new HostSettingsError('UNREADABLE');
     await pause(1000);
-    assertSettingsOwner(stamp);
+    check();
   }
 }
 

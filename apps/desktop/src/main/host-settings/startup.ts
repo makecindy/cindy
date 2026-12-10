@@ -1,9 +1,9 @@
 import type { CreateSessionOptions } from '@cindy/maker-core';
-import { isManagedCloudInstance, windowUserPrompt } from './personalization.js';
+import { windowUserPrompt } from './personalization.js';
 
 export async function captureHostPersonalization(opts: Pick<CreateSessionOptions,
   'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning'>): Promise<void> {
-  const userPrompt = isManagedCloudInstance() ? await windowUserPrompt() : opts.userPrompt;
+  const userPrompt = await windowUserPrompt();
   opts.userPrompt = userPrompt;
   opts.hostStartupPreferences = {
     userPrompt,

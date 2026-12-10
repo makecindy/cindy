@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { HostSettingsDomain, HostSettingsUpdate } from '../../../shared/hostSettings.js';
 
 const isolated = vi.hoisted(() => ({
-  root: '', owner: 'fixture-owner', generation: 1, pending: false,
+  root: '', owner: 'fixture-owner', generation: 1, pending: false, managed: true, signedOut: false,
   forbiddenOwnerLoad: vi.fn(() => { throw new Error('No session loading or owner-scoped getter'); }),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -19,22 +19,23 @@ vi.mock('../../appearance-settings-ipc.js', async () => {
     resetAppearanceFromSettings: async () => { appearanceApplied(); return store.resetAppearanceSettings(); },
   };
 });
-const appWindow = vi.hoisted(() => ({ userPrompt: '', answers: true }));
+const appWindow = vi.hoisted(() => ({ userPrompt: '', answers: true, onRead: null as null | (() => Promise<void>) }));
 vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../app-settings/preferences.js')>(),
   manageAppPreferences: async (operation: string, _patch?: unknown, _visibility?: unknown, { userPrompt }: { userPrompt?: string } = {}) => {
     if (!appWindow.answers || operation !== 'user-prompt') throw new Error('PREFERENCE_WINDOW_NOT_READY');
+    await appWindow.onRead?.();
     if (userPrompt !== undefined) appWindow.userPrompt = userPrompt;
     return { value: {}, userPrompt: appWindow.userPrompt };
   },
 }));
-vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
+vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => isolated.managed ? {} : null }));
 vi.mock('../../logger.js', () => ({ createLogger: () => isolated.logger }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => isolated.logger } }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => String(isolated.generation),
   peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: isolated.owner, generation: isolated.generation }),
-  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }),
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: isolated.signedOut ? null : isolated.owner, ownerGeneration: isolated.generation }),
   isAppSessionBoundaryPending: () => isolated.pending,
   dataOwnerStorageKey: (id: string) => `test-${id}`,
   getActiveAppSession: isolated.forbiddenOwnerLoad,
@@ -65,8 +66,8 @@ async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdat
 }
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-service-snapshot-'));
-  isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false;
-  appWindow.userPrompt = ''; appWindow.answers = true;
+  isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false; isolated.managed = true; isolated.signedOut = false;
+  appWindow.userPrompt = ''; appWindow.answers = true; appWindow.onRead = null;
   vi.clearAllMocks(); warning.mockImplementation(() => {});
   configureHostSettingsApplication({ databaseWarning: warning });
 });
@@ -78,6 +79,42 @@ afterEach(() => {
 });
 
 describe('真实 Host 领域保存到脱敏快照的集成', () => {
+  it('普通桌面新任务迁移旧提示词，后续任务读取主进程权威值', async () => {
+    isolated.managed = false;
+    appWindow.userPrompt = '桌面旧提示词';
+    const first: Parameters<typeof captureHostPersonalization>[0] = {};
+    await captureHostPersonalization(first);
+    expect(first.userPrompt).toBe('桌面旧提示词');
+    const owner = { dataOwnerId: isolated.owner, ownerGeneration: isolated.generation };
+    const current = personalizationService.inspect(owner, () => {});
+    if (current.status !== 'ready') throw new Error('fixture settings not ready');
+    await personalizationService.save(owner, '主进程新提示词', current.revision, () => {});
+    appWindow.userPrompt = '过时的窗口副本';
+    const next: Parameters<typeof captureHostPersonalization>[0] = {};
+    await captureHostPersonalization(next);
+    expect(next.userPrompt).toBe('主进程新提示词');
+    expect(first.hostStartupPreferences?.userPrompt).toBe('桌面旧提示词');
+  });
+
+  it('普通桌面迁移旧提示词期间切换账户时不写入旧账户或启动任务', async () => {
+    isolated.managed = false;
+    appWindow.userPrompt = '旧账户提示词';
+    const previousOwner = isolated.owner;
+    appWindow.onRead = async () => { isolated.owner = 'replacement-owner'; isolated.generation += 1; };
+    const opts: Parameters<typeof captureHostPersonalization>[0] = { userPrompt: '任务原值' };
+    await expect(captureHostPersonalization(opts)).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    expect(opts.userPrompt).toBe('任务原值');
+    expect(fs.existsSync(ownerScopedPath(isolated.root, previousOwner, 'personalization.json'))).toBe(false);
+    expect(fs.existsSync(ownerScopedPath(isolated.root, isolated.owner, 'personalization.json'))).toBe(false);
+  });
+
+  it('普通桌面退出登录后使用临时空值，不导入先前账户的窗口提示词', async () => {
+    isolated.managed = false; isolated.signedOut = true;
+    appWindow.userPrompt = '此前账户的提示词';
+    const opts: Parameters<typeof captureHostPersonalization>[0] = {};
+    await captureHostPersonalization(opts);
+    expect(opts.userPrompt).toBe('');
+  });
   it('云实例连接 Host 时从 Host 读取任务提示词，并拒绝绕开 Host 的写入', async () => {
     const inspect = vi.fn(async () => ({ initialized: true, userPrompt: 'Host 权威值', revision: 'host-rev', acceptsLegacy: false }));
     const migrate = vi.fn();

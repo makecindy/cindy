@@ -127,6 +127,7 @@ export function readCreateSessionOpts(
   }
   const callerOpts: Record<string, unknown> = { ...body };
   delete callerOpts.modelGroupStart;
+  delete callerOpts.hostStartupPreferences;
   return {
     ...callerOpts,
     id,

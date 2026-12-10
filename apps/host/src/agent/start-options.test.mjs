@@ -3,6 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { TASK_SYSTEM_PROMPT, assembleSystemPromptSections } from '@cindy/maker-core';
 
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostModelContext } from './model-context.ts';
@@ -18,6 +19,10 @@ import { readSessionContextWindowBudget } from '../../../desktop/src/main/maker-
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../../../desktop/src/main/mcp-integrations/codexBuiltinToolPolicy.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
+import { createPersonalizationService } from '../../../desktop/src/main/host-settings/personalization-service.ts';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 
 const TEST_TIMEOUT_MS = 120_000;
 
@@ -43,8 +48,101 @@ function setup(t, ownerId, ensureProviderCatalog, refreshModels) {
   const warnings = [];
   const start = createHostStartOptions({ modelContext, fastPolicies, ensureProviderCatalog, refreshModels,
     logger: { warn: (message) => warnings.push(message) } });
-  return { start, modelContext, policies, warnings };
+  return { start, modelContext, policies, warnings, profile };
 }
+
+function promptService(profile) {
+  return createPersonalizationService({ userDataDir: () => profile, assertOwner() {}, changed() {} });
+}
+
+test('first provisional initialization publishes an owner-scoped change once', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { modelContext } = setup(t, 'prompt-notification-owner');
+  const notifications = [];
+  const start = createHostStartOptions({ modelContext, logger: { warn() {} },
+    personalizationChanged: owner => notifications.push(owner) });
+  const stamp = getActiveDataOwnerPushStamp();
+  const opts = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model' };
+  await start.preparePersonalization(opts);
+  assert.equal(opts.userPrompt, '');
+  assert.deepEqual(notifications, [stamp]);
+  await start.preparePersonalization({ agentKind: 'codex', providerId: 'openai', model: 'fixture-model' });
+  assert.deepEqual(notifications, [stamp]);
+});
+
+test('local new starts read the Host prompt and ignore a stale client prompt', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { start, profile } = setup(t, 'prompt-owner');
+  const service = promptService(profile);
+  const owner = getActiveDataOwnerPushStamp();
+  await service.migrate(owner, 'host prompt', () => {});
+  const opts = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model', userPrompt: 'stale client prompt' };
+  await start.prepareStartOptions('prompt-task', opts);
+  assert.equal(opts.userPrompt, 'host prompt');
+  assert.equal(opts.hostStartupPreferences.userPrompt, 'host prompt');
+});
+
+test('existing startup snapshots remain stable across changes to the Host prompt', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { start, profile } = setup(t, 'prompt-snapshot-owner');
+  const service = promptService(profile);
+  const owner = getActiveDataOwnerPushStamp();
+  await service.migrate(owner, 'new host prompt', () => {});
+  const snapshot = { userPrompt: 'original task prompt', makerMemoryEnabled: true };
+  const opts = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model', hostStartupPreferences: snapshot };
+  await start.prepareStartOptions('resumed-prompt-task', opts);
+  assert.deepEqual(opts.hostStartupPreferences, snapshot);
+});
+
+test('Orca additions after prompt capture survive the rest of start preparation', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { start, profile } = setup(t, 'prompt-orca-owner');
+  const service = promptService(profile);
+  await service.migrate(getActiveDataOwnerPushStamp(), 'host prompt', () => {});
+  const opts = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model' };
+  await start.preparePersonalization(opts);
+  assert.equal(opts.userPrompt, 'host prompt');
+  opts.userPrompt += '\nOrca collaboration instructions';
+  await start.prepareStartOptions('orca-prompt-task', opts);
+  assert.equal(opts.userPrompt, 'host prompt\nOrca collaboration instructions');
+  assert.equal(opts.hostStartupPreferences.userPrompt, 'host prompt');
+});
+
+for (const agentKind of ['codex', 'claude-code']) {
+  test(`${agentKind} retains its plugin task prompt after replacing stale client preferences`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const { start, profile } = setup(t, `prompt-task-plugin-${agentKind}`);
+    const service = promptService(profile);
+    await service.migrate(getActiveDataOwnerPushStamp(), 'host prompt', () => {});
+    const opts = { agentKind, providerId: 'fixture-provider', model: 'fixture-model',
+      userPrompt: 'stale client prompt', [TASK_SYSTEM_PROMPT]: 'plugin task instructions' };
+    await start.prepareStartOptions(`plugin-prompt-${agentKind}`, opts);
+    assert.equal(opts.userPrompt, assembleSystemPromptSections('host prompt',
+      [{ name: 'task', order: 0, text: 'plugin task instructions' }]));
+    assert.equal(opts.hostStartupPreferences.userPrompt, 'host prompt');
+    assert.doesNotMatch(opts.userPrompt, /stale client prompt/);
+  });
+}
+
+test('a start waiting to initialize the prompt fails if its owner changes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const ownerId = 'prompt-lock-owner';
+  const { start, profile } = setup(t, ownerId);
+  const lockPath = `${ownerScopedPath(profile, ownerId, 'personalization.json')}.lock`;
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  let release;
+  let acquired;
+  const locked = new Promise(resolve => { acquired = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  const holding = withCrossProcessLock(lockPath, { label: 'test', waitMs: 5000 }, async lock => {
+    assert.equal(lock.held, true);
+    acquired();
+    await wait;
+  });
+  await locked;
+  const options = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model' };
+  const starting = start.prepareStartOptions('switch-during-prompt-task', options);
+  configureHostOwner({ userDataDir: temporaryProfile(t), ownerId: 'different-owner' });
+  release();
+  await holding;
+  await assert.rejects(starting, /PERSONALIZATION_OWNER_CHANGED|ACCOUNT_PROVIDER_NOT_READY/);
+  assert.equal(options.hostStartupPreferences, undefined);
+  assert.equal(getSessionProvider('switch-during-prompt-task'), null);
+});
 
 test('only a local Codex start runs the pending Codex runtime restart, once per start', { timeout: TEST_TIMEOUT_MS }, async t => {
   const { modelContext } = setup(t, 'owner-restart');

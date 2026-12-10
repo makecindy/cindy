@@ -944,6 +944,22 @@ describe('Maker session creation singleflight', () => {
     expect(created).toHaveBeenCalledWith(firstSession);
   });
 
+  it('freezes the startup preferences captured by the host lifecycle', async () => {
+    const preferences = { userPrompt: 'host authority', makerMemoryEnabled: true };
+    const startSession = vi.fn(async () => createHandle({ id: 'thread-host-preferences' }));
+    const maker = new Maker({
+      agents: { codex: createAgent(startSession) },
+      storage: createStorage(),
+      logger: createLogger(),
+      lifecycleHooks: { prepareStartOptions: (_id, opts) => { opts.hostStartupPreferences = preferences; } },
+    });
+    const session = await maker.createSession({ id: 'host-preferences', agentKind: 'codex',
+      workingDir: '/repo', model: 'gpt-5.4' });
+    expect(session.hostStartupPreferences).toEqual({ userPrompt: 'host authority', makerMemoryEnabled: true });
+    preferences.userPrompt = 'changed later';
+    expect(session.hostStartupPreferences?.userPrompt).toBe('host authority');
+  });
+
   it('clears a failed startup so the same business session can be retried', async () => {
     const startupError = new Error('start failed');
     const startSession = vi.fn()

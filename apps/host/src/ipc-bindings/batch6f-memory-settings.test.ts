@@ -536,7 +536,7 @@ test('a normal local task uses the Host setting even when its window mirror was 
   const f = await fixture(t);
   assert.equal((await f.invoke(MIGRATE, true, OWNER)).status, 200);
   const hooks = createHostMakerLifecycleHooks(
-    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+    { preparePersonalization: async () => {}, prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
     { makerMemory: f.manager, readSessionForRun: undefined },
   );
   for (const [flags, expected] of [
@@ -565,7 +565,7 @@ test('Host startup hook registers account-index state so attaching a running tas
     type: 'project', name: 'repo-note', title: 'Repo note', description: 'shared repo info', body: 'repo body',
   });
   const hooks = createHostMakerLifecycleHooks(
-    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+    { preparePersonalization: async () => {}, prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
     { makerMemory: f.manager, readSessionForRun: undefined },
   );
 
@@ -592,7 +592,7 @@ test('the reopened queue sees both standalone Maker Memory changes before releas
   assert.equal((await f.invoke(MIGRATE, true, OWNER)).status, 200);
   assert.equal(f.manager.isEnabled(), true);
   const hooks = createHostMakerLifecycleHooks(
-    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+    { preparePersonalization: async () => {}, prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
     { makerMemory: f.manager, readSessionForRun: undefined },
   );
   let projectionAtReopen: boolean | undefined;

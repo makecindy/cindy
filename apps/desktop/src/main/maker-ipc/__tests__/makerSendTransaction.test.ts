@@ -3651,13 +3651,17 @@ describe('maker SEND transaction', () => {
         session: recovered, didInjectOrcaInstructions: false, didInjectProjectContext: false,
       })),
     });
-    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'continue'))
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'continue', {
+      agentKind, workingDir: oldSession.workDir, model: 'persisted-model', resumeSessionId: 'native-history',
+      permissionMode: 'ask', planMode: true, userPrompt: 'The account prompt changed after this task started',
+    }))
       .resolves.toMatchObject({ accepted: true });
     expect(deps.closeSession).toHaveBeenCalledOnce();
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: oldSession.workDir, resumeSessionId: 'native-history',
       permissionMode: 'ask', planMode: true, userPrompt: 'Keep the caller preference',
       makerMemoryEnabled: true,
+      hostStartupPreferences: { userPrompt: 'Keep the caller preference', makerMemoryEnabled: true },
     }));
     expect(oldSession.send).not.toHaveBeenCalled();
     expect(recovered.send).toHaveBeenCalledWith(expect.stringContaining('original files remain missing'), expect.anything());
@@ -4588,6 +4592,7 @@ describe('maker SEND transaction', () => {
       workingDir: 'C:\\repo',
       model: 'gpt-5.4',
       orcaRole: 'lead',
+      userPrompt: 'The account prompt changed after this task started',
     };
 
     await expect(transaction.hydrateActiveOrcaSession('orca-session', createOpts)).resolves.toBe(true);
@@ -4596,6 +4601,7 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       userPrompt: 'custom prompt',
       makerMemoryEnabled: false,
+      hostStartupPreferences: { userPrompt: 'custom prompt', makerMemoryEnabled: false },
     }));
     expect(deps.markOrcaRoleIfNeeded).toHaveBeenCalledWith('orca-session', 'lead');
     expect(oldSession.send).not.toHaveBeenCalled();

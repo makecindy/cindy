@@ -39,6 +39,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
     if (!taskPrompt) return maker.createSession(o, signal);
     const runtimeOpts = { ...o,
       ...(o.agentKind === 'pi' ? { [TASK_SYSTEM_PROMPT]: taskPrompt } : {
+        [TASK_SYSTEM_PROMPT]: taskPrompt,
         userPrompt: assembleSystemPromptSections(o.userPrompt?.trim() ?? '', [{ name: 'task', order: 0, text: taskPrompt }]),
       }),
     };

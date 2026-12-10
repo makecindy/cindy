@@ -1325,7 +1325,6 @@ import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
-import { getInstanceConfig } from '../instance-runtime/config.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -10391,12 +10390,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       });
     }
-    o.hostStartupPreferences = {
-      userPrompt: o.userPrompt,
-      makerMemoryEnabled: o.makerMemoryEnabled,
-      displayReasoning: o.displayReasoning,
-    };
-    if (getInstanceConfig()) await captureHostPersonalization(o);
+    if (!o.hostStartupPreferences) {
+      o.hostStartupPreferences = {
+        userPrompt: o.userPrompt,
+        makerMemoryEnabled: o.makerMemoryEnabled,
+        displayReasoning: o.displayReasoning,
+      };
+      if (!o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local')) await captureHostPersonalization(o);
+    }
     startTimer.lap('workdir');
     assertAccess?.();
     if (o.agentKind !== 'acp') await options.waitForAccountProviderModelsReady();
