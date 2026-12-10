@@ -30,7 +30,7 @@ import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
 import { SchedulerQueuedPreparationError, taskMoveBlockFromRejection } from './schedulerQueuedPreparation.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
-import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
+import { decideProviderGroupFailure, ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -6824,6 +6824,21 @@ export class AgentInputCoordinator {
           } else {
             this.notifyRejectedUserTurn(sessionId, head);
             this.notifyUsageLimitedTurnError(sessionId, head, latest.error ?? undefined, usageSignals);
+          }
+        } else if (err instanceof ProviderGroupMemberBlockedError) {
+          const startupSignals = {
+            reason: BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON,
+            providerGroupMemberBlocked: err.reason,
+          };
+          const takeover = !latest.queueAbortPending && !latest.autoResumePending
+            && this.isResumableTurnErrorCandidate(sessionId, latest.error ?? undefined, startupSignals, head)
+            ? this.notifyResumableTurnError(sessionId, head, latest.error ?? undefined, startupSignals, false)
+            : null;
+          if (takeover) {
+            latest.autoResumePending = takeover;
+            latest.autoResumeAttemptToken = takeover.sessionTotal;
+          } else {
+            this.notifyRejectedUserTurn(sessionId, head);
           }
         } else {
           this.notifyRejectedUserTurn(sessionId, head);
