@@ -135,7 +135,7 @@ async function supervise() {
         return;
       } else if (process.platform === 'darwin') {
         const { stdout } = await exec('/bin/ps', ['-p', String(pid), '-o', 'stat=,rss='], { timeout: 500 });
-        const row = /^([IRSTUZ][+<>AELNSsVWX]*)[ \t]+(\d+)$/.exec(stdout.trim());
+        const row = /^([DIRSTUZ][+<>AELNSsVWX]*)[ \t]+(\d+)$/.exec(stdout.trim());
         if (row?.[1]?.startsWith('Z')) return;
         bytes = Number(row?.[2]) * 1024;
       } else throw new Error('Unsupported platform');

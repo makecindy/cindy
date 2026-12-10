@@ -247,14 +247,17 @@ test('macOS RSS sampling preserves worker exit and rejects unusable live samples
     for (const [row, error] of [
       ['Z 0', /PDF worker exited/], ['Z+ 0', /PDF worker exited/],
       ['S 0', /memory limit or invalid reading/], ['R 262145', /memory limit or invalid reading/],
+      ['D 262145', /memory limit or invalid reading/],
       ['S', /memory limit or invalid reading/], ['? 64', /memory limit or invalid reading/],
       ['EACCES', /memory is unavailable/], ['reaped', /PDF worker exited/],
     ] as const) {
       await writeFile(fixture, row);
       await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), error, row);
     }
-    await writeFile(fixture, 'S+ 262144');
-    assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok']);
+    for (const row of ['S+ 262144', 'D 262144', 'D+ 262144', 'DN 262144']) {
+      await writeFile(fixture, row);
+      assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok'], row);
+    }
   } finally { await pool.dispose(); }
 });
 
