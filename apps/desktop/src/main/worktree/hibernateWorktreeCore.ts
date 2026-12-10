@@ -45,6 +45,13 @@ import {
   WorktreeSubmoduleError,
 } from './resourceSafety';
 import { parseManagedWorktreePath } from './restorePlanCore';
+import {
+  expectedConeSparseCheckoutLines,
+  isPathCoveredByConeSparsePaths,
+  resolveWorktreeSparseProfile,
+  WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
+  type ResolvedWorktreeSparseProfile,
+} from './sparseProfiles';
 import { isManagedWorktreePath } from './safety';
 import type { WorktreeMeta } from './types';
 import { hasActiveBackgroundCheckout } from './WorktreeManager';
@@ -238,10 +245,197 @@ function toSafeByteSize(size: bigint): number | null {
   return Number(size);
 }
 
+const MAX_SPARSE_GITDIR_FILE_BYTES = 64 * 1024;
+
+async function readSmallRegularFileUtf8(
+  filePath: string,
+  fsOps: HibernateFsOps,
+  maxBytes = MAX_SPARSE_GITDIR_FILE_BYTES,
+): Promise<string | null> {
+  let stat: fsSync.BigIntStats;
+  try {
+    stat = await fsOps.lstat(filePath, { bigint: true });
+  } catch {
+    return null;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 0n || stat.size > BigInt(maxBytes)) return null;
+  const handle = await fsOps.open(filePath, "r");
+  try {
+    const size = Number(stat.size);
+    if (size === 0) return "";
+    const buffer = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return buffer.subarray(0, offset).toString("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function verifySparseWorktreeConfig(
+  gitDir: string,
+  configPath: string,
+  sparseProfile: ResolvedWorktreeSparseProfile,
+  fsOps: HibernateFsOps,
+): Promise<HibernateFailureResult | null> {
+  const rawText = await readSmallRegularFileUtf8(configPath, fsOps);
+  if (rawText === null) {
+    return fail(
+      "WORKTREE_UNSUPPORTED_STATE",
+      "uncaptured-git-state",
+      "Worktree config.worktree is not a readable regular file within safe verification limits.",
+    );
+  }
+  let stdout: string;
+  try {
+    const result = await gitExec(["config", "--file", configPath, "--list", "-z"], gitDir);
+    stdout = result.stdout;
+  } catch (error) {
+    return fail(
+      "WORKTREE_UNSUPPORTED_STATE",
+      "uncaptured-git-state",
+      error instanceof Error ? error.message : "Unable to parse worktree config.worktree.",
+    );
+  }
+  const expectedExact = new Map<string, string>([
+    ["core.sparsecheckout", "true"],
+    ["core.sparsecheckoutcone", "true"],
+    ["lfs.fetchinclude", sparseProfile.lfsInclude.join(",")],
+    ["lfs.fetchexclude", sparseProfile.lfsExclude.join(",")],
+    [WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY.toLowerCase(), sparseProfile.id],
+  ]);
+  const seen = new Map<string, string>();
+  for (const record of stdout.split("\0")) {
+    if (!record) continue;
+    const newlineIndex = record.indexOf("\n");
+    if (newlineIndex <= 0) {
+      return fail("WORKTREE_UNSUPPORTED_STATE", "uncaptured-git-state", "Worktree config.worktree contains an unparseable entry.");
+    }
+    const key = record.slice(0, newlineIndex).toLowerCase();
+    const value = record.slice(newlineIndex + 1);
+    if (seen.has(key)) {
+      return fail("WORKTREE_UNSUPPORTED_STATE", "uncaptured-git-state", `Worktree config.worktree contains duplicate key "${key}".`);
+    }
+    seen.set(key, value);
+    if (key === "index.sparse") {
+      if (value !== "true" && value !== "false") {
+        return fail("WORKTREE_UNSUPPORTED_STATE", "uncaptured-git-state", "Worktree config.worktree has unexpected index.sparse value.");
+      }
+      continue;
+    }
+    if (key === "advice.sparseindexexpanded") {
+      if (value !== "false") {
+        return fail("WORKTREE_UNSUPPORTED_STATE", "uncaptured-git-state", "Worktree config.worktree has unexpected advice.sparseIndexExpanded value.");
+      }
+      continue;
+    }
+    const expectedValue = expectedExact.get(key);
+    if (expectedValue === undefined || value !== expectedValue) {
+      return fail(
+        "WORKTREE_UNSUPPORTED_STATE",
+        "uncaptured-git-state",
+        `Worktree config.worktree contains uncaptured setting ("${key}") that hibernation would destroy.`,
+      );
+    }
+  }
+  for (const [requiredKey, requiredValue] of expectedExact) {
+    if (seen.get(requiredKey) !== requiredValue) {
+      return fail(
+        "WORKTREE_UNSUPPORTED_STATE",
+        "uncaptured-git-state",
+        `Worktree config.worktree does not match the declared sparse profile (missing or changed "${requiredKey}").`,
+      );
+    }
+  }
+  return null;
+}
+
+async function verifySparseCheckoutRulesFile(
+  rulesPath: string,
+  sparseProfile: ResolvedWorktreeSparseProfile,
+  fsOps: HibernateFsOps,
+): Promise<HibernateFailureResult | null> {
+  const rawText = await readSmallRegularFileUtf8(rulesPath, fsOps);
+  if (rawText === null) {
+    return fail(
+      "WORKTREE_UNSUPPORTED_STATE",
+      "uncaptured-git-state",
+      "Worktree info/sparse-checkout is not a readable regular file within safe verification limits.",
+    );
+  }
+  const lines = rawText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length < 2 || lines[0] !== "/*" || lines[1] !== "!/*/") {
+    return fail(
+      "WORKTREE_UNSUPPORTED_STATE",
+      "uncaptured-git-state",
+      "Worktree info/sparse-checkout does not use standard cone rules matching the declared sparse profile.",
+    );
+  }
+  const expected = expectedConeSparseCheckoutLines(sparseProfile.sparsePaths);
+  const actual = new Set(lines);
+  if (actual.size !== expected.size || [...actual].some((line) => !expected.has(line))) {
+    return fail(
+      "WORKTREE_UNSUPPORTED_STATE",
+      "uncaptured-git-state",
+      "Worktree info/sparse-checkout rules differ from the declared sparse profile and would be lost on restore.",
+    );
+  }
+  return null;
+}
+
+async function resolveExpectedSparseProfile(
+  meta: Pick<WorktreeMeta, "baseRepo" | "sparseProfile">,
+): Promise<{ ok: true; sparseProfile?: ResolvedWorktreeSparseProfile } | HibernateFailureResult> {
+  if (meta.sparseProfile === undefined) return { ok: true, sparseProfile: undefined };
+  const resolved = await resolveWorktreeSparseProfile(meta.baseRepo, meta.sparseProfile);
+  if (!resolved) {
+    return fail(
+      "WORKTREE_UNSUPPORTED_STATE",
+      "sparse-profile-unavailable",
+      `Declared sparse profile "${meta.sparseProfile}" cannot be resolved from repository config for lossless restore.`,
+    );
+  }
+  return { ok: true, sparseProfile: resolved };
+}
+
+async function readSkipWorktreePaths(worktreePath: string): Promise<Set<string>> {
+  const { stdout } = await gitExec(["ls-files", "-v", "-z"], worktreePath, {
+    extraEnv: { GIT_OPTIONAL_LOCKS: "0" },
+    maxBuffer: GIT_LISTING_MAX_BUFFER,
+  });
+  const skipped = new Set<string>();
+  for (const record of stdout.split("\0")) {
+    if (record.length > 2 && record[0] === "S" && record[1] === " ") {
+      skipped.add(record.slice(2));
+    }
+  }
+  return skipped;
+}
+
+async function readChangedPathsAgainstBaselines(
+  baseRepo: string,
+  baselines: readonly string[],
+  snapshotTree: string,
+): Promise<Set<string>> {
+  const changed = new Set<string>();
+  for (const baseline of new Set(baselines)) {
+    const { stdout } = await gitExec([
+      "diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames",
+      "--ignore-submodules=all", "--diff-filter=ACMRT", baseline, snapshotTree,
+    ], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
+    for (const file of stdout.split("\0")) if (file) changed.add(file);
+  }
+  return changed;
+}
+
 export async function assertNoUncapturedGitDirState(
   gitDir: string,
   fsOps: HibernateFsOps,
-  options?: { allowMissing?: boolean; platform?: NodeJS.Platform },
+  options?: { allowMissing?: boolean; platform?: NodeJS.Platform; sparseProfile?: ResolvedWorktreeSparseProfile },
 ): Promise<HibernateFailureResult | null> {
   let gitDirStat: fsSync.BigIntStats;
   try {
@@ -262,15 +456,22 @@ export async function assertNoUncapturedGitDirState(
   const topEntries = await fsOps.readdir(gitDir, { withFileTypes: true });
   for (const entry of topEntries) {
     const lower = entry.name.toLowerCase();
-    const allowed = caseInsensitivePlatform
+    const isSparseConfig = Boolean(options?.sparseProfile)
+      && (caseInsensitivePlatform ? lower === "config.worktree" : entry.name === "config.worktree");
+    const allowed = isSparseConfig || (caseInsensitivePlatform
       ? ALLOWED_WORKTREE_GITDIR_ENTRIES_LOWER.has(lower)
-      : ALLOWED_WORKTREE_GITDIR_ENTRIES_EXACT.has(entry.name);
+      : ALLOWED_WORKTREE_GITDIR_ENTRIES_EXACT.has(entry.name));
     if (!allowed) {
       return fail(
         'WORKTREE_UNSUPPORTED_STATE',
         'uncaptured-git-state',
         `Worktree gitdir contains uncaptured per-worktree state ("${entry.name}") that hibernation would destroy.`,
       );
+    }
+    if (isSparseConfig && options?.sparseProfile) {
+      const configFailure = await verifySparseWorktreeConfig(gitDir, path.join(gitDir, entry.name), options.sparseProfile, fsOps);
+      if (configFailure) return configFailure;
+      continue;
     }
     if (lower === 'merge_rr') {
       const rrStat = await fsOps.lstat(path.join(gitDir, entry.name), { bigint: true });
@@ -306,6 +507,13 @@ export async function assertNoUncapturedGitDirState(
             if (nested) return nested;
             continue;
           }
+          const isSparseRulesFile = Boolean(options?.sparseProfile) && lower === "info"
+            && (caseInsensitivePlatform ? rel.toLowerCase() === "sparse-checkout" : rel === "sparse-checkout");
+          if (isSparseRulesFile && options?.sparseProfile) {
+            const rulesFailure = await verifySparseCheckoutRulesFile(full, options.sparseProfile, fsOps);
+            if (rulesFailure) return rulesFailure;
+            continue;
+          }
           return fail(
             'WORKTREE_UNSUPPORTED_STATE',
             'uncaptured-git-state',
@@ -325,7 +533,7 @@ export async function assertNoUncapturedGitDirState(
 export async function assertNoUncapturedWorktreeGitState(
   worktreePath: string,
   fsOps: HibernateFsOps,
-  options?: { platform?: NodeJS.Platform },
+  options?: { platform?: NodeJS.Platform; sparseProfile?: ResolvedWorktreeSparseProfile },
 ): Promise<{ ok: true; gitDir: string } | HibernateFailureResult> {
   let stdout: string;
   try {
@@ -577,6 +785,8 @@ async function verifyLosslessWorktreeCoverageInternal(
     allowExtraFile?: (relPath: string) => Promise<boolean>;
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
+    sparseProfile?: ResolvedWorktreeSparseProfile;
+    sparseBaselines?: readonly string[];
   },
 ): Promise<{ ok: true; diskEntries: Map<string, DiskEntry> } | HibernateFailureResult> {
   const oidAlgorithm: 'sha1' | 'sha256' = oidLength === 64 ? 'sha256' : 'sha1';
@@ -608,19 +818,43 @@ async function verifyLosslessWorktreeCoverageInternal(
     );
   }
 
+  const missingFromDisk: string[] = [];
   for (const relPath of treeEntries.keys()) {
-    if (!diskEntries.has(relPath)) {
+    if (!diskEntries.has(relPath)) missingFromDisk.push(relPath);
+  }
+  if (missingFromDisk.length > 0) {
+    const sparseProfile = options?.sparseProfile;
+    if (!sparseProfile) {
       return fail(
         'WORKTREE_UNSUPPORTED_STATE',
         'uncovered-files',
-        `Snapshot file "${relPath}" is missing on disk (sparse checkout or concurrent modification).`,
+        `Snapshot file "${missingFromDisk[0]}" is missing on disk (sparse checkout or concurrent modification).`,
       );
+    }
+    const isRestore = options?.mode === "restore";
+    const skipWorktreePaths = isRestore ? null : await readSkipWorktreePaths(worktreePath);
+    const changedFromBaselines = isRestore && options?.sparseBaselines
+      ? await readChangedPathsAgainstBaselines(baseRepo, options.sparseBaselines, snapshotTree)
+      : null;
+    for (const relPath of missingFromDisk) {
+      const outsideCone = !isPathCoveredByConeSparsePaths(relPath, sparseProfile.sparsePaths);
+      const provenOmitted = isRestore
+        ? outsideCone && changedFromBaselines !== null && !changedFromBaselines.has(relPath)
+        : outsideCone && skipWorktreePaths !== null && skipWorktreePaths.has(relPath);
+      if (!provenOmitted) {
+        return fail(
+          'WORKTREE_UNSUPPORTED_STATE',
+          'uncovered-files',
+          `Snapshot file "${relPath}" is missing on disk (sparse checkout or concurrent modification).`,
+        );
+      }
     }
   }
 
   const regularPaths: string[] = [];
   for (const [relPath, treeEntry] of treeEntries) {
-    const diskEntry = diskEntries.get(relPath)!;
+    const diskEntry = diskEntries.get(relPath);
+    if (!diskEntry) continue;
     if (treeEntry.mode === '120000') {
       if (!diskEntry.stat.isSymbolicLink()) {
         return fail('WORKTREE_UNSUPPORTED_STATE', 'entry-type-mismatch', `Entry "${relPath}" is a symlink in snapshot but not on disk.`);
@@ -756,6 +990,8 @@ export async function verifyLosslessWorktreeCoverage(
     allowExtraFile?: (relPath: string) => Promise<boolean>;
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
+    sparseProfile?: ResolvedWorktreeSparseProfile;
+    sparseBaselines?: readonly string[];
   },
 ): Promise<LosslessCoverageCheckResult> {
   const result = await verifyLosslessWorktreeCoverageInternal(
@@ -904,7 +1140,7 @@ export async function residualFilesCovered(
   meta: WorktreeMeta,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
   fsOps: HibernateFsOps,
-  options?: { gitDir?: string; platform?: NodeJS.Platform; headHistory?: WorktreeHeadHistory; checkPermissions?: boolean },
+  options?: { gitDir?: string; platform?: NodeJS.Platform; headHistory?: WorktreeHeadHistory; checkPermissions?: boolean; sparseProfile?: ResolvedWorktreeSparseProfile },
 ): Promise<boolean> {
   const stagedSnapshot = options?.headHistory ? { ...snapshot, conflictTree: undefined } : snapshot;
   const checkPermissions = process.platform !== 'win32' && options?.checkPermissions === true;
@@ -926,6 +1162,7 @@ export async function residualFilesCovered(
       const gitDirFailure = await assertNoUncapturedGitDirState(options.gitDir, fsOps, {
         allowMissing: true,
         platform: options.platform,
+        sparseProfile: options.sparseProfile,
       });
       if (gitDirFailure) return false;
       if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps)) || !(await historyMatches(options.gitDir))) return false;
@@ -971,12 +1208,13 @@ export async function residualFilesCovered(
   if (!(await verifyDiskInventoryUnchanged(meta.path, diskResult.files, fsOps, checkPermissions))) return false;
   if (await gitMetadataUsable(meta.path)) {
     await assertWorktreeGitIdentity(meta);
-    const gitState = await assertNoUncapturedWorktreeGitState(meta.path, fsOps, { platform: options?.platform });
+    const gitState = await assertNoUncapturedWorktreeGitState(meta.path, fsOps, { platform: options?.platform, sparseProfile: options?.sparseProfile });
     if (!gitState.ok) return false;
     if (options?.gitDir && normalizePathForCompare(gitState.gitDir) !== normalizePathForCompare(options.gitDir)) {
       const recordedGitDirFailure = await assertNoUncapturedGitDirState(options.gitDir, fsOps, {
         allowMissing: true,
         platform: options.platform,
+        sparseProfile: options.sparseProfile,
       });
       if (recordedGitDirFailure) return false;
       if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps)) || !(await historyMatches(options.gitDir))) return false;
@@ -986,6 +1224,7 @@ export async function residualFilesCovered(
     const gitDirFailure = await assertNoUncapturedGitDirState(options.gitDir, fsOps, {
       allowMissing: true,
       platform: options.platform,
+      sparseProfile: options.sparseProfile,
     });
     if (gitDirFailure) return false;
     if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps)) || !(await historyMatches(options.gitDir))) return false;
@@ -1118,7 +1357,9 @@ export async function preflightHibernateManagedWorktree(
   if (await hasActiveGitOperation(meta.path)) {
     return fail('WORKTREE_UNSUPPORTED_STATE', 'active-git-operation', 'Worktree has an active Git operation (merge, rebase, cherry-pick, or revert).');
   }
-  const uncapturedPreflight = await assertNoUncapturedWorktreeGitState(meta.path, fsOps);
+  const sparseResolution = await resolveExpectedSparseProfile(meta);
+  if (!sparseResolution.ok) return sparseResolution;
+  const uncapturedPreflight = await assertNoUncapturedWorktreeGitState(meta.path, fsOps, { sparseProfile: sparseResolution.sparseProfile });
   if (!uncapturedPreflight.ok) return uncapturedPreflight;
   const unmerged = await readUnmergedIndexEntries(meta.path, { GIT_OPTIONAL_LOCKS: '0' });
   if (unmerged.length > 0) {
@@ -1269,7 +1510,13 @@ export async function hibernateManagedWorktreeWith(
             if (await hasActiveGitOperation(meta.path)) {
               return fail('WORKTREE_UNSUPPORTED_STATE', 'active-git-operation', 'Worktree has an active Git operation.');
             }
-            const uncapturedBefore = await assertNoUncapturedWorktreeGitState(meta.path, fsOps, ports.platform ? { platform: ports.platform } : undefined);
+            const sparseResolution = await resolveExpectedSparseProfile(meta);
+            if (!sparseResolution.ok) return sparseResolution;
+            const expectedSparseProfile = sparseResolution.sparseProfile;
+            const uncapturedBefore = await assertNoUncapturedWorktreeGitState(meta.path, fsOps, {
+              ...(ports.platform ? { platform: ports.platform } : {}),
+              sparseProfile: expectedSparseProfile,
+            });
             if (!uncapturedBefore.ok) return uncapturedBefore;
 
             const record = await newRecycleRecord(meta);
@@ -1317,7 +1564,7 @@ export async function hibernateManagedWorktreeWith(
               return fail('WORKTREE_DIRTY', 'dirty-worktree', 'Worktree has uncommitted changes and require_clean is enabled.');
             }
 
-            const verifyOptions = { platform: ports.platform, checkPermissions };
+            const verifyOptions = { platform: ports.platform, checkPermissions, sparseProfile: expectedSparseProfile };
             const coverage = await verifyLosslessWorktreeCoverage(
               meta.path,
               meta.baseRepo,
@@ -1489,6 +1736,7 @@ export async function hibernateManagedWorktreeWith(
               const uncapturedBeforeFallbackRm = await assertNoUncapturedGitDirState(resolvedGitDir, fsOps, {
                 allowMissing: true,
                 platform: ports.platform,
+                sparseProfile: expectedSparseProfile,
               });
               if (uncapturedBeforeFallbackRm) return uncapturedBeforeFallbackRm;
               if (!(await gitDirStagedStateMatches(resolvedGitDir, meta.baseRepo, snapshot, fsOps))
@@ -1515,6 +1763,7 @@ export async function hibernateManagedWorktreeWith(
             const uncapturedBeforePrune = await assertNoUncapturedGitDirState(resolvedGitDir, fsOps, {
               allowMissing: true,
               platform: ports.platform,
+              sparseProfile: expectedSparseProfile,
             });
             if (uncapturedBeforePrune) return uncapturedBeforePrune;
             if (!(await gitDirStagedStateMatches(resolvedGitDir, meta.baseRepo, snapshot, fsOps))

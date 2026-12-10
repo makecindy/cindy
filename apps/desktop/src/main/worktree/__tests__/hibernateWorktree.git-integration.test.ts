@@ -42,7 +42,7 @@ import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../recy
 import { recycleManagedWorktree } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { restoreWorktreeFromPlan } from '../restoreMutation';
-import { configureWorktreeSparseProfile, requireWorktreeSparseProfile } from '../sparseProfiles';
+import { applyWorktreeSparseProfile, configureWorktreeSparseProfile, requireWorktreeSparseProfile } from '../sparseProfiles';
 import type { WorktreeMeta } from '../types';
 import * as store from '../worktreeStore';
 
@@ -1198,5 +1198,144 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       stopDaemonQuietly(fixture.worktreePath);
       stopDaemonQuietly(fixture.repoDir);
     }
+  });
+  it('hibernates and losslessly restores a sparse-profile worktree preserving uncommitted edits, sparse scope, and sibling full worktree isolation', async () => {
+    const repoDir = path.join(root, 'repo-sparse-hibernate');
+    await fs.mkdir(path.join(repoDir, '.cindy'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'docs'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'scripts'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'assets', 'heavy'), { recursive: true });
+    await fs.writeFile(path.join(repoDir, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+      schema_version: 1,
+      default_profile: 'docs-only',
+      profiles: {
+        'docs-only': {
+          summary: 'Docs and scripts',
+          sparse_mode: 'cone',
+          sparse_paths: ['docs', 'scripts'],
+        },
+      },
+    }, null, 2));
+    await fs.writeFile(path.join(repoDir, 'README.md'), '# Repo\n');
+    await fs.writeFile(path.join(repoDir, 'docs', 'guide.md'), 'initial guide\n');
+    await fs.writeFile(path.join(repoDir, 'scripts', 'check.txt'), 'ok\n');
+    await fs.writeFile(path.join(repoDir, 'assets', 'heavy', 'texture.bin'), Buffer.alloc(4096, 0x5a));
+    git(repoDir, 'init', '-b', 'main');
+    git(repoDir, 'config', 'user.name', 'Test User');
+    git(repoDir, 'config', 'user.email', 'test@example.com');
+    git(repoDir, 'config', 'core.autocrlf', 'false');
+    git(repoDir, 'add', '.');
+    git(repoDir, 'commit', '-m', 'init');
+    git(repoDir, 'config', 'extensions.worktreeConfig', 'true');
+
+    const sparsePath = path.join(repoDir, '.cindy-worktrees', 'sparse-task');
+    const fullPath = path.join(repoDir, '.cindy-worktrees', 'full-task');
+    await fs.mkdir(path.dirname(sparsePath), { recursive: true });
+    git(repoDir, 'worktree', 'add', '--no-checkout', '-b', 'cindy/sparse-task', sparsePath, 'main');
+    const profile = await requireWorktreeSparseProfile(repoDir, 'docs-only');
+    await applyWorktreeSparseProfile(sparsePath, profile);
+    git(repoDir, 'worktree', 'add', '-b', 'cindy/full-task', fullPath, 'main');
+
+    const sparseSessionId = 'session-sparse-hibernate';
+    const sparseMeta: WorktreeMeta = {
+      sessionId: sparseSessionId,
+      name: 'sparse-task',
+      path: sparsePath,
+      baseRepo: repoDir,
+      branch: 'cindy/sparse-task',
+      sourceBranch: 'main',
+      createdAt: new Date().toISOString(),
+      generation: randomUUID(),
+      ownerStamp: { dataOwnerId: OWNER_ID },
+      sparseProfile: 'docs-only',
+    };
+    await store.set(sparseSessionId, sparseMeta, undefined, { syncDb: false });
+    await fs.writeFile(path.join(sparsePath, 'docs', 'guide.md'), 'initial guide\nuncommitted sparse edit\n');
+    expect(await fs.access(path.join(sparsePath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(false);
+
+    const preflight = await preflightHibernateManagedWorktree(sparseMeta, OWNER_ID, fs);
+    expect(preflight).toEqual({ ok: true });
+
+    const hibernated = await runHibernate(sparseMeta);
+    expect(hibernated).toMatchObject({
+      ok: true,
+      worktreePath: sparsePath,
+      branch: 'cindy/sparse-task',
+      dirtyArchived: true,
+      alreadyHibernated: false,
+      restorable: true,
+    });
+    expect(await fs.access(sparsePath).then(() => true, () => false)).toBe(false);
+
+    const restored = await runRestore(sparseSessionId, sparsePath);
+    expect(restored).toBe(true);
+    expect(git(sparsePath, 'branch', '--show-current')).toBe('cindy/sparse-task');
+    expect(await fs.readFile(path.join(sparsePath, 'docs', 'guide.md'), 'utf8')).toBe('initial guide\nuncommitted sparse edit\n');
+    expect(await fs.access(path.join(sparsePath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(false);
+    expect(await fs.access(path.join(fullPath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(true);
+    expect(() => git(repoDir, 'config', '--local', '--get', 'core.sparseCheckout')).toThrow();
+    expect(store.get(sparseSessionId)?.sparseProfile).toBe('docs-only');
+  });
+
+  it('rejects hibernating a sparse-profile worktree when config.worktree has uncaptured settings or sparse-checkout rules diverge', async () => {
+    const repoDir = path.join(root, 'repo-sparse-tampered');
+    await fs.mkdir(path.join(repoDir, '.cindy'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'docs'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'assets', 'heavy'), { recursive: true });
+    await fs.writeFile(path.join(repoDir, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+      schema_version: 1,
+      profiles: {
+        'docs-only': {
+          summary: 'Docs only',
+          sparse_mode: 'cone',
+          sparse_paths: ['docs'],
+        },
+      },
+    }, null, 2));
+    await fs.writeFile(path.join(repoDir, 'README.md'), '# Repo\n');
+    await fs.writeFile(path.join(repoDir, 'docs', 'guide.md'), 'guide\n');
+    await fs.writeFile(path.join(repoDir, 'assets', 'heavy', 'texture.bin'), 'heavy\n');
+    git(repoDir, 'init', '-b', 'main');
+    git(repoDir, 'config', 'user.name', 'Test User');
+    git(repoDir, 'config', 'user.email', 'test@example.com');
+    git(repoDir, 'config', 'core.autocrlf', 'false');
+    git(repoDir, 'add', '.');
+    git(repoDir, 'commit', '-m', 'init');
+    git(repoDir, 'config', 'extensions.worktreeConfig', 'true');
+
+    const profile = await requireWorktreeSparseProfile(repoDir, 'docs-only');
+    const mkSparse = async (name: string) => {
+      const wtPath = path.join(repoDir, '.cindy-worktrees', name);
+      await fs.mkdir(path.dirname(wtPath), { recursive: true });
+      git(repoDir, 'worktree', 'add', '--no-checkout', '-b', 'cindy/' + name, wtPath, 'main');
+      await applyWorktreeSparseProfile(wtPath, profile);
+      const sessionId = 'session-' + name;
+      const meta: WorktreeMeta = {
+        sessionId,
+        name,
+        path: wtPath,
+        baseRepo: repoDir,
+        branch: 'cindy/' + name,
+        sourceBranch: 'main',
+        createdAt: new Date().toISOString(),
+        generation: randomUUID(),
+        ownerStamp: { dataOwnerId: OWNER_ID },
+        sparseProfile: 'docs-only',
+      };
+      await store.set(sessionId, meta, undefined, { syncDb: false });
+      return meta;
+    };
+
+    const customConfigMeta = await mkSparse('sparse-custom-config');
+    git(customConfigMeta.path, 'config', '--worktree', 'user.name', 'Custom Local Author');
+    const customConfigRes = await runHibernate(customConfigMeta);
+    expect(customConfigRes).toMatchObject({ ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state' });
+    expect(await fs.access(customConfigMeta.path).then(() => true, () => false)).toBe(true);
+
+    const customRulesMeta = await mkSparse('sparse-custom-rules');
+    git(customRulesMeta.path, 'sparse-checkout', 'add', 'assets');
+    const customRulesRes = await runHibernate(customRulesMeta);
+    expect(customRulesRes).toMatchObject({ ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state' });
+    expect(await fs.access(customRulesMeta.path).then(() => true, () => false)).toBe(true);
   });
 });

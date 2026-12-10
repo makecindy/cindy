@@ -416,7 +416,7 @@ export async function restoreRecordedWorktreeWith(
       if (!legacyGuardHeld()) return false;
       await checkoutMissingSnapshotFiles(
         worktreePath, record.snapshot.tree, posixUmask,
-        sparseProfile && !record.losslessVerify ? {
+        sparseProfile ? {
           baselines: [record.snapshot.head, record.snapshot.indexTree],
           skipLfsSmudge: shouldSkipLfsSmudgeForSparseProfile(sparseProfile),
         } : undefined,
@@ -432,6 +432,9 @@ export async function restoreRecordedWorktreeWith(
           {
             mode: 'restore',
             checkPermissions: posixUmask !== undefined,
+            ...(sparseProfile
+              ? { sparseProfile, sparseBaselines: [record.snapshot.head, record.snapshot.indexTree] }
+              : {}),
             ...(record.multiboxRestore
               ? { allowExtraFile: (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative) }
               : {}),
