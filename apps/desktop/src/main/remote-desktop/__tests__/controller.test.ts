@@ -2107,12 +2107,15 @@ it('does not mistake a sibling retry for revocation after a failed start', async
   const firstFailure = expect(first).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
   const second = h.controller.request('phone', { op: 'control', lease, enabled: true });
   const third = h.controller.request('phone', { op: 'control', lease, enabled: true });
-  const thirdResult = expect(third).rejects.toThrow('DESKTOP_INPUT_BUSY');
   fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
   await firstFailure;
-  await thirdResult;
+  await Promise.resolve();
   finish();
-  await expect(second).resolves.toMatchObject({ controlling: true });
+  await expect(Promise.all([second, third])).resolves.toEqual([
+    expect.objectContaining({ controlling: true }),
+    expect.objectContaining({ controlling: true }),
+  ]);
+  expect(h.deps.startInput).toHaveBeenCalledTimes(2);
 });
 it('refuses a control start that waited through a revoke instead of switching control back on', async () => {
   const h = harness(),

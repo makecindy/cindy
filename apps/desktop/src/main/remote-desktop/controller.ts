@@ -750,10 +750,10 @@ export class RemoteDesktopController {
     source: 'relay' | 'media' = 'relay',
   ): Promise<void> {
     if (this.locking) throw new Error('DESKTOP_BUSY');
-    const inFlight = this.inputStarting;
-    if (inFlight) {
-      const queuedAt = performance.now();
-      const awaited = this.controlRevocation;
+    const queuedAt = performance.now();
+    const awaited = this.controlRevocation;
+    let inFlight = this.inputStarting;
+    while (inFlight) {
       await inFlight.catch(() => {});
       if (this.active !== active) throw new Error('DESKTOP_LEASE_EXPIRED');
       if (awaited !== this.controlRevocation)
@@ -767,9 +767,9 @@ export class RemoteDesktopController {
         this.deps.changed();
         return;
       }
-      if (this.inputStarting) throw new Error('DESKTOP_INPUT_BUSY');
       if (performance.now() - queuedAt >= this.controlWaitBudgetMs(source))
         throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+      inFlight = this.inputStarting;
     }
     if (!recovering) this.inputRecoveryUsed = false;
     this.setBackgroundViewing(active, false);
