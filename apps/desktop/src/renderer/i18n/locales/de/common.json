@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins für die Hauptunterhaltung",
+    "companionDelegationPayloadTitle": "Plugins für delegierte Aufgaben",
+    "companionDelegationPayloadDescription": "Ausgewählte Plugins dürfen Modellanfragen in Aufgaben lesen und optimieren, die dieser Freund delegiert.",
     "companionPayloadDescription": "Erlaube ausgewählten Plugins, den Inhalt der Modellanfragen in der Hauptunterhaltung dieses Freundes zu lesen und zu ändern, wenn auf diesem Computer eine unterstützte Modellverbindung verwendet wird.",
     "save": "Speichern",
     "promptUnsupported": "Dieser Pi-Ausführungsort unterstützt keine Systemanweisungsfragmente.",
