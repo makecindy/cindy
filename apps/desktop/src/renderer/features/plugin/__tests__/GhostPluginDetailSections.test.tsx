@@ -643,6 +643,7 @@ describe('Ghost plugin detail sections', () => {
   it.each([false, true])('shows where the Cindy identity goes only for this computer (remote=%s)', remote => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+      publishingSource: { kind: 'public-market', pluginId: 'p1' },
       manifest: { schemaVersion: 3, id: 'identity-demo', name: 'Identity Demo', version: '1', kind: 'chip', entry: 'main.js',
         tools: [], network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
           source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } };
@@ -650,6 +651,19 @@ describe('Ghost plugin detail sections', () => {
       onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
       onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
     expect(Boolean(screen.queryByText('settings.ghosts.perm.identityUseTitle'))).toBe(!remote);
+  });
+
+  it('does not show the Cindy identity block for a locally installed plugin', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+      namespace: 'local', namespaceState: 'confirmed', publishingSource: { kind: 'local', source: 'manual' },
+      manifest: { schemaVersion: 3, id: 'identity-demo', name: 'Identity Demo', version: '1', kind: 'chip', entry: 'main.js',
+        tools: [], network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
+          source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } };
+    render(<GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryByText('settings.ghosts.perm.identityUseTitle')).toBeNull();
   });
 
   it.each([

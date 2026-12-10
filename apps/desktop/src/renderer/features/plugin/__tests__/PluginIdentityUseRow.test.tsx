@@ -59,10 +59,14 @@ describe('pluginIdentityUse', () => {
     expect(pluginIdentityUse(manifest, 'organization', membershipKind)).toBeNull();
   });
 
-  it('states no authorization for local or custom plugins and signed-out users', () => {
-    expect(pluginIdentityUse(manifest, 'local', 'personal')?.authorization).toBeNull();
-    expect(pluginIdentityUse(manifest, 'custom', 'personal')?.authorization).toBeNull();
-    expect(pluginIdentityUse(manifest, 'public', null)?.authorization).toBeNull();
+  it.each(['local', 'custom', undefined] as const)('shows nothing for a %s plugin, which never receives a public identity', (origin) => {
+    for (const membershipKind of ['personal', null] as const) {
+      expect(pluginIdentityUse(manifest, origin, membershipKind)).toBeNull();
+    }
+  });
+
+  it('lists the hosts without stating an authorization for a signed-out user', () => {
+    expect(pluginIdentityUse(manifest, 'public', null)).toEqual({ hosts: ['a.x.test', 'b.x.test'], authorization: null });
   });
 });
 
@@ -82,6 +86,12 @@ describe('PluginIdentityUseRow', () => {
 
   it.each(['public', 'organization'] as const)('renders nothing under an enterprise identity (%s plugin)', (origin) => {
     auth.user = { membershipKind: 'org', orgName: 'Acme', orgSlug: 'acme' };
+    const view = render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin={origin} />);
+    expect(view.container.textContent).toBe('');
+  });
+
+  it.each(['local', 'custom'] as const)('renders nothing for a %s plugin under a personal identity', (origin) => {
+    auth.user = { membershipKind: 'personal' };
     const view = render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin={origin} />);
     expect(view.container.textContent).toBe('');
   });
