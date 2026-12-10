@@ -127,7 +127,10 @@ export async function readPrivacyConsentPermission(): Promise<'allowed' | 'denie
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'unknown';
-    return (parsed as Record<string, unknown>).consent === true ? 'allowed' : 'denied';
+    const consent = (parsed as Record<string, unknown>).consent;
+    if (consent === true) return 'allowed';
+    if (consent === false) return 'denied';
+    return 'unknown';
   } catch {
     return 'unknown';
   }
