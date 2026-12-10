@@ -587,19 +587,87 @@ test('a failed staging close keeps the actual store and both gates for retry', a
   assert.throws(() => hold.release(), /expired/);
 });
 
-test('a retired same-generation hold releases its slot for the next maintenance', async t => {
-  const f = await installation(t);
-  const desktop = createLibraryDrainEndpoint(f.deps, atGeneration);
-  const host = createLibraryDrainEndpoint(f.deps, atGeneration);
-  const operationHere = { ...operation, ids: [f.id] };
-  const first = holdBothLibrarySlots(operationHere, desktop, host);
-  await first.drain();
-  first.retire();
-  assert.equal((await desktop.library(f.id, { op: 'staging.list' })).ok, true);
-  const next = holdBothLibrarySlots(operationHere, desktop, host);
-  await next.drain();
-  next.release();
-});
+for (const resource of ['session','staging'] as const) {
+  for (const successor of [false,true]) {
+    test('retired hold blocks requests through strict close: ' + resource + (successor ? ' with successor' : ''), async t => {
+      const f = await installation(t);
+      const entered = deferred();
+      const resume = deferred();
+      let creates = 0;
+      let closes = 0;
+      class PausedVault extends LibraryVault {
+        override async invalidateStrict() {
+          const first = ++closes === 1;
+          if (first) { entered.resolve(); await resume.promise; }
+          await super.invalidateStrict();
+        }
+      }
+      const createVault = (deps: ConstructorParameters<typeof LibraryVault>[0]) => {
+        creates++;
+        return new PausedVault(deps);
+      };
+      class PausedStore extends LibraryStagingStore {
+        override async disposeStrict() {
+          const first = ++closes === 1;
+          if (first) { entered.resolve(); await resume.promise; }
+          await super.disposeStrict();
+        }
+      }
+      const desktop = createLibraryDrainEndpoint({ ...f.deps, ...(resource === 'session' ? { createVault } : {
+        createStagingStore: deps => { creates++; return new PausedStore(deps); },
+      }) },atGeneration);
+      const host = createLibraryDrainEndpoint(f.deps,atGeneration);
+      const op = { ...operation, ids: [f.id] };
+      const request = { op: resource === 'session' ? 'open' : 'staging.list' };
+      assert.ok((await desktop.library(f.id,request)).ok);
+      assert.equal(creates,1);
+      const originalClose = GhostLibrarySlot.prototype.closeForMaintenance;
+      const closesInFlight: Promise<void>[] = [];
+      const observeClose = t.mock.method(GhostLibrarySlot.prototype,'closeForMaintenance',function(
+        this: GhostLibrarySlot, ...args: Parameters<typeof originalClose>
+      ) {
+        const closing = originalClose.apply(this,args);
+        closesInFlight.push(closing);
+        return closing;
+      });
+      const abort = new AbortController();
+      const old = holdBothLibrarySlots(op,desktop,host);
+      const draining = old.drain(abort.signal);
+      let retry: Promise<unknown> | undefined;
+      let next: ReturnType<typeof holdBothLibrarySlots> | undefined;
+      try {
+        await Promise.race([entered.promise,draining.then(() => assert.fail('drain did not reach the paused close'))]);
+        abort.abort();
+        await assert.rejects(draining,{ name: 'AbortError' });
+        old.retire();
+        const result = await desktop.library(f.id,request);
+        assert.equal(!result.ok && result.errorCode,'LIBRARY_UNAVAILABLE');
+        await assert.rejects(desktop.importStream(f.id,{
+          path: 'blocked.bin',source: (async function* () { yield content; })(),assertCurrent: unused,
+        }),/held for maintenance/);
+        await assert.rejects(desktop.resolvePanelFilePath(f.id,'work.bin'),/held for maintenance/);
+        if (successor) {
+          next = holdBothLibrarySlots(op,desktop,host);
+          retry = next.drain();
+          void retry.catch(() => {});
+          await new Promise<void>(resolve => setImmediate(resolve));
+          assert.throws(() => next?.assertDrained(),/not completed/);
+          assert.equal(closes,1);
+        }
+      } finally {
+        resume.resolve();
+        await draining.catch(() => {});
+        await Promise.allSettled(closesInFlight);
+        if (next) { await retry; next.release(); }
+        observeClose.mock.restore();
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      assert.ok((await desktop.library(f.id,request)).ok);
+      assert.equal(creates,2);
+      assert.equal(closes,1);
+    });
+  }
+}
 
 test('a failed strict close of an active upload blocks both drain and writes until retry', async t => {
   const f = await routed(t);

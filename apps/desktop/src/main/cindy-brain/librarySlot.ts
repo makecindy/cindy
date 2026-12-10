@@ -248,6 +248,7 @@ export class GhostLibrarySlot {
     libraryIdentity: string;
   }>();
   private readonly stagingStores = new Map<string, LibraryStagingStore>();
+  private readonly pendingStrictDisposals = new Map<string, Set<(signal?: AbortSignal) => Promise<void>>>();
   private readonly stagingReleaseInflight = new Map<string, { count: number; drain: Promise<void> | null; resolveDrain: (() => void) | null }>();
   private readonly ghostExclusive = new Map<string, Promise<unknown>>();
 
@@ -303,7 +304,8 @@ export class GhostLibrarySlot {
     session?: GhostLibrarySession,
     checkedGhostTarget?: GhostLibraryPluginTarget | null,
   ): void {
-    if (!this.isRequestCurrent(ghostId, target, checkedGhostTarget) || (session && this.sessions.get(ghostId) !== session)) {
+    if (this.pendingStrictDisposals.has(ghostId) || !this.isRequestCurrent(ghostId, target, checkedGhostTarget) ||
+      (session && this.sessions.get(ghostId) !== session)) {
       throw new GhostLibraryRequestCancelled('Library 请求目标已变化,操作已取消');
     }
   }
@@ -855,6 +857,7 @@ export class GhostLibrarySlot {
 
   private getOrCreateStagingStore(ghostId: string, ownerScopeKey: string): LibraryStagingStore {
     this.deps.assertAdmitted?.(ghostId);
+    if (this.pendingStrictDisposals.has(ghostId)) throw new GhostLibraryRequestCancelled('Library 严格关闭尚未完成');
     const key = this.stagingStoreKey(ownerScopeKey, ghostId);
     const existing = this.stagingStores.get(key);
     if (existing) return existing;
@@ -1099,6 +1102,27 @@ export class GhostLibrarySlot {
     }
   }
 
+  private async disposeStrictly(id: string, dispose: (signal?: AbortSignal) => Promise<void>, signal?: AbortSignal) {
+    try {
+      await dispose(signal);
+    } catch (error) {
+      const retries = this.pendingStrictDisposals.get(id) ?? new Set();
+      retries.add(dispose);
+      this.pendingStrictDisposals.set(id,retries);
+      throw error;
+    }
+  }
+
+  private async retryStrictDisposals(id: string, signal?: AbortSignal) {
+    const pending = this.pendingStrictDisposals.get(id);
+    if (!pending?.size) return;
+    for (const retry of pending) {
+      await retry(signal);
+      pending.delete(retry);
+    }
+    this.pendingStrictDisposals.delete(id);
+  }
+
   private async closeSessionStrict(id: string, session: GhostLibrarySession, signal?: AbortSignal, assertCurrent?: () => void) {
     const assertSession = () => {
       assertCurrent?.();
@@ -1106,18 +1130,25 @@ export class GhostLibrarySlot {
     };
     assertSession();
     this.invalidateRoutedReadonly(session, true);
-    await session.sql.disposeStrict(signal);
-    await session.vault.invalidateStrict();
-    assertSession();
-    if (this.extraDirGrant?.ghostId === id) {
-      await this.syncAgentReadonlyExtraDir(id, null, this.extraDirGrant);
+    try {
+      await this.disposeStrictly(id,async closeSignal => {
+        await session.sql.disposeStrict(closeSignal);
+        await session.vault.invalidateStrict();
+      },signal);
       assertSession();
+      if (this.extraDirGrant?.ghostId === id) {
+        await this.syncAgentReadonlyExtraDir(id, null, this.extraDirGrant);
+        assertSession();
+      }
+    } finally {
+      if (this.sessions.get(id) === session) {
+        if (this.extraDirOpenerGhostId === id) this.extraDirOpenerGhostId = null;
+        for (const [stream, epoch] of this.writeEpochByStream) {
+          if (epoch.ghostId === id) this.writeEpochByStream.delete(stream);
+        }
+        this.sessions.delete(id);
+      }
     }
-    if (this.extraDirOpenerGhostId === id) this.extraDirOpenerGhostId = null;
-    for (const [stream, epoch] of this.writeEpochByStream) {
-      if (epoch.ghostId === id) this.writeEpochByStream.delete(stream);
-    }
-    this.sessions.delete(id);
   }
 
   async closeForMaintenance(id: string, signal?: AbortSignal, assertHeld?: () => void) {
@@ -1129,13 +1160,18 @@ export class GhostLibrarySlot {
     const stores = [...this.stagingStores].filter(([key]) => key.split('\0')[1] === id);
     await this.sessionTeardowns.get(id);
     assertCurrent();
+    await this.retryStrictDisposals(id,signal);
+    assertCurrent();
     const session = this.sessions.get(id);
     if (session) await this.closeSessionStrict(id, session, signal, assertCurrent);
     for (const [key, store] of stores) {
       assertCurrent();
-      await store.disposeStrict();
-      assertCurrent();
-      if (this.stagingStores.get(key) === store) this.stagingStores.delete(key);
+      try {
+        await this.disposeStrictly(id,() => store.disposeStrict(),signal);
+        assertCurrent();
+      } finally {
+        if (this.stagingStores.get(key) === store) this.stagingStores.delete(key);
+      }
     }
     assertCurrent();
     this.advanceRelocationGeneration(id);
