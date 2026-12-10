@@ -121,6 +121,10 @@ import { useScreenEdgePadding } from "@/components/screenEdgeInsets";
 import { goBackGuarded } from "@/utils/backGuard";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
 import {
+  recordRemoteDesktopMediaFallbackDiagnostic,
+  recordTurnConfigDiagnostic,
+} from "@/debug/structuredDiagnosticEvents";
+import {
   RTC_DIAGNOSTIC_REVISION,
   createRtcDiagnosticThrottle,
   rtcDiagnosticSummary,
@@ -870,12 +874,14 @@ export function RemoteDesktopSession({
           timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: "no-store",
         }),
-      (result) =>
+      (result) => {
         mobileDebugLog("info", "device-link", "remote desktop ICE config", {
           revision: RTC_DIAGNOSTIC_REVISION,
           attempt: attemptId.slice(0, 8),
           ...result,
-        }),
+        });
+        recordTurnConfigDiagnostic(result);
+      },
     );
   const icePrefetch = useRef<{
     at: number;
@@ -2404,6 +2410,7 @@ export function RemoteDesktopSession({
         break;
       case "fallback":
         if (!viewerMedia.fallback(message)) return;
+        recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
           appState: AppState.currentState,

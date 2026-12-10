@@ -57,6 +57,7 @@ import {
 } from '@/session/useSyncedComposerDraft';
 import {
   appendComposerNode,
+  applyRemoteSyncedDraftText,
   composerDocumentProjectedText,
   composerDocumentQuotes,
   textComposerDocument,
@@ -1445,6 +1446,340 @@ describe('useSyncedComposerDraft', () => {
 
     expect(await clearReadPromise).toBeUndefined();
     expect(readSyncedComposerDraftSync('mac-mini', 'sess-cold-race')).toBeUndefined();
+  });
+
+  it('skips onApplyRemoteText on matching hydrate after pending text flush and on reconnect', async () => {
+    const deviceId = 'phone-host';
+    const sessionKey = 'quote-hydrate-session';
+    const quote = { text: '原回复片段' };
+    let document = appendComposerNode(textComposerDocument(''), { type: 'quote', quote });
+    let hostDraft: { sessionKey: string; text: string; attachments: []; revision: number; updatedAt: number } | null = null;
+    const onApplyRemoteText = vi.fn((text: string) => {
+      document = applyRemoteSyncedDraftText(document, text);
+    });
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string };
+        if (mut.op === 'setText') {
+          hostDraft = {
+            sessionKey,
+            text: mut.text ?? '',
+            attachments: [],
+            revision: (hostDraft?.revision ?? 0) + 1,
+            updatedAt: 1000,
+          };
+          return { applied: true, revision: hostDraft.revision, draft: hostDraft };
+        }
+      }
+      return { sessionKey, revision: hostDraft?.revision ?? 0, draft: hostDraft };
+    });
+
+    const hook = mountHook({
+      deviceId,
+      sessionKey,
+      connected: false,
+      invoke: invoke as RemoteInvoke,
+      getCurrentText: () => composerDocumentProjectedText(document),
+      getCurrentAttachments: () => [],
+      onApplyRemoteText,
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => {
+        document = textComposerDocument('');
+      },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    const getCalls = () => invoke.mock.calls.filter(([, ch]) => ch === COMPOSER_DRAFT_GET_CHANNEL).length;
+
+    document = appendComposerNode(document, { type: 'text', text: '继续补充' });
+    hook.current.syncText(composerDocumentProjectedText(document));
+
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toBe(1);
+    expect(onApplyRemoteText).not.toHaveBeenCalled();
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+    expect(composerDocumentProjectedText(document)).toBe('继续补充');
+
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toBe(2);
+    expect(onApplyRemoteText).not.toHaveBeenCalled();
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+    expect(composerDocumentProjectedText(document)).toBe('继续补充');
+
+    hostDraft = {
+      sessionKey,
+      text: '桌面端改写',
+      attachments: [],
+      revision: 2,
+      updatedAt: 2000,
+    };
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toBe(3);
+    expect(onApplyRemoteText).toHaveBeenCalledTimes(1);
+    expect(onApplyRemoteText).toHaveBeenCalledWith('桌面端改写');
+    expect(document).toEqual(textComposerDocument('桌面端改写'));
+  });
+
+  it('keeps a quote-only draft across reconnects even when another session bumps host revision', async () => {
+    const deviceId = 'phone-host';
+    const sessionKey = 'quote-only-after-delete';
+    const quote = { text: '保留的引用' };
+    let document = appendComposerNode(textComposerDocument('临时输入'), { type: 'quote', quote });
+    let clearedCount = 0;
+    let hostRevision = 1;
+    let hostDraft: { sessionKey: string; text: string; attachments: []; revision: number; updatedAt: number } | null = {
+      sessionKey,
+      text: '临时输入',
+      attachments: [],
+      revision: 1,
+      updatedAt: 1000,
+    };
+    let hostClearedAt: number | undefined;
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string };
+        if (mut.op === 'setText' && !(mut.text ?? '').trim()) {
+          if (!hostDraft) {
+            return { applied: false, draft: null, revision: hostRevision, ...(hostClearedAt !== undefined ? { clearedAt: hostClearedAt } : {}) };
+          }
+          hostRevision += 1;
+          hostDraft = null;
+          hostClearedAt = 2000;
+          return { applied: true, draft: null, revision: hostRevision, clearedAt: hostClearedAt };
+        }
+      }
+      return {
+        sessionKey,
+        draft: hostDraft,
+        revision: hostRevision,
+        ...(hostClearedAt !== undefined ? { clearedAt: hostClearedAt } : {}),
+      };
+    });
+
+    const hook = mountHook({
+      deviceId,
+      sessionKey,
+      connected: true,
+      invoke: invoke as RemoteInvoke,
+      getCurrentText: () => composerDocumentProjectedText(document),
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (text) => {
+        document = applyRemoteSyncedDraftText(document, text);
+      },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => {
+        clearedCount += 1;
+        document = textComposerDocument('');
+      },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    const getCalls = () => invoke.mock.calls.filter(([, ch]) => ch === COMPOSER_DRAFT_GET_CHANNEL).length;
+    expect(getCalls()).toBe(1);
+
+    document = appendComposerNode(textComposerDocument(''), { type: 'quote', quote });
+    hook.current.syncText('');
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toBe(2);
+    expect(clearedCount).toBe(0);
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+
+    hostRevision = 5;
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toBe(3);
+    expect(clearedCount).toBe(0);
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+
+    hostRevision = 6;
+    hostClearedAt = 3000;
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toBe(4);
+    expect(clearedCount).toBe(1);
+    expect(composerDocumentQuotes(document)).toEqual([]);
+  });
+
+  it('keeps inline quotes when whitespace-only text trims to an empty host draft on echo and reconnect', async () => {
+    const deviceId = 'phone-host';
+    const sessionKey = 'quote-whitespace-echo';
+    const quote = { text: '空格旁边的引用' };
+    let document = appendComposerNode(textComposerDocument('先打字'), { type: 'quote', quote });
+    let clearedCount = 0;
+    let hostRevision = 1;
+    let hostDraft: { sessionKey: string; text: string; attachments: []; revision: number; updatedAt: number } | null = {
+      sessionKey,
+      text: '先打字',
+      attachments: [],
+      revision: 1,
+      updatedAt: 1000,
+    };
+    let hostClearedAt: number | undefined;
+    const onApplyRemoteText = vi.fn((text: string) => {
+      document = applyRemoteSyncedDraftText(document, text);
+    });
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string };
+        if (mut.op === 'setText' && !(mut.text ?? '').trim()) {
+          hostRevision += 1;
+          hostDraft = null;
+          hostClearedAt = 2000;
+          return { applied: true, draft: null, revision: hostRevision, clearedAt: hostClearedAt };
+        }
+      }
+      return {
+        sessionKey,
+        draft: hostDraft,
+        revision: hostRevision,
+        ...(hostClearedAt !== undefined ? { clearedAt: hostClearedAt } : {}),
+      };
+    });
+
+    const hook = mountHook({
+      deviceId,
+      sessionKey,
+      connected: true,
+      invoke: invoke as RemoteInvoke,
+      getCurrentText: () => composerDocumentProjectedText(document),
+      getCurrentAttachments: () => [],
+      onApplyRemoteText,
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => {
+        clearedCount += 1;
+        document = textComposerDocument('');
+      },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    document = appendComposerNode(
+      appendComposerNode(textComposerDocument(''), { type: 'quote', quote }),
+      { type: 'text', text: ' ' },
+    );
+    hook.current.syncText(composerDocumentProjectedText(document));
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+
+    act(() => {
+      emitPush(deviceId, {
+        sessionKey,
+        op: 'setText',
+        draft: null,
+        revision: hostRevision,
+        updatedAt: 2000,
+        clearedAt: 2000,
+      });
+    });
+
+    expect(onApplyRemoteText).not.toHaveBeenCalled();
+    expect(clearedCount).toBe(0);
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+    expect(composerDocumentProjectedText(document)).toBe(' ');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+
+    const getCalls = () => invoke.mock.calls.filter(([, ch]) => ch === COMPOSER_DRAFT_GET_CHANNEL).length;
+    expect(getCalls()).toBe(1);
+
+    hostRevision = 5;
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getCalls()).toBe(2);
+    expect(clearedCount).toBe(0);
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+    expect(composerDocumentProjectedText(document)).toBe(' ');
+  });
+
+  it('clears dirtyText when an empty setText is rejected by an already-empty host without losing newer typing', async () => {
+    const deviceId = 'phone-host';
+    const sessionKey = 'empty-noop-settext';
+    let text = '';
+    const sentTexts: string[] = [];
+    let resolveFirst!: (value: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey, draft: null, revision: 1, clearedAt: 1000 };
+      }
+      const mut = args[0] as { op: string; text?: string };
+      sentTexts.push(mut.text ?? '');
+      if (sentTexts.length === 1) {
+        return { applied: false, draft: null, revision: 1, clearedAt: 1000 };
+      }
+      if (sentTexts.length === 2) {
+        return await new Promise((resolve) => { resolveFirst = resolve; });
+      }
+      return {
+        applied: true,
+        revision: 2,
+        draft: { sessionKey, text: mut.text ?? '', attachments: [], revision: 2, updatedAt: 3000 },
+      };
+    });
+
+    const hook = mountHook({
+      deviceId,
+      sessionKey,
+      connected: true,
+      invoke: invoke as RemoteInvoke,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => { text = ''; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    hook.current.syncText('');
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(sentTexts).toEqual(['']);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sentTexts).toEqual(['']);
+
+    hook.current.syncText('');
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(sentTexts).toEqual(['', '']);
+
+    text = '新输入';
+    hook.current.syncText(text);
+    await act(async () => {
+      resolveFirst({ applied: false, draft: null, revision: 1, clearedAt: 1000 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sentTexts).toEqual(['', '', '新输入']);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.text).toBe('新输入');
   });
 
   it('retires a tombstone-rejected offline draft instead of resurrecting it on reconnect, and ignores duplicate clear pushes', async () => {

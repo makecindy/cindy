@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主對話插件",
+    "companionDelegationPayloadTitle": "委派任務插件",
+    "companionDelegationPayloadDescription": "允許選取的插件讀取並最佳化此夥伴委派的任務所傳送的模型請求。",
     "companionPayloadDescription": "使用本機支援的模型連線時，允許所選插件讀取並改寫此夥伴主對話的模型請求正文。",
     "save": "儲存",
     "promptUnsupported": "目前 Pi 執行位置不支援系統提示詞片段。",
@@ -26973,6 +26975,7 @@
       "invalidKey": "金鑰失效",
       "temporarilyUnavailable": "暫時無法使用",
       "billingRecovery": "餘額不足，測試連線成功後恢復",
+      "quotaResetOn": "配額用完，{{time}} 重設",
       "quotaResetTime": "配額用完，{{time}} 重設",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
       "sources": "可以用的來源",
@@ -27061,7 +27064,9 @@
         "paygNote": "按量計費，沒有訂閱餘額",
         "unreadable": "讀不到餘額",
         "off": "沒在用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的選擇",
       "recentEmpty": "還沒有任務用過路由。",
