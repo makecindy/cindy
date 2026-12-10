@@ -49,7 +49,7 @@ export interface SessionPathProber {
     env: Pick<ClassifyEnv, 'platform' | 'homeDir'>,
   ) => Promise<SessionPathProbeResult>;
   getStuckKernelProbeCounts: () => { unc: number; total: number };
-  getActiveKernelProbeCounts: () => { unc: number; risky: number };
+  getActiveKernelProbeCounts: () => { unc: number; total: number };
   reset: () => void;
 }
 
@@ -209,7 +209,7 @@ export function createSessionPathProber(options: SessionPathProberOptions = {}):
   const bucketCooldownMs = options.bucketCooldownMs ?? DEFAULT_BUCKET_COOLDOWN_MS;
   const maxConcurrentLocal = Math.max(1, options.maxConcurrentLocal ?? DEFAULT_MAX_CONCURRENT_LOCAL);
   const maxActiveUncKernelProbes = Math.max(1, options.maxStuckUncKernelProbes ?? DEFAULT_MAX_STUCK_UNC_KERNEL_PROBES);
-  const maxActiveRiskyKernelProbes = Math.max(
+  const maxActiveTotalKernelProbes = Math.max(
     maxActiveUncKernelProbes,
     options.maxStuckTotalKernelProbes ?? DEFAULT_MAX_STUCK_TOTAL_KERNEL_PROBES,
   );
@@ -223,7 +223,7 @@ export function createSessionPathProber(options: SessionPathProberOptions = {}):
   const activeBucketTurns = new Set<string>();
   const slotWaiters: Array<() => void> = [];
   let inFlightUncKernelProbes = 0;
-  let inFlightRiskyKernelProbes = 0;
+  let inFlightTotalKernelProbes = 0;
   let stuckUncKernelProbes = 0;
   let stuckTotalKernelProbes = 0;
 
@@ -272,19 +272,20 @@ export function createSessionPathProber(options: SessionPathProberOptions = {}):
     }
   };
 
-  const acquireRiskySlot = async (bucket: ProbeBucket): Promise<'acquired' | 'tripped' | 'saturated'> => {
+  const acquireKernelSlot = async (bucket: ProbeBucket): Promise<'acquired' | 'tripped' | 'saturated'> => {
+    const risky = isRiskyBucket(bucket);
     while (true) {
       if (isBucketTripped(bucket, Date.now())) return 'tripped';
       if (bucket.kind === 'unc' && stuckUncKernelProbes >= maxActiveUncKernelProbes) return 'saturated';
-      if (stuckTotalKernelProbes >= maxActiveRiskyKernelProbes) return 'saturated';
+      if (stuckTotalKernelProbes >= maxActiveTotalKernelProbes) return 'saturated';
 
-      const bucketFree = !activeBucketTurns.has(bucket.key);
-      const globalFree = inFlightRiskyKernelProbes < maxActiveRiskyKernelProbes;
+      const bucketFree = !risky || !activeBucketTurns.has(bucket.key);
+      const globalFree = inFlightTotalKernelProbes < maxActiveTotalKernelProbes;
       const uncFree = bucket.kind !== 'unc' || inFlightUncKernelProbes < maxActiveUncKernelProbes;
 
       if (bucketFree && globalFree && uncFree) {
-        activeBucketTurns.add(bucket.key);
-        inFlightRiskyKernelProbes += 1;
+        if (risky) activeBucketTurns.add(bucket.key);
+        inFlightTotalKernelProbes += 1;
         if (bucket.kind === 'unc') inFlightUncKernelProbes += 1;
         return 'acquired';
       }
@@ -300,11 +301,9 @@ export function createSessionPathProber(options: SessionPathProberOptions = {}):
     operation: () => Promise<T>,
   ): Promise<BoundedProbeOutcome<T>> => {
     const risky = isRiskyBucket(bucket);
-    if (risky) {
-      const reservation = await acquireRiskySlot(bucket);
-      if (reservation !== 'acquired') {
-        return { ok: false, reason: reservation };
-      }
+    const reservation = await acquireKernelSlot(bucket);
+    if (reservation !== 'acquired') {
+      return { ok: false, reason: reservation };
     }
 
     const timeoutMs = bucket.kind === 'unc' ? uncTimeoutMs : localTimeoutMs;
@@ -317,8 +316,7 @@ export function createSessionPathProber(options: SessionPathProberOptions = {}):
     };
 
     const releaseKernelReservation = () => {
-      if (!risky) return;
-      inFlightRiskyKernelProbes = Math.max(0, inFlightRiskyKernelProbes - 1);
+      inFlightTotalKernelProbes = Math.max(0, inFlightTotalKernelProbes - 1);
       if (bucket.kind === 'unc') {
         inFlightUncKernelProbes = Math.max(0, inFlightUncKernelProbes - 1);
       }
@@ -515,13 +513,13 @@ export function createSessionPathProber(options: SessionPathProberOptions = {}):
   return {
     probeCwds,
     getStuckKernelProbeCounts: () => ({ unc: stuckUncKernelProbes, total: stuckTotalKernelProbes }),
-    getActiveKernelProbeCounts: () => ({ unc: inFlightUncKernelProbes, risky: inFlightRiskyKernelProbes }),
+    getActiveKernelProbeCounts: () => ({ unc: inFlightUncKernelProbes, total: inFlightTotalKernelProbes }),
     reset: () => {
       trippedBuckets.clear();
       consecutiveTimeouts.clear();
       activeBucketTurns.clear();
       inFlightUncKernelProbes = 0;
-      inFlightRiskyKernelProbes = 0;
+      inFlightTotalKernelProbes = 0;
       stuckUncKernelProbes = 0;
       stuckTotalKernelProbes = 0;
       wakeSlotWaiters();
@@ -546,6 +544,7 @@ export async function resolveScannedSessionPaths(params: {
   const { settled, existing, env, prober } = params;
   const importedKeys = new Set(existing.imported);
   const nativeKeys = new Set<string>();
+  const wrappers: SourceSession[] = [];
   for (const { result, error } of settled) {
     if (error || !result) continue;
     for (const s of result.sessions) {
@@ -554,6 +553,7 @@ export async function resolveScannedSessionPaths(params: {
         nativeKeys.add(key);
         continue;
       }
+      wrappers.push(s);
       if (existing.imported.has(key)) {
         importedKeys.add(s.underlyingNativeKey);
       }
@@ -564,17 +564,31 @@ export async function resolveScannedSessionPaths(params: {
   for (const { result, error } of settled) {
     if (error || !result) continue;
     for (const s of result.sessions) {
+      if (s.underlyingNativeKey) continue;
       if (!s.cwd || s.dialogue === true) continue;
       const key = `${s.source}:${s.sourceSessionId}`;
       if (importedKeys.has(key)) continue;
-      if (s.underlyingNativeKey) {
-        if (importedKeys.has(s.underlyingNativeKey)) continue;
-        if (nativeKeys.has(s.underlyingNativeKey)) continue;
-        if (s.unsupportedVersion === 'metadata-only') continue;
-      }
       if (isCodexDatedChatDir(s.cwd, env)) continue;
       candidateCwds.push(s.cwd);
     }
+  }
+
+  const fallbackWrappers = new Map<string, SourceSession>();
+  for (const s of wrappers) {
+    const key = `${s.source}:${s.sourceSessionId}`;
+    const nativeKey = s.underlyingNativeKey!;
+    if (importedKeys.has(key) || importedKeys.has(nativeKey)) continue;
+    if (nativeKeys.has(nativeKey)) continue;
+    if (s.unsupportedVersion === 'metadata-only') continue;
+    const previous = fallbackWrappers.get(nativeKey);
+    if (!previous || (previous.unsupportedVersion && !s.unsupportedVersion)) {
+      fallbackWrappers.set(nativeKey, s);
+    }
+  }
+  for (const s of fallbackWrappers.values()) {
+    if (!s.cwd || s.dialogue === true) continue;
+    if (isCodexDatedChatDir(s.cwd, env)) continue;
+    candidateCwds.push(s.cwd);
   }
 
   const { existsByKey, worktreeByKey, stats } = await prober.probeCwds(candidateCwds, env);

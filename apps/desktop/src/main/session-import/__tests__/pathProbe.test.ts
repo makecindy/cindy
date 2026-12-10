@@ -406,14 +406,14 @@ describe('session-import async path probing', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(zStarted).toBe(1);
     expect(maxRiskyInFlight).toBe(1);
-    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, risky: 1 });
+    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, total: 1 });
     expect(statCalls).toContain('C:\\Users\\alice\\app\\.git');
     expect(statCalls).toContain('F:\\fast-app\\.git');
 
     await vi.advanceTimersByTimeAsync(500);
     expect(zStarted).toBe(2);
     expect(maxRiskyInFlight).toBe(2);
-    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, risky: 2 });
+    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, total: 2 });
 
     await vi.advanceTimersByTimeAsync(500);
     const winResult = await winPromise;
@@ -428,7 +428,7 @@ describe('session-import async path probing', () => {
     zGates[0]!.resolve('missing');
     zGates[1]!.resolve('missing');
     await vi.advanceTimersByTimeAsync(0);
-    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, risky: 0 });
+    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, total: 0 });
     expect(winProber.getStuckKernelProbeCounts()).toEqual({ unc: 0, total: 0 });
 
     const mountGate = deferred<PathStatOutcome>();
@@ -466,7 +466,64 @@ describe('session-import async path probing', () => {
     expect(macResult.existsByKey.get('/Users/alice/app')).toBe(true);
     mountGate.resolve('missing');
     await vi.advanceTimersByTimeAsync(0);
-    expect(macProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, risky: 0 });
+    expect(macProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, total: 0 });
+  });
+
+  it('caps raw I/O concurrency even for paths classified as local such as hung Linux mounts under home', async () => {
+    vi.useFakeTimers();
+    const gates = [deferred<PathStatOutcome>(), deferred<PathStatOutcome>()];
+    let started = 0;
+    let currentInFlight = 0;
+    let maxInFlight = 0;
+    const linuxProber = createSessionPathProber({
+      io: {
+        statKind: async () => {
+          const idx = started;
+          started += 1;
+          currentInFlight += 1;
+          maxInFlight = Math.max(maxInFlight, currentInFlight);
+          try {
+            return await (gates[idx]?.promise ?? Promise.resolve('missing'));
+          } finally {
+            currentInFlight -= 1;
+          }
+        },
+        readFile: async () => null,
+      },
+      localTimeoutMs: 500,
+    });
+    const linuxEnv = { platform: 'linux' as const, homeDir: '/home/alice' };
+    const hungPaths = [
+      '/home/alice/work/nfs-1',
+      '/home/alice/work/nfs-2',
+      '/home/alice/work/nfs-3',
+      '/home/alice/work/nfs-4',
+      '/home/alice/work/nfs-5',
+      '/home/alice/work/nfs-6',
+    ];
+
+    const firstPromise = linuxProber.probeCwds(hungPaths, linuxEnv);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toBe(2);
+    expect(maxInFlight).toBe(2);
+    expect(linuxProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, total: 2 });
+
+    await vi.advanceTimersByTimeAsync(500);
+    const firstResult = await firstPromise;
+    expect(started).toBe(2);
+    expect(maxInFlight).toBe(2);
+    expect(firstResult.stats).toEqual({ probed: 2, timedOut: 2, unreachable: 0, skipped: 4 });
+    expect(linuxProber.getStuckKernelProbeCounts()).toEqual({ unc: 0, total: 2 });
+
+    const refreshResult = await linuxProber.probeCwds(['/home/alice/work/nfs-7'], linuxEnv);
+    expect(started).toBe(2);
+    expect(refreshResult.stats).toEqual({ probed: 0, timedOut: 0, unreachable: 0, skipped: 1 });
+
+    gates[0]!.resolve('missing');
+    gates[1]!.resolve('missing');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(linuxProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, total: 0 });
+    expect(linuxProber.getStuckKernelProbeCounts()).toEqual({ unc: 0, total: 0 });
   });
 
   it('preserves path case on macOS so case-sensitive APFS volumes do not share existence results', async () => {
@@ -554,6 +611,67 @@ describe('session-import async path probing', () => {
     const resolved = await resolveScannedSessionPaths({ settled, existing, env: baseEnv, prober });
     expect(statCalls).toEqual([]);
     expect(resolved.stats).toEqual({ probed: 0, timedOut: 0, unreachable: 0, skipped: 0 });
+  });
+
+  it('deduplicates competing fallback wrappers identically to mergeScannedSessions before probing', async () => {
+    const statCalls: string[] = [];
+    const prober = createSessionPathProber({
+      io: {
+        statKind: async (p) => {
+          statCalls.push(p);
+          if (p === 'F:\\projects\\kept-first' || p === 'F:\\projects\\kept-first\\.git') return 'directory';
+          if (p === 'F:\\projects\\preferred-supported' || p === 'F:\\projects\\preferred-supported\\.git') return 'directory';
+          return 'missing';
+        },
+        readFile: async () => null,
+      },
+    });
+    const baseEnv = makeWinEnv();
+    const sessions: SourceSession[] = [
+      makeSession({
+        source: 't3',
+        sourceSessionId: 't3-keep',
+        cwd: 'F:\\projects\\kept-first',
+        underlyingNativeKey: 'claude:missing-1',
+      }),
+      makeSession({
+        source: 'paseo',
+        sourceSessionId: 'paseo-discarded',
+        cwd: '\\\\192.0.2.10\\share\\discarded-second',
+        underlyingNativeKey: 'claude:missing-1',
+      }),
+      makeSession({
+        source: 't3',
+        sourceSessionId: 't3-unsupported-discarded',
+        cwd: '\\\\192.0.2.10\\share\\discarded-unsupported',
+        underlyingNativeKey: 'claude:missing-2',
+        unsupportedVersion: 'v99',
+      }),
+      makeSession({
+        source: 'paseo',
+        sourceSessionId: 'paseo-supported-wins',
+        cwd: 'F:\\projects\\preferred-supported',
+        underlyingNativeKey: 'claude:missing-2',
+      }),
+    ];
+    const settled = [{ adapter: { id: 't3' as const, label: 'T3 Code' }, result: { sessions, internalCount: 0 }, error: null }];
+    const existing = { imported: new Set<string>(), nativeDeleted: new Set<string>() };
+
+    const resolved = await resolveScannedSessionPaths({ settled, existing, env: baseEnv, prober });
+    expect(statCalls.some((p) => p.includes('192.0.2.10'))).toBe(false);
+    expect(statCalls).toContain('F:\\projects\\kept-first');
+    expect(statCalls).toContain('F:\\projects\\preferred-supported');
+
+    const merged = mergeScannedSessions({
+      settled,
+      existing,
+      env: resolved.env,
+      resolveWorktree: resolved.resolveWorktree,
+    });
+    const byId = new Map(merged.result.candidates.map((c) => [c.id, c]));
+    expect([...byId.keys()].sort()).toEqual(['paseo-supported-wins', 't3-keep']);
+    expect(byId.get('t3-keep')?.missingDir).toBe(false);
+    expect(byId.get('paseo-supported-wins')?.missingDir).toBe(false);
   });
 
   it('resolves real temporary git repositories and linked worktrees asynchronously', async () => {
