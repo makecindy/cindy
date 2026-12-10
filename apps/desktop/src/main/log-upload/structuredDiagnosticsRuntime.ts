@@ -188,7 +188,7 @@ function registerIpc(options: DesktopStructuredDiagnosticsOptions): void {
 }
 
 function notifyNetworkOnline(options: DesktopStructuredDiagnosticsOptions): void {
-  if (service && !service.notifyOnline()) return;
+  service?.notifyOnline();
   try {
     options.onNetworkOnline();
   } catch (err) {

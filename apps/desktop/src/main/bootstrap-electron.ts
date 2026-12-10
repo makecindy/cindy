@@ -7223,7 +7223,7 @@ const registerIpcHandlers = () => {
       syncHostMirrorOwner?.(state);
       markAuthMilestone(state);
       if (!pendingCompletion) noteStructuredDiagnosticsAuthSettled();
-      void (pendingCompletion as Promise<authManager.AuthState> | null)?.then((completed) => { syncHostMirrorOwner?.(completed); markAuthMilestone(completed); noteStructuredDiagnosticsAuthSettled(); }, () => undefined);
+      void (pendingCompletion as Promise<authManager.AuthState> | null)?.then((completed) => { syncHostMirrorOwner?.(completed); markAuthMilestone(completed); }, () => undefined).finally(() => noteStructuredDiagnosticsAuthSettled());
       authManager.requestStableOwnerPostCommit('auth-initialize');
       if (!app.isPackaged || isCindyVersionLaunchPending()) {
         recordDesktopDevAuthStartupResult(state, pendingCompletion, () =>
@@ -7237,6 +7237,7 @@ const registerIpcHandlers = () => {
       }
       return state;
     } catch (err) {
+      noteStructuredDiagnosticsAuthSettled();
       if (!app.isPackaged) {
         markDesktopDevStartupFailed(
           'AUTH_INIT_FAILED',

@@ -580,9 +580,15 @@ export function initLogUploadService(): void {
       log.error('clear log-upload override failed', err);
       return throwIpcError('INTERNAL', 'failed to reset log upload settings');
     }
-    if (!isCrashAutoUploadEnabled()) {
-      clearCrashBackfillRetry();
-      ensureMarkerStore().clearAll();
+    try {
+      if (!isCrashAutoUploadEnabled()) {
+        clearCrashBackfillRetry();
+        ensureMarkerStore().clearAll();
+      }
+    } catch (err) {
+      log.warn('reset log upload settings could not resolve the channel default', err);
+      refreshStructuredDiagnosticsPolicy();
+      return throwIpcError('INTERNAL', 'failed to read log upload settings');
     }
     refreshStructuredDiagnosticsPolicy();
     const payload = await logUploadSettingsPayload();
