@@ -199,6 +199,26 @@ describe('overloadFailureNotice', () => {
 });
 
 describe('terminalErrorText', () => {
+  it.each([
+    ['zh-CN', '消息未发送。请减少本次发送的图片数量，或缩小图片后重试。'],
+    ['en', 'Your message was not sent. Send fewer images at once or reduce their size and try again.'],
+  ] as const)('localizes the explicit ACP image budget rejection in %s', (locale, expected) => {
+    setMainLocale(locale);
+    expect(terminalErrorText({ reason: 'provider-rejected-before-dispatch', message: 'acp-image-prompt-too-large' }))
+      .toBe(expected);
+  });
+
+  it.each([
+    { reason: 'provider-rejected-before-dispatch', message: 'provider-rejected-before-dispatch' },
+    { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' },
+    { reason: 'acp-agent-exited', message: 'acp-image-prompt-too-large' },
+    { reason: 'provider-rejected-before-dispatch', message: 'acp-image-prompt-too-large: other failure' },
+    { message: 'acp-image-prompt-too-large' },
+    { reason: 'peer-exited', message: 'exit 143' },
+  ])('preserves other failures without claiming an image budget rejection: %j', data => {
+    expect(terminalErrorText(data)).toBe(data.message);
+  });
+
   it('maps output-limit for user turns, scheduler relay and hook failures', () => {
     expect(terminalErrorText({ reason: 'output-limit', message: 'Pi reached the model output limit.' }))
       .toBe('模型已达到输出长度上限，本轮回复可能不完整。可以发送新消息继续；若反复触发，请降低推理强度或先压缩对话记录。');
@@ -471,11 +491,11 @@ describe('控制文案跟随界面语言', () => {
       { surface: 'official', providerLabel: 'OpenAI', taskLabel: 'Fix login (12345678)' },
     );
     expect(text.split('\n')).toEqual([
-      '⚠️ Provider limit reached: “OpenAI” has reached the spending cap set by the workspace owner, so this task can\'t continue for now.',
+      '⚠️ Provider limit reached: “OpenAI” has reached the spending cap set by the workspace owner, so this session can\'t continue for now.',
       'Source: official bot',
-      'Task: Fix login (12345678)',
+      'Session: Fix login (12345678)',
       'Ask a workspace admin to adjust the spending cap, or switch to another provider.',
-      'Open this task in Cindy, switch the provider or model, then come back and resend this message.',
+      'Open this session in Cindy, switch the provider or model, then come back and resend this message.',
     ]);
     expect(text.startsWith(quotaFailureNoticePrefix())).toBe(true);
   });
@@ -514,6 +534,17 @@ describe('subscriptionAccountErrorNotice (#16251)', () => {
 
     expect(terminalErrorText({ message: err.message }, { surface: 'personal' })).toBe(localized);
     expect(terminalErrorText({ message: err.message })).toBe(err.message);
+  });
+
+  it('localizes paused provider-group member error to computer-group guidance without exposing raw code', () => {
+    const err = new Error(
+      '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available',
+    );
+    const localized = subscriptionAccountErrorNotice(err);
+    expect(localized).toContain('电脑组');
+    expect(localized).toContain('暂停分配');
+    expect(localized).not.toContain('订阅账号');
+    expect(localized).not.toContain('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
   });
 
   it('returns null for ordinary internal errors', () => {
@@ -565,7 +596,7 @@ describe('远端电脑与设备互联终态错误本地化', () => {
       taskLabel: 'Cindy (285484a6)',
     });
     expect(enText).toContain('“Cindy’s Mac mini”');
-    expect(enText).toContain('send /new to start a new task');
+    expect(enText).toContain('send /new to start a new session');
     expect(enText).not.toContain('REMOTE_AGENT_OFFLINE');
   });
 

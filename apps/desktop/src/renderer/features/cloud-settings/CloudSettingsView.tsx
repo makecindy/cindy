@@ -588,7 +588,7 @@ export function CloudSettingsPanel({
         aria-label={t('cloudSettings.title')}
         data-testid="cloud-settings"
       >
-        <div className="flex h-full min-h-0 w-full justify-start pb-5">
+        <div className="flex h-full min-h-0 w-full justify-start pb-5 max-sm:flex-col">
           <SettingsSidebar
             title={t('settings.title')}
             width={outlet?.sidebarWidth}
@@ -822,7 +822,6 @@ export function CloudSettingsPanel({
                         refresh={epoch}
                         pageFailed={!!failure}
                         deviceId={deviceId}
-                        management={visibility.providerManagement}
                       />
                     ) : (
                       (() => {
@@ -943,7 +942,6 @@ function DeviceLinkSettingsView({
   plugins?: CloudPluginPage;
 }) {
   const navigate = useNavigate();
-  const location = useLocation();
   const [params] = useSearchParams();
   const visibility = CLOUD_SETTINGS_VISIBILITY;
   const { dataOwnerId } = useAuth();
@@ -969,7 +967,7 @@ function DeviceLinkSettingsView({
   const name = device
     ? deviceDisplayName(device.deviceId, device.name, devices ?? [])
     : selected;
-  const returnTo: unknown = location.state?.returnTo;
+  const returnTo = useOpenedReturnTo(selected);
   const back = () =>
     navigate(
       typeof returnTo === 'string' &&
@@ -1016,6 +1014,15 @@ function DeviceLinkSettingsView({
   );
 }
 
+function useOpenedReturnTo(deviceId: string | null): unknown {
+  const location = useLocation();
+  const stateReturnTo: unknown = location.state?.returnTo;
+  const [opened, setOpened] = useState({ deviceId, returnTo: stateReturnTo });
+  if (opened.deviceId !== deviceId || (stateReturnTo !== undefined && stateReturnTo !== opened.returnTo))
+    setOpened({ deviceId, returnTo: stateReturnTo });
+  return stateReturnTo ?? (opened.deviceId === deviceId ? opened.returnTo : undefined);
+}
+
 function PluginPageGate({ active, children }: { active: boolean; children: ReactNode }) {
   const [opened, setOpened] = useState(active);
   useEffect(() => {
@@ -1027,7 +1034,6 @@ function PluginPageGate({ active, children }: { active: boolean; children: React
 function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPluginPage }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
   const [params] = useSearchParams();
   const visibility = CLOUD_SETTINGS_VISIBILITY;
   const { dataOwnerId } = useAuth();
@@ -1094,7 +1100,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
       !upgrading
     : !!device?.online;
   const connecting = !!own?.instance && availability?.scope !== scope;
-  const returnTo: unknown = location.state?.returnTo;
+  const returnTo = useOpenedReturnTo(selected);
   const back = () =>
     navigate(
       typeof returnTo === 'string' &&

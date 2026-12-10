@@ -23,12 +23,14 @@ export function createPluginUiPromptPreferences(filePath: () => string) {
   const deferred = new Set<string>();
   const key = (id: string, version: string) => JSON.stringify([filePath(), id, version]);
   const isDeferred = (id: string, version: string) => deferred.has(key(id, version));
+  const readDeclined = () => {
+    store.invalidateIfChanged();
+    return store.read();
+  };
   return {
     isDeferred,
-    isDeclined(id: string, version: string): boolean {
-      store.invalidateIfChanged();
-      return store.read()[id] === version;
-    },
+    isDeclined: (id: string, version: string) => readDeclined()[id] === version,
+    readDeclined,
     defer(id: string, version: string): void {
       deferred.add(key(id, version));
     },
@@ -44,6 +46,7 @@ export function createPluginUiPromptPreferences(filePath: () => string) {
 const preferences = createPluginUiPromptPreferences(() => ownerScopedUserDataPath('plugin-ui-prompts.json'));
 export const {
   isDeclined: pluginUiPromptDeclined,
+  readDeclined: readDeclinedPluginUiPrompts,
   defer: deferPluginUiPrompt,
   decline: declinePluginUiPrompt,
   filterDeferred: filterDeferredPluginUiPrompts,

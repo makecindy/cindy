@@ -2,58 +2,39 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 
-import {
-  clearSnapshotRef,
-  getRestorableAutoStashSha,
-  getRestorableSnapshotSha,
-  markSnapshotConsumed,
-} from './dirty';
+import { getRestorableAutoStashSha, getRestorableSnapshotSha } from './dirty';
 import { readAttachedWorktreeBranch } from './attachedBranch';
-import { gitExec, GitExecError } from './gitExec';
-import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
-import {
-  buildMultiboxGitEnv,
-  buildMultiboxRestoreArgs,
-  deferCarriedMultiboxConfig,
-  logMultiboxAddResult,
-  parseMultiboxAddResult,
-  shouldUseMultibox,
-} from './multibox';
-import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
-import { applyWorktreeIncludeFile } from './includePatternsEngine';
+import { gitExec } from './gitExec';
 import { pathKey } from './liveSessionRefs';
 import {
   getWorktreeRestoreMutation,
   getWorktreeRestoreMutationVersion,
   withWorktreeRestoreMutation,
 } from './restoreLock';
-import { copyClaudeSiviDirs } from './WorktreeManager';
-import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
-import { restoreRecordedWorktree } from './restoreRecovery';
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
-import { readRecycleRecord } from './recycleJournal';
+import { restoreRecordedWorktreeOutcome } from './restoreRecovery';
+import { InvalidRecycleRecordError, readRecycleRecord, recycleJournalRoot, type WorktreeRecycleRecord } from './recycleJournal';
+import { isPendingExplicitHibernationRecord } from './recycleRecordCore';
 import {
-  findPendingSnapshot,
   getWorktreeRestorePlan,
   localBranchRef,
   originBranchRef,
   parseManagedWorktreePath,
-  type ParsedManagedPath,
   type WorktreeRestorePlanReads,
   type WorktreeRestoreStatus,
 } from './restorePlanCore';
 import { withWorktreeResourceLock } from './resourceLock';
 import * as store from './worktreeStore';
+import { getActiveDataOwnerPushStamp } from '../appSessionState';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
-import {
-  getManagedWorktreeBranchCandidates,
-  isManagedWorktreeBranchForName,
-} from '../../shared/managedWorktreeBranches';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index';
+import { getManagedWorktreeBranchCandidates, isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 
-import type { WorktreeMeta } from './types';
 
+import { refExists, restoreWorktreeFromPlan, type WorktreeRestoreResult } from './restoreMutation';
+export type { WorktreeRestoreResult } from './restoreMutation';
 export type { WorktreeRestoreStatus } from './restorePlanCore';
 
 const log = createLogger('worktreeRestore');
@@ -65,25 +46,6 @@ interface InFlightRestore {
 
 const restoreInFlight = new Map<string, InFlightRestore>();
 const sendReadyWorktrees = new Map<string, number>();
-
-interface RestoredWorktreeExtras {
-  multibox?: boolean;
-  multiboxEnv?: Record<string, string>;
-  multiboxWarnings?: string[];
-}
-
-const pendingRestoredExtras = new Map<string, RestoredWorktreeExtras>();
-
-function pendingExtrasKey(sessionId: string, worktreePath: string): string {
-  return `${sessionId}\0${pathKey(worktreePath)}`;
-}
-
-export interface WorktreeRestoreResult {
-  ok: boolean;
-  snapshotApplied?: boolean;
-  reason?: 'gone' | 'no-worktree' | 'git-error';
-  detail?: string;
-}
 
 type RestoreAttempt = WorktreeRestoreResult & { rebuilt?: true };
 
@@ -163,136 +125,6 @@ async function readWorktreeOwnerSessionId(worktreePath: string): Promise<string 
   return matchingRows.find((row) => row.status === 'active')?.id ?? matchingRows[0]?.id ?? null;
 }
 
-async function refExists(baseRepo: string, ref: string): Promise<boolean> {
-  try {
-    const { stdout } = await gitExec(['rev-parse', '--verify', '--quiet', ref], baseRepo);
-    return stdout.trim().length > 0;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureLocalBranchForRestore(baseRepo: string, branch: string): Promise<void> {
-  if (await refExists(baseRepo, localBranchRef(branch))) return;
-  const remoteRef = originBranchRef(branch);
-  if (!(await refExists(baseRepo, remoteRef))) {
-    throw new Error(`restorable branch not found: ${branch}`);
-  }
-  try {
-    await gitExec(['branch', branch, remoteRef], baseRepo);
-  } catch (err) {
-    if (await refExists(baseRepo, localBranchRef(branch))) return;
-    throw err;
-  }
-}
-
-async function addRestoredWorktree(
-  baseRepo: string,
-  worktreePath: string,
-  branch: string,
-  snapshot?: string,
-): Promise<RestoredWorktreeExtras> {
-  await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
-  if (await shouldUseMultibox(baseRepo, { purpose: 'restore' })) {
-    const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo, { extraEnv: buildMultiboxGitEnv() }),
-      { baseRepo },
-    );
-    const parsed = parseMultiboxAddResult(stdout);
-    logMultiboxAddResult(worktreePath, stdout, parsed);
-    if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
-    const multiboxEnv = parsed && Object.keys(parsed.environment).length > 0 ? parsed.environment : undefined;
-    const multiboxWarnings = parsed && parsed.warnings.length > 0 ? parsed.warnings : undefined;
-    return {
-      multibox: true,
-      ...(multiboxEnv ? { multiboxEnv } : {}),
-      ...(multiboxWarnings ? { multiboxWarnings } : {}),
-    };
-  }
-  const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', worktreePath, branch];
-  try {
-    await gitExec(addArgs, baseRepo);
-  } catch (err) {
-    if (!(err instanceof GitExecError) || !/filename too long|core\.longpaths/i.test(err.stderr)) {
-      throw err;
-    }
-    await gitExec(['config', '--global', 'core.longpaths', 'true']);
-    await gitExec(addArgs, baseRepo);
-  }
-  return {};
-}
-
-async function applyPendingSnapshot(
-  baseRepo: string,
-  worktreePath: string,
-  sessionId: string,
-  worktreeName: string,
-): Promise<boolean> {
-  const pending = await findPendingSnapshot(restorePlanReads, baseRepo, sessionId, worktreeName);
-  if (!pending) return true;
-  try {
-    await gitExec(['stash', 'apply', pending.sha], worktreePath);
-    if (pending.source === 'snapshot') {
-      await clearSnapshotRef(baseRepo, sessionId);
-    }
-    await markSnapshotConsumed(baseRepo, sessionId, pending.sha);
-    return true;
-  } catch (err) {
-    log.warn(
-      `[restore] snapshot apply failed for ${worktreePath} (${pending.sha.slice(0, 12)}):`,
-      err instanceof Error ? err.message : String(err),
-    );
-    return false;
-  }
-}
-
-function restoredWorktreeMeta(
-  sessionId: string,
-  parsed: ParsedManagedPath,
-  worktreePath: string,
-  branch: string,
-  extras?: RestoredWorktreeExtras,
-): WorktreeMeta {
-  return {
-    sessionId,
-    name: parsed.name,
-    path: worktreePath,
-    baseRepo: parsed.baseRepo,
-    branch,
-    sourceBranch: branch,
-    createdAt: new Date().toISOString(),
-    ...(extras?.multibox ? { multibox: true } : {}),
-    ...(extras?.multiboxEnv ? { multiboxEnv: extras.multiboxEnv } : {}),
-    ...(extras?.multiboxWarnings?.length ? { multiboxWarnings: extras.multiboxWarnings } : {}),
-  };
-}
-
-async function finishRestoredWorktree(
-  sessionId: string,
-  parsed: ParsedManagedPath,
-  worktreePath: string,
-  branch: string,
-  extras?: RestoredWorktreeExtras,
-): Promise<void> {
-  await copyClaudeSiviDirs(parsed.baseRepo, worktreePath, {
-    overwriteExisting: false,
-  }).catch((err) => {
-    log.warn(
-      `[restore] copy .claude/.sivi failed for ${worktreePath}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  });
-  await applyWorktreeIncludeFile(parsed.baseRepo, worktreePath, {
-    overwriteExisting: false,
-  }).catch((err) => {
-    log.warn(
-      `[restore] apply worktree include files failed for ${worktreePath}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  });
-  await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras));
-}
-
 const restorePlanReads: WorktreeRestorePlanReads = {
   getRegisteredWorktree: id => store.get(id),
   readSessionBinding: readSessionWorktreeBinding,
@@ -307,109 +139,18 @@ const restorePlanReads: WorktreeRestorePlanReads = {
   warn: (...args) => log.warn(...args),
 };
 
-const autoRestoreFailedSessions = new Set<string>();
+const autoRestoreFailures = new Map<string, 'git-error' | 'references-unverified'>();
 
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
   const { status } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
   if (status.state !== 'restorable') return status;
-  return { ...status, autoRestoreFailed: autoRestoreFailedSessions.has(sessionId) };
+  const reason = autoRestoreFailures.get(sessionId);
+  return { ...status, autoRestoreFailed: !!reason, ...(reason && { autoRestoreFailureReason: reason }) };
 }
 
 async function restoreWorktreeForSessionOnce(sessionId: string): Promise<RestoreAttempt> {
   const plan = await getWorktreeRestorePlan(sessionId, restorePlanReads);
-  const { status } = plan;
-  if ('worktreePath' in status && !plan.recordUnreadable) {
-    try {
-      const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
-      if (restored !== null) {
-        return {
-          ok: restored,
-          snapshotApplied: restored,
-          ...(restored ? (status.state === 'restorable' ? { rebuilt: true } : {}) : { reason: 'git-error' as const }),
-        };
-      }
-    } catch (error) {
-      return { ok: false, reason: 'git-error', detail: error instanceof Error ? error.message : String(error) };
-    }
-  }
-  if (status.state === 'present') {
-    if (plan.recordUnreadable) return { ok: true, snapshotApplied: status.hasSnapshot === false };
-    const parsed = plan.parsed ?? parseManagedWorktreePath(status.worktreePath);
-    if (!parsed) return { ok: true, snapshotApplied: true };
-    const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
-    if (!status.hasSnapshot) {
-      if (!store.get(sessionId) && plan.branch) {
-        const extras = pendingRestoredExtras.get(extrasKey);
-        await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras);
-        pendingRestoredExtras.delete(extrasKey);
-      }
-      return { ok: true, snapshotApplied: true };
-    }
-    if (!plan.branch) {
-      log.warn(
-        `[restore] preserved pending snapshot for ${status.worktreePath}: ` +
-          'cannot confirm the expected managed HEAD branch',
-      );
-      return { ok: true, snapshotApplied: false };
-    }
-    const snapshotApplied = await applyPendingSnapshot(
-      parsed.baseRepo,
-      status.worktreePath,
-      sessionId,
-      parsed.name,
-    );
-    if (!snapshotApplied) {
-      await store.del(sessionId);
-      return { ok: true, snapshotApplied: false };
-    }
-    if (!store.get(sessionId) && plan.branch) {
-      const extras = pendingRestoredExtras.get(extrasKey);
-      await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras);
-      pendingRestoredExtras.delete(extrasKey);
-    }
-    return { ok: true, snapshotApplied };
-  }
-  if (status.state !== 'restorable') {
-    return { ok: false, reason: status.state === 'gone' ? 'gone' : 'no-worktree' };
-  }
-  const parsed = plan.parsed!;
-  const branch = plan.branch!;
-  let snapshotApplied: boolean;
-
-  try {
-    await gitExec(['worktree', 'prune'], parsed.baseRepo).catch(() => undefined);
-    await ensureLocalBranchForRestore(parsed.baseRepo, branch);
-    const pending = await findPendingSnapshot(restorePlanReads, parsed.baseRepo, sessionId, parsed.name);
-    const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha);
-    const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
-    snapshotApplied = await applyPendingSnapshot(
-      parsed.baseRepo,
-      status.worktreePath,
-      sessionId,
-      parsed.name,
-    );
-    if (!snapshotApplied) {
-      if (restoredExtras.multibox || restoredExtras.multiboxEnv || restoredExtras.multiboxWarnings?.length) {
-        pendingRestoredExtras.set(extrasKey, restoredExtras);
-      } else {
-        pendingRestoredExtras.delete(extrasKey);
-      }
-      await store.del(sessionId);
-      return { ok: true, snapshotApplied: false };
-    }
-    await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras);
-    pendingRestoredExtras.delete(extrasKey);
-    clearBackgroundCheckoutFailure(sessionId);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`[restore] worktree add failed for ${status.worktreePath}:`, msg);
-    return { ok: false, reason: 'git-error', detail: msg };
-  }
-
-  log.info(
-    `[restore] worktree restored at ${status.worktreePath} (session ${sessionId}, snapshotApplied=${snapshotApplied})`,
-  );
-  return { ok: true, snapshotApplied, rebuilt: true };
+  return restoreWorktreeFromPlan(sessionId, plan, restoreRecordedWorktreeOutcome);
 }
 
 export interface WorktreeFreshStartNotice {
@@ -478,11 +219,21 @@ export function restoreWorktreeForSession(
   }
   const tracked = withWorktreeRestoreMutation(sessionId, async () => {
     const worktreePath = store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
+    let preserveBranch = false;
+    const runRestoreOnce = async () => {
+      if (worktreePath) {
+        const pendingRecord = await readRecycleRecord(worktreePath, sessionId).catch(() => null);
+        if (pendingRecord?.losslessVerify?.preserveBranch === true) {
+          preserveBranch = true;
+        }
+      }
+      return restoreWorktreeForSessionOnce(sessionId);
+    };
     const { rebuilt, ...result } = await (worktreePath
-      ? withWorktreeResourceLock(worktreePath, () => restoreWorktreeForSessionOnce(sessionId))
-      : restoreWorktreeForSessionOnce(sessionId));
-    if (result.ok) autoRestoreFailedSessions.delete(sessionId);
-    if (attempt.allowFreshStart && result.ok && rebuilt && result.snapshotApplied !== false) {
+      ? withWorktreeResourceLock(worktreePath, runRestoreOnce)
+      : runRestoreOnce());
+    if (result.ok) autoRestoreFailures.delete(sessionId);
+    if (!preserveBranch && attempt.allowFreshStart && result.ok && rebuilt && result.snapshotApplied !== false) {
       await startFreshIfMerged(sessionId, () => attempt.allowFreshStart).catch((error) => {
         log.warn('[restore] fresh start check failed:', error instanceof Error ? error.message : String(error));
       });
@@ -503,13 +254,37 @@ export function restoreWorktreeForSession(
   return tracked;
 }
 
+async function boundedPathIsDirectory(
+  dir: string,
+  key: string,
+): Promise<'directory' | 'missing' | 'timeout'> {
+  try {
+    return (await runBoundedWorkdirOperation(dir, key, 5000, () => pathIsDirectory(dir)))
+      ? 'directory'
+      : 'missing';
+  } catch {
+    return 'timeout';
+  }
+}
+
+function worktreeSendProbeScope(sessionId: string, worktreeKey: string): string {
+  const owner = getActiveDataOwnerPushStamp();
+  return `${owner.dataOwnerId ?? 'none'}:${owner.ownerGeneration ?? 0}:${sessionId}:${worktreeKey}`;
+}
+
 async function markSendReadyIfMutationStable(
   ownerSessionId: string,
   worktreePath: string,
   readinessKey: string,
   restoreVersion: number,
+  probeScope: string,
 ): Promise<boolean | null> {
-  const ready = await pathIsDirectory(worktreePath);
+  const probe = await boundedPathIsDirectory(
+    worktreePath,
+    `worktree-send-restored-stat:${probeScope}`,
+  );
+  if (probe === 'timeout') return false;
+  const ready = probe === 'directory';
   if (getWorktreeRestoreMutationVersion(ownerSessionId) !== restoreVersion) {
     const laterMutation = getWorktreeRestoreMutation(ownerSessionId);
     if (laterMutation) await laterMutation;
@@ -521,12 +296,24 @@ async function markSendReadyIfMutationStable(
 
 export type ManagedWorktreeReadiness = 'ready' | 'gone' | 'retry';
 
-async function confirmedMissingWorktree(worktreePath: string): Promise<boolean> {
+async function confirmedMissingWorktree(worktreePath: string, probeScope: string): Promise<boolean> {
   try {
-    await fs.stat(worktreePath);
+    const statResult = await runBoundedWorkdirOperation(
+      worktreePath,
+      `worktree-send-missing-stat:${probeScope}`,
+      5000,
+      async () => {
+        try {
+          await fs.stat(worktreePath);
+          return 'exists' as const;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === 'ENOENT' ? ('enoent' as const) : ('error' as const);
+        }
+      },
+    );
+    if (statResult !== 'enoent') return false;
+  } catch {
     return false;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
   }
   const parsed = parseManagedWorktreePath(worktreePath);
   if (!parsed) return false;
@@ -541,8 +328,10 @@ async function confirmedMissingWorktree(worktreePath: string): Promise<boolean> 
 }
 
 function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreResult): void {
-  if (result.ok) autoRestoreFailedSessions.delete(ownerSessionId);
-  else if (result.reason === 'git-error') autoRestoreFailedSessions.add(ownerSessionId);
+  if (result.ok) autoRestoreFailures.delete(ownerSessionId);
+  else if (result.reason === 'git-error' || result.reason === 'references-unverified') {
+    autoRestoreFailures.set(ownerSessionId, result.reason);
+  }
 }
 
 async function ensureOwnedWorktreeReady(
@@ -552,18 +341,22 @@ async function ensureOwnedWorktreeReady(
   const worktreeKey = pathKey(worktreePath);
   if (!worktreeKey) return 'retry';
   const readinessKey = `${ownerSessionId}\0${worktreeKey}`;
+  const probeScope = worktreeSendProbeScope(ownerSessionId, worktreeKey);
 
   const restoring = restoreInFlight.get(ownerSessionId);
   if (restoring) {
     const restoreVersion = restoring.version;
     const result = await restoring.result;
     noteAutoRestoreOutcome(ownerSessionId, result);
-    if (!result.ok || result.snapshotApplied === false) return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath) ? 'gone' : 'retry';
+    if (!result.ok || result.snapshotApplied === false) {
+      return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath, probeScope) ? 'gone' : 'retry';
+    }
     const ready = await markSendReadyIfMutationStable(
       ownerSessionId,
       worktreePath,
       readinessKey,
       restoreVersion,
+      probeScope,
     );
     return ready === null ? ensureOwnedWorktreeReady(ownerSessionId, worktreePath) : ready ? 'ready' : 'retry';
   }
@@ -574,12 +367,20 @@ async function ensureOwnedWorktreeReady(
   const currentMutationVersion = getWorktreeRestoreMutationVersion(ownerSessionId);
 
   if (
-    (await pathIsDirectory(worktreePath)) &&
     store.get(ownerSessionId) &&
-    sendReadyWorktrees.get(readinessKey) === currentMutationVersion &&
-    getWorktreeRestoreMutationVersion(ownerSessionId) === currentMutationVersion
+    sendReadyWorktrees.get(readinessKey) === currentMutationVersion
   ) {
-    return 'ready';
+    const existing = await boundedPathIsDirectory(
+      worktreePath,
+      `worktree-send-ready-stat:${probeScope}`,
+    );
+    if (existing === 'timeout') return 'retry';
+    if (
+      existing === 'directory' &&
+      getWorktreeRestoreMutationVersion(ownerSessionId) === currentMutationVersion
+    ) {
+      return 'ready';
+    }
   }
 
   const restore = restoreWorktreeForSession(ownerSessionId, { startFreshWhenMerged: true });
@@ -588,12 +389,15 @@ async function ensureOwnedWorktreeReady(
     getWorktreeRestoreMutationVersion(ownerSessionId);
   const result = await restore;
   noteAutoRestoreOutcome(ownerSessionId, result);
-  if (!result.ok || result.snapshotApplied === false) return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath) ? 'gone' : 'retry';
+  if (!result.ok || result.snapshotApplied === false) {
+    return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath, probeScope) ? 'gone' : 'retry';
+  }
   const ready = await markSendReadyIfMutationStable(
     ownerSessionId,
     worktreePath,
     readinessKey,
     restoreVersion,
+    probeScope,
   );
   return ready === null ? ensureOwnedWorktreeReady(ownerSessionId, worktreePath) : ready ? 'ready' : 'retry';
 }
@@ -634,6 +438,80 @@ export async function getManagedWorktreeReadinessForSession(
   const ready = await ensureOwnedWorktreeReady(ownerSessionId, worktreePath);
   if (ready !== 'ready' || !(await pathIsDirectory(expectedWorkingDir))) return ready === 'ready' ? 'retry' : ready;
   return 'ready';
+}
+
+export type AttachedWorktreeReadiness =
+  | { status: 'ready' }
+  | { status: 'retry'; worktreePath?: string };
+
+export async function ensureAttachedWorktreeReadyForSession(
+  sessionId: string,
+  expectedWorkingDir: string,
+): Promise<AttachedWorktreeReadiness> {
+  const expectedKey = pathKey(expectedWorkingDir);
+  if (!expectedKey || findManagedWorktreeRoot(expectedWorkingDir)) return { status: 'ready' };
+
+  let binding: SessionWorktreeBinding | null;
+  try {
+    binding = await readSessionWorktreeBinding(sessionId);
+  } catch {
+    return { status: 'retry' };
+  }
+  if (!binding?.worktreePath) return { status: 'ready' };
+  if (pathKey(binding.workingDir) !== expectedKey) return { status: 'ready' };
+
+  if (!parseManagedWorktreePath(binding.worktreePath)) return { status: 'ready' };
+  const worktreePath = path.resolve(binding.worktreePath);
+  const worktreeKey = pathKey(worktreePath);
+  if (!worktreeKey) return { status: 'ready' };
+  const probeScope = worktreeSendProbeScope(sessionId, worktreeKey);
+
+  if (restoreInFlight.get(sessionId)) {
+    const ready = await ensureOwnedWorktreeReady(sessionId, worktreePath);
+    if (ready !== 'ready') return { status: 'retry', worktreePath };
+    const restoredDir = await boundedPathIsDirectory(
+      worktreePath,
+      `attached-worktree-send-restored-stat:${probeScope}`,
+    );
+    return restoredDir === 'directory' ? { status: 'ready' } : { status: 'retry', worktreePath };
+  }
+
+  const mutating = getWorktreeRestoreMutation(sessionId);
+  if (mutating) await mutating;
+
+  let record: WorktreeRecycleRecord | null;
+  try {
+    record = await runBoundedWorkdirOperation(
+      worktreePath,
+      `attached-worktree-send-journal:${pathKey(recycleJournalRoot())}:${probeScope}`,
+      5000,
+      () => readRecycleRecord(worktreePath, sessionId),
+    );
+  } catch (error) {
+    if (error instanceof InvalidRecycleRecordError) {
+      const existingDir = await boundedPathIsDirectory(
+        worktreePath,
+        `attached-worktree-send-stat:${probeScope}`,
+      );
+      if (existingDir !== 'directory' || error.phase === 'removing' || error.phase === 'restoring') {
+        return { status: 'retry', worktreePath };
+      }
+      return { status: 'ready' };
+    }
+    return { status: 'retry', worktreePath };
+  }
+
+  if (!isPendingExplicitHibernationRecord(record, sessionId)) {
+    return { status: 'ready' };
+  }
+
+  const ready = await ensureOwnedWorktreeReady(sessionId, worktreePath);
+  if (ready !== 'ready') return { status: 'retry', worktreePath };
+  const restoredDir = await boundedPathIsDirectory(
+    worktreePath,
+    `attached-worktree-send-restored-stat:${probeScope}`,
+  );
+  return restoredDir === 'directory' ? { status: 'ready' } : { status: 'retry', worktreePath };
 }
 
 export async function restoreMissingManagedWorktreeForSession(sessionId: string, expectedWorkingDir: string): Promise<boolean> {

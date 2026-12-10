@@ -35,6 +35,7 @@ import { publishCompanionActorProfile, readCompanionActorProfile } from '../../.
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import { createHostCompanionRemoval } from './companion-removal.js';
 import type { CompanionApi } from '../../../desktop/src/main/companion-cloud/types.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 
 type InputOptions = { clientId: string; text: string; files?: Array<{ name: string; mimeType: string; path?: string; url?: string }> };
 
@@ -75,6 +76,7 @@ interface HostCompanionLocalPorts {
     stopTurn(sessionId: string): Promise<void>;
     listDevices: CompanionCloudHostPorts['listDevices'];
     receiveVersion: NonNullable<CompanionCloudHostPorts['receiveCompanionVersion']>;
+    homeLink?: CompanionCloudHostPorts['homeLink'];
     uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void): Promise<string>;
   };
   rebuildContext: CompanionCloudHostPorts['rebuildContext'];
@@ -102,12 +104,19 @@ export type HostCompanionProfilePorts = Pick<HostCompanionLocalPorts,
   'profileDir' | 'readEffectiveBotModelChain' | 'validateTaskModel' | 'closeSession' | 'onChanged' | 'onProjectAliasesChanged' | 'log'
 >;
 
-export function createHostCompanionProfileWriter(ports: HostCompanionProfilePorts & {
+export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompanionProfilePorts & {
   captureOwner(): BotDirectoryOwner;
+  readProfile?(client: DbClient, botId: string): Promise<T>;
+  queueBotInvitation?(botId: string): void;
+  assertCommittedInvitationWritable?: () => void;
+  readBotInvitationLocale?(raw: unknown): SupportedLocale;
 }) {
-  return createBotProfileWriter({
+  return createBotProfileWriter<T | undefined>({
     captureOwner: ports.captureOwner, legacyUserDataDir: () => ports.profileDir,
-    readProfile: async () => undefined,
+    readProfile: ports.readProfile ?? (async () => undefined),
+    queueBotInvitation: ports.queueBotInvitation,
+    assertCommittedInvitationWritable: ports.assertCommittedInvitationWritable,
+    readBotInvitationLocale: ports.readBotInvitationLocale,
     decodeBotAvatarImage, storeTeammateAvatarImage: storeAvatar,
     defaultNewBotCapabilities: async () => ({ projectMode: true }),
     validateTaskModel: ports.validateTaskModel,
@@ -219,6 +228,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
   }
 
   const host = createCompanionCloudHostCore({
+    repairStateOnRead: false,
     createProfile: writer.createBotProfile,
     updateProfile: writer.updateBotProfile,
     restoreAvatar: restoreCloudAvatar,
@@ -259,6 +269,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     stopTurn: ports.coordination?.stopTurn,
     listDevices: ports.coordination?.listDevices ?? (async () => []),
     receiveCompanionVersion: ports.coordination?.receiveVersion,
+    homeLink: ports.coordination?.homeLink,
     selfDeviceId: ports.selfDeviceId,
     log: ports.log,
   });

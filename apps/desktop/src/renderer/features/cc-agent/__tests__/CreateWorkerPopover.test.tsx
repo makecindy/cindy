@@ -67,12 +67,14 @@ const mocks = vi.hoisted(() => ({
       supportsOrcaWorkerPermissionMode?: boolean;
       supportsOrcaWorkerAgentDevice?: boolean;
       supportsOrcaWorkerProject?: boolean;
+      supportsOrcaWorkerDialogue?: boolean;
     } | null,
     'claude-code': null as {
       availableModels: Array<{ id: string }>;
       supportsOrcaWorkerPermissionMode?: boolean;
       supportsOrcaWorkerAgentDevice?: boolean;
       supportsOrcaWorkerProject?: boolean;
+      supportsOrcaWorkerDialogue?: boolean;
     } | null,
   },
   capabilitiesLoading: false,
@@ -285,6 +287,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     onFastModeChange?: (enabled: boolean) => void;
     onNavigateToProviders?: () => void;
     modelMemory?: unknown;
+    deviceId?: string;
     remoteAgent?: { selectedDeviceId: string | null; homeDeviceId?: string; devices: Array<{ deviceId: string }> };
     agentDevice?: { deviceId: string } | null;
     pluginEngines?: { engines: readonly unknown[]; active: { providerId: string; modelId?: string } | null; onSelect(selection: { providerId: string; modelId: string; deviceId?: string }): void };
@@ -302,6 +305,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-plugin-engine-active={props.pluginEngines?.active?.providerId ?? ''}
       data-plugin-engine-model={props.pluginEngines?.active?.modelId ?? ''}
       data-model-group={props.modelGroups?.active?.id ?? ''}
+      data-catalog-device={props.deviceId ?? ''}
       data-remote-selected={props.remoteAgent ? String(props.remoteAgent.selectedDeviceId) : 'none'}
       data-remote-home={props.remoteAgent?.homeDeviceId ?? ''}
       data-remote-devices={props.remoteAgent?.devices.map(device => device.deviceId).join(',') ?? ''}
@@ -3444,13 +3448,16 @@ describe('CreateWorkerPopover remote providers', () => {
     const onCreate = vi.fn();
     render(<CreateWorkerPopover open deviceId="host-b" catalogHostDeviceId="host-b"
       leadAgentDeviceId={source} remoteAgentDevices={devices} onClose={vi.fn()} onCreate={onCreate} />);
-    expect(mocks.deviceProvidersFor).toBe(modelCatalogKey(source, 'host-b'));
+    const catalog = modelCatalogKey(source, 'host-b');
+    expect(mocks.deviceProvidersFor).toBe(catalog);
+    expect(screen.getByTestId('model-selector').dataset.catalogDevice).toBe(catalog);
     submit();
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
     expect(onCreate.mock.calls[0][0]).toMatchObject({ agentDeviceId: source, model: 'codex/gpt-5.5' });
     expect(onCreate.mock.calls[0][0]).not.toHaveProperty('executionDeviceId');
     fireEvent.click(screen.getByTestId('pick-home-codex'));
     expect(mocks.deviceProvidersFor).toBe('host-b');
+    expect(screen.getByTestId('model-selector').dataset.catalogDevice).toBe('host-b');
     submit();
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(2));
     expect(onCreate.mock.calls[1][0]).toMatchObject({ agentDeviceId: null, model: 'codex/gpt-5.5' });
@@ -3727,6 +3734,51 @@ describe('local Worker project selection', () => {
     (window as unknown as {electronAPI: unknown}).electronAPI = {workerPrefsOwnerScopeKey, localDb: {orcaWorkflows: {projectContext}}, worktreeListBranches: vi.fn().mockResolvedValue({branches: ['main']})};
   });
   afterEach(() => {cleanup(); vi.unstubAllGlobals(); Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); delete (window as unknown as {electronAPI?: unknown}).electronAPI;});
+  it('selects an independent dialogue from a local Git project and clears worktree intent', async () => {
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadSessionId="lead" onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const current = await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'orca.workerProject.newWorktree' }));
+    fireEvent.click(current);
+    fireEvent.click(await screen.findByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+    await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+    expect(screen.queryByRole('checkbox', { name: 'orca.workerProject.newWorktree' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ workerDialogue: true });
+    for (const field of ['workingDir', 'projectPath', 'worktree']) expect(onCreate.mock.calls[0]![0]).not.toHaveProperty(field);
+    expect(projectContext).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('distinguishes the default Lead dialogue directory from a new independent dialogue (%s)', async chooseNew => {
+    const dialogue = { ...project, baseRepo: null, branch: null, headState: undefined };
+    projectContext.mockResolvedValue({
+      ...context, dialogue: true, inherited: dialogue, selected: dialogue,
+      projects: [{ path: dialogue.directory, name: 'lead-dir', description: dialogue.directory, missing: false }],
+    });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadSessionId="lead" onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const current = await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    fireEvent.click(current);
+    expect(screen.getByRole('button', { name: /lead-dir/ })).toBeTruthy();
+    if (chooseNew) {
+      fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+      await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+    } else {
+      const row = screen.getByRole('button', { name: /lead-dir/ });
+      fireEvent.click(row);
+    }
+    expect(screen.queryByText('orca.workerProject.newWorktree')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    if (chooseNew) expect(onCreate.mock.calls[0]![0]).toMatchObject({ workerDialogue: true });
+    else expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workerDialogue');
+    for (const field of ['workingDir', 'projectPath', 'worktree']) expect(onCreate.mock.calls[0]![0]).not.toHaveProperty(field);
+    expect(projectContext).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['cancel', 'error'] as const)('keeps the selected project ready, closable and submittable after native picker %s', async (outcome) => {
     const user = userEvent.setup();
     window.localStorage.clear();
@@ -3759,6 +3811,41 @@ describe('local Worker project selection', () => {
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
   });
+
+  it('keeps the current project when the native directory picker returns after an account generation change', async () => {
+    setDataOwnerGeneration('project-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    localStorage.clear();
+    mocks.modelsByAgent.codex = [model('codex/gpt-5.5')];
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'codex/gpt-5.5' }] };
+    mocks.localProviders = [];
+    const folder = Promise.withResolvers<{ canceled: false; path: string }>();
+    const dialog = vi.fn(() => folder.promise);
+    window.electronAPI.showOpenDirectoryDialog = dialog;
+    const onCreate = vi.fn();
+    const props = { open: true, leadSessionId: 'lead', onClose: vi.fn(), onCreate };
+    const view = render(<CreateWorkerPopover {...props} />);
+    await openMoreSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
+    expect(dialog).toHaveBeenCalledOnce();
+
+    const currentProject = { ...project, directory: '/current-checkout', baseRepo: '/current-checkout' };
+    projectContext.mockResolvedValueOnce({ ...context, inherited: currentProject, selected: currentProject });
+    act(() => {
+      setDataOwnerGeneration('project-owner');
+      view.rerender(<CreateWorkerPopover {...props} />);
+    });
+    await screen.findByText(/current-checkout/);
+    await act(async () => folder.resolve({ canceled: false, path: '/old-selection' }));
+
+    expect(projectContext.mock.calls).toEqual([['lead'], ['lead']]);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ workingDir: '/current-checkout' });
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
+  });
+
   function ProjectForm({ onCreate }: { onCreate: (fields: unknown) => void }) {
     const selection = useWorkerProjectSelection(true, 'lead', true);
     return <>
@@ -4034,6 +4121,64 @@ describe('controlled Lead Worker project selection', () => {
       expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('worktree');
     }
   });
+  it.each([undefined, false, 'true', true])('shows the independent dialogue only on a capable controlled Lead: %s', async capability => {
+    mocks.capabilitiesByAgent['claude-code'] = {
+      ...mocks.capabilitiesByAgent['claude-code']!,
+      supportsOrcaWorkerDialogue: capability as boolean | undefined,
+    };
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
+    await openMoreSettings();
+    const picker = await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    fireEvent.click(picker);
+    const dialogue = screen.queryByRole('button', { name: 'newChat.folderPicker.dialogue' });
+    if (capability === true) {
+      expect(dialogue).toBeTruthy();
+      fireEvent.click(dialogue!);
+      await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+      expect(screen.queryByText('orca.workerProject.newWorktree')).toBeNull();
+    } else {
+      expect(dialogue).toBeNull();
+      fireEvent.click(await screen.findByRole('button', { name: /repo/ }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    const payload = onCreate.mock.calls[0]![0];
+    if (capability === true) expect(payload).toMatchObject({ workerDialogue: true });
+    else expect(payload).not.toHaveProperty('workerDialogue');
+    for (const field of ['workingDir', 'projectPath', 'worktree']) expect(payload).not.toHaveProperty(field);
+    expect(projectContext.mock.calls).toEqual([['lead-1']]);
+  });
+  it('clears independent dialogue intent when switching execution away and back', async () => {
+    const { result, rerender } = renderHook(({ active }) =>
+      useWorkerProjectSelection(true, 'lead-1', active, { deviceId: 'host-b', active }),
+      { initialProps: { active: true } });
+    await waitFor(() => expect(result.current.context).toBeTruthy());
+    act(() => result.current.select('', 'dialogue'));
+    expect(result.current.fields).toEqual({ workerDialogue: true });
+    rerender({ active: false });
+    expect(result.current.fields).toEqual({});
+    rerender({ active: true });
+    await waitFor(() => expect(result.current.context).toBeTruthy());
+    expect(result.current.fields).toEqual({});
+    expect(result.current.sameProject).toBe(true);
+    expect(projectContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not silently revert an explicit dialogue when the remote capability disappears', async () => {
+    mocks.capabilitiesByAgent['claude-code'] = { ...mocks.capabilitiesByAgent['claude-code']!, supportsOrcaWorkerDialogue: true };
+    const onCreate = vi.fn();
+    const view = render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
+    await openMoreSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+    await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+    mocks.capabilitiesByAgent['claude-code'] = { ...mocks.capabilitiesByAgent['claude-code']!, supportsOrcaWorkerDialogue: false };
+    view.rerender(<CreateWorkerPopover {...props} onCreate={onCreate} />);
+    expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onCreate).not.toHaveBeenCalled();
+  });
+
   it('reads one opening context, uses the selected B project and chooses a B branch without local reads', async () => {
     const onCreate = vi.fn();
     const view = render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
@@ -4114,6 +4259,9 @@ describe('controlled Lead Worker project selection', () => {
     fireEvent.click(browser);
     await screen.findByRole('button', { name: 'browsed' });
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/browsed']]);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'orca.workerProject.newWorktree' }));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.branchChip.label' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'feature' }));
     const device = screen.getByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
     fireEvent.keyDown(device, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Work PC/ }));
@@ -4122,11 +4270,17 @@ describe('controlled Lead Worker project selection', () => {
     fireEvent.keyDown(device, {key: 'ArrowDown'});
     fireEvent.click(await screen.findByRole('option', {name: 'orca.createWorker.leadComputer'}));
     await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    const worktree = screen.getByRole<HTMLInputElement>('checkbox', { name: 'orca.workerProject.newWorktree' });
+    expect(worktree.checked).toBe(false);
+    fireEvent.click(worktree);
+    expect(screen.getByRole('button', { name: 'newChat.branchChip.label' }).textContent).toContain('main');
+    fireEvent.click(worktree);
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/browsed']]);
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('worktree');
   });
   it('allows default creation when the initial remote context read fails', async () => {
     projectContext.mockRejectedValue(new Error('offline'));

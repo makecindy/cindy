@@ -15,7 +15,7 @@ import type { createOrcaUiAssignmentDispatchClaims } from './orcaUiAssignmentHis
 
 interface OrcaTeamUiDeps {
   projectOptions(event: unknown, leadSessionId: string, body: Record<string, unknown>): Promise<{
-    fields: Partial<Pick<OrcaEnableTeamParams, 'workingDir' | 'worktree'>>;
+    fields: Partial<Pick<OrcaEnableTeamParams, 'workingDir' | 'worktree' | 'workerDialogue'>>;
     remember(): Promise<void>;
   }>;
   assertLead(leadSessionId: string): Promise<EngineKind | undefined>;
@@ -79,6 +79,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
         workingDir?: unknown;
         worktree?: unknown;
         projectPath?: unknown;
+        workerDialogue?: unknown;
         agentDeviceId?: unknown;
         botId?: unknown;
         leadBotId?: unknown;

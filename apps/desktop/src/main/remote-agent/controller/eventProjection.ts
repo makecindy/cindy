@@ -9,6 +9,7 @@ const FILE_URL_SCHEMES = new Set(['file', 'xdt-file', 'xdt-audio', 'xdt-image'])
 const FILE_URL_BODY = /[^\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]+/y;
 const OTHER_URL_BODY = /[^\s\x60"'<>]+/y;
 const MARKDOWN_FILE_LINK_OPEN = /\]\(([ \t]*(?:file:\/\/|xdt-(?:file|image):\/\/\/))/gi;
+const MARKDOWN_PATH_OPEN = /\]\([ \t]*(<)?(?=\/(?!\/)|[A-Za-z]:[\\/])/g;
 const FILE_URL_SCHEME = /^(?:file|xdt-(?:file|audio|image)):\/\//i;
 const BARE_URL_LINE_STOP = /[\r\n\x60"'<>]/;
 const BARE_URL_STOP = /[\s\x60"'<>()[\]{}，。、；：！？（）【】《》「」『』“”‘’]/;
@@ -108,6 +109,78 @@ function splitMarkdownLinkTarget(raw: string, workspace: ExecutorWorkspace): { t
     }
   }
   return { target: trimmedEnd, suffix: trailingSpace };
+}
+
+const MARKDOWN_PATH_DELIMITERS = /[()[\]<>\\]/;
+
+function markdownPathEnd(text: string, start: number, angled: boolean): number {
+  let depth = 0;
+  let end = start;
+  for (; end < text.length; end++) {
+    const ch = text[end];
+    if (ch === '\\' && MARKDOWN_PATH_DELIMITERS.test(text[end + 1] ?? '')) {
+      end++;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r' || ch === '<' || ch === '>') break;
+    if (angled) continue;
+    if (ch === ']' && text[end + 1] === '(') break;
+    if (ch === ' ' || ch === '\t' || (ch === ')' && depth === 0)) break;
+    if (ch === '(') depth++;
+    if (ch === ')') depth--;
+  }
+  return end;
+}
+
+const markdownPrefixCache = new WeakMap<readonly string[], { value: string; windows: boolean }[]>();
+
+function* markdownWorkspacePaths(text: string, workspace: ExecutorWorkspace) {
+  if (!text.includes('](')) return;
+  const aliases = workspace.agentPathPrefixes();
+  let prefixes = markdownPrefixCache.get(aliases);
+  if (!prefixes) {
+    prefixes = aliases.flatMap(alias => {
+      const forward = alias.replace(/\\/g, '/').replace(/\/+$/, '');
+      const windows = /^[A-Za-z]:|^\/\//.test(forward);
+      return [...new Set([forward, forward.replaceAll(' ', '%20'), encodeURI(forward)])]
+        .map(value => ({ value: windows ? value.toLowerCase() : value, windows }));
+    });
+    markdownPrefixCache.set(aliases, prefixes);
+  }
+  const pattern = new RegExp(MARKDOWN_PATH_OPEN);
+  for (let match; (match = pattern.exec(text));) {
+    const start = pattern.lastIndex;
+    if (!prefixes.some(({ value, windows }) => {
+      const sample = text.slice(start, start + value.length).replace(/\\/g, '/');
+      const candidate = windows ? sample.toLowerCase() : sample;
+      return value.startsWith(candidate) && (candidate.length < value.length
+        || /^[\\/)>\s]?$/.test(text[start + value.length] ?? ''));
+    })) continue;
+    const end = markdownPathEnd(text, start, Boolean(match[1]));
+    yield { open: match.index, start, end, angled: Boolean(match[1]) };
+    pattern.lastIndex = end;
+  }
+}
+
+function replaceEncodedMarkdownPaths(text: string, workspace: ExecutorWorkspace): string {
+  if (!text.includes('%20')) return text;
+  let result = '';
+  let last = 0;
+  for (const { start, end, angled } of markdownWorkspacePaths(text, workspace)) {
+    if (angled ? text[end] !== '>' : !/[) \t]/.test(text[end] ?? '')) continue;
+    const target = text.slice(start, end);
+    const pathname = target.split(/[?#]/, 1)[0];
+    if (!pathname.includes('%20') || /%(?:2f|5c|00)/i.test(pathname)) continue;
+    let decoded: string;
+    try { decoded = decodeURIComponent(pathname.replace(/\\([()[\]<>\\])/g, '$1')); } catch { continue; }
+    if (decoded.split(/[\\/]/).includes('..')) continue;
+    const local = mappedAlias(decoded, workspace);
+    if (local === null) continue;
+    const url = pathToFileURL(local).href.replace(/\(/g, '%28').replace(/\)/g, '%29');
+    result += text.slice(last, start) + 'xdt-file:' + url.slice('file:'.length) + target.slice(pathname.length);
+    last = end;
+  }
+  return last ? result + text.slice(last) : text;
 }
 
 function replaceMarkdownFileLinks(value: string, workspace: ExecutorWorkspace): string {
@@ -259,6 +332,7 @@ export function localText(value: string, workspace: ExecutorWorkspace, context: 
       });
     } catch { }
   }
+  value = replaceEncodedMarkdownPaths(value, workspace);
   if (value.includes('\x60') || value.includes('<')) {
     value = value.replace(/\x60([^\x60\r\n]+)\x60|<([^<>\r\n]+)>/g, (literal, code: string | undefined, angle: string | undefined) => {
       const remote = code ?? angle!;
@@ -415,6 +489,11 @@ function pendingPathIndex(text: string, workspace: ExecutorWorkspace): number {
   let pending = text.length;
   const prefixes = pendingPrefixes(workspace);
   if (!prefixes.length) return pending;
+  for (const { open, end } of markdownWorkspacePaths(text, workspace)) {
+    if (end === text.length) pending = open;
+  }
+  const link = text.lastIndexOf('](');
+  if (link >= 0 && /^\]\([ \t]*<?(?:[A-Za-z]:?)?$/.test(text.slice(link))) pending = Math.min(pending, link);
   let lowered: string | undefined;
   for (const { prefix, insensitive, target } of prefixes) {
     if (!target) continue;

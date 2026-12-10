@@ -74,7 +74,7 @@ export function useTeammateSearchMatches(
         archived: Boolean(group.archived),
         detail: group.members.map((member) => member.name).join(t('commonUi.listSeparator')),
         route: `/bots/groups/${encodeURIComponent(group.id)}`,
-        avatar: group.members[0] ?? null,
+        avatar: group.avatarUrl ? group : group.members[0] ?? null,
       }));
     return [...local, ...remote, ...groupMatches];
   }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t]);

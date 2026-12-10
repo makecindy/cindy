@@ -39,12 +39,14 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
       <DropdownMenuTrigger asChild>
         <Tip text={t('titleBar.menu')} side="bottom" controlledOpen={menuOpen ? false : undefined}>
           <button
+            data-menu-open={menuOpen ? 'true' : 'false'}
             className={cn(
               'flex items-center justify-center',
               'h-7 w-7 rounded-full',
               'text-titlebar-icon',
               'transition-colors',
               'hover:bg-titlebar-button-hover',
+              'data-[menu-open=true]:bg-titlebar-button-hover',
               'focus-visible:outline-none',
             )}
             aria-label={t('titleBar.menu')}

@@ -236,6 +236,7 @@ export interface OrcaWorkerCreateParams {
   initialTaskImages?: string[];
   retryRejectedInitialTask?: boolean;
   workingDir?: string;
+  workerDialogue?: true;
   worktree?: Partial<WorkerWorktreeRequest>;
   workerPermissionMode?: OrcaWorkerPermissionMode;
   followsWorkerPermissionDefault?: true;
@@ -270,12 +271,14 @@ export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
   workerPermissionMode?: OrcaWorkerPermissionMode;
 }
 
+type WorkerLimits = { workerSoftLimit: number; workerHardLimit: number };
+
 export interface OrcaWorkerCreationDeps {
   getActiveTeamByLead(leadSessionId: string): Promise<OrcaTeamSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerListSnapshot[]>;
   isActiveWorkerStatus(status: OrcaWorkerStatus): boolean;
   withLeadSendLock?<T>(leadSessionId: string, operation: () => Promise<T>): Promise<T>;
-  readCollaborationSettings(): { workerSoftLimit: number; workerHardLimit: number };
+  readCollaborationSettings(): WorkerLimits | Promise<WorkerLimits>;
   getLeadSessionRow(leadSessionId: string): Promise<OrcaLeadSessionSnapshot | null>;
   getWorkerDefaults(agent: AgentKind): OrcaWorkerDefaultsSnapshot;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
@@ -312,6 +315,7 @@ export interface OrcaWorkerCreationDeps {
   ensureRemoteReadyForSessionStart?: (params: {
     createOpts: MakerSessionCreateOpts;
   }) => Promise<void>;
+  allocateDialogueWorkspace?(sessionId: string, nowMs: number): string;
   bootstrapSession(opts: MakerSessionCreateOpts): Promise<{
     session: { id: string; agentKind: EngineKind };
     didInjectOrcaInstructions: boolean;
@@ -817,8 +821,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       | { ok: false; errorCode: 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'WORKER_LIMIT_HARD_EXCEEDED' };
     try {
       const admit = async () => {
+        const limits = await deps.readCollaborationSettings();
         await assertCurrent?.();
-        settings.workerHardLimit = deps.readCollaborationSettings().workerHardLimit;
+        settings.workerHardLimit = limits.workerHardLimit;
+        settings.workerSoftLimit = limits.workerSoftLimit;
         return deps.reserveWorkerCreation({
           reservationId: workerId,
           teamId: params.teamId,
@@ -971,7 +977,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
 
   async function checkWorkerCreationAdmission(leadSessionId: string, label: string,
     assertCurrent?: () => Promise<void>): Promise<
-      | { ok: true; settings: ReturnType<OrcaWorkerCreationDeps['readCollaborationSettings']> }
+      | { ok: true; settings: WorkerLimits }
       | Extract<OrcaWorkerCreationResult, { ok: false }>
     > {
     const existing = await deps.listWorkersByLead(leadSessionId);
@@ -979,8 +985,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${label}" already used in this team` };
     }
 
+    const settings = { ...(await deps.readCollaborationSettings()) };
     await assertCurrent?.();
-    const settings = {...deps.readCollaborationSettings()};
     const activeCount = existing.filter((worker) => deps.isActiveWorkerStatus(worker.status)).length;
     if (activeCount >= settings.workerHardLimit) {
       return {
@@ -1087,6 +1093,13 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           lead.permissionMode,
         ),
       };
+    }
+    if (workingParams.workerDialogue !== undefined && (
+      workingParams.workerDialogue !== true || workingParams.workingDir !== undefined
+      || workingParams.worktree !== undefined || workingParams.executionDeviceId !== undefined
+      || lead.remoteHostId || !deps.allocateDialogueWorkspace
+    )) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker dialogue requires local execution without project or worktree options' };
     }
     if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
       || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
@@ -1615,8 +1628,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         | { ok: false; errorCode: 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'WORKER_LIMIT_HARD_EXCEEDED' };
       try {
         const admit = async () => {
+          const limits = await deps.readCollaborationSettings();
           await assertCurrent?.();
-          settings.workerHardLimit = deps.readCollaborationSettings().workerHardLimit;
+          settings.workerHardLimit = limits.workerHardLimit;
+          settings.workerSoftLimit = limits.workerSoftLimit;
           return deps.reserveWorkerCreation({
             reservationId: workerId,
             teamId: params.teamId,
@@ -1660,6 +1675,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       try {
         await assertCurrent?.();
         const workerSessionId = deps.createSessionId();
+        if (params.workerDialogue === true) {
+          workingDir = deps.allocateDialogueWorkspace!(workerSessionId, Date.now());
+        }
         if (params.worktree) {
           createdWorktreeSessionId = workerSessionId;
           workingDir = await deps.createWorkerWorktree!(workerSessionId, workingDir, worktreeSource!);
@@ -1685,7 +1703,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           id: workerSessionId,
           ...(modelGroup ? { modelGroupStart: modelGroup.token } : {}),
           agentKind: params.agent,
-          workspaceKind: params.workingDir === undefined ? workerLead.workspaceKind : 'project',
+          workspaceKind: params.workerDialogue === true ? 'dialogue' : params.workingDir === undefined ? workerLead.workspaceKind : 'project',
           workingDir,
           ...(workerLead.remoteHostId ? { remoteHostId: workerLead.remoteHostId } : {}),
           ...(workerAgentDeviceId ? { agentDeviceId: workerAgentDeviceId } : {}),

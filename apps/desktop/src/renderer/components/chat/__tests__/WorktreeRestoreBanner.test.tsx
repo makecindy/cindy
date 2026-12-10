@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from '@/lib/toast';
 import { worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
 
 const mocks = vi.hoisted(() => ({
   addSessionAttention: vi.fn(),
+  refreshWorktreeForSession: vi.fn(),
+  restoreForSession: vi.fn(),
   restoreStatus: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { name?: string }) =>
-      options?.name === undefined ? key : `${key}|${options.name}`,
+    t: (key: string, options?: { name?: string; message?: string }) => {
+      if (options?.name !== undefined) return `${key}|${options.name}`;
+      if (options?.message !== undefined) return `${key}|${options.message}`;
+      return key;
+    },
   }),
 }));
 vi.mock('@/contexts/WorktreeContext', () => ({
-  useRefreshWorktreeForSession: () => vi.fn(),
+  useRefreshWorktreeForSession: () => mocks.refreshWorktreeForSession,
 }));
 vi.mock('@/lib/sessionAttentionStore', () => ({
   addSessionAttention: mocks.addSessionAttention,
@@ -61,6 +66,7 @@ describe('WorktreeRestoreBanner', () => {
     mocks.restoreStatus.mockResolvedValue(RECYCLED);
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       worktreeRestoreStatus: mocks.restoreStatus,
+      worktreeRestoreForSession: mocks.restoreForSession,
     };
   });
 
@@ -79,6 +85,38 @@ describe('WorktreeRestoreBanner', () => {
       ['home-pc', 'worktree:restore-for-session', ['s1']],
     ]);
     expect(mocks.restoreStatus).not.toHaveBeenCalled();
+  });
+
+  it('delivers reversed restore replies to their original task banners', async () => {
+    const first = Promise.withResolvers<{ ok: false; reason: string }>();
+    const second = Promise.withResolvers<{ ok: true }>();
+    mocks.restoreForSession.mockImplementation((id: string) => id === 'first' ? first.promise : second.promise);
+    const a = mountBanner('first');
+    const b = mountBanner('second');
+    for (const view of [a, b]) {
+      fireEvent.click(await within(view.container).findByText('chat.worktreeRestoreBanner.restoreAction'));
+    }
+    await act(async () => second.resolve({ ok: true }));
+    expect(within(b.container).queryByTestId('worktree-restore-banner')).toBeNull();
+    await act(async () => first.resolve({ ok: false, reason: 'references-unverified' }));
+    expect(within(a.container).getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledWith(
+      'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.referencesUnverified',
+    );
+    expect(mocks.refreshWorktreeForSession.mock.calls).toEqual([['second']]);
+    expect(mocks.restoreForSession.mock.calls).toEqual([['first'], ['second']]);
+  });
+
+  it('reports the Host reference check after Electron serializes the IPC error', async () => {
+    mocks.restoreForSession.mockRejectedValueOnce(new Error(
+      "Error invoking remote method 'worktree:restore-for-session': Error: [WORKTREE_REFERENCES_UNVERIFIED] Could not verify worktree references",
+    ));
+    mountBanner();
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.referencesUnverified',
+    ));
+    expect(screen.getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
   });
 
   it('shows the restore action when the device reconnects with the same session open', async () => {
@@ -166,6 +204,68 @@ describe('WorktreeRestoreBanner', () => {
     expect(banner.textContent).toContain(
       'chat.worktreeRestoreBanner.textPendingSnapshot|bold-hertz',
     );
+  });
+
+  it('restores locally, hides the banner, and refreshes the session worktree on success', async () => {
+    mocks.restoreForSession.mockResolvedValueOnce({ ok: true, snapshotApplied: true });
+    mountBanner('s1');
+
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+
+    await waitFor(() => expect(screen.queryByTestId('worktree-restore-banner')).toBeNull());
+    expect(mocks.restoreForSession).toHaveBeenCalledWith('s1');
+    expect(mocks.refreshWorktreeForSession).toHaveBeenCalledWith('s1');
+    expect(toast.success).toHaveBeenCalledWith('chat.worktreeRestoreBanner.restored');
+  });
+
+  it('switches to pending snapshot state and keeps retry available when snapshot apply fails', async () => {
+    mocks.restoreForSession
+      .mockResolvedValueOnce({ ok: true, snapshotApplied: false })
+      .mockResolvedValueOnce({ ok: true, snapshotApplied: true });
+    mountBanner('s1');
+
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+
+    const retryButton = await screen.findByText('chat.worktreeRestoreBanner.applySnapshotAction');
+    const banner = screen.getByTestId('worktree-restore-banner');
+    expect(banner.textContent).toContain(
+      'chat.worktreeRestoreBanner.textPendingSnapshot|bold-hertz',
+    );
+    expect(toast.warning).toHaveBeenCalledWith('chat.worktreeRestoreBanner.restoredNoSnapshot');
+    expect(mocks.refreshWorktreeForSession).toHaveBeenCalledWith('s1');
+
+    fireEvent.click(retryButton);
+
+    await waitFor(() => expect(screen.queryByTestId('worktree-restore-banner')).toBeNull());
+    expect(mocks.restoreForSession).toHaveBeenNthCalledWith(2, 's1');
+    expect(toast.success).toHaveBeenCalledWith('chat.worktreeRestoreBanner.restored');
+  });
+
+  it('keeps the banner visible and shows the mapped error when local restore fails or rejects', async () => {
+    mocks.restoreForSession
+      .mockRejectedValueOnce(new Error('DbClient not ready'))
+      .mockResolvedValueOnce({ ok: false, reason: 'git-error' });
+    mountBanner('s1');
+
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.unknown',
+      ),
+    );
+    expect(screen.getByTestId('worktree-restore-banner')).toBeTruthy();
+    expect(mocks.refreshWorktreeForSession).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('chat.worktreeRestoreBanner.restoreAction'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.gitError',
+      ),
+    );
+    expect(screen.getByTestId('worktree-restore-banner')).toBeTruthy();
+    expect(mocks.refreshWorktreeForSession).not.toHaveBeenCalled();
   });
 
   it('stays hidden for a recycled worktree that sending a message can rebuild', async () => {

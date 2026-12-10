@@ -637,6 +637,8 @@ test('hold, write policy, visibility policy and malformed input refuse before di
   assert.equal((await capture(f.operate(visibilityChannel))).errorCode, 'INVALID_VISIBILITY');
   f.denyPublish();
   assert.equal((await capture(f.operate(deleteChannel))).code, 'PERMISSION_DENIED');
+  assert.equal(f.replies.at(-1)?.status, 403);
+  assert.equal(f.replies.at(-1)?.body.error?.code, 'PERMISSION_DENIED');
   assert.equal((await capture(f.invoke(deleteChannel, { name: '../outside' }))).code, 'INVALID_PARAMS');
   assert.deepEqual(f.requests, []);
   assert.equal(fs.readdirSync(f.profile).length, 0);

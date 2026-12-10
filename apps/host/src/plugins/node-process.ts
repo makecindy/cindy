@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import type { Duplex } from 'node:stream';
 import {
-  adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment, type PluginNodeProcess,
+  adaptPluginNodeProcess, applyHarnessModelEnv, mergeMissingEnv, pluginNodeEnvironment, type PluginNodeProcess,
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeProcessAdapter.js';
 import { createPluginControlPipe } from '../../../desktop/src/main/cindy-brain/nodeRuntimePipe.js';
 import {
@@ -11,7 +11,7 @@ import {
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 import { toolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.js';
 
-export function createNodePluginProcessFactory(workerEntry: string) {
+export function createNodePluginProcessFactory(workerEntry: string, assertNewWork?: () => void) {
   return (
     entryPath: string,
     _cwd: string,
@@ -22,10 +22,11 @@ export function createNodePluginProcessFactory(workerEntry: string) {
     resolveExtraEnv?: ResolvePluginChildExtraEnv,
     overrideEnv?: Readonly<Record<string, string>>,
   ) => {
+    assertNewWork?.();
     if (childArgs !== undefined) {
       const env = pluginNodeEnvironment(ghostId, process.env, inheritEnv);
       mergeMissingEnv(env, resolveExtraEnv?.(env));
-      if (overrideEnv) Object.assign(env, overrideEnv);
+      applyHarnessModelEnv(env, overrideEnv);
       const child = spawn(process.execPath, [entryPath, ...childArgs], {
         cwd: os.tmpdir(), env,
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
@@ -73,8 +74,9 @@ export function createNodePluginProcessFactory(workerEntry: string) {
 export function createHostNodeRuntimeBroker(
   workerEntry: string,
   deps: Omit<GhostNodeRuntimeBrokerDeps, 'spawnProcess' | 'spawnChildProcess'>,
+  assertNewWork?: () => void,
 ) {
-  const spawn = createNodePluginProcessFactory(workerEntry);
+  const spawn = createNodePluginProcessFactory(workerEntry, assertNewWork);
   return new GhostNodeRuntimeBroker({
     ...deps,
     spawnProcess: (entryPath, cwd, ghostId, inheritEnv) => spawn(entryPath, cwd, ghostId, undefined, inheritEnv),

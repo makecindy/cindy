@@ -28,6 +28,7 @@ const h = vi.hoisted(() => ({
   captureOwnerScope: false,
   drizzle: {},
   readBindings: vi.fn(),
+  getRemoteWorkerByProxySession: vi.fn(),
   requestRecycle: vi.fn(),
   userDataPath: '',
   agentIslandService: {
@@ -49,6 +50,7 @@ vi.mock('../security/trustedAppRenderer.js', () => ({
 vi.mock('../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
+vi.mock('../localDb/orcaTeamStore.js', () => ({ getRemoteWorkerByProxySession: h.getRemoteWorkerByProxySession }));
 vi.mock('../localDb/client/current', () => ({
   getDbClient: () => ({ tx: h.tx, drizzle: h.drizzle }),
 }));
@@ -122,6 +124,7 @@ beforeEach(() => {
   h.upsertRecentWorkdir.mockResolvedValue(true);
   h.captureOwnerScope = false;
   h.readBindings.mockReset().mockResolvedValue([]);
+  h.getRemoteWorkerByProxySession.mockReset().mockResolvedValue(null);
   h.requestRecycle.mockReset().mockResolvedValue(undefined);
   h.isTurnRunning.mockReset().mockReturnValue(false);
   configureTaskArchiveRuntime({
@@ -169,6 +172,28 @@ describe('setSessionsStatusInDb', () => {
     h.tx.mockResolvedValueOnce([]);
     await expect(setSessionsStatusInDb(['target'], 'active')).resolves.toEqual([]);
     expect(h.tx).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an entire archive batch containing a remote Orca Worker proxy before side effects', async () => {
+    h.getRemoteWorkerByProxySession.mockImplementation(async id =>
+      id === 'worker-proxy' ? { workerId: 'worker', deviceId: 'execution', remoteSessionId: 'remote' } : null);
+    await expect(setSessionsStatusInDb(['ordinary', 'worker-proxy'], 'archived')).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('archive_worker'),
+    });
+    expect(h.getRemoteWorkerByProxySession.mock.calls).toEqual([['ordinary'], ['worker-proxy']]);
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+    expect(h.tx).not.toHaveBeenCalled();
+    expect(h.runtimeCleanup).not.toHaveBeenCalled();
+    expect(h.closeSharedTask).not.toHaveBeenCalled();
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('does not look up remote Worker mappings for restoration', async () => {
+    h.tx.mockResolvedValueOnce([]);
+    await expect(setSessionsStatusInDb(['ordinary'], 'active')).resolves.toEqual([]);
+    expect(h.getRemoteWorkerByProxySession).not.toHaveBeenCalled();
   });
 
   it('rejects the whole batch when a target starts running during archive preparation', async () => {

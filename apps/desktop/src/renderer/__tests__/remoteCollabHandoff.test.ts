@@ -111,6 +111,20 @@ describe('enableRemoteCollabForSession', () => {
     expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
     expect(listWorkersByLead).not.toHaveBeenCalled();
   });
+  it.each([undefined, false, 'true', 'failure', true])('preflights the first Worker dialogue before remote enable: %s', async capability => {
+    if (capability === 'failure') getCapabilities.mockRejectedValue(new Error('offline'));
+    else getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: capability });
+    enableOrca.mockResolvedValue({ workerSessionId: 'worker-1', dispatched: true });
+    const options = { ...params.options, workerDialogue: true as const };
+    if (capability === true) {
+      await expect(enableRemoteCollabForSession({ ...params, options })).resolves.toMatchObject({ focusWorkerSessionId: 'worker-1' });
+      expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining({ workerDialogue: true }));
+    } else {
+      await expect(enableRemoteCollabForSession({ ...params, options })).rejects.toThrow('Could not confirm Worker project capability');
+      expect(enableOrca).not.toHaveBeenCalled();
+    }
+    expect(getCapabilities).toHaveBeenCalledExactlyOnceWith('dev-1', 'claude-code');
+  });
   it('成功路径:回传 worker session,并 fire-and-forget 刷镜像', async () => {
     enableOrca.mockResolvedValue({
       workerSessionId: 'worker-1',

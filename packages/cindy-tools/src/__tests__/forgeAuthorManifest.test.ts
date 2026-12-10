@@ -3,7 +3,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { validateGhostManifest } from '@cindy/plugin-protocol';
 import { expect, it } from 'vitest';
 
-const artifacts = new URL('../../../plugin-protocol/author/v3.0.0/', import.meta.url);
+const artifacts = new URL('../../../plugin-protocol/author/v3.8.0/', import.meta.url);
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
@@ -15,7 +15,32 @@ it('validates the author example and structural invalid variants in both readers
     connections: [{ key: 'service', label: 'Service', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
   } };
   const setup = { requires: [{ anyOf: ['connection:service', { kv: 'endpoint', label: 'Endpoint' }] }] };
+  const harness = {
+    id: 'fixture-engine', name: 'Fixture engine', protocol: 'acp', entry: 'engine.js',
+  };
+  const relayHarness = { ...harness, byokModelRelay: { protocol: 'anthropic-messages' } };
+  const relayManifest = {
+    ...example,
+    node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+    harnesses: [relayHarness],
+  };
+  const bundledPage = (assetRoot: string, browserFeatures?: string[]) => ({
+    ...example, minCindyVersion: '0.1.122-beta',
+    mcpApps: { ui: { resources: [{ uri: 'ui://example', file: 'ui/page.html', assetRoot, browserFeatures }], tools: {} } },
+  });
   const samples = [
+    [true, relayManifest],
+    [true, { ...relayManifest, harnesses: [{
+      ...harness, hostModelRouting: { protocols: ['google-generative-ai'] },
+    }] }],
+    [false, { ...relayManifest, harnesses: [{
+      ...relayHarness, byokModelRelay: { ...relayHarness.byokModelRelay, enabled: true },
+    }] }],
+
+    [true, bundledPage('ui')],
+    [true, bundledPage('ui', ['worker', 'wasm'])],
+    [false, bundledPage('ui', ['worker', 'worker'])],
+    [false, bundledPage('../ui')],
     [true, example],
     [true, dynamic],
     [true, { ...dynamic, network: { ...dynamic.network, hosts: [] } }],

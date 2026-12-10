@@ -75,6 +75,48 @@ export function transcriptPageOf(messages: readonly CompanionTranscriptMessage[]
   return { messages: page, ...(start > 0 && page.length ? { nextBefore: String(page[0]!.createdAt) } : {}) };
 }
 
+export function createCompanionTranscriptCache() {
+  const entries = new Map<string, {
+    started: number;
+    pending: number;
+    cached?: { order: number; at: number; messages: CompanionTranscriptMessage[] };
+  }>();
+  return {
+    async read(roomId: string, before: string | undefined, load: () => Promise<CompanionTranscriptMessage[]>, authorize?: () => Promise<unknown>) {
+      let entry = entries.get(roomId);
+      let loading = false;
+      try {
+        const cached = entry?.cached;
+        if (before && cached && Date.now() - cached.at < 5 * 60_000) {
+          await authorize?.();
+          const current = entries.get(roomId);
+          if (current === entry && current?.cached) return transcriptPageOf(current.cached.messages, Number(before));
+          entry = current;
+        }
+        if (!entry) {
+          entry = { started: 0, pending: 0 };
+          entries.set(roomId, entry);
+        }
+        const order = ++entry.started;
+        entry.pending++;
+        loading = true;
+        const messages = await load();
+        if (entries.get(roomId) === entry && order > (entry.cached?.order ?? 0)) {
+          entry.cached = { order, at: Date.now(), messages };
+        }
+        return transcriptPageOf(messages, before ? Number(before) : undefined);
+      } catch (error) {
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 403 || status === 404) entries.delete(roomId);
+        throw error;
+      } finally {
+        if (loading && entry && --entry.pending === 0 && !entry.cached && entries.get(roomId) === entry) entries.delete(roomId);
+      }
+    },
+    invalidate(roomId: string) { entries.delete(roomId); },
+  };
+}
+
 export interface CompanionRoomSearchHit {
   teammateId: string; teammateName: string; messageId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
 }

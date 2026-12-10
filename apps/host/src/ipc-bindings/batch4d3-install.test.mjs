@@ -23,6 +23,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { createHostServer } from '../server.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
+import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.ts';
 
 const instanceId = 'skill-install-fixture';
 const token = 'synthetic-loopback-bearer';
@@ -40,7 +41,7 @@ async function listen(server, t) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-test('Skill installation checks, aborts and recovers through the Host route', { timeout: 12_000 }, async t => {
+test('Skill installation checks, aborts and recovers through the Host route', { timeout: slowFsScaledTimeout(12_000, 'install, abort and recovery run as one stateful scenario whose slowed file writes add up past the plain budget') }, async t => {
   t = lifoCleanup(t);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-install-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

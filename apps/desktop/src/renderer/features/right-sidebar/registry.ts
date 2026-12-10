@@ -51,6 +51,11 @@ export function getTabKind(kind: TabKindId): TabKindPlugin | null {
   return REGISTRY.get(kind) ?? null;
 }
 
+export function isTabKindDetachable(kind: TabKindId): boolean {
+  if (kind === 'bot-glance') return false;
+  return getTabKind(kind)?.menu.detachable !== false;
+}
+
 export function hydrateTabState(plugin: TabKindPlugin | null, raw: unknown): unknown {
   if (!plugin) return raw;
   if (plugin.hydrateState) return plugin.hydrateState(raw);

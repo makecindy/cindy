@@ -16,8 +16,17 @@ export function reshareKeyForGuest(guestController: string): string | undefined 
   return peer?.role === 'guest' ? reshareKeyFor(peer.shareId, peer.memberId) : undefined;
 }
 
+export function isRelaySessionId(id: string): boolean {
+  return /^g[0-9a-f]{40}$/.test(id);
+}
+
 export function relaySessionIdFor(guestController: string, sessionId: string): string {
   return `g${createHash('sha256').update(`${guestController}\0${sessionId}`).digest('hex').slice(0, 40)}`;
+}
+
+export function relayDecisionRequestIdFor(guestController: string, requestId: string): string {
+  const hex = createHash('sha256').update(`provider-group-decision\0${guestController}\0${requestId}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 const LOCATION_CODES = /^REMOTE_AGENT_(?:SHARE_PAUSED|SHARE_REMOVED|SHARE_UNAVAILABLE|PROVIDER_NOT_ALLOWED|RESHARE_NOT_ALLOWED|ACCOUNT_CHANGED|PEER_TOO_OLD|DEVICE_UNREACHABLE|BUSY|UNAVAILABLE)$|^(?:ACCESS_REVOKED|REMOTE_DISABLED|CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|DEVICE_OFFLINE|PEER_RESET|TIMEOUT|INVOKE_TIMEOUT|LINK_CLOSED|LINK_NOT_OPEN|NOT_CONNECTED)$/;

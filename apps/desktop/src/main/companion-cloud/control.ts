@@ -10,6 +10,17 @@ interface Registry { handle(channel: string, handler: (event: unknown, ...args: 
 export type CompanionCloudControl = Pick<CompanionCloudRuntime, 'transferTargets' | 'transfer' | 'flushHere'>
   & Partial<Pick<CompanionCloudRuntime, 'mergeCindyHere'>>;
 
+export const COMPANION_FAILURE_CODES = new Set<import('../../shared/companionCloud.js').CompanionCloudFailureCode>([
+  'HOME_CONFLICT', 'OFFLINE', 'NOT_ENABLED', 'FAILED', 'TARGET_UNAVAILABLE', 'BUSY', 'LOCAL_CINDY_CONFLICT',
+  'HOME_OUTDATED', 'PAUSED', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED', 'PROFILE_SNAPSHOT_MISSING', 'REMOTE_RESULT_UNKNOWN',
+  'MODEL_UNAVAILABLE',
+]);
+
+export function companionFailureCode(code: string): import('../../shared/companionCloud.js').CompanionCloudFailureCode {
+  const candidate = code as import('../../shared/companionCloud.js').CompanionCloudFailureCode;
+  return COMPANION_FAILURE_CODES.has(candidate) ? candidate : 'FAILED';
+}
+
 export function companionMergeIds(keepBotId: unknown, fromBotIds: unknown): { keep: string; from: string[] } {
   if (typeof keepBotId !== 'string' || !keepBotId || keepBotId.length > 200) throwIpcError('INVALID_PARAMS', 'keepBotId required');
   if (!Array.isArray(fromBotIds) || !fromBotIds.length || fromBotIds.length > 20

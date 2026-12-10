@@ -69,6 +69,7 @@ export function SidebarInlineSearch({
   return (
     <div
       data-conversation-search-surface
+      data-sidebar-icon-motion="trigger"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocusCapture={() => setFocusWithin(true)}

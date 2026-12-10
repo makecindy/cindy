@@ -118,6 +118,24 @@ describe('PendingQueueBubble after a plugin edit', () => {
   });
 });
 
+it('offers retry and delete for an unsent input', async () => {
+  const view = render(createElement(PendingQueueBubble, {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry: queuedMessage({ remoteDelivery: { state: 'failed' } }),
+    index: 0, count: 0, editingClientId: null, steeringClientIds: [],
+    editLocks: [], interactionLocks: [], retainedUnsent: true,
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+    onRetryDelivery: vi.fn(), onDiscardDelivery: vi.fn(),
+  }), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  await act(async () => {});
+  expect(view.getByText('queued text', { exact: true })).toBeTruthy();
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') })).toBeTruthy();
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.delete') })).toBeTruthy();
+});
+
 describe('PendingQueueBubble steer action', () => {
   it.each([true, false])('offers steer only when the task can take it (steerable=%s)', async (steerable) => {
     const rendered = render(createElement(PendingQueueBubble, {

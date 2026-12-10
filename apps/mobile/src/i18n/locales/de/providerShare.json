@@ -67,8 +67,8 @@
       "pairingLabel": "Kopplungscode",
       "pairingAria": "Kopplungscode {{digits}}",
       "pairingHint": "Bevor du zustimmst, kannst du über den Kanal, über den du den Link gesendet hast, nachfragen: „Welchen Kopplungscode siehst du?“ Stimme zu, wenn er übereinstimmt.",
-      "callout": "Nach deiner Zustimmung kann {{name}} Modelle von {{provider}} in eigenen Sitzungen nutzen. Der Agent läuft auf dem Computer, der diesen Anbieter bereitstellt, und die Nutzung wird auf dein Kontingent bei {{provider}} angerechnet. Du kannst den Zugriff jederzeit unter „{{provider}} · Remote & Freigabe“ pausieren oder entfernen.",
-      "calloutGroup": "Nach deiner Zustimmung kann {{name}} Modelle von {{provider}} in eigenen Sitzungen nutzen. Die Anbietergruppe wählt den Computer aus, auf dem der Agent läuft, und die Nutzung wird auf dein Kontingent bei {{provider}} angerechnet. Du kannst den Zugriff jederzeit unter „{{provider}} · Remote & Freigabe“ pausieren oder entfernen.",
+      "callout": "Nach deiner Zustimmung kann {{name}} Modelle von {{provider}} in eigenen Aufgaben nutzen. Der Agent läuft auf dem Computer, der diesen Anbieter bereitstellt, und die Nutzung wird auf dein Kontingent bei {{provider}} angerechnet. Du kannst den Zugriff jederzeit unter „{{provider}} · Remote & Freigabe“ pausieren oder entfernen.",
+      "calloutGroup": "Nach deiner Zustimmung kann {{name}} Modelle von {{provider}} in eigenen Aufgaben nutzen. Die Anbietergruppe wählt den Computer aus, auf dem der Agent läuft, und die Nutzung wird auf dein Kontingent bei {{provider}} angerechnet. Du kannst den Zugriff jederzeit unter „{{provider}} · Remote & Freigabe“ pausieren oder entfernen.",
       "calloutClaudeEmail": "Während {{name}} die Freigabe nutzt, kann der Agent die E-Mail-Adresse sehen, mit der du dich bei Claude anmeldest.",
       "calloutUnknown": "Wenn du diese Person nicht kennst, lehne ab. Nach der Ablehnung funktioniert der Link nicht mehr.",
       "approve": "Freigabe genehmigen",
@@ -118,8 +118,8 @@
     "members": {
       "title": "Personen, mit denen du teilst",
       "statusActive": "Aktiv",
-      "statusRunning_one": "Aktiv · {{count}} Sitzung läuft",
-      "statusRunning_other": "Aktiv · {{count}} Sitzungen laufen",
+      "statusRunning_one": "Aktiv · {{count}} Aufgabe läuft",
+      "statusRunning_other": "Aktiv · {{count}} Aufgaben laufen",
       "statusPaused": "Pausiert",
       "empty": "Du hast noch mit niemandem geteilt. Erstelle einen Freigabelink und versende ihn. Sobald jemand Zugriff anfragt und du zustimmst, erscheint die Person hier.",
       "footer": "Um eine Freigabe zu pausieren oder zu entfernen oder die Anbietergruppe zu ändern, nutze Einstellungen → Anbieter auf einem Computer."

@@ -16,6 +16,7 @@ import {
   GHOST_MANIFEST_SCHEMA_VERSION,
   GHOST_MAIN_VIEW_ICONS,
   GHOST_NETWORK_MAX_SECRETS,
+  GHOST_SUBSCRIBE_TOPICS,
   GHOST_OAUTH_SCOPES_MAX,
   GHOST_TOOLS_MAX,
   LEGACY_GHOST_SLOTS,
@@ -161,7 +162,7 @@ describe('Ghost manifest contract', () => {
         harnesses: [
           { ...harness, id: 'grok', hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] } },
           { ...harness, id: 'future-only', hostModelRouting: { protocols: ['future-proto-v9'] } },
-          { ...harness, id: 'hybrid', standaloneProvider: true, hostModelRouting: { protocols: ['openai-responses'] } },
+          { ...harness, id: 'hybrid', standaloneProvider: true, hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'] } },
         ],
       }));
       expect(valid.ok).toBe(true);
@@ -171,7 +172,10 @@ describe('Ghost manifest contract', () => {
           providers: ['xai'],
         });
         expect(valid.manifest.harnesses?.[1]).not.toHaveProperty('hostModelRouting');
-        expect(valid.manifest.harnesses?.[2]).toMatchObject({ standaloneProvider: true });
+        expect(valid.manifest.harnesses?.[2]).toMatchObject({
+          standaloneProvider: true,
+          hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'] },
+        });
       }
       expect(validateGhostManifest(v3({
         harnesses: [{ ...harness, id: 'bad-empty', hostModelRouting: { protocols: [] } }],
@@ -179,6 +183,15 @@ describe('Ghost manifest contract', () => {
       expect(validateGhostManifest(v3({
         harnesses: [{ ...harness, id: 'bad-slug', hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
       })).ok).toBe(false);
+    });
+
+    it('separates a valid BYOK relay declaration from a historical malformed extension', () => {
+      const good = { ...harness, byokModelRelay: { protocol: 'anthropic-messages' } };
+      expect(validateGhostManifest(v3({ harnesses: [good] }))).toMatchObject({ ok: true, manifest: { harnesses: [good] } });
+      const old = v3({ harnesses: [{ ...harness, byokModelRelay: { protocol: 'openai-responses' } }] });
+      expect(validateGhostManifest(old).ok).toBe(false);
+      const stored = validateStoredGhostManifest(old);
+      expect(stored.ok && stored.manifest.harnesses).toEqual([harness]);
     });
 
     it.each([
@@ -238,7 +251,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] },
+            hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai', 'future-proto-v9'], providers: ['byok', 'xai'] },
           },
           {
             id: 'offline',
@@ -260,7 +273,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+            hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'], providers: ['byok', 'xai'] },
           },
           { id: 'offline', available: false },
           { id: 'future-only', available: true },
@@ -272,6 +285,11 @@ describe('Ghost manifest contract', () => {
       expect(parseGhostHarnessAvailability({
         harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
       }, ['grok']).ok).toBe(false);
+      for (const providers of [[], ['byok-00000000-0000-4000-8000-000000000001']]) {
+        expect(parseGhostHarnessAvailability({
+          harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['anthropic-messages'], providers } }],
+        }, ['grok']).ok).toBe(false);
+      }
     });
   });
 
@@ -2473,6 +2491,43 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
+  it('recognizes the optional composer snapshot subscription on a v3 manifest', () => {
+    const subscribe = { topics: ['turn', 'composer-state'] };
+    const host = { capabilities: ['draft', 'context'] };
+    expect(GHOST_SUBSCRIBE_TOPICS).toContain('composer-state');
+    expect(validateGhostManifest({ ...base, subscribe, mcpApps: { ...base.mcpApps, host } }))
+      .toMatchObject({ ok: true, manifest: { subscribe, mcpApps: { host } } });
+  });
+
+  it('validates a page asset directory without hiding other approval changes', () => {
+    const page = base.mcpApps.ui.resources[0];
+    const manifest = (assetRoot: string, connectDomains = page.csp.connectDomains) => ({
+      ...base, mcpApps: { ui: { ...base.mcpApps.ui, resources: [{ ...page, assetRoot, csp: { connectDomains } }] } },
+    });
+    expect(validateGhostManifest(manifest('ui')).ok).toBe(true);
+    for (const invalid of ['.', '/ui', '../ui', 'other', 'ui/planner.html', '.private']) {
+      expect(validateGhostManifest(manifest(invalid)).ok).toBe(false);
+      expect(getPluginToolUi(manifest(invalid))?.resources[0]).toEqual(page);
+    }
+    expect(pluginUiPermissionsExpand(base, manifest('ui'))).toBe(false);
+    expect(pluginUiPermissionsExpand(manifest('ui', []), manifest('ui'))).toBe(true);
+    expect(getPluginToolUi(base)?.resources[0]).toEqual(page);
+  });
+  it('accepts per-page browser features without granting network or tool access', () => {
+    const ui = base.mcpApps.ui, page = ui.resources[0];
+    const bundled = (features: unknown) => ({ ...base, mcpApps: { ui: { ...ui, resources: [{ ...page, browserFeatures: features }] } } });
+    for (const features of [[], ['worker'], ['wasm'], ['worker', 'wasm']]) {
+      expect(validateGhostManifest(bundled(features)).ok).toBe(true);
+      expect(pluginUiPermissionsExpand(base, bundled(features))).toBe(false);
+    }
+    for (const features of ['worker', ['all'], ['worker', 'worker'], null]) {
+      expect(validateGhostManifest(bundled(features)).ok).toBe(false);
+      expect(getPluginToolUi(bundled(features))?.resources[0]).toEqual(page);
+    }
+    const updated = bundled(['worker']);
+    expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, resources: [{ ...page, csp: {} }] } } }, updated)).toBe(true);
+    expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, tools: {} } } }, updated)).toBe(true);
+  });
   it.each([
     { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
     { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },
@@ -2645,6 +2700,13 @@ describe('interactive page declarations', () => {
     const popup = { ...host, contributions: [{ ...entry, presentation: 'popover' as const }] };
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host: popup } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(popup)).not.toEqual(hostUiApprovalSubjects(host));
+    const trailing = { ...popup, contributions: [
+      { ...popup.contributions[0], position: 'statusbar.trailing' },
+      { id: 'status', title: 'Ready', position: 'statusbar.trailing', kind: 'status' as const },
+    ] };
+    const raw = { ...base, mcpApps: { ...base.mcpApps, host: trailing } };
+    expect(validateGhostManifest(raw)).toMatchObject({ ok: true, manifest: { mcpApps: { host: trailing } } });
+    expect(hostUiApprovalSubjects(trailing)).toContainEqual(expect.objectContaining({ key: 'contribution:status' }));
     for (const position of ['message.menu', 'message.body', 'tool.body'])
       expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
         host: { ...popup, contributions: [{ ...popup.contributions[0], position }] },

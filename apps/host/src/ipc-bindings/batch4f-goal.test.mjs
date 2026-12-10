@@ -19,7 +19,7 @@ import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main
 import { SILENT_STOP_RESUME_PROMPT } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { createHostGoalRuntime } from '../agent/goal-runtime.ts';
+import { createHostGoalRuntime, startupResumeGoalPorts } from '../agent/goal-runtime.ts';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from '../agent/runtime-selection.ts';
@@ -32,7 +32,8 @@ import { createHostService } from '../service.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createWebAuth } from '../web-auth.mjs';
-import { makerGoalIpcBindings } from './maker-goal.ts';
+import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const TASK = 'goal-fixture';
 const OTHER_TASK = 'ordinary-task';
@@ -170,7 +171,8 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
   const logs = [];
   const assertWritable = () => { const hold = queue.profileHoldReason(); if (hold) throw holdError(hold); };
   const route = createHostIpcRoute({
-    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp, bindings: makerGoalIpcBindings({ goal }),
+    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp,
+    bindings: assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({ goal, assertWritable }))['maker-goal'],
     assertWritable, log: item => logs.push(item),
   });
   const service = createHostService({ input: queue, profileHold: queue.profileHoldReason });
@@ -196,7 +198,7 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
     });
   }
   return {
-    a, b, live, maker, queue, pushes, logs,
+    a, b, live, maker, queue, pushes, logs, goal,
     set: (objective = 'Check fixture output') => invoke('set', [{ sessionId: TASK, objective }]),
     read: () => invoke('get-status', [TASK]),
     stop: (id = TASK) => post('/api/input/stop', { sessionId: id }),
@@ -252,6 +254,22 @@ async function readGoalPush(response) {
     reader.releaseLock();
   }
 }
+
+test('startup recovery follows the current owner and yields to active and usage-limited goals', async t => {
+  const f = await fixture(t);
+  const { goalOwnsProbe } = startupResumeGoalPorts(() => f.goal);
+  const db = f.a.client.drizzle;
+  db.insert(sessionGoals).values({
+    sessionId: TASK, objective: 'Finish report', status: 'active', agentKind: 'claude-code', startedAt: 1, updatedAt: 1,
+  }).run();
+  assert.equal(await goalOwnsProbe(TASK), true);
+  for (const [status, expected] of [['paused', false], ['usageLimited', true]]) {
+    db.update(sessionGoals).set({ status }).where(eq(sessionGoals.sessionId, TASK)).run();
+    assert.equal(await goalOwnsProbe(TASK), expected);
+  }
+  clearCurrentDbClient();
+  assert.equal(await goalOwnsProbe(TASK), false);
+});
 
 test('cold status is observation, and an accepted goal continues after the window disconnects', { timeout: 10_000 }, async t => {
   const f = await fixture(t);

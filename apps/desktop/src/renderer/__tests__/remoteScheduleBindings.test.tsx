@@ -44,7 +44,11 @@ vi.mock('@/lib/logger', () => ({
 
 import { useActiveFollowUpSessions, useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { ScheduleBindingBadge } from '@/features/cc-agent/sidebar/ScheduleBindingBadge';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  remoteProjectsStore,
+  useRemoteSessionScheduleInfo,
+} from '@/features/device-link/remoteProjectsStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { parseScheduleBindings } from '@/features/scheduler/lib/scheduleBindingIndex';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
@@ -338,5 +342,62 @@ it('marks an Orca Lead as following when its active local or remote Worker has a
   } finally {
     cleanup();
     setCurrentAuthDeviceId(null);
+  }
+});
+
+it('keeps useRemoteSessionScheduleInfo snapshot referentially stable after optimistic schedule run reads', () => {
+  setDataOwnerGeneration('acct-sched-stable', 1);
+  seed('A');
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead('A');
+  read.commit(new Map([
+    ['sched-sess', {
+      scheduleId: 'sched-1',
+      scheduleName: 'Daily',
+      unreadRunIds: ['run-1', 'run-2'],
+      hasUnreadRun: true,
+      unreadFailedRunIds: ['run-1'],
+      hasUnreadFailedRun: true,
+      latestUnreadFailedRunId: 'run-1',
+    }],
+  ]));
+  read.release();
+
+  let renders = 0;
+  function Probe() {
+    renders += 1;
+    const info = useRemoteSessionScheduleInfo('sched-sess', 'A');
+    return <div data-testid="sched-unread">{info?.unreadRunIds.join(',') ?? 'none'}</div>;
+  }
+
+  try {
+    render(<Probe />);
+    expect(screen.getByTestId('sched-unread').textContent).toBe('run-1,run-2');
+
+    act(() => {
+      remoteProjectsStore.markScheduleRunsReadOptimistically('A', ['run-1'], { pendingReplay: true });
+    });
+
+    expect(screen.getByTestId('sched-unread').textContent).toBe('run-2');
+    const first = remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A');
+    const second = remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A');
+    expect(Object.is(first, second)).toBe(true);
+    expect(first?.hasUnreadFailedRun).toBe(false);
+    expect(renders).toBeLessThan(10);
+
+    const rendersBeforeRefresh = renders;
+    act(() => {
+      remoteProjectsStore.setDeviceSessions('A', 'A', [{ id: 'other-sess', status: 'active' } as Session]);
+    });
+    expect(Object.is(first, remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A'))).toBe(true);
+    expect(renders).toBe(rendersBeforeRefresh);
+
+    act(() => {
+      remoteProjectsStore.revertScheduleRunRead('A', 'run-1');
+    });
+    expect(screen.getByTestId('sched-unread').textContent).toBe('run-1,run-2');
+    const reverted = remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A');
+    expect(Object.is(reverted, remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A'))).toBe(true);
+  } finally {
+    remoteProjectsStore.resetScheduleRunReadQueueForTests();
   }
 });

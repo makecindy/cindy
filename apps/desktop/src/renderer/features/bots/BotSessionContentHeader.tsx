@@ -5,6 +5,10 @@ import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
+import {
+  useRightSidebarHost,
+  type RightSidebarHostBridge,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
@@ -35,7 +39,13 @@ function useOpenBotSettings() {
   };
 }
 
-function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
+function BotSessionActions({
+  bot,
+  rightSidebarHost,
+}: {
+  bot: BotChatIdentity;
+  rightSidebarHost?: RightSidebarHostBridge | null;
+}) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   const cloud = useCompanionCloud();
@@ -45,7 +55,9 @@ function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
       {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
-      {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} /> : null}
+      {bot.sessionId ? (
+        <BotGlanceButton bot={bot} cloudHome={homeKnown} rightSidebarHost={rightSidebarHost} />
+      ) : null}
       <ChromeIconButton
         tooltip={t('bots.settings')}
         onClick={openSettings}
@@ -61,7 +73,15 @@ function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
   );
 }
 
-export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotChatIdentity; showActions?: boolean }) {
+export function BotSessionContentHeader({
+  bot,
+  showActions = true,
+  rightSidebarHost,
+}: {
+  bot: BotChatIdentity;
+  showActions?: boolean;
+  rightSidebarHost?: RightSidebarHostBridge | null;
+}) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   return (
@@ -81,17 +101,28 @@ export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotC
         <BotAvatar bot={bot} size="xs" />
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
-      {showActions && <BotSessionActions bot={bot} />}
+      {showActions && <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />}
     </div>
   );
 }
 
 export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity }) {
   const { bot } = props;
+  const rightSidebarHost = useRightSidebarHost();
   const actionsInContent = window.electronAPI?.platform === 'win32';
   useRegisterContentHeader(useMemo(
-    () => <BotSessionContentHeader bot={bot} showActions={!actionsInContent} />,
-    [bot, actionsInContent],
+    () => (
+      <BotSessionContentHeader
+        bot={bot}
+        showActions={!actionsInContent}
+        rightSidebarHost={rightSidebarHost}
+      />
+    ),
+    [bot, actionsInContent, rightSidebarHost],
   ));
-  return actionsInContent ? <BotChatContentActions><BotSessionActions bot={bot} /></BotChatContentActions> : null;
+  return actionsInContent ? (
+    <BotChatContentActions>
+      <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />
+    </BotChatContentActions>
+  ) : null;
 }

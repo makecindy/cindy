@@ -810,6 +810,30 @@ describe('createModelGroupResolver with sources on other computers', () => {
     expect(there).toMatchObject({ outcome: 'routed', route: { providerId: 'a', agentDeviceId: 'dev-2' } });
   });
 
+  it('keeps a read-only pick on this computer even when the request names another location', async () => {
+    const local = { agentKind: 'codex', providerId: 'b', model: 'gpt' } as const;
+    const { resolver } = make(groups('order', [REMOTE, local]));
+    expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: { agentDeviceId: 'dev-2' } });
+    const readOnly = await resolver.resolve({ selection, location: { agentDeviceId: 'dev-2' } }, { readOnlyLocal: true });
+    expect(readOnly).toMatchObject({ outcome: 'routed', route: { providerId: 'b' } });
+    expect(readOnly.outcome === 'routed' && 'agentDeviceId' in readOnly.route).toBe(false);
+    const onlyRemote = make(groups('order', [REMOTE]));
+    expect(await onlyRemote.resolver.resolve({ selection }, { readOnlyLocal: true })).not.toMatchObject({ outcome: 'routed' });
+  });
+
+  it('skips a hidden local model for a restricted preview without changing ordinary group selection', async () => {
+    const saved = { agentKind: 'codex', providerId: 'a', model: 'gpt' } as const;
+    const fallback = { ...saved, providerId: 'b' };
+    const { deps, resolver } = make(groups('order', [REMOTE, saved, fallback]));
+    const request = { selection, dryRun: true };
+    expect(await resolver.resolve(request, { readOnlyLocal: true })).toMatchObject({ outcome: 'routed', route: saved });
+    const restricted = await resolver.resolve(request, { readOnlyLocal: true, acceptLocalModel: view => view.id === 'b' });
+    expect(restricted).toMatchObject({ outcome: 'routed', route: fallback });
+    expect(restricted).not.toHaveProperty('decisionId');
+    expect(deps.remoteViews).not.toHaveBeenCalled();
+    expect(await resolver.resolve(request, { readOnlyLocal: true, acceptLocalModel: () => false })).toMatchObject({ outcome: 'unavailable' });
+  });
+
   it('uses only remote-callable connections when another computer runs the agent here', async () => {
     const local = { agentKind: 'codex', providerId: 'b', model: 'gpt' } as const;
     const { resolver } = make(groups('order', [local, { agentKind: 'codex', providerId: 'a', model: 'gpt' }]),

@@ -8,7 +8,7 @@ import { ensureCliProxyBridge } from '../maker-host/cli-proxy-bridge.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import { toolchainThreadCapEnv } from '../maker-host/toolchain-thread-cap.js';
 import os from 'node:os';
-import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from './nodeRuntimeProcessAdapter.js';
+import { adaptPluginNodeProcess, applyHarnessModelEnv, mergeMissingEnv, pluginNodeEnvironment } from './nodeRuntimeProcessAdapter.js';
 import path from 'node:path';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import { GhostNodeRuntimeBroker as SharedGhostNodeRuntimeBroker } from './nodeRuntimeBroker.js';
@@ -77,7 +77,7 @@ export function createUtilityNodeWorkerProcess(
   const isChild = childArgs !== undefined;
   const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy);
   mergeMissingEnv(env, resolveExtraEnv?.(env));
-  if (isChild && overrideEnv) Object.assign(env, overrideEnv);
+  if (isChild) applyHarnessModelEnv(env, overrideEnv);
   const workerEntry = path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js');
   const forkArgs = isChild
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]

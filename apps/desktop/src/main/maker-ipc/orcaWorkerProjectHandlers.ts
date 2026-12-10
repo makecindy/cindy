@@ -67,23 +67,15 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
   async function label(event: Event, workerSessionId: unknown) {
     if (deps.isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local project UI required');
     const { lead: worker, owner } = await workerProjectLead(event, workerSessionId);
-    if (worker.orcaRole !== 'worker') return null;
+    if (worker.orcaRole !== 'worker' || worker.workspaceKind === 'dialogue') return null;
     const team = await deps.getTeamByWorkerSession(worker.id);
     if (!team) return null;
-    const { lead } = await workerProjectLead(event, team.leadSessionId);
-    if (!worker.workingDir || !lead.workingDir) return null;
-    const [workerProject, leadProject] = await Promise.all([
-      deps.probe(worker.workingDir, false),
-      deps.probe(lead.workingDir, false),
-    ]);
+    await workerProjectLead(event, team.leadSessionId);
+    if (!worker.workingDir) return null;
+    const workerProject = await deps.probe(worker.workingDir, false);
     if (deps.getOwner() !== owner) throwIpcError('PERMISSION_DENIED', 'Account changed');
     const workerBase = workerProject.baseRepo ?? worker.workingDir;
-    const leadBase = leadProject.baseRepo ?? lead.workingDir;
-    const sameProject =
-      process.platform === 'win32'
-        ? workerBase.toLowerCase() === leadBase.toLowerCase()
-        : workerBase === leadBase;
-    return sameProject ? null : { name: path.basename(workerBase), path: workerBase };
+    return { name: path.basename(workerBase) || workerBase, path: workerBase };
   }
 
   async function workerProjectOptions(
@@ -92,12 +84,20 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     body: Record<string, unknown>,
   ) {
     const requested =
+      body.workerDialogue !== undefined ||
       body.worktree !== undefined ||
       body.projectPath !== undefined ||
       (body.workingDir !== undefined && !body.executionDeviceId);
     if (!requested) return { fields: {}, remember: async () => {} };
     const { lead, owner } = await workerProjectLead(event, id);
     const remote = deps.isDeviceLinkInvoke();
+    if (body.workerDialogue !== undefined) {
+      if (body.workerDialogue !== true || body.workingDir !== undefined
+        || body.projectPath !== undefined || body.worktree !== undefined
+        || body.executionDeviceId !== undefined)
+        throwIpcError('INVALID_PARAMS', 'Worker dialogue requires local execution without project or worktree options');
+      return { fields: { workerDialogue: true as const }, remember: async () => {} };
+    }
     if (body.executionDeviceId)
       throwIpcError('INVALID_PARAMS', 'Worker project options require local execution');
     if (

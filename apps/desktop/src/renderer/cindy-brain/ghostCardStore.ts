@@ -1,7 +1,8 @@
 import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
+import type { GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 
 export type GhostCardEntry =
   | {
@@ -23,6 +24,7 @@ export interface GhostRemoteCardSource {
   revision: string;
   externalLinks: boolean;
   mailUpload?: boolean;
+  pending?: GhostCardPendingView | null;
 }
 
 export interface GhostLiveCard {
@@ -49,7 +51,10 @@ let version = 0;
 let snapshot: GhostCardSnapshot = { version, byCallId, liveCards };
 const listeners = new Set<() => void>();
 let subscribed = false;
+let unsubscribePendingOwner: (() => void) | undefined;
 const loadedSessions = new Set<string>();
+const localPending = new Map<string, GhostCardPendingView>();
+const localReportSeq = new Map<string, number>();
 
 const localViews = new Map<string, number>();
 const viewedIds = new Map<string, Set<string>>();
@@ -253,6 +258,60 @@ function ensureSubscribed(): void {
     electronAPI?: { ghosts?: { onCardUpdated?: (cb: (p: never) => void) => () => void } };
   }).electronAPI;
   api?.ghosts?.onCardUpdated?.((payload) => ingestCardPush(payload as Parameters<typeof ingestCardPush>[0]));
+  const ghosts = window.electronAPI?.ghosts;
+  let snapshotPushes: Set<string> | undefined;
+  ghosts?.onCardPending?.((payload) => {
+    snapshotPushes?.add(payload.callId);
+    ingestCardPending(payload.callId, payload.pending);
+  });
+  function loadPendingSnapshot(): void {
+    if (!ghosts?.getCardPendingSnapshot) return;
+    const owner = getDataOwnerGeneration();
+    const pushed = new Set<string>();
+    snapshotPushes = pushed;
+    void ghosts.getCardPendingSnapshot().then((views) => {
+      if (!isDataOwnerGenerationCurrent(owner) || !views) return;
+      let changed = false;
+      for (const [callId, view] of Object.entries(views)) {
+        if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
+      }
+      if (changed) bump();
+    }).catch(() => {}).finally(() => {
+      if (snapshotPushes === pushed) snapshotPushes = undefined;
+    });
+  }
+  unsubscribePendingOwner = subscribeDataOwnerGeneration(() => {
+    localPending.clear();
+    localReportSeq.clear();
+    loadPendingSnapshot();
+    bump();
+  });
+  loadPendingSnapshot();
+}
+
+export function ingestCardPending(callId: string, pending: GhostCardPendingView | null): void {
+  if (storeCardPending(callId, pending)) bump();
+}
+
+function storeCardPending(callId: string, pending: GhostCardPendingView | null): boolean {
+  if (!pending) return localPending.delete(callId);
+  if (localPending.get(callId)?.clickId !== pending.clickId)
+    localReportSeq.set(callId, (localReportSeq.get(callId) ?? 0) + 1);
+  localPending.set(callId, pending);
+  return true;
+}
+
+export function getGhostCardPending(callId: string): GhostCardPendingView | null | undefined {
+  const entry = byCallId.get(callId);
+  if (entry?.status === 'ready' && entry.remote) return entry.remote.pending;
+  return localPending.get(callId) ?? null;
+}
+
+export function getGhostCardReportSeq(callId: string): number | undefined {
+  const entry = byCallId.get(callId);
+  if (entry?.status === 'ready' && entry.remote) return undefined;
+  if (!window.electronAPI?.ghosts?.onCardPending) return undefined;
+  return localReportSeq.get(callId) ?? 0;
 }
 
 export function subscribeGhostCards(cb: () => void): () => void {
@@ -387,7 +446,8 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
         sessionId,
         html: card.html,
         height: current?.status === 'ready' && current.html === card.html ? current.height : card.height,
-        remote: { deviceId, sessionId, revision: card.revision, externalLinks: card.externalLinks, ...(card.mailUpload ? { mailUpload: true } : {}) },
+        remote: { deviceId, sessionId, revision: card.revision, externalLinks: card.externalLinks, ...(card.mailUpload ? { mailUpload: true } : {}),
+          ...(card.pending !== undefined ? { pending: card.pending } : {}) },
       });
       bump();
       return;
@@ -483,7 +543,11 @@ export function __resetGhostCardStoreForTest(): void {
   snapshot = { version, byCallId, liveCards };
   listeners.clear();
   subscribed = false;
+  unsubscribePendingOwner?.();
+  unsubscribePendingOwner = undefined;
   loadedSessions.clear();
+  localPending.clear();
+  localReportSeq.clear();
   unsupportedRemoteHosts.clear();
   remoteRetryAt.clear();
   remoteAttempted.clear();

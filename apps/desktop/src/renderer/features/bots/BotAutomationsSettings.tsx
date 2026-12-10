@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ChevronRight, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Spinner } from '@/components/ui/spinner';
@@ -20,6 +21,40 @@ export function teammateProjectSchedules(schedules: readonly Schedule[], botId: 
     && teammateFolderOfProjectPath(schedule.workingDir) === folder);
 }
 
+export function useTeammateAutomationToggle() {
+  const { t: tr } = useTranslation();
+  const { confirm } = useConfirmDialog();
+  const [pending, setPending] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const toggle = async (schedule: Schedule, on: boolean) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const owner = getDataOwnerGeneration();
+    setPending(schedule.id);
+    try {
+      if (on) {
+        await window.electronAPI.maker.schedule.resume(schedule.id);
+      } else {
+        const inflight = await window.electronAPI.maker.schedule.getInflightCount(schedule.id);
+        if (inflight > 0 && !(await confirm({
+          title: tr('scheduler.confirm.pause.title', { name: schedule.name }),
+          description: tr('scheduler.confirm.pause.withInflight', { count: inflight }),
+          confirmText: tr('scheduler.confirm.pause.confirm'),
+          cancelText: tr('scheduler.confirm.pause.cancel'),
+        }))) return;
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        await window.electronAPI.maker.schedule.pause(schedule.id);
+      }
+    } catch (e) {
+      toast.error(tr('scheduler.toast.actionFailed', { error: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      inFlight.current = false;
+      setPending(null);
+    }
+  };
+  return { pending, toggle };
+}
+
 export function BotAutomationsSettings({ bot, beforeLeave }: {
   bot: { id: string; name: string; homeDir?: string | null };
   beforeLeave?: () => Promise<boolean>;
@@ -27,9 +62,8 @@ export function BotAutomationsSettings({ bot, beforeLeave }: {
   const { t } = useBotTranslation();
   const { t: tr, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { confirm } = useConfirmDialog();
+  const { pending, toggle } = useTeammateAutomationToggle();
   const { schedules, loading, error, refresh } = useSchedules();
-  const [pending, setPending] = useState<string | null>(null);
   const items = useMemo(() => teammateProjectSchedules(schedules, bot.id)
     .sort((a, b) => a.name.localeCompare(b.name)), [schedules, bot.id]);
   const workspace = items[0]?.workingDir ?? (bot.homeDir ? `${bot.homeDir.replace(/[\\/]+$/, '')}/workspace` : null);
@@ -37,28 +71,6 @@ export function BotAutomationsSettings({ bot, beforeLeave }: {
   const open = async (path: string) => {
     if (beforeLeave && !(await beforeLeave())) return;
     navigate(path);
-  };
-  const toggle = async (schedule: Schedule, on: boolean) => {
-    if (pending) return;
-    setPending(schedule.id);
-    try {
-      if (on) {
-        await window.electronAPI.maker.schedule.resume(schedule.id);
-      } else {
-        const inflight = await window.electronAPI.maker.schedule.getInflightCount(schedule.id).catch(() => 0);
-        if (inflight > 0 && !(await confirm({
-          title: tr('scheduler.confirm.pause.title', { name: schedule.name }),
-          description: tr('scheduler.confirm.pause.withInflight', { count: inflight }),
-          confirmText: tr('scheduler.confirm.pause.confirm'),
-          cancelText: tr('scheduler.confirm.pause.cancel'),
-        }))) return;
-        await window.electronAPI.maker.schedule.pause(schedule.id);
-      }
-    } catch (e) {
-      toast.error(tr('scheduler.toast.actionFailed', { error: e instanceof Error ? e.message : String(e) }));
-    } finally {
-      setPending(null);
-    }
   };
   const timing = (schedule: Schedule) => {
     const frequency = schedule.manual

@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { agentDeviceFavoriteSource, sharedTaskHostPeer } from '@cindy/device-link';
 import type { FastMode } from '@cindy/maker-shared';
 import type { Effort } from '@/lib/userPreferences.types';
 import { MemoryRouter } from 'react-router-dom';
@@ -19,6 +20,7 @@ import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { BuddyModelPanel } from '@/components/settings/BuddyModelPanel';
 import { BotModelChainEditor } from '@/features/bots/BotModelChainEditor';
 import type { BotModelRoute } from '../../shared/botModelChain';
+import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { MODEL_GROUPS_DEFAULTS } from '../../shared/modelGroups';
 import type { PluginEngineEffort } from '../../shared/pluginEngines';
 
@@ -5423,21 +5425,27 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
         parent: { id: 'auto:antigravity', name: 'Antigravity' },
         candidates: [
           { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
-          { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+          { agentKind: 'acp' as const, providerId: agyProviderId, agentDeviceId: 'device-b', model: 'gemini-4-neon' },
         ],
       }],
       sourceRoutes: [{
         id: 'auto:antigravity', name: 'Antigravity', strategy: 'expiring' as const, auto: true as const,
-        sources: [{ providerId: agyProviderId, accountId: 'a1' }, { providerId: agyProviderId, accountId: 'a2' }],
+        sources: [{ providerId: agyProviderId, accountId: 'a1' }, { providerId: agyProviderId, agentDeviceId: 'device-b' }],
       }],
     };
+    const localEngine = engineOf(agyProviderId, 'Antigravity', 'gemini-4-neon');
+    const onPickMerged = vi.fn();
+    const remoteUid = addModelFavorite({
+      providerId: agentDeviceFavoriteSource({ deviceId: 'device-b', providerId: agyProviderId }),
+      modelId: 'gemini-4-neon', agent: 'cc', effort: 'high',
+    });
     renderPanel({
       pluginEngines: {
-        engines: [engineOf(agyProviderId, 'Antigravity', 'gemini-4-neon'), engineOf(otherProviderId, 'Other', 'oth-1')],
+        engines: [localEngine, { ...localEngine, deviceId: 'device-b' }, engineOf(otherProviderId, 'Other', 'oth-1')],
         active: null,
         onSelect: vi.fn(),
       },
-      modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged: vi.fn() },
+      modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged },
     });
     const star = (rowKey: string) => {
       const row = document.querySelector<HTMLElement>(`[data-plugin-engine-model="${rowKey}"]`);
@@ -5448,18 +5456,32 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     };
     await act(async () => { fireEvent.click(railCell('model-groups')); });
     expect(pressedSub()).toBe(':all');
+    expect(document.querySelector('[data-plugin-engine-favorite]')).toBeNull();
     await act(async () => { fireEvent.click(star('sroute:auto:antigravity#gemini-4-neon')); });
     await act(async () => { fireEvent.click(railCell(`plugin-engine:${otherProviderId}`)); });
     await act(async () => { fireEvent.click(star(`${otherProviderId}#oth-1`)); });
     const favorites = listModelFavorites();
-    expect(favorites).toHaveLength(2);
-    const mergedFavorite = favorites.find((item) => item.modelId === 'gemini-4-neon');
+    expect(favorites).toHaveLength(3);
+    const mergedFavorite = favorites.find((item) => item.providerId === agyProviderId);
     expect(mergedFavorite).toBeTruthy();
 
     await act(async () => { fireEvent.click(railCell('model-groups')); });
     expect(pressedSub()).toBe(':all');
     expect([...document.querySelectorAll('[data-unified-anchor^="fav::"]')].map((row) => row.getAttribute('data-unified-anchor')))
       .toEqual([`fav::${mergedFavorite!.uid}`]);
+    await act(async () => { fireEvent.click(document.querySelector('[data-plugin-engine-favorite]')!); });
+    expect(onPickMerged).toHaveBeenCalledWith({ type: 'route', id: 'src:agy:gemini-4-neon' }, expect.anything());
+
+    await act(async () => { fireEvent.click(railCell('all')); });
+    await act(async () => { fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!); });
+    for (const uid of [remoteUid, mergedFavorite!.uid]) {
+      const row = document.querySelector<HTMLElement>(`[data-plugin-engine-favorite="${uid}"]`)!;
+      onPickMerged.mockClear();
+      await act(async () => { fireEvent.click(row); });
+      expect(onPickMerged).toHaveBeenCalledWith({ type: 'route', id: 'src:agy:gemini-4-neon' }, expect.anything());
+      await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '取消收藏' })); });
+      expect(listModelFavorites().some((item) => item.uid === uid)).toBe(false);
+    }
   });
 
   it('「全部」顶上可切「最近 / 收藏」，不跨次污染下次按当前选中定位', async () => {
@@ -6236,7 +6258,7 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(manage.closest('[data-quick-config-device-group]')?.querySelector('[data-quick-config-device]')).toBeTruthy();
     expect(manage.disabled).toBe(!online);
     fireEvent.click(manage);
-    expect(onManageDeviceProviders.mock.calls).toEqual(online ? [['device-b']] : []);
+    expect(onManageDeviceProviders.mock.calls).toEqual(online ? [['device-b', undefined]] : []);
   });
 
   it('不传 onManageDeviceProviders 时电脑名旁不显示「配置模型」', () => {
@@ -6248,34 +6270,122 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
   });
 
   it.each([
-    ['被控电脑自己的目录', null, true],
-    ['第三台电脑的目录', 'desk-3', false],
-  ] as const)('遥控时浏览%s:「配置模型」只在列表就是底栏那台时出现', async (_label, selectedDeviceId, shown) => {
+    ['被控电脑自己的目录', null, undefined],
+    ['被控电脑经第三台电脑用的供应商', 'desk-3', undefined],
+    ['被控电脑收到的分享', 'share:s1', { shareId: 's1' }],
+  ] as const)('遥控时浏览%s:「配置模型」打开被控那台的远程设置', async (_label, selectedDeviceId, target) => {
     remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
     linkedDevices.list = [
       { deviceId: 'device-b', name: 'Studio Mac', online: true },
       { deviceId: 'desk-3', name: 'Mini', online: true },
     ];
     onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onManageDeviceProviders = vi.fn();
+    const onNavigateToProviders = vi.fn();
     renderPanel({
-      remoteAgent: { homeDeviceId: 'device-b', devices: [{ deviceId: 'desk-3', name: 'Mini' }], selectedDeviceId },
+      remoteAgent: {
+        homeDeviceId: 'device-b',
+        devices: [{ deviceId: 'desk-3', name: 'Mini' }, { deviceId: 'share:s1', name: '来自 Owner 的分享' }],
+        selectedDeviceId,
+      },
       onUnifiedSelect: vi.fn(),
-      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders: vi.fn() },
+      onNavigateToProviders,
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders },
     });
     await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
-    expect(!!footer()!.querySelector('[data-quick-config-manage-providers]')).toBe(shown);
+    const manage = footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement;
+    expect(manage.closest('[data-quick-config-device-group]')?.textContent).toContain('Studio Mac');
+    fireEvent.click(manage);
+    expect(onManageDeviceProviders.mock.calls).toEqual([['device-b', target]]);
+    expect(onNavigateToProviders).not.toHaveBeenCalled();
   });
 
-  it('names the other computer when the draft runs its agent there', async () => {
+  it('遥控时目录键是被控电脑上的分享组合键:「配置模型」仍打开被控那台的远程设置', () => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onManageDeviceProviders = vi.fn();
+    renderPanel({
+      deviceId: modelCatalogKey('share:s1', 'device-b'),
+      onNavigateToProviders: vi.fn(),
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders },
+    });
+    fireEvent.click(footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement);
+    expect(onManageDeviceProviders.mock.calls).toEqual([['device-b', { shareId: 's1' }]]);
+  });
+
+  it.each(['智能路由', '插件引擎'] as const)('遥控时任务用%s:「配置模型」打开被控那台的远程设置', (source) => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const engine = {
+      key: 'agy', providerId: 'acp-plugin:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4', displayName: 'Gemini 4', efforts: ['low', 'medium', 'high'] as PluginEngineEffort[] }],
+      permissionModes: [], defaultPermissionMode: 'ask' as const,
+    };
+    const onManageDeviceProviders = vi.fn();
+    const onNavigateToProviders = vi.fn();
+    renderPanel({
+      deviceId: 'device-b',
+      onNavigateToProviders,
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders },
+      ...(source === '智能路由'
+        ? {
+            modelGroups: {
+              config: { routes: [{ id: 'my-route', name: '顶级主力', strategy: 'expiring' as const,
+                candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }] }] },
+              active: { type: 'route' as const, id: 'my-route' },
+              onSelect: vi.fn(),
+            },
+          }
+        : {
+            currentProviderId: engine.providerId,
+            modelId: 'gemini-4',
+            pluginEngines: { engines: [engine], active: { providerId: engine.providerId, modelId: 'gemini-4', effort: 'high' }, onSelect: vi.fn() },
+          }),
+    }, { keepInitialRail: true });
+    fireEvent.click(footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement);
+    expect(onManageDeviceProviders.mock.calls).toEqual([['device-b', undefined]]);
+    expect(onNavigateToProviders).not.toHaveBeenCalled();
+  });
+
+  it('被控电脑是共享任务的电脑:不给「配置模型」', () => {
+    const sharedTaskDevice = sharedTaskHostPeer('task-1', 'device-b');
+    remoteProvidersRef.providers = providersRef.providers;
+    onTestFinished(() => { remoteProvidersRef.providers = []; });
+    renderPanel({
+      deviceId: sharedTaskDevice,
+      onNavigateToProviders: vi.fn(),
+      quickConfig: { device: { deviceId: sharedTaskDevice, name: 'Studio Mac' }, onManageDeviceProviders: vi.fn() },
+    });
+    expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac');
+    expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
+    expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
+  });
+
+  it('本机会话浏览另一台电脑的目录:「配置模型」打开本机设置,那台的名字单独作说明', async () => {
     remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
     linkedDevices.list = [{ deviceId: 'desk-2', name: 'Studio Mac', online: true }];
     onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onNavigateToProviders = vi.fn();
+    const onManageDeviceProviders = vi.fn();
     renderPanel({
       remoteAgent: { devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2' },
       onUnifiedSelect: vi.fn(),
-      quickConfig: {},
+      onNavigateToProviders,
+      quickConfig: { onManageDeviceProviders },
     });
-    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
+    const note = await waitFor(() => {
+      const found = footer()!.querySelector('[data-quick-config-browsing-device]');
+      expect(found?.textContent).toContain('Studio Mac');
+      return found as HTMLElement;
+    });
+    expect(note.closest('[data-quick-config-device-group]')).toBeNull();
+    expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.modelSelector.source.connect' }));
+    expect(onNavigateToProviders).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(onManageDeviceProviders).not.toHaveBeenCalled();
   });
 });
 

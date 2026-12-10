@@ -50,6 +50,49 @@ describe('shared image request', () => {
   });
 });
 
+describe('remote decisions request', () => {
+  const start = {
+    op: 'decisions', action: 'start', requestId: runId, providerId: 'openai',
+    model: 'gpt-6-luna', questions: { q: { type: 'noul', instructions: 'Check' } }, state: { text: 'hello' },
+  };
+
+  it('parses list, start, read, release requests and bounds sizes', () => {
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'list' })).toEqual({ op: 'decisions', action: 'list' });
+    expect(parseRemoteAgentRequest({ ...start, extraField: 'ignored' })).toEqual(start);
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId })).toEqual({ op: 'decisions', action: 'read', requestId: runId });
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId, relay: 'a'.repeat(32) }))
+      .toEqual({ op: 'decisions', action: 'read', requestId: runId, relay: 'a'.repeat(32) });
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId })).toEqual({ op: 'decisions', action: 'release', requestId: runId });
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId, relay: 'b'.repeat(32) }))
+      .toEqual({ op: 'decisions', action: 'release', requestId: runId, relay: 'b'.repeat(32) });
+    expect(() => parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId, relay: '../bad' })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId, relay: 'short' })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, questions: {} })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, state: null })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, state: 'x'.repeat(98_305) })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, reshareKey: 'a'.repeat(32) })).toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('parses optional decisions capability on caps', () => {
+    const caps = { version: 1, maxRuns: 10, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+    expect(parseRemoteAgentCaps(caps).decisions).toBeUndefined();
+    expect(parseRemoteAgentCaps({ ...caps, decisions: true }).decisions).toBe(true);
+    expect(parseRemoteAgentCaps({ ...caps, decisions: 'true' }).decisions).toBeUndefined();
+  });
+
+  it('preserves the optional native request flag with 400 questions and bounded image material', () => {
+    const questions = Object.fromEntries(Array.from({ length: 400 }, (_, index) => [`q${index}`, { type: 'noul', instructions: 'Check' }]));
+    const state = [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(100_000) } }];
+    expect(parseRemoteAgentRequest({ ...start, executionMode: 'native', questions, state }))
+      .toEqual({ ...start, executionMode: 'native', questions, state });
+    expect(() => parseRemoteAgentRequest({ ...start, questions })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, executionMode: 'native', questions: { ...questions, extra: start.questions.q } }))
+      .toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, executionMode: 'native', state: '图'.repeat(300_000) }))
+      .toThrow('REMOTE_AGENT_INVALID');
+  });
+});
+
 it('preserves optional direct-switch generations and accepts legacy requests', () => {
   const request = { op: 'direct-switch', sessionId: 'task' };
   expect(parseRemoteAgentRequest(request)).toEqual(request);
@@ -138,6 +181,17 @@ describe('remote agent channel', () => {
     expect(() => parseRemoteAgentRequest({ ...release, generation: '../newer' })).toThrow('REMOTE_AGENT_INVALID');
     expect(() => parseRemoteAgentRequest({ ...release, sessionId: '../other' })).toThrow('REMOTE_AGENT_INVALID');
     expect(isRemoteAgentReadInvoke(REMOTE_AGENT_CHANNEL, [release])).toBe(false);
+  });
+
+  it('carries the Worker archive reason opt-in only as an explicit true', () => {
+    const probe = { op: 'worker-archive', sessionId: 'task-1' };
+    const stop = { ...probe, runId: otherId };
+    expect(parseRemoteAgentRequest(probe)).toEqual(probe);
+    expect(parseRemoteAgentRequest({ ...probe, acceptsArchiveReasons: true })).toEqual({ ...probe, acceptsArchiveReasons: true });
+    expect(parseRemoteAgentRequest({ ...stop, acceptsArchiveReasons: true })).toEqual({ ...stop, acceptsArchiveReasons: true });
+    expect(parseRemoteAgentRequest({ ...stop, acceptsArchiveReasons: 'yes' })).toEqual(stop);
+    expect(() => parseRemoteAgentRequest({ ...probe, sessionId: '../other', acceptsArchiveReasons: true })).toThrow('REMOTE_AGENT_INVALID');
+    expect(remoteAgentErrorCode('[REMOTE_AGENT_WORKER_UNCLOSED] kept')).toBe('REMOTE_AGENT_WORKER_UNCLOSED');
   });
 
   it('validates native fork boundaries and never retries a fork as a read', () => {
@@ -315,6 +369,16 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps({ ...caps, pluginEngineLocalApplication: 'yes' })).not.toHaveProperty('pluginEngineLocalApplication');
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineLocalApplication: true }))
       .toMatchObject({ pluginEngineLocalApplication: true });
+    expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngineHostedSkills');
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngineHostedSkills: 'yes' })).not.toHaveProperty('pluginEngineHostedSkills');
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineHostedSkills: true }))
+      .toMatchObject({ pluginEngineHostedSkills: true });
+    expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngineGroupAssigned');
+    for (const value of [false, 'yes', 1, null]) {
+      expect(parseRemoteAgentCaps({ ...caps, pluginEngineGroupAssigned: value })).not.toHaveProperty('pluginEngineGroupAssigned');
+    }
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineGroupAssigned: true }))
+      .toMatchObject({ pluginEngines: true, pluginEngineGroupAssigned: true });
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true })).toMatchObject({ pluginEngines: true, agents: [{ kind: 'pi', available: true }] });
   });
 

@@ -107,6 +107,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
 }) {
   const disabled = busy || row.disabled;
   const quick = rowQuick?.optionsOf(row) ?? null;
+  const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
   const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
   const origin = mixed
     ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
@@ -176,7 +177,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
             row.remoteDevice?.name,
             mobileAgentLabel(row.config.agent),
             row.subtitle,
-            row.sourceUnavailableReason,
+            notice,
             row.config.fast ? t("models.options.fastMode") : null,
             row.quotaLabel,
           ].filter(Boolean).join(", ")}
@@ -220,8 +221,8 @@ const AndroidModelRow = memo(function AndroidModelRow({
                 {origin}
               </Text>
             ) : null}
-            {row.sourceUnavailableReason ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{row.sourceUnavailableReason}</Text>
+            {notice ? (
+              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>
@@ -678,7 +679,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   useEffect(() => {
     revealActiveSource();
   }, [activeFilter]);
-  const sourceTile = (item: SourceFilter) => {
+  const sourceTile = (item: SourceFilter, sourceLabel?: string) => {
     const selected = activeFilter === item.id;
     const remaining = item.quota?.remaining;
     return (
@@ -700,9 +701,18 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           if (searching) p.onQuery("");
           p.onFilter(item.id);
         }}
-        style={({ pressed }) => [styles.sourceTile, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.sourceTile, sourceLabel && styles.sourceTileWithLabel, pressed && styles.pressed]}
         testID={`${p.testID}.source.${item.id}`}
       >
+        {sourceLabel ? (
+          <Text
+            numberOfLines={1}
+            style={styles.railDeviceName}
+            testID={`${p.testID}.sources.device.${item.remote?.deviceId}`}
+          >
+            {sourceLabel}
+          </Text>
+        ) : null}
         <View style={[styles.sourceTileBody, selected && styles.sourceTileSelected]}>
           {sourceMark(item, selected ? colors.ctaText : colors.textPrimary)}
           {typeof remaining === "number" ? (
@@ -738,18 +748,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       style={styles.rail}
       testID={`${p.testID}.sources`}
     >
-      {[...sources.pinned, ...sources.routes, ...sources.local].map(sourceTile)}
+      {[...sources.pinned, ...sources.routes, ...sources.local].map((item) => sourceTile(item))}
       {sources.devices.map((device) => (
         <Fragment key={device.deviceId}>
           <View style={styles.railDivider} />
-          <Text
-            numberOfLines={1}
-            style={styles.railDeviceName}
-            testID={`${p.testID}.sources.device.${device.deviceId}`}
-          >
-            {device.name}
-          </Text>
-          {device.filters.map(sourceTile)}
+          {device.filters.map((item, index) => sourceTile(item, index === 0 ? device.name : undefined))}
         </Fragment>
       ))}
     </ScrollView>
@@ -1651,6 +1654,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const modelRow = (row: UnifiedMobileRow, layout: Pick<ModelPickerGroupLayout, "mixed" | "showRowQuota">) => {
     const disabled = p.busy || row.disabled;
     const quick = p.rowQuick?.optionsOf(row) ?? null;
+    const notice = [row.sourceUnavailableReason, row.windowNotice].filter(Boolean).join(" · ");
     const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
     const origin = layout.mixed
       ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
@@ -1670,7 +1674,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             row.remoteDevice?.name,
             mobileAgentLabel(row.config.agent),
             row.subtitle,
-            row.sourceUnavailableReason,
+            notice,
             row.config.fast ? t("models.options.fastMode") : null,
             row.quotaLabel,
           ]
@@ -1716,8 +1720,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 {origin}
               </Text>
             ) : null}
-            {row.sourceUnavailableReason ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{row.sourceUnavailableReason}</Text>
+            {notice ? (
+              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>
@@ -2292,6 +2296,11 @@ function makeStyles(colors: ThemeColors) {
       height: SOURCE_TILE,
       justifyContent: "center",
       width: SOURCE_TILE,
+    },
+    sourceTileWithLabel: {
+      flexDirection: "row",
+      minWidth: SOURCE_TILE,
+      width: "auto",
     },
     sourceTileBody: {
       alignItems: "center",

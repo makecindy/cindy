@@ -100,6 +100,11 @@ describe('agent capabilities shared model', () => {
       ?.supportsOrcaWorkerProject).toBe(capability === true);
   });
 
+  it.each([undefined, false, true, 'true', 1])('requires a real true for Worker dialogue support: %s', capability => {
+    expect(normalizeMobileAgentCapabilities({ ...desktopCapabilitiesPayload, supportsOrcaWorkerDialogue: capability })
+      ?.supportsOrcaWorkerDialogue).toBe(capability === true);
+  });
+
   describe('legacy host model-window guard', () => {
     const pressuredShrink = {
       hostGuardSupported: false,

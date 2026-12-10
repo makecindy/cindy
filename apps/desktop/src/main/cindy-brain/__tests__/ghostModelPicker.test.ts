@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { installGhostPageModelPicker } from '../ghostPageModelPicker.js';
@@ -12,13 +9,8 @@ import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
 import type { PluginModelPickerRequest } from '../../../shared/pluginModelPicker.js';
 import { GhostModelPicker, chooseModelPickerWindow, readPluginModelRouteCatalog, isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable, isPluginRouteHarnessInstalled, setPluginRouteAgentStatusProvider } from '../ghostModelPicker.js';
 
-const hostSource = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-const routeEntry = hostSource.statements.find((node): node is ts.FunctionDeclaration =>
-  ts.isFunctionDeclaration(node) && node.name?.text === 'routeGhostNewTask');
-if (!routeEntry) throw new Error('routeGhostNewTask entry missing');
-const routeEntryCode = ts.transpileModule(`(${routeEntry.getText(hostSource).replace(/^export\s+/, '')})`, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText;
+import { createGhostNewTaskRouter } from '../ghostNewTaskRouteCore.js';
+import type { GhostModelRoute, GhostControlPointResult } from '../../../shared/ghost.js';
 
 const route: PluginTaskRoute = {
   agentKind: 'codex',
@@ -376,41 +368,58 @@ it('reports a routed Harness as missing only when the host says so', async () =>
   expect(await isPluginRouteHarnessInstalled('claude-code')).toBe(true);
 });
 
-it.each([false, true])('checks the remote runtime before accepting a route (binaryReady=%s)', async (binaryReady) => {
-  const localStatus = vi.fn(async (agent: string) => ({ binaryReady: agent !== 'pi' }));
-  setPluginRouteAgentStatusProvider(localStatus);
-  const remoteStatus = vi.fn(async () => ({ binaryReady }));
-  const remoteRoute = { agentKind: 'pi', providerId: 'mine', model: 'model', agentDeviceId: 'share:fixture' };
-  const remoteView = {
+it.each([
+  ['local with supported effort', undefined, 'high', true, true, true, 'route', 'routed', 'high'],
+  ['unavailable effort is dropped', undefined, 'max', true, true, true, 'route', 'routed', undefined],
+  ['keeps the exact device', 'device-b', 'high', true, true, true, 'route', 'routed', 'high'],
+  ['keeps the exact share', 'share:fixture', 'high', true, true, true, 'route', 'routed', 'high'],
+  ['missing remote Harness', 'share:fixture', 'high', false, true, true, 'route', 'unavailable-route', undefined],
+  ['revoked device with a local namesake', 'device-b', 'high', true, false, true, 'route', 'unavailable-route', undefined],
+  ['withdrawn plugin model', undefined, undefined, true, true, false, 'route', 'failed', undefined],
+  ['no opinion', undefined, undefined, true, true, true, 'allow', 'no-opinion', undefined],
+  ['dispatch failed', undefined, undefined, true, true, true, 'block', 'failed', undefined],
+] as const)('new-task decision: %s', async (_name, device, effort, binaryReady, offered, published, action, outcome, expectedEffort) => {
+  const target: GhostModelRoute = { agentKind: 'pi', providerId: 'mine', model: 'model',
+    ...(device && { agentDeviceId: device }), ...(effort && { effort }) };
+  const view = (name: string) => ({
     id: 'mine', source: 'user', connected: true, agents: ['pi'], routing: { pi: { enabled: true } },
-    models: { pi: [{ id: 'model', name: 'Remote model', mode: 'chat', efforts: [] }] },
-  } as unknown as ProviderView;
+    models: { pi: [{ id: 'model', name, mode: 'chat', efforts: ['high'] }] },
+  }) as unknown as ProviderView;
   const ghost = {
-    enabled: true,
-    manifest: { id: 'plugin', name: 'Example' },
-    approval: { state: 'approved', revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f' },
+    enabled: true, manifest: { id: 'plugin', name: 'Example' },
+    approval: { state: 'approved', revision: 'fixture-revision' },
+  } as InstalledGhost;
+  const verdict = { action, route: target, ghostName: 'Example', ghostId: 'plugin', reason: 'fixture' } as GhostControlPointResult;
+  const localStatus = vi.fn(async () => ({ binaryReady }));
+  const remoteStatus = vi.fn(async () => ({ binaryReady }));
+  setPluginRouteAgentStatusProvider(localStatus);
+  const ports = {
+    ownerScope: () => 'owner',
+    findPlugin: () => ghost,
+    readPublishedModels: () => published ? [{ id: 'auto' }] : [],
+    screen: vi.fn(async () => verdict),
+    localViews: async () => [view('Local model')],
+    localAgents: () => ['pi'],
+    remoteViews: vi.fn(async () => offered ? [view('Remote model')] : []),
+    harnessInstalled: (agent: 'claude-code' | 'codex' | 'pi', deviceId?: string) =>
+      isPluginRouteHarnessInstalled(agent, deviceId, remoteStatus),
+    recordUsage: vi.fn(),
+    warn() {},
   };
-  const recordAcceptedPluginUsage = vi.fn();
-  const run = runInNewContext(routeEntryCode, {
-    activeOwnerScopeKey: () => 'owner', availableGhosts: () => [ghost],
-    findInstalledGhostByInstanceId: () => ghost, publishedRouteModels: () => [{ id: 'auto' }],
-    screenGhostControlPoint: async () => ({ action: 'route', route: remoteRoute, ghostName: 'Example' }),
-    getDesktopProviderService: () => ({ listProviders: async () => [] }),
-    readPluginModelRouteCatalog, readGhostAgentRemoteViews: async () => [remoteView],
-    getPluginModelPickerAgents: () => ['codex'], readGhostAgentRemoteStatus: remoteStatus,
-    isPluginRouteHarnessInstalled, isPluginModelPickerRouteAvailable, log: { warn: vi.fn() },
-    installedGhostStoragePart: () => 'plugin',
-    findGhostForUsageInstance: () => ghost,
-    recordAcceptedPluginUsage,
-  });
-  const result = await run('plugin', { modelId: 'auto', route });
-  expect(result).toMatchObject(binaryReady
-    ? { outcome: 'routed', route: remoteRoute }
-    : { outcome: 'kept', why: 'unavailable-route' });
-  expect(remoteStatus).toHaveBeenCalledExactlyOnceWith('share:fixture', 'pi');
-  expect(localStatus).not.toHaveBeenCalled();
-  if (binaryReady) expect(recordAcceptedPluginUsage).toHaveBeenCalledExactlyOnceWith('plugin', 'control-point', 'user');
-  else expect(recordAcceptedPluginUsage).not.toHaveBeenCalled();
+  const run = createGhostNewTaskRouter(ports);
+  const base = { agentKind: 'pi', providerId: 'mine', model: 'model' } as const;
+  const result = await run('plugin', { modelId: 'auto', route: base, text: 'fixture', attachmentCount: 0 });
+  if (outcome === 'routed') {
+    expect(result).toEqual({ outcome, pluginName: 'Example', modelName: device ? 'Remote model' : 'Local model',
+      reason: 'fixture', route: { ...base, ...(device && { agentDeviceId: device }), ...(expectedEffort && { effort: expectedEffort }) } });
+  } else {
+    expect(result).toEqual({ outcome: 'kept', pluginName: 'Example', why: outcome, modelName: 'Local model' });
+  }
+  expect(ports.screen).toHaveBeenCalledTimes(published ? 1 : 0);
+  expect(ports.recordUsage).toHaveBeenCalledTimes(outcome === 'routed' ? 1 : 0);
+  expect(ports.remoteViews.mock.calls).toEqual(device ? [[device]] : []);
+  expect(remoteStatus.mock.calls).toEqual(device ? [[device, 'pi']] : []);
+  expect(localStatus).toHaveBeenCalledTimes(!device && action === 'route' && published ? 1 : 0);
 });
 
 it('reads only the selected share and never falls back to a local namesake', async () => {
@@ -443,4 +452,274 @@ it('requires remote opt-in and keeps the complete share location in the accepted
   expect(h.sent[1].allowRemote).toBe(true);
   expect(await h.picker.resolve(7, h.sent[1].requestId, remote)).toEqual({ handled: true, accepted: true });
   expect(await remoteResult).toEqual({ ok: true, route: remote });
+});
+
+describe('decision model picker bridge', () => {
+  const anchor = { x: 10, y: 20, width: 160, height: 32 };
+  const localItem = {
+    model: 'gpt-6-luna',
+    providerId: 'openai',
+    name: 'GPT-6 Luna · OpenAI',
+    modelName: 'GPT-6 Luna',
+    groupName: 'OpenAI',
+    source: 'own' as const,
+    subscription: true,
+    agentKind: 'codex' as const,
+  };
+  const cindyItem = {
+    model: 'typesafe/jev-1.14',
+    providerId: 'xd',
+    name: 'Jev 1.14',
+    modelName: 'Jev 1.14',
+    groupName: 'Cindy AI',
+    source: 'cindy' as const,
+    subscription: false,
+    agentKind: 'codex' as const,
+  };
+  const remoteItem = {
+    model: 'gpt-6.2-sol',
+    providerId: 'openai-host',
+    name: 'GPT-6.2-Sol · Team OpenAI',
+    modelName: 'GPT-6.2-Sol',
+    groupName: 'Team OpenAI',
+    source: 'remote' as const,
+    subscription: true,
+    agentKind: 'codex' as const,
+    agentDeviceId: 'share:team',
+    deviceName: 'Team OpenAI · Alice',
+    shared: true,
+  };
+
+  function decisionPage(approved = true) {
+    let installation = 'owner-a:rev-1';
+    let localModels = [localItem, cindyItem];
+    let liveRemoteModels: (typeof remoteItem)[] = [remoteItem];
+    let resolveRemote!: (items: typeof remoteItem[]) => void;
+    let firstRemoteCall = true;
+    const listRemoteDecisionModels = vi.fn((deviceId?: string) => {
+      if (firstRemoteCall && deviceId === undefined) {
+        firstRemoteCall = false;
+        return new Promise<typeof remoteItem[]>((resolve) => { resolveRemote = resolve; });
+      }
+      return Promise.resolve(
+        deviceId === undefined
+          ? liveRemoteModels
+          : liveRemoteModels.filter((item) => item.agentDeviceId === deviceId),
+      );
+    });
+    const ghost = {
+      enabled: true,
+      manifest: {
+        id: 'plugin',
+        name: 'Feishu Pro',
+        cindy: { models: approved ? ['decisions'] : [] },
+      },
+      approval: { state: 'approved' },
+      approvedCindyModelActions: approved ? ['decisions'] : [],
+    } as unknown as InstalledGhost;
+    const picker = new GhostModelPicker({
+      getGhost: () => ghost,
+      installation: () => installation,
+      target: () => null,
+      available: async () => true,
+      listLocalDecisionModels: () => localModels,
+      listRemoteDecisionModels,
+    });
+    const guest = Object.assign(new EventEmitter(), {
+      id: 55,
+      ipc: Object.assign(new EventEmitter(), { handle: vi.fn() }),
+      mainFrame: {},
+      isDestroyed: () => false,
+      getZoomFactor: () => 1,
+      focus: vi.fn(),
+    });
+    const host = Object.assign(new EventEmitter(), {
+      id: 9,
+      isDestroyed: () => false,
+      getZoomFactor: () => 1,
+    });
+    const push = vi.fn();
+    installGhostPageModelPicker({
+      guest: guest as unknown as WebContents,
+      host: host as unknown as WebContents,
+      instanceId: 'plugin',
+      isCurrent: () => true,
+      picker: () => picker,
+      push,
+    });
+    const invoke = (options: unknown) =>
+      guest.ipc.handle.mock.calls[0][1]({ sender: guest, senderFrame: guest.mainFrame }, options) as Promise<unknown>;
+    return {
+      picker,
+      guest,
+      host,
+      push,
+      invoke,
+      listRemoteDecisionModels,
+      finishRemote: (items: typeof remoteItem[]) => {
+        liveRemoteModels = items;
+        resolveRemote(items);
+      },
+      setRemoteModels: (next: typeof remoteItem[]) => { liveRemoteModels = next; },
+      setLocalModels: (next: typeof localModels) => { localModels = next; },
+      changeOwner: () => { installation = 'owner-b:rev-1'; },
+    };
+  }
+
+  it('denies decision model picker when plugin lacks decisions approval', async () => {
+    const h = decisionPage(false);
+    expect(await h.invoke({ kind: 'decisions', anchor })).toMatchObject({
+      ok: false,
+      errorCode: 'PERMISSION_DENIED',
+    });
+    expect(h.push).not.toHaveBeenCalled();
+  });
+
+  it('validates extraOptions, initial, and remote opt-out strictly', async () => {
+    const h = decisionPage(true);
+    for (const bad of [
+      { kind: 'decisions', anchor, extraOptions: 'bad' },
+      { kind: 'decisions', anchor, extraOptions: [{ id: 'a', label: 'A' }, { id: 'a', label: 'Dup' }] },
+      { kind: 'decisions', anchor, extraOptions: [{ id: 'a', label: '   ' }] },
+      { kind: 'decisions', anchor, extraOptions: Array.from({ length: 9 }, (_, i) => ({ id: `x${i}`, label: `X${i}` })) },
+      { kind: 'decisions', anchor, initial: { model: '' } },
+      { kind: 'decisions', anchor, allowRemote: false, initial: { model: 'm', providerId: 'p', agentDeviceId: 'share:team' } },
+    ]) {
+      expect(await h.invoke(bad)).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
+    }
+    expect(h.push).not.toHaveBeenCalled();
+  });
+
+  it('opens immediately with local models, streams remote models in place, and resolves selected remote model', async () => {
+    const h = decisionPage(true);
+    const pending = h.invoke({
+      kind: 'decisions',
+      anchor,
+      allowRemote: true,
+      extraOptions: [
+        { id: 'jev', label: 'jev · 自己的 TypeSafe Key', description: '使用自有 Key', selected: true },
+      ],
+    });
+    expect(h.push).toHaveBeenCalledTimes(1);
+    const first = h.push.mock.calls[0][1];
+    expect(first).toMatchObject({
+      kind: 'decisions',
+      allowRemote: true,
+      remoteLoading: true,
+      models: [localItem, cindyItem],
+      extraOptions: [{ id: 'jev', label: 'jev · 自己的 TypeSafe Key', description: '使用自有 Key', selected: true }],
+      pageAnchor: { guestId: 55, rect: anchor },
+    });
+    h.finishRemote([remoteItem]);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(2));
+    const updated = h.push.mock.calls[1][1];
+    expect(updated).toMatchObject({
+      kind: 'decisions',
+      requestId: first.requestId,
+      remoteLoading: false,
+      models: [localItem, cindyItem, remoteItem],
+    });
+    expect(
+      await h.picker.resolve(9, first.requestId, null, {
+        decisionChoice: {
+          kind: 'model',
+          model: remoteItem.model,
+          providerId: remoteItem.providerId,
+          agentDeviceId: remoteItem.agentDeviceId,
+        },
+      }),
+    ).toEqual({ handled: true, accepted: true });
+    expect(await pending).toEqual({
+      ok: true,
+      selection: {
+        model: remoteItem.model,
+        providerId: remoteItem.providerId,
+        name: remoteItem.name,
+        source: 'remote',
+        subscription: true,
+        agentDeviceId: remoteItem.agentDeviceId,
+        deviceName: remoteItem.deviceName,
+        shared: true,
+      },
+    });
+  });
+
+  it('re-validates local models live and accepts only declared extraOptions and clearOption', async () => {
+    const h = decisionPage(true);
+    const pending = h.invoke({
+      kind: 'decisions',
+      anchor,
+      allowRemote: false,
+      extraOptions: [{ id: 'oneshot', label: '快问快答', selected: false }],
+      clearOption: { label: '恢复默认', selected: false },
+    });
+    const req = h.push.mock.calls[0][1];
+    expect(h.listRemoteDecisionModels).not.toHaveBeenCalled();
+    expect(req.remoteLoading).toBeUndefined();
+    h.setLocalModels([cindyItem]);
+    expect(
+      await h.picker.resolve(9, req.requestId, null, {
+        decisionChoice: { kind: 'model', model: localItem.model, providerId: localItem.providerId },
+      }),
+    ).toEqual({ handled: true, accepted: false });
+    expect(
+      await h.picker.resolve(9, req.requestId, null, {
+        decisionChoice: { kind: 'extra', id: 'unknown' },
+      }),
+    ).toEqual({ handled: true, accepted: false });
+    expect(
+      await h.picker.resolve(9, req.requestId, null, {
+        decisionChoice: { kind: 'extra', id: 'oneshot' },
+      }),
+    ).toEqual({ handled: true, accepted: true });
+    expect(await pending).toEqual({ ok: true, selection: null, extraOptionId: 'oneshot' });
+  });
+
+  it('drops stale remote updates when owner changes mid-pick', async () => {
+    const h = decisionPage(true);
+    const pending = h.invoke({ kind: 'decisions', anchor, allowRemote: true });
+    expect(h.push).toHaveBeenCalledTimes(1);
+    h.changeOwner();
+    h.finishRemote([remoteItem]);
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(h.push).toHaveBeenLastCalledWith('ghosts:model-picker:dismissed', expect.anything());
+  });
+
+  it('rechecks remote decision models live before accepting and rejects revoked or owner-changed selections', async () => {
+    const h = decisionPage(true);
+    const pending = h.invoke({ kind: 'decisions', anchor, allowRemote: true });
+    const req = h.push.mock.calls[0][1];
+    h.finishRemote([remoteItem]);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(2));
+
+    h.setRemoteModels([]);
+    expect(
+      await h.picker.resolve(9, req.requestId, null, {
+        decisionChoice: {
+          kind: 'model',
+          model: remoteItem.model,
+          providerId: remoteItem.providerId,
+          agentDeviceId: remoteItem.agentDeviceId,
+        },
+      }),
+    ).toEqual({ handled: true, accepted: false });
+    expect(h.listRemoteDecisionModels).toHaveBeenLastCalledWith(remoteItem.agentDeviceId);
+
+    let finishRecheck!: (items: typeof remoteItem[]) => void;
+    h.listRemoteDecisionModels.mockImplementationOnce(
+      () => new Promise<typeof remoteItem[]>((resolve) => { finishRecheck = resolve; }),
+    );
+    const recheckPromise = h.picker.resolve(9, req.requestId, null, {
+      decisionChoice: {
+        kind: 'model',
+        model: remoteItem.model,
+        providerId: remoteItem.providerId,
+        agentDeviceId: remoteItem.agentDeviceId,
+      },
+    });
+    h.changeOwner();
+    finishRecheck([remoteItem]);
+    expect(await recheckPromise).toEqual({ handled: true, accepted: false });
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  });
 });

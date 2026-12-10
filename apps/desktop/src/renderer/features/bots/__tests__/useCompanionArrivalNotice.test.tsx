@@ -8,8 +8,10 @@ const h = vi.hoisted(() => ({
   toast: vi.fn(),
   dismiss: vi.fn((_botId: string): Promise<void> => Promise.resolve()),
   refresh: vi.fn(async () => undefined),
+  navigate: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => h.navigate }));
 vi.mock('@/lib/toast', () => ({ toast: { info: h.toast } }));
 vi.mock('../companionCloudStore', () => ({
   useCompanionCloud: () => ({ actors: [{ externalId: 'mia', arrivalNotices: h.notices }] }),
@@ -28,7 +30,7 @@ const settle = () => act(async () => { await new Promise(done => setTimeout(done
 
 describe('useCompanionArrivalNotice', () => {
   beforeEach(() => {
-    h.toast.mockClear(); h.dismiss.mockReset().mockResolvedValue(undefined); h.refresh.mockClear();
+    h.toast.mockClear(); h.dismiss.mockReset().mockResolvedValue(undefined); h.refresh.mockClear(); h.navigate.mockClear();
     h.notices = ['permissions'];
     __testing.reset();
   });
@@ -76,7 +78,16 @@ describe('useCompanionArrivalNotice', () => {
   it('shows distinct notices for model_setup and partial_content arrivals', async () => {
     h.notices = ['model_setup', 'partial_content'];
     const view = renderHook(() => useCompanionArrivalNotice('mia', 'Mia'));
-    expect(h.toast).toHaveBeenCalledWith('bots.cloud.arrivalModelSetup');
+    expect(h.toast).toHaveBeenCalledWith('bots.cloud.arrivalModelSetup', expect.objectContaining({
+      action: expect.objectContaining({ label: 'bots.model.openSettings' }),
+    }));
+    const action = h.toast.mock.calls[0]?.[1].action;
+    expect(h.navigate).not.toHaveBeenCalled();
+    action.onClick();
+    expect(h.navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=model-groups&section=buddies');
+    setDataOwnerGeneration('another-account');
+    action.onClick();
+    expect(h.navigate).toHaveBeenCalledTimes(1);
     expect(h.toast).toHaveBeenCalledWith('bots.cloud.arrivalPartialContent');
     view.unmount();
     await settle();

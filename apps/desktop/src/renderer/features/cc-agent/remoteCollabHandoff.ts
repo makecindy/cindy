@@ -31,10 +31,11 @@ function assertWorkerModelGroupCapability(raw: unknown): void {
   }
 }
 
-type WorkerProjectOptions = Pick<EnableOrcaOptions, 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+type WorkerProjectOptions = Pick<EnableOrcaOptions, 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree' | 'workerDialogue'>;
 
-function assertWorkerProjectCapability(raw: unknown): void {
-  if ((raw as { supportsOrcaWorkerProject?: boolean } | null)?.supportsOrcaWorkerProject !== true)
+function assertWorkerProjectCapability(raw: unknown, dialogueRequested: boolean): void {
+  const caps = raw as { supportsOrcaWorkerProject?: boolean; supportsOrcaWorkerDialogue?: boolean } | null;
+  if (caps?.supportsOrcaWorkerProject !== true || (dialogueRequested && caps.supportsOrcaWorkerDialogue !== true))
     throw new RemoteWorkerProjectCapabilityError();
 }
 
@@ -46,7 +47,7 @@ async function readWorkerCreationCapabilities(
   try {
     return await agentCapabilitiesForDevice(deviceId, agent === 'acp' ? 'claude-code' : agent);
   } catch (error) {
-    if (projectRequested) throw new RemoteWorkerProjectCapabilityError();
+    if (projectRequested) throw new RemoteWorkerProjectCapabilityError(error);
     throw error;
   }
 }
@@ -54,12 +55,13 @@ async function readWorkerCreationCapabilities(
 export async function assertRemoteWorkerCreationSupported(
   deviceId: string,
   options: WorkerProjectOptions & Pick<EnableOrcaOptions, 'modelGroup'>,
-): Promise<void> {
-  const projectRequested = hasWorkerProjectFields(options);
-  if (!projectRequested && !options.modelGroup) return;
+): Promise<boolean> {
+  const projectRequested = hasWorkerProjectFields(options) || options.workerDialogue === true;
+  if (!projectRequested && !options.modelGroup) return false;
   const raw = await readWorkerCreationCapabilities(deviceId, 'claude-code', projectRequested);
-  if (projectRequested) assertWorkerProjectCapability(raw);
+  if (projectRequested) assertWorkerProjectCapability(raw, options.workerDialogue === true);
   if (options.modelGroup) assertWorkerModelGroupCapability(raw);
+  return true;
 }
 
 async function readRemoteCollabCapabilities(
@@ -69,12 +71,12 @@ async function readRemoteCollabCapabilities(
   supportsOrcaWorkerPermissionMode?: boolean;
   supportsDeferredOrcaUiAssignment?: boolean;
 }> {
-  const projectRequested = hasWorkerProjectFields(options);
+  const projectRequested = hasWorkerProjectFields(options) || options.workerDialogue === true;
   const probeAgent = projectRequested || options.modelGroup || typeof options.agentDeviceId === 'string' || options.workerAgent === 'acp'
     ? 'claude-code'
     : options.workerAgent;
   const raw = await readWorkerCreationCapabilities(deviceId, probeAgent, projectRequested);
-  if (projectRequested) assertWorkerProjectCapability(raw);
+  if (projectRequested) assertWorkerProjectCapability(raw, options.workerDialogue === true);
   if (
     !raw
     || typeof raw !== 'object'
@@ -153,6 +155,23 @@ export interface RemoteCollabEnableParams {
   logTag: string;
 }
 
+async function prepareRemoteCollabEnable(p: RemoteCollabEnableParams) {
+  const capabilities = await readRemoteCollabCapabilities(p.deviceId, p.options);
+  const deferDelegateTask =
+    p.options.deferDelegateTask === true
+    && capabilities.supportsDeferredOrcaUiAssignment === true;
+  const options = { ...p.options };
+  options.delegateTask = buildDraftWorkerInitialTask(options.delegateTask, p.pendingLeadInput);
+  if (!deferDelegateTask) delete options.deferDelegateTask;
+  return { options, deferDelegateTask };
+}
+
+export async function requestRemoteCollabForSession(p: RemoteCollabEnableParams, beforeWrite: () => void) {
+  const { options } = await prepareRemoteCollabEnable(p);
+  beforeWrite();
+  return makerApiForDevice(p.deviceId).enableOrca(p.leadSessionId, options);
+}
+
 export async function enableRemoteCollabForSession(
   p: RemoteCollabEnableParams,
 ): Promise<{
@@ -160,19 +179,7 @@ export async function enableRemoteCollabForSession(
   deferredUiAssignment?: DeferredUiAssignment;
   assignmentUnconfirmed?: boolean;
 }> {
-  const capabilities = await readRemoteCollabCapabilities(p.deviceId, p.options);
-  const deferDelegateTask =
-    p.options.deferDelegateTask === true
-    && capabilities.supportsDeferredOrcaUiAssignment === true;
-  const enableOptions = (() => {
-    const compatible = { ...p.options };
-    compatible.delegateTask = buildDraftWorkerInitialTask(
-      compatible.delegateTask,
-      p.pendingLeadInput,
-    );
-    if (!deferDelegateTask) delete compatible.deferDelegateTask;
-    return compatible;
-  })();
+  const { options: enableOptions, deferDelegateTask } = await prepareRemoteCollabEnable(p);
   const withDeferredAssignment = (
     workerSessionId: string,
     snapshotBeforeMs: number | null,

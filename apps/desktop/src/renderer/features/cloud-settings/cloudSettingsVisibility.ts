@@ -11,7 +11,6 @@ export interface CloudSettingsVisibility {
   domains: Partial<Record<CloudSettingsTab, readonly CloudSettingsDomain[]>>;
   instance: boolean;
   more: boolean;
-  providerManagement: boolean;
   memoryAgentRows: boolean;
 }
 
@@ -20,7 +19,6 @@ export const CLOUD_SETTINGS_VISIBILITY: CloudSettingsVisibility = {
   domains: {},
   instance: false,
   more: true,
-  providerManagement: true,
   memoryAgentRows: true,
 };
 
@@ -29,7 +27,6 @@ export const CLOUD_SETTINGS_ALL_SECTIONS: CloudSettingsVisibility = {
   domains: {},
   instance: true,
   more: false,
-  providerManagement: true,
   memoryAgentRows: true,
 };
 

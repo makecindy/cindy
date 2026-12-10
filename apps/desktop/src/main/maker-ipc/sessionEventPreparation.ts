@@ -1,3 +1,4 @@
+import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -87,6 +88,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   > & Partial<Pick<InterruptedTurnAutoResumeGuard, 'hasObservedProgress'>>;
   readonly usageLimitAutoResume?: Pick<UsageLimitAutoResume, 'noteProgress'>;
   readonly networkRecoveryAutoResume?: Pick<NetworkRecoveryAutoResume, 'noteProgress'>;
+  readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly redactEventForRenderer: (event: AgentEvent) => AgentEvent;
   readonly deliverCodexGeneratedImage: (sessionId: string, event: AgentEvent) => Promise<readonly AgentEvent[]>;
   readonly autoResumeBookkeeping: Pick<
@@ -323,6 +325,7 @@ export function prepareSessionEvent(
           await deps.orcaTeamServiceForEvents?.handleWorkerTurnStarted(session.id);
         });
         clearPromptPredictionSessionStopped(session.id);
+        deps.clearHeldTurnEndForAutoResume?.(session.id);
         markSessionTurnStarted(session.id);
       }
       if (
@@ -332,6 +335,7 @@ export function prepareSessionEvent(
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
       if (session.agentKind === 'acp' && !wasInTurn && !session.remoteHostId && !session.agentDeviceId
+        && !acpHostProviderIdFromProviderId(getSessionProvider(session.id))?.startsWith('byok-')
         && admitUsage?.() !== false) {
         beginCompanyTurn(session, getSessionProvider(session.id), 'acp', event.sessionTurnGeneration ?? session.getTurnGeneration());
       }

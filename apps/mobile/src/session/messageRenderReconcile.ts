@@ -207,6 +207,8 @@ function normalizedMessageEqual(
     && previous.isStreaming === next.isStreaming
     && previous.turnCostUsd === next.turnCostUsd
     && previous.toolSettled === next.toolSettled
+    && previous.settledAt === next.settledAt
+    && deepValueEqual(previous.orcaDispatchEvidence, next.orcaDispatchEvidence)
     && previous.isTurnFinalAssistant === next.isTurnFinalAssistant
     && previous.isSyntheticTrigger === next.isSyntheticTrigger
     && botStartedTasksEqual(previous.botStartedTasks, next.botStartedTasks)

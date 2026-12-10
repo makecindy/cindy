@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
@@ -1242,6 +1242,25 @@ describe('model advanced editor', () => {
     draw();
     expect(screen.getAllByTitle('272K')).toHaveLength(2);
     expect(screen.getByText('settings.providers.models.advanced.contextMixed')).toBeTruthy();
+  });
+
+  it('shows the matching budget and Fast declaration for each relay engine', () => {
+    mocks.limit = 525_000;
+    mocks.mixed = true;
+    const agents: ProviderView['agents'] = ['codex', 'claude-code', 'pi'];
+    const row = { id: model.id, name: model.name, avail: agents, byAgent: {
+      codex: { ...model, contextWindowOverride: 525_000, supportsFastMode: true },
+      'claude-code': { ...model, supportsFastMode: false },
+      pi: { ...model, contextWindowOverride: 750_000 },
+    } };
+    render(<ModelAdvancedDrawer provider={{ ...provider, id: 'relay', source: 'user', agents, routing: {} }}
+      row={row} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    for (const value of ['525K', '272K', '750K']) expect(screen.getByTitle(value)).toBeTruthy();
+    const fast = screen.getByText('Fast', { exact: true }).parentElement!;
+    for (const [agent, label] of [['Codex', 'supported'], ['Claude Code', 'unsupported'], ['Pi', 'undeclared']]) {
+      expect(within(fast).getByText(agent).textContent).toContain(`settings.providers.models.advanced.${label}`);
+    }
   });
 
   it('allows an intentional override above the maximum and rejects invalid input', () => {

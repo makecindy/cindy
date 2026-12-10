@@ -3,7 +3,7 @@ import {
   type AttachmentCollectionItem,
 } from '@/components/chat/AttachmentCollection';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
-import { ImageGalleryContext } from '@/components/chat/ImageGalleryContext';
+import { ImageGalleryContext, type GalleryImage } from '@/components/chat/ImageGalleryContext';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -27,10 +27,16 @@ export function BotGroupMessageAttachments({
   attachments,
   align,
   onRetryAttachment,
+  resolveAttachmentPath,
+  recoverAttachmentImage,
+  resolveAttachmentImage,
 }: {
   attachments: readonly BotGroupAttachment[];
   align: 'start' | 'end';
   onRetryAttachment?: (attachment: BotGroupAttachment) => void;
+  resolveAttachmentPath?: (attachment: BotGroupAttachment, path: string) => Promise<string>;
+  recoverAttachmentImage?: (attachment: BotGroupAttachment) => Promise<boolean>;
+  resolveAttachmentImage?: (attachment: BotGroupAttachment, url: string) => Promise<string>;
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState<{ path: string; name: string } | null>(null);
@@ -47,6 +53,9 @@ export function BotGroupMessageAttachments({
           src={slot.url}
           filename={name}
           variant="user-attached"
+          recoverImage={slot.url.startsWith('xdt-file://local/') && recoverAttachmentImage
+            ? () => recoverAttachmentImage(slot.attachment) : undefined}
+          resolveImage={resolveAttachmentImage && (() => resolveAttachmentImage(slot.attachment, slot.url))}
         />
       );
     }
@@ -67,22 +76,25 @@ export function BotGroupMessageAttachments({
       <UserAttachmentChip
         key={slot.attachment.id}
         file={{ name, path: slot.path }}
-        onOpenTextPreview={(chip) => {
-          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(slot.path)) {
-            void openHtmlFileByPreference('', slot.path, t, undefined, 'external');
+        resolvePath={resolveAttachmentPath && (() => resolveAttachmentPath(slot.attachment, slot.path))}
+        onOpenTextPreview={(chip, path) => {
+          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(path)) {
+            void openHtmlFileByPreference('', path, t, undefined, 'external');
             return;
           }
           chipRef.current = chip;
-          setTextPreview({ path: slot.path, name });
+          setTextPreview({ path, name });
         }}
       />
     );
   };
   const gallery = rows
     .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
-    .flatMap((slot) =>
-      slot.kind === 'image' ? [{ src: slot.url, galleryId: slot.attachment.id }] : [],
-    );
+    .flatMap((slot): GalleryImage[] => slot.kind === 'image' ? [{
+      src: slot.url,
+      galleryId: slot.attachment.id,
+      resolveActionSource: resolveAttachmentImage && ((src) => resolveAttachmentImage(slot.attachment, src)),
+    }] : []);
   const collection: AttachmentCollectionItem[] = rows
     .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
     .flatMap((slot): AttachmentCollectionItem[] =>

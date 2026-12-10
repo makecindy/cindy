@@ -1,8 +1,9 @@
+import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
 import { imQuestionRespondent } from '../shared/questionPresentation.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { captureImContext } from '../../../shared/imMessageSource';
 
-import { resolveFeishuNotificationReply } from './notificationOrigin';
+import { resolveFeishuNotificationReply, resolveFeishuReplyInput } from './notificationOrigin';
 import { FEISHU_MERGE_FORWARD_PLACEHOLDER, decodeFeishuLaneUserId, type FeishuIM, type FeishuLane, type IMAttachment } from '@cindy/im';
 
 import { imChannelNoteDirectSourceFromEvent } from '../shared/channelNote';
@@ -32,11 +33,12 @@ export interface FeishuAdapterPorts {
   log: Pick<ReturnType<typeof createLogger>, 'warn'>;
   contextFailureDetail(error: string): string;
   channelToolsHint?(service: 'feishu' | 'lark'): string;
+  reportDeliveryFailure(sessionId: string, text: string): Promise<void>;
   historyMediaToolsAvailable?: boolean;
 }
 
 function sessionSafeUserId(userId: string): string {
-  return userId.replace(/\//g, '-');
+  return userId.replace(/[/:]/g, '-');
 }
 
 const CONTEXT_FAIL_NOTICE_COOLDOWN_MS = 10 * 60 * 1000;
@@ -128,7 +130,7 @@ export function buildFeishuAdapterCore(
     ui,
     sessions: {
       source: 'feishu',
-      sessionIdFor: (botAppId, userId) => `feishu_${botAppId}_${sessionSafeUserId(userId)}`,
+      sessionIdFor: (botAppId, userId, scopeKey) => `feishu_${botAppId}_${sessionSafeUserId(scopeKey?.startsWith('feishu-topic:') ? userId + '/' + scopeKey : userId)}`,
       defaultTitle: (userId) => {
         const lane = decodeFeishuLaneUserId(userId);
         if (!lane) return `[${channelLabel()}·DM] ${userId.slice(-6)}`;
@@ -138,9 +140,10 @@ export function buildFeishuAdapterCore(
       generatedTitlePrefix: conversationPrefix,
       workspaceKind: 'dialogue',
       ensureWorkingDir,
-      extraInsertColumns: (botAppId, userId) => ({
+      extraInsertColumns: (botAppId, userId, scopeKey) => ({
         feishuBotAppId: botAppId,
-        feishuOpenId: userId,
+        feishuOpenId: scopeKey?.startsWith('feishu-topic:') ? scopeKey : userId,
+        ...(scopeKey?.startsWith('feishu-topic:') ? { imUserId: userId } : {}),
       }),
       permissionModeFor: (userId, projectPermissionMode) => {
         const lane = decodeFeishuLaneUserId(userId);
@@ -177,7 +180,7 @@ export function buildFeishuAdapterCore(
         feishuIm.getService(),
         event.contextId,
         lane?.chatId ?? event.chatId,
-        lane?.threadId ?? '',
+        lane?.threadId ?? event.replyThread?.threadId ?? '',
       );
       const botId = feishuIm.getBotAppId();
       const service = feishuIm.getService();
@@ -197,7 +200,10 @@ export function buildFeishuAdapterCore(
     },
     queuedEmoji: 'OneSecond',
     buildVendorOptions: (userId) => ({ feishuChatId: userId, source: 'feishu' }),
-    companionLane: (userId) => {
+    companionLane: (userId, scopeKey) => {
+      if (userId === feishuIm.getOwnerOpenId() && /^feishu-topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+:oc_[A-Za-z0-9_-]+$/.test(scopeKey ?? '')) {
+        return { kind: 'direct-topic', userId, scopeKey: scopeKey! };
+      }
       const lane = decodeFeishuLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.chatId, threadId: lane.threadId };
       return userId === feishuIm.getOwnerOpenId() ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
@@ -229,6 +235,12 @@ export function buildFeishuAdapterCore(
         ...tools,
       };
     },
+    replyFileTransport: () => feishuIm,
+    startFileRecovery: authorize => feishuIm.startReplyFileRecovery(authorize),
+    reportDeliveryFailure: sessionId => ports.reportDeliveryFailure(sessionId, feishuText('agent.deliveryUnconfirmed')),
+    resolveReplyInput: (sessionId, input) => resolveFeishuReplyInput(feishuIm, sessionId, input, typeof options.companionBotId === 'function' ? options.companionBotId() ?? undefined : options.companionBotId),
+    connectedChatForLane: (botId, routeKey) => botId === (typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId) && feishuIm.getStatus().kind === 'connected'
+      ? feishuLaneFromRoute(feishuIm.getBotAppId() ?? '', routeKey, feishuIm.getOwnerOpenId() ?? undefined) : undefined,
     channelToolScopeFor: (event): FeishuToolScope => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       const requesterIsOwner = lane
@@ -241,12 +253,13 @@ export function buildFeishuAdapterCore(
         im: feishuIm,
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
-        laneUserId: event.senderId,
+        laneUserId: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.senderId,
         chatId: lane ? lane.chatId : event.chatId,
-        threadId: lane ? lane.threadId : '',
+        threadId: lane ? lane.threadId : event.replyThread?.threadId ?? '',
         chatKind: lane ? 'group' : 'direct',
         requesterIsOwner,
         triggerMessageId: event.messageId,
+        ...(event.replyThread?.parentMessageId ? { parentMessageId: event.replyThread.parentMessageId } : {}),
         companion: isCompanion(),
       };
     },
@@ -313,6 +326,7 @@ export function buildFeishuAdapterCore(
       const built = await buildFeishuGroupContext({
         lane: contextLane,
         triggerMessageId: event.messageId,
+        ...(event.replyThread?.parentMessageId ? { parentMessageId: event.replyThread.parentMessageId } : {}),
         question: event.text,
         excludeMessageId: safeReply?.messageId,
         reservedChars: replyPrefix.length,

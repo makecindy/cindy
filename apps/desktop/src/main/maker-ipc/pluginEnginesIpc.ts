@@ -199,6 +199,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
+    ...(harness.byokModelRelay ? { byokModelRelay: true as const } : {}),
     ...(harness.hostModelRouting ? {
       hostModelRouting: {
         protocols: [...harness.hostModelRouting.protocols],
@@ -218,6 +219,7 @@ function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
     const {
       hostModelRouting: _omitHostModelRouting,
       hostModelRoutingDeclared: _omitHostModelRoutingDeclared,
+      byokModelRelay: _omitByokRelay,
       ...view
     } = toView(
       harness,

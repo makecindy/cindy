@@ -17,7 +17,8 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { agentBinariesIpcBindings } from './agent-binaries.ts';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostPiKernelManager } from '../agent/pi-kernel.ts';
 import { findPreferredLocalBinary } from '../../../desktop/src/main/agent-binaries/local-version-selection.ts';
@@ -63,16 +64,12 @@ async function fixture(t: TestContext, { manager }: { manager?: unknown } = {}) 
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
   };
-  const deps = {
-    agentBinaries: {
-      piKernel: () => manager ?? null,
-      isOwnerCurrent,
-      isOwnerBoundaryPending: () => false,
-      assertWritable: () => { if (held) throw holdError('desktop-handover'); },
-      profileHoldGeneration: () => holdGeneration,
-    },
-  };
-  const bindings = agentBinariesIpcBindings(deps as never);
+  const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({
+    agentBinaries: { piKernel: () => manager ?? null },
+    ownerIngress: { isOwnerCurrent, isOwnerBoundaryPending: () => false },
+    assertWritable: () => { if (held) throw holdError('desktop-handover'); },
+    profileHoldGeneration: () => holdGeneration,
+  }))['maker-agent-binaries'];
   const events: Array<{ outcome?: string }> = [];
   const route = createHostIpcRoute({
     instanceId: INSTANCE,
