@@ -1624,7 +1624,7 @@ interface ElectronAPI {
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
     listControlPointCandidates: (point: import('../shared/ghost').GhostControlPointId) => Promise<import('../shared/ghost').GhostControlPointCandidate[]>;
     listEventSources: () => Promise<import('../shared/ghost').GhostEventSourceCandidate[]>;
-    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean) => Promise<string[]>;
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean, scope?: import('../shared/pluginRuntime').CompanionPayloadScope) => Promise<string[]>;
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings) => Promise<import('../shared/pluginRuntime').RuntimePluginSettings>;
     listPickerModels: () => Promise<import('../shared/ghost').GhostPickerModel[]>;
     routeNewTask: (pluginId: string, data: import('../shared/ghost').GhostStartTaskPointData) => Promise<import('../shared/ghost').GhostStartTaskRouteResult>;
@@ -5214,6 +5214,7 @@ interface ElectronAPI {
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }) => Promise<import('@/lib/worktree.types').CreateWorktreeResp>;
   worktreeDetectCwd: (req: {
     cwd: string;
@@ -5241,6 +5242,9 @@ interface ElectronAPI {
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
+  worktreeListSparseProfiles?: (req: {
+    baseRepo: string;
+  }) => Promise<import('@/lib/worktree.types').ListSparseProfilesResp>;
   // P1: 删除/归档确认预检
   worktreeRemovalPreview: (sessionId: string) => Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview>;
   // P1: worktree 回收后的可恢复状态 + 一键恢复

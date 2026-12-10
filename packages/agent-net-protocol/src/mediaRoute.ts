@@ -27,6 +27,7 @@ export function directMediaRequestValid(value: unknown): value is DirectMediaReq
 export interface DirectMediaGrant {
   request: DirectMediaRequest;
   accelerate?: DirectMediaRequest;
+  preferAccelerate?: boolean;
 }
 
 export const DIRECT_ACCELERATE_PREFERENCE_TTL_MS = 30 * 60_000;
@@ -50,7 +51,9 @@ function isAllowedDirectProtocol(url: string, allowHttp: boolean): boolean {
 }
 
 export function parseDirectMediaGrant(value: unknown, allowHttp: boolean): DirectMediaGrant {
-  const envelope = value && typeof value === 'object' ? value as { request?: unknown; accelerate?: unknown } : null;
+  const envelope = value && typeof value === 'object'
+    ? value as { request?: unknown; accelerate?: unknown; preferAccelerate?: unknown }
+    : null;
   if (!envelope || !directMediaRequestValid(envelope.request)) throw new Error('INVALID_DIRECT_MEDIA_REQUEST');
   if (!isAllowedDirectProtocol(envelope.request.url, allowHttp)) throw new Error('INSECURE_DIRECT_MEDIA_REQUEST');
   const request = envelope.request;
@@ -61,7 +64,11 @@ export function parseDirectMediaGrant(value: unknown, allowHttp: boolean): Direc
     && candidate.method === request.method
     && candidate.url !== request.url
   ) {
-    return { request, accelerate: candidate };
+    return {
+      request,
+      accelerate: candidate,
+      ...(envelope.preferAccelerate === true ? { preferAccelerate: true } : {}),
+    };
   }
   return { request };
 }
@@ -78,6 +85,7 @@ export function isSlowDirectUpload(bytes: number, elapsedMs: number): boolean {
 
 export class DirectMediaRouteState {
   private accelerateUntil = 0;
+  private suppressAccelerateUntil = 0;
   private primaryCalibrated = false;
   private resetGeneration = 0;
 
@@ -87,23 +95,29 @@ export class DirectMediaRouteState {
     return this.resetGeneration;
   }
 
-  prefersAccelerate(): boolean {
-    return this.now() < this.accelerateUntil;
+  prefersAccelerate(serverHint = false): boolean {
+    const current = this.now();
+    if (current < this.suppressAccelerateUntil) return false;
+    if (current < this.accelerateUntil) return true;
+    return serverHint === true;
   }
 
-  shouldProbeFirstChunk(): boolean {
-    return !this.primaryCalibrated && !this.prefersAccelerate();
+  shouldProbeFirstChunk(serverHint = false): boolean {
+    return !this.primaryCalibrated && !this.prefersAccelerate(serverHint);
   }
 
   preferAccelerate(): void {
     this.accelerateUntil = this.now() + DIRECT_ACCELERATE_PREFERENCE_TTL_MS;
+    this.suppressAccelerateUntil = 0;
     this.primaryCalibrated = false;
   }
 
   noteAccelerateHealthy(): void {
-    if (this.prefersAccelerate()) {
-      this.accelerateUntil = this.now() + DIRECT_ACCELERATE_PREFERENCE_TTL_MS;
+    const current = this.now();
+    if (current < this.accelerateUntil) {
+      this.accelerateUntil = current + DIRECT_ACCELERATE_PREFERENCE_TTL_MS;
     }
+    this.suppressAccelerateUntil = 0;
   }
 
   notePrimaryHealthy(): void {
@@ -111,9 +125,17 @@ export class DirectMediaRouteState {
     this.accelerateUntil = 0;
   }
 
+  notePrimarySlow(): void {
+    if (this.now() < this.suppressAccelerateUntil) {
+      this.primaryCalibrated = true;
+      return;
+    }
+    this.preferAccelerate();
+  }
+
   notePrimaryUploadOutcome(bytes: number, elapsedMs: number, hasAccelerate: boolean): void {
     if (hasAccelerate && isSlowDirectUpload(bytes, elapsedMs)) {
-      this.preferAccelerate();
+      this.notePrimarySlow();
       return;
     }
     this.notePrimaryHealthy();
@@ -121,10 +143,12 @@ export class DirectMediaRouteState {
 
   clearAccelerate(): void {
     this.accelerateUntil = 0;
+    this.suppressAccelerateUntil = this.now() + DIRECT_ACCELERATE_PREFERENCE_TTL_MS;
   }
 
   reset(): void {
     this.accelerateUntil = 0;
+    this.suppressAccelerateUntil = 0;
     this.primaryCalibrated = false;
     this.resetGeneration += 1;
   }

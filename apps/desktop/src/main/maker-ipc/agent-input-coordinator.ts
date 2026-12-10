@@ -30,7 +30,7 @@ import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
 import { SchedulerQueuedPreparationError, taskMoveBlockFromRejection } from './schedulerQueuedPreparation.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
-import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
+import { decideProviderGroupFailure, ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -6806,6 +6806,21 @@ export class AgentInputCoordinator {
             this.notifyRejectedUserTurn(sessionId, head);
             this.notifyUsageLimitedTurnError(sessionId, head, latest.error ?? undefined, usageSignals);
           }
+        } else if (err instanceof ProviderGroupMemberBlockedError) {
+          const startupSignals = {
+            reason: BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON,
+            providerGroupMemberBlocked: err.reason,
+          };
+          const takeover = !latest.queueAbortPending && !latest.autoResumePending
+            && this.isResumableTurnErrorCandidate(sessionId, latest.error ?? undefined, startupSignals, head)
+            ? this.notifyResumableTurnError(sessionId, head, latest.error ?? undefined, startupSignals, false)
+            : null;
+          if (takeover) {
+            latest.autoResumePending = takeover;
+            latest.autoResumeAttemptToken = takeover.sessionTotal;
+          } else {
+            this.notifyRejectedUserTurn(sessionId, head);
+          }
         } else {
           this.notifyRejectedUserTurn(sessionId, head);
         }
@@ -8841,6 +8856,20 @@ export class AgentInputCoordinator {
     );
   }
 
+  private isInMemoryAutoResumeItem(item: AgentInputQueuedMessage | null | undefined): boolean {
+    if (!item?.autoResume) return false;
+    const reason = item.autoResumeInfo?.reason;
+    return (
+      reason !== USAGE_LIMIT_RESET_AUTO_RESUME_REASON &&
+      reason !== NETWORK_RECOVERY_AUTO_RESUME_REASON
+    );
+  }
+
+  hasActiveDispatchedTurn(sessionId: string): boolean {
+    const active = this.states.get(sessionId)?.activeTurn;
+    return Boolean(active && isActiveTurnDispatched(active));
+  }
+
   hasQueuedAutoResume(sessionId: string): boolean {
     const state = this.getState(sessionId);
     if (state.pendingQueue.some((item) => item.autoResume === true)) return true;
@@ -8848,10 +8877,29 @@ export class AgentInputCoordinator {
     return Boolean(active?.item?.autoResume && !isActiveTurnDispatched(active));
   }
 
+  hasQueuedInMemoryAutoResume(sessionId: string): boolean {
+    const state = this.states.get(sessionId);
+    if (!state) return false;
+    if (state.pendingQueue.some((item) => this.isInMemoryAutoResumeItem(item))) return true;
+    const active = state.activeTurn;
+    return Boolean(active && this.isInMemoryAutoResumeItem(active.item) && !isActiveTurnDispatched(active));
+  }
+
   hasInFlightPreSendAutoResume(sessionId: string): boolean {
     const active = this.states.get(sessionId)?.activeTurn;
     return Boolean(
       active?.item?.autoResume === true &&
+      active.sendStarted &&
+      !isActiveTurnDispatched(active) &&
+      active.vendorTurnGeneration === null,
+    );
+  }
+
+  hasInFlightPreSendInMemoryAutoResume(sessionId: string): boolean {
+    const active = this.states.get(sessionId)?.activeTurn;
+    return Boolean(
+      active &&
+      this.isInMemoryAutoResumeItem(active.item) &&
       active.sendStarted &&
       !isActiveTurnDispatched(active) &&
       active.vendorTurnGeneration === null,

@@ -23,6 +23,7 @@ import { withWorktreeResourceLocks } from '../../worktree/resourceLock.js';
 import { createLogger } from '../../logger.js';
 import { withSessionRouteLock } from '../sessionRouteLock.js';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
+import { isValidWorktreeSparseProfileId } from '../../../shared/worktreeSparseProfile.js';
 
 const log = createLogger('local-db-sessions');
 const inflightLocalPluginWorktreeCreates = new WeakMap<object, Set<string>>();
@@ -151,10 +152,22 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       const request = requireObject(localPluginWorktree, 'localPluginWorktree');
       const name = requireString(request.name, 'worktree.name');
       const sourceBranch = requireString(request.sourceBranch, 'worktree.sourceBranch');
+      const sparseProfile = request.sparseProfile === undefined
+        ? undefined
+        : requireString(request.sparseProfile, 'worktree.sparseProfile');
       if (name.length > 20 || sourceBranch.length > 1024 || sourceBranch.startsWith('-') || sourceBranch.includes('\0')) {
         throwIpcError('INVALID_PARAMS', 'Invalid worktree name or source branch');
       }
-      worktreeRequest = { sessionId: id, baseRepo: explicitWorkingDir, name, sourceBranch };
+      if (sparseProfile !== undefined && !isValidWorktreeSparseProfileId(sparseProfile)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid worktree sparse profile');
+      }
+      worktreeRequest = {
+        sessionId: id,
+        baseRepo: explicitWorkingDir,
+        name,
+        sourceBranch,
+        ...(sparseProfile ? { sparseProfile } : {}),
+      };
     }
     assertRendererSessionSourceAllowed({
       source: bodyObj.source,
