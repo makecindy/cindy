@@ -339,10 +339,15 @@ export class ScheduleWebhookRemote {
     });
   }
 
+  private currentManualEndpoint(scheduleId: string): RemoteEndpointView | undefined {
+    const wanted = this.wanted.get(scheduleId);
+    if (!wanted || this.releases.has(scheduleId) || this.identities.get(scheduleId) !== wanted.identity) return undefined;
+    return this.views.get(scheduleId);
+  }
+
   canDeliver(scheduleId: string): boolean {
     if (this.githubAutomations.has(scheduleId)) return this.canDeliverGithub(scheduleId);
-    return this.running && this.endpointsUsable() && this.views.has(scheduleId) && !this.releases.has(scheduleId)
-      && this.wanted.has(scheduleId) && this.identities.get(scheduleId) === this.wanted.get(scheduleId)?.identity;
+    return this.running && this.endpointsUsable() && !!this.currentManualEndpoint(scheduleId);
   }
 
   canDeliverGithub(scheduleId: string): boolean {
@@ -379,9 +384,13 @@ export class ScheduleWebhookRemote {
     return this.canDeliver(scheduleId) ? this.views.get(scheduleId) : undefined;
   }
 
-  problem(scheduleId: string): RemoteEndpointProblem | undefined {
+  problem(scheduleId: string): RemoteEndpointProblem | 'suspended' | undefined {
     if (this.githubAutomations.has(scheduleId)) return this.canDeliverGithub(scheduleId) ? undefined : 'failed';
-    return this.problems.get(scheduleId);
+    const problem = this.problems.get(scheduleId);
+    if (problem || !this.loaded || this.endpointsUsable()) return problem;
+    const expired = this.currentManualEndpoint(scheduleId);
+    if (!expired) return undefined;
+    return expired.status === 'suspended' ? 'suspended' : 'failed';
   }
 
   isSuspended(): boolean {

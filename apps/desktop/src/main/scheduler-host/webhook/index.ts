@@ -419,10 +419,11 @@ export class ScheduleWebhookHost {
     const serverReceivedAt = view?.lastReceivedAt ? Date.parse(view.lastReceivedAt) : undefined;
     const lastReceivedAt = Math.max(serverReceivedAt ?? 0, counters.lastReceivedAt ?? 0);
     const quota = this.remote.quota();
-    const problem = this.remote.isSuspended() || view?.status === 'suspended'
+    const endpointProblem = this.remote.problem(schedule.id);
+    const problem = this.remote.isSuspended() || view?.status === 'suspended' || endpointProblem === 'suspended'
       ? 'suspended'
-      : this.remote.problem(schedule.id) === 'released' ? 'released'
-      : quota ? 'quota' : this.remote.problem(schedule.id);
+      : endpointProblem === 'released' ? 'released'
+      : quota ? 'quota' : endpointProblem;
     return {
       receiver,
       ...(view ? { url: view.url } : {}),
