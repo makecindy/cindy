@@ -31,7 +31,7 @@ export interface ResolvedWorktreeSparseProfile extends WorktreeSparseProfileOpti
   lfsExclude: string[];
 }
 
-export type SparseWorktreeCheckoutProfile = Pick<ResolvedWorktreeSparseProfile, 'id' | 'sparsePaths' | 'lfsInclude' | 'lfsExclude'>;
+export type SparseWorktreeCheckoutProfile = Pick<ResolvedWorktreeSparseProfile, 'id' | 'sparsePaths' | 'lfsInclude' | 'lfsExclude'> & { ignoreCase?: boolean };
 
 interface LoadedSparseProfiles {
   profiles: ResolvedWorktreeSparseProfile[];
@@ -162,6 +162,7 @@ function parseProfileEntry(id: string, raw: unknown): ResolvedWorktreeSparseProf
 
 export function isValidSparseWorktreeCheckoutProfile(value: unknown): value is SparseWorktreeCheckoutProfile {
   if (!isPlainObject(value) || typeof value.id !== 'string') return false;
+  if (value.ignoreCase !== undefined && typeof value.ignoreCase !== 'boolean') return false;
   const parsed = parseProfileEntry(value.id, {
     sparse_paths: value.sparsePaths,
     lfs_include: value.lfsInclude,
@@ -436,6 +437,18 @@ export function foldGitPathCase(value: string): string {
   return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
+export async function readSparseCheckoutIgnoreCase(cwd: string, fromGitDir = false): Promise<boolean> {
+  try {
+    const { stdout } = await gitExec([
+      ...(fromGitDir ? ['--git-dir=.'] : []), 'config', '--type=bool', '--get', 'core.ignoreCase',
+    ], cwd);
+    return stdout.trim() === 'true';
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 1) return false;
+    throw error;
+  }
+}
+
 export function isPathCoveredByConeSparsePaths(relPath: string, sparsePaths: readonly string[], ignoreCase: boolean): boolean {
   const normalized = (ignoreCase ? foldGitPathCase(relPath) : relPath).replace(/^\/+/, '');
   const lastSlash = normalized.lastIndexOf('/');
@@ -478,10 +491,14 @@ export async function configureWorktreeSparseProfile(
     extraEnv,
   };
 
+  const sparseSetArgs = [
+    ...(profile.ignoreCase === undefined ? [] : ['-c', 'core.ignoreCase=' + String(profile.ignoreCase)]),
+    'sparse-checkout', 'set', '--cone',
+  ];
   let sparseIndexEnabled = true;
   try {
     await gitExec(
-      ['sparse-checkout', 'set', '--cone', '--sparse-index', '--', ...profile.sparsePaths],
+      [...sparseSetArgs, '--sparse-index', '--', ...profile.sparsePaths],
       worktreePath,
       opts,
     );
@@ -490,20 +507,25 @@ export async function configureWorktreeSparseProfile(
     sparseIndexEnabled = false;
     try {
       await gitExec(
-        ['sparse-checkout', 'set', '--cone', '--no-sparse-index', '--', ...profile.sparsePaths],
+        [...sparseSetArgs, '--no-sparse-index', '--', ...profile.sparsePaths],
         worktreePath,
         opts,
       );
     } catch (fallbackErr) {
       if (!isUnsupportedSparseIndexFlagError(fallbackErr)) throw fallbackErr;
       await gitExec(
-        ['sparse-checkout', 'set', '--cone', '--', ...profile.sparsePaths],
+        [...sparseSetArgs, '--', ...profile.sparsePaths],
         worktreePath,
         opts,
       );
     }
   }
 
+  if (profile.ignoreCase !== undefined) {
+    const { stdout } = await gitExec(['config', '--local', '--type=bool', '--get', 'extensions.worktreeConfig'], worktreePath, opts);
+    if (stdout.trim() !== 'true') throw new Error('Sparse recovery requires worktree-local Git configuration.');
+    await gitExec(['config', '--worktree', '--replace-all', 'core.ignoreCase', String(profile.ignoreCase)], worktreePath, opts);
+  }
   if (sparseIndexEnabled) {
     await gitExec(
       ['config', '--worktree', '--replace-all', 'advice.sparseIndexExpanded', 'false'],

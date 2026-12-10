@@ -1203,6 +1203,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const repoDir = path.join(root, 'repo-sparse-hibernate');
     await fs.mkdir(path.join(repoDir, '.cindy'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'docs', 'sub'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'docs', 'other'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'scripts', 'nested'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'assets', 'heavy'), { recursive: true });
     const profileConfigPath = path.join(repoDir, '.cindy', 'worktree-profiles.json');
@@ -1221,6 +1222,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await fs.writeFile(profileConfigPath, JSON.stringify(profileConfig, null, 2));
     await fs.writeFile(path.join(repoDir, 'README.md'), '# Repo\n');
     await fs.writeFile(path.join(repoDir, 'docs', 'guide.md'), 'initial guide\n');
+    await fs.writeFile(path.join(repoDir, 'docs', 'other', 'unchanged.md'), 'unchanged guide\n');
     await fs.writeFile(path.join(repoDir, 'docs', 'sub', 'details.md'), 'nested guide\n');
     await fs.writeFile(path.join(repoDir, 'scripts', 'check.txt'), 'ok\n');
     await fs.writeFile(path.join(repoDir, 'scripts', 'nested', 'included.txt'), 'included\n');
@@ -1303,6 +1305,8 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     });
     expect(await fs.access(sparsePath).then(() => true, () => false)).toBe(false);
 
+    expect((await readRecycleRecord(sparsePath, sparseSessionId))?.losslessSparseProfile?.ignoreCase).toBe(true);
+    git(repoDir, 'config', 'core.ignoreCase', 'false');
     profileConfig.profiles['docs-only'].sparse_paths = ['assets'];
     profileConfig.profiles['docs-only'].lfs_exclude = ['docs/**'];
     await fs.writeFile(profileConfigPath, JSON.stringify(profileConfig, null, 2));
@@ -1310,6 +1314,10 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(restored).toBe(true);
     expect(git(sparsePath, 'branch', '--show-current')).toBe('cindy/sparse-task');
     expect(await fs.readFile(path.join(sparsePath, 'docs', 'guide.md'), 'utf8')).toBe('initial guide\nuncommitted sparse edit\n');
+    expect(await fs.readFile(path.join(sparsePath, 'docs', 'other', 'unchanged.md'), 'utf8')).toBe('unchanged guide\n');
+    expect(await fs.readFile(path.join(sparsePath, 'docs', 'sub', 'details.md'), 'utf8')).toBe('nested guide\n');
+    expect(git(sparsePath, 'config', '--worktree', '--type=bool', '--get', 'core.ignoreCase')).toBe('true');
+    expect(git(fullPath, 'config', '--type=bool', '--get', 'core.ignoreCase')).toBe('false');
     expect(await fs.readFile(path.join(sparsePath, 'scripts', 'check.txt'), 'utf8')).toBe('ok\n');
     expect(git(sparsePath, 'config', '--worktree', '--get', 'lfs.fetchexclude')).toBe('assets/**');
     expect(await fs.access(path.join(sparsePath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(false);

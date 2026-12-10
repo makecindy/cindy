@@ -40,7 +40,7 @@ import {
 } from './hibernateWorktreeCore';
 import { restoreWorktreeHeadHistory } from './conflictSnapshot';
 import {
-  configureWorktreeSparseProfile, requireWorktreeSparseProfile,
+  configureWorktreeSparseProfile, readSparseCheckoutIgnoreCase, requireWorktreeSparseProfile,
   shouldSkipLfsSmudgeForSparseProfile, WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
 } from './sparseProfiles';
 
@@ -407,6 +407,8 @@ export async function restoreRecordedWorktreeWith(
           },
         });
       }
+      if (record.losslessSparseProfile?.ignoreCase !== undefined
+        && await readSparseCheckoutIgnoreCase(worktreePath) !== record.losslessSparseProfile.ignoreCase) return false;
     }
     if (record.archive) {
       if (!legacyGuardHeld()) return false;
