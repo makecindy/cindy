@@ -825,7 +825,10 @@ describe('useSyncedComposerDraft', () => {
     expect(writes).toEqual(['stale offline edit']);
   });
 
-  it.each([['unmounted', ''], ['unmounted', '  '], ['mounted', ''], ['mounted', '  ']] as const)('replays an empty no-op as text without broadcasting a clear (%s, %j)', async (mode, emptyText) => {
+  it.each([
+    ['unmounted', '', false], ['unmounted', '  ', false], ['mounted', '', false], ['mounted', '  ', false],
+    ['unmounted', '', true], ['mounted', '', true],
+  ] as const)('replays an empty no-op as text without broadcasting a clear (%s, %j, clear ACK: %s)', async (mode, emptyText, afterClear) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'unmounted-empty-noop';
     const retainedClear = vi.fn();
@@ -838,7 +841,9 @@ describe('useSyncedComposerDraft', () => {
         deviceId, sessionKey, connected: true,
         invoke: (async (_deviceId: string, channel: string, args: unknown[]) => {
           if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, draft: null, revision: 2, clearedAt: 2000 };
-          writes.push((args[0] as { text: string }).text);
+          const { op, text } = args[0] as { op: string; text: string };
+          if (op === 'clear') return { applied: true, draft: null, revision: 2, clearedAt: 2000 };
+          writes.push(text);
           return { applied: false, draft: null, revision: 2, clearedAt: 2000 };
         }) as RemoteInvoke,
         getCurrentText: () => retained ? retainedText : '', getCurrentAttachments: () => [],
@@ -855,6 +860,10 @@ describe('useSyncedComposerDraft', () => {
     </>));
     render(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    if (afterClear) {
+      await act(async () => { retainedComposer.clearSyncedDraft('sent'); });
+      expect(retainedClear).not.toHaveBeenCalled();
+    }
     act(() => {
       retainedText = 'A';
       retainedComposer.syncText(retainedText);
@@ -4007,7 +4016,7 @@ describe('useSyncedComposerDraft', () => {
     expect(document).toEqual(textComposerDocument('桌面端改写'));
   });
 
-  it.each(['empty text write', 'sent clear ACK', 'sent clear ACK then echo'] as const)('keeps a quote-only draft across reconnects even when another session bumps host revision (%s)', async mode => {
+  it.each(['empty text write', 'sent clear ACK', 'sent clear ACK then echo', 'superseded ACK', 'superseded ACK then echo'] as const)('keeps a quote-only draft across reconnects even when another session bumps host revision (%s)', async mode => {
     const deviceId = 'phone-host';
     const sessionKey = 'quote-only-after-delete';
     const quote = { text: '保留的引用' };
@@ -4022,9 +4031,12 @@ describe('useSyncedComposerDraft', () => {
       updatedAt: 1000,
     };
     let hostClearedAt: number | undefined;
+    const clearReceipts: Array<(value: unknown) => void> = [];
+    const superseded = mode.startsWith('superseded');
     const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
         const mut = args[0] as { op: string; text?: string };
+        if (superseded && mut.op === 'clear') return new Promise(resolve => { clearReceipts.push(resolve); });
         if (mut.op === 'clear' || (mut.op === 'setText' && !(mut.text ?? '').trim())) {
           if (!hostDraft) {
             return { applied: false, draft: null, revision: hostRevision, ...(hostClearedAt !== undefined ? { clearedAt: hostClearedAt } : {}) };
@@ -4072,9 +4084,19 @@ describe('useSyncedComposerDraft', () => {
     } else {
       document = textComposerDocument('');
       await act(async () => { hook.current.clearSyncedDraft('sent'); });
-      if (mode === 'sent clear ACK then echo') {
+      if (superseded) {
+        await act(async () => { hook.current.clearSyncedDraft('sent'); });
+        hostDraft = null;
+        hostRevision = 2;
+        hostClearedAt = 2000;
+        await act(async () => { clearReceipts[1]({ applied: true, draft: null, revision: hostRevision, clearedAt: hostClearedAt }); });
+        hostRevision = 3;
+        hostClearedAt = 2500;
+        await act(async () => { clearReceipts[0]({ applied: true, draft: null, revision: hostRevision, clearedAt: hostClearedAt }); });
+      }
+      if (mode.endsWith('then echo')) {
         act(() => emitPush(deviceId, {
-          sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000, sourceDeviceId: 'mobile',
+          sessionKey, op: 'clear', draft: null, revision: hostRevision, updatedAt: hostClearedAt ?? 0, clearedAt: hostClearedAt, sourceDeviceId: 'mobile',
         }));
       }
       document = appendComposerNode(textComposerDocument(''), { type: 'quote', quote });
