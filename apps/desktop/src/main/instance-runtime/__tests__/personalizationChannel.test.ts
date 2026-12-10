@@ -80,7 +80,8 @@ describe('cloud personalization channel', () => {
 
   it('captures the device identity and durable authorization epoch for the authority process', async () => {
     const { channel, commit } = setup({ deviceAccessEpoch: () => 'epoch-at-ingress' });
-    await channel.handle('mac', { op: 'save', ownerGeneration: 5, revision: 'rev-1', userPrompt: 'new' });
+    await channel.handle('mac', { op: 'save', ownerGeneration: 5, revision: 'rev-1', userPrompt: 'new' },
+      Object.assign(() => {}, { deviceAccessEpoch: 'epoch-at-ingress' }));
     expect(commit.mock.calls[0][2]).toEqual({ controller: 'mac', epoch: 'epoch-at-ingress' });
   });
 

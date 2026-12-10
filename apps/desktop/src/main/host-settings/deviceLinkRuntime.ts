@@ -78,6 +78,9 @@ export function createDeviceRemoteSettingsHandler(
         return { ok: false, code: 'INVALID_PARAMS' } satisfies SettingsWebResult;
       }
       const command = parsed.data;
+      const ingressEpoch = (assertAccessCurrent as (() => void) & { deviceAccessEpoch?: string }).deviceAccessEpoch;
+      if (ports.deviceAccessEpoch && command.kind === 'update' && command.change.domain === 'personalization' && !ingressEpoch)
+        return { ok: false, code: 'UNSUPPORTED_CAPABILITY' } satisfies SettingsWebResult;
       if (command.kind === 'channel' || command.kind === 'desktop' || command.kind === 'desktopIce') {
         return { ok: false, code: 'UNSUPPORTED_CAPABILITY' } satisfies SettingsWebResult;
       }
@@ -100,7 +103,7 @@ export function createDeviceRemoteSettingsHandler(
         id: `device-link:${controllerDeviceId}`,
         assertCurrent,
         ...(ports.deviceAccessEpoch && command.kind === 'update' && command.change.domain === 'personalization'
-          ? { remotePersonalizationAuthority: { controller: controllerDeviceId, epoch: ports.deviceAccessEpoch() } } : {}),
+          ? { remotePersonalizationAuthority: { controller: controllerDeviceId, epoch: ingressEpoch! } } : {}),
       };
       return ports.executeCore(caller, command, assertCurrent);
     },

@@ -54,7 +54,9 @@ export function createPersonalizationChannel(deps: PersonalizationChannelDeps) {
           fail('OWNER_CHANGED', 'the instance account changed');
         return result;
       }
-      const authority = deps.deviceAccessEpoch ? { controller, epoch: deps.deviceAccessEpoch() } : undefined;
+      const ingressEpoch = (assertAccessCurrent as (() => void) & { deviceAccessEpoch?: string }).deviceAccessEpoch;
+      if (deps.deviceAccessEpoch && !ingressEpoch) fail('ACCESS_REVOKED', 'remote control authorization is unavailable');
+      const authority = ingressEpoch ? { controller, epoch: ingressEpoch } : undefined;
       if (authority && !controller) fail('ACCESS_REVOKED', 'remote control identity is unavailable');
       checkAccess();
       return runReportedRemoteChange(async () => {

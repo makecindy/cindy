@@ -133,7 +133,7 @@ describe('createDeviceRemoteSettingsHandler', () => {
     const ctx = createSetup();
     await ctx.handler.handle({ op: 'command', command: { kind: 'update', change: {
       domain: 'personalization', operationId: '287cb9b4-53cb-492c-a69f-a4130a231051', expectedRevision: 'rev', set: { userPrompt: 'new' },
-    } } }, 'ctrl-mac-1', () => {});
+    } } }, 'ctrl-mac-1', Object.assign(() => {}, { deviceAccessEpoch: 'captured-epoch' }));
     expect(ctx.executeCore.mock.calls[0]?.[0].remotePersonalizationAuthority).toEqual({ controller: 'ctrl-mac-1', epoch: 'captured-epoch' });
   });
 
