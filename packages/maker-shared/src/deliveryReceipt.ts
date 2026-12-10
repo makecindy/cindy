@@ -2,6 +2,7 @@ import { isBotDeliverableFile, type BotDeliverableFile } from './botDeliverable.
 import { readAcpToolPresentation } from './messageNormalize.js';
 import { describeToolUse } from './toolUseDescriptor.js';
 import { extractToolResultDiagnostics, parseToolResultCompactionMarker } from './toolResultCompaction.js';
+import { readToolProcessMedia } from './toolProcessMedia.js';
 
 export const DELIVERY_RECEIPT_FILE_CAP = 20;
 export const DELIVERY_RECEIPT_OUTPUT_CAP = 10;
@@ -313,6 +314,32 @@ function persistedFailureDiagnostics(content: string): { isError?: boolean } | u
   return extractToolResultDiagnostics(content);
 }
 
+function validatedProcessMediaText(content: unknown): string | undefined {
+  const record = asRecord(content);
+  if (!record || typeof record.text !== 'string' || !Array.isArray(record.cindy_process_media)) return undefined;
+  const encoded = JSON.stringify({
+    text: record.text,
+    cindy_process_media: record.cindy_process_media,
+  });
+  return readToolProcessMedia(encoded).length > 0 ? record.text : undefined;
+}
+
+function commandResultText(content: unknown): string | undefined {
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const unwrapped = validatedProcessMediaText(JSON.parse(content));
+        if (unwrapped !== undefined) return unwrapped;
+      } catch {
+        return content;
+      }
+    }
+    return content;
+  }
+  return validatedProcessMediaText(content);
+}
+
 function commandOutcomeOf(content: unknown): string | undefined {
   const compacted = parseToolResultCompactionMarker(content);
   if (compacted) {
@@ -323,13 +350,12 @@ function commandOutcomeOf(content: unknown): string | undefined {
     if (diagnostics?.ok === true) return 'ok';
     return 'compacted';
   }
-  if (typeof content === 'string') {
-    return judgeCommandOutcome({
-      isError: persistedFailureDiagnostics(content)?.isError,
-      text: content,
-    });
-  }
-  return undefined;
+  const text = commandResultText(content);
+  if (text === undefined) return undefined;
+  return judgeCommandOutcome({
+    isError: persistedFailureDiagnostics(text)?.isError,
+    text,
+  });
 }
 
 function commandField(raw: unknown): string {

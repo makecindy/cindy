@@ -406,6 +406,53 @@ describe('buildDeliveryReceipt', () => {
     expect(printedDiagnostics.verification.items).toEqual([
       { command: 'print-json', outcome: '', failed: false },
     ]);
+    const mediaFailure = buildDeliveryReceipt({
+      title: 'Report',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 't5',
+          content: {
+            toolName: 'Run command',
+            toolUseId: 't5',
+            acpKind: 'execute',
+            input: { CommandLine: 'false' },
+          },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 't5',
+          content: {
+            text: '<tool_use_error>failed</tool_use_error>',
+            cindy_process_media: [{ kind: 'image', url: 'https://example.com/a.png' }],
+          },
+        },
+      ],
+    });
+    expect(mediaFailure.verification.items).toEqual([
+      { command: 'false', outcome: 'failed', failed: true },
+    ]);
+    const unvalidatedMedia = buildDeliveryReceipt({
+      title: 'Report',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 't6',
+          content: { toolName: 'exec', toolUseId: 't6', input: { command: 'print-json' } },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 't6',
+          content: {
+            text: '<tool_use_error>failed</tool_use_error>',
+            cindy_process_media: [{ kind: 'image', url: 'not-a-url' }],
+          },
+        },
+      ],
+    });
+    expect(unvalidatedMedia.verification.items).toEqual([
+      { command: 'print-json', outcome: '', failed: false },
+    ]);
     expect(receiptMessagesMayBeTruncated(100)).toBe(true);
     expect(receiptMessagesMayBeTruncated(99)).toBe(false);
     const unreadHistory = buildDeliveryReceipt({
