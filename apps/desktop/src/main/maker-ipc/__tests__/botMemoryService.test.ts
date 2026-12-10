@@ -140,6 +140,7 @@ describe('bot memory service', () => {
           filename: 'MEMORY.md', title: 'Core memory', preview: 'Core memory Synthetic preference: reply with violet-pineapple.',
         })]);
         expect(await service.read('v2', 'MEMORY.md')).toMatchObject({ body: core });
+        expect(await service.list('v2', 'violet-pineapple', local)).toEqual([]);
         const bind = vi.fn();
         const remote = createBotRemoteMemoryEditor({ owner: () => 'fixture', assertOwner: () => {}, memory: service }, bind);
         const request = { botId: 'v2', botName: 'Fixture', primitives: ['form'] };
@@ -583,6 +584,7 @@ describe('cloud companion restore', () => {
       const v2Storage = new MemoryStorage(v2Dir, DEFAULT_MEMORY_CONFIG, undefined, true);
       const v2Store = {
         list: () => v2Storage.list(),
+        readCoreMemory: () => v2Storage.readCoreMemory(),
         read: (filename: string) => v2Storage.read(filename),
         search: vi.fn(async () => []),
         write: (input: Parameters<MemoryStorage['write']>[0]) => v2Storage.write(input),
@@ -627,6 +629,65 @@ describe('cloud companion restore', () => {
       timers.splice(0).forEach((fn) => fn());
       expect(requestRefresh).toHaveBeenCalledTimes(2);
       expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toContain('Keep answers concise');
+      const updatedCore = await service.read('bot-v2', 'MEMORY.md');
+      const renamed = await service.update({
+        botId: 'bot-v2',
+        filename: 'MEMORY.md',
+        title: 'Release rules',
+        body: updatedCore.body,
+        expectedUpdatedAt: updatedCore.updatedAt,
+      });
+      expect(renamed).toMatchObject({
+        title: 'Release rules',
+        body: '# Release rules\n- Always double check tags\n- Keep answers concise',
+      });
+      expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toBe(`${renamed.body}\n`);
+      expect(await service.read('bot-v2', 'MEMORY.md')).toEqual(renamed);
+      const newerBody = await service.update({ ...renamed, botId: 'bot-v2', expectedUpdatedAt: renamed.updatedAt, body: '# Core\n- New rule' });
+      expect(newerBody).toMatchObject({ title: 'Release rules', body: '# Release rules\n- New rule' });
+
+      await v2Storage.writeRaw('MEMORY.md', '- Unheaded native memory\n');
+      const unheaded = await service.read('bot-v2', 'MEMORY.md');
+      const edited = await service.update({ ...unheaded, botId: 'bot-v2', expectedUpdatedAt: unheaded.updatedAt, body: '- Edited without a heading' });
+      expect(edited.body).toBe('- Edited without a heading');
+      const named = await service.update({ ...edited, botId: 'bot-v2', expectedUpdatedAt: edited.updatedAt, title: 'New heading' });
+      expect(named.body).toBe('# New heading\n\n- Edited without a heading');
+
+      const corePath = path.join(v2Dir, 'MEMORY.md');
+      await v2Storage.writeRaw('MEMORY.md', '---\ntitle: Existing title\nupdatedAt: "2099-01-01T00:00:00.000Z"\ncustom: keep me\n---\n- Native note\n');
+      const metadata = await service.read('bot-v2', 'MEMORY.md');
+      expect(metadata.updatedAt).toBe(new Date((await fs.stat(corePath)).mtimeMs).toISOString());
+      const originalRaw = await fs.readFile(corePath, 'utf8');
+      const readFile = fs.readFile.bind(fs);
+      let coreReads = 0;
+      const failMetadataRead = vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {
+        if (args[0] === corePath && ++coreReads === 2) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        return readFile(...args);
+      });
+      try {
+        await expect(v2Storage.update('MEMORY.md', metadata.updatedAt, { title: 'Unsafe overwrite', description: 'Unsafe', body: '- New note' })).rejects.toThrow('permission denied');
+      } finally {
+        failMetadataRead.mockRestore();
+      }
+      expect(await fs.readFile(corePath, 'utf8')).toBe(originalRaw);
+      const renamedMetadata = await service.update({ ...metadata, botId: 'bot-v2', expectedUpdatedAt: metadata.updatedAt, title: 'Updated title' });
+      expect(renamedMetadata).toMatchObject({ title: 'Updated title', body: '- Native note' });
+      const savedRaw = await fs.readFile(corePath, 'utf8');
+      expect(savedRaw).toContain('custom: keep me');
+      expect(savedRaw).toContain('2099-01-01T00:00:00.000Z');
+      const externalRaw = savedRaw.replace('- Native note', '- Updated by buddy');
+      await fs.writeFile(corePath, externalRaw);
+      const externalMtime = new Date(Date.parse(renamedMetadata.updatedAt) + 5000);
+      await fs.utimes(corePath, externalMtime, externalMtime);
+      const diskVersion = new Date((await fs.stat(corePath)).mtimeMs).toISOString();
+      expect(diskVersion).not.toBe(renamedMetadata.updatedAt);
+      expect(await service.read('bot-v2', 'MEMORY.md')).toMatchObject({ body: '- Updated by buddy', updatedAt: diskVersion });
+      expect(await service.list('bot-v2', undefined, { includeCoreMemory: true })).toContainEqual(expect.objectContaining({ filename: 'MEMORY.md', updatedAt: diskVersion }));
+      await expect(service.update({ ...renamedMetadata, botId: 'bot-v2', expectedUpdatedAt: renamedMetadata.updatedAt, body: '- Stale editor' })).rejects.toThrow(BOT_MEMORY_CHANGED);
+      await expect(service.delete({ botId: 'bot-v2', filename: 'MEMORY.md', expectedUpdatedAt: renamedMetadata.updatedAt })).rejects.toThrow(BOT_MEMORY_CHANGED);
+      await expect(v2Storage.update('MEMORY.md', renamedMetadata.updatedAt, { title: 'Stale editor', description: 'Stale', body: '- Stale editor' })).rejects.toMatchObject({ code: 'version-conflict' });
+      await expect(v2Storage.delete('MEMORY.md', renamedMetadata.updatedAt)).rejects.toMatchObject({ code: 'version-conflict' });
+      expect(await fs.readFile(corePath, 'utf8')).toBe(externalRaw);
     } finally {
       await fs.rm(v2Dir, { recursive: true, force: true });
     }

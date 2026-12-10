@@ -369,8 +369,19 @@ export class MemoryStorage {
         }
         const fullPath = path.join(this.dir, filename);
         let fileText: string;
-        if (filename === INDEX_FILENAME) {
-          fileText = `${changes.body.trimEnd()}\n`;
+        if (filename === INDEX_FILENAME && !current.hasFrontmatter) {
+          const body = changes.body.trimEnd();
+          const heading = /^#[ \t]+([^\r\n]+)/m;
+          const match = heading.exec(body);
+          const title = changes.title.replace(/\s+/g, ' ').trim();
+          const headingTitle = match?.[1]?.trim().replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
+          const updated = match
+            ? headingTitle === title ? body : body.replace(heading, () => `# ${title}`)
+            : title === INDEX_FILENAME.slice(0, -3) ? body : `# ${title}\n\n${body}`;
+          if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
+            throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
+          }
+          fileText = `${updated}\n`;
         } else if (!current.hasFrontmatter) {
           const trimmedBody = changes.body.trim();
           const cleanTitle = changes.title.replace(/\r?\n/g, ' ').trim();
@@ -386,7 +397,8 @@ export class MemoryStorage {
             if (parsedExisting.data && typeof parsedExisting.data === 'object') {
               existingData = { ...(parsedExisting.data as Record<string, unknown>) };
             }
-          } catch {
+          } catch (error) {
+            if (filename === INDEX_FILENAME) throw error;
           }
           const nextUpdatedAt = new Date(Math.max(Date.now(), (Date.parse(current.frontmatter.updatedAt) || 0) + 1)).toISOString();
           const nextFrontmatter: Record<string, unknown> = {
@@ -394,7 +406,7 @@ export class MemoryStorage {
             title: changes.title,
             description: changes.description,
             ...(existingData.type !== undefined || !current.freeform ? { type: existingData.type ?? current.frontmatter.type } : {}),
-            updatedAt: nextUpdatedAt,
+            ...(filename !== INDEX_FILENAME ? { updatedAt: nextUpdatedAt } : {}),
             ...(existingData.bodyLength !== undefined ? { bodyLength: changes.body.length } : {}),
           };
           fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
@@ -881,7 +893,7 @@ function parseFreeformShard(
     ? data.description.replace(/[\r\n]+/g, ' ').trim()
     : firstLine.replace(/[\r\n]+/g, ' ').trim();
   const description = rawDescription.slice(0, config.maxDescriptionLen).trim() || title;
-  const updatedAt = typeof data.updatedAt === 'string' && data.updatedAt.trim()
+  const updatedAt = filename !== INDEX_FILENAME && typeof data.updatedAt === 'string' && data.updatedAt.trim()
     ? data.updatedAt.trim()
     : new Date(Number.isFinite(mtimeMs) ? mtimeMs : Date.now()).toISOString();
   return {
