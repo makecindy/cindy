@@ -12,7 +12,7 @@ import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
-import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
+import { buildChatErrorExplain, formatUsageLimitResetAt, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
 import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -114,6 +114,7 @@ interface ErrorBannerProps {
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
+  errorSourceProviderName?: string;
   silentEncryptedRetryEnabled?: boolean;
   onForkStripEncrypted?: () => void | Promise<void>;
   forkStripEncryptedRunning?: boolean;
@@ -179,6 +180,7 @@ export function ErrorBanner({
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
+  errorSourceProviderName,
   silentEncryptedRetryEnabled = false,
   onForkStripEncrypted,
   forkStripEncryptedRunning = false,
@@ -396,17 +398,7 @@ export function ErrorBanner({
     codexResetProviderId,
   );
   const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, codexResetProviderId);
-  const usageLimitResetDate =
-    usageLimitRecovery?.resetAtMs && Number.isFinite(usageLimitRecovery.resetAtMs)
-      ? new Date(usageLimitRecovery.resetAtMs)
-      : null;
-  const usageLimitResetAt =
-    usageLimitResetDate && Number.isFinite(usageLimitResetDate.getTime())
-      ? new Intl.DateTimeFormat(i18n?.resolvedLanguage ?? i18n?.language, {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        }).format(usageLimitResetDate)
-      : null;
+  const usageLimitResetAt = formatUsageLimitResetAt(usageLimitRecovery?.resetAtMs, i18n?.resolvedLanguage ?? i18n?.language);
   const isOrganizationCodexPlan = ['business', 'enterprise', 'team'].includes(
     usageLimitRecovery?.planType?.toLowerCase() ?? '',
   );
@@ -511,10 +503,11 @@ export function ErrorBanner({
       || isAcpSignInRequiredStartupError(error))
       ? pluginEngineKeyFromProviderId(authProviderId)
       : null;
-  const externalProviderName = resolveExternalErrorProviderName({
-    providerId: authProviderId,
-    providers: errorProviders,
-  });
+  const externalProviderName = errorReason === 'acp-usage-limit'
+    ? pluginEngineKeyFromProviderId(errorSourceProviderId)
+      ? resolveExternalErrorProviderName({ providerName: errorSourceProviderName })
+      : undefined
+    : resolveExternalErrorProviderName({ providerId: authProviderId, providers: errorProviders });
   const quotaSourceProviderId = errorSourceProviderId?.trim() || null;
   const quotaProviderName = resolveExternalErrorProviderName({
     providerId: quotaSourceProviderId,

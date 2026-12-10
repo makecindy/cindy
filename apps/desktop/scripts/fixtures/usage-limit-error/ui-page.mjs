@@ -21,8 +21,20 @@ export default {
     tail: { about: 'Persisted error uses the same summary' },
     history: { about: 'Older error row in the message stream names the usage limit' },
     narrow: { about: 'Summary and actions wrap on a narrow display', viewport: { width: 320, height: 480 } },
+    'acp-after-switch': { about: 'Both notices identify Antigravity and the same reset instead of the saved OpenAI source' },
+    'acp-unknown-source': { about: 'Both notices retain the reset without naming an unverified source' },
   },
   async check(page, ui) {
+    if (ui.case === 'acp-after-switch' || ui.case === 'acp-unknown-source') {
+      for (const location of ['acp-live', 'acp-reopened']) {
+        const banner = page.getByTestId(location);
+        const text = await banner.textContent();
+        assert.equal(text.includes('Antigravity'), ui.case === 'acp-after-switch');
+        assert.ok(!text.includes('OpenAI'));
+        assert.match(text, /2030/);
+      }
+      return;
+    }
     const withReset = summaryKey[ui.case].endsWith('WithReset');
     const summary = await ui.t(summaryKey[ui.case]);
     const visible = withReset

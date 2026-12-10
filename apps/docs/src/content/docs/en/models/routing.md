@@ -17,3 +17,5 @@ Connect your providers in Settings and confirm at least one model is available o
 3. Select the group in a new task and send a short message. To use a specific model, select that model directly in the task.
 
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
+
+If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.

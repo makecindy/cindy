@@ -2,6 +2,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 
 import { useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
@@ -9,7 +10,7 @@ import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
-import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
+import { buildChatErrorExplain, formatUsageLimitResetAt, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
 import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { useTranslation } from 'react-i18next';
@@ -44,6 +45,7 @@ export function ErrorMessageCard({
   providerId,
   providerName,
   providers,
+  usageResetAt,
   reconnectHandoff,
   toolLoop,
   outputLimit,
@@ -61,6 +63,7 @@ export function ErrorMessageCard({
   providerId?: string;
   providerName?: string;
   providers?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
+  usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
@@ -82,7 +85,8 @@ export function ErrorMessageCard({
     }
   };
   const decoded = decodeRemoteErrorMessage(message);
-  const externalProviderName = resolveExternalErrorProviderName({ providerId, providerName, providers });
+  const externalProviderName = reason === 'acp-usage-limit' && !pluginEngineKeyFromProviderId(providerId)
+    ? undefined : resolveExternalErrorProviderName({ providerId, providerName, providers });
   const parsedRemoteKey = remoteErrorI18nKey(message);
   const remoteKey = isRemoteAgentResumeRejectedError(message) ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE'
     : isMemberBudgetPaused(message) ? 'providerShare.memberBudget.paused' : parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE'
@@ -209,9 +213,14 @@ export function ErrorMessageCard({
     !remoteGuidance &&
     (!localizedReasonError || i18nKey === 'chat.errorBanner.usageLimitReached')
   ) {
-    fallbackText = externalProviderName
-      ? t('chat.errorBanner.usageLimitReachedWithProvider', { provider: externalProviderName })
-      : t('chat.errorBanner.usageLimitReached');
+    const resetAt = formatUsageLimitResetAt(usageResetAt, i18n.resolvedLanguage ?? i18n.language);
+    fallbackText = resetAt
+      ? externalProviderName
+        ? t('chat.errorBanner.usageLimitReachedWithResetWithProvider', { provider: externalProviderName, resetAt })
+        : t('chat.errorBanner.usageLimitReachedWithReset', { resetAt })
+      : externalProviderName
+        ? t('chat.errorBanner.usageLimitReachedWithProvider', { provider: externalProviderName })
+        : t('chat.errorBanner.usageLimitReached');
     explain = buildChatErrorExplain('usageLimit', t, { providerName: externalProviderName });
   } else if (isExternalQuota && !remoteGuidance && !localizedReasonError) {
     fallbackText = externalProviderName
