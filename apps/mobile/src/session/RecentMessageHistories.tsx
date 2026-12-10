@@ -29,6 +29,21 @@ const Context = createContext<{
   setOverlay(owner: string, children: ReactNode): void;
 } | null>(null);
 
+function sameHistoryEntry(previous: Entry | undefined, next: Entry): boolean {
+  if (!previous) return false;
+  if (previous === next) return true;
+  return previous.owner === next.owner
+    && previous.children === next.children
+    && previous.frame === next.frame
+    && previous.focused === next.focused
+    && previous.ready === next.ready
+    && previous.topInset === next.topInset
+    && previous.bottomInset === next.bottomInset
+    && previous.interactive === next.interactive
+    && previous.navigation === next.navigation
+    && previous.route === next.route;
+}
+
 export function RecentMessageHistoriesProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const { selected, appearance } = useWallpaper();
@@ -58,8 +73,8 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const allowed = useMemo(() => new Set(tasks.map(task => recentTaskKey(task.params))), [tasks]);
   const publish = useCallback((entry: Entry) => {
     setEntries(previous => {
-      if (previous.get(entry.key) === entry) return previous;
       const cached = previous.get(entry.key);
+      if (sameHistoryEntry(cached, entry)) return previous;
       if (!cached && !entry.ready) return previous;
       if (cached?.focused && !entry.focused && cached.owner !== entry.owner) return previous;
       const next = new Map(previous);
@@ -163,11 +178,19 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
     });
   }, [activeKey, owner, focused, ready, interactive, frame, topInset, bottomInset]);
   useLayoutEffect(() => () => release(owner), [release, owner]);
+  const viewportValue = useMemo(
+    () => ({ width: viewport.width, height: viewport.height }),
+    [viewport.width, viewport.height],
+  );
+  const wrappedChildren = useMemo(
+    () => <PaneViewportProvider value={viewportValue}>{children}</PaneViewportProvider>,
+    [viewportValue, children],
+  );
   useLayoutEffect(() => {
     if (!frame || needsResidentHistoryUpgrade) return;
     publish({ key: activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route,
-      children: <PaneViewportProvider value={{ width: viewport.width, height: viewport.height }}>{children}</PaneViewportProvider> });
-  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, viewport.width, viewport.height, children]);
+      children: wrappedChildren });
+  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
     <MessageHistoryPositioning.Provider value={focused && context.foreground}>
       <MessageHistoryActive.Provider value={focused}>{children}</MessageHistoryActive.Provider>

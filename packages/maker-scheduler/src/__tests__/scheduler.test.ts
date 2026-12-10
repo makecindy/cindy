@@ -4944,6 +4944,55 @@ describe('Scheduler', () => {
     }
   });
 
+  it('holds missed automatic ticks and coalesces recurring occurrences into one run on wake', async () => {
+    let held = true;
+    const local = makeHarness({ canTick: () => !held });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      const first = schedule.nextFireAt!;
+      local.clock.setTo(first + 5 * 60_000);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBe(first);
+      held = false;
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBeGreaterThan(local.clock.now());
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('keeps a gated pre-run schedule eligible without waiting for a storage refresh', async () => {
+    let online = false;
+    const local = makeHarness({
+      canTick: due => !due || online,
+      runnerImpl: async () => {
+        if (!online) throw new Error('pre-run hook requires outbound network');
+        return { sessionId: 'network-ready' };
+      },
+    });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create({ ...baseInput, preRunHook: { command: 'check-network' } });
+      local.clock.setTo(schedule.nextFireAt!);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+      local.clock.setTo(schedule.nextFireAt! + 10_000);
+      online = true;
+      await local.scheduler.tick();
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      expect((await local.scheduler.listRuns(schedule.id, 1))[0]).toMatchObject({ status: 'success', sessionId: 'network-ready' });
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
     let tickAllowed = false;
     const local = makeHarness({ canTick: () => tickAllowed,

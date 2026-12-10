@@ -17715,6 +17715,7 @@
         "openSettings": "Abrir configurações"
       },
       "permissionSwitchFailed": "Falha ao alterar o modo de permissão; a configuração anterior foi mantida",
+      "permissionSwitched": "Modo de permissão alterado para {{mode}}",
       "retryPluginWriteAccess": "Confirmar novamente a permissão de escrita do plugin",
       "fullAccessConfirmation": {
         "title": "Ativar acesso total?",
