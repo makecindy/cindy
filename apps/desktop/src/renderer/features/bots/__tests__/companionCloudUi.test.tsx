@@ -1076,6 +1076,30 @@ describe('CompanionShadowBanner', () => {
     expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
   });
 
+  it('surfaces model setup guidance on explicit MODEL_UNAVAILABLE and clears it when needsModelSetup clears or home moves', async () => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const cloud = snapshot('desk');
+    cloud.demotedBotIds = ['mia'];
+    const needsSetupCloud = { ...cloud, actors: cloud.actors.map(actor => ({ ...actor, needsModelSetup: true })) };
+    resetCompanionCloudStoreForTests(needsSetupCloud);
+    maker.getCompanionCloudState.mockResolvedValue(needsSetupCloud);
+    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'MODEL_UNAVAILABLE' });
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.modelSetupHint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+    act(() => resetCompanionCloudStoreForTests(cloud));
+    expect(screen.getByText('bots.cloud.shadowHint')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.modelSetupHint')).toBeTruthy();
+    act(() => resetCompanionCloudStoreForTests(snapshot('laptop')));
+    expect(screen.getByText('bots.cloud.shadowTitle:{"device":"Laptop"}')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
+  });
+
   it('explains the local Cindy conflict on the shadowed copy', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     resetCompanionCloudStoreForTests(snapshot('laptop'));

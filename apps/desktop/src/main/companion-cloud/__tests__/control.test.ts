@@ -7,6 +7,8 @@ import { createIpcError, missingBotModelError } from '../../../shared/ipc-errors
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 import type { CompanionCloudActionResult } from '../../../shared/companionCloud.js';
 import { createCompanionHomeRegistry } from '../homes.js';
+import { companionFailureCode } from '../control.js';
+import { SessionModelUnavailableError } from '../../maker-ipc/sessionExecutionSelection.js';
 import { restoreCloudAvatar } from '../avatarRestore.js';
 import { readTranscriptPage } from '../room.js';
 import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
@@ -431,6 +433,61 @@ describe('take over', () => {
       }
       expect(t.log.warn.mock.calls.filter(([message]) => message === 'Companion take-over waiting for a local model')).toHaveLength(1);
       expect(t.state.bot('bot_mia')?.roomId).toBe(ROOM);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
+  it('surfaces structured model unavailable codes on explicit and automatic take-over when provider route is missing', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup({ home: 'desk' });
+      const staleRoute = Object.assign(
+        new SessionModelUnavailableError('所选供应商连接不可用。请在任务中重新选择模型。'),
+        { code: 'PROVIDER_ROUTE_UNAVAILABLE' },
+      );
+      const unnamedModelError = new SessionModelUnavailableError('尚未选择任务模型。');
+      const fsError = Object.assign(new Error('missing file'), { code: 'ENOENT' });
+      const netError = Object.assign(new Error('socket down'), { code: 'ECONNREFUSED' });
+      vi.mocked(t.local.host.ensureCanonicalSession)
+        .mockRejectedValueOnce(staleRoute)
+        .mockRejectedValueOnce(unnamedModelError)
+        .mockRejectedValueOnce(missingBotModelError())
+        .mockRejectedValueOnce(fsError)
+        .mockRejectedValueOnce(netError)
+        .mockRejectedValueOnce(staleRoute);
+
+      expect(companionFailureCode('MODEL_UNAVAILABLE')).toBe('MODEL_UNAVAILABLE');
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'PROVIDER_ROUTE_UNAVAILABLE', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'MODEL_UNAVAILABLE', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'MODEL_UNAVAILABLE' });
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'BOT_MODEL_REQUIRED', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'FAILED' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion home change failed', {
+        action: 'takeOver', botId: 'bot_mia', code: 'ENOENT', stage: 'local-restore',
+      });
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'OFFLINE' });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+
+      expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
+      expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 

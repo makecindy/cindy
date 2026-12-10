@@ -46,6 +46,7 @@ const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
   TARGET_OUTDATED: 'bots.cloud.projectMoveRefused',
   SKILL_TARGET_OUTDATED: 'bots.cloud.skillTargetOutdated',
   PROFILE_SNAPSHOT_MISSING: 'bots.cloud.missingProfileFailed',
+  MODEL_UNAVAILABLE: 'bots.cloud.modelSetupHint',
 };
 
 const DESKTOP_TARGET_ERROR_KEYS: Partial<Record<CompanionCloudFailureCode, string>> = {
