@@ -8140,9 +8140,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         providerId: chatInitialProviderId,
         effectiveFastMode,
       };
-      const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
       const shouldRememberPermission =
-        !isDeviceLinkDraft && sourceDraft?.permissionModeOverride !== undefined;
+        !isDeviceLinkDraft && getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride !== undefined;
       const shouldRememberRemotePermission = Boolean(
         isDeviceLinkDraft && effectiveDeviceLinkDeviceId && remoteDraftPermissionForDevice !== null,
       );
@@ -8813,6 +8812,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (goalModelGroup && !goalModelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed') {
           await bindModelGroupSession(newSession.id, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : []));
         }
+        const readSourceDraftSnapshot = () => JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft()]);
+        let submittedDraftSnapshot: string | undefined;
         let goalAccepted = false;
         try {
           if (newTaskTeam) {
@@ -8820,6 +8821,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
             rememberRecoverableHandoff(newSession.id, 'goal', objective);
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
+            submittedDraftSnapshot = readSourceDraftSnapshot();
             const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now() });
             if (!isCurrentDataOwner()) return;
             if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
@@ -8870,7 +8872,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           throw err;
         }
         makerChatStore.autoNameSession(newSession.id, objective, capabilityAgentKind);
-        if (!newTaskTeam || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
+        if (newTaskTeam) flushDraft(NEW_MAKER_DRAFT_KEY);
+        if (!newTaskTeam || readSourceDraftSnapshot() === submittedDraftSnapshot) {
           clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
           setAlternateModel(null);
           resetDraftWorkspaceAfterSend();

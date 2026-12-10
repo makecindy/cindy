@@ -11,10 +11,10 @@ import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import i18n from '@/i18n';
-import { clearDraft } from '@/lib/composerDraftStore';
+import { clearDraft, getDraftPresence } from '@/lib/composerDraftStore';
 import { registerDesktopRemoteOutboxHandlers } from '@/lib/desktopRemoteOutbox';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { patchDraft, setNewMakerDraftOwner, switchVendor } from '@/state/newMakerDraft';
+import { getDraft, patchDraft, setNewMakerDraftOwner, switchVendor } from '@/state/newMakerDraft';
 import { setPendingHandoffOwner, takeRecoverableHandoff } from '@/state/pendingFirstMessage';
 import { createOrcaUiAssignmentDispatchClaims, createOrcaUiAssignmentHistoryGate } from '../../../../main/maker-ipc/orcaUiAssignmentHistoryGate';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
@@ -102,6 +102,7 @@ const newTaskRoutes: Array<{
   workerSnapshotDelay: number;
   reload?: boolean;
   rejectInput?: boolean;
+  editSource?: boolean;
 }> = [
   { route: 'remote', retry: false, workerSnapshotDelay: 255 },
   { route: 'remote', retry: true, workerSnapshotDelay: 276 },
@@ -113,9 +114,10 @@ const newTaskRoutes: Array<{
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, reload: true },
   { route: 'goal', retry: false, workerSnapshotDelay: 0, reload: true },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, rejectInput: true },
+  { route: 'goal', retry: false, workerSnapshotDelay: 0, editSource: true },
 ];
 
-it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput }) => {
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource }) => {
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
   vi.stubEnv('DEV', true);
@@ -368,6 +370,21 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   await within(progress).findByText(i18n.t('orca.teamProgress.status.creating'), { exact: true });
   expect(router.state.location.pathname).toBe(`/cc-agent/${session.id}`);
   const recoverableKind = goal ? 'goal' : 'message';
+  if (editSource) {
+    await act(async () => router.navigate('/cc-agent/new'));
+    const nextEditor = await getLeadEditor();
+    await user.clear(nextEditor);
+    await user.type(nextEditor, 'A different Goal draft');
+
+    await act(async () => reply.resolve());
+    await waitFor(() => expect(setFixtureGoal).toHaveBeenCalledExactlyOnceWith('Hello Lead'));
+    await act(async () => inputReply.resolve());
+    expect(nextEditor.textContent).toBe('A different Goal draft');
+    expect(getDraft().collab.team).toBeDefined();
+    expect(router.state.location.pathname).toBe('/cc-agent/new');
+    expect(takeRecoverableHandoff(session.id, 'goal')).toBeNull();
+    return;
+  }
   if (reload) {
     await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.background') }));
     expect((await getLeadEditor()).textContent).toBe('');
@@ -431,6 +448,10 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await act(async () => inputReply.resolve());
     await waitFor(() => expect(send.disabled).toBe(false));
     expect(takeRecoverableHandoff(session.id, recoverableKind)).toBeNull();
+    if (goal) {
+      expect(getDraftPresence(COMPOSER_DRAFT_NEW_SESSION_KEY)).toBe(false);
+      expect(getDraft().collab.team).toBeUndefined();
+    }
     if (rejectInput) {
       await waitFor(() => expect(leadEditor.textContent).toBe('Hello LeadA follow-up'));
       expect(leadWrites).toEqual(['Hello Lead']);
