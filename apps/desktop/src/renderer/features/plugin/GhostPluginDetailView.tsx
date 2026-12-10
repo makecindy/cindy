@@ -182,9 +182,11 @@ export function GhostPluginDetailView({
   const organizationAdopted = marketItem ? isOrganizationAdoptedPlugin(marketItem) : detail.organizationAdopted === true;
   const publisherKind = marketItem?.sourceType === 'server' && marketItem.scope === 'public'
     ? marketItem.publisherKind : detail.publisherKind;
-  const installationLabel = detail.installationLabelKey
+  const byokManagedLabel = detail.byokManagedBy ? t('newChat.pluginEngines.byokEnterpriseManaged') : undefined;
+  const byokProviderNames = detail.byokManagedBy?.join(' · ');
+  const installationLabel = byokManagedLabel ?? (detail.installationLabelKey
     ? t(`settings.ghosts.detail.${detail.installationLabelKey}`, { name: detail.installationNamespace })
-    : undefined;
+    : undefined);
   const updateProgress = usePluginInstallProgress(remote ? null : marketItem?.pluginId);
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateLabel =
@@ -347,7 +349,7 @@ export function GhostPluginDetailView({
           fallbackFacts={{
             permissionCount: permissionFacts.length,
             toolCount: detail.tools.length,
-            source: presentationOrigin ? t(`settings.ghosts.page.origin.${presentationOrigin}`) : undefined,
+            source: byokManagedLabel ?? (presentationOrigin ? t(`settings.ghosts.page.origin.${presentationOrigin}`) : undefined),
           }}
           author={detail.author}
           version={detail.version}
@@ -355,15 +357,16 @@ export function GhostPluginDetailView({
           origin={presentationOrigin}
           publisherKind={publisherKind}
           organizationAdopted={organizationAdopted}
+          byokManaged={Boolean(detail.byokManagedBy)}
           installationPending={installationPending}
           versionLabel={updateVersion ? 'installed' : 'current'}
           iconDataUrl={detail.iconDataUrl}
           onIconLoadError={onIconLoadError}
-          sourceNotice={detail.byokManagedBy ? (
-            <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">{detail.byokManagedBy.length
-              ? t('newChat.pluginEngines.byokManaged', { name: detail.byokManagedBy.join(' · ') })
-              : t('newChat.pluginEngines.byokEnterpriseManaged')}</p>
-          ) : marketItem && marketItem.sourceType !== 'server' ? (
+          sourceNotice={byokProviderNames ? (
+            <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+              {t('newChat.pluginEngines.byokManaged', { name: byokProviderNames })}
+            </p>
+          ) : !detail.byokManagedBy && marketItem && marketItem.sourceType !== 'server' ? (
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               {t('settings.ghosts.installConsent.customMarketSourceNotice')}
             </p>
@@ -696,7 +699,7 @@ export function GhostPluginDetailView({
             marketItem={marketItem}
             panelStatus={panelStatus}
             installationLabel={installationLabel}
-            publisherDescription={<PluginPublisherDescription origin={presentationOrigin} kind={publisherKind} organizationAdopted={organizationAdopted} />}
+            publisherDescription={!detail.byokManagedBy && <PluginPublisherDescription origin={presentationOrigin} kind={publisherKind} organizationAdopted={organizationAdopted} />}
           />
         </PluginDetailRecord>
         {!remote && !needsReapproval && !ghost?.retirement ? (

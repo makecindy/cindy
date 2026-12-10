@@ -16,6 +16,7 @@ import { marketItemMatchesInstalledGhost, type PluginPresentationOrigin } from '
 
 export interface GhostPluginListItem {
   byokManagedBy?: string[];
+  engineWithoutModelTools?: true;
   id: string;
   ghostId: string;
   installationLabelKey?: 'localDevelopment' | 'publicInstall' | 'organizationInstall';
@@ -227,6 +228,7 @@ export function toGhostPluginListItem(
   return {
     id: installedGhostStoragePart(ghost),
     ...(ghost.byokManagedBy ? { byokManagedBy: ghost.byokManagedBy } : {}),
+    ...(manifest.harnesses?.length && pluginDetailTools(manifest).length === 0 ? { engineWithoutModelTools: true as const } : {}),
     ghostId: manifest.id,
     ...(ghost.namespaceState === 'confirmed' ? {
       installationLabelKey: ghost.namespace === 'local' || ghost.publishingSource?.kind === 'local'
