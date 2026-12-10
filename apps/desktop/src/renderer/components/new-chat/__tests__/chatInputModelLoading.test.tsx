@@ -3185,3 +3185,92 @@ describe('permission mode shortcut feedback', () => {
     }
   });
 });
+
+it('expands and collapses the composer without remounting the editor', async () => {
+  render(<ChatInput {...props} onSend={vi.fn()} />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const editor = h.editor;
+  const card = document.querySelector('[data-split-group-composer-drop-target]') as HTMLElement;
+  const expand = screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' });
+  expect(expand.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(expand);
+  const collapse = screen.getByRole('button', { name: 'newChat.chatInput.collapseEditor' });
+  expect(collapse.getAttribute('aria-expanded')).toBe('true');
+  const cardMax = Math.max(180, Math.min(720, window.innerHeight - 48));
+  const editorMax = Math.max(120, Math.min(520, cardMax - 96));
+  const editorMin = Math.max(96, Math.min(360, Math.floor(editorMax * 0.75)));
+  expect(card.style.maxHeight).toBe(`${cardMax}px`);
+  expect(card.style.getPropertyValue('--composer-editor-min-h')).toBe(`${editorMin}px`);
+  expect(card.style.getPropertyValue('--composer-editor-max-h')).toBe(`${editorMax}px`);
+  expect(h.editor).toBe(editor);
+  fireEvent.click(collapse);
+  expect(screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' }).getAttribute('aria-expanded')).toBe('false');
+  expect(card.style.maxHeight).toBe('');
+  expect(card.style.getPropertyValue('--composer-editor-min-h')).toBe('');
+  expect(h.editor).toBe(editor);
+});
+
+it('collapses the composer after a successful send', async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  h.localProviders = [sshNativeCodexProvider([sshModel('fixture-chat')])];
+  render(
+    <ChatInput
+      {...props}
+      deviceLinkDeviceId={null}
+      initialModel="fixture-chat"
+      initialProviderId="openai"
+      onSend={onSend}
+    />,
+  );
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => { h.editor!.commands.setContent('<p>Send after expand</p>'); });
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+  });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' }).getAttribute('aria-expanded'),
+    ).toBe('false'),
+  );
+});
+
+
+it('preserves the editor selection when expanding from a focused control', async () => {
+  render(<ChatInput {...props} onSend={vi.fn()} />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>First line</p><p>Second line</p>');
+    h.editor!.commands.setTextSelection(3);
+  });
+  const anchor = h.editor!.state.selection.anchor;
+  const expand = screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' });
+  expand.focus();
+  fireEvent.click(expand);
+  expect(h.editor!.state.selection.anchor).toBe(anchor);
+});
+
+it('keeps an expansion made while a previous send is still in flight', async () => {
+  let resolveSend!: (value: boolean) => void;
+  const onSend = vi.fn(() => new Promise<boolean>((resolve) => { resolveSend = resolve; }));
+  h.remoteProviders = [sshNativeCodexProvider([sshModel('fixture-chat')])];
+  render(
+    <ChatInput
+      {...props}
+      initialModel="fixture-chat"
+      initialProviderId="openai"
+      onSend={onSend}
+    />,
+  );
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => { h.editor!.commands.setContent('<p>First</p>'); });
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  const expand = screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' }) as HTMLButtonElement;
+  expect(expand.disabled).toBe(false);
+  fireEvent.click(expand);
+  expect(screen.getByRole('button', { name: 'newChat.chatInput.collapseEditor' }).getAttribute('aria-expanded')).toBe('true');
+  await act(async () => { resolveSend(true); });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'newChat.chatInput.collapseEditor' }).getAttribute('aria-expanded')).toBe('true'));
+});

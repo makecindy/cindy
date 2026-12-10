@@ -17635,6 +17635,8 @@
     },
     "chatInput": {
       "defaultPlaceholder": "Hari ini mau mengerjakan apa, ya~",
+      "expandEditor": "Perluas editor",
+      "collapseEditor": "Perkecil editor",
       "createAgentPlaceholder": "Hai, {{appName}}!",
       "recommendationShortcut": "Tab",
       "voiceInput": {

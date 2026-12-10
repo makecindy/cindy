@@ -17567,6 +17567,8 @@
     },
     "chatInput": {
       "defaultPlaceholder": "今天我们做点什么呢~",
+      "expandEditor": "展开编辑",
+      "collapseEditor": "收起编辑",
       "createAgentPlaceholder": "你好，{{appName}}！",
       "recommendationShortcut": "Tab",
       "voiceInput": {

@@ -17816,6 +17816,8 @@
     },
     "chatInput": {
       "defaultPlaceholder": "¿En qué trabajamos hoy~?",
+      "expandEditor": "Ampliar editor",
+      "collapseEditor": "Contraer editor",
       "createAgentPlaceholder": "¡Hola, {{appName}}!",
       "recommendationShortcut": "Tab",
       "voiceInput": {

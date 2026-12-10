@@ -17567,6 +17567,8 @@
     },
     "chatInput": {
       "defaultPlaceholder": "오늘은 무엇을 할까요~",
+      "expandEditor": "편집기 펼치기",
+      "collapseEditor": "편집기 접기",
       "createAgentPlaceholder": "안녕하세요, {{appName}}!",
       "recommendationShortcut": "Tab",
       "voiceInput": {
