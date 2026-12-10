@@ -191,7 +191,7 @@
     "checking": "检查中…",
     "checkingAccessibility": "正在检查更新",
     "testFlightCheckingAccessibility": "正在检查内容更新",
-    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装。",
+    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装；可在 TestFlight 开启「自动更新」后台静默升级。",
     "testFlightNoContentUpdate": "当前没有可用的内容更新。",
     "testFlightContentUpdateUnavailable": "当前构建无法检查内容更新。",
     "googlePlayUpdateManaged": "新版本请在 Google Play 中更新。",
@@ -698,5 +698,40 @@
     "sectionTitle": "社区",
     "officialGroupLabel": "Cindy 反馈交流群",
     "officialGroupHint": "在 Cindy 内加入官方群聊，与团队和其他用户交流体验、反馈问题。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "诊断与问题反馈",
+    "toggle": "自动发送崩溃与异常诊断",
+    "footer": "正式版默认关闭，TestFlight、Beta、Canary 等内测版本默认开启，可随时关闭。只发送脱敏后的错误类型、错误码和计数，不会上传对话内容、附件或手机上的详细调试日志。",
+    "unconfigured": "当前版本未配置诊断上传。",
+    "status": {
+      "idle": "暂无待发送的诊断",
+      "uploading": "正在发送…",
+      "pending": "{{n}} 条待发送",
+      "lastUpload": "最近上传 {{time}}",
+      "lastUploadCode": "最近上传 {{time}} · #{{code}}",
+      "waitingNetwork": "等待联网后自动补发"
+    },
+    "snapshot": "发送当前状态快照",
+    "upload": "上传诊断记录",
+    "sending": "发送中…",
+    "enabledFeedback": "已开启，出现崩溃或异常时会自动发送诊断。",
+    "disabledFeedback": "已关闭，手机上待发送的诊断已清空。",
+    "saveFailed": "设置未能保存，重启后可能恢复原值。",
+    "result": {
+      "uploaded": "已发送，反馈编号 #{{code}}",
+      "uploadedCopied": "已发送，反馈编号 #{{code}} 已复制",
+      "uploadedNoCode": "已发送",
+      "queuedOffline": "网络不可用，联网后会自动补发。",
+      "queuedRetry": "暂未发送成功，稍后会自动重试。",
+      "offline": "网络不可用，请联网后重试。",
+      "unconfigured": "当前版本未配置诊断上传。",
+      "consentRequired": "需先同意隐私政策才能上传诊断。",
+      "consentUnknown": "暂时无法确认隐私授权状态，请稍后重试。",
+      "authPending": "正在确认登录状态，请稍后重试。",
+      "busy": "正在发送，请稍候。",
+      "disabled": "请先开启自动发送崩溃与异常诊断。",
+      "failed": "发送失败，请稍后重试。"
+    }
   }
 }

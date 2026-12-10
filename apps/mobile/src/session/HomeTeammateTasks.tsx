@@ -20,6 +20,8 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from '@/theme';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import type {
@@ -31,7 +33,9 @@ import type { RemoteSession } from './types';
 
 const MAX_NESTED_PREVIEW = 4;
 const MAX_NESTED_EXPANDED = 20;
-const TASK_ROW_MIN_HEIGHT = 44;
+const TASK_ROW_MIN_HEIGHT = 34;
+const TASK_BUCKET_HEADER_MIN_HEIGHT = 26;
+const TASK_SUMMARY_MIN_HEIGHT = 32;
 const MINI_AVATAR_SIZE = iconSize.lg;
 const GLYPH_SLOT_SIZE = iconSize.md;
 const PARTNER_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
@@ -159,6 +163,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const [showAllByBucket, setShowAllByBucket] = useState<Record<MobilePartnerBucket, boolean>>({
     inbox: false,
     working: false,
@@ -179,7 +184,7 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   return (
     <View
       testID={`home.teammateTasks.${teammateKey}`}
-      style={[styles.nestedContainer, !lastPartner && styles.nestedDivider]}
+      style={[readingSurface, styles.nestedContainer, !lastPartner && styles.nestedDivider]}
     >
       {MOBILE_PARTNER_BUCKETS.map((bucket) => {
         const items = bucketedTasks[bucket];
@@ -295,6 +300,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const [showAllByBucket, setShowAllByBucket] = useState<Record<MobilePartnerBucket, boolean>>({
     inbox: false,
     working: false,
@@ -330,7 +336,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
       : `${t('devices.list.menu.inbox.inbox')} ${entries.length}`;
 
   return (
-    <View testID="home.teammatesStripTasks" style={styles.stripTasksContainer}>
+    <View testID="home.teammatesStripTasks" style={[readingSurface, styles.stripTasksContainer]}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
@@ -362,7 +368,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
       </Pressable>
 
       {expanded ? (
-        <View>
+        <View style={styles.taskBuckets}>
           {MOBILE_PARTNER_BUCKETS.map((bucket) => {
             const bucketItems = bucketedEntries[bucket];
             if (bucketItems.length === 0) return null;
@@ -486,7 +492,8 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.statusDone,
     },
     nestedContainer: {
-      marginLeft: spacing.lg + PARTNER_ROW_AVATAR_SIZE + spacing.md,
+      gap: spacing.xs,
+      paddingLeft: spacing.lg + PARTNER_ROW_AVATAR_SIZE + spacing.md,
       paddingRight: spacing.lg,
       paddingBottom: spacing.xs,
     },
@@ -530,12 +537,15 @@ const makeStyles = (colors: ThemeColors) =>
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
     },
+    taskBuckets: {
+      gap: spacing.xs,
+    },
     stripTasksContainer: {
       paddingHorizontal: spacing.lg,
       paddingBottom: spacing.sm,
     },
     stripHeaderRow: {
-      minHeight: TASK_ROW_MIN_HEIGHT,
+      minHeight: TASK_SUMMARY_MIN_HEIGHT,
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.sm,
@@ -568,7 +578,7 @@ const makeStyles = (colors: ThemeColors) =>
       paddingLeft: GLYPH_SLOT_SIZE + spacing.sm,
     },
     bucketHeaderRow: {
-      minHeight: TASK_ROW_MIN_HEIGHT,
+      minHeight: TASK_BUCKET_HEADER_MIN_HEIGHT,
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.xs,

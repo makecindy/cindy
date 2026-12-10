@@ -97,6 +97,7 @@ export interface SessionRuntimeSnapshot<Kind extends EngineKind = AgentKind> ext
   queueBlock?: SessionQueueBlock;
   localAppToolPolicy?: 'native' | 'client-only';
   permissionMode?: PermissionMode;
+  readonly contextTokens?: number;
   runtimeGeneration?: number;
   baselineProfile?: SessionRuntimeProfile<Kind>;
   effectiveProfile?: SessionRuntimeProfile<Kind>;
@@ -627,7 +628,7 @@ export function registerGetSessionRuntimeTool(
       '以及运行时模型组合（含 provider_device_id 供应电脑）、脱敏来源投影（route_source：local/device/share、设备名、本机订阅账号槽位、路由托管方与当前绑定的自定义路由/模型组 model_group）、' +
       '最近一次路由切换归因（last_route_change：时间/发起方/原因码/from→to）、待生效修改和 generation；' +
       'pending.source=user 表示用户在面板里登记、下一条消息发送时才生效的选择。不返回提示词正文、工具参数、邮箱或凭证。' +
-      'fallback_enabled=true 表示该任务由智能路由托管、出错会自动换来源（关掉用 set_session_runtime 的 model_group=null）。上下文窗口与档位用 get_session_context_window。',
+      'fallback_enabled=true 表示该任务由智能路由托管、出错会自动换来源（关掉用 set_session_runtime 的 model_group=null）。可选 context_tokens 为当前上下文 token 数；上下文窗口与档位用 get_session_context_window。',
     inputShape: {
       session_id: z.string().min(1).optional().describe('目标 session id；省略时查询当前任务，跨电脑传 deviceId::sessionId。'),
     },
@@ -657,6 +658,7 @@ export function registerGetSessionRuntimeTool(
         record_status: runtime.recordStatus ?? null,
         ...(runtime.localAppToolPolicy && { local_app_tool_policy: runtime.localAppToolPolicy }),
         ...(runtime.permissionMode !== undefined ? { permission_mode: runtime.permissionMode } : {}),
+        ...(runtime.contextTokens !== undefined ? { context_tokens: runtime.contextTokens } : {}),
         source: runtime.source,
         attention: runtime.attention,
         workflow: runtime.workflow,

@@ -338,6 +338,24 @@
     "you": "You",
     "recentActivity": "Recent activity"
   },
+  "svg": {
+    "viewSource": "View source",
+    "viewImage": "View image",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Couldn't copy",
+    "viewOriginal": "View original",
+    "lossyHint": "Some effects aren't shown. View the original.",
+    "unsupported": "Can't show as an image",
+    "background": "Background",
+    "backgroundLight": "Light",
+    "backgroundDark": "Dark",
+    "backgroundChecker": "Checkerboard",
+    "fit": "Fit to window",
+    "actualSize": "1:1",
+    "download": "Download",
+    "downloadFailed": "Couldn't download"
+  },
   "actions": {
     "attachmentsPrefix": "Attachments: {{names}}",
     "justNow": "Just now",
