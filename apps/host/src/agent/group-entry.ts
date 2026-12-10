@@ -116,7 +116,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   let startupRetry: ReturnType<typeof setTimeout> | undefined;
   const seenUnmatchedActiveBots = new Set<string>();
   const writeAuthority = new AsyncLocalStorage<Pick<BotGroupOutboxSendAuthority, 'assertCurrent'>
-    & Partial<Omit<BotGroupOutboxSendAuthority, 'assertCurrent'>> & { singleDispatch?: boolean }>();
+    & Partial<Omit<BotGroupOutboxSendAuthority, 'assertCurrent'>> & { singleDispatch?: boolean; preserveWriteError?: boolean }>();
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
   let desktopListRead: GroupRead<DesktopGroupList> | undefined;
@@ -206,11 +206,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         dispatched = false;
         assertCurrent();
       }, readOnly, undefined, beforeDispatch, beforeDispatch && authority?.singleDispatch);
-      if (!beforeDispatch || !authority?.acknowledge) assertCurrent();
+      if (!beforeDispatch || authority?.preserveWriteError) assertCurrent();
       return result;
     } catch (error) {
       if (error instanceof RequestNotSentError) throw error.cause ?? error;
-      if (dispatched && authority?.acknowledge && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+      if (dispatched && !authority?.preserveWriteError && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
         throwIpcError('RESULT_UNKNOWN', 'The group write was dispatched without a receipt');
       }
       throw error;
@@ -902,7 +902,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       assertCurrent();
       if (!execution?.current()) return Promise.resolve({ ok: false as const, errorCode: 'HOST_NOT_READY' });
       const active = execution;
-      return writeAuthority.run({ assertCurrent, signal }, () => active.editMessage(input));
+      return writeAuthority.run({ assertCurrent, signal, preserveWriteError: true }, () => active.editMessage(input));
     },
     sendOutboxMessage(input: unknown, authority: BotGroupOutboxSendAuthority) {
       authority.assertCurrent();
