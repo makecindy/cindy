@@ -14,6 +14,8 @@ const MAX_INBOUND_FILE_BYTES = 50 * 1024 * 1024;
 export interface MessageLike {
   id: string;
   content?: string | null;
+  reference?: { messageId?: string | null; channelId?: string | null } | null;
+  message_reference?: { message_id?: string | null; channel_id?: string | null } | null;
   author: { id: string; username?: string; globalName?: string | null };
   channelId?: string;
   channel?: { id?: string; name?: string };
@@ -147,6 +149,8 @@ export async function normalizeInboundMessage(
     }
   }
 
+  const referenceId = m.reference?.messageId ?? m.message_reference?.message_id;
+  const referenceChannel = m.reference?.channelId ?? m.message_reference?.channel_id;
   return {
     channelName: 'discord',
     interactionSource: route?.interactionSource ?? {
@@ -164,6 +168,7 @@ export async function normalizeInboundMessage(
     unsupported,
     threadTs: undefined,
     scopeKey: undefined,
+    ...(referenceId ? { discordReplyReference: { messageId: referenceId, channelId: referenceChannel ?? undefined } } : {}),
     raw: m,
   };
 }

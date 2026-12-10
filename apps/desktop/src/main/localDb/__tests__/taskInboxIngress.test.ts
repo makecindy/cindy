@@ -257,7 +257,8 @@ describe('persistent task inbox ingress', () => {
       expect(pending?.phase).toBe('pending');
       expect(await old.sealClaim!()).toBe(false);
       expect(await old.settle()).toBe(false);
-      const next = hookInboxTicket(inbox, pending!, readHookInput(pending!.payload), () => {}, 'new-host');
+      let authorized = true;
+      const next = hookInboxTicket(inbox, pending!, readHookInput(pending!.payload), () => { if (!authorized) throw new Error('revoked'); }, 'new-host');
       expect(await next.bindTarget('task', true)).toBe(true);
       expect(next.inputClientId).toBe(clientId);
       expect(await next.claim()).toBe(true);
@@ -265,6 +266,9 @@ describe('persistent task inbox ingress', () => {
       const [sealed] = await inbox.pending(row.source, true);
       expect(await recoverUnstartedHookInput(inbox, sealed, 'third-host', () => {})).toBeUndefined();
       expect(await next.settle()).toBe(true);
+      expect(await next.sealClaim!()).toBe(true);
+      authorized = false;
+      await expect(next.sealClaim!()).rejects.toThrow('revoked');
     } finally { db.close(); }
   });
 
@@ -352,7 +356,8 @@ describe('persistent task inbox ingress', () => {
       senderId: 'g/guild/channel', speaker: { id: 'owner', name: 'Owner', isOwner: true }, invoked: true,
       messageId: 'group', text: 'hello', attachments: [{ kind: 'file', absPath: '/staging/example.txt',
         originalName: 'example.txt', mimeType: 'text/plain' }], unsupported: [],
-      replyContext: { messageId: 'quoted', author: 'Owner', text: 'previous' } };
+      replyContext: { messageId: 'quoted', author: 'Owner', text: 'previous' },
+      discordReplyReference: { messageId: 'quoted', channelId: 'channel' }, raw: { private: 'not persisted' } };
     const dm: IMMessageEvent = { channelName: 'discord', contextId: 'bot', chatId: 'dm',
       senderId: 'owner', messageId: 'dm', text: 'other lane', attachments: [], unsupported: [] };
     let grant = 'grant-1', busy = true;
@@ -376,7 +381,8 @@ describe('persistent task inbox ingress', () => {
       busy = false; process.mockClear(); inbox = create();
       await inbox.restore();
       expect(process.mock.calls.map(([event]) => event.messageId)).toEqual(['group', 'second']);
-      expect(process.mock.calls[0][0]).toMatchObject({ attachments: group.attachments, replyContext: group.replyContext });
+      expect(process.mock.calls[0][0]).toMatchObject({ attachments: group.attachments, replyContext: group.replyContext, discordReplyReference: group.discordReplyReference });
+      expect(process.mock.calls[0][0].raw).toBeUndefined();
       expect(process.mock.calls[1][0]).toMatchObject({ invoked: true, text: '', attachments: [] });
       busy = true;
       expect(await inbox.admit({ ...group, messageId: 'revoked' })).toBe(true);

@@ -134,6 +134,30 @@ describe('task event inbox', () => {
     expect(sent).toEqual(['first', 'second']);
   });
 
+  it.each(['take', 'take-durable-first', 'timer'] as const)('keeps a durable wake armed when a volatile input is handed off by %s', async mode => {
+    const volatile = { sessionId: 'task', clientId: 'volatile' };
+    const durable = { sessionId: 'task', clientId: 'durable-wake' };
+    if (mode === 'take-durable-first') inbox.defer(durable);
+    inbox.enqueue(volatile);
+    inbox.defer(durable);
+    if (mode !== 'timer') {
+      expect(inbox.takeNext('task', event => sent.push(event.clientId), event => event.clientId === 'volatile')).toBe(true);
+    } else {
+      ready = true;
+      notifyTaskInboxAvailability('task');
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(sent).toEqual(['volatile']);
+    ready = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent).toEqual(['volatile']);
+    ready = true;
+    notifyTaskInboxAvailability('task');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent).toEqual(['volatile', 'durable-wake']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('drops expired registrations independently of whether the task becomes eligible', async () => {
     let valid = true;
     inbox.defer({ sessionId: 'task', clientId: 'expired', isCurrent: () => valid });

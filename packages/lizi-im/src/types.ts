@@ -159,6 +159,7 @@ export interface IMMessageEvent {
   groupContextLane?: { chatId: string; threadId: string };
   inboxIdentity?: string;
   inboxAliases?: string[];
+  discordReplyReference?: { messageId: string; channelId?: string };
   telegramHistoryTrigger?: { message_id: number; date: number; media_group_id?: string; reply_to_message?: { message_id: number } };
 }
 

@@ -46,6 +46,7 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
   assertAuthorized: () => void, owner?: string): HookInboxTicket {
   let target = input?.target;
   let reservation = input?.reservation;
+  let sealedByTicket = false;
   return {
     phase: row.phase,
     expectedTarget: target,
@@ -65,15 +66,16 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
       const nextReservation = owner ? { owner, token: randomUUID(), sealed: false } : undefined;
       const payload = nextReservation && input ? JSON.stringify({ ...input, target, reservation: nextReservation }) : row.payload;
       const claimed = await inbox.claim(row, assertAuthorized, payload, target?.inputClientId ? { sessionId: target.sessionId, clientId: target.inputClientId } : undefined);
-      if (claimed) { row = { ...row, phase: 'claimed', payload }; reservation = nextReservation; }
+      if (claimed) { row = { ...row, phase: 'claimed', payload }; reservation = nextReservation; sealedByTicket = false; }
       return claimed;
     },
     async sealClaim() {
       if (!reservation || !input) return false;
+      if (sealedByTicket) { assertAuthorized(); return true; }
       const nextReservation = { ...reservation, sealed: true };
       const payload = JSON.stringify({ ...input, target, reservation: nextReservation });
       const sealed = await inbox.updateClaim(row, payload, assertAuthorized);
-      if (sealed) { row = { ...row, payload }; reservation = nextReservation; }
+      if (sealed) { row = { ...row, payload }; reservation = nextReservation; sealedByTicket = true; }
       return sealed;
     },
     settle: () => inbox.settleRecord(row),

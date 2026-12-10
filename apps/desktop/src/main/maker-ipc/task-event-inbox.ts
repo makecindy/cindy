@@ -26,6 +26,7 @@ interface PendingEvent<T> {
   event: T;
   attempts: number;
   sourceHandoff: boolean;
+  independentWake?: boolean;
   inSourceContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
 }
 
@@ -71,7 +72,9 @@ export class TaskEventInbox<T extends TaskEvent> {
   }
 
   defer(event: T): void {
-    this.enqueue(event);
+    const { session } = this.retain(event, true);
+    const entry = session.entries.get(event.clientId);
+    if (entry) entry.independentWake = true;
     this.wakeAfterDelay(event.sessionId);
   }
 
@@ -263,7 +266,18 @@ export class TaskEventInbox<T extends TaskEvent> {
     waiting.add(this);
   }
 
+  private hasIndependentWake(session: SessionEvents<T>): boolean {
+    for (const entry of session.entries.values()) {
+      if (entry && (entry.independentWake || !entry.sourceHandoff)) return true;
+    }
+    return false;
+  }
+
   private disarm(sessionId: string, session: SessionEvents<T>): void {
+    if (this.hasIndependentWake(session)) {
+      this.wakeAfterDelay(sessionId);
+      return;
+    }
     if (session.timer) clearTimeout(session.timer);
     session.timer = undefined;
     this.unregister(sessionId);
@@ -354,9 +368,12 @@ export class TaskEventInbox<T extends TaskEvent> {
     } finally {
       session.active = undefined;
       this.prune(sessionId, session);
-      if (session.wakeRequested && this.sessions.get(sessionId) === session) {
-        session.wakeRequested = false;
-        this.notifyAvailability(sessionId);
+      if (this.sessions.get(sessionId) === session) {
+        if (session.wakeRequested) {
+          session.wakeRequested = false;
+          this.notifyAvailability(sessionId);
+        }
+        if (entry.sourceHandoff && this.hasIndependentWake(session)) this.wakeAfterDelay(sessionId);
       }
     }
   }

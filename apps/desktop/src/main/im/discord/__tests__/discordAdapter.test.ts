@@ -330,6 +330,20 @@ describe('discord server channel lanes', () => {
     expect(await adapter.prepareAgentTurnText?.({ ...event('9876543210'), speaker: undefined })).toBeNull();
   });
 
+  it('fetches a restored Discord quote without a raw gateway event', async () => {
+    const getMessage = vi.fn(async () => ({ id: 'quoted', channelId: '300000000000000001',
+      author: { id: '1', name: 'Owner', bot: false }, text: 'original quoted text', timestamp: Date.now(),
+      contentUnavailable: false, attachments: [] }));
+    const im = { ...fakeIm, captureTools: () => ({ assertCurrent() {},
+      history: async () => ({ messages: [], incomplete: false }), getMessage }) } as unknown as DiscordIM;
+    const restored = buildDiscordAdapterCore(im, CONFIG, desktopDiscordAdapterPorts);
+    const turn = await restored.prepareAgentTurnText?.({ ...event(LANE),
+      discordReplyReference: { messageId: 'quoted', channelId: '300000000000000001' } });
+    expect(getMessage).toHaveBeenCalledWith(LANE, 'quoted');
+    expect(turn?.agentText).toContain('<reply_context>');
+    expect(turn?.agentText).toContain('original quoted text');
+  });
+
   it('uses recent discussion to interpret a bare mention without a quote', async () => {
     const turn = await adapter.prepareAgentTurnText?.({ ...event(LANE), text: '', invoked: true });
     expect(turn?.agentText).toContain('结合最近的讨论判断');

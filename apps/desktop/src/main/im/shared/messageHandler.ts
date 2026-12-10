@@ -43,6 +43,11 @@ function messageIsInThread(adapter: ImChannelAdapter, event: IMMessageEvent): bo
   return lane?.kind === 'group' && lane.threadId !== '';
 }
 
+function isCommandInput(event: IMMessageEvent): boolean {
+  return event.text.length > 0 && event.attachments.length === 0 && event.unsupported.length === 0 &&
+    (isStopCommand(event.text) || looksLikeSlashCommand(event.text));
+}
+
 export function createMessageHandler(
   adapter: ImChannelAdapter,
   slash: ImSlashHandlers,
@@ -97,8 +102,7 @@ export function createMessageHandler(
 
     const pureTextCommandInput =
       event.text.length > 0 && event.attachments.length === 0 && event.unsupported.length === 0;
-    const commandLike =
-      pureTextCommandInput && (isStopCommand(event.text) || looksLikeSlashCommand(event.text));
+    const commandLike = isCommandInput(event);
     if (commandLike && !isCommandAuthorized(event)) {
       log.info(
         `dropped non-owner command sender=...${event.senderId.slice(-8)} ` +
@@ -589,7 +593,8 @@ export function createMessageHandler(
         log.info(`drop inbound message after account boundary closed channel=${channel}`);
         return;
       }
-      const answer = prepare ? undefined : findImQuestionReply(im, event);
+      const commandLike = isCommandInput(event);
+      const answer = prepare || commandLike ? undefined : findImQuestionReply(im, event);
       if (answer || (!prepare && isExplicitImQuestionReply(event.text))) {
         event.delivery?.accept();
         return answer?.().then(() => undefined).catch(() => log.warn('IM question reply failed'));
@@ -601,7 +606,7 @@ export function createMessageHandler(
         })
         .then(() =>
           runInImAccountGeneration(accountGeneration, async () => {
-            if (!prepare && event.replyContext?.messageId && await isKnownImQuestionQuote(im, event)) { event.delivery?.accept(); return; }
+            if (!prepare && !commandLike && event.replyContext?.messageId && await isKnownImQuestionQuote(im, event)) { event.delivery?.accept(); return; }
             await processOne(im, event, accountGeneration, prepare);
           }).catch((err) => {
             if (prepare) throw err;
