@@ -1356,7 +1356,11 @@ function applyDeviceSessionPhase(
         session.recoveredFromActive = undefined;
         session.completionNotification = silent ? 'silent' : undefined;
         mirrorDeviceSessionSummary(session, input, state.strings.done);
-        return { changed: true, event: !silent && fromActive ? 'done' : null };
+        if (!silent && fromActive) {
+          completeAgentIslandSession(state, session, now, { suppressAttention: false, preserveAttention: false });
+          return { changed: true, event: 'done' };
+        }
+        return { changed: true, event: null };
       }
       clearDeviceSessionInteraction(session);
       session.running = false;

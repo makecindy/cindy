@@ -8017,6 +8017,28 @@ describe('Agent Island device sessions', () => {
     expect(playSound).toHaveBeenCalledWith(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds.complete);
   });
 
+  it('re-arms the completion card when an authoritative completion replaces a recovered one', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound: () => true },
+    });
+    syncEnabledForTest(service, publish);
+
+    service.setDeviceSessions([deviceSession('running')]);
+    service.setDeviceSessions([{ ...deviceSession('completed'), recovered: true }]);
+    const session = () => (service as unknown as {
+      state: { sessions: Map<string, { revealUntil: number | null; completedUntil: number | null }> };
+    }).state.sessions.get('remote-1')!;
+    expect(session().revealUntil).toBeNull();
+
+    service.setDeviceSessions([deviceSession('completed')]);
+
+    expect(session().revealUntil).toBeGreaterThan(Date.now());
+    expect(session().completedUntil).toBeGreaterThan(Date.now());
+  });
+
   it('refreshes the error detail when an authoritative error replaces a recovered one', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
