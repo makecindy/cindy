@@ -65,7 +65,13 @@ export function advanceMemberEpochs(current: DeviceLinkSettings, next: DeviceLin
 }
 
 const processId = randomUUID();
-const aligning = new WeakMap<object, Promise<boolean>>();
+const aligning = new WeakMap<object, Promise<Record<string, number> | null>>();
+function covers(
+  aligned: Record<string, number> | null | undefined,
+  target: Record<string, number>,
+): aligned is Record<string, number> {
+  return !!aligned && Object.entries(target).every(([scope, epoch]) => (aligned[scope] ?? 0) >= epoch);
+}
 export function captureMemberPolicy(key: string, read: (mode?: 'published') => DeviceLinkSettings) {
   if (key !== 'remoteControlEnabled' && key !== 'revokedControllers') return;
   const owner = getCurrentDbClientSnapshot();
@@ -83,25 +89,44 @@ export function captureMemberPolicy(key: string, read: (mode?: 'published') => D
       if (retry && idFor(policy.memberEpochs ?? {}) !== id) throw changed();
       return policy;
     };
-    const sync = async () => {
+    const sync = async (): Promise<Record<string, number> | null> => {
       const deadline = performance.now() + 3000;
       for (let attempt = 1, delay = 10; ; attempt++, delay = Math.min(500, delay * 2)) {
         if (owner !== getCurrentDbClientSnapshot()) throw changed();
         if (!owner.client.withMemberDatabase) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
-        try { owner.client.withMemberDatabase(db => alignMemberPolicy(db, published)); return true; }
-        catch (error) {
+        try {
+          let aligned: Record<string, number> | null = null;
+          owner.client.withMemberDatabase(db => alignMemberPolicy(db, () => {
+            const policy = published();
+            aligned = { ...(policy.memberEpochs ?? {}) };
+            return policy;
+          }));
+          if (retry || covers(aligned, operation)) return aligned;
+        } catch (error) {
           if (!(error instanceof MemberPolicyUnavailable) && (error as NodeJS.ErrnoException).code !== 'SQLITE_BUSY') throw error;
         }
         const remaining = deadline - performance.now();
-        if (attempt >= 16 || remaining <= 0) return false;
+        if (attempt >= 16 || remaining <= 0) return null;
         await new Promise(resolve => setTimeout(resolve, Math.min(delay, remaining)));
       }
     };
-    let job = retry ? undefined : aligning.get(owner);
-    if (!job) {
-      job = sync();
-      if (!retry) aligning.set(owner, job = job.finally(() => aligning.delete(owner)));
+    if (retry) {
+      return sync().then(done => { if (!done) throw new MemberPolicyPending(id); });
     }
+    const prev = aligning.get(owner);
+    const run = async (): Promise<Record<string, number> | null> => {
+      if (prev) {
+        const prior = await prev.catch(() => null);
+        if (owner !== getCurrentDbClientSnapshot()) throw changed();
+        if (covers(prior, operation)) return prior;
+      }
+      return sync();
+    };
+    const job = run();
+    const tracked: Promise<Record<string, number> | null> = job.catch(() => null).finally(() => {
+      if (aligning.get(owner) === tracked) aligning.delete(owner);
+    });
+    aligning.set(owner, tracked);
     return job.then(done => { if (!done) throw new MemberPolicyPending(id); });
   };
 }

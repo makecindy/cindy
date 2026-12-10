@@ -109,6 +109,7 @@ import {
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { persistEmbeddedMemberRole } from './orcaEmbeddedMemberRole.js';
+import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
 import { createMemberProjectReader } from './orcaMemberProjectsCore.js';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession, orcaTeamRosterNotes } from '../localDb/orcaTeamStore';
@@ -10044,11 +10045,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function markOrcaRoleIfNeeded(
     sessionId: string,
     orcaRole: CreateOpts['orcaRole'],
+    memberAccessOverride?: () => void,
+    memberFenceOverride?: MemberFence,
   ): Promise<void> {
     if (orcaRole !== 'lead' && orcaRole !== 'worker') return;
     const owner = getCurrentDbClientSnapshot();
-    const memberAccess = getDeviceLinkInvokeContext()?.channel === MAKER_INVOKE.MARK_ORCA_ROLE
-      ? getDeviceLinkInvokeContext()?.assertOrcaMemberAccess : undefined;
+    const memberAccess = memberAccessOverride ?? getDeviceLinkInvokeContext()?.assertOrcaMemberAccess;
     const assertCurrent = () => {
       memberAccess?.();
       assertSessionCreationCurrent();
@@ -10060,7 +10062,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await assertReviewSettingsUnlocked(sessionId);
     assertCurrent();
     if (memberAccess) {
-      await persistEmbeddedMemberRole(owner!, sessionId, orcaRole, assertCurrent, result => {
+      const activeFence = memberFenceOverride ?? memberWriter.getStore();
+      if (!activeFence) {
+        throw new Error('[ACCESS_REVOKED] Member write fence unavailable');
+      }
+      await memberWriter.run(activeFence, () => persistEmbeddedMemberRole(owner!, sessionId, orcaRole, assertCurrent, result => {
         if (orcaRole === 'worker') {
           markKnownOrcaWorkerSession(sessionId);
           getAgentIslandService()?.handleNotificationMuteChanged();
@@ -10069,7 +10075,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           broadcastSessionPatched(sessionId, { orcaRole });
           broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: result.lead });
         }
-      });
+      }));
       return;
     }
     if (orcaRole === 'worker') {
@@ -11268,6 +11274,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertCurrent?: () => Promise<void>,
     isCancelled?: () => boolean,
     assertStartup?: () => void,
+    memberFence?: MemberFence,
   ): Promise<boolean> {
     const live = maker.getSession(target.sessionId);
     if (live) return false;
@@ -11336,7 +11343,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await closeResumedSession('resume-invalid-after-bootstrap');
       return false;
     }
-    await markOrcaRoleIfNeeded(resumedSession.id, 'worker');
+    try {
+      if (assertStartup) {
+        await markOrcaRoleIfNeeded(resumedSession.id, 'worker', assertStartup, memberFence);
+      } else {
+        await markOrcaRoleIfNeeded(resumedSession.id, 'worker');
+      }
+    } catch (err) {
+      if (assertStartup) await closeResumedSession('mark-orca-role-failed');
+      throw err;
+    }
     return true;
   }
 
@@ -11368,12 +11384,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isCancelled,
       assertCurrent,
       assertStartup,
+      memberFence,
     ) => {
       const didResume = await resumeOrcaWorkerSessionIfMissing(
         target,
         assertCurrent,
         isCancelled,
         assertStartup,
+        memberFence,
       );
       if (didResume) {
         log.info('orcaWorkerResume: resumed idle worker (session only, no status change)', {
@@ -18822,7 +18840,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         err: err instanceof Error ? err.message : String(err),
       });
     }, {
-      ...(assertAccess ? { assertStartup: assertAccess } : {}),
+      ...(assertAccess ? { assertStartup: assertAccess, memberFence: memberWriter.getStore() } : {}),
       assertCurrent: async () => { (assertAccess ?? getDeviceLinkInvokeContext()?.assertOrcaMemberAccess)?.(); },
     }),
     broadcastWorkerChanged: (leadSessionId, scope) =>

@@ -1,7 +1,14 @@
 import Database from 'better-sqlite3';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
-import { captureMemberWrite, assertMemberFence } from '../memberWriteFence.js';
+import type { DeviceLinkSettings } from '../settings-store.js';
+import {
+  captureMemberPolicy,
+  captureMemberWrite,
+  assertMemberFence,
+  MemberPolicyPending,
+} from '../memberWriteFence.js';
+import { globalKey, peerPrefix } from '../../localDb/orcaMemberFence.js';
 import fs, { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -240,6 +247,139 @@ it('bumps access generations and tears down controller state when published poli
     dispatch.__testing.reset();
     clearCurrentDbClient(client);
     db.close();
+    rmSync(profile.dir, { recursive: true, force: true });
+  }
+}, 20000);
+
+it('serializes overlapping policy saves so a newer revoke never reuses an older alignment', async () => {
+  profile.dir = mkdtempSync(path.join(tmpdir(), 'member-overlap-'));
+  const dbA = new Database(path.join(profile.dir, 'a.db'), { timeout: 0 });
+  const dbB = new Database(path.join(profile.dir, 'b.db'), { timeout: 0 });
+  for (const db of [dbA, dbB]) {
+    db.pragma('journal_mode=WAL');
+    db.exec('CREATE TABLE migration_meta(key TEXT PRIMARY KEY, value TEXT); CREATE TABLE writes(id INTEGER)');
+  }
+  const clientA = createDbClientForHandle({ db: dbA, drizzle: {} as never });
+  const clientB = createDbClientForHandle({ db: dbB, drizzle: {} as never });
+  const locker = new Database(dbA.name);
+  const peerKey = peerPrefix + 'phone';
+  const basePolicy: DeviceLinkSettings = {
+    remoteControlEnabled: true,
+    remoteDesktopEnabled: false,
+    remoteTerminalEnabled: false,
+    keepAwake: false,
+    revokedControllers: [],
+    disabledControlDeviceIds: [],
+    wolTrustedProxyDeviceIdsByAccount: {},
+    lastKnownDeviceNames: {},
+    memberEpochs: { [globalKey]: 1, [peerKey]: 2 },
+  };
+  let published: DeviceLinkSettings = {
+    ...basePolicy,
+    revokedControllers: [...basePolicy.revokedControllers],
+    memberEpochs: { ...basePolicy.memberEpochs },
+  };
+  const originalWithMemberDatabase = clientA.withMemberDatabase!.bind(clientA);
+  let alignCalls = 0;
+  let capturingFence = false;
+  let fenceAtAllow2: ReturnType<typeof captureMemberWrite> | undefined;
+  let overlappingRevoke: Promise<void> | undefined;
+  let injectOverlapOnFirstAlign = true;
+  clientA.withMemberDatabase = (<T,>(fn: (db: Database.Database) => T): T => {
+    if (!capturingFence) alignCalls += 1;
+    const result = originalWithMemberDatabase(fn);
+    if (injectOverlapOnFirstAlign && alignCalls === 1) {
+      injectOverlapOnFirstAlign = false;
+      capturingFence = true;
+      try {
+        fenceAtAllow2 = captureMemberWrite('phone', () => {}, () => published);
+      } finally {
+        capturingFence = false;
+      }
+      published = {
+        ...published,
+        revokedControllers: ['phone'],
+        memberEpochs: { [globalKey]: 1, [peerKey]: 3 },
+      };
+      const secondPolicy = captureMemberPolicy('revokedControllers', () => published)!;
+      overlappingRevoke = secondPolicy({ [globalKey]: 1, [peerKey]: 3 });
+    }
+    return result;
+  }) as typeof clientA.withMemberDatabase;
+  try {
+    setCurrentDbClient(clientA, 'overlap-a');
+    const firstPolicy = captureMemberPolicy('revokedControllers', () => published)!;
+    await firstPolicy({ [globalKey]: 1, [peerKey]: 2 });
+    expect(overlappingRevoke).toBeDefined();
+    await overlappingRevoke;
+    expect(alignCalls).toBe(2);
+    expect(dbA.prepare("SELECT value FROM migration_meta WHERE key=?").pluck().get(peerKey)).toBe('deny:3');
+    expect(() => dbA.transaction(() => {
+      assertMemberFence(dbA, fenceAtAllow2!.fence!);
+      dbA.prepare('INSERT INTO writes VALUES (1)').run();
+    }).immediate()).toThrow('PERMISSION_DENIED');
+    expect(dbA.prepare('SELECT count(*) FROM writes').pluck().get()).toBe(0);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date', 'performance'] });
+    locker.exec('BEGIN IMMEDIATE');
+    published = {
+      ...published,
+      revokedControllers: [],
+      memberEpochs: { [globalKey]: 1, [peerKey]: 4 },
+    };
+    const pendingPolicy = captureMemberPolicy('revokedControllers', () => published)!;
+    const thirdAlign = pendingPolicy({ [globalKey]: 1, [peerKey]: 4 })!;
+    let thirdError: unknown;
+    const thirdSettled = thirdAlign.catch(error => { thirdError = error; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alignCalls).toBeGreaterThanOrEqual(3);
+    published = {
+      ...published,
+      revokedControllers: ['phone'],
+      memberEpochs: { [globalKey]: 1, [peerKey]: 5 },
+    };
+    const queuedPolicy = captureMemberPolicy('revokedControllers', () => published)!;
+    const fourthAlign = queuedPolicy({ [globalKey]: 1, [peerKey]: 5 });
+    await vi.advanceTimersByTimeAsync(3100);
+    await thirdSettled;
+    expect(thirdError).toBeInstanceOf(MemberPolicyPending);
+    locker.exec('COMMIT');
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(fourthAlign).resolves.toBeUndefined();
+    expect(dbA.prepare("SELECT value FROM migration_meta WHERE key=?").pluck().get(peerKey)).toBe('deny:5');
+
+    locker.exec('BEGIN IMMEDIATE');
+    published = {
+      ...published,
+      revokedControllers: [],
+      memberEpochs: { [globalKey]: 1, [peerKey]: 6 },
+    };
+    const switchedFirst = captureMemberPolicy('revokedControllers', () => published)!({ [globalKey]: 1, [peerKey]: 6 });
+    published = {
+      ...published,
+      revokedControllers: ['phone'],
+      memberEpochs: { [globalKey]: 1, [peerKey]: 7 },
+    };
+    const switchedSecond = captureMemberPolicy('revokedControllers', () => published)!({ [globalKey]: 1, [peerKey]: 7 });
+    const switchedResults = Promise.allSettled([switchedFirst, switchedSecond]);
+    await vi.advanceTimersByTimeAsync(0);
+    setCurrentDbClient(clientB, 'overlap-b');
+    locker.exec('COMMIT');
+    await vi.advanceTimersByTimeAsync(500);
+    const settled = await switchedResults;
+    expect(settled[0].status).toBe('rejected');
+    expect(settled[1].status).toBe('rejected');
+    expect(String((settled[0] as PromiseRejectedResult).reason)).toContain('MEMBER_CONFIRMATION_EXPIRED');
+    expect(String((settled[1] as PromiseRejectedResult).reason)).toContain('MEMBER_CONFIRMATION_EXPIRED');
+    expect(dbB.prepare('SELECT count(*) FROM migration_meta').pluck().get()).toBe(0);
+  } finally {
+    if (locker.inTransaction) locker.exec('ROLLBACK');
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(500);
+    vi.useRealTimers();
+    clearCurrentDbClient();
+    locker.close();
+    dbA.close();
+    dbB.close();
     rmSync(profile.dir, { recursive: true, force: true });
   }
 }, 20000);

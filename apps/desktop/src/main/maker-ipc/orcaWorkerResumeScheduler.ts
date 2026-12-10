@@ -1,3 +1,5 @@
+import type { MemberFence } from '../device-link/memberWriteFence.js';
+
 export interface OrcaWorkerResumeTarget {
   sessionId: string;
 }
@@ -8,6 +10,7 @@ export interface OrcaWorkerResumeSchedulerDeps<Target extends OrcaWorkerResumeTa
     isCancelled: () => boolean,
     assertCurrent?: () => Promise<void>,
     assertStartup?: () => void,
+    memberFence?: MemberFence,
   ): Promise<boolean>;
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   hasActiveSend?(sessionId: string): boolean;
@@ -16,6 +19,7 @@ export interface OrcaWorkerResumeSchedulerDeps<Target extends OrcaWorkerResumeTa
 export interface OrcaWorkerResumeRequestOptions {
   assertStartup?: () => void;
   assertCurrent?: () => Promise<void>;
+  memberFence?: MemberFence;
 }
 
 export interface OrcaWorkerResumeScheduler<Target extends OrcaWorkerResumeTarget> {
@@ -49,7 +53,13 @@ export function createOrcaWorkerResumeScheduler<Target extends OrcaWorkerResumeT
     };
     entry.promise = deps
       .withSessionLock(target.sessionId, () =>
-        deps.resume(target, () => entry.cancelled, opts?.assertCurrent, opts?.assertStartup),
+        deps.resume(
+          target,
+          () => entry.cancelled,
+          opts?.assertCurrent,
+          opts?.assertStartup,
+          opts?.memberFence,
+        ),
       )
       .finally(() => {
         if (inFlight.get(target.sessionId) === entry) inFlight.delete(target.sessionId);
