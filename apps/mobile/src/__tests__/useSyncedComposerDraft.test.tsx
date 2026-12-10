@@ -349,6 +349,7 @@ describe('useSyncedComposerDraft', () => {
     ['retained writer', 'accepted before host-local edit'], ['unmounted writer', 'accepted before host-local edit'],
     ['retained writer', 'tombstoned'], ['unmounted writer', 'tombstoned'],
     ['retained writer', 'conflict'], ['unmounted writer', 'conflict'],
+    ['retained writer', 'matching peer conflict'], ['unmounted writer', 'matching peer conflict'],
   ] as const)(
     'keeps an edit queued across another same-session writer and a matching stale GET (%s, %s)', async (mode, receipt) => {
       const deviceId = 'mac-mini';
@@ -356,7 +357,9 @@ describe('useSyncedComposerDraft', () => {
       const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
       const initial = draft('queued edit', 1);
       const interveningPeer = receipt === 'accepted before peer edit' || receipt === 'accepted before host-local edit';
-      const peer = draft('peer edit', interveningPeer ? 3 : 2);
+      const matchingConflict = receipt === 'matching peer conflict';
+      const conflict = receipt === 'conflict' || matchingConflict;
+      const peer = draft(matchingConflict ? 'older write' : 'peer edit', interveningPeer ? 3 : 2);
       let resolveGet!: (value: unknown) => void;
       let resolveWrite!: (value: unknown) => void;
       const writes: Array<{ text: string; baseRevision?: number }> = [];
@@ -372,7 +375,7 @@ describe('useSyncedComposerDraft', () => {
           const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
           writes.push({ text, baseRevision });
           if (index === 0) return new Promise(resolve => { resolveWrite = resolve; });
-          if ((receipt === 'conflict' || interveningPeer) && baseRevision !== peer.revision) return { applied: false, revision: peer.revision, draft: peer };
+          if ((conflict || interveningPeer) && baseRevision !== peer.revision) return { applied: false, revision: peer.revision, draft: peer };
           const revision = interveningPeer ? 4 : 3;
           return { applied: true, revision, draft: draft(text, revision) };
         };
@@ -416,11 +419,11 @@ describe('useSyncedComposerDraft', () => {
       await act(async () => {
         resolveWrite(receipt === 'accepted' || interveningPeer
           ? { applied: true, revision: 2, draft: older }
-          : receipt === 'conflict' ? { applied: false, revision: peer.revision, draft: peer }
+          : conflict ? { applied: false, revision: peer.revision, draft: matchingConflict ? { ...peer, sourceDeviceId: 'peer' } : peer }
             : { applied: false, revision: 2, draft: null, clearedAt: 2000 });
       });
-      const expected = receipt === 'conflict' || interveningPeer ? peer : draft('queued edit', 3);
-      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: receipt === 'conflict' ? 1 : 2 }]);
+      const expected = conflict || interveningPeer ? peer : draft('queued edit', 3);
+      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: conflict ? 1 : 2 }]);
       expect(composers[1].text).toBe(expected.text);
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject(expected === peer ? peer : { text: expected.text, revision: expected.revision });
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
@@ -4004,7 +4007,7 @@ describe('useSyncedComposerDraft', () => {
     expect(document).toEqual(textComposerDocument('桌面端改写'));
   });
 
-  it('keeps a quote-only draft across reconnects even when another session bumps host revision', async () => {
+  it.each(['empty text write', 'sent clear ACK', 'sent clear ACK then echo'] as const)('keeps a quote-only draft across reconnects even when another session bumps host revision (%s)', async mode => {
     const deviceId = 'phone-host';
     const sessionKey = 'quote-only-after-delete';
     const quote = { text: '保留的引用' };
@@ -4022,7 +4025,7 @@ describe('useSyncedComposerDraft', () => {
     const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
         const mut = args[0] as { op: string; text?: string };
-        if (mut.op === 'setText' && !(mut.text ?? '').trim()) {
+        if (mut.op === 'clear' || (mut.op === 'setText' && !(mut.text ?? '').trim())) {
           if (!hostDraft) {
             return { applied: false, draft: null, revision: hostRevision, ...(hostClearedAt !== undefined ? { clearedAt: hostClearedAt } : {}) };
           }
@@ -4043,6 +4046,7 @@ describe('useSyncedComposerDraft', () => {
     const hook = mountHook({
       deviceId,
       sessionKey,
+      localDeviceId: 'mobile',
       connected: true,
       invoke: invoke as RemoteInvoke,
       getCurrentText: () => composerDocumentProjectedText(document),
@@ -4061,9 +4065,20 @@ describe('useSyncedComposerDraft', () => {
     const getCalls = () => invoke.mock.calls.filter(([, ch]) => ch === COMPOSER_DRAFT_GET_CHANNEL).length;
     expect(getCalls()).toBe(1);
 
-    document = appendComposerNode(textComposerDocument(''), { type: 'quote', quote });
-    hook.current.syncText('');
-    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    if (mode === 'empty text write') {
+      document = appendComposerNode(textComposerDocument(''), { type: 'quote', quote });
+      hook.current.syncText('');
+      await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    } else {
+      document = textComposerDocument('');
+      await act(async () => { hook.current.clearSyncedDraft('sent'); });
+      if (mode === 'sent clear ACK then echo') {
+        act(() => emitPush(deviceId, {
+          sessionKey, op: 'clear', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000, sourceDeviceId: 'mobile',
+        }));
+      }
+      document = appendComposerNode(textComposerDocument(''), { type: 'quote', quote });
+    }
     expect(composerDocumentQuotes(document)).toEqual([quote]);
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
 

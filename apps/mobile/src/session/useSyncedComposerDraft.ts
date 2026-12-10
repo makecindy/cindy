@@ -89,6 +89,7 @@ type LocalComposerScopeNotice =
       initiator?: object;
       settledRevision: number;
       localClearRevision: number;
+      clearedAt?: number;
       replay?: BufferedDraftRecord;
     }
   | {
@@ -203,7 +204,7 @@ function observeDraftTextWriteProgress(scope: LocalDraftScope, edit: PendingDraf
     return receipt.revision;
   }
   if (!receipt.draft) return undefined;
-  if (scope.textEdit && scope.textEdit !== edit && receipt.draft.text !== edit.text) {
+  if (scope.textEdit && scope.textEdit !== edit) {
     scope.latestRemote = mergeBufferedDraftRecord(scope.latestRemote, { record: receipt.draft, op: 'hydrate' });
     return undefined;
   }
@@ -661,6 +662,7 @@ export function useSyncedComposerDraft(
           sessionKey: targetSessionKey,
           settledRevision,
           localClearRevision: res.revision,
+          clearedAt: newerRemote ? undefined : res.clearedAt,
           ...(newerRemote ? { replay: {
             record: newerRemote,
             op: 'setText' as const,
@@ -846,6 +848,7 @@ export function useSyncedComposerDraft(
     outcome: {
       revision: number;
       confirmed?: boolean;
+      clearedAt?: number;
       currentDraft?: ComposerDraftRecord | null;
       presentHere: boolean;
     },
@@ -862,6 +865,8 @@ export function useSyncedComposerDraft(
     } else if (currentDraft && currentDraft.revision >= effectiveClearRevision) {
       replay = { record: currentDraft, op: 'hydrate' };
     }
+    const clearedAt = confirmed && revision === effectiveClearRevision && !replay &&
+      (!presentHere || revision >= revisionRef.current) ? outcome.clearedAt : undefined;
     const { scope } = pending;
     recordSharedClear(scope, confirmedClearRevision);
     const handoff = scope.handoffEdit;
@@ -894,6 +899,7 @@ export function useSyncedComposerDraft(
       locallyClearedRef.current = true;
       revisionRef.current = Math.max(revisionRef.current, settledBarrier);
       localClearRevisionRef.current = Math.max(localClearRevisionRef.current, confirmedClearRevision);
+      noteClearedAt(clearedAt);
       if (replay) applyRecord(targetDeviceId, targetSessionKey, replay.record, replay.op, { persist: !supersededHandoff, textOrigin: replay.textOrigin });
     }
     notifyLocalComposerScope({
@@ -904,12 +910,13 @@ export function useSyncedComposerDraft(
       ...(presentHere ? { initiator: composerInstanceRef.current } : {}),
       settledRevision: presentHere ? revisionRef.current : Math.max(settledBarrier, replay?.record.revision ?? 0),
       localClearRevision: presentHere ? localClearRevisionRef.current : confirmedClearRevision,
+      clearedAt,
       ...(replay ? { replay } : {}),
     });
     if (presentHere && scope.handoffEdit) {
       resumePendingTextRef.current(targetDeviceId, targetSessionKey, scopeEpochRef.current);
     }
-  }, [applyRecord, getPendingClearFlight, notifyLocalComposerScope]);
+  }, [applyRecord, getPendingClearFlight, noteClearedAt, notifyLocalComposerScope]);
 
   const settleObservedClear = useCallback((
     targetDeviceId: string,
@@ -1019,7 +1026,7 @@ export function useSyncedComposerDraft(
             return { ok: !readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.pendingClear };
           }
           settlePendingClear(targetDeviceId, targetSessionKey, pending, {
-            revision: res.revision, confirmed, currentDraft: res.applied ? null : res.draft, presentHere,
+            revision: res.revision, confirmed, clearedAt: res.clearedAt, currentDraft: res.applied ? null : res.draft, presentHere,
           });
           return { ok: true, res };
         } catch {
@@ -1444,6 +1451,7 @@ export function useSyncedComposerDraft(
         return;
       }
       locallyClearedRef.current = true;
+      if (notice.settledRevision >= revisionRef.current) noteClearedAt(notice.clearedAt);
       revisionRef.current = Math.max(revisionRef.current, notice.settledRevision);
       localClearRevisionRef.current = Math.max(localClearRevisionRef.current, notice.localClearRevision);
       if (notice.replay) {
@@ -1512,7 +1520,7 @@ export function useSyncedComposerDraft(
         textTimerRef.current = null;
       }
     };
-  }, [deviceId, sessionKey, paused, applyRecord, clearPresentation, getPendingText, mergeAttachmentsWithLocal, observeLocalClear, restorePendingText]);
+  }, [deviceId, sessionKey, paused, applyRecord, clearPresentation, getPendingText, mergeAttachmentsWithLocal, noteClearedAt, observeLocalClear, restorePendingText]);
 
   useEffect(() => () => {
     const targetDeviceId = optionsRef.current.deviceId;
