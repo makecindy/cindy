@@ -11532,7 +11532,7 @@ export function registerGhostIpc(
 
   ipcMain.handle('ghosts:take-pending-install', (event) => {
     assertTrustedAppRendererEvent(event);
-    return { filePath: takePendingCindyInstall() };
+    return { filePath: takePendingCindyInstall(event.sender.id) };
   });
 
   ipcMain.handle('ghosts:inspect', async (event, lizFilePath: unknown, opts: unknown) => {

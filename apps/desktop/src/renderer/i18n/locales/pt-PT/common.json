@@ -27322,7 +27322,9 @@
     "invalid": "Este ficheiro Cindy é inválido ou está danificado. Obtém uma nova cópia.",
     "failed": "Não foi possível importar este ficheiro. Tenta novamente.",
     "themeInstalled": "Tema adicionado. Seleciona-o nas definições de aparência.",
-    "refreshFailed": "O tema foi instalado, mas não foi possível atualizar a lista. Atualiza-a nas definições de aparência."
+    "refreshFailed": "O tema foi instalado, mas não foi possível atualizar a lista. Atualiza-a nas definições de aparência.",
+    "installInCindy": "Instalar no Cindy",
+    "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto a instalar."
   },
   "modelGroups": {
     "title": "Roteamento inteligente",

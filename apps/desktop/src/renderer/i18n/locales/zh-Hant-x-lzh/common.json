@@ -26852,7 +26852,9 @@
     "invalid": "此 Cindy 卷無效或已損壞，請重新取得",
     "failed": "此卷未能納入，請再試",
     "themeInstalled": "主題已入列，請於外觀規制中選用",
-    "refreshFailed": "主題已裝入，清單未能更新，請於外觀規制中重新整理"
+    "refreshFailed": "主題已裝入，清單未能更新，請於外觀規制中重新整理",
+    "installInCindy": "納於 Cindy",
+    "packageReadyHint": "Cindy 法器或主題卷，可徑直納之"
   },
   "modelGroups": {
     "title": "智慧路由",

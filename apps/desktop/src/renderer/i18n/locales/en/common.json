@@ -27005,7 +27005,9 @@
     "invalid": "This Cindy file is invalid or damaged. Get a new copy.",
     "failed": "Could not import this file. Try again.",
     "themeInstalled": "Theme added. Select it in Appearance settings.",
-    "refreshFailed": "Theme installed, but the list could not refresh. Refresh it in Appearance settings."
+    "refreshFailed": "Theme installed, but the list could not refresh. Refresh it in Appearance settings.",
+    "installInCindy": "Install in Cindy",
+    "packageReadyHint": "Cindy plugin or theme package, ready to install."
   },
   "modelGroups": {
     "title": "Smart routing",

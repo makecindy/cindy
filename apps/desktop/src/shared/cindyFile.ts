@@ -21,6 +21,15 @@ export class CindyFileError extends Error {
   }
 }
 
+const REMOTE_CACHE_BASENAME_RE = /^[a-f0-9]{20}-v2-[a-f0-9]{20}-(.+)$/;
+
+export function isCindyPackageFilePath(value: string): boolean {
+  const rawBase = value.split(/[\\/]/).pop() ?? '';
+  const base = REMOTE_CACHE_BASENAME_RE.exec(rawBase)?.[1] ?? rawBase;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 && base.slice(dot).toLowerCase() === '.cindy';
+}
+
 export function isCindyPackagePath(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 4096
     && !/[\\:<>"|?*\x00-\x1f]/.test(value)

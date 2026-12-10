@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import JSZip from 'jszip';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES } from '@cindy/plugin-protocol';
+import { buildSystemPathBlocklist, isPathAllowedAgainst } from '../filePathPolicy';
 import {
   CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackagePath,
   parseCindyPackageManifest, type CindyThemePackageManifest,
@@ -10,6 +11,7 @@ import { readBoundedFileFollowLinks } from '../utils/readBoundedFile';
 import { isZipSymbolicLinkMode } from '../cindy-brain/ghostZipPermissions';
 
 export const CINDY_MANIFEST_MAX_BYTES = 256 * 1024;
+const SYSTEM_PATH_BLOCKLIST = buildSystemPathBlocklist();
 
 export type InspectedCindyFile = { type: 'plugin' } | {
   type: 'theme';
@@ -52,7 +54,9 @@ function topFolderPrefix(names: string[]): string {
 }
 
 export async function inspectCindyFile(filePath: string): Promise<InspectedCindyFile> {
+  if (!isPathAllowedAgainst(filePath, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
   const source = await fs.realpath(filePath);
+  if (!isPathAllowedAgainst(source, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
   const bytes = await readBoundedFileFollowLinks(source, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES);
   if (!bytes) throw new CindyFileError('invalid');
   let zip: JSZip;

@@ -500,7 +500,12 @@ import {
 } from './filePathPolicy';
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
-import { resolveLocalOriginalForPluginOpen, resolveShellOpenPathTarget } from './shellOpenPath';
+import {
+  resolveLocalCindyPackageForOpen,
+  resolveLocalOriginalForPluginOpen,
+  resolveShellOpenPathTarget,
+} from './shellOpenPath';
+import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
@@ -4894,6 +4899,32 @@ function focusMainWindow(): boolean {
   return true;
 }
 
+async function openLocalCindyPackageInMainWindow(
+  filePath: string,
+  requestIsCurrent: () => boolean,
+  source: string,
+): Promise<'not-package' | { success: boolean; error?: string }> {
+  const resolved = await resolveLocalCindyPackageForOpen(filePath, isPathAllowed);
+  if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
+  if (resolved.kind === 'not-package') return 'not-package';
+  if (resolved.kind === 'blocked') return { success: false, error: 'Failed to open path' };
+  if ((!mainWindowRef || mainWindowRef.isDestroyed()) && startupWindowCreationAllowed) {
+    createWindow();
+  }
+  const targetWindow =
+    mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : null;
+  if (!targetWindow) return { success: false, error: 'Failed to open path' };
+  const handled = await handleIncomingCindyFile(resolved.targetPath, source, {
+    targetWindow,
+    isCurrent: requestIsCurrent,
+    requireTargetWindow: true,
+  });
+  if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
+  if (!handled) return { success: false, error: 'Failed to open path' };
+  focusMainWindow();
+  return { success: true };
+}
+
 function roundPageZoomFactor(factor: number): number {
   return Math.round(factor / PAGE_ZOOM_FACTOR_STEP) * PAGE_ZOOM_FACTOR_STEP;
 }
@@ -4920,7 +4951,7 @@ app.on('open-url', (event, url) => {
 
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
-  if (filePath.toLowerCase().endsWith('.cindy')) {
+  if (isCindyPackageFilePath(filePath)) {
     void handleIncomingCindyFile(filePath, 'open-file');
     return;
   }
@@ -8627,6 +8658,12 @@ const registerIpcHandlers = () => {
         if (!isPathAllowed(filePath)) {
           return { success: false, error: '不允许访问该路径' };
         }
+        const cindyResult = await openLocalCindyPackageInMainWindow(
+          filePath,
+          requestIsCurrent,
+          'shell-open-path',
+        );
+        if (cindyResult !== 'not-package') return cindyResult;
         const pluginPath = await resolveLocalOriginalForPluginOpen(
           filePathOrUrl, filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
         );
@@ -10665,14 +10702,30 @@ app.on('ready', async () => {
     );
   });
   registerGitContextIpc({ readGitlabPluginToken });
+  const openReviewLocalPath = async (target: string): Promise<string> => {
+    const { generation } = getActiveAppSession();
+    const requestIsCurrent = () =>
+      !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
+    if (!requestIsCurrent()) return 'App session changed';
+    const cindyResult = await openLocalCindyPackageInMainWindow(
+      target,
+      requestIsCurrent,
+      'git-review-open-file',
+    );
+    if (cindyResult !== 'not-package') {
+      return cindyResult.success ? '' : (cindyResult.error ?? 'Failed to open path');
+    }
+    return shell.openPath(target);
+  };
   registerGitReviewIpc({
     hostClientMode,
+    openFilePath: openReviewLocalPath,
     hostOpenFile: hostClientMode ? createHostClientOpenFile({
       proxy: () => hostManagementIpcProxy,
       readOwner: projectWindowOwnerStamp,
       boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
       windowOf: sender => BrowserWindow.fromWebContents(sender),
-      openPath: target => shell.openPath(target),
+      openPath: openReviewLocalPath,
     }) : undefined,
     isSessionRunning: (sessionId) => {
       try {

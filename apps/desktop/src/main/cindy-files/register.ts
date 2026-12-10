@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { ipcMain } from 'electron';
-import { CindyFileError, type CindyFileOpenResult } from '../../shared/cindyFile';
+import { CindyFileError, isCindyPackageFilePath, type CindyFileOpenResult } from '../../shared/cindyFile';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
 import { createLogger } from '../logger';
 import { getLocalThemesDir } from '../local-themes/loader';
@@ -13,7 +13,7 @@ const log = createLogger('cindy-files');
 
 async function openCindyFile(filePath: unknown): Promise<CindyFileOpenResult> {
   if (typeof filePath !== 'string' || filePath.length > 4096 || filePath.includes('\0')
-    || !path.isAbsolute(filePath) || !filePath.toLowerCase().endsWith('.cindy')) return { type: 'invalid' };
+    || !path.isAbsolute(filePath) || !isCindyPackageFilePath(filePath)) return { type: 'invalid' };
   const owner = activeOwnerScopeKey();
   const assertCurrent = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('Application session changed');

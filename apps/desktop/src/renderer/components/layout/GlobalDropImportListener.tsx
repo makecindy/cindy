@@ -10,6 +10,7 @@ import {
   markGlobalDropIntercepted,
 } from '@/lib/globalDropIntercept';
 import { createLogger } from '@/lib/logger';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from '../../../shared/fileTypes';
 
@@ -36,6 +37,7 @@ export function GlobalDropImportListener({
   const openThemes = useCallback(() => navigate('/settings?tab=appearance'), [navigate]);
 
   useEffect(() => {
+    if (isSecondaryWindow()) return;
     const consumePending = async () => {
       const { filePath } = await window.electronAPI.ghosts.takePendingInstall();
       if (filePath) {
