@@ -342,6 +342,16 @@ export function registerWorktreeIpc(
     return { ...branches, remoteDefaultBranch, ...remote };
   });
 
+  ipcMain.handle('worktree:list-sparse-profiles', async (event, input: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return WorktreeManager.listWorktreeSparseProfiles(baseRepo);
+  });
+
   ipcMain.handle('worktree:removal-preview', (_e, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) return { hasWorktree: false, dirty: false };
     return WorktreeManager.getRemovalPreview(sessionId);

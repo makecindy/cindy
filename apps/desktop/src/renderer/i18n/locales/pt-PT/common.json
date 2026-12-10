@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins da conversa principal",
+    "companionDelegationPayloadTitle": "Plugins de tarefas delegadas",
+    "companionDelegationPayloadDescription": "Permita que os plugins selecionados leiam e otimizem os pedidos ao modelo nas tarefas delegadas por este amigo.",
     "companionPayloadDescription": "Ao utilizar uma ligação a um modelo compatível neste computador, permite que os plugins selecionados leiam e alterem o conteúdo dos pedidos ao modelo na conversa principal deste amigo.",
     "save": "Guardar",
     "promptUnsupported": "Este local de execução do Pi não suporta fragmentos de instruções de sistema.",
@@ -18149,7 +18151,16 @@
       "enterAnyway": "Entrar mesmo assim",
       "enteredExistingToast": "Worktree existente selecionado para {{branch}}",
       "enteredExistingDirtyToast": "Worktree existente selecionado para {{branch}} ({{count}} por confirmar)",
-      "returnedToMainToast": "De volta à pasta principal ({{branch}})"
+      "returnedToMainToast": "De volta à pasta principal ({{branch}})",
+      "sparseScopeLabel": "Âmbito do checkout",
+      "sparseScopeFastBadge": "Leve",
+      "sparseScopeFullLabel": "Área de trabalho completa",
+      "sparseScopeFullDesc": "Fazer checkout de todos os ficheiros e caches locais",
+      "sparsePathCount": "{{count}} pastas",
+      "sparseScopeLoadFailed": "Não foi possível ler os âmbitos de checkout deste repositório. Tente novamente ou continue com a área de trabalho completa.",
+      "sparseScopeRetry": "Tentar novamente",
+      "tooltipNewSparse": "Inicia num worktree leve ({{profile}})",
+      "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) apenas para esta tarefa; a predefinição mantém-se desativada"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",
@@ -27448,6 +27459,7 @@
       "invalidKey": "Chave de API inválida",
       "temporarilyUnavailable": "Temporariamente indisponível",
       "billingRecovery": "Saldo insuficiente. A distribuição é retomada após um teste de ligação bem-sucedido.",
+      "quotaResetOn": "Quota esgotada, reposição: {{time}}",
       "quotaResetTime": "Quota esgotada, será reposta às {{time}}",
       "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que pode usar",
@@ -27536,7 +27548,9 @@
         "paygNote": "Pagamento por utilização, sem quota de subscrição",
         "unreadable": "Não é possível ler a quota",
         "off": "Fora de uso",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Ainda nenhuma tarefa usou uma rota.",

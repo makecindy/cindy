@@ -3,33 +3,13 @@ import { lstat, realpath } from 'node:fs/promises';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { resolveGhostContentPath } from '../cindy-brain/ghostContentTree.js';
 
-const mime = new Map(Object.entries({
-  '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.wasm': 'application/wasm',
-  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
-  '.png': 'image/png', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.webp': 'image/webp',
-  '.svg': 'image/svg+xml', '.gif': 'image/gif', '.avif': 'image/avif', '.ico': 'image/x-icon',
-}));
+import { decodeAssetPath, pluginAssetType } from '@cindy/maker-shared/mcp-apps';
+
+export { decodeAssetPath, pluginAssetType };
+
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 export const assetPrefix = '/__cindy/assets/';
-
-export function decodeAssetPath(pathname: string): string | undefined {
-  if (pathname.length > 256 * 12) return;
-  const segments = pathname.split('/').map(segment => decodeURIComponent(segment));
-  for (const segment of segments) {
-    if (segment.length > 64 || !/^[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd} ._-]*$/u.test(segment) ||
-        /[. ]$|\p{Default_Ignorable_Code_Point}/u.test(segment)) return;
-    const name = segment.normalize('NFKC').toUpperCase();
-    if (/^(?:MAIN\.JS|GHOST\.JSON)$|^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/.test(name)) return;
-  }
-  const relative = segments.join('/');
-  return relative.length <= 256 ? relative : undefined;
-}
-
-export function pluginAssetType(relative: string): string | undefined {
-  return mime.get(path.extname(relative).toLowerCase());
-}
 
 export function pluginAssetSource(directory: string, root: string) {
   const installParent = path.dirname(directory);
