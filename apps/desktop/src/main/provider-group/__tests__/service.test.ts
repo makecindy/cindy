@@ -2613,6 +2613,63 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
     }
   });
 
+  it.each([false, true])('rechecks an ACP member paused during restart wait (autoSwitch=%s)', async autoSwitch => {
+    const h = harness();
+    let config = normalizeLocalProviderGroupConfig({
+      autoSwitch,
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }],
+    }, providerId)!;
+    const row = {
+      agentKind: 'acp' as const, model: 'test', providerId: remoteEngine,
+      agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native',
+    };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pick = vi.spyOn(h.deps.router, 'pick').mockResolvedValue({
+      kind: 'member', member: config.members[0]!, label: 'Local', resolved: [],
+    });
+    let wake: (() => void) | undefined;
+    let finishSleep: (() => void) | undefined;
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => config,
+      readPluginSessionRow: async () => row,
+      isPeerRestarting: deviceId => deviceId === 'mini',
+      onPeerRecovered: (_id, callback) => {
+        wake = callback;
+        return () => { wake = undefined; };
+      },
+      sleep: () => new Promise<void>(resolve => { finishSleep = resolve; }),
+    });
+
+    const pending = service.beforeSend('task').catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(wake).toBeTypeOf('function'));
+      config = {
+        ...config,
+        members: config.members.map(member => member.key === remoteKey ? { ...member, paused: true } : member),
+      };
+      wake!();
+      const result = await pending;
+      expect(h.probe).toHaveBeenCalledTimes(2);
+      if (autoSwitch) {
+        expect(result).toBeUndefined();
+        expect(h.deps.switchAgentLocation).toHaveBeenCalledExactlyOnceWith('task', {
+          agentKind: 'acp', model: 'test', providerId, agentDeviceId: null,
+        }, expect.objectContaining({ beforeSend: true }));
+        expect(h.bindings.get('task')?.memberKey).toBe('local');
+      } else {
+        expect(result).toBeInstanceOf(ProviderGroupMemberBlockedError);
+        expect(result).toMatchObject({ reason: 'paused' });
+        expect(pick).not.toHaveBeenCalled();
+        expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+        expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
+      }
+    } finally {
+      finishSleep?.();
+    }
+  });
+
   it.each(['back', 'gone'])('does not move an existing native ACP task after a restart (%s)', async outcome => {
     const h = harness();
     const cfg = normalizeLocalProviderGroupConfig({ members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }] }, providerId)!;
