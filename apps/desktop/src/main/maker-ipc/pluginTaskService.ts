@@ -583,10 +583,10 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     readDispatchAdmission,
     assertImTaskDispatch: (pluginId: string, taskId: string, admission: PluginImTaskAdmission) =>
       assertDispatch(pluginId, taskId, undefined, admission),
-    applyImLaneModel: async (pluginId: string, taskId: string, selected: PluginTaskRoute | 'plugin-default', assertCurrent: () => void | Promise<void>) => {
+    applyImLaneModel: async (pluginId: string, taskId: string, selected: PluginTaskRoute, assertCurrent: () => void | Promise<void>) => {
       await assertCurrent();
       deps.assertAuthorized(pluginId);
-      const route = await deps.resolveRoute(pluginId, selected === 'plugin-default' ? undefined : selected, undefined, 'switch');
+      const route = await deps.resolveRoute(pluginId, selected, undefined, 'switch');
       if (route.agentDeviceId || !deps.setModel) return fail('ROUTE_UNAVAILABLE', 'IM lanes require a local model route');
       const validate = async () => {
         await assertCurrent();

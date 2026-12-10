@@ -130,6 +130,7 @@ import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type Orca
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
+import { readPluginTaskMessages } from './pluginTaskMessagesCore.js';
 import {
   applyPluginTaskModelRoute,
   normalizeImProjectPermissionMode,
@@ -17667,7 +17668,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   const handlePluginTask = async (pluginId: string, request: PluginTaskRequest, explicitWriteAccess = false, assertCallerCurrent = () => {}): Promise<unknown> => {
     const service = pluginTaskServiceForCurrentOwner!();
-    const applyLaneModel = async (taskId: string, route: PluginTaskRoute | 'plugin-default', assertLaneCurrent: () => void) => {
+    const applyLaneModel = async (taskId: string, route: PluginTaskRoute, assertLaneCurrent: () => void) => {
       await service.applyImLaneModel(pluginId, taskId, route, () => { assertCallerCurrent(); assertLaneCurrent(); });
     };
     switch (request.kind) {
@@ -17678,7 +17679,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       case 'listLanes': return listPluginImLanes(pluginId, request);
       case 'archiveLane': return archivePluginImLane(pluginId, request);
       case 'resetLane': return resetPluginImLane(pluginId, request);
-      case 'setLaneModel': return setPluginImLaneModel(pluginId, request, applyLaneModel);
+      case 'setLaneModel': return setPluginImLaneModel(pluginId, request, applyLaneModel,
+        (taskId, assertLaneCurrent, clearOverride) => reconcileBotModelRoute.restorePluginImDefault(taskId, () => {
+          assertCallerCurrent();
+          assertLaneCurrent();
+        }, clearOverride));
       case 'createPage': return service.createPage(pluginId, request);
       case 'updatePage': return service.updatePage(pluginId, request);
       case 'requestWriteAccess': {
@@ -17970,37 +17975,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       case 'send': return service.send(pluginId, request);
       case 'readMessages': {
         const snapshot = getCurrentDbClientSnapshot();
-        const scoped = request.lane && await service.captureImAdmission(pluginId, request.lane, request.taskId);
-        const assertReadTask = () => scoped
-          ? service.readLaneTask(pluginId, request.taskId, scoped.admission)
-          : service.get(pluginId, request.taskId);
-        await assertReadTask();
-        if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
         if (!snapshot) throw new PluginTaskError('HOST_NOT_READY', 'Task storage is unavailable', true);
-        let cursor: { createdAt: number; id: string; rowid?: number } | null = null;
-        if (request.after) {
-          try {
-            cursor = JSON.parse(request.after);
-            if (!cursor || typeof cursor.id !== 'string' || !Number.isSafeInteger(cursor.createdAt)
-              || (cursor.rowid !== undefined && !Number.isSafeInteger(cursor.rowid))) throw new Error('Invalid cursor');
-          } catch { throw new PluginTaskError('INVALID_REQUEST', 'Invalid message cursor'); }
-        }
-        const progressRun = request.progressForRun
-          ? await service.getRun(pluginId, request.progressForRun, request.lane) : undefined;
-        if (scoped?.admission.target === 'canonical' && !progressRun)
-          throw new PluginTaskError('PERMISSION_DENIED', 'Canonical history requires a plugin run');
-        if (progressRun && progressRun.taskId !== request.taskId)
-          throw new PluginTaskError('TASK_NOT_FOUND', 'Run does not belong to this task');
-        await drainPersistQueue();
-        if (getCurrentDbClientSnapshot() !== snapshot) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-        const page = await getMessagesForHistory({ sessionIds: [request.taskId], workdir: null, fromMs: progressRun?.acceptedAt ?? null, toMs: null,
-          pluginProgressInputId: progressRun?.inputMessageId,
-          agentKind: null, roles: null, includeRewound: false, limit: request.limit ?? 50, cursor, order: 'asc' });
-        await assertReadTask();
-        if (getCurrentDbClientSnapshot() !== snapshot) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-        return { ...(progressRun ? { progressForRun: progressRun.runId } : {}),
-          items: page.items.map(({ id, clientId, role, content, createdAt }) => ({ id: clientId ?? id, role, content, createdAt })),
-          nextCursor: page.nextCursor ? JSON.stringify(page.nextCursor) : null };
+        return readPluginTaskMessages(pluginId, request, { service, drainPersistQueue, readHistory: getMessagesForHistory,
+          assertAccountCurrent: () => {
+            if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+          },
+        });
       }
       case 'getRun': return service.getRun(pluginId, request.runId, request.lane);
       case 'listRuns': return service.listRuns(pluginId, request.taskId, request.after, request.limit, request.lane);
@@ -20006,7 +19986,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         commit: pick.commit,
       };
     },
-    read: async (sessionId, purpose) => {
+    read: async (sessionId, purpose, options) => {
       const [row] = await getDbClient().drizzle.select({
         capabilitiesJson: botProfileVersions.capabilitiesJson,
         botId: botSessionLinks.botId,
@@ -20038,7 +20018,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         )).limit(1);
       if (!row || (purpose === 'apply' && isShadowedCompanionSession(row, isCompanionShadowed))) return null;
       const groupRoute = groupModelOverrideForLane(row);
-      const laneRoute = readPluginImLaneModelOverride(row.botId, sessionId, row.routeKey)
+      const laneRoute = (options?.ignorePluginImOverride ? null : readPluginImLaneModelOverride(row.botId, sessionId, row.routeKey))
         ?? (groupRoute ? groupBotModelRoute(groupRoute) : null);
       const selection = laneRoute
         ? { chain: [laneRoute], followsCindyDefault: false }

@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginTaskRoute } from '../../../../shared/pluginTasks.js';
+import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler.js';
+import { withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock.js';
 
 const m = vi.hoisted(() => ({
   dir: '',
@@ -64,7 +66,7 @@ vi.mock('../botImLaneRuntime.js', () => ({
 import {
   archivePluginImLane, assertPluginImBinding, bindPluginImConnection, configurePluginImLanes,
   ensurePluginImLane, findPluginImLane, listActivePluginImBindings, listPluginImLanes, listPluginImSettingsLanes, pluginImConnectionViews,
-  pluginImPairingCandidateViews, setPluginImPairingCandidates, unbindPluginImConnectionsForBot,
+  pluginImPairingCandidateViews, readPluginImLaneModelOverride, setPluginImPairingCandidates, unbindPluginImConnectionsForBot,
   reportPluginImStatus, resetPluginImLane, setPluginImLaneModel, unbindPluginImConnection,
 } from '../pluginImLaneRuntime.js';
 
@@ -94,6 +96,31 @@ afterEach(() => {
 });
 
 describe('bound IM plugin lanes', () => {
+  it('restores the companion route under the send lock before clearing the lane override', async () => {
+    await bindPluginImConnection(binding);
+    const lane = await ensurePluginImLane(pluginId, { ...group, routeOverride: { route: model } }, m.model);
+    const storageRoute = [...m.lanes.keys()][0]!.slice(botId.length + 1);
+    const readOverride = () => readPluginImLaneModelOverride(botId, lane.sessionId, storageRoute);
+    const companion = { harness: 'pi', providerId: 'companion-provider', model: 'companion-default', effort: 'low', fastMode: false } as const;
+    let current = { ...model, agentKind: 'pi' as const } as Parameters<Parameters<typeof createBotModelRouteReconciler>[0]['apply']>[1];
+    const apply = vi.fn<Parameters<typeof createBotModelRouteReconciler>[0]['apply']>(async (_id, route) => {
+      expect(readOverride()?.model).toBe(model.model);
+      current = route;
+    });
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => m.owner, withSessionLock: withSendToSessionLock,
+      read: async (_id, _purpose, options) => ({ chain: [(!options?.ignorePluginImOverride && readOverride()) || companion],
+        current, hasRuntimeOverride: true, localOnly: true }), apply });
+    const updated = await setPluginImLaneModel(pluginId, { ...group, kind: 'setLaneModel', expectedRevision: lane.revision,
+      route: 'plugin-default' }, m.model, reconcile.restorePluginImDefault);
+    expect(updated.revision).toBe(lane.revision + 1);
+    expect(updated.routeOverride).toBeUndefined();
+    expect(readOverride()).toBeNull();
+    expect(current).toMatchObject({ providerId: companion.providerId, model: companion.model });
+    expect(m.model).toHaveBeenCalledOnce();
+    await reconcile(lane.sessionId);
+    expect(apply).toHaveBeenCalledOnce();
+  });
+
   it('discovers only the caller’s active bindings, projects safe fields, and notifies affected instances', async () => {
     await bindPluginImConnection(binding);
     await bindPluginImConnection({ ...binding, pluginId: 'second' });
@@ -197,12 +224,14 @@ describe('bound IM plugin lanes', () => {
     await expect(archivePluginImLane(pluginId, { ...group, expectedRevision: one.revision }))
       .rejects.toMatchObject({ message: expect.stringContaining('STALE_REVISION') });
     const archived = await archivePluginImLane(pluginId, { ...group, expectedRevision: updated.revision });
+    expect(archived.revision).toBe(updated.revision);
+    await expect(findPluginImLane(pluginId, group)).resolves.toMatchObject({ revision: updated.revision });
     const id = pluginImConnectionViews(botId)[0].id;
     await expect(listPluginImSettingsLanes(id)).resolves.toEqual({ connectionId: id, lanes: [] });
     m.newActivity = true;
     await expect(listPluginImSettingsLanes(id)).resolves.toMatchObject({ lanes: [{ sessionId: one.sessionId }] });
     await expect(resetPluginImLane(pluginId, { ...group, expectedRevision: archived.revision }))
-      .resolves.toMatchObject({ sessionId: one.sessionId, revision: 4 });
+      .resolves.toMatchObject({ sessionId: one.sessionId, revision: 3 });
     expect(m.restart).toHaveBeenCalledOnce();
     await expect(listPluginImLanes(pluginId, { kind: 'listLanes', botId })).resolves
       .toMatchObject([{ sessionId: one.sessionId, routeKey: group.routeKey }]);

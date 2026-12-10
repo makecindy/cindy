@@ -31,8 +31,11 @@ import { clearPluginImPairingCandidates, pluginImCandidateViews, replacePluginIm
 
 export type { PluginImBinding } from './pluginImConnectionStoreCore.js';
 export type ApplyPluginImLaneModel = (
-  sessionId: string, route: PluginTaskRoute | 'plugin-default', assertCurrent: () => void,
+  sessionId: string, route: PluginTaskRoute, assertCurrent: () => void,
 ) => Promise<void>;
+export type RestorePluginImLaneModel = (
+  sessionId: string, assertCurrent: () => void, clearOverride: () => Promise<PluginImLaneView>,
+) => Promise<PluginImLaneView>;
 
 interface PluginDescriptor {
   name: string;
@@ -311,7 +314,7 @@ type ManageRequest = PluginImLaneRef & { expectedRevision: number };
 
 async function modifyLane(
   binding: PluginImBinding, lane: PluginImStoredLane, action: 'archive' | 'reset' | 'model',
-  guard: () => void, changeModel?: { route: PluginTaskRoute | 'plugin-default'; apply: ApplyPluginImLaneModel },
+  guard: () => void, changeModel?: { route: PluginTaskRoute | 'plugin-default'; apply: ApplyPluginImLaneModel; restore?: RestorePluginImLaneModel },
 ): Promise<PluginImLaneView> {
   if (lane.target === 'canonical') throwIpcError('PERMISSION_DENIED', 'IM_CANONICAL_CONTROL_UNAVAILABLE');
   guard();
@@ -325,24 +328,29 @@ async function modifyLane(
   } else if (action === 'reset') {
     await restartBotImLaneSession(lane.sessionId, guard);
     archived = undefined;
-  } else if (changeModel) {
+  } else if (changeModel && changeModel.route !== 'plugin-default') {
     await changeModel.apply(lane.sessionId, changeModel.route, guard);
   }
   const routeOverride = changeModel
     ? changeModel.route === 'plugin-default' ? undefined : changeModel.route
     : lane.routeOverride;
-  return updatePluginImBinding(binding, (current) => {
+  const persist = () => updatePluginImBinding(binding, (current) => {
     const index = current.lanes.findIndex((item) => item.sessionId === lane.sessionId);
     if (current.lanes[index]?.revision !== lane.revision) throwIpcError('PRECONDITION_FAILED', 'STALE_REVISION');
-    const updated = { ...lane, archived, routeOverride, revision: lane.revision + 1 };
+    const updated = { ...lane, archived, routeOverride, revision: lane.revision + Number(action !== 'archive') };
     current.lanes[index] = updated;
     return publicLane(updated);
   }, guard);
+  if (changeModel?.route === 'plugin-default') {
+    if (!changeModel.restore) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_MODEL_UNAVAILABLE');
+    return changeModel.restore(lane.sessionId, guard, persist);
+  }
+  return persist();
 }
 
 function pluginMutation(
   pluginId: string, request: ManageRequest, action: 'archive' | 'reset' | 'model',
-  changeModel?: { route: PluginTaskRoute | 'plugin-default'; apply: ApplyPluginImLaneModel },
+  changeModel?: Parameters<typeof modifyLane>[4],
 ): Promise<PluginImLaneView> {
   const binding = assertPluginImBinding(pluginId, request.botId);
   const guard = bindingGuard(binding);
@@ -359,9 +367,9 @@ function pluginMutation(
 
 export const archivePluginImLane = (pluginId: string, request: ManageRequest) => pluginMutation(pluginId, request, 'archive');
 export const resetPluginImLane = (pluginId: string, request: ManageRequest) => pluginMutation(pluginId, request, 'reset');
-export function setPluginImLaneModel(pluginId: string, request: PluginImLaneRequestOf<'setLaneModel'>, apply?: ApplyPluginImLaneModel) {
+export function setPluginImLaneModel(pluginId: string, request: PluginImLaneRequestOf<'setLaneModel'>, apply?: ApplyPluginImLaneModel, restore?: RestorePluginImLaneModel) {
   if (!apply) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_MODEL_UNAVAILABLE');
-  return pluginMutation(pluginId, request, 'model', { route: request.route, apply });
+  return pluginMutation(pluginId, request, 'model', { route: request.route, apply, restore });
 }
 
 function connectionForSettings(id: string): PluginImBinding {
