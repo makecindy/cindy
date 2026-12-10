@@ -252,7 +252,7 @@
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.0.0",
     "unified": "11.0.5",
-    "vite": "^6.4.3",
+    "vite": "^6.4.4",
     "vitest": "^3.2.4"
   }
 }
