@@ -5048,6 +5048,66 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it('switches a claimed queued IM input to the fallback model when the provider rejects it before dispatch', async () => {
+    vi.useFakeTimers();
+    const runtime = readImRuntimePorts();
+    runtime.claimQueuedInput = () => () => true;
+    const dispatch = vi.fn();
+    runtime.persistQueuedClaim = () => dispatch;
+    runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
+      check?.();
+      markerWritten?.(1);
+    };
+    const first = createSessionHarness(async () => ({ accepted: true }));
+    const fallback = createSessionHarness(async () => ({ accepted: true }));
+    let active = first.session;
+    const maker = { ...createMakerHarness(first.session), getSessionCloseReason: () => 'agent-switch' };
+    maker.getSession.mockImplementation(() => active);
+    maker.createSession.mockImplementation(async () => active);
+    mocks.getMaker.mockReturnValue(maker);
+    mocks.persistUserMessage.mockResolvedValue({ clientId: 'queued-row' });
+    first.send.mockImplementation(async (_message, options) => {
+      await options?.afterTurnReserved?.();
+      await options?.beforeProviderStart?.();
+      await options?.onAccepted?.();
+      options?.onDispatching?.();
+      return first.send.mock.calls.length > 1
+        ? { accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429 }
+        : { accepted: true };
+    });
+    const tryModelGroupOverloadFallback = vi.fn(async () => {
+      active = fallback.session;
+      emitMakerEvent({ type: 'session:closed', sessionId: first.session.id, session: first.session, reason: 'agent-switch' });
+      return { outcome: 'switched' as const, sourceSwitch: { from: 'Primary', to: 'Backup' } };
+    });
+    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      canSwitchAccount: vi.fn(async () => false),
+      canUseModelGroupOverloadFallback: vi.fn(async () => true),
+      tryModelGroupOverloadFallback,
+    });
+    const reject = vi.fn((_reason: string, _notice: string) => false);
+    try {
+      await runDefaultTurn(vi.fn(), { userMessageId: 'first', text: 'synthetic first' });
+      await runDefaultTurn(vi.fn(), { userMessageId: 'queued', text: 'synthetic queued', onEarlyReject: reject });
+      first.emit({ type: 'done', data: {} });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(first.send).toHaveBeenCalledTimes(2);
+      expect(tryModelGroupOverloadFallback).toHaveBeenCalledExactlyOnceWith(
+        first.session.id,
+        expect.objectContaining({ retryClientId: 'queued-row' }),
+      );
+      expect(fallback.send).toHaveBeenCalledTimes(1);
+      expect(reject).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      await getRunner().disposeAllSessions();
+      delete runtime.claimQueuedInput;
+      delete runtime.persistQueuedClaim;
+      delete runtime.prepareDirectTurn;
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['between turns', 'during preparation', 'runtime drain', 'session close', 'claimed close', 'persistence close', 'fallback close', 'refence'])('keeps the queued IM input through maintenance %s', async scenario => {
     const timing = scenario === 'refence' ? 'persistence close' : scenario;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

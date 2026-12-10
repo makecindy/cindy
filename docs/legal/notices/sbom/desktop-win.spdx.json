@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/3b5aae463667fdf07742eb77963d8ffb895c3dbf3e7bd7f4f1f19dabaf2acd11",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/f75df49eab6f9d437e3c783a8976dcd303431865ea13af6276a7e3f4108d48e7",
   "creationInfo": {
-    "created": "2026-12-10T18:57:21Z",
+    "created": "2026-12-10T19:35:53Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -18684,8 +18684,8 @@
     },
     {
       "name": "react-router",
-      "SPDXID": "SPDXRef-Package-7b28c672d1016067",
-      "versionInfo": "7.18.1",
+      "SPDXID": "SPDXRef-Package-d6034ec302194691",
+      "versionInfo": "7.18.7",
       "downloadLocation": "https://github.com/remix-run/react-router",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -18695,14 +18695,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/react-router@7.18.1"
+          "referenceLocator": "pkg:npm/react-router@7.18.7"
         }
       ]
     },
     {
       "name": "react-router-dom",
-      "SPDXID": "SPDXRef-Package-f129e9834d8d50ad",
-      "versionInfo": "7.18.1",
+      "SPDXID": "SPDXRef-Package-56406a24ba1b49b3",
+      "versionInfo": "7.18.7",
       "downloadLocation": "https://github.com/remix-run/react-router",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -18712,7 +18712,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/react-router-dom@7.18.1"
+          "referenceLocator": "pkg:npm/react-router-dom@7.18.7"
         }
       ]
     },
@@ -26884,12 +26884,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-7b28c672d1016067"
+      "relatedSpdxElement": "SPDXRef-Package-d6034ec302194691"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f129e9834d8d50ad"
+      "relatedSpdxElement": "SPDXRef-Package-56406a24ba1b49b3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
