@@ -47,6 +47,7 @@ function composeSend(outer: Partial<SessionSendOptions>, inner: Partial<SessionS
 
 export function createSharedGuestTurnRegistry() {
   const turns = new Map<string, GuestTurn>();
+  const endedTurns = new WeakMap<SharedGuestTurnSession, number>();
 
   function isActive(sessionId: string | undefined): boolean {
     if (!sessionId) return false;
@@ -75,6 +76,7 @@ export function createSharedGuestTurnRegistry() {
         unsubscribeStatus();
         unsubscribeStatus = () => {};
         if (turns.get(session.id) === entry) turns.delete(session.id);
+        if (currentGeneration(session) === generation) endedTurns.set(session, generation);
       },
     };
     turns.set(session.id, entry);
@@ -118,7 +120,17 @@ export function createSharedGuestTurnRegistry() {
     }
   }
 
-  return { isActive, mark, track };
+  function continuation(session: SharedGuestTurnSession, endedGeneration: number): (() => void) | undefined {
+    const active = turns.get(session.id);
+    const wasGuest = (active?.session === session && active.generation === endedGeneration)
+      || endedTurns.get(session) === endedGeneration;
+    if (!wasGuest) return undefined;
+    return () => {
+      mark(session);
+    };
+  }
+
+  return { isActive, mark, track, continuation };
 }
 
 const guestTurns = createSharedGuestTurnRegistry();
@@ -129,6 +141,10 @@ export function isSharedGuestTurnActive(sessionId: string | undefined): boolean 
 
 export function withSharedGuestTurn(session: SharedGuestTurnSession, send: SharedGuestTurnSend): SharedGuestTurnSend {
   return (outer) => guestTurns.track(session, (inner) => send(composeSend(outer, inner)));
+}
+
+export function continueSharedGuestTurn(session: SharedGuestTurnSession, endedGeneration: number) {
+  return guestTurns.continuation(session, endedGeneration);
 }
 
 export function markSharedGuestSteer(session: SharedGuestTurnSession): () => void {
