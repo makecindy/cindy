@@ -5083,7 +5083,14 @@
           "writeFailed": "Couldn’t save where this provider runs. Try again."
         },
         "sameAccountConnections": "Saved connections for this account",
-        "sameAccountConnectionsHint": "This account appears once. Choosing a connection only changes which settings you manage; existing sessions keep their connection."
+        "sameAccountConnectionsHint": "This account appears once. Choosing a connection only changes which settings you manage; existing sessions keep their connection.",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra monthly API credits",
+          "description": "Claim $10/month (Pro) or $40–$100/month (Ultra) in AI Studio for paid Gemini API keys; check remaining balance in Google Cloud Billing.",
+          "viewBilling": "View billing & balance",
+          "openAntigravity": "Open Antigravity",
+          "connectAntigravity": "Use Antigravity subscription"
+        }
       },
       "detect": {
         "groupLabel": "Detected on this device",
@@ -5192,7 +5199,48 @@
           "signInWithGoogle": "Sign in with Google",
           "addAnotherAccount": "Sign in to another Google account",
           "signingInHint": "Complete Google sign-in in the browser window that opens.",
-          "cliSetupHint": "Install the local Antigravity CLI below to continue to Google sign-in automatically."
+          "cliSetupHint": "Install the local Antigravity CLI below to continue to Google sign-in automatically.",
+          "planSubtitle": "Choose how to connect your Google AI Pro or Ultra subscription.",
+          "pathGroupLabel": "Google AI subscription connection method",
+          "recommendedBadge": "Recommended",
+          "perMonth": "/ mo",
+          "pathAntigravity": {
+            "title": "Antigravity plugin",
+            "desc": "Use your Google AI subscription weekly quota directly with multi-account pools.",
+            "point1": "Higher weekly quota · No 7-day reconnect",
+            "point2": "Includes web search and image generation"
+          },
+          "pathApiCredits": {
+            "title": "Monthly API credits",
+            "desc": "Claim Pro or Ultra monthly Google Cloud credits on a paid API key for all built-in engines.",
+            "point1": "Pro $10 · Ultra $40 / $100 per month",
+            "point2": "No CLI required · Works with all built-in engines"
+          },
+          "setupSteps": {
+            "plugin": "Install official plugin",
+            "cli": "Verify local CLI",
+            "signIn": "Sign in with Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Claim monthly Google Cloud credits in AI Studio",
+            "claimDesc": "Link a Cloud Billing account (Prepay starts at $5; monthly grants last 12 months and apply first).",
+            "keyTitle": "Create or copy a paid Gemini API key",
+            "keyDesc": "Use a key from the same project bound to that billing account.",
+            "connectTitle": "Paste your API key in Cindy",
+            "connectDesc": "Run Gemini 4 across Pi, Claude Code, and Codex with image generation and search."
+          },
+          "claimCreditsAction": "Claim monthly credits",
+          "continueApiKey": "Continue to enter API key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Have a Google AI Pro or Ultra plan?",
+          "planHintDesc": "Personal Pro plans include $10/month and Ultra plans include $40 or $100/month in Gemini API credits (valid 12 months each). Enter a paid API key to use across all built-in engines.",
+          "switchToAntigravity": "Use Antigravity plugin instead"
         }
       },
       "local": {
