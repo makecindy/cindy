@@ -567,13 +567,15 @@ describe('useSyncedComposerDraft', () => {
   it.each([
     'sender closes', 'editor closes', 'editor closes with newer peer draft',
     'editor closes with clock skew', 'editor types after peer draft', 'editor closes with attachment snapshot',
+    'editor closes with same-text attachment snapshot',
   ] as const)(
     'settles a queued edit after the pending clear (%s)', async (scenario) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'handoff-during-clear';
     const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
     let hostDraft: ReturnType<typeof draft> | null = draft('sent message', 1);
-    const attachmentSnapshot = scenario === 'editor closes with attachment snapshot';
+    const sameTextAttachment = scenario === 'editor closes with same-text attachment snapshot';
+    const attachmentSnapshot = sameTextAttachment || scenario === 'editor closes with attachment snapshot';
     const writes: Array<{ op: string; text?: string; baseRevision?: number }> = [];
     let resolveClear!: (value: unknown) => void;
     const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
@@ -591,7 +593,7 @@ describe('useSyncedComposerDraft', () => {
         return { applied: true, revision: hostDraft.revision, draft: hostDraft };
       };
       state.result = useSyncedComposerDraft({
-        deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+        deviceId, sessionKey, localDeviceId: 'mobile', connected: true, invoke: invoke as RemoteInvoke,
         getCurrentText: () => state.text, getCurrentAttachments: () => [],
         onApplyRemoteText: text => { state.text = text; },
         onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
@@ -621,8 +623,12 @@ describe('useSyncedComposerDraft', () => {
 
     const newerPeer = scenario === 'editor closes with newer peer draft' || scenario === 'editor closes with clock skew';
     if (attachmentSnapshot) {
-      hostDraft = draft('peer draft', 4);
-      act(() => emitPush(deviceId, { sessionKey, op: 'addAttachment', draft: hostDraft, revision: 4, updatedAt: 4000 }));
+      if (sameTextAttachment) {
+        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: draft('peer draft', 3), revision: 3, updatedAt: 3000, sourceDeviceId: 'mobile' }));
+      }
+      const snapshot = draft('peer draft', sameTextAttachment ? 5 : 4);
+      hostDraft = snapshot;
+      act(() => emitPush(deviceId, { sessionKey, op: 'addAttachment', draft: snapshot, revision: snapshot.revision, updatedAt: snapshot.updatedAt }));
     } else if (newerPeer) {
       pushPeer(Date.now() + (scenario === 'editor closes with clock skew' ? -10_000 : 1));
     }
@@ -3826,37 +3832,53 @@ describe('useSyncedComposerDraft', () => {
     expect(sentTexts).toEqual([{ text: 'typed before debounce', baseRevision: 1 }]);
   });
 
-  it.each(['applied online', 'already removed on reconnect'] as const)('records the clear time from removing the last synced attachment (%s)', async (mode) => {
+  it.each(['applied remove', 'already removed on reconnect', 'rejected add'] as const)('remembers an empty attachment receipt before reconnect (%s)', async (mode) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'last-attachment-removal-clear';
     const blobUrl = `cindy-media://blobs/${'9'.repeat(64)}.png`;
     const attachment = { id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 128, ext: '.png', category: 'image' as const, path: blobUrl, mediaUrl: blobUrl, addedAt: 1000 };
+    const localAttachment = { ...attachment, id: 'local-only' };
+    let attachments: RemoteSerializedAttachment[] = [attachment];
     let getCalls = 0;
-    const cleared = vi.fn();
-    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+    const cleared = vi.fn(() => { attachments = []; });
+    const operations: string[] = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
         getCalls += 1;
         return getCalls === 1
           ? { sessionKey, revision: 1, draft: { sessionKey, text: '', attachments: [attachment], revision: 1, updatedAt: 1000 } }
-          : { sessionKey, draft: null, revision: 3, clearedAt: 2000 };
+          : { sessionKey, draft: null, revision: mode === 'rejected add' ? 2 : 3, clearedAt: 2000 };
       }
-      return { applied: mode === 'applied online', draft: null, revision: 2, clearedAt: 2000 };
+      operations.push((args[0] as { op: string }).op);
+      return { applied: mode === 'applied remove', draft: null, revision: 2, clearedAt: 2000 };
     });
     const hook = mountHook({
       deviceId, sessionKey, connected: true,
       invoke: invoke as RemoteInvoke,
-      getCurrentText: () => '', getCurrentAttachments: () => [attachment],
+      getCurrentText: () => '', getCurrentAttachments: () => attachments,
       onApplyRemoteText: () => {}, onApplyRemoteAttachments: () => {}, onRemoteCleared: cleared,
     });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     if (mode === 'already removed on reconnect') hook.rerender({ connected: false });
-    await act(async () => { hook.current.syncRemovedAttachment(attachment.id); });
+    await act(async () => {
+      if (mode === 'rejected add') {
+        const path = buildAttachmentOssRef({
+          ossKey: 'uploads/only.png', mimeType: attachment.mimeType, originalName: attachment.name,
+          size: attachment.size, sha256: '9'.repeat(64),
+        });
+        hook.current.syncUploadedAttachment({ ...attachment, id: 'inflight-add', path, url: path });
+      } else hook.current.syncRemovedAttachment(attachment.id);
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(cleared).not.toHaveBeenCalled();
+    attachments = [localAttachment];
     hook.rerender({ connected: false });
     hook.rerender({ connected: true });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(operations).toEqual([mode === 'rejected add' ? 'addAttachment' : 'removeAttachment']);
     expect(getCalls).toBe(2);
     expect(cleared).not.toHaveBeenCalled();
+    expect(attachments).toEqual([localAttachment]);
   });
 
   it('ignores a stale attachment-removal clear time', async () => {
