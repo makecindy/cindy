@@ -97,6 +97,7 @@ type LocalComposerScopeNotice =
       sessionKey: string;
       initiator?: object;
       revision?: number;
+      forceTextFlush?: boolean;
     };
 
 const localComposerScopeListeners = new Set<(notice: LocalComposerScopeNotice) => void>();
@@ -273,7 +274,7 @@ export function useSyncedComposerDraft(
   const locallyClearedRef = useRef(false);
   const composerInstanceRef = useRef<object>({});
   const textFlushRef = useRef<'idle' | 'running' | 'waiting-for-writer'>('idle');
-  const resumePendingTextRef = useRef<(targetDeviceId: string, targetSessionKey: string, epoch: number) => void>(() => {});
+  const resumePendingTextRef = useRef<(targetDeviceId: string, targetSessionKey: string, epoch: number, forceFlush?: boolean) => void>(() => {});
 
   const mergeAttachmentsWithLocal = useCallback(
     (incoming: readonly ComposerDraftAttachment[]): RemoteSerializedAttachment[] => {
@@ -407,12 +408,23 @@ export function useSyncedComposerDraft(
     targetDeviceId: string,
     targetSessionKey: string,
     submitted: PendingDraftText,
-    res: ComposerDraftMutateResult,
+    res: ComposerDraftMutateResult | null,
   ) => {
     const key = localDraftScopeKey(targetDeviceId, targetSessionKey);
     const scope = localDraftScopes.get(key);
-    if (!scope || scope.submittedEdit !== submitted || scope.textEdit !== submitted) return false;
+    if (!scope || scope.submittedEdit !== submitted) return false;
     delete scope.submittedEdit;
+    if (scope.textEdit !== submitted || !res) {
+      releaseIdleDraftScope(key, scope);
+      notifyLocalComposerScope({
+        type: 'text-write-finished',
+        owner: authOwnerGeneration.getMobileAuthOwner(),
+        deviceId: targetDeviceId,
+        sessionKey: targetSessionKey,
+        forceTextFlush: true,
+      });
+      return true;
+    }
     delete scope.textEdit;
     const newerRemote = scope.latestRemote && scope.latestRemote.revision > res.revision
       ? scope.latestRemote
@@ -460,9 +472,10 @@ export function useSyncedComposerDraft(
       updatedAt: pending.updatedAt,
     }).then((res) => {
       if (scope.submittedText === pending.text) delete scope.submittedText;
-      if (res) settleSharedTextReceipt(targetDeviceId, targetSessionKey, pending, res);
+      settleSharedTextReceipt(targetDeviceId, targetSessionKey, pending, res);
     }).catch(() => {
       if (scope.submittedText === pending.text) delete scope.submittedText;
+      settleSharedTextReceipt(targetDeviceId, targetSessionKey, pending, null);
     });
   }, [getPendingText, invokeMutate, settleSharedTextReceipt]);
 
@@ -888,7 +901,7 @@ export function useSyncedComposerDraft(
     [applyRecord, canConfirmDraftText, flushPendingClearOnHost, getPendingClearFlight, getPendingText, invokeMutate, notifyLocalComposerScope, persistLocalSnapshot, settleSharedTextReceipt],
   );
 
-  resumePendingTextRef.current = (targetDeviceId, targetSessionKey, epoch) => {
+  resumePendingTextRef.current = (targetDeviceId, targetSessionKey, epoch, forceFlush = false) => {
     const nextPending = getPendingText(targetDeviceId, targetSessionKey);
     if (
       nextPending && !textTimerRef.current && optionsRef.current.connected &&
@@ -896,11 +909,12 @@ export function useSyncedComposerDraft(
       optionsRef.current.deviceId === targetDeviceId && optionsRef.current.sessionKey === targetSessionKey
     ) {
       const observed = deferredRemoteTextRef.current;
-      if (observed?.text === nextPending.text && observed.revision >= revisionRef.current &&
+      if (!forceFlush && observed?.text === nextPending.text && observed.revision >= revisionRef.current &&
         observed.revision > localClearRevisionRef.current && canConfirmDraftText(targetDeviceId, targetSessionKey, observed.text)) {
         applyRecord(targetDeviceId, targetSessionKey, observed, 'setText');
         return;
       }
+      if (forceFlush) deferredRemoteTextRef.current = null;
       void flushTextNow(targetDeviceId, targetSessionKey, epoch);
     }
   };
@@ -1027,9 +1041,10 @@ export function useSyncedComposerDraft(
       }
       if (notice.type === 'text-write-finished') {
         if (notice.revision !== undefined) revisionRef.current = Math.max(revisionRef.current, notice.revision);
-        if (textFlushRef.current === 'waiting-for-writer') {
-          textFlushRef.current = 'idle';
-          resumePendingTextRef.current(deviceId, sessionKey, epoch);
+        const waitingForWriter = textFlushRef.current === 'waiting-for-writer';
+        if (waitingForWriter) textFlushRef.current = 'idle';
+        if ((waitingForWriter || notice.forceTextFlush) && textFlushRef.current !== 'running') {
+          resumePendingTextRef.current(deviceId, sessionKey, epoch, notice.forceTextFlush === true);
         }
         return;
       }
