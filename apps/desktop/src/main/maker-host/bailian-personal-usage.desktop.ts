@@ -302,6 +302,10 @@ export function createBailianPersonalUsageAdapter(
       const binding = bindings.get(providerId);
       if (binding && isCurrent(providerId, binding)) return binding.session.read(owner, force);
       if (binding && !binding.retired) await retire(providerId, binding);
+      if (binding?.owner === owner) {
+        await binding.retirement;
+        if (owner === currentOwner() && bindings.get(providerId) === binding) return unavailable('unknown');
+      }
       return unavailable('no-credentials');
     },
     async connect(owner: string, providerId?: string): Promise<Result> {

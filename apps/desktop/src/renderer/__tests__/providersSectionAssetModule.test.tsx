@@ -385,6 +385,57 @@ it('updates only the personal connection named by the Bailian change event', asy
   expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.providerId)).toEqual(['personal-a']);
 });
 
+it('keeps Disconnect available after a locked Bailian profile loses its quota snapshot', async () => {
+  type CleanupResult = { status: 'unavailable'; error: 'unknown' | 'no-credentials' };
+  const listeners = new Set<(event: { providerId: string }) => void>();
+  let finishCleanup!: (result: CleanupResult) => void;
+  let pendingCleanup: Promise<CleanupResult> | undefined;
+  const setBailianQuotaConnection = vi.fn(() => {
+    pendingCleanup = new Promise<CleanupResult>(resolve => { finishCleanup = resolve; });
+    for (const listener of listeners) listener({ providerId: 'personal-bailian' });
+    return pendingCleanup;
+  });
+  const fetchProviderAccountUsage = vi.fn(async () => pendingCleanup ?? {
+    status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota',
+      usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+  });
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage,
+      setBailianQuotaConnection,
+      onBailianQuotaChanged: (listener: (event: { providerId: string }) => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+  render(<ProviderAccountUsageModule provider={{
+    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', authStrategy: 'api-key-header',
+    } },
+  } as ProviderView} />);
+  const disconnect = () => screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' });
+  await screen.findByTestId('quota-window');
+
+  fireEvent.click(disconnect());
+  await waitFor(() => expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2));
+  expect(screen.queryByTestId('quota-window')).toBeNull();
+  await act(async () => { finishCleanup({ status: 'unavailable', error: 'unknown' }); });
+  await screen.findByText('providerAccountUsage.bailian.error.unknown');
+  fireEvent.click(disconnect());
+  await waitFor(() => expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(3));
+  await act(async () => { finishCleanup({ status: 'unavailable', error: 'no-credentials' }); });
+
+  await screen.findByText('providerAccountUsage.bailian.error.no-credentials');
+  expect(screen.queryByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeNull();
+  expect(setBailianQuotaConnection.mock.calls).toEqual([
+    [{ providerId: 'personal-bailian', action: 'disconnect' }],
+    [{ providerId: 'personal-bailian', action: 'disconnect' }],
+  ]);
+});
+
 it('explains that Bailian must be connected without blaming the model API key', async () => {
   (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
     maker: {

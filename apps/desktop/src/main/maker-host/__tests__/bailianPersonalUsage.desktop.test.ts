@@ -145,17 +145,30 @@ describe('Desktop Bailian CLI authorization', () => {
   });
 
   it('retains a failed disconnect for cleanup retry without returning the old snapshot', async () => {
-    const adapter = createBailianPersonalUsageAdapter(() => 'a', 'token-plan', id => id);
+    let owner = 'a';
+    const adapter = createBailianPersonalUsageAdapter(() => owner, 'token-plan', id => id);
     await adapter.connect('a', 'one');
     mocks.remove.mockRejectedValueOnce(new Error('profile still locked'));
 
-    await expect(adapter.disconnect('a', 'one')).resolves.toMatchObject({ status: 'unavailable', error: 'unknown' });
-    await expect(adapter.read('a', false, 'one')).resolves.toMatchObject({
-      status: 'unavailable', error: 'no-credentials',
-    });
+    await expect(adapter.disconnect('a', 'one')).resolves.toEqual({ status: 'unavailable', error: 'unknown' });
+    await expect(adapter.read('a', false, 'one')).resolves.toEqual({ status: 'unavailable', error: 'unknown' });
+    await expect(adapter.read('a', true, 'two')).resolves.toEqual({ status: 'unavailable', error: 'no-credentials' });
+    owner = 'b';
+    await expect(adapter.read('b', false, 'one')).resolves.toEqual({ status: 'unavailable', error: 'no-credentials' });
+    owner = 'a';
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
 
-    await expect(adapter.disconnect('a', 'one')).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
+    let finishCleanup!: () => void;
+    mocks.remove.mockImplementationOnce(() => new Promise<void>(resolve => { finishCleanup = resolve; }));
+    const disconnecting = adapter.disconnect('a', 'one');
+    await vi.waitFor(() => expect(mocks.remove).toHaveBeenCalledTimes(2));
+    const reading = adapter.read('a', false, 'one');
+    finishCleanup();
+    await expect(disconnecting).resolves.toEqual({ status: 'unavailable', error: 'no-credentials' });
+    await expect(reading).resolves.toEqual({ status: 'unavailable', error: 'no-credentials' });
+    await expect(adapter.read('a', false, 'one')).resolves.toEqual({ status: 'unavailable', error: 'no-credentials' });
     expect(mocks.remove).toHaveBeenCalledTimes(2);
+    expect(mocks.run).toHaveBeenCalledTimes(2);
   });
 
   it('registers graceful shutdown cleanup with the central lifecycle', async () => {
