@@ -1,3 +1,4 @@
+import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { holdError, holdRefusal, releaseFailure, type ProfileHold } from '../agent/profile-hold.js';
@@ -115,6 +116,7 @@ type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { 
 let activeRuntimeProbe: ((id: string) => boolean) | null = null;
 
 interface PluginRuntimeOptions {
+  maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   isProfileHeld?(): boolean;
   assertWritable?(): void;
@@ -467,7 +469,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       else hostToolsInFlight.delete(id);
     });
   });
-  const node = createHostNodeRuntimeBroker(assets.nodeWorker!, { getGhost, ownerScope, startBlockedReason: id => profileHoldMessage() ?? retirement.admit(id),
+  const node = createHostNodeRuntimeBroker(assets.nodeWorker!, { getGhost, ownerScope, startBlockedReason: id =>
+    options.maintenance?.closed ? maintenanceRetryMessage : profileHoldMessage() ?? retirement.admit(id),
     hostToolRequest: requestHostTool, onStopped: disposeRuntimeHostServices,
     onStopSettledLate: () => { void reconcile().catch(error => log.warn('plugin reconcile after late stop failed', { error: String(error) })); },
     readSecret: secret.readGhostSecret, secretSaved: secret.ghostSecretSaved,
@@ -483,7 +486,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     networkRequest: async (id, request) => pluginPauseFailure() ?? (request.op === 'fetch'
       ? network.handleFetchRequest(id, request) : network.handleNetworkRequest(id, request)),
     sendToGhost: (id, payload) => { void sandbox.deliver(id, payload); }, log,
-  });
+  }, options.maintenance?.assertAccepting);
   const download = new PluginDownloadSlot({ getGhost, root: id => root('plugin-downloads', id), scope: () => owner,
     send: (id, event) => { void sandbox.deliver(id, event); }, download: createDownloader(), guardedFetch: hostOutbound.guardedOutboundFetch });
   const cleanupUninstalledData = createGhostUninstallDataCleanup({
@@ -672,7 +675,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   const runtime = new GhostRuntime({ adapter: sandbox.adapter, log,
     isInstallCurrent: isCurrent,
-    startBlockedReason: id => profileHoldMessage() ?? chromiumFailure?.message ?? retirement.admit(id),
+    startBlockedReason: id => {
+      if (options.maintenance?.closed) return maintenanceRetryMessage;
+      return profileHoldMessage() ?? chromiumFailure?.message ?? retirement.admit(id);
+    },
     onStateChanged: (id, state) => {
       if (state !== 'running' && state !== 'starting') disposeRuntimeHostServices(id);
       dispatcher?.onRuntimeState(id, state); publish('ghosts:runtime-changed', { states: runtime.listStates() });

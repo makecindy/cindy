@@ -602,7 +602,7 @@ export function createMessageHandler(
       }
       const key = `${event.contextId}:${event.senderId}:${threadScoped ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
-      const work = prev
+      const process = () => prev
         .catch(() => {
         })
         .then(() =>
@@ -619,6 +619,7 @@ export function createMessageHandler(
             log.error(`processOne threw: ${msg}`);
           }),
         );
+      const work = turnRunner.withInputAttempt ? turnRunner.withInputAttempt(process) : process();
       userLocks.set(key, work);
       const cleanup = () => { if (userLocks.get(key) === work) userLocks.delete(key); };
       void work.then(cleanup, cleanup);

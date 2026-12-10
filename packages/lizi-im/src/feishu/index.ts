@@ -46,7 +46,6 @@ export interface FeishuIMOptions {
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
-  shareBaseUrl?: () => string | null | undefined;
 }
 
 export class FeishuIM extends BaseIM implements ChannelIM {
@@ -79,7 +78,6 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
       redactRestErrors: options.redactRestErrors,
-      shareBaseUrl: options.shareBaseUrl,
     });
     if (!this.scope.secretKeyPrefix && this.scope.ipc) registerDefaultScope(this.scope);
     for (const name of Object.getOwnPropertyNames(FeishuIM.prototype)) {
@@ -923,14 +921,6 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   getService(): 'feishu' | 'lark' {
     return storage.readCredentials()?.service ?? 'feishu';
-  }
-
-  getShareBaseUrl(): string | null {
-    try {
-      return this.scope.shareBaseUrl?.() ?? null;
-    } catch {
-      return null;
-    }
   }
 }
 

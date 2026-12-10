@@ -2559,7 +2559,7 @@ export function createMakerHookSessionRunner(
     },
   } satisfies HookSessionRunner;
 
-  return {
+  const lockedRunner: HookSessionRunner = {
     ...runner,
     async run(req) {
       if (req.isNew) return runner.run(req);
@@ -2784,6 +2784,10 @@ export function createMakerHookSessionRunner(
       }
     },
   };
+  return { ...lockedRunner, run: req => {
+    const scope = readImRuntimePorts().withInputAttempt;
+    return scope ? scope(() => lockedRunner.run(req)) : lockedRunner.run(req);
+  } };
 }
 
 function beginContinuationWatch(

@@ -17536,6 +17536,7 @@
       "inputNotSupported": "This computer does not support sending this type of message to the session.",
       "taskClearedBeforeSend": "The session was cleared or is being cleared. The message is still saved on this device.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
+      "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
       "other": "This action did not finish. Try again in a moment.",
       "deleteConfirmTitle": "Delete this message?",
