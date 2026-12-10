@@ -25,6 +25,14 @@ import {
 } from '../index.js';
 
 describe('remote invoke policy boundaries', () => {
+  it('admits a worker focus click as an interactive write', () => {
+    const channel = 'maker:worker:switch-focus';
+    expect(resolveInvokePriority(channel)).toBe('interactive');
+    expect(isPeerResetRetryableReadChannel(channel)).toBe(false);
+    expect(isCompletedInvokeRetryableReadChannel(channel)).toBe(false);
+  });
+
+  // Group display hints cannot alter task/permission RPC priority or retry safety.
   it('demotes only explicit group display reads without changing live routing and mutation semantics', () => {
     for (const request of [
       { action: 'view', display: 'roster' }, { action: 'view', display: { memberKey: 'member', details: true } },

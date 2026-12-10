@@ -204,14 +204,9 @@ import { PluginSetupPrompt } from '@/components/new-chat/PluginSetupPrompt';
 import { PlanViewerCard } from '@/components/new-chat/PlanViewerCard';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
 import { InteractionPromptHost } from '@/components/interaction-portal';
-import { BrandLoadingMark } from '@/components/branding/BrandLoadingMark';
-import { useInitialPaint } from '@/hooks/useInitialPaint';
 import { useInViewport } from '@/hooks/useInViewport';
-import {
-  MessageStream,
-  RENDER_WINDOW_INITIAL_ITEMS,
-  type InlinePlanVisibility,
-} from '@/components/chat/MessageStream';
+import { SessionMessageStream } from './SessionMessageStream';
+import type { InlinePlanVisibility } from '@/components/chat/MessageStream';
 import {
   readSendFollowCancelGeneration,
   tryRequestFollowLatest,
@@ -807,7 +802,7 @@ export function createWritableDirRemovalQueue() {
 
 const EMPTY_STRING_ARRAY: string[] = [];
 
-type SessionMessageStreamProps = React.ComponentProps<typeof MessageStream> & {
+type SessionMessageStreamProps = React.ComponentProps<typeof SessionMessageStream> & {
   liveSessionId?: string;
   liveChatRealtime?: boolean;
   sideChatCreatedAt?: string;
@@ -849,7 +844,7 @@ function computeSideChatVisibleMessages(
   return visible;
 }
 
-function SessionMessageStream({
+function LiveSessionMessageStream({
   liveSessionId,
   liveChatRealtime = true,
   sideChatCreatedAt,
@@ -883,21 +878,7 @@ function SessionMessageStream({
     pendingQueueLength,
     restProps.activeVoiceCallId,
   ]);
-  const ready = useInitialPaint(() =>
-    !restProps.historyLoaded
-      ? !!restProps.hasMoreMessages
-      : liveTimelineMessages.length >= RENDER_WINDOW_INITIAL_ITEMS * 3,
-  );
-  if (ready) {
-    return (
-      <MessageStream
-        {...restProps}
-        messages={liveTimelineMessages}
-        taskUpdates={liveTaskUpdates}
-      />
-    );
-  }
-  return <div className="flex h-full items-center justify-center"><BrandLoadingMark /></div>;
+  return <SessionMessageStream {...restProps} messages={liveTimelineMessages} taskUpdates={liveTaskUpdates} />;
 }
 
 function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
@@ -6283,7 +6264,8 @@ function CCAgentSessionContent({
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
-    <SessionMessageStream
+    <LiveSessionMessageStream
+      workerPane={!!orcaMode && session?.orcaRole === 'worker'}
       liveSessionId={confirmedSessionId}
       liveChatRealtime={chatRealtime}
       sideChatCreatedAt={sideChatCreatedAt}

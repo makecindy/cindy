@@ -423,6 +423,7 @@ import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
 interface MessageStreamProps {
+  reuseWorkerHistory?: boolean;
   pendingMessages?: readonly ChatMessage[];
   renderPendingMessage?: (message: ChatMessage, pluginUi: PluginUiMessageCandidates) => ReactNode;
   header?: ReactNode;
@@ -2266,6 +2267,12 @@ export function buildCachedRenderItems(
   return projection;
 }
 
+// Keep the active worker plus two previous panes, and only settled projections. The complete dependency
+// list below guards mutable card versions, controller/owner changes and history pages.
+type WorkerHistoryProjections = Map<HistoryViewController<HistoryChatMessage>, ReturnType<typeof createStreamingMessageProjection>>;
+const workerHistoryByOwner = new WeakMap<ReturnType<typeof getDataOwnerGeneration>, WorkerHistoryProjections>();
+const noLiveHistory: readonly HistoryChatMessage[] = [];
+
 const isEphemeralHistoryRow = (row: ChatMessage) => row.isLocalSystemCard === true;
 
 export function buildMessageStreamRenderProjection({
@@ -2279,6 +2286,7 @@ export function buildMessageStreamRenderProjection({
   renderOptions,
   generatedFilesItemCache,
   historyProjection,
+  reuseWorkerHistory,
   buildRaw,
 }: {
   historyView: HistoryViewController<HistoryChatMessage> | null | undefined;
@@ -2290,6 +2298,8 @@ export function buildMessageStreamRenderProjection({
   ghostCardSnapshot?: Parameters<typeof buildRenderItems>[2];
   renderOptions?: Parameters<typeof buildRenderItems>[3];
   generatedFilesItemCache: Map<string, GeneratedFilesRenderItemRef>;
+  reuseWorkerHistory?: boolean;
+  /** Mounted-view cache for ready history, separate from the raw fallback. */
   historyProjection?: ReturnType<typeof createStreamingMessageProjection>;
   buildRaw: () => RenderProjection;
 }): RenderProjection {
@@ -2388,14 +2398,42 @@ export function buildMessageStreamRenderProjection({
           orderedOverlayTail, isEphemeralHistoryRow),
       };
     };
-    if (!historyProjection) return buildHistory();
+    const settledWorker = reuseWorkerHistory && !isSessionStreaming &&
+      !handoff?.pending.size && !handoff?.tail.size &&
+      !historyLiveMessages.some(row => row.isStreaming || row.isLocalSystemCard ||
+        (row.role === 'user' && (row.isPendingPersist || row.blockedByGhost || row.localSendPrecedingClientIds)));
+    let project = historyProjection;
+    if (settledWorker) {
+      const owner = getDataOwnerGeneration();
+      let recentWorkerHistory = workerHistoryByOwner.get(owner);
+      if (!recentWorkerHistory) {
+        recentWorkerHistory = new Map();
+        workerHistoryByOwner.set(owner, recentWorkerHistory);
+      }
+      project = recentWorkerHistory.get(historyView) ?? createStreamingMessageProjection();
+      recentWorkerHistory.delete(historyView);
+      recentWorkerHistory.set(historyView, project);
+      if (recentWorkerHistory.size > 3) {
+        const oldest = recentWorkerHistory.keys().next();
+        if (!oldest.done) recentWorkerHistory.delete(oldest.value);
+      }
+    }
+    if (!project) return buildHistory();
     const tail = historyLiveMessages.at(-1);
-    return historyProjection(
-      historyLiveMessages,
+    const previousTail = settledWorker ? historyLiveMessages.at(-2) : undefined;
+    return project(
+      settledWorker ? noLiveHistory : historyLiveMessages,
       [
         getDataOwnerGeneration(),
         historyView,
-        historySnapshot,
+        historySnapshot.items,
+        historySnapshot.expanded,
+        historySnapshot.details,
+        // A settled mirror can still advance the reading bookmark before the outline refreshes.
+        settledWorker ? tail?.id : undefined,
+        settledWorker ? tail?.clientId : undefined,
+        previousTail?.id,
+        previousTail?.clientId,
         isSessionStreaming,
         taskUpdates,
         ghostCardSnapshot,
@@ -2415,7 +2453,9 @@ export function buildMessageStreamRenderProjection({
         ...(handoff?.tail ?? []),
       ],
       buildHistory,
-      isSessionStreaming &&
+      // Already-grouped history can only replace a standalone unsealed tail.
+      // Bot ordering and completed-answer grouping remain content dependent.
+      settledWorker || isSessionStreaming &&
         !renderOptions?.botSessionId &&
         !!tail &&
         !isCompletedAssistantMessage(tail),
@@ -2833,6 +2873,7 @@ const NOOP_HISTORY_VIEW_SUBSCRIBE = () => () => undefined;
 const NOOP_HISTORY_VIEW_SNAPSHOT = () => null;
 
 export function MessageStream({
+  reuseWorkerHistory,
   header,
   footer,
   pendingMessages,
@@ -3128,7 +3169,7 @@ export function MessageStream({
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff, reuseWorkerHistory,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
@@ -3204,6 +3245,7 @@ export function MessageStream({
     sharedGuest,
     sessionId,
     streamProjection,
+    reuseWorkerHistory,
     historyProjection,
     generatedFilesItemCache,
     markdownImageTargetCache,
