@@ -1,5 +1,5 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
-import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { isHandoffSafetyRefusal } from '../maker-ipc/agentHandoff.js';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
@@ -29,7 +29,7 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
 }
 
 const replayReceiptKeys = new Set([
-  'delivery', 'autoReviewUserText', 'dispatchRoute', 'sourceDevice', 'uuid', 'sdkSessionId', 'voiceDictation', 'queuedBatchHeadClientId',
+  'delivery', 'autoReviewUserText', 'dispatchRoute', 'sourceDevice', 'uuid', 'sdkSessionId', 'piEntryId', 'voiceDictation', 'queuedBatchHeadClientId',
 ]);
 
 function hasMatchingReplayReceipt(row: { agentMeta: string | null; content: string }): boolean {
@@ -37,6 +37,7 @@ function hasMatchingReplayReceipt(row: { agentMeta: string | null; content: stri
   try {
     const meta = JSON.parse(row.agentMeta);
     if (!meta || !Object.keys(meta).every(key => replayReceiptKeys.has(key))
+      || ('piEntryId' in meta && (typeof meta.piEntryId !== 'string' || !meta.piEntryId))
       || (meta.delivery !== 'turn' && meta.delivery !== 'steer')
       || typeof meta.autoReviewUserText !== 'string' || !meta.autoReviewUserText.trim()) return false;
     if (meta.autoReviewUserText === row.content) return true;
@@ -169,8 +170,10 @@ async function readHistoryPage(
   const complete = !checkOverflow || limit === null || rows.length <= limit;
   const overflow = complete ? undefined : rows.pop();
   let orderedRows = rows.reverse();
-  if (!complete && role === 'replay' && orderedRows.length > 0
-    && !orderedRows.some(row => row.role === 'user' && hasMatchingReplayReceipt(row))) {
+  const truncatedReplay = !complete && role === 'replay' && orderedRows.length > 0;
+  const hasDirectInput = truncatedReplay && orderedRows.some(row => row.role === 'user' && hasMatchingReplayReceipt(row));
+  if (truncatedReplay && (!hasDirectInput || orderedRows.some(row =>
+    row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId)))) {
     const earliest = orderedRows[0]!;
     const beforePage = or(lt(messages.createdAt, earliest.createdAt),
       and(eq(messages.createdAt, earliest.createdAt), lt(messageRowid, earliest.rowid)));
@@ -189,7 +192,7 @@ async function readHistoryPage(
     const earlier = earlierDecisions.reverse();
     const batchSize = 32;
     let cursor: HistoryCursor = earliest;
-    let searchReceipts = !orderedRows.some(closesReplayReceiptHistory);
+    let searchReceipts = !hasDirectInput && !orderedRows.some(closesReplayReceiptHistory);
     while (searchReceipts) {
       const candidates = await db.select(selectColumns).from(messages)
         .where(and(scope, or(inArray(messages.role, ['error', 'plan_review']),

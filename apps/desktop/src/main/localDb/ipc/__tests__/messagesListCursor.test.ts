@@ -486,18 +486,42 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it('filters an invalid voice-call row before selecting the older direct owner receipt', async () => {
+  it.each([false, true])('restores a cross-page answered card with a delivery receipt (additional direct input: %s)', async withDirectInput => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const receipt = (id: string, text: string, at: number) => add.run(id, id, 'user', text, at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+      sqlite.transaction(() => {
+        receipt('old', 'Obsolete instruction.', 1);
+        add.run('card', 'card', 'ask_user', JSON.stringify({ status: 'answered', requestId: 'colors', question: 'Sort colors?', reply: 'Alphabetically.' }), 2, null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 3, null);
+        if (withDirectInput) receipt('new', 'Keep the labels.', 4);
+        receipt('question-reply:answered:colors:a', 'Delivery envelope.', 5);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(prepare.mock.calls).toHaveLength(3);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+      expect(handoff.match(/Alphabetically[.]/g)).toHaveLength(1);
+      expect(handoff.includes('Keep the labels.')).toBe(withDirectInput);
+      expect(handoff).not.toMatch(/Obsolete instruction|Delivery envelope/);
+    } finally { sqlite.close(); }
+  });
+
+  it('recovers a Pi-linked receipt across the page without accepting voice calls or unknown sources', async () => {
     const sqlite = createDb();
     try {
       const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
       sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
-      add.run('legal', 'legal', 's1', 1, 'user', 'Allowed instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Allowed instruction.' }));
+      add.run('legal', 'legal', 's1', 1, 'user', 'Allowed instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Allowed instruction.', piEntryId: 'pi-user-entry' }));
       add.run('voice', 'voice', 's1', 1, 'user', 'Voice instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Voice instruction.', voiceCall: true }));
       sqlite.transaction(() => {
         for (let index = 0; index < 32; index++) {
           const id = 'unrecognized-' + index;
           add.run(id, id, 's1', 1, 'user', 'Unverified instruction.', JSON.stringify({
-            delivery: 'turn', autoReviewUserText: 'Unverified instruction.', unknownSource: true,
+            delivery: 'turn', autoReviewUserText: 'Unverified instruction.', piEntryId: 'pi-unknown', unknownSource: true,
           }));
         }
         for (let index = 0; index < 2001; index++) add.run('tool-' + index, 'tool-' + index, 's1', 2, 'tool_result', '"ok"', null);
