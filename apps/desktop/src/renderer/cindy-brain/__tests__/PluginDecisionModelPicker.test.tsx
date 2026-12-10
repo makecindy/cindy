@@ -2,6 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
+import { unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
+import {
+  buildLocalDecisionProviders,
+  buildRemoteDecisionGroups,
+} from '../PluginDecisionModelPicker';
 import { PluginModelPickerHost } from '../PluginModelPickerHost';
 import type {
   PluginDecisionModelPickerPresentation,
@@ -293,4 +298,104 @@ it('resolves extraOption click and shows unavailable error when host rejects sel
       decisionChoice: { kind: 'extra', id: 'oneshot' },
     }),
   );
+});
+
+it('preserves opaque model IDs and discoveredSource so prefixed and unprefixed models stay distinct', () => {
+  const discoveredSource = { kind: 'magpie' as const, providerId: 'chatgpt', label: 'ChatGPT' };
+  const liveMagpie: ProviderView = {
+    id: 'magpie-custom',
+    name: 'Magpie',
+    source: 'user',
+    auth: { method: 'none' },
+    connected: true,
+    agents: ['codex'],
+    routing: { codex: { upstream: 'https://magpie.example', authStrategy: 'api-key-header' } },
+    models: {
+      codex: [
+        {
+          id: 'chatgpt/foo',
+          name: 'Foo (ChatGPT)',
+          opaqueModelId: true,
+          discoveredSource,
+          mode: 'chat',
+          efforts: [],
+          defaultEffort: null,
+          contextWindow: 0,
+        },
+        {
+          id: 'foo',
+          name: 'Foo',
+          opaqueModelId: true,
+          mode: 'chat',
+          efforts: [],
+          defaultEffort: null,
+          contextWindow: 0,
+        },
+      ],
+    },
+  };
+  const localBuilt = buildLocalDecisionProviders(
+    [
+      {
+        model: 'chatgpt/foo',
+        providerId: 'magpie-custom',
+        name: 'Foo (ChatGPT) · Magpie',
+        modelName: 'Foo (ChatGPT)',
+        groupName: 'Magpie',
+        source: 'own',
+        subscription: false,
+        agentKind: 'codex',
+      },
+      {
+        model: 'foo',
+        providerId: 'magpie-custom',
+        name: 'Foo · Magpie',
+        modelName: 'Foo',
+        groupName: 'Magpie',
+        source: 'own',
+        subscription: false,
+        agentKind: 'codex',
+      },
+    ],
+    [liveMagpie],
+  );
+  const localEntries = unifiedModelEntries({
+    providers: localBuilt,
+    agents: ['codex', 'claude-code', 'pi'],
+    isVisible: () => true,
+    includeHiddenProviders: true,
+    scope: 'draft',
+  });
+  expect(localEntries.map((entry) => entry.modelId)).toEqual(['chatgpt/foo', 'foo']);
+  expect(localEntries[0]?.capabilities.codex?.discoveredSource).toEqual(discoveredSource);
+
+  const remoteGroups = buildRemoteDecisionGroups([
+    {
+      model: 'chatgpt/foo',
+      providerId: 'magpie-remote',
+      name: 'Foo (ChatGPT) · Magpie',
+      modelName: 'Foo (ChatGPT)',
+      groupName: 'Magpie',
+      source: 'remote',
+      subscription: false,
+      agentKind: 'codex',
+      agentDeviceId: 'dev-mac',
+      deviceName: 'XDMacS',
+      shared: false,
+    },
+    {
+      model: 'foo',
+      providerId: 'magpie-remote',
+      name: 'Foo · Magpie',
+      modelName: 'Foo',
+      groupName: 'Magpie',
+      source: 'remote',
+      subscription: false,
+      agentKind: 'codex',
+      agentDeviceId: 'dev-mac',
+      deviceName: 'XDMacS',
+      shared: false,
+    },
+  ]);
+  expect(remoteGroups[0]?.entries.map((entry) => entry.modelId)).toEqual(['chatgpt/foo', 'foo']);
 });

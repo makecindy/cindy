@@ -493,10 +493,20 @@ describe('decision model picker bridge', () => {
   function decisionPage(approved = true) {
     let installation = 'owner-a:rev-1';
     let localModels = [localItem, cindyItem];
+    let liveRemoteModels: (typeof remoteItem)[] = [remoteItem];
     let resolveRemote!: (items: typeof remoteItem[]) => void;
-    const listRemoteDecisionModels = vi.fn(
-      () => new Promise<typeof remoteItem[]>((resolve) => { resolveRemote = resolve; }),
-    );
+    let firstRemoteCall = true;
+    const listRemoteDecisionModels = vi.fn((deviceId?: string) => {
+      if (firstRemoteCall && deviceId === undefined) {
+        firstRemoteCall = false;
+        return new Promise<typeof remoteItem[]>((resolve) => { resolveRemote = resolve; });
+      }
+      return Promise.resolve(
+        deviceId === undefined
+          ? liveRemoteModels
+          : liveRemoteModels.filter((item) => item.agentDeviceId === deviceId),
+      );
+    });
     const ghost = {
       enabled: true,
       manifest: {
@@ -546,7 +556,11 @@ describe('decision model picker bridge', () => {
       push,
       invoke,
       listRemoteDecisionModels,
-      finishRemote: (items: typeof remoteItem[]) => resolveRemote(items),
+      finishRemote: (items: typeof remoteItem[]) => {
+        liveRemoteModels = items;
+        resolveRemote(items);
+      },
+      setRemoteModels: (next: typeof remoteItem[]) => { liveRemoteModels = next; },
       setLocalModels: (next: typeof localModels) => { localModels = next; },
       changeOwner: () => { installation = 'owner-b:rev-1'; },
     };
@@ -669,5 +683,43 @@ describe('decision model picker bridge', () => {
     h.finishRemote([remoteItem]);
     expect(await pending).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
     expect(h.push).toHaveBeenLastCalledWith('ghosts:model-picker:dismissed', expect.anything());
+  });
+
+  it('rechecks remote decision models live before accepting and rejects revoked or owner-changed selections', async () => {
+    const h = decisionPage(true);
+    const pending = h.invoke({ kind: 'decisions', anchor, allowRemote: true });
+    const req = h.push.mock.calls[0][1];
+    h.finishRemote([remoteItem]);
+    await vi.waitFor(() => expect(h.push).toHaveBeenCalledTimes(2));
+
+    h.setRemoteModels([]);
+    expect(
+      await h.picker.resolve(9, req.requestId, null, {
+        decisionChoice: {
+          kind: 'model',
+          model: remoteItem.model,
+          providerId: remoteItem.providerId,
+          agentDeviceId: remoteItem.agentDeviceId,
+        },
+      }),
+    ).toEqual({ handled: true, accepted: false });
+    expect(h.listRemoteDecisionModels).toHaveBeenLastCalledWith(remoteItem.agentDeviceId);
+
+    let finishRecheck!: (items: typeof remoteItem[]) => void;
+    h.listRemoteDecisionModels.mockImplementationOnce(
+      () => new Promise<typeof remoteItem[]>((resolve) => { finishRecheck = resolve; }),
+    );
+    const recheckPromise = h.picker.resolve(9, req.requestId, null, {
+      decisionChoice: {
+        kind: 'model',
+        model: remoteItem.model,
+        providerId: remoteItem.providerId,
+        agentDeviceId: remoteItem.agentDeviceId,
+      },
+    });
+    h.changeOwner();
+    finishRecheck([remoteItem]);
+    expect(await recheckPromise).toEqual({ handled: true, accepted: false });
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
   });
 });

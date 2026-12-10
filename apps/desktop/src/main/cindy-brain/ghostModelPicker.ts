@@ -213,7 +213,7 @@ export class GhostModelPicker {
       target(ghostId: string, mobilePageId?: string): PluginModelPickerTarget | null;
       available(route: PluginModelPickerRoute): Promise<boolean>;
       listLocalDecisionModels?(): PluginDecisionModelPickerItem[];
-      listRemoteDecisionModels?(): Promise<PluginDecisionModelPickerItem[]>;
+      listRemoteDecisionModels?(agentDeviceId?: string): Promise<PluginDecisionModelPickerItem[]>;
       timeoutMs?: number;
       now?(): number;
     },
@@ -522,15 +522,41 @@ export class GhostModelPicker {
       if (choice.agentDeviceId && !pending.allowRemote) {
         return { handled: true, accepted: false };
       }
+      if (choice.agentDeviceId) {
+        const listed = findMatchingDecisionPickerItem(pending.models, choice);
+        if (!listed) return { handled: true, accepted: false };
+        let verified: PluginDecisionModelPickerItem | undefined = listed;
+        if (this.deps.listRemoteDecisionModels) {
+          let liveRemote: PluginDecisionModelPickerItem[] = [];
+          try {
+            liveRemote = await this.deps.listRemoteDecisionModels(choice.agentDeviceId);
+          } catch {
+            liveRemote = [];
+          }
+          if (this.pending !== pending) return { handled: false, accepted: false };
+          if (!pending.current()) {
+            pending.finish({
+              ok: false,
+              errorCode: 'PERMISSION_DENIED',
+              message: 'Plugin or account changed',
+            });
+            return { handled: true, accepted: false };
+          }
+          verified = findMatchingDecisionPickerItem(liveRemote, choice);
+        }
+        if (!verified) return { handled: true, accepted: false };
+        pending.finish({ ok: true, selection: toDecisionModelSelection(verified) });
+        return { handled: true, accepted: true };
+      }
       let pool: readonly PluginDecisionModelPickerItem[];
-      if (!choice.agentDeviceId && this.deps.listLocalDecisionModels) {
+      if (this.deps.listLocalDecisionModels) {
         try {
           pool = this.deps.listLocalDecisionModels();
         } catch {
           pool = [];
         }
       } else {
-        pool = pending.models;
+        pool = pending.models.filter((item) => !item.agentDeviceId);
       }
       const matched = findMatchingDecisionPickerItem(pool, choice);
       if (!matched) return { handled: true, accepted: false };

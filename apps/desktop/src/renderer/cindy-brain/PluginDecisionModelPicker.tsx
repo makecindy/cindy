@@ -57,7 +57,7 @@ function findLiveCatalogModel(
   return undefined;
 }
 
-function buildLocalDecisionProviders(
+export function buildLocalDecisionProviders(
   items: readonly PluginDecisionModelPickerItem[],
   liveProviders: readonly ProviderView[],
 ): ProviderView[] {
@@ -102,6 +102,8 @@ function buildLocalDecisionProviders(
       models.push({
         id: item.model,
         name: item.modelName,
+        opaqueModelId: true,
+        ...(liveModel?.discoveredSource ? { discoveredSource: liveModel.discoveredSource } : {}),
         ...(item.icon || liveModel?.icon ? { icon: item.icon ?? liveModel?.icon } : {}),
         ...(liveModel?.description ? { description: liveModel.description } : {}),
         ...(liveModel?.group ? { group: liveModel.group } : {}),
@@ -134,7 +136,7 @@ interface RemoteDecisionDeviceGroup {
   entries: ReturnType<typeof unifiedModelEntries>;
 }
 
-function buildRemoteDecisionGroups(
+export function buildRemoteDecisionGroups(
   items: readonly PluginDecisionModelPickerItem[],
 ): RemoteDecisionDeviceGroup[] {
   const byDevice = new Map<
@@ -174,6 +176,7 @@ function buildRemoteDecisionGroups(
       models.push({
         id: item.model,
         name: item.modelName,
+        opaqueModelId: true,
         ...(item.icon ? { icon: item.icon } : {}),
         contextWindow: 0,
         efforts: [],

@@ -52,9 +52,11 @@ export function listDecisionPickerLocalModels(): PluginDecisionModelPickerItem[]
   ];
 }
 
-export async function listDecisionPickerRemoteModels(): Promise<PluginDecisionModelPickerItem[]> {
+export async function listDecisionPickerRemoteModels(
+  onlyAgentDeviceId?: string,
+): Promise<PluginDecisionModelPickerItem[]> {
   try {
-    const models = await listRemoteDecisionModels();
+    const models = await listRemoteDecisionModels(onlyAgentDeviceId);
     return models.map((item): PluginDecisionModelPickerItem => {
       const parsed = splitDisplayLabel(item.name, item.device_name || item.provider_id);
       return {
