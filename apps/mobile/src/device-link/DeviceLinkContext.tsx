@@ -15,6 +15,7 @@ import { invokeSendEvidence } from './invokeSendEvidence';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase } from './recoveryDiagnostics';
 import { classifySyncErrorCode } from '@/debug/syncErrorCode';
+import { recordSyncFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 import { observedHostModelGroupDeviceIds } from '@/session/hostModelGroups';
 import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAcknowledgements } from './subscriptionAcknowledgements';
 import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
@@ -1738,7 +1739,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
     mobileDebugLog('debug', 'device-link', 'runtime identity', mobileRuntimeIdentity());
     const diagnostics = createRecoveryDiagnostics(
-      (event) => mobileDeviceLinkLogger.info('recovery phase', event),
+      (event) => {
+        mobileDeviceLinkLogger.info('recovery phase', event);
+        if (event.outcome === 'failed') recordSyncFailureDiagnostic(event);
+      },
       () => connectionEpochRef.current,
     );
     recoveryDiagnostics.set(client, diagnostics);

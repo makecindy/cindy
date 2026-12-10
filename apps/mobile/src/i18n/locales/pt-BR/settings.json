@@ -698,5 +698,40 @@
     "sectionTitle": "Comunidade",
     "officialGroupLabel": "Comunidade Cindy",
     "officialGroupHint": "Entre no grupo oficial no Cindy para compartilhar feedback e dicas com a equipe e outros usuários."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnóstico e feedback",
+    "toggle": "Enviar diagnósticos de falhas e erros",
+    "footer": "Desativado por padrão nas versões da loja e ativado por padrão nos builds TestFlight, Beta e Canary. Você pode desativar a qualquer momento. Só são enviados tipos de erro, códigos de erro e contagens anonimizados — nunca suas conversas, anexos ou os logs de depuração detalhados deste celular.",
+    "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+    "status": {
+      "idle": "Nenhum diagnóstico pendente",
+      "uploading": "Enviando…",
+      "pending": "{{n}} pendentes",
+      "lastUpload": "Último envio {{time}}",
+      "lastUploadCode": "Último envio {{time}} · #{{code}}",
+      "waitingNetwork": "Será reenviado quando voltar a ficar online"
+    },
+    "snapshot": "Enviar snapshot do status",
+    "upload": "Enviar diagnósticos",
+    "sending": "Enviando…",
+    "enabledFeedback": "Ativado. Falhas e erros enviarão diagnósticos automaticamente.",
+    "disabledFeedback": "Desativado. Os diagnósticos pendentes neste celular foram apagados.",
+    "saveFailed": "Não foi possível salvar a configuração. Ela pode voltar ao valor anterior após reiniciar.",
+    "result": {
+      "uploaded": "Enviado. Referência #{{code}}",
+      "uploadedCopied": "Enviado. Referência #{{code}} copiada",
+      "uploadedNoCode": "Enviado",
+      "queuedOffline": "Sem conexão. Será enviado quando você ficar online.",
+      "queuedRetry": "Ainda não enviado. Nova tentativa automática.",
+      "offline": "Sem conexão. Tente novamente quando estiver online.",
+      "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+      "consentRequired": "Aceite a Política de Privacidade antes de enviar diagnósticos.",
+      "consentUnknown": "Não foi possível confirmar seu consentimento de privacidade. Tente novamente em instantes.",
+      "authPending": "Ainda confirmando seu login. Tente novamente em instantes.",
+      "busy": "Já está enviando. Aguarde.",
+      "disabled": "Ative primeiro os diagnósticos de falhas e erros.",
+      "failed": "Falha no envio. Tente novamente mais tarde."
+    }
   }
 }
