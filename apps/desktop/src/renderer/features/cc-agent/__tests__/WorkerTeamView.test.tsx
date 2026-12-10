@@ -466,6 +466,23 @@ describe('team favorites', () => {
     expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
   });
 
+  it('keeps the final voice task in the unsaved setup when switching to a template', async () => {
+    setUpFavoriteStorage();
+    const { submit } = openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    fireEvent.click(screen.getByTestId('collab-task-voice'));
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    await act(async () => recognition.get('second')!.resolve('Check the patch and the release notes.'));
+
+    expect(screen.getByRole('button', { name: 'orca.teamView.start 2' })).not.toBeNull();
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.new' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
+    expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch and the release notes.']]);
+  });
+
   it.each([
     { branch: 'release', valid: true },
     { branch: 'gone', valid: false },

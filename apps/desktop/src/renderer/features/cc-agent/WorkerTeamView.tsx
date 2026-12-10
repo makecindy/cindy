@@ -301,16 +301,17 @@ export function WorkerTeamView({
     }));
   });
 
-  const applyTemplate = (id: string) => void afterVoiceSettles(() => {
+  const applyTemplate = (id: string) => void afterVoiceSettles((stopped) => {
     const template = WORKER_TEAM_TEMPLATES.find((item) => item.id === id);
-    if (!template || !fitsTeamSize(latestView.current.limits, template.roles.length)) return;
+    const latest = latestView.current;
+    if (!template || !fitsTeamSize(latest.limits, template.roles.length)) return;
     const members = template.roles.map((role) => {
       const member = createMember({ kind: 'worker', role, executionDeviceId: null });
       return { ...member, values: { ...member.values, initialTask: '' } };
     });
     setSelectedId(null);
     setTemplateId(template.id);
-    latestView.current.favorites.markTemplate(members);
+    latest.favorites.markTemplate(members, updateStoppedTask(latest.draft.members, stopped));
     onDraftChange((current) => ({ ...current, members, pinnedDevices: [] }));
   });
 

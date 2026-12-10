@@ -132,15 +132,17 @@ export function useWorkerTeamFavorites({
     };
   };
 
-  const keepScratchIssues = () => setIssues((previous) => new Map((scratch?.members ?? []).flatMap(({ id }) => {
-    const remaining = previous.get(id);
-    return remaining ? [[id, remaining] as const] : [];
-  })));
+  const keepScratch = (members: Members) => {
+    setScratch((previous) => previous?.editing ? { members, editing: false } : previous);
+    setIssues((previous) => new Map((scratch?.members ?? []).flatMap(({ id }) => {
+      const remaining = previous.get(id);
+      return remaining ? [[id, remaining] as const] : [];
+    })));
+  };
 
-  const markTemplate = (next: Members) => {
-    setScratch((previous) => previous ? { ...previous, editing: false } : previous);
+  const markTemplate = (next: Members, settledMembers: Members) => {
+    keepScratch(settledMembers);
     setSelection({ favoriteId: null, signature: teamSignature(next) });
-    keepScratchIssues();
   };
 
   const getIssues = ({ id, values, favoriteProjectIssues }: WorkerMemberDraft): FavoriteMemberField[] => [
@@ -172,12 +174,8 @@ export function useWorkerTeamFavorites({
         ...(fields.length ? { favoriteProjectIssues: fields.map((field) => ({ field, value: favoriteFieldValue(values, field) })) } : {}),
       }));
       if (!commit(next)) return;
-      setScratch((previous) => previous ? {
-        members: previous.editing ? settledMembers : previous.members,
-        editing: false,
-      } : previous);
+      keepScratch(settledMembers);
       setSelection({ favoriteId: favorite.id, signature: teamSignature(next) });
-      keepScratchIssues();
       setMarked((previous) => {
         const after = new Set(previous);
         if (restored.some(({ fields }) => fields.length)) after.add(favorite.id);
