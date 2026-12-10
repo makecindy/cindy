@@ -241,9 +241,6 @@ it.each(['empty', 'failed'] as const)('ends the initial wait when discovery is %
     if (outcome === 'failed') {
       cache.resolve([]);
       link.reject(new Error('state unavailable'));
-      await Promise.resolve();
-      await Promise.resolve();
-      directory.reject(new Error('directory unavailable'));
     } else {
       cache.resolve([]);
       link.resolve({ linkStatus: 'connecting' });
@@ -614,6 +611,11 @@ it.each(['connecting', 'unknown', 'late-subscribe', 'late-snapshot', 'circuit-su
     return;
   }
   if (initialStatus === 'unknown') {
+    expect(subscribe).not.toHaveBeenCalled();
+    await act(async () => {
+      listeners.Status({ status: 'online' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(subscribe).toHaveBeenCalledTimes(1);
     await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
     expect(state.refresh).toHaveBeenCalledTimes(1);
