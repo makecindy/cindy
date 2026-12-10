@@ -47,6 +47,7 @@ import {
 import { parseManagedWorktreePath } from './restorePlanCore';
 import {
   expectedConeSparseCheckoutLines,
+  foldGitPathCase,
   isPathCoveredByConeSparsePaths,
   resolveWorktreeSparseProfile,
   WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
@@ -219,9 +220,11 @@ function fail(code: HibernateFailureCode, reason: string, message: string): Hibe
   return { ok: false, code, reason, message };
 }
 
-async function readGitConfigValue(worktreePath: string, key: string, type?: 'bool'): Promise<string | null> {
+async function readGitConfigValue(cwd: string, key: string, type?: 'bool', fromGitDir = false): Promise<string | null> {
   try {
-    const { stdout } = await gitExec(['config', ...(type ? [`--type=${type}`] : []), '--get', key], worktreePath);
+    const { stdout } = await gitExec([
+      ...(fromGitDir ? ['--git-dir=.'] : []), 'config', ...(type ? [`--type=${type}`] : []), '--get', key,
+    ], cwd);
     return stdout.trim();
   } catch (error) {
     if (error instanceof GitExecError && error.exitCode === 1) return null;
@@ -358,6 +361,7 @@ async function verifySparseCheckoutRulesFile(
   rulesPath: string,
   sparseProfile: ResolvedWorktreeSparseProfile,
   fsOps: HibernateFsOps,
+  ignoreCase: boolean,
 ): Promise<HibernateFailureResult | null> {
   const rawText = await readSmallRegularFileUtf8(rulesPath, fsOps);
   if (rawText === null) {
@@ -375,8 +379,8 @@ async function verifySparseCheckoutRulesFile(
       "Worktree info/sparse-checkout does not use standard cone rules matching the declared sparse profile.",
     );
   }
-  const expected = expectedConeSparseCheckoutLines(sparseProfile.sparsePaths);
-  const actual = new Set(lines);
+  const expected = expectedConeSparseCheckoutLines(sparseProfile.sparsePaths, ignoreCase);
+  const actual = new Set(ignoreCase ? lines.map(foldGitPathCase) : lines);
   if (actual.size !== expected.size || [...actual].some((line) => !expected.has(line))) {
     return fail(
       "WORKTREE_UNSUPPORTED_STATE",
@@ -510,7 +514,8 @@ export async function assertNoUncapturedGitDirState(
           const isSparseRulesFile = Boolean(options?.sparseProfile) && lower === "info"
             && (caseInsensitivePlatform ? rel.toLowerCase() === "sparse-checkout" : rel === "sparse-checkout");
           if (isSparseRulesFile && options?.sparseProfile) {
-            const rulesFailure = await verifySparseCheckoutRulesFile(full, options.sparseProfile, fsOps);
+            const ignoreCase = await readGitConfigValue(gitDir, 'core.ignoreCase', 'bool', true) === 'true';
+            const rulesFailure = await verifySparseCheckoutRulesFile(full, options.sparseProfile, fsOps, ignoreCase);
             if (rulesFailure) return rulesFailure;
             continue;
           }

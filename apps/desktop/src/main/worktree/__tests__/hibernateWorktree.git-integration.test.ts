@@ -1202,7 +1202,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
   it('hibernates and losslessly restores a sparse-profile worktree preserving uncommitted edits, sparse scope, and sibling full worktree isolation', async () => {
     const repoDir = path.join(root, 'repo-sparse-hibernate');
     await fs.mkdir(path.join(repoDir, '.cindy'), { recursive: true });
-    await fs.mkdir(path.join(repoDir, 'docs'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'docs', 'sub'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'scripts', 'nested'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'assets', 'heavy'), { recursive: true });
     const profileConfigPath = path.join(repoDir, '.cindy', 'worktree-profiles.json');
@@ -1213,7 +1213,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
         'docs-only': {
           summary: 'Docs and scripts',
           sparse_mode: 'cone',
-          sparse_paths: ['DOCS', 'SCRIPTS/nested'],
+          sparse_paths: ['DOCS', 'docs/sub', 'SCRIPTS/nested'],
           lfs_exclude: ['assets/**'],
         },
       },
@@ -1221,6 +1221,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await fs.writeFile(profileConfigPath, JSON.stringify(profileConfig, null, 2));
     await fs.writeFile(path.join(repoDir, 'README.md'), '# Repo\n');
     await fs.writeFile(path.join(repoDir, 'docs', 'guide.md'), 'initial guide\n');
+    await fs.writeFile(path.join(repoDir, 'docs', 'sub', 'details.md'), 'nested guide\n');
     await fs.writeFile(path.join(repoDir, 'scripts', 'check.txt'), 'ok\n');
     await fs.writeFile(path.join(repoDir, 'scripts', 'nested', 'included.txt'), 'included\n');
     await fs.writeFile(path.join(repoDir, '.gitattributes'), 'assets/staged.txt text eol=crlf\n');
