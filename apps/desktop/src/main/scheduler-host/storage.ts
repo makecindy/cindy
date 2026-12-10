@@ -57,6 +57,7 @@ import {
   failureKindSql,
   failureRecoveredSql,
   latestUnresolvedFailureId,
+  mergedPrFollowEndedRunSql,
   publicSchedule,
   recentUnreadRunIds,
   unreadTerminalRunWhere,
@@ -1697,8 +1698,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           const batchIds = JSON.stringify([...new Set([...retained, ...skipped.map(row => row.id)])]);
           const batch = sql`
             WITH batch AS MATERIALIZED (
-              SELECT r.id, r.fired_at, CASE WHEN json_valid(r.pre_run_hook_result)
-                THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END AS healthy
+              SELECT r.id, r.fired_at, CASE WHEN (
+                (CASE WHEN json_valid(r.pre_run_hook_result)
+                  THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END)
+                OR ${mergedPrFollowEndedRunSql('r')}
+              ) THEN 1 ELSE 0 END AS healthy
               FROM json_each(${batchIds}) AS ids
               CROSS JOIN schedule_runs AS r ON r.id = ids.value
               WHERE r.schedule_id = ${scheduleId} AND r.status = 'skipped'

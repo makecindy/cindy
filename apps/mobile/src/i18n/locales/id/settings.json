@@ -191,7 +191,7 @@
     "checking": "Memeriksa…",
     "checkingAccessibility": "Memeriksa pembaruan",
     "testFlightCheckingAccessibility": "Memeriksa pembaruan konten",
-    "testFlightUpdateManaged": "Pasang build pengujian baru dari TestFlight.",
+    "testFlightUpdateManaged": "Pasang build pengujian baru dari TestFlight. Aktifkan Pembaruan Otomatis di TestFlight agar pembaruan berjalan senyap di latar belakang.",
     "testFlightNoContentUpdate": "Tidak ada pembaruan konten saat ini.",
     "testFlightContentUpdateUnavailable": "Build ini tidak bisa memeriksa pembaruan konten.",
     "googlePlayUpdateManaged": "Perbarui ke versi baru dari Google Play.",

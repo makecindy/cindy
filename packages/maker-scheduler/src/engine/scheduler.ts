@@ -1871,6 +1871,7 @@ export class Scheduler extends EventEmitter {
         deferRetryMs = result.deferRetryMs;
         deferReason = result.deferReason;
         skipped = result.skipped ?? false;
+        if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
         if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
       }
     } catch (err) {
