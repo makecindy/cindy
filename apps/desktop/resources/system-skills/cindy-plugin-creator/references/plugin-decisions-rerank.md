@@ -49,3 +49,29 @@ const ranked = await cindy.send({
 旧客户端的清单没有 `source`，其中都是 Cindy AI 的模型。
 
 `list_models` 请求 `api: 'decisions'` 时若额外传入 `includeRemote: true`，还会列出同账号其他在线电脑和已加入的分享供应商中支持远程决策的模型：每项带 `source: 'remote'`、`agentDeviceId`、`deviceName`、`shared`（是否来自他人分享）和 `subscription`。未传 `includeRemote: true` 时仅列本机与 Cindy AI 模型，以兼容不认识 `agentDeviceId` 的旧插件。调用 `remote` 模型须原样传 `model`、`providerId` 与 `agentDeviceId`，题型、字符数与故障语义同 `own` 模型，成功返回带 `agentDeviceId` 与 `source: 'remote'`，不使用 Cindy AI 额度。目标电脑须为支持远程决策的 Cindy 版本。
+
+### 桌面插件页面：复用宿主统一决策模型选择器
+
+已获准 `cindy.models` 中的 `decisions` 权限的桌面 settings、panel、mainView 与 taskView 页面，可直接调用 Host 注入的 `window.cindyUI.pickDecisionModel` 在按钮旁展开 Cindy 统一的决策模型选择器（复用供应商图标栏、搜索框、订阅账号与额度区分、Cindy AI 决策模型、以及 `allowRemote: true` 时的同账号远程电脑和分享供应商）：
+
+```js
+if (typeof window.cindyUI?.pickDecisionModel === 'function') {
+  const { x, y, width, height } = button.getBoundingClientRect();
+  const result = await window.cindyUI.pickDecisionModel({
+    anchor: { x, y, width, height },
+    allowRemote: true,
+    // initial: { model, providerId, agentDeviceId },
+    // extraOptions: [{ id: 'fallback', label: '其他方式', description: '说明', selected: false }],
+    // clearOption: { label: '恢复默认', selected: false },
+  });
+  if (result.ok && result.cleared) {
+    // 用户点击了 clearOption
+  } else if (result.ok && result.extraOptionId) {
+    // 用户选中了插件传入的某项 extraOptions
+  } else if (result.ok && result.selection) {
+    // 完整保存 selection.model / providerId / agentDeviceId / name / source / deviceName / shared
+  }
+}
+```
+
+`extraOptions` 最多传 8 项，每项 `id` 唯一（1–64 字符）、`label`（1–80 字符）、可选 `description`（最多 160 字符）与 `selected`；返回只含选中模型或 `extraOptionId`，不暴露密钥或内部目录。未获准 `decisions` 权限返回 `PERMISSION_DENIED`；页面滚动、缩放、导航或关闭会取消选择。旧版 Host、手机与远程控制页面没有 `window.cindyUI.pickDecisionModel`，插件应保留基于 `list_models` 的降级选择界面。

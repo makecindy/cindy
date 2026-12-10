@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Main conversation plugins",
+    "companionDelegationPayloadTitle": "Delegated session plugins",
+    "companionDelegationPayloadDescription": "Allow selected plugins to read and optimize model requests in sessions this Buddy delegates.",
     "companionPayloadDescription": "Allow selected plugins to read and edit model request content for this Buddy’s main conversation when using a supported model connection on this computer.",
     "save": "Save",
     "promptUnsupported": "This Pi execution location does not support system prompt fragments.",
@@ -10767,7 +10769,10 @@
       "modelPicker": {
         "useConfiguration": "Use this configuration",
         "title": "Choose a model for plugin “{{name}}”",
-        "unavailable": "This model configuration is unavailable. Choose again and confirm."
+        "unavailable": "This model configuration is unavailable. Choose again and confirm.",
+        "otherOptions": "Other options",
+        "loadingRemote": "Loading remote & shared providers…",
+        "remoteSearchResults": "Remote & shared providers"
       },
       "workspace": {
         "dialogTitle": "Choose a project folder",
@@ -17979,7 +17984,16 @@
       "enterAnyway": "Enter anyway",
       "enteredExistingToast": "Selected existing worktree for {{branch}}",
       "enteredExistingDirtyToast": "Selected existing worktree for {{branch}} ({{count}} uncommitted)",
-      "returnedToMainToast": "Returned to main folder ({{branch}})"
+      "returnedToMainToast": "Returned to main folder ({{branch}})",
+      "sparseScopeLabel": "Checkout scope",
+      "sparseScopeFastBadge": "Lightweight",
+      "sparseScopeFullLabel": "Full workspace",
+      "sparseScopeFullDesc": "Check out all files and local caches",
+      "sparsePathCount": "{{count}} dirs",
+      "sparseScopeLoadFailed": "Couldn’t read checkout scopes for this repository. Retry, or continue with a full workspace.",
+      "sparseScopeRetry": "Retry",
+      "tooltipNewSparse": "Starts in a lightweight worktree ({{profile}})",
+      "tooltipOneOffSparse": "Creates a lightweight worktree ({{profile}}) for this session only; project default stays off"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Clean up idle worktrees & branches",
@@ -19715,6 +19729,8 @@
       "retryIn": "Retrying automatically in {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "Accounts for this model are cooling down. Retry when the cooldown ends.",
+      "poolVerification": "Open model provider settings on the computer running the session and complete account verification, then retry.",
       "unreachable": "The Codex account service is temporarily unreachable.",
       "rechecking": "The Codex account service is temporarily unreachable. Retrying at {{resetAt}}.",
       "poolModelLimited": "Subscription usage for this model has reached its limit. You can switch models now.",

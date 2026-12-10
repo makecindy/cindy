@@ -1,4 +1,5 @@
 import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { PLUGIN_RETIREMENT_TIMEOUT_MS } from './cindy-brain/pluginRetirement.js';
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
 import { deliverPluginRead, isAccountScopedPluginRead } from './plugin-usage/historyDelivery.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
@@ -2956,15 +2957,15 @@ async function ensureLifecycleDbClient(userId: string) {
 
 const AUTH_BOUNDARY_WAIT_TIMEOUT_MS = 10_000;
 
-async function withAuthBoundaryTimeout<T>(label: string, task: () => Promise<T>): Promise<T> {
+async function withAuthBoundaryTimeout<T>(label: string, task: () => Promise<T>, timeoutMs = AUTH_BOUNDARY_WAIT_TIMEOUT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     return await Promise.race([
       task(),
       new Promise<T>((_resolve, reject) => {
         timer = setTimeout(() => {
-          reject(new Error(`${label} timed out after ${AUTH_BOUNDARY_WAIT_TIMEOUT_MS}ms`));
-        }, AUTH_BOUNDARY_WAIT_TIMEOUT_MS);
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
         timer.unref?.();
       }),
     ]);
@@ -2985,7 +2986,8 @@ async function teardownGhostProjectionBoundary(reason: string): Promise<void> {
   };
 
   await run('interruptGhostCallsForAccountBoundary', () =>
-    withAuthBoundaryTimeout('interrupt Ghost calls', interruptGhostCallsForAccountBoundary),
+    withAuthBoundaryTimeout('interrupt Ghost calls', interruptGhostCallsForAccountBoundary,
+      PLUGIN_RETIREMENT_TIMEOUT_MS + AUTH_BOUNDARY_WAIT_TIMEOUT_MS),
   );
   await run('waitForGhostMutations', () =>
     withAuthBoundaryTimeout('wait for Ghost mutations', waitForGhostMutations),
@@ -4165,9 +4167,13 @@ ipcMain.handle('app-locale:set-classical-style', (_event, style: unknown): { ok:
 ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } => {
   const previousLocale = currentApplicationMenuLocale;
   const previousResolvedLocale = getResolvedMainLocale();
-  currentApplicationMenuLocale = resolveApplicationMenuLocale(
+  const nextLocale = resolveApplicationMenuLocale(
     typeof locale === 'string' ? locale : null,
   );
+  if (previousLocale === nextLocale && previousResolvedLocale === nextLocale) {
+    return { ok: true };
+  }
+  currentApplicationMenuLocale = nextLocale;
   setSelectionContextMenuLocale(currentApplicationMenuLocale);
   setMainLocale(currentApplicationMenuLocale);
   setRegionScreenshotLocale(currentApplicationMenuLocale);

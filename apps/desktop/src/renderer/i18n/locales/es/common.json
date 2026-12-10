@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Complementos de la conversación principal",
+    "companionDelegationPayloadTitle": "Complementos de tareas delegadas",
+    "companionDelegationPayloadDescription": "Permite que los complementos seleccionados lean y optimicen las solicitudes al modelo de las tareas que delegue este amigo.",
     "companionPayloadDescription": "Al usar una conexión de modelo compatible en este equipo, permite que los complementos seleccionados lean y modifiquen el contenido de las solicitudes al modelo de la conversación principal de este amigo.",
     "save": "Guardar",
     "promptUnsupported": "Esta ubicación de ejecución de Pi no admite fragmentos de instrucciones del sistema.",
@@ -10869,7 +10871,10 @@
       "modelPicker": {
         "useConfiguration": "Usar esta configuración",
         "title": "Elige un modelo para el complemento “{{name}}”",
-        "unavailable": "Esta configuración de modelo no está disponible. Vuelve a elegir y confirma."
+        "unavailable": "Esta configuración de modelo no está disponible. Vuelve a elegir y confirma.",
+        "otherOptions": "Otras opciones",
+        "loadingRemote": "Cargando proveedores remotos y compartidos…",
+        "remoteSearchResults": "Proveedores remotos y compartidos"
       },
       "workspace": {
         "dialogTitle": "Elige una carpeta de proyecto",
@@ -18150,7 +18155,16 @@
       "enterAnyway": "Entrar de todos modos",
       "enteredExistingToast": "worktree existente seleccionado para {{branch}}",
       "enteredExistingDirtyToast": "worktree existente seleccionado para {{branch}} ({{count}} sin confirmar)",
-      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})"
+      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})",
+      "sparseScopeLabel": "Alcance del checkout",
+      "sparseScopeFastBadge": "Ligero",
+      "sparseScopeFullLabel": "Espacio de trabajo completo",
+      "sparseScopeFullDesc": "Descargar todos los archivos y cachés locales",
+      "sparsePathCount": "{{count}} directorios",
+      "sparseScopeLoadFailed": "No se pudieron leer los ámbitos de checkout de este repositorio. Reintenta o continúa con el espacio de trabajo completo.",
+      "sparseScopeRetry": "Reintentar",
+      "tooltipNewSparse": "Inicia en un worktree ligero ({{profile}})",
+      "tooltipOneOffSparse": "Crea un worktree ligero ({{profile}}) solo para esta tarea; el valor del proyecto no cambia"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpiar worktrees y ramas inactivos",
@@ -19929,6 +19943,8 @@
       "retryIn": "Reintento automático en {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "Las cuentas de este modelo están en período de espera. Vuelve a intentarlo cuando termine.",
+      "poolVerification": "Abre los ajustes del proveedor de modelos en el equipo que ejecuta la tarea, completa la verificación de la cuenta y vuelve a intentarlo.",
       "unreachable": "El servicio de cuentas de Codex no responde.",
       "rechecking": "El servicio de cuentas de Codex no responde. Se reintentará a las {{resetAt}}.",
       "poolModelLimited": "Se ha alcanzado el límite de uso de la suscripción para este modelo. Puedes cambiar de modelo.",

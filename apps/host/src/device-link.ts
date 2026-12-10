@@ -782,6 +782,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return { ...result, ...remote };
   });
+  registry.register('worktree:list-sparse-profiles', async ([raw]) => {
+    assertCurrent();
+    const body = requireObject(raw);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    const result = await worktrees.listSparseProfiles(baseRepo);
+    assertCurrent();
+    return result;
+  });
   registry.register('worktree:suggest-name', async ([raw]) => {
     assertCurrent();
     const body = requireObject(raw);
@@ -808,6 +816,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       sourceBranch: requireString(body.sourceBranch, 'sourceBranch'),
       ...(body.recoveryKey !== undefined ? { recoveryKey: requireString(body.recoveryKey, 'recoveryKey') } : {}),
       ...(body.ephemeral !== undefined ? { ephemeral: body.ephemeral === true } : {}),
+      ...(body.sparseProfile !== undefined ? { sparseProfile: requireString(body.sparseProfile, 'sparseProfile') } : {}),
     };
     const context = getDeviceLinkInvokeContext();
     const result = await worktrees.createWorktree(request, {
