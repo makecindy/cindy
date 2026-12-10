@@ -439,7 +439,7 @@ export const DEFAULT_AGENT_ISLAND_STRINGS: AgentIslandStrings = {
   done: 'Done',
   running: 'Running',
   networkReconnecting: 'Connection interrupted — reconnecting ({{attempt}}/{{maxAttempts}})…',
-  updatingTasks: 'Updating tasks',
+  updatingTasks: 'Updating to-do list',
   awaitingPermission: 'Awaiting permission',
   awaitingQuestion: 'Awaiting your reply',
   awaitingPlan: 'Awaiting plan review',

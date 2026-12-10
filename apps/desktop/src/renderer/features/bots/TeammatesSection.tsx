@@ -695,8 +695,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
     ...[...nestedTasksByGroup.values()].flatMap((summary) =>
-      summary.sidebarTasks
-        .filter(({ session }) => !session.pinnedAt)
+      [...summary.allTasks, ...summary.sidebarTasks]
+        .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
   ])].sort());

@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { GhostCardActionDispatcher } from '../cardActionDispatch.js';
@@ -47,10 +48,15 @@ function harness() {
   const preview = new GhostPreviewGate({ ghostCanRead,
     getBlobInfo: async () => ({ mimeType: 'image/png', ext: '.png' }),
     blobUrl: (hash, ext) => 'cindy-media://blobs/' + hash + ext });
-  const api = load({ availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
+  const gate = new PluginRetirement({ identity: id => {
+    const ghost = ghosts.find(item => installedGhostStoragePart(item) === id);
+    return ghost?.enabled && ghost.approval.state === 'approved' ? { owner: 'owner', revision: ghost.approval.revision } : null;
+  }, scopeOwner: () => 'owner', invalidate() {}, revoke: async () => {} });
+  const api = load({ pluginRetirement: gate, availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
     requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
+      runExclusiveMutation: async (run: (mutation: { setEnabled: typeof setEnabled }) => Promise<unknown>) => run({ setEnabled }),
       setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
       findInstalledInstance: (key: string) => ghosts.find((ghost) => installedGhostStoragePart(ghost) === key) }),
     beginGhostMutation: () => vi.fn(), captureGhostMutationOwner: vi.fn(),
@@ -76,11 +82,30 @@ function harness() {
     ghostInstallApprovalToken, log: { info: vi.fn(), warn: vi.fn() },
     getGhostPreviewGate: () => preview, prepareMailAttachmentUpload, isPluginModelRouteAvailableNow: async () => false,
   });
-  return { ...api, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
+  return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
     reportOperation, recordAcceptedPluginUsage, setStoredId: (id: string) => { storedId = id; } };
 }
 
 describe('production plugin instance boundaries', () => {
+  it.each([false, true])('keeps disable admission closed through persistence (rejected: %s)', async rejected => {
+    const f = harness(), id = installedGhostStoragePart(f.organization);
+    const old = f.gate.begin(id); old.release();
+    const persist = f.setEnabled.getMockImplementation()!;
+    f.setEnabled.mockImplementation(async (...args) => {
+      await Promise.resolve();
+      expect(f.gate.admit(id)).not.toBeNull();
+      expect(() => f.gate.begin(id)).toThrow(PluginLifecycleInvalidated);
+      expect(f.gate.admit(installedGhostStoragePart(f.root))).toBeNull();
+      if (rejected) throw new Error('persistence failed');
+      return persist(...args);
+    });
+    const disabling = f.setGhostEnabledForUser('helper', false);
+    if (rejected) await expect(disabling).rejects.toThrow('persistence failed');
+    else await disabling;
+    expect(old.generationCurrent()).toBe(false);
+    expect(f.gate.admit(id) === null).toBe(rejected);
+  });
+
   it('rejects a confirmed close after source replacement before stopping any runtime', async () => {
     const fixture = harness();
     const confirmedApproval = ghostInstallApprovalToken(fixture.organization.approval);

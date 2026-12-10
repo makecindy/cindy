@@ -54,16 +54,19 @@ import {
   guardDrizzleWriteSession,
   noteScheduleMutationAccepted,
   noteScheduledRunPersisted,
+  runOutsideScheduleCallContext,
   runWithScheduleWriteGuard,
   createScheduleBackgroundInterval,
   throwIfScheduleCallAborted,
   waitForSchedulerReady,
 } from './scheduler-call-context.js';
+import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getHostNewTaskDraftSelection } from './remote-draft-preferences.js';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.js';
 import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
+import type { HostWorkingDirectoryRecoveryPorts } from './working-directory.js';
 
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 
@@ -75,6 +78,8 @@ type TaskPorts = Pick<SchedulerRunnerRuntime,
 
 export interface HostSchedulerPorts extends TaskPorts {
   profileHold(): ProfileHold | null;
+  profileHoldGeneration?(): number;
+  workingDirectory: HostWorkingDirectoryRecoveryPorts;
   agentLocation?: ReturnType<typeof createHostScheduleAgentLocation>;
   listProviders(): Promise<ProviderView[]>;
   agents(): readonly AgentKind[];
@@ -97,6 +102,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   getManagedWorktreeReadinessForSession: Parameters<typeof createScheduledTargetRestorer>[0]['getManagedWorktreeReadinessForSession'];
+  ensureAttachedWorktreeReadyForSession: Parameters<typeof createScheduledTargetRestorer>[0]['ensureAttachedWorktreeReadyForSession'];
   teammateProjects?: {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
@@ -157,11 +163,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     createImText(i18n.t, i18n.tCount),
     () => i18n.getResolvedMainLocale(),
   );
-  const restoreScheduledTarget = createScheduledTargetRestorer({
-    getSessionRowSnapshotStrict,
-    restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
-    getManagedWorktreeReadinessForSession: ports.getManagedWorktreeReadinessForSession,
-  });
   const assertActive = () => {
     if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
     const held = ports.profileHold();
@@ -271,6 +272,37 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         assertOwner();
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
       };
+      const guardRecoveryWrite = (
+        run: (assertWritable: () => void) => Promise<boolean>,
+      ): Promise<boolean> => {
+        const initialHoldGen = ports.profileHoldGeneration?.();
+        const assertRecoveryWritable = () => {
+          assertFireWritable();
+          if (initialHoldGen !== undefined && ports.profileHoldGeneration?.() !== initialHoldGen) {
+            throw new ProfileHeldBeforeSession();
+          }
+        };
+        assertRecoveryWritable();
+        return run(assertRecoveryWritable);
+      };
+      const restoreScheduledTarget = createScheduledTargetRestorer({
+        getSessionRowSnapshotStrict,
+        restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
+        getManagedWorktreeReadinessForSession: (sessionId, workingDir) =>
+          ports.getManagedWorktreeReadinessForSession(sessionId, workingDir),
+        ensureAttachedWorktreeReadyForSession: (sessionId, workingDir) =>
+          ports.ensureAttachedWorktreeReadyForSession(sessionId, workingDir),
+        statWorkingDirectory: dir => ports.workingDirectory.statDirectory(dir),
+        isCindyMakeWorktreePath: dir => ports.workingDirectory.isCindyMakeWorktreePath(dir),
+        isWorkingDirectoryFallback: (sessionId, workingDir) =>
+          ports.workingDirectory.isWorkingDirectoryFallback(sessionId, workingDir),
+        recoverUnrestoredWorktree: (sessionId, workingDir) =>
+          guardRecoveryWrite(assertWritable =>
+            ports.workingDirectory.recoverUnrestoredWorktree(sessionId, workingDir, { assertWritable })),
+        recoverMissingWorkingDir: (sessionId, workingDir) =>
+          guardRecoveryWrite(assertWritable =>
+            ports.workingDirectory.recoverMissingWorkingDir(sessionId, workingDir, { assertWritable })),
+      });
       const notifier = { async notify() {} };
       return {
         notifier,
@@ -412,6 +444,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           releaseWorktree: releaseCancelledScheduledWorktree,
           isManagedScheduledTarget,
           restoreScheduledTarget,
+          resolveRecoveredWorkingDir: (sessionId, workingDir) =>
+            ports.workingDirectory.resolveRecoveredWorkingDir(sessionId, workingDir),
+          peekWorkingDirectoryRecoveryNote: (sessionId, workingDir) =>
+            ports.workingDirectory.peekWorkingDirectoryRecoveryNote(sessionId, workingDir),
+          consumeWorkingDirectoryRecoveryNote: (sessionId, note) =>
+            ports.workingDirectory.consumeWorkingDirectoryRecoveryNote(sessionId, note),
           taskMoveBlock: (sessionId) => {
             const moved = readTaskMoveStateSafely(sessionId);
             return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
@@ -424,6 +462,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     isPassive: () => false,
     createBackgroundInterval: createScheduleBackgroundInterval,
+    runInBackground: work =>
+      runOutsideScheduleCallContext(() =>
+        importingCompanionAutomation.exit(() =>
+          fireProviders.exit(() =>
+            runOutsideDeviceLinkInvokeContext(work)))),
     canTick: () => !stopping && !ports.profileHold(),
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
@@ -640,7 +683,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       broadcast: ports.publish,
       warn: message => ports.logger.warn?.(message),
       onGroupDeliverySaved: enforceHold
-        ? plan => authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted)
+        ? async plan => { await authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted); }
         : undefined,
     });
     const groupDeliveryUi = createScheduleGroupDeliveryWindowOperations({

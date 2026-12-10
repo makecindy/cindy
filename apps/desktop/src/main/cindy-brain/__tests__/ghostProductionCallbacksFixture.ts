@@ -1,3 +1,8 @@
+import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
+import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.js';
+import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import ts from 'typescript';
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
@@ -33,6 +38,11 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  assertConfirmedGhostUninstallOwner,
+  ghostUninstallPackageOptions,
+  runGhostUninstall,
+  runGhostUninstallInApprovalLock,
+  throwIpcError,
   isHostClientMode: () => false,
   notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,
@@ -87,10 +97,16 @@ const productionIdentityDeps = {
   noteGhostRuntimeActivity: (): void => {},
   noteGhostAutonomousActivity: (): void => {},
   noteGhostInteractiveActivity: (): void => {},
+  getGhostConfirmDialogBridge: () => null,
+  getGhostGrantConfirmBridge,
+  mobilePluginPages: null,
 };
 
 function instanceLookupDeps(deps: Record<string, unknown>): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
+  const owner = deps.getActiveDataOwnerPushStamp as (() => unknown) | undefined;
+  const gate = new PluginRetirement({ identity: () => ({ owner: JSON.stringify(owner?.() ?? 'fixture'), revision: 'fixture' }),
+    invalidate() {}, revoke: async () => {} });
+  const result: Record<string, unknown> = { pluginRetirement: gate, retirement: gate, PluginLifecycleInvalidated };
   if (deps.findGhostForInstanceId && !deps.findGhostHostToolTargetForInstanceId) {
     result.findGhostHostToolTargetForInstanceId = deps.findGhostForInstanceId;
   }

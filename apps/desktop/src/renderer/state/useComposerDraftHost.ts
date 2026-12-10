@@ -189,7 +189,7 @@ export function useComposerDraftHost(): void {
     const deviceLink = window.electronAPI?.deviceLink;
     const offPresence = deviceLink?.onPresenceChanged?.((snap) => {
       if (!snap.deviceId) return;
-      observeRemoteDraftDevicePresence(snap);
+      observeRemoteDraftDevicePresence({ ...snap, online: snap.online && snap.remoteControlEnabled !== false });
       if (snap.online) {
         notifyRemoteOutboxReconnect(snap.deviceId);
         makerChatStore.resumeRemoteOptimisticSends();

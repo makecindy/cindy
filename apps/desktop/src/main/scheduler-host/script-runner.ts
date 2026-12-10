@@ -18,7 +18,7 @@ import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 
 import { sessions } from '../localDb/schema';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
-import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure, formatSpawnCwdError } from './pre-run-hook';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, killProcessTree } from './proc-util';
@@ -188,8 +188,9 @@ export class ScriptScheduleRunner {
         throw new Error('bound script execution requires session storage and scheduler');
       }
       const [owner] = await this.deps.getDb()
-        .select({ status: sessions.status, workingDir: sessions.workingDir, remoteHostId: sessions.remoteHostId,
-          source: sessions.source, orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead }).from(sessions)
+        .select({ status: sessions.status, workingDir: sessions.workingDir, worktreePath: sessions.worktreePath,
+          remoteHostId: sessions.remoteHostId, source: sessions.source, orcaRole: sessions.orcaRole,
+          orcaRemoteLead: sessions.orcaRemoteLead }).from(sessions)
         .where(eq(sessions.id, schedule.targetSessionId)).limit(1);
       if (!owner || owner.status === 'deleted' || (owner.status === 'archived' && this.targets.isManagedScheduledTarget(owner))) {
         await this.deps.scheduler.pause(schedule.id, { exemptRunId: ctx.runId });
@@ -331,7 +332,7 @@ export class ScriptScheduleRunner {
         detached: process.platform !== 'win32',
       });
     } catch (error) {
-      throw new Error(`script spawn failed: ${safeError(error).message}`);
+      throw new Error(`script spawn failed: ${await formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal })}`);
     }
     child.stdin?.on('error', () => {});
 
@@ -549,8 +550,16 @@ export class ScriptScheduleRunner {
         );
         timer.unref?.();
       };
-      child.on('error', (error) => settle({ code: null, spawnError: error.message }));
-      child.on('close', (code) => settle({ code }));
+      let spawnErrorPending = false;
+      child.on('error', (error) => {
+        spawnErrorPending = true;
+        void formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal }).then((spawnError) =>
+          settle({ code: null, spawnError }),
+        );
+      });
+      child.on('close', (code) => {
+        if (!spawnErrorPending) settle({ code });
+      });
     });
 
     const onAbort = (): void => {

@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import type {
   DragEvent as ReactDragEvent,
   MouseEvent as ReactMouseEvent,
+  ReactElement,
   ReactNode,
   RefObject,
 } from 'react';
@@ -167,7 +168,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   hideBottomDivider = false,
   navigationOnly = false,
   allowInboxActions = false,
-  navigationAction,
+  navigationActions,
   registerPrInfo = true,
   sharedTaskRole,
 }: SessionCardProps & SidebarNavigationProps) {
@@ -953,7 +954,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 hideInboxActions={hideInboxActions}
                 allowInboxActions={allowInboxActions}
                 navigationOnly={navigationOnly}
-                navigationAction={navigationAction}
+                navigationActions={navigationActions}
                 pieces={cardInfoPieces}
                 prRef={cardInfoPrRef}
                 worktree={cardInfoWorktree ?? undefined}
@@ -1326,7 +1327,7 @@ function TimeActionsSlot({
   hideInboxActions = false,
   allowInboxActions = false,
   navigationOnly = false,
-  navigationAction,
+  navigationActions,
   pieces,
   prRef,
   worktree,
@@ -1352,7 +1353,7 @@ function TimeActionsSlot({
   hideInboxActions?: boolean;
   allowInboxActions?: boolean;
   navigationOnly?: boolean;
-  navigationAction?: ReactNode;
+  navigationActions?: readonly ReactElement[];
   snoozeAction?: SnoozeAction;
   pieces: readonly SessionInfoPiece[];
   prRef?: SessionPrRef;
@@ -1385,7 +1386,7 @@ function TimeActionsSlot({
   const showSessionActions =
     (!navigationOnly || inboxActionsEnabled) &&
     (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction);
-  const hasHoverActions = navigationAction != null || showSessionActions;
+  const hasHoverActions = Boolean(navigationActions?.length) || showSessionActions;
   return (
     <div className="group/slot relative ml-auto flex h-[22px] shrink-0 items-center justify-end">
       <div className="grid h-[22px] grid-cols-[max-content] items-center justify-items-end">
@@ -1457,7 +1458,7 @@ function TimeActionsSlot({
                 actionsOpen ? 'flex' : 'hidden group-hover/card:flex group-focus-within/slot:flex',
               )}
             >
-              {navigationAction != null ? <span className="size-5 shrink-0" /> : null}
+              {navigationActions?.map(action => <span key={action.key} className="size-5 shrink-0" />)}
               {showSessionActions ? (
                 <>
                   {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
@@ -1475,7 +1476,7 @@ function TimeActionsSlot({
                   : 'pointer-events-none opacity-0 group-hover/card:pointer-events-auto group-hover/card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
               )}
             >
-              {navigationAction}
+              {navigationActions}
               {showSessionActions ? (
                 <>
                   {inboxMode ? (

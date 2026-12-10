@@ -2,6 +2,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { listInterruptedAwaitingAnswer } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.js';
 import { projectSessionBatch, readSessionBatch, resolveSessionReferences } from '../../../desktop/src/main/localDb/sessionBatchReads.js';
+import { readContextBreakdown, type ReadSessionContextBreakdownOptions } from '../../../desktop/src/main/maker-ipc/contextBreakdownReadCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { InterruptedAwaitingAnswer } from '../../../desktop/src/shared/interruptedTurn.js';
 import type { ContextWindowSession } from '../../../desktop/src/shared/sessionContextWindow.js';
@@ -15,6 +16,7 @@ export interface HostSessionReadPorts {
 }
 
 export const SESSION_READ_CHANNELS = [
+  'maker:get-context-breakdown',
   'local-db:sessions:get-many', 'local-db:sessions:resolve-references', 'local-db:sessions:startup-auto-resume-summary',
   'local-db:sessions:interrupted-awaiting-answer',
 ] as const;
@@ -32,6 +34,8 @@ const unique = (value: unknown) => [...new Set(value as string[])];
 
 export function createSessionReadBindings(ports: HostSessionReadPorts) {
   return {
+    'maker:get-context-breakdown': ([id, opts], ctx) =>
+      readContextBreakdown(ownerClient(ctx), id as string, opts as ReadSessionContextBreakdownOptions | undefined),
     async 'local-db:sessions:get-many'([value], ctx) {
       const ids = unique(value);
       if (!ids.length) return [];
@@ -48,6 +52,15 @@ export function createSessionReadBindings(ports: HostSessionReadPorts) {
 }
 
 export const SESSION_READS_RESULT_FIELDS = {
+  'maker:get-context-breakdown': {
+    result: { sessionId: 'required', reportedContextTokens: 'required', reportedContextWindow: 'required',
+      estimatedVisibleTokens: 'required', totalBasisTokens: 'required', messageCount: 'required', categories: 'required',
+      topItems: 'required', hasTruncatedToolResults: 'required', hasContextRebuild: 'required', computedAt: 'required' },
+    'result.categories[]': { key: 'required', estimatedTokens: 'required', share: 'required', itemCount: 'required' },
+    'result.topItems[]': { clientId: 'required', category: 'required', role: 'required', label: 'required',
+      preview: 'required', estimatedTokens: 'required', share: 'required', createdAt: 'required',
+      mediaCount: 'optional', truncated: 'optional' },
+  },
   'local-db:sessions:interrupted-awaiting-answer': { 'result[]': {
     sessionId: 'required', askClientId: 'required',
   } satisfies ResultFields<InterruptedAwaitingAnswer> },
