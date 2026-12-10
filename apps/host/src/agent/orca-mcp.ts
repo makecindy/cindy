@@ -44,7 +44,6 @@ interface OrcaMcpPorts {
   persistUserMessage(id: string, message: { clientId: string; content: string }): Promise<void>;
   wireSession: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['wireSession'];
   forwardRemoteWorkerTool?: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['forwardRemoteWorkerTool'];
-  broadcastWorkerChanged(id: string): void;
 }
 
 const log = createMakerLogger('host-orca-mcp');
@@ -88,6 +87,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     }
   }
   const deps: OrcaMcpDeps = {
+    captureRosterReceipt: id => store.orcaTeamRosterNotes.captureReceipt(id),
     getWorkerBatchStore: createWorkerBatchStore(getCurrentDbClientSnapshot),
     startTeam: ({ leadSessionId, workerPermissionMode }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode)),
     createWorker: params => fromLead(params.leadSessionId, async () => {
@@ -120,13 +120,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     }),
     archiveWorker: params => fromLead(params.callerLeadSessionId, async check => {
       const result = await team.archiveWorker({ ...params, beforeArchive: async () => { check(); } });
-      if (result.ok) return { ...result, workerId: params.workerId };
+      if (result.ok) return { ...result, workerId: params.workerId, resolvedWorkerId: result.workerId };
       return { ...result, errorCode: result.errorCode === 'WORKER_NOT_FOUND' ? 'WORKER_NOT_FOUND' as const : 'INTERNAL' as const };
     }),
     updateWorker: params => fromLead(params.callerLeadSessionId, () => team.updateWorker(params)),
     endTeam: ({ leadSessionId }) => fromLead(leadSessionId, async () => {
       const result = await orca.endTeam(leadSessionId);
-      ports.broadcastWorkerChanged(leadSessionId);
+      orca.publishWorkerChanged(leadSessionId);
       return result;
     }),
     setWorkerRuntime: ({ callerLeadSessionId, workerId, expectedGeneration, patch }) =>
@@ -312,7 +312,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       getWorkerLink: store.getWorkerLink,
       updateWorkerStatus: store.updateWorkerStatus,
       markKnownOrcaWorkerSession,
-      broadcastOrcaWorkerChanged: ports.broadcastWorkerChanged,
+      broadcastOrcaWorkerChanged: orca.publishWorkerChanged,
       logger: log,
     }),
     captureLocalWorkerReport: team.captureLocalWorkerReport,

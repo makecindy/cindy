@@ -29,8 +29,10 @@ import {
 import {
   createComposerDraftSyncBridge,
   isHostComposerDraftBridgeAvailable,
+  type RemoteDraftDevicePresence,
 } from './composerDraftSyncBridge';
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
+import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 import type { ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
@@ -55,6 +57,7 @@ export interface ComposerDraft {
   focusAtEnd?: boolean;
   quotes?: ChatQuote[];
   botGroupQuote?: BotGroupQuoteView;
+  botGroupTopicTitle?: string;
   botGroupMentions?: BotGroupTrackedMention[];
   browserComments?: BrowserCommentDraftItem[];
 }
@@ -100,11 +103,39 @@ const ATTACHED_FILE_SNAPSHOT_KEYS = [
   'stagedPathShared',
 ] as const;
 
+const SYNCED_ATTACHED_FILE_REMOTE_KEYS = [
+  'mcpAppResourceKey',
+  'remoteTargetDeviceId',
+  'remoteMediaUrl',
+  'remoteStagedPath',
+  'remoteMaterializedSourceUrl',
+  'remoteMaterializedSourcePath',
+] as const;
+
 export function areAttachedFileSnapshotsEqual(left: AttachedFile, right: AttachedFile): boolean {
   return (
     ATTACHED_FILE_SNAPSHOT_KEYS.every((key) => left[key] === right[key]) &&
     JSON.stringify(left.annotationStrokes ?? null) ===
       JSON.stringify(right.annotationStrokes ?? null)
+  );
+}
+
+function areSyncedAttachedFilesEqual(left: AttachedFile, right: AttachedFile): boolean {
+  return (
+    areAttachedFileSnapshotsEqual(left, right) &&
+    SYNCED_ATTACHED_FILE_REMOTE_KEYS.every((key) => left[key] === right[key]) &&
+    JSON.stringify(left.annotationRegions ?? null) ===
+      JSON.stringify(right.annotationRegions ?? null)
+  );
+}
+
+function areSyncedAttachmentListsEqual(
+  left: readonly AttachedFile[],
+  right: readonly AttachedFile[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((item, index) => areSyncedAttachedFilesEqual(item, right[index]!))
   );
 }
 
@@ -176,6 +207,7 @@ interface RemoteOptimisticRecoveryState {
 
 const drafts = new Map<string, ComposerDraft>();
 const draftDiscardGenerations = new Map<string, number>();
+const pendingDraftAttachments = new Set<{ sessionId: string }>();
 const remoteOptimisticRecoveries = new Map<string, RemoteOptimisticRecoveryState>();
 const remoteOptimisticRecoveryBatchSnapshots = new WeakMap<
   object,
@@ -197,6 +229,7 @@ function draftKey(sessionId: string): string {
 export function setComposerDraftOwner(ownerId: string | null): void {
   const ownerChanged = activeDataOwnerId !== ownerId;
   if (ownerChanged) {
+    pendingDraftAttachments.clear();
     setBotGroupThreadAttachmentUrls([]);
     for (const timer of persistTimers.values()) clearTimeout(timer);
     persistTimers.clear();
@@ -282,6 +315,7 @@ const syncBridge = createComposerDraftSyncBridge({
     const key = draftKey(localKey);
     const existing = drafts.get(key);
     if (update.op === 'clear') {
+      cancelPendingDraftAttachments(localKey);
       cancelPersistDraft(key);
       const next: ComposerDraft = {
         ...(existing ?? { text: null, attachments: [] }),
@@ -290,11 +324,11 @@ const syncBridge = createComposerDraftSyncBridge({
       };
       if (draftHasContent(next)) {
         drafts.set(key, next);
-        notifyDraftListeners(key);
+        notifyDraftListeners(key, 'host-sync');
       } else {
         if ((listeners.get(key)?.size ?? 0) > 0) {
           drafts.set(key, next);
-          notifyDraftListeners(key);
+          notifyDraftListeners(key, 'host-sync');
         }
         drafts.delete(key);
       }
@@ -302,18 +336,31 @@ const syncBridge = createComposerDraftSyncBridge({
       syncDraftUrlsToMain();
       return;
     }
-    const nextAttachments =
+    const existingAttachments = existing?.attachments ?? [];
+    const candidateAttachments =
       update.attachments !== undefined
         ? update.preserveLocalOnlyAttachments
           ? mergeIncomingAttachments(
-              existing?.attachments ?? [],
+              existingAttachments,
               update.attachments,
               update.targetDeviceId,
             )
           : update.attachments
-        : (existing?.attachments ?? []);
-    const nextText = update.text !== undefined ? update.text : (existing?.text ?? null);
+        : existingAttachments;
+    const attachmentsUnchanged =
+      existing !== undefined &&
+      areSyncedAttachmentListsEqual(existingAttachments, candidateAttachments);
+    const nextAttachments = attachmentsUnchanged ? existingAttachments : candidateAttachments;
+    const existingText = existing?.text ?? null;
+    const nextText = update.text !== undefined ? update.text : existingText;
     if (update.text !== undefined) cancelPersistDraft(key);
+    if (existing && attachmentsUnchanged) {
+      if (existingText === nextText || JSON.stringify(existingText) === JSON.stringify(nextText)) return;
+      if (!tiptapDocHasContent(existingText) && !tiptapDocHasContent(nextText)) {
+        drafts.set(key, { ...existing, text: nextText });
+        return;
+      }
+    }
     const nextDraft: ComposerDraft = {
       ...(existing ?? { text: null, attachments: [] }),
       text: nextText,
@@ -321,11 +368,11 @@ const syncBridge = createComposerDraftSyncBridge({
     };
     if (draftHasContent(nextDraft)) {
       drafts.set(key, nextDraft);
-      notifyDraftListeners(key);
+      notifyDraftListeners(key, 'host-sync');
     } else {
       if ((listeners.get(key)?.size ?? 0) > 0) {
         drafts.set(key, nextDraft);
-        notifyDraftListeners(key);
+        notifyDraftListeners(key, 'host-sync');
       }
       drafts.delete(key);
     }
@@ -367,20 +414,28 @@ export function setComposerDraftRemoteSessionResolver(
   remoteSessionDeviceResolver = resolver;
 }
 
-export function syncRemoteComposerDraft(deviceId: string, sessionKey: string): Promise<void> {
-  return syncBridge.syncRemoteDraft(deviceId, sessionKey);
+export function watchRemoteComposerDraft(deviceId: string, sessionKey: string): () => void {
+  return syncBridge.watchRemoteDraft(deviceId, sessionKey);
 }
 
-export function setComposerDraftImeComposing(active: boolean): void {
-  syncBridge.setImeComposing(active);
+export function setComposerDraftImeComposing(active: boolean, sessionId?: string | null): void {
+  syncBridge.setImeComposing(active, sessionId);
 }
 
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
   return syncBridge.onRemoteNewSessionDraftCleared(listener);
 }
 
-export function markRemoteDraftDeviceReconnected(deviceId: string): void {
-  syncBridge.markRemoteDeviceReconnected(deviceId);
+export function observeRemoteDraftDevicePresence(presence: RemoteDraftDevicePresence): void {
+  syncBridge.observeRemoteDevicePresence(presence);
+}
+
+export function forgetRemoteDraftDevicePresence(): void {
+  syncBridge.forgetRemoteDevicePresence();
+}
+
+export function markRemoteDraftDeviceReconnected(deviceId: string): Promise<void> {
+  return syncBridge.markRemoteDeviceReconnected(deviceId);
 }
 
 function isPersistableDraftKey(sessionId: string, key: string): boolean {
@@ -409,12 +464,12 @@ function hydratePersistedDrafts(): void {
   }
 }
 
-function notifyDraftListeners(key: string): void {
+function notifyDraftListeners(key: string, source: DraftChangeSource = 'local'): void {
   const set = listeners.get(key);
   if (!set) return;
   for (const fn of set) {
     try {
-      fn();
+      fn(source);
     } catch (err) {
       log.warn('listener threw:', err);
     }
@@ -476,6 +531,13 @@ function cancelPersistDraft(key: string): void {
   persistTimers.delete(key);
 }
 
+export function syncDraftAttachments(sessionId: string): void {
+  const key = draftKey(sessionId);
+  if (isHostComposerDraftBridgeAvailable() && isPersistableDraftKey(sessionId, key)) {
+    void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
+  }
+}
+
 function schedulePersistDraft(sessionId: string, key: string): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
   if (isHostComposerDraftBridgeAvailable()) {
@@ -521,6 +583,7 @@ export function flushComposerDraftPersistence(): void {
       log.warn('draft flush threw:', err);
     }
   }
+  if (isHostComposerDraftBridgeAvailable()) syncBridge.flushImeDeferredText();
   const prefix = ownerPrefix();
   for (const key of [...persistTimers.keys()]) {
     cancelPersistDraft(key);
@@ -530,7 +593,9 @@ export function flushComposerDraftPersistence(): void {
 }
 
 type DraftListener = () => void;
-const listeners = new Map<string, Set<DraftListener>>();
+type DraftChangeSource = 'local' | 'host-sync';
+type DraftChangeListener = (source: DraftChangeSource) => void;
+const listeners = new Map<string, Set<DraftChangeListener>>();
 
 const presenceListeners = new Map<string, Set<DraftListener>>();
 const presenceCache = new Map<string, boolean>();
@@ -566,7 +631,7 @@ export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
   if (draft.attachments.length > 0) return true;
   if (draft.quotes && draft.quotes.length > 0) return true;
-  if (draft.botGroupQuote) return true;
+  if (draft.botGroupQuote || draft.botGroupTopicTitle?.trim()) return true;
   if (draft.browserComments && draft.browserComments.length > 0) return true;
   return tiptapDocHasContent(draft.text);
 }
@@ -728,7 +793,7 @@ function saveDraftAtKey(
     if (set)
       for (const fn of set) {
         try {
-          fn();
+          fn('local');
         } catch (err) {
           log.warn('listener threw:', err);
         }
@@ -744,6 +809,7 @@ export function clearDraft(
   opts?: { reason?: ComposerDraftClearReason },
 ): void {
   const key = draftKey(sessionId);
+  cancelPendingDraftAttachments(sessionId);
   drafts.delete(key);
   voiceDictatedDraftKeys.delete(key);
   remoteOptimisticRecoveries.delete(key);
@@ -776,12 +842,13 @@ export function clearDraftAndNotify(
   opts?: { reason?: ComposerDraftClearReason },
 ): void {
   const key = draftKey(sessionId);
+  cancelPendingDraftAttachments(sessionId);
   const set = listeners.get(key);
   if (set && set.size > 0) {
     drafts.set(key, { text: null, attachments: [] });
     for (const fn of set) {
       try {
-        fn();
+        fn('local');
       } catch (err) {
         log.warn('clearDraftAndNotify listener threw:', err);
       }
@@ -793,6 +860,117 @@ export function clearDraftAndNotify(
   dropPersistedDraft(sessionId, key, opts?.reason ?? 'manual');
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
+}
+
+const REMOTE_MATERIALIZATION_KEYS = [
+  'remoteTargetDeviceId',
+  'remoteMediaUrl',
+  'remoteStagedPath',
+  'remoteMaterializedSourceUrl',
+  'remoteMaterializedSourcePath',
+] as const;
+const remoteMaterializationKeySet: ReadonlySet<keyof AttachedFile> = new Set(REMOTE_MATERIALIZATION_KEYS);
+
+function existsOnlyOnRemoteDevice(file: AttachedFile): boolean {
+  if (!file.remoteTargetDeviceId) return false;
+  if (file.url) return isRemoteMediaUrl(file.url);
+  return !file.path || file.path === file.remoteStagedPath;
+}
+
+function withoutRemoteMaterialization(file: AttachedFile): AttachedFile {
+  if (!REMOTE_MATERIALIZATION_KEYS.some(key => key in file)) return file;
+  const next = { ...file };
+  for (const key of REMOTE_MATERIALIZATION_KEYS) delete next[key];
+  return next;
+}
+
+export function isSameAttachmentPluginInput(original: AttachedFile, current: AttachedFile): boolean {
+  if (original === current) return true;
+  if (original.id !== current.id) return false;
+  const keys = [...Object.keys(original), ...Object.keys(current)] as (keyof AttachedFile)[];
+  return keys.every(key => remoteMaterializationKeySet.has(key) || original[key] === current[key]);
+}
+
+export function trackPendingDraftAttachment(sessionId: string) {
+  const pending = { sessionId };
+  pendingDraftAttachments.add(pending);
+  return {
+    destination: () => pendingDraftAttachments.has(pending) ? pending.sessionId : undefined,
+    release: () => { pendingDraftAttachments.delete(pending); },
+  };
+}
+
+function cancelPendingDraftAttachments(sessionId: string): void {
+  for (const pending of pendingDraftAttachments) {
+    if (pending.sessionId === sessionId) pendingDraftAttachments.delete(pending);
+  }
+}
+
+export function moveDraftToSession(
+  fromSessionId: string,
+  toSessionId: string,
+  liveText: JSONContent | null,
+): boolean {
+  const fromKey = draftKey(fromSessionId);
+  const toKey = draftKey(toSessionId);
+  if (fromKey === toKey || remoteOptimisticRecoveries.has(fromKey)) return false;
+  for (const pending of pendingDraftAttachments) {
+    if (pending.sessionId === fromSessionId) pending.sessionId = toSessionId;
+  }
+  const source = drafts.get(fromKey);
+  const movedBlocks = normalizedDraftBlocks(liveText);
+  const sourceAttachments = source?.attachments ?? [];
+  const movedAttachments = sourceAttachments.filter((file) => !existsOnlyOnRemoteDevice(file));
+  const strandedAttachments = sourceAttachments.filter(existsOnlyOnRemoteDevice);
+  const movedComments = source?.browserComments ?? [];
+  if (movedBlocks.length === 0 && movedAttachments.length === 0 && movedComments.length === 0) {
+    return false;
+  }
+
+  const target = drafts.get(toKey);
+  const targetBlocks = normalizedDraftBlocks(target?.text);
+  const blocks = [...targetBlocks, ...movedBlocks];
+  const intent = targetBlocks.length === 0 ? source?.builtInSkillIntent : target?.builtInSkillIntent;
+  const pendingGhostId = target?.pendingGhostId ?? source?.pendingGhostId;
+  saveDraftAtKey(
+    toSessionId,
+    toKey,
+    {
+      text: blocks.length > 0 ? { type: 'doc', content: blocks } : null,
+      attachments: [
+        ...(target?.attachments ?? []),
+        ...movedAttachments.map(withoutRemoteMaterialization),
+      ],
+      browserComments: [...(target?.browserComments ?? []), ...movedComments],
+      ...(intent ? { builtInSkillIntent: intent } : {}),
+      ...(pendingGhostId ? { pendingGhostId } : {}),
+    },
+    { silent: true },
+  );
+  if (movedBlocks.length > 0 && voiceDictatedDraftKeys.has(fromKey)) {
+    voiceDictatedDraftKeys.add(toKey);
+  }
+
+  if (strandedAttachments.length > 0) {
+    voiceDictatedDraftKeys.delete(fromKey);
+    saveDraftAtKey(
+      fromSessionId,
+      fromKey,
+      { text: null, attachments: strandedAttachments },
+      { silent: true },
+    );
+    return true;
+  }
+  const sourceHostIsRemote =
+    parseRemoteNewMakerDraftKey(fromSessionId) !== null ||
+    remoteSessionDeviceResolver?.(fromSessionId) != null;
+  clearDraft(fromSessionId, {
+    reason: movedAttachments.length > 0 && !sourceHostIsRemote ? 'sent' : 'manual',
+  });
+  if (source?.permissionModeOverride !== undefined) {
+    setDraftPermissionOverride(fromSessionId, source.permissionModeOverride);
+  }
+  return true;
 }
 
 const voiceDictatedDraftKeys = new Set<string>();
@@ -1116,6 +1294,7 @@ export function resetComposerDraftSyncForTest(): void {
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   drafts.clear();
+  pendingDraftAttachments.clear();
   presenceCache.clear();
 }
 
@@ -1141,7 +1320,7 @@ export function quickStartTextToTiptapDoc(text: string): JSONContent {
   return applyQuickStartPillMark(normalized);
 }
 
-export function subscribeDraft(sessionId: string, handler: DraftListener): () => void {
+export function subscribeDraft(sessionId: string, handler: DraftChangeListener): () => void {
   const key = draftKey(sessionId);
   let set = listeners.get(key);
   if (!set) {

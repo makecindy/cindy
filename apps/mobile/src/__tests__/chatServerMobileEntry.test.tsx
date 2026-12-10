@@ -41,7 +41,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => n
 vi.mock('@/session/useRemoteResourceList', () => ({ useRemoteResourceList: () => h.legacy }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
-import { apiFetchRaw } from '@/api/client';
+import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
@@ -1061,26 +1061,78 @@ it('keeps the account owner label when quoting from a direct phone entry', async
     mentions: [botId], content: [expect.objectContaining({ data: expect.objectContaining({ authorName: 'Companion X (Account B)' }) }), { type: 'text', text: 'Agreed' }],
   }) }));
 });
-it.each([false, true])('addresses a bot-authored thread with an explicit target=%s', async explicit => {
+it.each([
+  ['standard', 'all'], ['standard', 'mentioned'], ['topic', 'all'], ['topic', 'mentioned'],
+])('addresses replies in a %s group with %s response mode', async (chatMode, responseMode) => {
   const author = '00000000-0000-4000-8000-000000000003';
   const personal = '00000000-0000-4000-8000-000000000004';
   const member = { id: author, kind: 'bot', state: 'joined', name: 'Cindy', role: 'member', ownerActorId: null };
   const root = { id: self, seq: '1', authorId: author, author: { kind: 'bot', name: 'Cindy' },
     content: [{ type: 'text', text: 'Topic' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+  const replyId = '00000000-0000-4000-8000-000000000005';
+  const quoted = { ...root, id: replyId, seq: '2', authorId: personal, threadRootId: self };
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
     const members = [member, { ...member, id: personal, ownerActorId: self }];
-    if (path.endsWith('/snapshot')) return { room, members, messages: [root], cursor: '1' };
+    if (path.endsWith('/snapshot')) return { room: { ...room, chat_mode: chatMode, response_mode: responseMode }, members, messages: [root], cursor: '2' };
+    if (path.endsWith('/messages/' + replyId)) return quoted;
     if (path.endsWith('/members')) return members;
     if (path.includes('/messages?')) return [];
     if (path.endsWith('/messages/' + self)) return root;
     return original(path, options);
   });
   showChat = true; threadRootId = self; await render();
-  await act(async () => { await send({ clientId: 'thread-recipient', text: 'Please reply', mentions: { all: false, botIds: explicit ? [personal] : [] } }); });
-  expect(h.auth.apiFetch).toHaveBeenCalledWith('/v1/conversations/' + id + '/messages', expect.objectContaining({
-    method: 'POST', body: expect.objectContaining({ threadRootId: self, mentions: [explicit ? personal : author] }),
-  }));
+  const submit = (clientId: string, botIds: string[], quoteId?: string) => act(async () => {
+    await send({ clientId, text: 'Please reply', mentions: { all: false, botIds }, ...(quoteId ? { quote: { messageId: quoteId } } : {}) });
+  });
+  await submit('plain-reply', []);
+  await submit('directed-reply', [personal]);
+  if (chatMode === 'topic') {
+    await submit('quoted-reply', [], replyId);
+    await submit('quoted-and-mentioned', [author], self);
+  }
+  const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
+  expect(posts.map(([, { body }]) => [body.operationId, body.threadRootId, body.mentions])).toEqual([
+    ['plain-reply', self, chatMode === 'topic' ? [] : [author]],
+    ['directed-reply', self, [personal]],
+    ...(chatMode === 'topic' ? [['quoted-reply', self, [personal]], ['quoted-and-mentioned', self, [author]]] : []),
+  ]);
+});
+
+it.each(['all', 'mentioned'])('confirms two topics in reverse order without switching their recipients in %s mode', async responseMode => {
+  const firstRoot = '00000000-0000-4000-8000-000000000011';
+  const secondRoot = '00000000-0000-4000-8000-000000000012';
+  const firstReply = '00000000-0000-4000-8000-000000000013';
+  const secondReply = '00000000-0000-4000-8000-000000000014';
+  const members = ['00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000004'].map(id =>
+    ({ id, kind: 'bot', state: 'joined', role: 'member', name: 'Companion' }));
+  const roots = [firstRoot, secondRoot].map((id, index) => ({ id, seq: String(index + 1), threadRootId: null,
+    authorId: members[index].id, author: { kind: 'bot', name: 'Companion' }, deleted: false, content: [], createdAt: '2026-10-09' }));
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/snapshot')) return { room: { ...room, chat_mode: 'topic', response_mode: responseMode }, members, messages: roots, cursor: '2' };
+    if (path.endsWith('/members')) return members;
+    if (path.includes('/messages?')) return [];
+    const root = roots.find(message => path.endsWith('/messages/' + message.id));
+    if (root) return root;
+    if (path.endsWith('/messages') && options.method === 'POST') return { id: options.body.threadRootId === firstRoot ? firstReply : secondReply };
+    return original(path, options);
+  });
+  showChat = true;
+  for (const [rootId, recipient] of [[firstRoot, members[1].id], [secondRoot, members[0].id]]) {
+    threadRootId = rootId;
+    await render();
+    await act(async () => { await send({ clientId: 'reply-' + rootId, text: 'Please check', mentions: { all: false, botIds: [recipient] } }); });
+  }
+  const pending = () => mobileDurableOutbox.getSnapshot().map(row => [row.chat?.messageId, row.chat?.body?.threadRootId, row.chat?.body?.mentions]);
+  expect(pending()).toEqual([[firstReply, firstRoot, [members[1].id]], [secondReply, secondRoot, [members[0].id]]]);
+  const { settleChatOutbox } = await import('@/chat/chatOutbox');
+  await act(async () => { await settleChatOutbox(mobileDurableOutbox, id, new Set([secondReply])); });
+  expect(pending()).toEqual([[firstReply, firstRoot, [members[1].id]]]);
+  await act(async () => { await settleChatOutbox(mobileDurableOutbox, id, new Set([firstReply])); });
+  expect(pending()).toEqual([]);
+  const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
+  expect(posts.map(([, { body }]) => [body.threadRootId, body.mentions])).toEqual([[firstRoot, [members[1].id]], [secondRoot, [members[0].id]]]);
 });
 
 it.each([
@@ -2066,6 +2118,29 @@ describe('two-stage topic delivery boundaries', () => {
     await settleChatOutbox(restored, id, new Set([reply])); expect(restored.getSnapshot()).toHaveLength(1);
     await settleChatOutbox(restored, id, new Set([reply]), new Set([reply])); expect(restored.getSnapshot()).toHaveLength(0);
   });
+  it.each([
+    ['TOPIC_POST_FORBIDDEN', false], ['THREAD_SHARE_FORBIDDEN', false], ['CONVERSATION_NOT_FOUND', true],
+  ] as const)('treats a 403 %s as losing the room only when membership is gone (%s)', async (code, lost) => {
+    const { store, client, runner, accessLost } = await setup();
+    client.send.mockRejectedValueOnce(new ApiError(code, 403, 'refused'));
+    await runner.run();
+    expect(accessLost).toHaveBeenCalledTimes(lost ? 1 : 0);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed' });
+    expect(Boolean(store.getSnapshot()[0].suspended)).toBe(lost);
+  });
+
+  it('marks a refused share to the main chat unavailable and keeps sending later messages', async () => {
+    const { store, client, runner, accessLost, account } = await setup();
+    client.shareToMain.mockRejectedValueOnce(new ApiError('THREAD_SHARE_FORBIDDEN', 403, 'refused'));
+    await runner.run(); await runner.run();
+    expect(client.shareToMain).toHaveBeenCalledOnce();
+    expect(accessLost).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0].chat?.shareToMain).toMatchObject({ state: 'unavailable', error: 'SHARE_UNAVAILABLE' });
+    await enqueueChatMessage(store, account, id, { clientId: 'next', text: 'next', mentions: { all: false, botIds: [] } }, 0);
+    await runner.run();
+    expect(client.send.mock.calls.map((call: unknown[]) => (call[1] as { clientId: string }).clientId)).toEqual(['both', 'next']);
+  });
+
   it('does not adopt a late share receipt into another account', async () => {
     const { store, client, runner } = await setup(); await runner.run();
     client.shareToMain.mockImplementationOnce(async (_room: string, _reply: string, _root: string, durable: any) => {

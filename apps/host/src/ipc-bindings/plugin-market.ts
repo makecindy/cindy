@@ -3,9 +3,13 @@ import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../../../desktop/src/main/plugin-market/ipcError.js';
 import type { HostPluginMarketReads } from '../plugins/plugin-market-reads.js';
 
+import type { createHostOfficialModelPages } from '../plugins/official-model-pages.js';
+import type { OfficialModelPluginPage } from '../../../desktop/src/shared/pluginMarket.js';
+
 export interface PluginMarketIpcDeps {
   pluginMarket: {
     reads: HostPluginMarketReads;
+    pages: ReturnType<typeof createHostOfficialModelPages>;
     owner: () => { dataOwnerId: string | null; ownerGeneration: number };
     isBoundaryPending: () => boolean;
   };
@@ -28,6 +32,11 @@ export function pluginMarketIpcBindings({ pluginMarket }: PluginMarketIpcDeps): 
     }
   };
   return {
+    'plugin-market:official-model-plugins': read(([cursor], ctx) => {
+      if (cursor === '') throw createIpcError('INVALID_PARAMS', 'Invalid Plugin catalog cursor');
+      return pluginMarket.pages.invoke(ctx, false, (cursor ?? null) as string | null);
+    }),
+    'plugin-market:cancel-official-model-plugins': read((_, ctx) => pluginMarket.pages.invoke(ctx, true, null)),
     'plugin-market:author-usage': read(([pluginId], ctx) =>
       pluginMarket.reads.authorUsage(pluginId as string, ctx.signal)),
     'plugin-market:git-preflight': read(() => pluginMarket.reads.gitPreflight()),
@@ -55,6 +64,12 @@ const deviceCountFields = (path: string) => Object.fromEntries(
 );
 
 export const PLUGIN_MARKET_RESULT_FIELDS: HostIpcResultFields = {
+  'plugin-market:official-model-plugins': {
+    result: { items: 'required', officialIds: 'required', totalOfficial: 'required', incomplete: 'optional',
+      nextCursor: 'required' } satisfies ResultFields<OfficialModelPluginPage>,
+    'result.items[]': { pluginId: 'required', ghostId: 'required', namespace: 'optional', name: 'required',
+      description: 'required' } satisfies ResultFields<OfficialModelPluginPage['items'][number]>,
+  },
   'plugin-market:author-usage': {
     result: {
       schemaVersion: 'required', timeZone: 'required', asOf: 'required', days: 'required', dailyAverage: 'required',

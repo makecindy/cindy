@@ -35,7 +35,7 @@ import {
 import { prepareLocalGoalWorktree } from '../localGoalWorktree';
 import { parseReleasedRemoteWorktreeCreateResult } from './releasedRemoteWorktreeCreateParser';
 import { create as createSessionViaIpc } from '@/lib/sessionService';
-import type { Effort } from '@/lib/userPreferences.types';
+import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
 import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
@@ -318,6 +318,8 @@ async function submit(options: {
   localAlternate?: boolean;
   effort?: Effort;
   submittedEffort?: Effort;
+  permissionModeOverride?: PermissionMode;
+  submittedPermissionMode?: PermissionMode;
   model?: string;
   providers?: ProviderView[];
   backendProviders?: ProviderView[];
@@ -366,6 +368,7 @@ async function submit(options: {
   gitInstalled?: boolean;
   modelNaming?: boolean;
   switchOwnerDuringNaming?: boolean;
+  switchOwnerDuringCreate?: boolean;
   titlePreview?: string;
   remoteCreateEmpty?: boolean;
   localModelIssueText?: string;
@@ -490,7 +493,11 @@ async function submit(options: {
     }),
   } } });
   const createSession = vi.fn(async (body) => {
-    try { return await createSessionViaIpc(body); }
+    try {
+      const result = await createSessionViaIpc(body);
+      if (options.switchOwnerDuringCreate) currentOwner = false;
+      return result;
+    }
     catch (error) { errors.push(error); return null; }
   });
   const sendMessage = vi.fn(async (_id, _text, model, effort) => {
@@ -596,7 +603,7 @@ async function submit(options: {
     sshDraftSelection: { model: selectedModel, effort: options.effort ?? 'medium', fastMode: false },
     capabilityAgentKind: agentKind, persistedAgentKind: agentKind,
     calibratedDraftModel: selectedModel, chatPrefs, getProviderModelEffort: () => undefined,
-    chatInitialProviderId: selectedProviderId, chatInitialPermissionMode: 'default',
+    chatInitialProviderId: selectedProviderId, chatInitialPermissionMode: options.submittedPermissionMode ?? 'default',
     effectiveSourceId: selectedProviderId,
     sendInFlightRef: { current: false }, directoryRecoveryRef: { current: { isSelecting: () => false } },
     createSessionErrorHandledRef: { current: false },
@@ -649,11 +656,19 @@ async function submit(options: {
     clearPendingLocalWorkdirModelRestore: vi.fn(),
     makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
-    sessionsStore: { patchLocal: noop, setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
+    sessionsStore: { patchLocal: vi.fn(), setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
     prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
     markSessionStarting: noop, clearSessionStarting: noop,
-    rehomeDraftAttachments: options.copyAttachments ?? (async () => []), getComposerDraft: () => options.builtInSkillIntent
-      ? { builtInSkillIntent: options.builtInSkillIntent } : null,
+    rehomeDraftAttachments: options.copyAttachments ?? (async () => []), getComposerDraft: () => (
+      options.builtInSkillIntent || options.permissionModeOverride !== undefined
+        ? {
+            ...(options.builtInSkillIntent ? { builtInSkillIntent: options.builtInSkillIntent } : {}),
+            ...(options.permissionModeOverride !== undefined
+              ? { permissionModeOverride: options.permissionModeOverride }
+              : {}),
+          }
+        : null
+    ),
     NEW_MAKER_DRAFT_KEY: 'fixture', rewriteBrowserCommentsFromRehomedFiles: () => [],
     leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, setPending, setPendingGoal,
     rewritePiSkillMessageForSend: async ({ message }: { message: string }) => message,
@@ -675,13 +690,14 @@ async function submit(options: {
     commitRemoteSessionHandoff: () => {}, rememberRecoverableHandoff: vi.fn(),
     deliverRecoverableHandoff: (_id: string, deliver: () => Promise<boolean>) => deliver(),
     getBranchName: (name: string) => `cindy/${name}`,
-    sessionService: { touchUserSend: async () => {}, get: async () => ({ status: 'active' }), update: async () => {} },
+    sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: 'active' }), update: async () => {} },
     crossAgentConvertService: { detect: async () => ({ items: [] }) },
     refreshWorktreeForSession: async () => {},
     worktreeCreationStore: { clear: finishWorktree, set: (_id: string, state: { status: string }) => {
       if (state.status === 'failed') finishWorktree();
     } },
     saveComposerDraft: vi.fn(),
+    setDraftPermissionMode: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
     draftEnableOrcaOptions: () => ({}), createDeferredUiAssignment: () => undefined,
     getCollaborationStartErrorMessage: () => 'collaboration failed',
@@ -758,10 +774,10 @@ async function submit(options: {
       catch (error) { errors.push(error); }
     } else {
       accepted = await callback(options.message ?? 'hello', selectedModel, options.submittedEffort ?? selection.effort ?? '',
-        'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
+        options.submittedPermissionMode ?? 'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
     }
     if (started) await finished;
-    if (hasWorktree && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length) await worktreeFinished;
+    if (hasWorktree && currentOwner && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length) await worktreeFinished;
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
@@ -1131,6 +1147,14 @@ describe('homepage submission to Main admission and first-message handoff', () =
     });
     expect(result.sendMessage).toHaveBeenCalledTimes(1);
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('drops the local worktree create reply before updating the next account’s send time', async () => {
+    const result = await submit({ switchOwnerDuringCreate: true, worktree: { enabled: true, sourceBranch: 'main' } });
+    expect(result.ipcCreate).toHaveBeenCalledOnce();
+    expect(result.environment.sessionsStore.patchLocal).not.toHaveBeenCalled();
+    expect(result.environment.sessionService.touchUserSend).not.toHaveBeenCalled();
+    expect(result.createWorktree).not.toHaveBeenCalled();
   });
 
   it.each(['send', 'goal'] as const)('stops %s worktree creation after switching accounts during naming', async entry => {
@@ -3158,6 +3182,8 @@ describe('local plugin engine worktree submission', () => {
       ext: 'txt', size: 4, category: 'text', mimeType: 'text/plain' };
     const result = await submit({
       activePluginEngine: syntheticPluginEngine, message: 'Read marker.txt', files: [file],
+      permissionModeOverride: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
       worktree: { enabled: true, sourceBranch: 'feature/marker' },
       finishPluginCheckout: async () => { throw new Error('fixture checkout failed'); },
     });
@@ -4894,5 +4920,134 @@ describe('local ordinary task optimistic navigation and recovery', () => {
     expect(result.createSession).not.toHaveBeenCalled();
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(unhandled).toEqual([]);
+  });
+
+  it('keeps local draft permission changes scoped to the draft override without mutating remembered permission', () => {
+    const setDraftPermissionOverride = vi.fn();
+    const setDraftPermissionMode = vi.fn();
+    const setRemoteDraftPermission = vi.fn();
+    const setDlSel = vi.fn();
+    const dlRuntimeTouchedRef = { current: false };
+    const onLocalChange = runInNewContext(executable('handlePermissionModeDidChange'), {
+      isDeviceLinkDraft: false,
+      activePluginEngine: null,
+      effectiveDeviceLinkDeviceId: null,
+      NEW_MAKER_DRAFT_KEY: '__new_maker_draft__',
+      setDraftPermissionOverride,
+      setDraftPermissionMode,
+      setRemoteDraftPermission,
+      dlRuntimeTouchedRef,
+      setDlSel,
+    });
+
+    onLocalChange('ask');
+    expect(setDraftPermissionOverride).toHaveBeenCalledExactlyOnceWith('__new_maker_draft__', 'ask');
+    expect(setDraftPermissionMode).not.toHaveBeenCalled();
+    expect(setRemoteDraftPermission).not.toHaveBeenCalled();
+  });
+
+  it('persists remembered permission only after a local task is created with a draft permission override', async () => {
+    const untouched = await submit({ submittedPermissionMode: 'auto' });
+    expect(untouched.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+
+    const sent = await submit({
+      permissionModeOverride: 'auto',
+      submittedPermissionMode: 'auto',
+    });
+    expect(sent.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('auto');
+
+    const worktreeSent = await submit({
+      permissionModeOverride: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      worktree: { enabled: true, sourceBranch: 'main' },
+    });
+    expect(worktreeSent.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+
+    const goalSent = await submit({
+      entry: 'goal',
+      permissionModeOverride: 'auto',
+      submittedPermissionMode: 'auto',
+    });
+    expect(goalSent.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('auto');
+
+    const goalUntouched = await submit({
+      entry: 'goal',
+      submittedPermissionMode: 'auto',
+    });
+    expect(goalUntouched.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('does not persist remembered permission when local creation fails, and restores the draft override on retry', async () => {
+    const result = await submit({
+      permissionModeOverride: 'auto',
+      submittedPermissionMode: 'auto',
+      createFailure: true,
+    });
+    expect(result.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+    const [failure] = result.environment.sessionsStore.setCreationPreview.mock.calls.at(-1)!;
+    await failure.editAfterFailure();
+    expect(result.environment.setDraftPermissionOverride).toHaveBeenCalledExactlyOnceWith(
+      'remote-create-draft-draft-id',
+      'auto',
+    );
+  });
+
+  it('persists remembered permission for local plugin-engine tasks only when overridden and creation succeeds', async () => {
+    const engineWithBypass: ActivePluginEngine = {
+      ...syntheticPluginEngine,
+      permissionMode: 'bypassPermissions',
+    };
+    const untouched = await submit({
+      activePluginEngine: engineWithBypass,
+      submittedPermissionMode: 'bypassPermissions',
+    });
+    expect(untouched.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+
+    const localTask = await submit({
+      activePluginEngine: engineWithBypass,
+      permissionModeOverride: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+    });
+    expect(localTask.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+
+    const localWorktree = await submit({
+      activePluginEngine: engineWithBypass,
+      permissionModeOverride: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      worktree: { enabled: true, sourceBranch: 'feature/marker' },
+    });
+    expect(localWorktree.environment.setDraftPermissionMode).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+
+    const failedWorktree = await submit({
+      activePluginEngine: engineWithBypass,
+      permissionModeOverride: 'bypassPermissions',
+      submittedPermissionMode: 'bypassPermissions',
+      worktree: { enabled: true, sourceBranch: 'feature/marker' },
+      finishPluginCheckout: async () => { throw new Error('fixture checkout failed'); },
+    });
+    expect(failedWorktree.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+
+    const untouchedFailedWorktree = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      worktree: { enabled: true, sourceBranch: 'feature/marker' },
+      finishPluginCheckout: async () => { throw new Error('fixture checkout failed'); },
+    });
+    const [untouchedFailure] = untouchedFailedWorktree.environment.sessionsStore.setCreationPreview.mock.calls.at(-1)!;
+    await untouchedFailure.editAfterFailure();
+    expect(untouchedFailedWorktree.environment.setDraftPermissionOverride).not.toHaveBeenCalled();
+
+    const ownerSwitched = await submit({
+      permissionModeOverride: 'auto',
+      submittedPermissionMode: 'auto',
+      switchOwnerDuringCreate: true,
+    });
+    expect(ownerSwitched.environment.setDraftPermissionMode).not.toHaveBeenCalled();
+
+    const remoteDevice = await submit({
+      deviceId: 'remote-mac',
+      permissionModeOverride: 'auto',
+      submittedPermissionMode: 'auto',
+    });
+    expect(remoteDevice.environment.setDraftPermissionMode).not.toHaveBeenCalled();
   });
 });

@@ -117,7 +117,7 @@ function withPluginHarnessActivityTracking(
             ? managed.configDir
             : undefined;
           const handle = await target.startSession(options);
-          if (!ref) return handle;
+          if (!ref || ref.hostProviderId) return handle;
           onActivity(ref.engineKey, accountDir);
           return wrapHandle(handle, ref.engineKey, accountDir);
         };
@@ -204,7 +204,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
               : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
             if (dispose) proc.once('exit', dispose);
           }
-          transport = createAcpProcessTransport(proc, logger);
+          transport = createAcpProcessTransport(proc, logger, key);
         } catch (error) {
           if (modelProxy) await modelProxy.close().catch(() => {});
           throw error;

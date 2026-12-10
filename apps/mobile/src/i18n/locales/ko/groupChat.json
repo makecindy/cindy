@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "담당이나 단계를 바꾸려면 그냥 말해 주세요…",
     "placeholderPlanWaiting": "{{name}} 님에게 고칠 점이 있으면 그냥 말해 주세요…",
     "placeholderPlanRunning": "보내는 말은 작업 중인 {{name}} 님에게 전달됩니다…",
-    "send": "보내기"
+    "send": "보내기",
+    "topicPlaceholder": "새 토픽 시작…",
+    "titlePlaceholder": "제목 추가(선택)",
+    "addTitle": "제목 추가",
+    "removeTitle": "제목 제거",
+    "managersOnlyTopicNotice": "그룹 소유자와 관리자만 새 토픽을 시작할 수 있습니다. 기존 토픽을 열어 대화에 참여하세요.",
+    "newTopic": "새 토픽",
+    "closeNewTopic": "작성창 닫기"
   },
   "timeline": {
     "newMessages_one": "새 메시지 {{count}}개",
@@ -156,14 +163,14 @@
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}}이(가) 답장할 수 없습니다. 이 동반자가 있는 기기의 원격 세션 수가 한도에 도달했습니다.",
-        "advice": "동반자 소유자에게 사용하지 않는 세션을 보관해 달라고 요청하세요.",
-        "details": "동반자의 소유자에게 사용하지 않는 세션을 보관해 달라고 요청하거나, 원격 컴퓨터의 소유자에게 원격 및 공유에서 한도를 높여 달라고 요청하세요."
+        "summary": "{{name}}이(가) 답장할 수 없습니다. 이 동반자가 있는 기기의 원격 작업 수가 한도에 도달했습니다.",
+        "advice": "동반자 소유자에게 사용하지 않는 작업을 보관해 달라고 요청하세요.",
+        "details": "동반자의 소유자에게 사용하지 않는 작업을 보관해 달라고 요청하거나, 원격 컴퓨터의 소유자에게 원격 및 공유에서 한도를 높여 달라고 요청하세요."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}}이(가) 답장할 수 없습니다. 원격 컴퓨터의 전체 원격 세션 수가 한도에 도달했습니다.",
-        "advice": "원격 컴퓨터 소유자에게 사용하지 않는 세션을 정리하거나 한도를 높여 달라고 요청하세요.",
-        "details": "해당 컴퓨터의 소유자에게 불필요한 세션을 해제하거나 원격 및 공유에서 한도를 높여 달라고 요청하세요."
+        "summary": "{{name}}이(가) 답장할 수 없습니다. 원격 컴퓨터의 전체 원격 작업 수가 한도에 도달했습니다.",
+        "advice": "원격 컴퓨터 소유자에게 사용하지 않는 작업을 정리하거나 한도를 높여 달라고 요청하세요.",
+        "details": "해당 컴퓨터의 소유자에게 불필요한 작업을 해제하거나 원격 및 공유에서 한도를 높여 달라고 요청하세요."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}}이(가) 답변하지 못했습니다. 현재 모델은 이미지를 지원하지 않습니다.",
@@ -370,7 +377,17 @@
     "allowMemberMentionAll": "모든 멤버의 @모두 멘션 허용",
     "allowMemberMentionAllHint": "켜면 모든 멤버가 @모두를 사용할 수 있고, 꺼져 있으면 그룹 소유자와 관리자만 사용할 수 있습니다. 그룹 소유자와 관리자만 변경할 수 있습니다.",
     "allowMentionAllBots": "모든 동반자 멘션 허용",
-    "allowMentionAllBotsHint": "그룹 소유자만 변경할 수 있습니다. 모든 동반자가 답할 수 있으므로 큰 그룹에서는 신중하게 켜세요. 본인을 대신하는 AI 답변에는 영향을 주지 않습니다."
+    "allowMentionAllBotsHint": "그룹 소유자만 변경할 수 있습니다. 모든 동반자가 답할 수 있으므로 큰 그룹에서는 신중하게 켜세요. 본인을 대신하는 AI 답변에는 영향을 주지 않습니다.",
+    "topicModeSection": "토픽 모드",
+    "topicMode": "토픽 모드",
+    "topicModeHint": "켜면 그룹 홈에 새 토픽이 정리되고 답글은 각 토픽 안에 유지됩니다. 답글을 그룹 홈으로 공유할 수 없습니다.",
+    "topicModeSwitchTitle": "토픽 모드를 켤까요?",
+    "topicModeSwitchMessage": "자동 답장이 ‘모든 동반자 답장’으로 설정되어 있습니다. 토픽 모드를 켜면 ‘@된 동반자만 답함’으로 함께 전환됩니다.",
+    "topicModeSwitchConfirm": "토픽 모드 켜기",
+    "topicPostPermission": "새 토픽을 시작할 수 있는 사람",
+    "topicPostPermissionAll": "모든 멤버",
+    "topicPostPermissionManagers": "그룹 소유자와 관리자만",
+    "replyModeTopicAllNote": "토픽 모드에서는 자동 답장이 그룹 홈의 새 토픽에만 적용됩니다. 토픽 내 답글은 @멘션이나 인용이 필요합니다."
   },
   "errors": {
     "memberLimit": "그룹 채팅에는 동반자가 2~6명 필요합니다",
@@ -400,7 +417,11 @@
     "allHumansMentionForbidden": "그룹 소유자와 관리자만 @모두를 사용할 수 있습니다.",
     "turnAlreadyStarted": "이 동반자는 이미 실행을 시작하여 건너뛸 수 없습니다",
     "stopOwnershipUnknown": "요청자를 확인할 수 없어 일부 작업을 중지하지 못했습니다.",
-    "nothingToStop": "현재 중지할 수 있는 작업이 없습니다."
+    "nothingToStop": "현재 중지할 수 있는 작업이 없습니다.",
+    "topicPostForbidden": "그룹 소유자와 관리자만 새 토픽을 시작할 수 있습니다.",
+    "threadShareForbidden": "토픽 모드에서는 답글을 그룹 홈으로 공유할 수 없습니다.",
+    "topicRootDeleted": "원래 토픽이 삭제되어 더 이상 답글을 남길 수 없습니다.",
+    "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다."
   },
   "followUp": {
     "next": "분담 · 다음 단계",
@@ -522,7 +543,14 @@
       "card": "카드"
     },
     "selectText": "텍스트 선택",
-    "repliedToTopic": "주제에 답장함"
+    "repliedToTopic": "주제에 답장함",
+    "rootDeletedReadOnly": "원래 토픽이 삭제되어 기존 답글만 읽기 전용으로 볼 수 있습니다.",
+    "deleteMessage": "메시지 삭제",
+    "deleteMessageTitle": "이 메시지를 삭제할까요?",
+    "deleteMessageBody": "삭제하면 되돌릴 수 없으며 그룹의 모든 멤버에게서 사라집니다.",
+    "deleteTopicTitle": "이 토픽을 삭제할까요?",
+    "deleteTopicMessage": "원래 토픽이 영구 삭제되며 기존 답글은 읽기 전용으로 남습니다.",
+    "deleteMessageConfirm": "삭제"
   },
   "mask": {
     "toolAccess": "도구 권한",
@@ -779,5 +807,10 @@
     "many_other": "답변 실패 {{count}}건",
     "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
     "dismissAll": "모두 지우기"
+  },
+  "topicCard": {
+    "replyTopic": "토픽에 답글",
+    "expand": "펼치기",
+    "collapse": "접기"
   }
 }

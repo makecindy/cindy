@@ -128,6 +128,7 @@ export interface MobileHomeTeammateTasksGrouping {
   byTeammateKey: ReadonlyMap<string, MobileTeammateTasksSummary>;
   byGroupId: ReadonlyMap<string, MobileTeammateTasksSummary>;
   claimedSessionKeys: ReadonlySet<string>;
+  groupAssistantSessionKeys: ReadonlySet<string>;
 }
 
 function parseMobileQualifiedSessionRef(
@@ -354,7 +355,7 @@ export function groupHomeTeammateTasks(input: {
     }
   }
 
-  return { byTeammateKey, byGroupId, claimedSessionKeys };
+  return { byTeammateKey, byGroupId, claimedSessionKeys, groupAssistantSessionKeys: claimedByGroup };
 }
 
 export function mergeMobileTeammateStatus(
