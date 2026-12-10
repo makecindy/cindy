@@ -6,10 +6,19 @@ import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { MobileHomePresentation } from '@cindy/maker-shared/mobile-home';
 import type { RemoteSession } from '@/session/types';
 
+const paper = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', visibility: 100 }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: paper.selected, appearance: { visibility: paper.visibility, blur: 0 } }),
+}));
+
 vi.mock('react-native', () => ({
-  View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
-  Pressable: ({ children, testID, onPress, accessibilityLabel }: any) =>
-    el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, onClick: onPress }, children),
+  View: ({ children, testID, style }: any) => el('div', {
+    'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat(Infinity)).backgroundColor,
+  }, children),
+  Pressable: ({ children, testID, onPress, accessibilityLabel, style }: any) =>
+    el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, onClick: onPress,
+      'data-height': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).minHeight }, children),
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
   LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
 }));
@@ -38,7 +47,7 @@ vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return {
     ...tokens,
-    useTheme: () => ({ colors: tokens.lightColors }),
+    useTheme: () => ({ colors: tokens.lightColors, mode: 'light' }),
     useThemedStyles: (fn: (c: typeof tokens.lightColors) => unknown) => fn(tokens.lightColors),
   };
 });
@@ -99,6 +108,7 @@ let container: HTMLDivElement;
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  paper.selected = 'none';
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -353,7 +363,8 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(container.textContent).toContain('Run unit tests');
     expect(container.textContent).not.toContain('Old done task');
     const btn = container.querySelector<HTMLButtonElement>('[data-testid="home.teammateTask.t-read"]');
-    expect(btn).toBeTruthy();
+    expect(btn!.dataset.height).toBe('34');
+    expect(container.querySelector('[data-testid="home.teammateTasks.cindy"]')!.hasAttribute('data-fill')).toBe(false);
     await act(async () => btn!.click());
     expect(onOpenTask).toHaveBeenCalledWith(tRead);
 
@@ -372,6 +383,7 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
   });
 
   it('renders Avatar Mode collapsible active tasks strip and opens the tapped task directly', async () => {
+    paper.selected = 'custom';
     const tErr = makeSession({ id: 't-err', title: 'Fix login bug' });
     const summary = classifyMobileTeammateTasks(
       [tErr],
@@ -404,12 +416,18 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
       );
     });
 
-    expect(container.querySelector('[data-testid="home.teammatesStripTasks"]')).toBeTruthy();
+    const { wallpaperReadingFill } = await import('@/theme/wallpaper');
+    const { lightColors } = await import('@/theme/tokens');
+    expect(container.querySelector('[data-testid="home.teammatesStripTasks"]')!.getAttribute('data-fill'))
+      .toBe(wallpaperReadingFill(lightColors.surface, 'light', { visibility: 100, blur: 0 }));
+    expect(container.querySelector('[data-testid="home.teammatesStripTasksSectionToggle.inbox"]')!.getAttribute('data-height')).toBe('26');
     const toggle = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTasksToggle"]');
+    expect(toggle!.dataset.height).toBe('32');
     await act(async () => toggle!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
 
     const taskBtn = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTask.t-err"]');
+    expect(taskBtn!.dataset.height).toBe('34');
     await act(async () => taskBtn!.click());
     expect(onOpenTask).toHaveBeenCalledWith(tErr);
   });

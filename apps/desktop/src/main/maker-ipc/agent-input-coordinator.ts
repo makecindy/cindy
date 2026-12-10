@@ -1917,6 +1917,10 @@ export class AgentInputCoordinator {
   }
 
   shouldQueueNewTurn(sessionId: string, orcaReport = false): boolean {
+    return this.hasExternalInputBlock(sessionId, orcaReport) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
+  }
+
+  hasExternalInputBlock(sessionId: string, orcaReport = false): boolean {
     if (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId)) return true;
     const state = this.getState(sessionId);
     return (
@@ -1927,8 +1931,7 @@ export class AgentInputCoordinator {
       state.queueInteractionLocks.length > 0 ||
       (state.queueEditLocks.length > 0 || state.pendingEdits.size > 0) ||
       state.recovery !== null ||
-      this.deps.hasPendingCredentialSwitch?.(sessionId) === true ||
-      this.isDispatchBoundaryBusy(sessionId, state)
+      this.deps.hasPendingCredentialSwitch?.(sessionId) === true
     );
   }
 
@@ -6568,6 +6571,9 @@ export class AgentInputCoordinator {
       };
       const acpRetryGeneration = this.localAcpRetryGenerations.get(head);
       this.localAcpRetryGenerations.delete(head);
+      const opts = head.createOpts;
+      const localCodexProviderId = opts?.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId
+        ? opts.providerId : null;
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
@@ -6691,7 +6697,7 @@ export class AgentInputCoordinator {
         if (this.discardOnStaleActiveTurn(sessionId, active)) return;
         this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
-          routeAtSend === state.queuedRoute,
+          routeAtSend === state.queuedRoute, localCodexProviderId,
         );
         return;
       }
@@ -7043,6 +7049,7 @@ export class AgentInputCoordinator {
     rewoundScheduler = false,
     schedulerRunCancelled = false,
     routeUnchanged = false,
+    localCodexProviderId?: string | null,
   ): void {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     this.discardDeferredResumableCandidate(sessionId, active);
@@ -7144,6 +7151,8 @@ export class AgentInputCoordinator {
       latest.recovery = {
         kind: 'queue-head',
         clientId: item.clientId,
+        ...(localCodexProviderId && message === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth'
+          ? { failedLocalCodexProviderId: localCodexProviderId } : {}),
         ...(result.kind === 'host-send' && result.code === 'WORKDIR_MISSING'
           ? { workdirFailureId: crypto.randomUUID() }
           : {}),

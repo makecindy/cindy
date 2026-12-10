@@ -268,7 +268,13 @@ function readDiagnosticAdapterKilled(child: NodeWorkerProcess): boolean | 'unkno
   }
 }
 
+interface UsageRpcFeedback {
+  onPreview?: (usage: unknown) => void;
+  retryTimedOutUsage?: boolean;
+}
+
 interface PendingRpc {
+  onUsagePreview?: (usage: unknown) => void;
   manifestSnapshot: string;
   approvalRevision?: string;
   hostAbort: AbortController;
@@ -601,7 +607,7 @@ export class GhostNodeRuntimeBroker {
   async handleRequest(
     ghostId: string,
     payload: unknown,
-    options?: { recordActivity?: boolean },
+    options?: { recordActivity?: boolean; usageFeedback?: UsageRpcFeedback },
   ): Promise<GhostPipeNodeResult> {
     const recordActivity = options?.recordActivity !== false;
     const ghost = this.deps.getGhost(ghostId);
@@ -883,6 +889,7 @@ export class GhostNodeRuntimeBroker {
         signal,
         signal ? request.callId as string : undefined,
         secretInputCompleted,
+        options?.usageFeedback,
       );
       if (hostSecrets) {
         clearHostSecrets(hostSecrets);
@@ -2439,6 +2446,7 @@ export class GhostNodeRuntimeBroker {
     signal?: AbortSignal,
     callId?: string,
     secretInputCompleted = false,
+    usageFeedback?: UsageRpcFeedback,
   ): Promise<unknown> {
     this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), ownerScopeSnapshot);
     if (signal?.aborted) return Promise.reject(new NodeRpcError('cancelled', 'The tool call was cancelled'));
@@ -2446,6 +2454,7 @@ export class GhostNodeRuntimeBroker {
     const id = String(entry.nextId++);
     return new Promise((resolve, reject) => {
       const pending: PendingRpc = {
+        onUsagePreview: usageFeedback?.onPreview,
         manifestSnapshot: JSON.stringify(entry.ghost.manifest),
         approvalRevision: entry.ghost.approval?.state === 'approved' ? entry.ghost.approval.revision : undefined,
         hostAbort: new AbortController(),
@@ -2494,8 +2503,9 @@ export class GhostNodeRuntimeBroker {
           id,
           method,
           params,
-          ...(signal || (hostSecrets && Object.keys(hostSecrets).length > 0)
+          ...(signal || usageFeedback || (hostSecrets && Object.keys(hostSecrets).length > 0)
             ? { cindy: {
+                ...(usageFeedback ? { usagePreview: true, retryTimedOutUsage: usageFeedback.retryTimedOutUsage === true } : {}),
                 ...(signal ? { cancelWithCall: true } : {}),
                 ...(secretInputCompleted ? { secretInputCompleted: true } : {}),
                 ...(hostSecrets && Object.keys(hostSecrets).length > 0 ? { secrets: hostSecrets } : {}),
@@ -2636,6 +2646,16 @@ export class GhostNodeRuntimeBroker {
         id: msg.id,
         error: { code: -32601, message: 'Cindy host does not expose reverse RPC methods' },
       });
+      return;
+    }
+    if (msg.method === 'cindy/harness-usage-preview' && msg.params && typeof msg.params === 'object') {
+      const { requestId, usage } = msg.params as Record<string, unknown>;
+      const pending = typeof requestId === 'string' ? entry.pending.get(requestId) : undefined;
+      if (pending?.onUsagePreview && this.ownerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), pending.ownerScopeSnapshot)) {
+        const accept = pending.onUsagePreview;
+        pending.onUsagePreview = undefined;
+        accept(usage);
+      }
       return;
     }
     if (typeof msg.method === 'string') {

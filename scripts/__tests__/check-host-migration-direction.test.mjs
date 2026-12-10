@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { load } from 'js-yaml';
+import { resolvePosixShell } from '../lib/posix-shell.mjs';
 
 import { analyze, CONFIG_REL_PATH, fsSource, hostSharedModules, renderReport } from '../check-host-migration-direction.mjs';
 
@@ -349,4 +352,85 @@ test('SQL is split on semicolons outside quotes and comments, so quoted text is 
   const r3 = repo();
   const chained = run(r3, r3.change({ [STORE]: store("SELECT 'a;b' AS x; DELETE FROM demo_rows") }));
   assert.deepEqual(chained.violations.map((v) => [v.check, v.delta, v.sites[0].verb, v.sites[0].table]), [['sqlite', 1, 'delete', 'demo_rows']]);
+});
+
+const workflow = load(fs.readFileSync(new URL('../../.github/workflows/host-migration-direction.yml', import.meta.url), 'utf8'));
+const step = name => workflow.jobs.report.steps.find(s => s.id === name || s.name === name);
+const bash = resolvePosixShell('bash');
+const runStep = (name, cwd, env) => spawnSync(bash, ['-eo', 'pipefail', '-c', step(name).run], {
+  cwd, env: { ...process.env, GITHUB_ENV: 'job-env', RUNNER_TEMP: '.', GITHUB_STEP_SUMMARY: 'summary', ...env }, encoding: 'utf8',
+});
+function checkout(r, branch, depth) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hmd-checkout-'));
+  created.push(cwd);
+  r.git('clone', '-q', '--depth', String(depth), '--branch', branch, pathToFileURL(r.dir).href, cwd);
+  fs.writeFileSync(path.join(cwd, 'job-env'), '');
+  return cwd;
+}
+const readBase = cwd => fs.readFileSync(path.join(cwd, 'job-env'), 'utf8').match(/^COMPARE_BASE=(.+)$/m)?.[1];
+
+test('the report attributes only the PR diff in a shallow synthetic merge checkout', { skip: !bash }, () => {
+  const r = repo();
+  r.git('switch', '-q', '-c', 'topic');
+  r.change({ 'feature.txt': 'user change' });
+  r.git('switch', '-q', 'main');
+  const latest = r.change({ [STORE]: 'export const upstream = true;',
+    'scripts/check-host-migration-direction.mjs': "console.log(process.argv[process.argv.indexOf('--base') + 1]);" });
+  r.git('merge', '-q', '--no-ff', 'topic', '-m', 'PR merge');
+  const cwd = checkout(r, 'main', step('checkout').with?.['fetch-depth'] ?? 1);
+  const env = { BASE_SHA: r.base };
+  const resolve = runStep('base', cwd, env);
+  assert.equal(resolve.status, 0, resolve.stderr);
+  env.COMPARE_BASE = readBase(cwd) ?? '';
+  const report = runStep('analyze', cwd, env);
+  assert.equal(report.status, 0, report.stderr);
+  assert.equal(report.stdout.trim(), latest);
+  assert.equal(execFileSync('git', ['-C', cwd, 'diff', '--name-only', latest, 'HEAD'], { encoding: 'utf8' }).trim(), 'feature.txt');
+  const summary = runStep('Write summary', cwd, { ...env, SELFTEST: 'failure', OUTCOMES: '单测=failure' });
+  assert.equal(summary.status, 0, summary.stderr);
+  assert.doesNotMatch(fs.readFileSync(path.join(cwd, 'summary'), 'utf8'), /本 PR 改了检查器/);
+});
+
+test('a single-parent checkout fetches the missing event base and reports an unavailable base without blocking', { skip: !bash }, () => {
+  const r = repo();
+  r.change({ 'feature.txt': 'user change' });
+  const cwd = checkout(r, 'main', 1);
+  assert.notEqual(spawnSync('git', ['-C', cwd, 'cat-file', '-e', r.base]).status, 0);
+  const resolved = runStep('base', cwd, { BASE_SHA: r.base });
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.equal(readBase(cwd), r.base);
+  const failed = runStep('base', cwd, { BASE_SHA: '0'.repeat(40) });
+  assert.notEqual(failed.status, 0);
+  assert.equal(step('base')['continue-on-error'], true);
+  const summary = runStep('Write summary', cwd, { COMPARE_BASE: '', OUTCOMES: '比较基点=failure', SELFTEST: 'success' });
+  assert.equal(summary.status, 0, summary.stderr);
+  assert.match(fs.readFileSync(path.join(cwd, 'summary'), 'utf8'), /比较基点（failure）/);
+});
+
+test('only a verified checker change blocks a failed self-test; a bad diff is reported as incomplete', { skip: !bash }, () => {
+  const r = repo();
+  const head = r.change({ 'scripts/check-host-migration-direction.mjs': 'export {};' });
+  const missingTree = r.git('cat-file', 'commit', head).replace(/^tree [0-9a-f]+/, 'tree ' + 'f'.repeat(head.length));
+  const broken = execFileSync('git', ['-C', r.dir, 'hash-object', '-w', '-t', 'commit', '--stdin'], {
+    input: missingTree + '\n', encoding: 'utf8',
+  }).trim();
+  assert.equal(r.git('rev-parse', '--verify', broken + '^{commit}'), broken);
+  for (const [base, code, changed, incomplete] of [[head, 0, false, false], [r.base, 1, true, false], [broken, 0, false, true]]) {
+    fs.writeFileSync(path.join(r.dir, 'summary'), '');
+    const result = runStep('Write summary', r.dir, { BASE_SHA: base, COMPARE_BASE: base, SELFTEST: 'failure', OUTCOMES: '单测=failure' });
+    assert.equal(result.status, code, result.stderr);
+    const summary = fs.readFileSync(path.join(r.dir, 'summary'), 'utf8');
+    assert.equal(summary.includes('本 PR 改了检查器'), changed);
+    assert.equal(/未完成的步骤：.*检查器差异（git diff 128）/.test(summary), incomplete);
+  }
+});
+
+test('the production baseline exempts only the SQLite probe, leaving the outbox writer visible', () => {
+  const r = repo(JSON.parse(fs.readFileSync(new URL('../../' + CONFIG_REL_PATH, import.meta.url), 'utf8')));
+  const probe = 'apps/desktop/src/main/localDb/nativeAbiProbe.ts';
+  const outbox = 'apps/desktop/src/main/cindy-media/outboxProtection.ts';
+  const writer = "import { app } from 'electron';\nexport const write = db => db.insert(demoRows).values({ name: app.getName() });\n";
+  const result = run(r, r.change({ [probe]: writer, [outbox]: writer }));
+  assert.deepEqual(result.violations.map(v => [v.file, v.check]), [[outbox, 'sqlite']]);
+  assert.deepEqual(result.notices.filter(n => n.exempted).map(n => [n.file, n.check]), [[probe, 'sqlite']]);
 });

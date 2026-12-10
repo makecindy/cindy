@@ -18,10 +18,27 @@ export default {
   cases: {
     default: { about: 'Flat 4-source provider route (2 local accounts, BYOK, share) with flat Test preview open' },
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
+    'source-tasks': { about: 'Managed sessions on a local provider and a shared provider with the task list open', data: { mode: 'source-tasks' } },
     'mixed-tier': { about: 'The priority selector follows a source with different per-engine billing, or pins any tier', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'source-tasks') {
+      const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
+      await pill(2).waitFor();
+      await pill(3).waitFor();
+      assert.equal(await pill(0).count(), 0);
+      assert.equal(await pill(1).count(), 0);
+      await ui.capture('source-tasks');
+      await pill(2).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByText('检查接口超时').waitFor();
+      assert.equal(await dialog.locator('.provider-task-row').count(), 1);
+      assert.equal(await dialog.getByText('直接使用 OpenAI-Codex').count(), 0);
+      assert.equal(await dialog.locator('[data-settings-search-action="Opens the smart route bound to this task"]').count(), 0);
+      await ui.capture('source-tasks-dialog');
+      return;
+    }
     if (ui.case === 'mixed-tier') {
       const control = page.locator('[data-source-route-provider="mixed-kimi"] [data-model-group-source-tier]');
       await control.getByRole('combobox').waitFor();

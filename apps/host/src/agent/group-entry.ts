@@ -116,7 +116,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   let startupRetry: ReturnType<typeof setTimeout> | undefined;
   const seenUnmatchedActiveBots = new Set<string>();
   const writeAuthority = new AsyncLocalStorage<Pick<BotGroupOutboxSendAuthority, 'assertCurrent'>
-    & Partial<Omit<BotGroupOutboxSendAuthority, 'assertCurrent'>> & { singleDispatch?: boolean }>();
+    & Partial<Omit<BotGroupOutboxSendAuthority, 'assertCurrent'>> & { singleDispatch?: boolean; preserveWriteError?: boolean }>();
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
   let desktopListRead: GroupRead<DesktopGroupList> | undefined;
@@ -206,11 +206,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         dispatched = false;
         assertCurrent();
       }, readOnly, undefined, beforeDispatch, beforeDispatch && authority?.singleDispatch);
-      if (!beforeDispatch) assertCurrent();
+      if (!beforeDispatch || authority?.preserveWriteError) assertCurrent();
       return result;
     } catch (error) {
       if (error instanceof RequestNotSentError) throw error.cause ?? error;
-      if (dispatched && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+      if (dispatched && !authority?.preserveWriteError && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
         throwIpcError('RESULT_UNKNOWN', 'The group write was dispatched without a receipt');
       }
       throw error;
@@ -708,6 +708,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             if (!value || !['queued', 'needs_input'].includes(value.status)) break;
             const person = await identity();
             if (value.bot_id !== person.assistant || value.requester_id !== person.self) throw new Error('ROLE_REQUIRED');
+            activeExecution().cancelMessageEdits(id, value.source_message_id);
             const epoch = botGroupStopRunEpoch(value);
             await request(`/conversations/${id}/executions/${value.id}/control${epoch === undefined ? '' : `?runEpoch=${epoch}`}`, 'POST', {
               operationId: randomUUID(), action: 'stop',
@@ -894,6 +895,18 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return service.sendMessage(input, origin);
   };
   return { ...provider, refreshExecution, stopExecution, listDesktopGroups, hiddenChatGroups, sendMessage,
+    editMessage(input: unknown, assertWritable: () => void, signal: AbortSignal) {
+      const current = captureScope();
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        assertWritable();
+        if (!current() || ports.profileHeld()) throwIpcError('PRECONDITION_FAILED', 'Group profile ownership changed');
+      };
+      assertCurrent();
+      if (!execution?.current()) return Promise.resolve({ ok: false as const, errorCode: 'HOST_NOT_READY' });
+      const active = execution;
+      return writeAuthority.run({ assertCurrent, signal, preserveWriteError: true }, () => active.editMessage(input));
+    },
     sendOutboxMessage(input: unknown, authority: BotGroupOutboxSendAuthority) {
       authority.assertCurrent();
       return writeAuthority.run(authority, () => sendMessage(input));
