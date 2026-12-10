@@ -29,7 +29,7 @@ export function isCodexLoginInheritedFromCli(cindyCodexHome: string, cliCodexHom
 }
 
 export function isLocalCliCredentialSharedWithCindy(
-  cli: LocalCliId,
+  cli: Exclude<LocalCliId, 'pi-cli'>,
   homes: { cindyCodexHome: string; cliCodexHome: string },
 ): boolean {
   try {

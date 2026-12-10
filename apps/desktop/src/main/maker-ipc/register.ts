@@ -1535,6 +1535,8 @@ import {
   readPiNativeCompatOverride,
   recordPiNativeCompatOverride,
 } from '../maker-host/pi-native-compat-overrides-store.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogleAiUltra, logoutPiGoogleAiUltra } from '../maker-host/pi-google-ai-ultra.desktop.js';
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
@@ -8810,7 +8812,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
-    scanLocalCli: () => scanLocalCliAuth(createLocalCliScanDeps()),
+    scanLocalCli: async includeLocalPi => {
+      const detections = await scanLocalCliAuth(createLocalCliScanDeps());
+      if (includeLocalPi && !cloudManagementExecution() && hasLocalPiGoogleAiUltraLogin()) {
+        detections.push({ cli: 'pi-cli', providerId: PI_GOOGLE_AI_ULTRA_PROVIDER,
+          installed: true, loggedIn: true, sharedWithCindy: false });
+      }
+      return detections;
+    },
     setModelsDisabled: (providerId, modelIds, disabled) =>
       setModelsDisabled(providerId, modelIds, disabled),
     setProviderDisabled: (providerId, disabled) => setProviderDisabled(providerId, disabled),
@@ -8960,6 +8969,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isCurrent = () => {
         try { cloudExecution?.assertCurrent(); return originalIsCurrent(); } catch { return false; }
       };
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) {
+        if (cloudExecution || method === 'device') return { ok: false, reason: 'login_unsupported' };
+        const result = await loginPiGoogleAiUltra(isCurrent, onBrowserUrl, method);
+        if (!result.ok) return result;
+        return { ...result, afterCommit: async () => {
+          await result.afterCommit?.();
+          if (isCurrent()) broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+        } };
+      }
+      if (method === 'local') return { ok: false, reason: 'login_unsupported' };
       if (subscriptionAccountKind(providerId)) {
         const result = await loginSubscriptionAccount(providerId, isCurrent, {
           method,
@@ -9109,6 +9128,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     storeCustomProviderKey,
     removeCustomProviderKey,
     oauthLogout: async (providerId) => {
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) { logoutPiGoogleAiUltra(); return; }
       if (subscriptionAccountKind(providerId)) { logoutSubscriptionAccount(providerId); await syncSubscriptionAccountUsage(providerId); return; }
       if (isCodexAccountProvider(providerId)) { await logoutCodexAccount(providerId); return; }
       if (!logoutGenericOAuth(storedCustomProviderId(providerId))) {
@@ -9116,6 +9136,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     oauthCancel: (providerId) => {
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) { cancelPiGoogleAiUltraLogin(); return; }
       if (subscriptionAccountKind(providerId)) { cancelSubscriptionAccountLogin(providerId); return; }
       if (isCodexAccountProvider(providerId)) cancelCodexAccountLogin(providerId);
       else cancelGenericOAuthLogin(storedCustomProviderId(providerId));

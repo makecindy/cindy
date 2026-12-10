@@ -5216,6 +5216,8 @@
         "codexResetCredits": "한도 초기화 크레딧 {{count}}장"
       },
       "localAccount": {
+        "usePi": "이 기기의 Pi 로그인 사용",
+        "piUnavailable": "이 기기의 Pi 로그인을 사용할 수 없습니다. Google 계정으로 로그인하세요.",
         "useClaude": "Claude Code로 로그인",
         "unavailable": "내장 Claude Code가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요."
       },

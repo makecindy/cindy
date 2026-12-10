@@ -5278,6 +5278,8 @@
         "codexResetCredits": "{{count}} limit reset credits"
       },
       "localAccount": {
+        "usePi": "Use local Pi sign-in",
+        "piUnavailable": "The local Pi sign-in is no longer available. Sign in with Google to connect.",
         "useClaude": "Sign in with Claude Code",
         "unavailable": "The built-in Claude Code isn't ready yet. Try again shortly."
       },

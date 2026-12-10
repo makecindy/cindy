@@ -5216,6 +5216,8 @@
         "codexResetCredits": "限额重置券 {{count}} 张"
       },
       "localAccount": {
+        "usePi": "使用本机 Pi 登录",
+        "piUnavailable": "本机 Pi 的登录凭证已不可用。请使用 Google 账号登录。",
         "useClaude": "使用 Claude Code 登录",
         "unavailable": "内置的 Claude Code 尚未就绪，请稍后重试。"
       },

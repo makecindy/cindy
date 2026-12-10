@@ -219,6 +219,7 @@ export type PiGatewayModelSpec = Pick<
 >;
 
 export interface PiNativeProviderSpec {
+  nativeAuth?: { file: string; assertCurrent(): void };
   adapterProvider?: string;
   id: string;
   sourceProviderId?: string;

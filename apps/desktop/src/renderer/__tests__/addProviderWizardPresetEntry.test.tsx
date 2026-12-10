@@ -3019,6 +3019,42 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     resetPluginEnginesStoreForTests();
   });
 
+  it.each(['browser', 'local'] as const)('starts the %s Pi Google AI Ultra sign-in from the provider wizard', async method => {
+    const login = vi.fn().mockResolvedValue({ ok: true });
+    Object.assign(window.electronAPI.maker, {
+      providerOAuthLogin: login,
+      scanLocalCli: vi.fn().mockResolvedValue({ detections: method === 'local'
+        ? [{ cli: 'pi-cli', providerId: 'google-ai-ultra', installed: true, loggedIn: true, sharedWithCindy: false }]
+        : [] }),
+    });
+    const onDone = vi.fn();
+    render(<AddProviderWizard providers={[{
+      id: 'google-ai-ultra',
+      name: 'Google AI Ultra (Pi)',
+      source: 'builtin',
+      agents: ['pi'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { pi: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', contextWindow: 1_048_576, efforts: [], defaultEffort: null }] },
+      connected: false,
+    }]} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={onDone} />);
+
+    const search = screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
+    fireEvent.change(search, { target: { value: 'gemini' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Google AI Ultra \(Pi\)/ }));
+    const browserLogin = screen.getByRole('button', { name: 'settings.providers.button.authorize' });
+    if (method === 'browser') {
+      expect(screen.queryByRole('button', { name: 'settings.providers.localAccount.usePi' })).toBeNull();
+    }
+    fireEvent.click(method === 'local'
+      ? await screen.findByRole('button', { name: 'settings.providers.localAccount.usePi' })
+      : browserLogin);
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('google-ai-ultra'));
+    expect(login).toHaveBeenCalledExactlyOnceWith('google-ai-ultra', {
+      ownerId: expect.any(String), ...(method === 'local' ? { method } : {}),
+    });
+  });
+
   it('lists Google Gemini under subscriptions, deduplicates Antigravity, auto-installs on click, and signs in natively', async () => {
     let pushEngines: ((engines: unknown[]) => void) | null = null;
     const listPluginEngines = vi.fn().mockResolvedValue([]);

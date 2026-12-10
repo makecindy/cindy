@@ -5355,6 +5355,8 @@
         "codexResetCredits": "{{count}} créditos de redefinição de limite"
       },
       "localAccount": {
+        "usePi": "Usar o login local do Pi",
+        "piUnavailable": "O login local do Pi não está mais disponível. Entre com o Google.",
         "useClaude": "Entrar com Claude Code",
         "unavailable": "O Claude Code integrado ainda não está pronto. Tente novamente em instantes."
       },

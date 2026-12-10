@@ -2192,6 +2192,7 @@ export class PiAgent extends BaseAgent {
         this.deps.logger.warn('pi: native provider id collides with gateway provider "cindy" — skipped', { id: np.id });
         continue;
       }
+      if (np.nativeAuth) continue;
       for (const model of np.models) registerCacheRoute(np.sourceProviderId ?? np.id, model.id,
         model.wireId ?? model.id, np.id, model.cacheIdentityBaseUrl ?? np.cacheIdentityBaseUrl ?? model.baseUrl ?? np.baseUrl,
         model.api ?? np.api ?? '', model.baseUrl ?? np.baseUrl);
@@ -2427,7 +2428,8 @@ export class PiAgent extends BaseAgent {
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           resumeSessionId: opts.resumeSessionId,
         });
-        nativeProviders = resolved?.providers ?? [];
+        nativeProviders = (resolved?.providers ?? []).filter(provider =>
+          !provider.nativeAuth || (!remote && !hosted && !reviewMode));
         nativeEnv = resolved?.env ?? {};
       } catch (err) {
         if (err instanceof PiNativeProviderProxyNotReadyError) throw err;
@@ -2547,6 +2549,7 @@ export class PiAgent extends BaseAgent {
         await assertRemoteNativeProviderReachable(runtimeProviderId, opts.model);
       }
     }
+    const startupNativeAuth = nativeProviderById.get(initialProvider)?.nativeAuth;
     const initialWireModel = resolveWireModel(initialProvider, opts.model);
     const authProviderId =
       opts.providerId ??
@@ -2657,7 +2660,7 @@ export class PiAgent extends BaseAgent {
       subagentModelRouteCandidates.set(id, candidates);
     };
     for (const provider of nativeProviders) {
-      if (provider.id === PI_PROVIDER_ID) continue;
+      if (provider.id === PI_PROVIDER_ID || provider.nativeAuth) continue;
       const sourceProviderId = provider.sourceProviderId ?? provider.id;
       if (this.deps.isNativeProviderSourceConnected?.(sourceProviderId) === false) continue;
       for (const model of provider.models) {
@@ -2901,6 +2904,10 @@ export class PiAgent extends BaseAgent {
         await fs.mkdir(path.dirname(configHome), { recursive: true, mode: 0o700 });
         await fs.mkdir(configHome, { mode: 0o700 });
         localConfigHomeCreated = true;
+        if (startupNativeAuth) {
+          startupNativeAuth.assertCurrent();
+          await fs.symlink(startupNativeAuth.file, path.join(configHome, 'auth.json'), 'file');
+        }
         await registerLocalConfigHome(
           configHome,
           opts.sessionId ?? '<anonymous>',
@@ -5024,6 +5031,7 @@ export class PiAgent extends BaseAgent {
       durableSpawnEnv = spawnEnv;
       const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
+      startupNativeAuth?.assertCurrent();
       piSpawnStartedAt = Date.now();
       if (remote) onRuntimeStartAttempted();
       const { transport } = await this.createTransport(
@@ -6204,6 +6212,9 @@ export class PiAgent extends BaseAgent {
       const bypass = new Set((durableSpawnEnv.NO_PROXY ?? '').split(',').map(host => host.trim()));
       return !bypass.has('*') && loopbackProviderHosts(providers).some(host => !bypass.has(host));
     };
+    const nativeAuthRebuildReason = 'Pi must restart to use the selected provider credentials';
+    const findNativeAuthFile = (providers: readonly PiNativeProviderSpec[], sourceId: string | null | undefined) =>
+      providers.find(provider => (provider.sourceProviderId ?? provider.id) === sourceId)?.nativeAuth?.file;
     const previewPiModelSwitch = async (
       model: string,
       target?: { providerId?: string | null; contextWindowBudget?: number | null },
@@ -6243,6 +6254,9 @@ export class PiAgent extends BaseAgent {
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
+      if (findNativeAuthFile(latestProviders, sourceId) !== startupNativeAuth?.file) {
+        return { action: 'rebuild', targetContextWindow: null, windowVerified: false, reason: nativeAuthRebuildReason };
+      }
       const gateway = !sourceId || sourceId === 'xd' || sourceId === PI_PROVIDER_ID;
       let nativeModel: PiNativeModelSpec | undefined;
       let inheritsNativeWindow = false;
@@ -6401,6 +6415,9 @@ export class PiAgent extends BaseAgent {
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
+      if (findNativeAuthFile(nextProviders, sourceId) !== startupNativeAuth?.file) {
+        throw new Error(nativeAuthRebuildReason);
+      }
       if (sameRoute && sourceId && sourceId !== 'xd' && sourceId !== PI_PROVIDER_ID) {
         const next = nextProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId);
         const running = nativeProviderForSource(sourceId);

@@ -5216,6 +5216,8 @@
         "codexResetCredits": "限額重計之券 {{count}} 張"
       },
       "localAccount": {
+        "usePi": "用此機 Pi 登入",
+        "piUnavailable": "此機 Pi 登入之憑證已不可用，可用 Google 名籍登入。",
         "useClaude": "以 Claude Code 登門",
         "unavailable": "內建 Claude Code 尚未就緒，請稍候再試。"
       },

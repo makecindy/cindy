@@ -1,3 +1,4 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
@@ -358,7 +359,7 @@ export function AddProviderWizard({
     ? normalizeGitHubEnterpriseDomain(copilotEnterpriseInput) : undefined;
   const copilotEnterpriseMissing = copilotSetup && copilotHost === 'enterprise' && !copilotEnterpriseDomain;
   const genericOAuthProviderId =
-    sel?.kind === 'oauth' && sel.provider.auth.oauth ? sel.provider.id : null;
+    sel?.kind === 'oauth' && (sel.provider.auth.oauth || sel.provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER) ? sel.provider.id : null;
   const genericDeviceFlow =
     sel?.kind === 'oauth' && sel.provider.auth.oauth?.flow === 'device-code';
   const accountLoginRef = useRef<{ providerId: string; ownerId: string } | null>(null);
@@ -369,7 +370,7 @@ export function AddProviderWizard({
     beginOwnedLogin: beginGenericOwnedLogin,
     cancelOwnedLogin: cancelGenericOwnedLogin,
   } = useProviderOAuthDeviceCode(setupSource ? null : genericOAuthProviderId, {
-    observeProgress: !setupSource && (genericDeviceFlow || (sel?.kind === 'oauth' && ['openai', 'xai'].includes(sel.provider.id))),
+    observeProgress: !setupSource && (genericDeviceFlow || (sel?.kind === 'oauth' && ['openai', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(sel.provider.id))),
     browserLoginRef: accountLoginRef,
   });
   const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected || directGoogleGeminiEntry ? 2 : 1);
@@ -516,7 +517,8 @@ export function AddProviderWizard({
     return !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q));
   });
   const filteredOauth = q
-    ? oauthChoices.filter((p) => p.name.toLowerCase().includes(q))
+    ? oauthChoices.filter(p => p.name.toLowerCase().includes(q)
+      || (p.id === PI_GOOGLE_AI_ULTRA_PROVIDER && (p.models.pi ?? []).some(model => model.name.toLowerCase().includes(q))))
     : oauthChoices;
   const isLocalPresetId = (id: string) =>
     (LOCAL_CONNECT_PRESET_IDS as readonly string[]).includes(id) ||
@@ -842,9 +844,9 @@ export function AddProviderWizard({
   }, [sel, onDone, t]);
 
   const handleAuthorize = useCallback(
-    async (method: 'browser' | 'device' = 'browser') => {
+    async (method: 'browser' | 'device' | 'local' = 'browser') => {
       const selected = sel?.kind === 'oauth' ? sel.provider : undefined;
-      if (!selected) return;
+      if (!selected || (method === 'local' && (setupSource || selected.id !== PI_GOOGLE_AI_ULTRA_PROVIDER))) return;
       const attempt = ++oauthAttemptRef.current;
       let id = selected.id;
       const preset = presets.find(p => p.id === id && providerPresetOAuth(p.id));
@@ -893,8 +895,14 @@ export function AddProviderWizard({
           try {
             const r = await api.providerOAuthLogin(id, {
               ownerId: ownedLogin.ownerId,
+              ...(method === 'local' ? { method } : {}),
             });
+            if (oauthAttemptRef.current !== attempt) return;
             ok = r.ok;
+            failureReason = r.reason;
+            if (r.reason === 'pi_local_login_unavailable') {
+              setCliDetections(previous => previous.filter(item => item.cli !== 'pi-cli'));
+            }
             if (!r.ok && r.reason === 'login_cancelled') return;
           } finally {
             ownedLogin.finish();
@@ -938,7 +946,9 @@ export function AddProviderWizard({
         } else {
           toast.error(failureReason === 'copilot_not_entitled'
             ? t('settings.providers.wizard.copilot.notEntitled')
-            : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
+            : failureReason === 'pi_local_login_unavailable'
+              ? t('settings.providers.localAccount.piUnavailable')
+              : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
       } catch {
         if (preset && id !== preset.id && !oauthDraftRef.current) await api.deleteCustomProvider(id).catch(() => undefined);
@@ -950,7 +960,7 @@ export function AddProviderWizard({
         }
       }
     },
-    [sel, presets, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, t],
+    [sel, presets, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, setupSource, t],
   );
 
   const cancelAuthorize = useCallback(() => {
@@ -2045,6 +2055,12 @@ export function AddProviderWizard({
                         )}
                       </Button>
                     )}
+                    {!setupSource && sel.provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER
+                      && cliDetections.some(item => item.cli === 'pi-cli' && item.providerId === sel.provider.id && item.loggedIn) && (
+                        <Button variant="secondary" size="lg" type="button" onClick={() => void handleAuthorize('local')}>
+                          {t('settings.providers.localAccount.usePi')}
+                        </Button>
+                      )}
                     {sel.provider.id !== 'anthropic' && (
                       <Button data-settings-search-action="Start signing in to the provider draft in this wizard"
                         variant="secondary" size="lg" type="button" disabled={copilotEnterpriseMissing} onClick={() => void handleAuthorize()}>
