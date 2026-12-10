@@ -169,9 +169,18 @@ function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session
 }
 
 type SnoozeReceiptFields = Pick<Session, 'snoozedUntil' | 'snoozedAt'> &
-  Partial<Pick<Session, 'status' | 'archivedAt' | 'pinnedAt' | 'summary'>>;
-const pendingSnoozeReceipts = new Set<{ deviceId: string; sessionId: string }>();
+  Partial<Pick<Session, 'status' | 'archivedAt' | 'pinnedAt' | 'summary' | 'userSendAt'>>;
+const pendingSnoozeReceipts = new Set<{ deviceId: string; sessionId: string; snoozeSuperseded: boolean }>();
 const pendingSessionLists = new Set<{ deviceId: string; protectedIds: Set<string> }>();
+
+function latestUserSendAt(current: Session['userSendAt'], incoming: Session['userSendAt']): Session['userSendAt'] {
+  if (incoming == null) return current ?? incoming;
+  const incomingTime = Date.parse(incoming);
+  const currentTime = Date.parse(current ?? '');
+  return Number.isFinite(incomingTime) && (!Number.isFinite(currentTime) || incomingTime > currentTime)
+    ? incoming
+    : current;
+}
 
 function protectInFlightSessionLists(deviceId: string, sessionId: string): void {
   for (const snapshot of pendingSessionLists) {
@@ -831,9 +840,8 @@ const actions = {
       const current = protectedRows.get(session.id);
       if (protectedIds?.has(session.id) && current?.status !== status) continue;
       const snooze = current && { snoozedUntil: current.snoozedUntil, snoozedAt: current.snoozedAt };
-      const userSendAt = current?.userSendAt &&
-        (session.userSendAt == null || Date.parse(current.userSendAt) > Date.parse(session.userSendAt))
-        ? current.userSendAt
+      const userSendAt = current
+        ? latestUserSendAt(current.userSendAt, session.userSendAt)
         : session.userSendAt ?? knownUserSendAt.get(session.id) ?? session.userSendAt;
       stamped.push(stamp({ ...session, ...snooze, status, userSendAt }, deviceId, deviceName, connectionStatus));
     }
@@ -1023,8 +1031,8 @@ const actions = {
       if (changesStatus || writesSnooze) {
         let supersededReceipt = false;
         for (const receipt of pendingSnoozeReceipts) {
-          if (receipt.deviceId !== deviceId || receipt.sessionId !== sessionId) continue;
-          pendingSnoozeReceipts.delete(receipt);
+          if (receipt.deviceId !== deviceId || receipt.sessionId !== sessionId || receipt.snoozeSuperseded) continue;
+          receipt.snoozeSuperseded = true;
           supersededReceipt = true;
         }
         if (supersededReceipt) protectInFlightSessionLists(deviceId, sessionId);
@@ -1358,18 +1366,29 @@ const actions = {
     const status = currentRow()?.status;
     const owner = getDataOwnerGeneration();
     const epoch = actions.getDeviceLifecycleEpoch(deviceId);
-    const receipt = { deviceId, sessionId };
+    const receipt = { deviceId, sessionId, snoozeSuperseded: false };
     if (status !== undefined) pendingSnoozeReceipts.add(receipt);
     return {
-      apply: (fields: SnoozeReceiptFields) => {
+      apply: ({ userSendAt, ...fields }: SnoozeReceiptFields) => {
         if (!pendingSnoozeReceipts.has(receipt) || !isDataOwnerGenerationCurrent(owner) ||
-          actions.getDeviceLifecycleEpoch(deviceId) !== epoch || currentRow()?.status !== status) return;
-        for (const pending of pendingSnoozeReceipts) {
-          if (pending.deviceId === deviceId && pending.sessionId === sessionId) pendingSnoozeReceipts.delete(pending);
-          if (pending === receipt) break;
+          actions.getDeviceLifecycleEpoch(deviceId) !== epoch) return;
+        const current = currentRow();
+        if (!current || current.status !== status) return;
+        const latestSend = latestUserSendAt(current.userSendAt, userSendAt);
+        const advancedSend = latestSend != null && latestSend !== current.userSendAt;
+        const sendPatch = advancedSend ? { userSendAt: latestSend } : {};
+        if (receipt.snoozeSuperseded) {
+          if (!advancedSend || (fields.status !== undefined && fields.status !== current.status) ||
+            fields.snoozedUntil !== current.snoozedUntil || fields.snoozedAt !== (current.snoozedAt ?? null)) return;
+        } else {
+          for (const pending of pendingSnoozeReceipts) {
+            if (pending === receipt) break;
+            if (pending.deviceId === deviceId && pending.sessionId === sessionId) pending.snoozeSuperseded = true;
+          }
         }
+        pendingSnoozeReceipts.delete(receipt);
         protectInFlightSessionLists(deviceId, sessionId);
-        actions.applyPatch(deviceId, sessionId, fields, 'snooze-receipt');
+        actions.applyPatch(deviceId, sessionId, receipt.snoozeSuperseded ? sendPatch : { ...fields, ...sendPatch }, 'snooze-receipt');
       },
       release: () => { pendingSnoozeReceipts.delete(receipt); },
     };

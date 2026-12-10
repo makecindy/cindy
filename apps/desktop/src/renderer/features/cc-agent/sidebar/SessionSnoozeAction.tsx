@@ -82,6 +82,7 @@ export function useSessionSnooze(
         } : {}),
         snoozedUntil: updated.snoozedUntil,
         snoozedAt: updated.snoozedAt ?? null,
+        userSendAt: updated.userSendAt,
       });
       onSuccess?.(until);
     } catch {

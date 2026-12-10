@@ -755,11 +755,15 @@ describe('clearing Pending', () => {
   });
 
   it.each([
-    { response: 'row', pushFirst: false, sendAfterAck: false },
-    { response: 'omission', pushFirst: false, sendAfterAck: false },
-    { response: 'row', pushFirst: true, sendAfterAck: false },
-    { response: 'row', pushFirst: false, sendAfterAck: true },
-  ])('keeps a confirmed snooze through an older list ($response, earlier push: $pushFirst, newer send: $sendAfterAck)', async ({ response, pushFirst, sendAfterAck }) => {
+    { response: 'row', pushFirst: false, newerSend: 'none' },
+    { response: 'omission', pushFirst: false, newerSend: 'none' },
+    { response: 'row', pushFirst: true, newerSend: 'none' },
+    { response: 'row', pushFirst: false, newerSend: 'push after receipt' },
+    { response: 'row', pushFirst: false, newerSend: 'receipt' },
+    { response: 'row', pushFirst: true, newerSend: 'receipt' },
+    { response: 'row', pushFirst: false, newerSend: 'push before older receipt' },
+    { response: 'row', pushFirst: false, newerSend: 'push before receipt with null send' },
+  ])('preserves snooze and wake facts through an older list ($response, earlier push: $pushFirst, newer send: $newerSend)', async ({ response, pushFirst, newerSend }) => {
     const now = Date.now();
     const at = new Date(now).toISOString();
     const earlierSend = new Date(now - 60_000).toISOString();
@@ -778,21 +782,32 @@ describe('clearing Pending', () => {
     vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
     try {
       const refresh = refreshRemoteDeviceSessions('studio', 'Studio');
-      const reply = Promise.withResolvers<typeof saved>();
+      const reply = Promise.withResolvers<typeof saved & Pick<Session, 'userSendAt'>>();
       patchMeta.mockImplementationOnce(() => reply.promise);
+      const sendPush = () => remoteProjectsStore.applyPatch('studio', row.id, { userSendAt: laterSend });
+      const mirror = (id: string) => remoteProjectsStore.getDeviceSessions('studio').find(item => item.id === id);
       let write!: Promise<void>;
       act(() => {
         write = result.current.snooze(until);
         if (pushFirst) remoteProjectsStore.applyPatch('studio', row.id, saved);
+        if (newerSend.startsWith('push before')) sendPush();
       });
-      await act(async () => { reply.resolve(saved); await write; });
-      if (sendAfterAck) remoteProjectsStore.applyPatch('studio', row.id, { userSendAt: laterSend });
+      await act(async () => {
+        if (newerSend === 'receipt') reply.resolve({ ...saved, userSendAt: laterSend });
+        else if (newerSend === 'push before older receipt') reply.resolve({ ...saved, userSendAt: earlierSend });
+        else if (newerSend === 'push before receipt with null send') reply.resolve({ ...saved, userSendAt: null });
+        else reply.resolve(saved);
+        await write;
+      });
+      const untilOnReceipt = taskSnoozeUntil(mirror(row.id)!);
+      if (newerSend === 'push after receipt') sendPush();
       olderList.resolve(response === 'row' ? [row, freshOther] : [freshOther]);
       expect(await refresh).toBe('ok');
-      const mirror = (id: string) => remoteProjectsStore.getDeviceSessions('studio').find(item => item.id === id);
+      const awakeOnReceipt = newerSend !== 'none' && newerSend !== 'push after receipt';
+      expect(untilOnReceipt).toBe(awakeOnReceipt ? 0 : Date.parse(until));
       const confirmed = mirror(row.id)!;
-      expect(confirmed).toMatchObject({ ...saved, userSendAt: sendAfterAck ? laterSend : earlierSend });
-      expect(taskSnoozeUntil(confirmed)).toBe(sendAfterAck ? 0 : Date.parse(until));
+      expect(confirmed).toMatchObject({ ...saved, userSendAt: newerSend === 'none' ? earlierSend : laterSend });
+      expect(taskSnoozeUntil(confirmed)).toBe(newerSend === 'none' ? Date.parse(until) : 0);
       expect(mirror(other.id)?.title).toBe(freshOther.title);
       expect(await refreshRemoteDeviceSessions('studio', 'Studio')).toBe('ok');
       expect(mirror(row.id)?.snoozedUntil).toBe(response === 'row' ? null : undefined);
@@ -805,7 +820,11 @@ describe('clearing Pending', () => {
   it.each(['wake', 'reconnect', 'account change', 'unchanged detail'] as const)(
     'guards an in-flight snooze across %s', async (event) => {
       const row = task('remote-ack', { snoozedUntil: null, snoozedAt: null });
-      const saved = { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(), snoozedAt: new Date().toISOString() };
+      const saved = {
+        snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+        snoozedAt: new Date().toISOString(),
+        userSendAt: new Date(Date.now() + 60_000).toISOString(),
+      };
       const ownerBefore = getDataOwnerGeneration();
       remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
       const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
@@ -826,6 +845,7 @@ describe('clearing Pending', () => {
         await act(async () => { reply.resolve(saved); await write; });
         const [mirrored] = remoteProjectsStore.getDeviceSessions('studio');
         expect(mirrored.snoozedUntil).toBe(event === 'unchanged detail' ? saved.snoozedUntil : null);
+        expect(mirrored.userSendAt).toBe(event === 'unchanged detail' ? saved.userSendAt : row.userSendAt);
         if (event === 'unchanged detail') expect(mirrored.title).toBe('Read title');
       } finally {
         if (event === 'account change') setDataOwnerGeneration(ownerBefore.dataOwnerId, ownerBefore.generation);
