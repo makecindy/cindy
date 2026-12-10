@@ -1,5 +1,6 @@
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
-import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
+import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
@@ -706,11 +707,11 @@ export function createInputQueue(deps) {
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
     }
-    function commandWithRouteLock(id, fn, callerSignal) {
+    function commandWithRouteLock(id, fn, callerSignal, options) {
       const route = inputRouteSignal(id);
       const signal = callerSignal ? AbortSignal.any([route, callerSignal]) : route;
       return command(id, (state, admission) =>
-        withSessionRouteLock(id, () => fn(state, admission, signal), signal));
+        withSessionRouteLock(id, () => fn(state, admission, signal), signal), options);
     }
     async function mutate(id, fn, boundary, readAfterUnlock = false) {
       return command(id, async (state, admission) => {
@@ -827,13 +828,21 @@ export function createInputQueue(deps) {
       }
       return projection;
     }
-    function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind) {
+    function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind, expectedSession) {
+      if (expectedSession && exclusiveTurnBlocked(id)) return;
       return commandWithRouteLock(id, async (state, admission, routeSignal) => {
+        let storedReview;
         const check = () => {
           routeSignal.throwIfAborted();
           refuseWhileHeld();
           assertCurrent();
           assertAuthority();
+          if (expectedSession && (coordinator.hasExternalInputBlock(id) || deps.interactions?.pending(id)?.length))
+            throw new ReviewInputPausedError('Review source input is paused');
+          if (expectedSession && (deps.getMaker().getSession(id) !== expectedSession ||
+              isSessionSharedTaskActive(id) || deps.readDispatchRoute?.(expectedSession) || deps.hasPendingCredentialSwitch?.(id)))
+            throwIpcError('PRECONDITION_FAILED', 'Review source changed');
+          if (storedReview) deps.assertProviderExecutionSupported?.(id, storedReview.providerId, storedReview.sdkSessionId);
           assertTaskNotBeingRemoved(id);
           if (closing || state.closed || state.admission !== admission) {
             throwIpcError('PRECONDITION_FAILED', `${kind} input was cancelled`);
@@ -841,19 +850,29 @@ export function createInputQueue(deps) {
         };
         check();
         if (exclusiveTurnBlocked(id)) return;
-        const row = await deps.readSession(id);
+        const row = await deps.readSession(id, expectedSession ? { forHandoff: true } : undefined);
         check();
         if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId || row.groupLane
             || !mayStartQueuedDispatch(id)) {
           throwIpcError('PRECONDITION_FAILED', `${kind} requires an active local task`);
         }
-        await deps.applyPendingAgentSwitch?.(id, {
-          routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
-        });
-        check();
-        const next = await deps.readSession(id);
-        check();
-        const session = await executor.restoreSession(id, storedSessionOptions(next), check);
+        let session;
+        if (expectedSession) {
+          storedReview = row;
+          session = deps.getMaker().getSession(id);
+          if (!session || session !== expectedSession || row.source !== 'desktop' || row.agentKind !== 'codex' ||
+              row.botId || row.orcaRole || row.orcaRemoteLead || row.sdkSessionId !== session.sdkSessionId ||
+              !Object.hasOwn(row, 'activeTurnStartedAt') || row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0))
+            return;
+        } else {
+          await deps.applyPendingAgentSwitch?.(id, {
+            routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
+          });
+          check();
+          const next = await deps.readSession(id);
+          check();
+          session = await executor.restoreSession(id, storedSessionOptions(next), check);
+        }
         check();
         if (exclusiveTurnBlocked(id)) return;
         const assertMarkerCurrent = () => {
@@ -874,10 +893,12 @@ export function createInputQueue(deps) {
         });
         if (kind === 'Learn' && result) executor.recheckLearnDrain(id, result);
         return result;
-      }, signal);
+      }, signal, expectedSession ? { restoreQueue: false } : undefined);
     }
     const api = {
       goalInputBlocked: exclusiveTurnBlocked,
+      withReviewTurn: (session, signal, assertAuthority, dispatch) =>
+        withExclusiveTurn(session.id, signal, assertAuthority, dispatch, 'Review', session),
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
         withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Goal'),
       withLearnTurn: (id, signal, assertAuthority, dispatch) =>
