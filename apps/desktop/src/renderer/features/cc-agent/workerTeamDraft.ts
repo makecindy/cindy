@@ -1,6 +1,7 @@
 import type { CollabDraft } from '@/state/newMakerDraft';
-import type { WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
+import { DEFAULT_WORKER_CREATION_PREFS, type WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
 import type { SelectableCompanion } from './WorkerFormFields';
+import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { createWorkerDraft, workerDraftFromSavedModel, type ExecutionDeviceOption, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
 
 export const WORKER_TEAM_TEMPLATES = [
@@ -86,9 +87,11 @@ export function workerTeamMemberDraft(
 }
 
 export function readLegacyTeamMember(collab: CollabDraft): WorkerTeamDraft | undefined {
-  const config = collab.workerConfig;
-  if (!collab.enabled || !config) return undefined;
+  if (!collab.enabled) return undefined;
   const agent = collab.worker === 'cc' ? 'claude-code' : collab.worker;
+  const defaults = agent === 'acp' ? undefined : DEFAULT_WORKER_CREATION_PREFS[agent];
+  const config: CollabDraft['workerConfig'] = collab.workerConfig ?? (defaults && { ...defaults, role: BUILTIN_WORKER_ROLES[0] });
+  if (!config) return undefined;
   const { providerId = null } = config;
   if (agent === 'acp' && !providerId) return undefined;
   const route = {
@@ -115,8 +118,8 @@ export function readLegacyTeamMember(collab: CollabDraft): WorkerTeamDraft | und
         remoteDirMode: config.executionWorkingDir ? 'path' : 'dialogue',
         selectedWorkerPermissionMode: config.workerPermissionMode ?? values.selectedWorkerPermissionMode,
         permissionChosen: config.followsWorkerPermissionDefault !== true && config.workerPermissionMode !== undefined,
-        modelSelectionChosen: true,
-        restoredModelSelection: true,
+        modelSelectionChosen: !!collab.workerConfig,
+        restoredModelSelection: !!collab.workerConfig,
       },
     }],
     pinnedDevices: [],

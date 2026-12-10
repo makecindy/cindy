@@ -74,8 +74,11 @@ async function openSecondWindow() {
 }
 
 describe('newMakerDraft store', () => {
-  it('restores the configured team and member options from the versioned draft', async () => {
+  it('keeps the team on its own account after an older client rewrites the legacy draft', async () => {
     const store = await loadModule();
+    const owner = 'team/draft owner';
+    store.setNewMakerDraftOwner(owner);
+    const legacyKey = `${store.__STORAGE_KEY}:${encodeURIComponent(owner)}`;
     const values = { ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask: 'Check the changes' };
     const team = {
       version: 1 as const,
@@ -88,10 +91,41 @@ describe('newMakerDraft store', () => {
     };
     store.patchCollab({ enabled: true, team });
 
-    await reloadModule();
+    const legacy = JSON.parse(memStorage.getItem(legacyKey)!);
+    expect(legacy.collab).toMatchObject({ enabled: false });
+    expect(legacy.collab).not.toHaveProperty('team');
+    memStorage.setItem(legacyKey, JSON.stringify({
+      ...legacy, collab: { enabled: false, worker: 'cc' }, permissionMode: 'bypassPermissions',
+    }));
 
-    expect(store.getDraft().collab.team).toEqual(team);
+    await reloadModule();
+    store.setNewMakerDraftOwner('different-owner');
+    expect(store.getDraft().collab.team).toBeUndefined();
+    store.setNewMakerDraftOwner(owner);
+    expect(store.getDraft().collab).toMatchObject({ enabled: true, team });
+    expect(store.getDraft().permissionMode).toBe('bypassPermissions');
+    store.resetDraftWorkspaceTargets();
+    await reloadModule();
+    store.setNewMakerDraftOwner(owner);
+    expect(store.getDraft().collab).toMatchObject({ enabled: false });
+    expect(store.getDraft().collab.team).toBeUndefined();
   });
+
+  it.each([['cc', 'claude-code'], ['codex', 'codex']] as const)(
+    'recovers one %s member from a legacy draft with no Worker configuration',
+    async (worker, agent) => {
+      const store = await loadModule();
+      memStorage.setItem(store.__STORAGE_KEY, JSON.stringify({ collab: { enabled: true, worker } }));
+      await reloadModule();
+
+      const rows = readLegacyTeamMember(store.getDraft().collab)?.members;
+      expect(rows).toHaveLength(1);
+      expect(rows?.[0].values).toMatchObject({
+        agent, model: expect.any(String), permissionChosen: false, modelSelectionChosen: false,
+      });
+      expect(rows?.[0].values.model).not.toBe('');
+    },
+  );
 
   it('uses a stored legacy Worker as a single member when entering team planning', async () => {
     const store = await loadModule();
