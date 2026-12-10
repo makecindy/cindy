@@ -7,7 +7,6 @@ import {
   getSelectedAppDefaultOverlay,
   getSelectedAppDefaultRoute,
   getSelectedNewMakerPermissionMode,
-  GroupCindyRemoteEngineError,
   setWorkerCreationPrefsCache,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
