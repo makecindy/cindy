@@ -116,15 +116,20 @@ describe('RunHistoryPane diagnosis ownership', () => {
       id: 'unposted', scheduleId: 'schedule-a', status: 'success', firedAt: 1, finishedAt: 2,
       resultText: 'fixture output', groupNeedsConfirmation: true,
     }];
+    const refresh = Promise.withResolvers<{ state: string; name: string; token: string }>();
     const preview = vi.fn().mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ state: 'confirm', name: 'Fixture room', token: 'preview-token' })
+      .mockReturnValueOnce(refresh.promise)
       .mockResolvedValueOnce({ state: 'authorized', name: 'Fixture room' });
     const original = window.electronAPI;
     vi.stubGlobal('electronAPI', { ...original, maker: { ...original?.maker, schedule: { ...original?.maker?.schedule, groupDelivery: preview } } });
     try {
       render(pane(schedule('schedule-a', 'target-a')));
       expect(screen.getByText('scheduler.groupRunHistory')).toBeTruthy();
-      fireEvent.click(await screen.findByRole('button', { name: 'scheduler.devicePicker.retry' }));
+      const retry = await screen.findByRole('button', { name: 'scheduler.devicePicker.retry' });
+      fireEvent.click(retry);
+      expect(screen.getByRole('button', { name: 'scheduler.devicePicker.retry' })).toBe(retry);
+      expect(retry.hasAttribute('disabled')).toBe(true);
+      await act(async () => { refresh.resolve({ state: 'confirm', name: 'Fixture room', token: 'preview-token' }); });
       fireEvent.click(await screen.findByRole('button', { name: 'scheduler.groupConfirm Fixture room' }));
       await screen.findByText('scheduler.groupDeliveryBadge Fixture room');
       expect(preview).toHaveBeenLastCalledWith('schedule-a', 'preview-token');

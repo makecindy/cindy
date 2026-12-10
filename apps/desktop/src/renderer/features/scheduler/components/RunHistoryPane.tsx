@@ -145,7 +145,7 @@ export function RunHistoryPane({
     reason?: string;
     state: string;
   } | null>(null);
-  const [confirmingGroup, setConfirmingGroup] = useState(false);
+  const [groupDeliveryBusy, setGroupDeliveryBusy] = useState(false);
   const groupPreviewGeneration = useRef(0);
   const groupDeliveryApi = window.electronAPI?.maker?.schedule?.groupDelivery;
   const pendingGroupRun = isCurrent && !error
@@ -169,14 +169,16 @@ export function RunHistoryPane({
     return () => { generation++; off?.(); };
   }, [isRemote, s.id, s.targetSessionId, s.updatedAt, deliveryApi]);
   useEffect(() => {
-    setConfirmingGroup(false);
     if (isRemote || (!s.targetSessionId && !s.groupDelivery && !pendingGroupRun) || !groupDeliveryApi) { setCindyGroup(null); return; }
     const generation = ++groupPreviewGeneration.current;
-    setCindyGroup(null);
+    setGroupDeliveryBusy(true);
+    setCindyGroup(previous => previous?.id === s.id ? previous : null);
     void groupDeliveryApi(s.id).then(view => {
       if (generation === groupPreviewGeneration.current) setCindyGroup(view ? { ...view, id: s.id } : { id: s.id, state: 'no-preview' });
     }).catch(() => {
       if (generation === groupPreviewGeneration.current) setCindyGroup({ id: s.id, state: 'no-preview' });
+    }).finally(() => {
+      if (generation === groupPreviewGeneration.current) setGroupDeliveryBusy(false);
     });
     return () => { groupPreviewGeneration.current++; };
   }, [isRemote, s.id, s.targetSessionId, s.groupDelivery, s.updatedAt, groupDeliveryApi, pendingGroupRun, previewAttempt]);
@@ -200,10 +202,10 @@ export function RunHistoryPane({
         variant="secondary"
         size="sm"
         className="h-auto max-w-full whitespace-normal py-1.5 text-left leading-snug"
-        disabled={confirmingGroup}
+        disabled={groupDeliveryBusy}
         onClick={async () => {
           const generation = groupPreviewGeneration.current;
-          setConfirmingGroup(true);
+          setGroupDeliveryBusy(true);
           try {
             const updated = await groupDeliveryApi(s.id, localGroupPreview.token);
             if (generation !== groupPreviewGeneration.current) return;
@@ -213,7 +215,7 @@ export function RunHistoryPane({
             retryGroupPreview(attempt => attempt + 1);
             toast.error(t('scheduler.groupConfirmChanged'));
           } finally {
-            if (generation === groupPreviewGeneration.current) setConfirmingGroup(false);
+            if (generation === groupPreviewGeneration.current) setGroupDeliveryBusy(false);
           }
         }}
       >
@@ -797,7 +799,7 @@ export function RunHistoryPane({
               ? <span>{t('scheduler.groupConfirmOnDevice', { device: deviceName || deviceId })}</span>
               : groupGrantButton ?? ((localGroupPreview || typeof groupDeliveryApi !== 'function') && <>
                 <span>{localGroupPreview?.reason && t(`scheduler.groupDelivery.${localGroupPreview.reason}`)} {t('scheduler.groupUnavailable')}</span>
-                {typeof groupDeliveryApi === 'function' && <Button type="button" variant="secondary" size="sm" onClick={() => retryGroupPreview(attempt => attempt + 1)}>
+                {typeof groupDeliveryApi === 'function' && <Button type="button" variant="secondary" size="sm" disabled={groupDeliveryBusy} onClick={() => retryGroupPreview(attempt => attempt + 1)}>
                   {t('scheduler.devicePicker.retry')}
                 </Button>}
               </>)}
