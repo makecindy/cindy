@@ -109,7 +109,10 @@ vi.mock('../maker-host/index.js', () => ({
 }));
 
 const inferProviderIdForModelMock = vi.fn();
-vi.mock('../maker-host/model-context-settings.js', () => ({ resolveDesktopHandoffWindow: async () => null }));
+const handoffWindow = vi.hoisted(() => ({ calls: [] as unknown[][], next: null as number | null }));
+vi.mock('../maker-host/model-context-settings.js', () => ({
+  resolveDesktopHandoffWindow: async (...args: unknown[]) => { handoffWindow.calls.push(args); return handoffWindow.next; },
+}));
 vi.mock('../maker-host/provider-route.js', () => ({
   inferProviderIdForModel: inferProviderIdForModelMock,
 }));
@@ -170,7 +173,7 @@ const tempDirs: string[] = [];
 const userDataDirRef: { current: string } = { current: '' };
 
 const { forkSessionAtMessage, createSideChat, listSideChats, forkSessionStripEncrypted } =
-  await import('../maker-orchestration/fork');
+  await import('../maker-orchestration/fork.desktop');
 const { runForkRequest, configureForkTargetAdmission } = await import('../maker-orchestration/fork-request');
 
 beforeEach(async () => {
@@ -2176,6 +2179,44 @@ describe('forkSessionAtMessage', () => {
       sourceModel: 'claude-sonnet-4-6',
       sourceProviderId: 'xd',
     });
+  });
+
+  it('sizes the fork handoff with the window resolved for the source route', async () => {
+    const forkWithWindow = async (window: number | null) => {
+      const rows = Array.from({ length: 6 }, (_, index) => makeMessageRow({
+        id: `row-${index}`, clientId: `row-${index}-client`, role: index % 2 ? 'assistant' : 'user',
+        content: JSON.stringify(`turn ${index} `.repeat(3000)), createdAt: 2000 + index, rowid: 10 + index,
+      }));
+      const target = rows[rows.length - 1];
+      selectQueue.push([makeSourceRow({ agentKind: 'pi', sdkSessionId: 'fresh-after-rebuild' })]);
+      selectQueue.push([target]);
+      selectQueue.push([]);
+      selectQueue.push(rows);
+      selectQueue.push([makeSourceRow({
+        id: 'forked-id', title: '[Fork] Project A', agentKind: 'pi', sdkSessionId: null, parentSessionId: 'src-session',
+      })]);
+      queryOneMock.mockResolvedValueOnce({
+        id: 'later-overflow-rebuild',
+        content: JSON.stringify({ reason: 'context-overflow', handoff: 'hidden', consumed: true }),
+      });
+      txCalls.length = 0;
+      handoffWindow.calls = [];
+      handoffWindow.next = window;
+      try {
+        await forkSessionAtMessage('src-session', target.clientId);
+      } finally {
+        handoffWindow.next = null;
+      }
+      return String(forkRecoveryContentFromTx().handoff);
+    };
+
+    const unsized = await forkWithWindow(null);
+    const sized = await forkWithWindow(8_000);
+
+    expect(handoffWindow.calls).toEqual([['src-session', expect.objectContaining({
+      agentKind: 'pi', model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null,
+    })]]);
+    expect(sized.length).toBeLessThan(unsized.length);
   });
 
   const PLUGIN_PROVIDER = 'acp-plugin:dsh-acp:dsh';

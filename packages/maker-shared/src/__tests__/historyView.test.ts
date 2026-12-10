@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import { hasVisibleHistoryResult, projectHistoryView } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
+import { withToolProcessMedia } from '../toolProcessMedia.js';
 import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
 
 function row(id: number, role: string, content: unknown): HistoryMessageSource {
@@ -230,6 +231,27 @@ describe('history reading projection', () => {
     expect(projected[1]).toMatchObject({ type: 'work', children: [{ type: 'messages', messages: [{ id: '1' }] }, { type: 'work' }] });
     expect(historyViewLeaves(projected).flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []))
       .toEqual(['0', '1', '3', '4']);
+  });
+
+  it('keeps generated images out of folded work while screenshots and plain generate_image text stay folded', () => {
+    const media = (letter: string) => [{ kind: 'image' as const, url: `cindy-media://blobs/${letter.repeat(64)}.png` }];
+    const step = (id: number, name: string, content: string): HistoryMessageSource[] => [
+      row(id, 'tool_use', { toolName: name, toolUseId: `t${id}`, acpKind: 'other', input: {} }),
+      { ...row(id + 1, 'tool_result', content), toolUseId: `t${id}` },
+      row(id + 2, 'assistant', `after ${name}`),
+    ];
+    const rows = [row(0, 'user', 'Draw a poster'),
+      ...step(1, 'Read', withToolProcessMedia('Captured', media('a'))),
+      ...step(4, 'generate_image', 'No image this time'),
+      ...step(7, 'generate_image', withToolProcessMedia('Generated', media('b'))),
+      { ...row(10, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    for (const lazy of [true, false]) {
+      const shown = historyViewLeaves(projectHistoryView(rows, false, lazy))
+        .flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []);
+      expect(shown).toEqual(expect.arrayContaining(['7', '8']));
+      expect(shown).not.toEqual(expect.arrayContaining(['2']));
+      expect(shown).not.toEqual(expect.arrayContaining(['5']));
+    }
   });
 
   it('preserves escaped visible results and content/order-sensitive work revisions', () => {

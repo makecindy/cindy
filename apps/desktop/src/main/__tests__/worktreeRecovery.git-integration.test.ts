@@ -1416,14 +1416,19 @@ process.stdin.on('end', () => process.exit(0));
     });
     await git(meta.path, 'rebase', '--continue');
 
-    const pidFile = path.join(state.root, 'stalled-fsmonitor.pid');
-    const stallScript = path.join(state.root, 'stall-fsmonitor.mjs');
+    const pidFile = path.join(state.root, 'stalled-filter.pid');
+    const stallScript = path.join(state.root, 'stall-filter.mjs');
+    const gitattributesPath = path.join(meta.path, '.gitattributes');
     await fs.writeFile(
       stallScript,
-      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);\n`,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.stdin.resume(); setTimeout(() => {}, 30000);\n`,
     );
-    const fsmonitorCmd = `"${process.execPath.replace(/\\/g, '/')}" "${stallScript.replace(/\\/g, '/')}"`;
-    await git(meta.path, 'config', '--local', 'core.fsmonitor', fsmonitorCmd);
+    const stallFilterCmd = `"${process.execPath.replace(/\\/g, '/')}" "${stallScript.replace(/\\/g, '/')}"`;
+    const trackedPath = path.join(meta.path, 'tracked.txt');
+    const pastTime = new Date(Date.now() - 120_000);
+    await fs.writeFile(gitattributesPath, 'tracked.txt filter=stall\n');
+    await git(meta.path, 'config', '--local', 'filter.stall.clean', stallFilterCmd);
+    await fs.utimes(trackedPath, pastTime, pastTime);
     try {
       const startedAt = performance.now();
       const preview = await getRemovalPreview(meta.sessionId, { budgetMs: 300 });
@@ -1441,7 +1446,8 @@ process.stdin.on('end', () => process.exit(0));
       try { process.kill(helperPid, 0); } catch { alive = false; }
       expect(alive).toBe(false);
     } finally {
-      await git(meta.path, 'config', '--local', '--unset', 'core.fsmonitor').catch(() => undefined);
+      await git(meta.path, 'config', '--local', '--unset', 'filter.stall.clean').catch(() => undefined);
+      await fs.rm(gitattributesPath, { force: true }).catch(() => undefined);
     }
   }, 30_000);
 });

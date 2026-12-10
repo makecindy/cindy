@@ -6,7 +6,7 @@ import {
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks } from '@cindy/mcps';
+import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -41,7 +41,7 @@ import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
 
-const PROJECT_WRITE_TOOLS = new Set(['create_project', 'update_project_info', 'rename_project', 'remove_project']);
+const PROJECT_WRITE_TOOLS = new Set(['create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
 
 interface Options {
   profileDir: string;
@@ -73,6 +73,7 @@ interface Options {
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
+  hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
   t(key: string): string;
 }
 
@@ -248,6 +249,7 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, ...projectTools, ...options.learn,
+      ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
       ...(options.groupChat
         ? {

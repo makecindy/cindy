@@ -2,6 +2,7 @@ import { PluginEngineAccountModelUnavailableError } from './accountSelectionFail
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
+import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
@@ -918,6 +919,28 @@ interface AcquireOptions {
   dryRun?: boolean;
 }
 
+interface SelectionMember extends SchedulableMember {
+  id: string;
+  snapshot?: StatusSnapshot;
+  fingerprint?: string;
+  eligibleBeforeModel: boolean;
+  modelSupported: boolean;
+  limited: boolean;
+  rejection: PluginPoolRejection | null;
+  retryAt: number | null;
+}
+
+function unpinnedSelectionError(candidates: SelectionMember[], now: number): Error {
+  const eligible = candidates.filter(member => member.eligibleBeforeModel);
+  if (eligible.length && eligible.every(member => !member.modelSupported)) return new PluginEngineAccountModelUnavailableError();
+  const reason = candidates[0]?.rejection;
+  if (!reason || !candidates.every(member => member.rejection === reason)) return new Error('No subscription account is available');
+  const times = candidates.map(member => member.retryAt);
+  const retryAt = times.every((at): at is number => at !== null && Number.isSafeInteger(at) && at > now && at <= 8.64e15)
+    ? Math.min(...times) : undefined;
+  return new Error(pluginPoolUnavailableMessage(reason, retryAt));
+}
+
 export async function acquirePluginEngineAccount(
   providerId: string,
   model: string | undefined,
@@ -995,20 +1018,38 @@ export async function acquirePluginEngineAccount(
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
-    const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean; eligibleBeforeModel: boolean; modelSupported: boolean } => {
+    const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
-      const eligibleBeforeModel = !loggingIn && admissibleFor(snapshot, account) && !usage.limited && !cooling;
+      const admissible = admissibleFor(snapshot, account);
+      const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
       const modelSupported = offersModel(snapshot, model);
+      let rejection: PluginPoolRejection | null = null;
+      let retryAt: number | null = null;
+      if (!loggingIn && modelSupported && snapshot?.status && !snapshot.failed) {
+        if (!admissible && !cooling && !usage.limited) {
+          if (needsVerification(snapshot)) {
+            if (signedInFor(snapshot, account)) rejection = 'verification';
+          } else if (snapshot.status.state === 'signed-out' || displayIdentity(snapshot.status)) rejection = 'login';
+        } else if (admissible && usage.limited && !cooling) {
+          rejection = 'quota';
+          retryAt = usage.resetAtMs;
+        } else if (admissible && cooling && !usage.limited) {
+          rejection = 'cooling';
+          retryAt = cooling.until;
+        }
+      }
       return {
         id: account.id,
         key: account.id,
         snapshot,
         eligibleBeforeModel,
         modelSupported,
+        rejection,
+        retryAt,
         ...(snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint ? { fingerprint: snapshot.status.fingerprint } : {}),
         limited: usage.limited,
         usable: eligibleBeforeModel && modelSupported,
@@ -1053,9 +1094,7 @@ export async function acquirePluginEngineAccount(
     if (!choice && routeMembersFull(members, { exclude })) throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice || !member) {
       if (!pinned) {
-        const eligible = members.filter(entry => entry.eligibleBeforeModel && !entry.paused && !exclude?.has(entry.id));
-        if (eligible.length && eligible.every(entry => !entry.modelSupported)) throw new PluginEngineAccountModelUnavailableError();
-        throw new Error('No subscription account is available');
+        throw unpinnedSelectionError(members.filter(entry => !entry.paused && !exclude?.has(entry.id)), now);
       }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }

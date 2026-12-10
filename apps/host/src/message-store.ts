@@ -30,6 +30,7 @@ export function createHostMessageStore(deps: {
       shouldBroadcast?: () => boolean;
       deferMediaRefs?: boolean;
     },
+    committedRow?: Awaited<ReturnType<typeof writeMessageRow>>['row'],
   ) => {
     const owner = deps.getOwner();
     if (!owner) throw new Error("DbClient not ready");
@@ -56,7 +57,7 @@ export function createHostMessageStore(deps: {
         : input.createdAt;
     const agentKind =
       input.agentKind === "claude-code" ? "cc" : input.agentKind;
-    const { row, created } = await writeMessageRow(
+    const { row, created } = committedRow ? { row: committedRow, created: true } : await writeMessageRow(
       owner.client,
       sessionId,
       {

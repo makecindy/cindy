@@ -564,6 +564,9 @@
     "removeRecentDirConfirm": "欲自此机近录去「{{name}}」乎？既有任务及磁碟档案皆无损。",
     "removeRecentDirAction": "去之",
     "removeRecentDirFailed": "去近录未成",
+    "projectListIncomplete": "案录或有阙遗",
+    "projectListRetry": "再试",
+    "projectListRetryLabel": "复读案录",
     "recentDirRemoved": "已自近录去之"
   },
   "menu": {
@@ -793,6 +796,7 @@
     "taskAlreadyCreated": "机上已立此差事，已存之讯将于原差事中续遣。"
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "请选择窗口已验之型号，或于运行任务之电脑设定此型号之窗口，复选此型号，再传原信。",
     "REMOTE_AGENT_GROUP_FULL": "可行此务之账号或电脑，并行皆已至上限。俟运行之务毕，或于供应商设置中增其上限。",
     "SUBSCRIPTION_ACCOUNTS_FULL": "可行此务之账号或电脑，并行皆已至上限。俟运行之务毕，或于供应商设置中增其上限。",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暂不支持切换 Harness。请择当前 Harness 下之模型，或以所需 Harness 另立新 SSH 差事。",
@@ -1087,6 +1091,7 @@
     "failures": {
       "gone": "所复之分支已不存，不能于产品内复之",
       "noWorktree": "此差事无可复之 worktree",
+      "referencesUnverified": "未能查明他务是否仍用此 worktree",
       "gitError": "Git 不能重建此 worktree",
       "unknown": "未知之谬"
     },

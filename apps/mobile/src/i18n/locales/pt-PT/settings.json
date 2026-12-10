@@ -243,7 +243,10 @@
     "liveActivityHint": "Mostra as tarefas em curso no ecrã bloqueado e na Dynamic Island. É independente das notificações; desativar um não afeta o outro.",
     "liveActivitySystemOff": "As Atividades em direto do {{appName}} estão desativadas nas Definições do iOS. Ative-as lá para ver as tarefas.",
     "liveActivityOpenSystem": "Abrir Definições",
-    "liveActivitySaveFailed": "A definição aplica-se por agora, mas não foi possível guardá-la."
+    "liveActivitySaveFailed": "A definição aplica-se por agora, mas não foi possível guardá-la.",
+    "liveUpdates": "Atualizações em direto",
+    "liveUpdatesHint": "Mostra as tarefas em curso no ecrã bloqueado e na barra de estado. É independente das notificações; desativar um não afeta o outro.",
+    "liveUpdatesSystemOff": "As Atualizações em direto do {{appName}} estão desativadas nas Definições do Android. Ative-as lá para ver as tarefas."
   },
   "about": {
     "sectionTitle": "Acerca deste telemóvel",
@@ -257,8 +260,8 @@
     "connecting": "A ligar ao Relay",
     "stopped": "Relay não ligado",
     "lastSynced": "Última sincronização: {{time}}",
-    "canSync": "As sessões remotas podem ser sincronizadas.",
-    "reconnectHint": "As sessões remotas voltarão a subscrever automaticamente quando a rede for restabelecida.",
+    "canSync": "As tarefas remotas podem ser sincronizadas.",
+    "reconnectHint": "As tarefas remotas voltarão a subscrever automaticamente quando a rede for restabelecida.",
     "resumeHint": "A ligação é retomada quando voltar à aplicação ou iniciar sessão novamente."
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Terminar sessão?",
-    "logoutConfirmRunning": "Algumas sessões ainda estão em execução. Continuam a decorrer no seu computador, mas este telemóvel deixa de as receber e controlar, e todas as contas e cópias locais guardadas neste telemóvel são eliminadas.",
-    "logoutHint": "Elimina todas as contas e a cópia remota neste telemóvel. As sessões no seu computador não são afetadas.",
+    "logoutConfirmRunning": "Algumas tarefas ainda estão em execução. Continuam a decorrer no seu computador, mas este telemóvel deixa de as receber e controlar, e todas as contas e cópias locais guardadas neste telemóvel são eliminadas.",
+    "logoutHint": "Elimina todas as contas e a cópia remota neste telemóvel. As tarefas no seu computador não são afetadas.",
     "logout": "Terminar sessão",
     "loggingOut": "A terminar sessão",
     "loggingOutAccessibility": "A terminar sessão"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + direcional cima/baixo",
       "triggerScroll": "Deslocar conteúdo visível",
       "sendText": "Enviar texto escrito",
-      "taskHint": "Estes atalhos funcionam nas páginas de sessão. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
+      "taskHint": "Estes atalhos funcionam nas páginas de tarefa. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
     }
   },
   "projectInfo": {
@@ -695,5 +698,40 @@
     "sectionTitle": "Comunidade",
     "officialGroupLabel": "Comunidade Cindy",
     "officialGroupHint": "Adira ao grupo oficial no Cindy para partilhar feedback e dicas com a equipa e outros utilizadores."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnóstico e feedback",
+    "toggle": "Enviar diagnósticos de falhas e erros",
+    "footer": "Desativado por predefinição nas versões da loja e ativado por predefinição nas compilações TestFlight, Beta e Canary. Pode desativá-lo a qualquer momento. Só são enviados tipos de erro, códigos de erro e contagens anonimizados — nunca as suas conversas, anexos ou os registos de depuração detalhados deste telemóvel.",
+    "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+    "status": {
+      "idle": "Nenhum diagnóstico pendente",
+      "uploading": "A enviar…",
+      "pending": "{{n}} pendentes",
+      "lastUpload": "Último envio {{time}}",
+      "lastUploadCode": "Último envio {{time}} · #{{code}}",
+      "waitingNetwork": "Será reenviado quando voltar a estar online"
+    },
+    "snapshot": "Enviar instantâneo do estado",
+    "upload": "Enviar diagnósticos",
+    "sending": "A enviar…",
+    "enabledFeedback": "Ativado. Falhas e erros enviarão diagnósticos automaticamente.",
+    "disabledFeedback": "Desativado. Os diagnósticos pendentes neste telemóvel foram apagados.",
+    "saveFailed": "Não foi possível guardar a definição. Pode voltar ao valor anterior após reiniciar.",
+    "result": {
+      "uploaded": "Enviado. Referência #{{code}}",
+      "uploadedCopied": "Enviado. Referência #{{code}} copiada",
+      "uploadedNoCode": "Enviado",
+      "queuedOffline": "Sem ligação. Será enviado quando estiver online.",
+      "queuedRetry": "Ainda não enviado. Nova tentativa automática.",
+      "offline": "Sem ligação. Tente novamente quando estiver online.",
+      "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+      "consentRequired": "Aceite a Política de Privacidade antes de enviar diagnósticos.",
+      "consentUnknown": "Não foi possível confirmar o seu consentimento de privacidade. Tente novamente dentro de momentos.",
+      "authPending": "Ainda a confirmar a sua sessão. Tente novamente dentro de momentos.",
+      "busy": "Já está a enviar. Aguarde.",
+      "disabled": "Ative primeiro os diagnósticos de falhas e erros.",
+      "failed": "Falha no envio. Tente novamente mais tarde."
+    }
   }
 }

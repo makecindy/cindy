@@ -514,7 +514,11 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     return { kind: 'idle' };
   }
 
-  async sendText(userId: string, text: string): Promise<{ messageId: string }> {
+  async sendText(
+    userId: string,
+    text: string,
+    opts?: NonNullable<Parameters<RichChannelIM['sendText']>[2]> & { assertCurrent?: () => void },
+  ): Promise<{ messageId: string }> {
     const active = this.#activeTasks.get(userId);
     const epoch = this.#epoch;
     if (!epoch || this.#compatibilityDisabled || epoch.abort.signal.aborted) {
@@ -529,6 +533,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         })
       )?.contextToken;
     if (!contextToken) throw new Error('WECHAT_PEER_NOT_KNOWN');
+    opts?.assertCurrent?.();
+    if (this.#compatibilityDisabled || epoch.abort.signal.aborted) throw new Error('WECHAT_NO_ACTIVE_CONTEXT');
     const clientId = randomUUID();
     await epoch.transport.sendMessage(
       {
@@ -641,7 +647,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     return this.sendText(userId, filterWechatMarkdown(markdown));
   }
 
-  async sendFile(userId: string, absPath: string, displayName?: string): Promise<SendFileResult> {
+  async sendFile(
+    userId: string,
+    absPath: string,
+    displayName?: string,
+    opts?: NonNullable<Parameters<RichChannelIM['sendFile']>[3]> & { assertCurrent?: () => void },
+  ): Promise<SendFileResult> {
     const epoch = this.#epoch;
     if (!epoch || this.#compatibilityDisabled || epoch.abort.signal.aborted) {
       return { ok: false, reason: 'SEND_FAIL' };
@@ -658,6 +669,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     let uploadedSuccessfully = false;
     try {
       const local = await readOutboundWechatFile(absPath, displayName);
+      opts?.assertCurrent?.();
       if (this.#compatibilityDisabled || epoch.abort.signal.aborted) {
         return { ok: false, reason: 'SEND_FAIL' };
       }
@@ -671,6 +683,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         epoch.abort.signal,
       );
       uploadedSuccessfully = true;
+      opts?.assertCurrent?.();
       if (this.#compatibilityDisabled || epoch.abort.signal.aborted) {
         return { ok: false, reason: 'SEND_FAIL' };
       }
@@ -1440,6 +1453,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             await this.#commitSimpleReply(task, imText('imBot.text.wechat.reply.companionDmNew'));
             return;
           }
+          if (result === 'rotated') {
+            await this.#commitSimpleReply(task, imText('imBot.text.wechat.reply.newConversation'));
+            return;
+          }
           if (typeof result === 'object') {
             await this.#commitSimpleReply(task, result.unavailable);
             return;
@@ -1451,22 +1468,32 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           this.#epoch?.credentials.ilinkBotId ?? '',
           task.peerId,
         );
-        const existing = await runtime.repo.findActiveSession(
-          this.#epoch?.credentials.ilinkBotId ?? '',
-          task.peerId,
-        );
-        const row =
-          existing ??
-          (await runtime.repo.createSession(
+        if (runtime.repo.createFreshSession) {
+          const { previous } = await runtime.repo.createFreshSession(
             this.#epoch?.credentials.ilinkBotId ?? '',
             task.peerId,
             undefined,
             prepared,
-          ));
-        if (existing) {
-          await runtime.resetSessionToDefaults(row.id, runtime.config, prepared);
+          );
+          if (previous) await runtime.runner.disposeOneSession(previous.id);
+        } else {
+          const existing = await runtime.repo.findActiveSession(
+            this.#epoch?.credentials.ilinkBotId ?? '',
+            task.peerId,
+          );
+          const row =
+            existing ??
+            (await runtime.repo.createSession(
+              this.#epoch?.credentials.ilinkBotId ?? '',
+              task.peerId,
+              undefined,
+              prepared,
+            ));
+          if (existing) {
+            await runtime.resetSessionToDefaults(row.id, runtime.config, prepared);
+          }
+          await runtime.runner.disposeOneSession(row.id);
         }
-        await runtime.runner.disposeOneSession(row.id);
         await this.#requireStore().advanceConversationEpoch(
           task.bindingEpoch,
           task.id,

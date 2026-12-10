@@ -1,3 +1,4 @@
+import type { ProjectKeyComparisonScope } from '../../../../../shared/projectKeys';
 import { sidebarModeKey } from '@/hooks/sidebarModeKey';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import { createLogger } from '@/lib/logger';
@@ -218,7 +219,7 @@ export function persistProjects(p: FilterProjects, ownerId: string | null, mode:
 export function nextProjectsAfterToggle(
   prev: FilterProjects,
   workingDir: string,
-  localPlatform = 'linux',
+  localPlatform: ProjectKeyComparisonScope = 'linux',
 ): FilterProjects {
   const projectKey = normalizeFilterEntry(workingDir);
   if (!projectKey) return prev;
@@ -239,7 +240,7 @@ export function nextProjectsAfterToggle(
 export function includeProjectInFilter(
   prev: FilterProjects,
   workingDir: string,
-  localPlatform = 'linux',
+  localPlatform: ProjectKeyComparisonScope = 'linux',
 ): FilterProjects {
   if (prev === 'all') return prev;
   const projectKey = normalizeFilterEntry(workingDir);
@@ -254,7 +255,7 @@ export function includeProjectInFilter(
 export function projectFilterIncludes(
   projects: ReadonlySet<string>,
   projectKey: string,
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): boolean {
   if (projectKey === DIALOGUE_FILTER_KEY) return projects.has(DIALOGUE_FILTER_KEY);
   const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
@@ -269,7 +270,7 @@ export function projectFilterIncludes(
 export function removeProjectsFromFilter(
   prev: FilterProjects,
   projectKeys: ReadonlySet<string>,
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): FilterProjects {
   if (prev === 'all' || projectKeys.size === 0) return prev;
   const hiddenComparisonKeys = new Set(
@@ -922,7 +923,7 @@ export function persistManualProjectOrder(order: readonly string[], ownerId: str
 export function normalizeManualProjectOrder(
   prev: readonly string[],
   activeWorkingDirs: readonly string[],
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): string[] {
   const activeKeys = normalizeProjectKeyList(activeWorkingDirs, localPlatform);
   const activeIdentities = new Set(
@@ -953,7 +954,7 @@ export function moveManualProjectOrder(
   sourceWorkingDir: string,
   targetWorkingDir: string,
   position: ManualProjectDropPosition,
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): string[] {
   const normalized = normalizeManualProjectOrder(prev, activeWorkingDirs, localPlatform);
   const sourceKey = normalizeProjectKey(sourceWorkingDir);
@@ -1237,7 +1238,7 @@ export function buildManualPinnedReorder(
 export function snapshotManualProjectOrder(
   visualVisibleKeys: readonly string[],
   baselineKeys: readonly string[],
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): string[] {
   const fullOrder = normalizeManualProjectOrder([], baselineKeys, localPlatform);
   return mergeVisibleReorder(
@@ -1250,7 +1251,7 @@ export function snapshotManualProjectOrder(
 export function gcProjectsAgainstActive(
   prev: FilterProjects,
   activeWorkingDirs: readonly string[],
-  localPlatform = 'linux',
+  localPlatform: ProjectKeyComparisonScope = 'linux',
 ): FilterProjects {
   if (prev === 'all') return prev;
   const activeComparisonKeys = new Set(
@@ -1276,7 +1277,7 @@ function normalizeFilterEntry(raw: unknown): string | null {
   return normalizeProjectKey(raw);
 }
 
-function normalizeFilterProjectList(values: readonly unknown[], localPlatform?: string): string[] {
+function normalizeFilterProjectList(values: readonly unknown[], localPlatform?: ProjectKeyComparisonScope): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const value of values) {
@@ -1291,7 +1292,7 @@ function normalizeFilterProjectList(values: readonly unknown[], localPlatform?: 
   return out;
 }
 
-function normalizeProjectKeyList(values: readonly unknown[], localPlatform: string = ''): string[] {
+function normalizeProjectKeyList(values: readonly unknown[], localPlatform: ProjectKeyComparisonScope = ''): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const value of values) {
@@ -1308,7 +1309,7 @@ function normalizeProjectKeyList(values: readonly unknown[], localPlatform: stri
 function findProjectFilterIndex(
   projectKeys: readonly string[],
   projectKey: string,
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): number {
   const identity = projectFilterEntryIdentity(projectKey, localPlatform);
   if (identity == null) return -1;
@@ -1317,7 +1318,7 @@ function findProjectFilterIndex(
   );
 }
 
-function projectFilterEntryIdentity(projectKey: string, localPlatform: string): string | null {
+function projectFilterEntryIdentity(projectKey: string, localPlatform: ProjectKeyComparisonScope): string | null {
   if (projectKey === DIALOGUE_FILTER_KEY) return DIALOGUE_FILTER_KEY;
   return projectKeyComparisonKey(projectKey, localPlatform);
 }

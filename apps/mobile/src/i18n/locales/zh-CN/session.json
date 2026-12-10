@@ -564,6 +564,9 @@
     "removeRecentDirConfirm": "从这台电脑的最近目录列表中移除「{{name}}」？不会删除已有任务或磁盘文件。",
     "removeRecentDirAction": "移除",
     "removeRecentDirFailed": "移除最近目录失败",
+    "projectListIncomplete": "项目列表可能不完整",
+    "projectListRetry": "重试",
+    "projectListRetryLabel": "重新读取项目列表",
     "recentDirRemoved": "已从最近目录移除"
   },
   "menu": {
@@ -793,6 +796,7 @@
     "taskAlreadyCreated": "电脑上已创建这个任务，已保存的消息会在原任务中继续发送。"
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "请选择窗口大小已核实的型号，或在运行任务的电脑上设置该型号的窗口大小，再重新选择该型号并发送原消息。",
     "REMOTE_AGENT_GROUP_FULL": "能运行这个任务的账号或电脑都已达到并发上限。等正在运行的任务结束，或在供应商设置里调高上限。",
     "SUBSCRIPTION_ACCOUNTS_FULL": "能运行这个任务的账号或电脑都已达到并发上限。等正在运行的任务结束，或在供应商设置里调高上限。",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任务暂不支持切换 Harness。请选择当前 Harness 下的模型，或使用所需 Harness 新建 SSH 任务。",
@@ -1087,6 +1091,7 @@
     "failures": {
       "gone": "恢复分支已不存在，无法在应用内恢复",
       "noWorktree": "该任务没有可恢复的 worktree",
+      "referencesUnverified": "无法核实其他任务是否仍在使用此 worktree",
       "gitError": "Git 无法重建该 worktree",
       "unknown": "未知错误"
     },

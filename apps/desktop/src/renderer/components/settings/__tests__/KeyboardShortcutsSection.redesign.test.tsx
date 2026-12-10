@@ -118,6 +118,13 @@ vi.mock('@/hooks/useXboxGamepad', async () => {
 
 import { KeyboardShortcutsSection } from '../KeyboardShortcutsSection';
 import { SettingsSearchNavigationContext } from '../SettingsSearchNavigation';
+import { requestShortcutRecording } from '@/lib/shortcutRecordingRequest';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+
+function LocationProbe() {
+  const location = useLocation();
+  return <span data-testid="location">{`${location.pathname}${location.search}`}</span>;
+}
 import { appShortcutSettings } from '../KeyboardShortcutsSection.settings-search';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import {
@@ -368,6 +375,68 @@ describe('KeyboardShortcutsSection redesign', () => {
     );
 
     expect(document.getElementById('settings-shortcut-rename-task')).toBeTruthy();
+  });
+
+  describe('privacy screen shortcut', () => {
+    const awayGuardState = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+
+    function installAwayGuard(state: Partial<typeof awayGuardState>) {
+      Object.assign(window.electronAPI, {
+        platform: 'darwin',
+        osRelease: '24.0.0',
+        windowBehavior: { getAwayGuardState: vi.fn(async () => ({ ...awayGuardState, ...state })) },
+      });
+    }
+
+    function renderAt(entry = appShortcutSettings['away-guard']) {
+      return render(
+        <SettingsSearchNavigationContext.Provider value={{ entry, activation: 1 }}>
+          <MemoryRouter initialEntries={['/settings?tab=shortcuts']}>
+            <KeyboardShortcutsSection />
+            <LocationProbe />
+          </MemoryRouter>
+        </SettingsSearchNavigationContext.Provider>,
+      );
+    }
+
+    it('starts recording when the When You\'re Away row asked for it', async () => {
+      installAwayGuard({});
+      requestShortcutRecording('away-guard');
+      renderAt();
+      const row = document.getElementById('settings-shortcut-away-guard');
+      expect(row?.querySelector('[role="status"]')).toBeTruthy();
+      expect(window.electronAPI.appShortcuts.setRecording).toHaveBeenCalledWith(true);
+    });
+
+    it('only highlights the row when navigated without a recording request', () => {
+      installAwayGuard({});
+      renderAt();
+      expect(document.getElementById('settings-shortcut-away-guard')?.querySelector('[role="status"]')).toBeNull();
+    });
+
+    it('says the shortcut waits for the privacy screen switch and links to it while off', async () => {
+      installAwayGuard({});
+      renderAt(appShortcutSettings['toggle-sidebar']);
+      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.inactive')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'settings.awayFromComputer.title' }));
+      expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.label');
+    });
+
+    it('notes the Touch ID and ⌃⌘Q takeover while on', async () => {
+      installAwayGuard({ enabled: true });
+      renderAt(appShortcutSettings['toggle-sidebar']);
+      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.hint')).toBeTruthy();
+      expect(document.querySelectorAll('[data-away-guard-note]')).toHaveLength(1);
+      expect(document.querySelector('[data-away-guard-note] button')).toBeNull();
+    });
+
+    it('asks for permission while on and lands on the switch in When You\'re Away', async () => {
+      installAwayGuard({ enabled: true, permission: 'missing' });
+      renderAt(appShortcutSettings['toggle-sidebar']);
+      expect(await screen.findByText('settings.windowBehavior.awayGuard.shortcut.permissionMissing')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.grant' }));
+      expect(screen.getByTestId('location').textContent).toBe('/settings?section=settings.windowBehavior.awayGuard.label');
+    });
   });
 
   it('guards resetAll behind ConfirmDialog and dispatches cheatsheet from page header', async () => {
