@@ -473,7 +473,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       ? readBotGroupListMessagePage(query => readChatMessages(read, s.room.id, query))
       : Promise.resolve(mainChat);
 
-  async function detail(id: string, summaryOnly: boolean, includeExecution = false): Promise<BotGroupDetail> {
+  async function detail(
+    id: string,
+    summaryOnly: boolean,
+    includeExecution = false,
+    assistantIdsForRoom?: (roomId: string) => string[],
+  ): Promise<BotGroupDetail> {
     const current = captureScope();
     const [person, value] = await Promise.all([identity(), snapshot(id)]);
     const { projection } = person;
@@ -515,7 +520,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const mainChat = summaryOnly || page.length === MAX_MESSAGES ? await mainChatForPreview(request, s, page) : page;
     if (!current()) throw new Error('OWNER_CHANGED');
     if (!summaryOnly && !writeAuthority.getStore()) changes?.watchRoom(person.self, id, s.cursor);
-    const assistantIds = execution?.current() ? execution.assistantSessionIdsForRoom(id) : [];
+    const assistantIds = assistantIdsForRoom
+      ? assistantIdsForRoom(id)
+      : (execution?.current() ? execution.assistantSessionIdsForRoom(id) : []);
     return {
       ...projection.summary(s, false, summaryOnly || includeExecution
         ? { ...person.capabilities, groupAssistant: person.assistant !== null }
@@ -554,8 +561,13 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const rooms = await cachedRooms();
     const visible = new Set(rooms.map(room => room.id));
     for (const id of summaryReads.keys()) if (!visible.has(id)) summaryReads.delete(id);
+    const activeExec = execution?.current() ? execution : undefined;
+    const sharedAssistantIds = activeExec?.createAssistantSessionIdsLookup();
+    const assistantIdsForRoom = sharedAssistantIds
+      ? (roomId: string) => (activeExec?.current() && execution === activeExec ? sharedAssistantIds(roomId) : [])
+      : undefined;
     const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
-      readSummary(summaryReads, room.id, () => detail(room.id, true)));
+      readSummary(summaryReads, room.id, () => detail(room.id, true, false, assistantIdsForRoom)));
     return projected.flatMap(item => item.status === 'fulfilled' ? [item.value] : []);
   }, failed => { if (listRead === failed) listRead = undefined; })).promise;
 
@@ -590,6 +602,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return readDesktopRoster(read);
     }, failed => { if (desktopRosterRead === failed) desktopRosterRead = undefined; })).promise;
     const { person, desktopCapabilities, rooms } = await roster;
+    const activeExec = execution?.current() ? execution : undefined;
+    const sharedAssistantIds = activeExec?.createAssistantSessionIdsLookup();
     const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
       readSummary(desktopSummaryReads, room.id, async () => {
         const projection = person.projection;
@@ -599,9 +613,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         const mainChat = await mainChatForPreview(read, snapshot);
         const cursor = inactiveRoom(snapshot.room) ? null : snapshot.cursor;
         if (cursor !== null && !/^\d+$/.test(cursor)) throw new Error('INVALID_CHAT_RESPONSE');
-        const assistantIds = inactiveRoom(snapshot.room) || !execution?.current()
+        const assistantIds = inactiveRoom(snapshot.room) || !activeExec?.current() || execution !== activeExec || !sharedAssistantIds
           ? []
-          : execution.assistantSessionIdsForRoom(room.id);
+          : sharedAssistantIds(room.id);
         return { summary: desktopGroupSummary(projection, desktopCapabilities, snapshot, mainChat, assistantIds), cursor };
       }));
     const deferred = desktopRateLimit;

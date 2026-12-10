@@ -1,5 +1,5 @@
 import { hiddenChatGroupsAction, runHiddenChatGroups } from './hiddenChatGroupsCore.js';
-import { collectGroupAssistantSessionIds } from './groupAssistantSessionIdsCore.js';
+import { createGroupAssistantSessionIdsLookup } from './groupAssistantSessionIdsCore.js';
 import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
@@ -2343,7 +2343,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     };
   }
   async function detail(roomId: string, options?: unknown, summaryOnly = false, attempt = 0,
-    readFailureAcknowledgements = deps.readGroupFailureAcknowledgements): Promise<BotGroupDetail> {
+    readFailureAcknowledgements = deps.readGroupFailureAcknowledgements,
+    readAssistantSessionIds: (id: string) => string[] = assistantSessionIdsForRoom): Promise<BotGroupDetail> {
     id.parse(roomId);
     const attentionGeneration = generation(roomId);
     const attentionConnection = snapshotConnection;
@@ -2503,7 +2504,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
-      return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements);
+      return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements, readAssistantSessionIds);
     }
     if (hasPreviewInPage && rowMainChat.has(roomId)) {
       rowMainChat.set(roomId, { historyGeneration: cacheGeneration, page: Promise.resolve(fullPage) });
@@ -2643,7 +2644,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       });
       if (sourceLookupInvalidated) {
         if (attempt >= 2 || !current()) throw new Error('CHAT_HISTORY_CHANGED');
-        return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements);
+        return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements, readAssistantSessionIds);
       }
       if (scan && detailIsCurrent()) {
         for (const sourceId of missingSources) {
@@ -2707,7 +2708,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const effectiveMetadataRetryAt = failureSourceRetryAt
       ? (metadataRetryAt ? Math.min(metadataRetryAt, failureSourceRetryAt) : failureSourceRetryAt)
       : metadataRetryAt;
-    const assistantIds = !direct ? assistantSessionIdsForRoom(roomId) : [];
+    const assistantIds = !direct ? readAssistantSessionIds(roomId) : [];
     return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, ...(assistantIds.length ? { assistantSessionIds: assistantIds } : {}), reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
       teammateActivity, ...(!direct ? { failureAlerts } : {}),
       projectDir: folder.dir, ...(folder.dir && folder.auto ? { projectDirAuto: true } : {}),
@@ -2746,19 +2747,29 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   });
   const { sendMessage, namesNobody, withReplyRecipient, resolveMentions, namedBroadcastMentions, retirePlanning, replacePlanIntent, planning, hasPlanning } = groupSend;
   const executionPorts = desktopChatExecutionPorts(deps, config.baseUrl, () => selfId, current);
-  function assistantSessionIdsForRoom(roomId: string): string[] {
-    if (!current()) return [];
-    const cards = executionPorts.taskCardStore();
-    return collectGroupAssistantSessionIds({
-      roomId,
+  function createAssistantSessionIdsLookup(): (roomId: string) => string[] {
+    if (!current()) return () => [];
+    let cardsLoaded = false;
+    let cachedCards: ReturnType<typeof executionPorts.taskCardStore> | undefined;
+    const taskCards = () => {
+      if (!cardsLoaded) {
+        cardsLoaded = true;
+        cachedCards = executionPorts.taskCardStore();
+      }
+      return cachedCards;
+    };
+    return createGroupAssistantSessionIdsLookup({
       assistantActorId,
       selfDeviceId,
       isLocalBot: (botId) => Boolean(localBot(botId)),
       readAssistantSessions: () => executionPorts.assistantSessionStore().read(),
-      readTaskCards: () => cards.read(),
-      readPendingCards: () => cards.readPendingCards(),
-      readPrivateOpeners: () => cards.readPrivateOpeners(),
+      readTaskCards: () => taskCards()?.read() ?? {},
+      readPendingCards: () => taskCards()?.readPendingCards() ?? {},
+      readPrivateOpeners: () => taskCards()?.readPrivateOpeners() ?? {},
     });
+  }
+  function assistantSessionIdsForRoom(roomId: string): string[] {
+    return createAssistantSessionIdsLookup()(roomId);
   }
   const executionCore = createChatExecutionCore({
     ...executionPorts,
@@ -3500,7 +3511,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       round: { status: 'idle', speakers: [], canContinue: false },
     };
   }
-  async function summary(room: Room & { head?: unknown }, readFailureAcknowledgements: () => Readonly<Record<string, number>>): Promise<BotGroupDetail> {
+  async function summary(
+    room: Room & { head?: unknown },
+    readFailureAcknowledgements: () => Readonly<Record<string, number>>,
+    readAssistantSessionIds: (roomId: string) => string[] = assistantSessionIdsForRoom,
+  ): Promise<BotGroupDetail> {
     if (isInactiveRoom(room)) {
       stopFollowingInactiveRoom(room.id, Boolean(room.dissolved_at));
       return inactiveRoomSummary(room);
@@ -3511,7 +3526,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (key !== null && known?.key === key && Date.now() - known.at < SUMMARY_REUSE_MS
       && !(known.value.metadataRetryAt && Date.now() >= known.value.metadataRetryAt)) return known.value;
     backgroundGate.check();
-    const value = await detail(room.id, undefined, true, 0, readFailureAcknowledgements).catch(error => {
+    const value = await detail(room.id, undefined, true, 0, readFailureAcknowledgements, readAssistantSessionIds).catch(error => {
       backgroundGate.observe(error);
       throw error;
     });
@@ -3582,6 +3597,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         };
         return acknowledgements.positions;
       };
+      const readAssistantSessionIds = createAssistantSessionIdsLookup();
       let after: string | undefined;
       do {
         const page = await readChatRooms(backgroundApi, after);
@@ -3597,7 +3613,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             active.push(room);
           }
         }
-        if (active.length) groups.push(...settledValues(await settleBounded(active, SUMMARY_CONCURRENCY, room => summary(room, readFailureAcknowledgements))));
+        if (active.length) groups.push(...settledValues(await settleBounded(active, SUMMARY_CONCURRENCY, room => summary(room, readFailureAcknowledgements, readAssistantSessionIds))));
         groups.push(...inactive.map(inactiveRoomSummary));
         after = page.length === 100 ? page.at(-1)!.id : undefined;
       } while (after);

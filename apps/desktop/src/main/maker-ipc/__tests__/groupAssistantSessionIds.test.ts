@@ -3,6 +3,7 @@ import { createChatServerAgentTools } from '../chatServerAgentTools.js';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import {
   collectGroupAssistantSessionIds,
+  createGroupAssistantSessionIdsLookup,
   findAssistantSessionRoomId,
 } from '../groupAssistantSessionIdsCore.js';
 import type {
@@ -263,5 +264,149 @@ describe('collectGroupAssistantSessionIds', () => {
       threadRootId: THREAD_ROOT,
       sender: 'assistant',
     });
+  });
+
+  it('reserves capacity for current sessions and active tasks before backfilling previousSessionIds past the 200 cap', () => {
+    const previousSessionIds = Array.from({ length: 210 }, (_, index) =>
+      `000-hist-${String(index).padStart(3, '0')}`,
+    );
+    const assistantSessions: Record<string, ChatAssistantSessionRecord> = {
+      [ROOM_A]: {
+        sessionId: 'zzz-main-current',
+        projectDir: '/repo/a',
+        previousSessionIds,
+      },
+      [`${ROOM_A}:thread:t1`]: {
+        sessionId: 'zzz-thread-current',
+        projectDir: null,
+        previousSessionIds: ['000-thread-hist-000'],
+      },
+    };
+    const taskCards: Record<string, ChatLiveTaskCardRecord> = {
+      live: {
+        messageId: 'm-live',
+        roomId: ROOM_A,
+        botId: ASSISTANT,
+        taskId: 'zzz-card-live',
+        deviceId: null,
+        requesterId: 'user-1',
+        title: 'Live card',
+        requesterName: 'User',
+        botName: 'Cindy',
+        state: 'running',
+        threadRootId: null,
+        revision: 1,
+        createdAt: 1,
+      },
+    };
+    const pendingCards: Record<string, ChatPendingTaskCardRecord> = {
+      'zzz-pending-live': {
+        taskId: 'zzz-pending-live',
+        openerTaskId: '000-hist-001',
+        deviceId: null,
+        createdAt: 2,
+        target: { roomId: ROOM_A, botId: 'remote-bot', requesterId: null },
+        turns: [],
+        answers: [],
+      },
+    };
+    const privateOpeners: Record<string, ChatPrivateTaskReturnRecord> = {
+      'zzz-private-live': {
+        openerTaskId: 'zzz-main-current',
+        deviceId: null,
+        createdAt: 3,
+        target: { roomId: ROOM_A, botId: ASSISTANT, requesterId: null },
+      },
+    };
+
+    const result = collectGroupAssistantSessionIds({
+      roomId: ROOM_A,
+      assistantActorId: ASSISTANT,
+      selfDeviceId: 'dev-local',
+      isLocalBot: () => false,
+      readAssistantSessions: () => assistantSessions,
+      readTaskCards: () => taskCards,
+      readPendingCards: () => pendingCards,
+      readPrivateOpeners: () => privateOpeners,
+    });
+
+    expect(result).toHaveLength(200);
+    expect(result).toContain('zzz-main-current');
+    expect(result).toContain('zzz-thread-current');
+    expect(result).toContain('zzz-card-live');
+    expect(result).toContain('zzz-pending-live');
+    expect(result).toContain('zzz-private-live');
+  });
+
+  it('reuses a single snapshot read across multiple rooms in createGroupAssistantSessionIdsLookup and survives throwing stores', () => {
+    const readAssistantSessions = vi.fn((): Record<string, ChatAssistantSessionRecord> => ({
+      [ROOM_A]: { sessionId: 'main-a', projectDir: null, previousSessionIds: ['prev-a'] },
+      [ROOM_B]: { sessionId: 'main-b', projectDir: null },
+    }));
+    const readTaskCards = vi.fn((): Record<string, ChatLiveTaskCardRecord> => ({
+      c1: {
+        messageId: 'm1',
+        roomId: ROOM_A,
+        botId: ASSISTANT,
+        taskId: 'card-a',
+        deviceId: null,
+        requesterId: 'u1',
+        title: 'Card A',
+        requesterName: 'User',
+        botName: 'Cindy',
+        state: 'running',
+        threadRootId: null,
+        revision: 1,
+        createdAt: 1,
+      },
+    }));
+    const readPendingCards = vi.fn((): Record<string, ChatPendingTaskCardRecord> => ({
+      'pending-b': {
+        taskId: 'pending-b',
+        openerTaskId: 'main-b',
+        deviceId: null,
+        createdAt: 2,
+        target: { roomId: ROOM_B, botId: ASSISTANT, requesterId: null },
+        turns: [],
+        answers: [],
+      },
+    }));
+    const readPrivateOpeners = vi.fn((): Record<string, ChatPrivateTaskReturnRecord> => ({
+      'private-a': {
+        openerTaskId: 'main-a',
+        deviceId: null,
+        createdAt: 3,
+        target: { roomId: ROOM_A, botId: ASSISTANT, requesterId: null },
+      },
+    }));
+
+    const lookup = createGroupAssistantSessionIdsLookup({
+      assistantActorId: ASSISTANT,
+      selfDeviceId: 'dev-local',
+      isLocalBot: () => false,
+      readAssistantSessions,
+      readTaskCards,
+      readPendingCards,
+      readPrivateOpeners,
+    });
+
+    expect(lookup(ROOM_A)).toEqual(['card-a', 'main-a', 'prev-a', 'private-a']);
+    expect(lookup(ROOM_B)).toEqual(['main-b', 'pending-b']);
+    expect(lookup('00000000-0000-4000-8000-000000000099')).toEqual([]);
+    expect(readAssistantSessions).toHaveBeenCalledTimes(1);
+    expect(readTaskCards).toHaveBeenCalledTimes(1);
+    expect(readPendingCards).toHaveBeenCalledTimes(1);
+    expect(readPrivateOpeners).toHaveBeenCalledTimes(1);
+
+    const resilientLookup = createGroupAssistantSessionIdsLookup({
+      assistantActorId: ASSISTANT,
+      selfDeviceId: 'dev-local',
+      isLocalBot: () => false,
+      readAssistantSessions: () => { throw new Error('no userData'); },
+      readTaskCards: () => { throw new Error('no userData'); },
+      readPendingCards: () => { throw new Error('no userData'); },
+      readPrivateOpeners: () => { throw new Error('no userData'); },
+    });
+    expect(resilientLookup(ROOM_A)).toEqual([]);
   });
 });

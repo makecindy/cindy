@@ -34,6 +34,7 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
   const selfId = randomUUID();
   const assistantId = randomUUID();
   const roomId = randomUUID();
+  const roomId2 = randomUUID();
   const deviceId = 'host-dev-1';
 
   configureHostOwner({ userDataDir: dir, ownerId });
@@ -66,6 +67,11 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
       resolved: true,
       projectDir: '/repo/b',
       previousSessionIds: ['host-group-main-1'],
+    },
+    [roomId2]: {
+      sessionId: 'host-group-2-main',
+      resolved: true,
+      projectDir: null,
     },
   });
   const cardStore = chatServerTaskCards(endpoint, selfId, () => true);
@@ -120,6 +126,11 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
     updated_at: '2026-12-01T00:00:00.000Z',
     assistant_device_id: deviceId,
   };
+  const room2 = {
+    ...room,
+    id: roomId2,
+    name: 'Host Group 2',
+  };
   const snapshotPayload = {
     room,
     members: [
@@ -129,9 +140,13 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
     messages: [],
     cursor: '1',
   };
+  const snapshotPayload2 = {
+    ...snapshotPayload,
+    room: room2,
+  };
 
   const ownerSnapshot = getCurrentDbClientSnapshot()!;
-  const local = createHostGroupExecutionLocal({
+  const rawLocal = createHostGroupExecutionLocal({
     owner: ownerSnapshot,
     userDataDir: dir,
     endpoint,
@@ -146,6 +161,41 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
     lane: {} as never,
     registeredProject: async () => null,
   });
+  let assistantReads = 0;
+  let cardReads = 0;
+  let pendingReads = 0;
+  let privateReads = 0;
+  const local = {
+    ...rawLocal,
+    assistantSessionStore() {
+      const store = rawLocal.assistantSessionStore();
+      return {
+        ...store,
+        read() {
+          assistantReads += 1;
+          return store.read();
+        },
+      };
+    },
+    taskCardStore() {
+      const store = rawLocal.taskCardStore();
+      return {
+        ...store,
+        read() {
+          cardReads += 1;
+          return store.read();
+        },
+        readPendingCards() {
+          pendingReads += 1;
+          return store.readPendingCards();
+        },
+        readPrivateOpeners() {
+          privateReads += 1;
+          return store.readPrivateOpeners();
+        },
+      };
+    },
+  };
 
   let clock = 1_000;
   const entry = createHostGroupEntry({
@@ -173,11 +223,15 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
     request: async (route) => {
       if (route === '/me') return me as never;
       if (route === '/actors') return [{ id: selfId, kind: 'human', name: 'Chris' }] as never;
-      if (route === '/conversations' || route.startsWith('/conversations?')) return [room] as never;
+      if (route === '/conversations' || route.startsWith('/conversations?')) return [room, room2] as never;
       if (route === `/conversations/${roomId}/snapshot`) return snapshotPayload as never;
+      if (route === `/conversations/${roomId2}/snapshot`) return snapshotPayload2 as never;
       if (route.startsWith(`/conversations/${roomId}/messages`)) return [] as never;
+      if (route.startsWith(`/conversations/${roomId2}/messages`)) return [] as never;
       if (route === `/conversations/${roomId}/executions`) return [] as never;
+      if (route === `/conversations/${roomId2}/executions`) return [] as never;
       if (route === `/conversations/${roomId}/plans`) return [] as never;
+      if (route === `/conversations/${roomId2}/plans`) return [] as never;
       if (route === '/work/available') return [] as never;
       throw new Error(`Unexpected route: ${route}`);
     },
@@ -207,10 +261,14 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
 
   entry.refreshExecution();
   for (let i = 0; i < 40 && !entry.executionReady(); i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setImmediate(resolve));
   }
   assert.equal(entry.executionReady(), true);
 
+  assistantReads = 0;
+  cardReads = 0;
+  pendingReads = 0;
+  privateReads = 0;
   const listed = await entry.list(
     { controllerDeviceId: 'ctrl-1', ownerAccountId: ownerId, sharedTask: false } as never,
     {
@@ -231,6 +289,8 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
 
   const item = listed.items.find((row) => row.ref.id === roomId);
   assert.ok(item, 'expected remote group item');
+  const item2 = listed.items.find((row) => row.ref.id === roomId2);
+  assert.ok(item2, 'expected second remote group item');
   const assistantLinks = (item.links ?? [])
     .filter((link) => link.rel === BOT_GROUP_ASSISTANT_SESSION_LINK_REL && link.target.kind === 'session')
     .map((link) => (link.target.kind === 'session' ? link.target.sessionId : ''))
@@ -241,15 +301,35 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
     'host-pending-child',
     'host-private-child',
   ]);
+  const assistantLinks2 = (item2.links ?? [])
+    .filter((link) => link.rel === BOT_GROUP_ASSISTANT_SESSION_LINK_REL && link.target.kind === 'session')
+    .map((link) => (link.target.kind === 'session' ? link.target.sessionId : ''));
+  assert.deepEqual(assistantLinks2, ['host-group-2-main']);
+  assert.equal(assistantReads, 1);
+  assert.equal(cardReads, 1);
+  assert.equal(pendingReads, 1);
+  assert.equal(privateReads, 1);
 
+  assistantReads = 0;
+  cardReads = 0;
+  pendingReads = 0;
+  privateReads = 0;
   const desktopList = await entry.listDesktopGroups();
   assert.equal(desktopList.ok, true);
-  assert.deepEqual(desktopList.groups[0]?.assistantSessionIds, [
+  assert.equal(desktopList.groups.length, 2);
+  assert.deepEqual(desktopList.groups.find((group) => group.id === roomId)?.assistantSessionIds, [
     'host-group-main-1',
     'host-group-main-2',
     'host-pending-child',
     'host-private-child',
   ]);
+  assert.deepEqual(desktopList.groups.find((group) => group.id === roomId2)?.assistantSessionIds, [
+    'host-group-2-main',
+  ]);
+  assert.equal(assistantReads, 1);
+  assert.equal(cardReads, 1);
+  assert.equal(pendingReads, 1);
+  assert.equal(privateReads, 1);
   const listEntry = findHostIpcEntry('maker:bot-group:list');
   assert.ok(listEntry, 'expected maker:bot-group:list host IPC entry');
   const okVariant = listEntry.result.type === 'oneOf' ? listEntry.result.variants[0]! : listEntry.result;
