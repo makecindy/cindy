@@ -16,6 +16,7 @@ public final class CindyPhotoPickerModule: Module {
     let minShortEdge: Int
     let maxPixels: Int
     let jpegQuality: Double
+    let transcodeJpegQuality: Double
   }
 
   private var picker: PHPickerViewController?
@@ -180,7 +181,7 @@ public final class CindyPhotoPickerModule: Module {
       DispatchQueue.global(qos: .userInitiated).async {
         var exported: (url: URL, size: Int, width: Int?, height: Int?)?
         if let image, let cgImage = image.cgImage, !Self.cgImageHasAlpha(cgImage),
-           let jpegData = image.jpegData(compressionQuality: exportOptions.jpegQuality) {
+           let jpegData = image.jpegData(compressionQuality: exportOptions.transcodeJpegQuality) {
           do {
             let directory = try Self.pickerCacheDirectory()
             let target = directory.appendingPathComponent("cindy-photo-\(UUID().uuidString)").appendingPathExtension("jpg")
@@ -317,7 +318,15 @@ public final class CindyPhotoPickerModule: Module {
     let maxPixels = maxPixelsRaw.isFinite && maxPixelsRaw > 0 ? Int(maxPixelsRaw.rounded()) : 0
     let qualityRaw = (raw["jpegQuality"] as? NSNumber)?.doubleValue ?? 0.8
     let jpegQuality = qualityRaw.isFinite ? min(1.0, max(0.1, qualityRaw)) : 0.8
-    return PhotoLoadOptions(maxLongEdge: maxLongEdge, minShortEdge: minShortEdge, maxPixels: maxPixels, jpegQuality: jpegQuality)
+    let transcodeRaw = (raw["transcodeJpegQuality"] as? NSNumber)?.doubleValue ?? 0.9
+    let transcodeJpegQuality = transcodeRaw.isFinite ? min(1.0, max(0.1, transcodeRaw)) : 0.9
+    return PhotoLoadOptions(
+      maxLongEdge: maxLongEdge,
+      minShortEdge: minShortEdge,
+      maxPixels: maxPixels,
+      jpegQuality: jpegQuality,
+      transcodeJpegQuality: transcodeJpegQuality
+    )
   }
 
   private static func providerPreservesOriginalFormat(_ provider: NSItemProvider) -> Bool {
@@ -441,7 +450,8 @@ public final class CindyPhotoPickerModule: Module {
     guard let destination = CGImageDestinationCreateWithURL(target as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
       return nil
     }
-    let destOptions: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: options.jpegQuality]
+    let compressionQuality = sourceIsJpeg ? options.jpegQuality : options.transcodeJpegQuality
+    let destOptions: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: compressionQuality]
     CGImageDestinationAddImage(destination, thumbnail, destOptions as CFDictionary)
     guard CGImageDestinationFinalize(destination) else {
       try? FileManager.default.removeItem(at: target)

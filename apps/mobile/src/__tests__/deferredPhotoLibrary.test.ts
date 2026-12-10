@@ -292,12 +292,14 @@ describe('deferred photo library', () => {
         minShortEdge: 800,
         maxPixels: 12_000_000,
         jpegQuality: 0.8,
+        transcodeJpegQuality: 0.9,
       });
       expect(loadWithOptions).toHaveBeenNthCalledWith(2, 'pano', {
         maxLongEdge: 7407,
         minShortEdge: 800,
         maxPixels: 12_000_000,
         jpegQuality: 0.8,
+        transcodeJpegQuality: 0.9,
       });
       expect(mock.native.load).toHaveBeenCalledExactlyOnceWith('movie');
       expect(preprocess).not.toHaveBeenCalled();

@@ -1,6 +1,10 @@
 import { i18n } from '@/i18n';
 import { planUploadImageResize } from '@cindy/maker-shared/upload-image-resize';
-import { buildMobileImageAttachmentCandidate, type MobileImagePickerAssetLike } from './mobileImageAttachment';
+import {
+  MOBILE_IMAGE_TRANSCODE_JPEG_QUALITY,
+  buildMobileImageAttachmentCandidate,
+  type MobileImagePickerAssetLike,
+} from './mobileImageAttachment';
 import {
   MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
   MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE,
@@ -23,6 +27,7 @@ export interface DeferredPhotoLoadOptions {
   minShortEdge?: number;
   maxPixels?: number;
   jpegQuality?: number;
+  transcodeJpegQuality?: number;
 }
 
 export interface PickDeferredLibraryPhotosOptions {
@@ -53,6 +58,7 @@ function buildNativePhotoLoadOptions(
     minShortEdge: MOBILE_IMAGE_UPLOAD_MIN_SHORT_EDGE,
     maxPixels: MOBILE_IMAGE_UPLOAD_MAX_PIXELS,
     jpegQuality: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    transcodeJpegQuality: MOBILE_IMAGE_TRANSCODE_JPEG_QUALITY,
   };
 }
 
