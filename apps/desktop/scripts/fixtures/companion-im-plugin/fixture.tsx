@@ -43,7 +43,11 @@ mountPage({
           bound = true;
           return list();
         },
-        remove: forbid('botImConnection.remove'),
+        remove: ctx.data.unbind ? async ({ id }: { id: string }) => {
+          if (!bound || id !== connection.id) throw new Error('Unexpected fixture remove input');
+          bound = false;
+          return { ...list(), archivedSessionIds: [] };
+        } : forbid('botImConnection.remove'),
         listLanes: async () => ({
           connectionId: connection.id,
           lanes: [{
