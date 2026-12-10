@@ -67,7 +67,7 @@ export interface MobilePluginEngine {
   favoriteSource?: ProviderShareFavoriteSource;
   accountProviderOf?: string;
   hostModelRouting?: {
-    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
+    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages' | 'google-generative-ai')[];
     providers?: string[];
   };
   hostModelRoutingDeclared?: true;
@@ -358,8 +358,8 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ? item.hostModelRouting as Record<string, unknown>
       : null;
     const validProtocols = Array.isArray(rawRouting?.protocols)
-      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
-          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' | 'google-generative-ai' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages' || p === 'google-generative-ai')
       : [];
     const validProviders = Array.isArray(rawRouting?.providers)
       ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))

@@ -24,6 +24,7 @@ import {
   invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
   isPureHostRoutedPluginEngine,
+  matchingHostRoutedPluginHarnesses,
   loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
   loadPluginEngines,
@@ -1412,4 +1413,40 @@ it('re-arms the bounded stale-read retries for a new invalidation', async () => 
     vi.useRealTimers();
     setMobileAuthOwner(null);
   }
+});
+
+it('preserves google-generative-ai hostModelRouting on hybrid Antigravity engines and matches Gemini API models', () => {
+  const [engine] = normalizePluginEngines([
+    {
+      ...desktopView,
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      standaloneProvider: true,
+      accounts: { methods: [{ id: 'oauth-personal', label: 'Google account', kind: 'browser' }] },
+      hostModelRouting: { protocols: ['google-generative-ai', 'future-proto'] },
+      hostModelRoutingDeclared: true,
+      models: [],
+    },
+  ]);
+  expect(engine?.hostModelRouting).toEqual({ protocols: ['google-generative-ai'] });
+  expect(isPureHostRoutedPluginEngine(engine!)).toBe(false);
+  expect(
+    matchingHostRoutedPluginHarnesses(
+      [engine!],
+      { providerId: 'google-gemini-api', capabilities: { pi: { outboundApi: 'google-generative-ai' } } },
+      null,
+      { source: 'user', auth: { native: null } },
+    ),
+  ).toEqual([engine]);
+  expect(
+    matchingHostRoutedPluginHarnesses(
+      [engine!],
+      { providerId: 'my-openai', capabilities: { codex: { outboundApi: 'openai-responses' } } },
+      null,
+      { source: 'user', auth: { native: null } },
+    ),
+  ).toEqual([]);
 });

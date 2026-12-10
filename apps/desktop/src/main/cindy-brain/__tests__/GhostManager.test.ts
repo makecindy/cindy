@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -777,8 +778,13 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     const motion = '<svg viewBox="0 0 24 24"><style>@keyframes pulse{to{opacity:.4}}.mark{animation:pulse 1s infinite!important}</style><circle class="mark" r="8" fill="#3b82f6"/></svg>';
     fs.writeFileSync(svgFile, motion);
     const animated = manager.list()[0];
-    const decode = (url: string) => Buffer.from(url.split(',')[1], 'base64').toString();
-    expect(decode(animated.navIconDataUrl!)).toContain('@keyframes pulse');
+    const decode = (url: string) => url.startsWith('data:image/svg+xml;base64,')
+      ? Buffer.from(url.split(',')[1], 'base64').toString()
+      : decodeURIComponent(url.slice('data:image/svg+xml,'.length));
+    const playback = decode(animated.navIconDataUrl!);
+    expect(playback).toContain('@keyframes pulse');
+    expect(playback).toContain('animation:pulse 1s 1!important');
+    expect(animated.navIconPlaybackDurationMs).toBe(1000);
     const paused = decode(animated.navIconStaticDataUrl!);
     expect(paused).not.toContain('@keyframes');
     expect(paused).toContain('animation:none!important');
@@ -789,14 +795,25 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     fs.writeFileSync(svgFile, dynamic);
     const variableMotion = manager.list()[0];
     expect(decode(variableMotion.navIconStaticDataUrl!)).not.toContain('@keyframes');
-    expect(decode(variableMotion.navIconDataUrl!)).toContain('@keyframes pulse');
+    expect(variableMotion.navIconDataUrl).toBe(variableMotion.navIconStaticDataUrl);
+    expect(variableMotion.navIconPlaybackDurationMs).toBeUndefined();
     const mixedSelectors = motion.replace('.mark{animation:pulse 1s infinite!important}',
       '.mark{animation-name:pulse;animation-iteration-count:infinite}svg .mark{animation-duration:1s}');
     fs.writeFileSync(svgFile, mixedSelectors);
     const mixedMotion = manager.list()[0];
     expect(decode(mixedMotion.navIconDataUrl!)).toContain('svg .mark{animation-duration:1s}');
+    expect(decode(mixedMotion.navIconDataUrl!)).toContain('animation-iteration-count:1');
+    expect(mixedMotion.navIconPlaybackDurationMs).toBe(1000);
     expect(decode(mixedMotion.navIconStaticDataUrl!)).not.toContain('@keyframes');
     expect(decode(mixedMotion.navIconStaticDataUrl!)).toContain('animation:none!important');
+    const multiple = motion.replace('pulse 1s infinite!important', 'pulse 1s steps(2, end) 5, pulse 0.5s 0.2s infinite')
+      .replace('r="8"', 'r="8" style="animation-iteration-count:3, .5!important;animation-delay:125ms, -100ms"');
+    fs.writeFileSync(svgFile, multiple);
+    const multiMotion = manager.list()[0];
+    expect(decode(multiMotion.navIconDataUrl!)).toContain('pulse 1s steps(2, end) 1, pulse 0.5s 0.2s 1');
+    expect(decode(multiMotion.navIconDataUrl!)).toContain('animation-iteration-count:1, .5!important');
+    expect(decode(multiMotion.navIconStaticDataUrl!)).toContain('animation-iteration-count:3, .5!important');
+    expect(multiMotion.navIconPlaybackDurationMs).toBe(1200);
     const unusedKeyframes = motion.replace('.mark{animation:pulse 1s infinite!important}', '.mark{animation:none;animation-duration:1s}');
     fs.writeFileSync(svgFile, unusedKeyframes);
     expect(manager.list()[0].navIconStaticDataUrl).toBeUndefined();
@@ -4825,7 +4842,7 @@ describe('GhostManager · list', () => {
     }).getGhostManager();
   }
 
-  it('first publishes market installs and updates with the committed sidebar policy, then respects an account opt-out', async () => {
+  it.each(['commit', 'rollback', 'post-commit-error'] as const)('keeps market update admission closed until %s, preserving sidebar policy and opt-out', async outcome => {
     const owner = 'market-user';
     const pluginId = `c${'a'.repeat(24)}`;
     const namespace = 'acme';
@@ -4835,6 +4852,22 @@ describe('GhostManager · list', () => {
     const recordGhostAdded = vi.fn();
     manager = listingManager(ledger, owner, broadcast);
     const log = { warn: vi.fn() };
+    const gate = new PluginRetirement({ identity: id => {
+      const ghost = manager.list().find(item => installedGhostStoragePart(item) === id);
+      return ghost?.approval.state === 'approved' ? { owner, revision: ghost.approval.revision } : null;
+    }, invalidate() {}, revoke: async () => {} });
+    const blocked = (id: string) => {
+      expect(gate.admit(id)).not.toBeNull();
+      expect(() => gate.begin(id)).toThrow(PluginLifecycleInvalidated);
+    };
+    const originalUpdate = manager.update.bind(manager);
+    vi.spyOn(manager, 'update').mockImplementation(async (...args) => {
+      const id = installedGhostStoragePart(manager.list()[0]!);
+      blocked(id); await Promise.resolve(); blocked(id);
+      if (outcome === 'rollback') throw new Error('rolled back');
+      const result = await originalUpdate(...args); blocked(id); return result;
+    });
+    spawnIfResident.mockImplementation((ghost: InstalledGhost) => { expect(gate.admit(installedGhostStoragePart(ghost))).toBeNull(); });
     const { installOrUpdateMarketGhostPackage } = productionMarketInstaller({
       ...ghostInstallConsent, withGhostInstallLock, bindPendingMarketRecordToInspectedPackage,
       createDesktopGhostPackageInstaller,
@@ -4849,7 +4882,8 @@ describe('GhostManager · list', () => {
       getGhostRuntime: () => ({ stop() {}, resetFuse() {} }),
       pluginDeviceSync: { beginMutation: () => () => {} },
       stopPluginAppInstance: async () => {},
-      stopGhostNodeRuntimeForUpdate: async () => {},
+      pluginRetirement: gate,
+      stopGhostNodeRuntimeForUpdate: async (ghost: InstalledGhost) => gate.retire(installedGhostStoragePart(ghost)),
       getGhostAgentSlot: () => ({ clearGhost() {} }),
       getGhostErrandSlot: () => ({ clearGhost() {} }),
       withActiveOwnerGhostOauthMutationLock: (_id: string, run: () => unknown) => run(),
@@ -4868,16 +4902,26 @@ describe('GhostManager · list', () => {
         updatedAt: '2026-01-01T00:00:00.000Z',
       };
       broadcast.mockClear();
-      installed = await installOrUpdateMarketGhostPackage(file, {
+      const updating = installOrUpdateMarketGhostPackage(file, {
         ghostId: 'hello', pluginId, namespace, version, pendingMarketRecord: record,
         consent: { mode: 'exempt', reason: 'server-default-install' },
         ...(installed ? { expectedInstalledApproval: ghostInstallApprovalToken(installed.approval) } : {}),
         afterCommitInLock: async () => {
           await Promise.resolve();
           expect(broadcast).not.toHaveBeenCalled();
+          if (version === '2.0.0') blocked(installedGhostStoragePart(installed!));
           ledger.upsertInstallation(record);
+          if (version === '2.0.0' && outcome === 'post-commit-error') throw new Error('after commit failed');
         },
       });
+      if (version === '2.0.0' && outcome !== 'commit') {
+        await expect(updating).rejects.toThrow(outcome === 'rollback' ? 'rolled back' : 'after commit failed');
+        const current = manager.list()[0]!;
+        expect(current.manifest.version).toBe(outcome === 'rollback' ? '1.0.0' : '2.0.0');
+        expect(gate.admit(installedGhostStoragePart(current))).toBeNull();
+        continue;
+      }
+      installed = await updating;
       expect(broadcast).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({ manifest: expect.objectContaining({ version }), defaultSidebarPlacement: 'top' }),
       ]);
@@ -6096,6 +6140,28 @@ describe('GhostManager · Host approval receipt', () => {
       ),
     ).toBe(false);
     expect(manager.list()[0].approval.state).toBe('approved');
+  });
+
+
+  it('retires before a bundled receipt change but leaves an unchanged receipt running', async () => {
+    await manager.install(await makeCindy('before-change.cindy', goodManifest()));
+    const original = manager.list()[0]!;
+    const source = await writeBundledSource(original.manifest);
+    const beforeChange = vi.fn(async (): Promise<void> => {
+      expect(manager.list()[0]!.approval).toEqual(original.approval);
+      throw new Error('drain failed');
+    });
+    const options = { ...source, beforeChange };
+    await expect(manager.approveTrustedBundledInstall(original.manifest, true, options)).rejects.toThrow('drain failed');
+    expect(beforeChange).toHaveBeenCalledOnce();
+    expect(manager.list()[0]!.approval).toEqual(original.approval);
+    beforeChange.mockResolvedValue(undefined);
+    expect(await manager.approveTrustedBundledInstall(original.manifest, true, options)).toBe(true);
+    expect(beforeChange).toHaveBeenCalledTimes(2);
+    const repaired = manager.list()[0]!.approval;
+    expect(await manager.approveTrustedBundledInstall(original.manifest, true, options)).toBe(false);
+    expect(beforeChange).toHaveBeenCalledTimes(2);
+    expect(manager.list()[0]!.approval).toEqual(repaired);
   });
 
   it('keeps a receipt-pinned disable when the .disabled mirror was lost, and rewrites the mirror', async () => {

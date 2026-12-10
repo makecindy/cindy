@@ -1146,6 +1146,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return updateBotProfile(raw, undefined, validateBotCapabilityAdditions);
   });
 
+  ipcMain.handle('local-db:bots:retry-invitation', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    await updateBotProfile({ id: readText(raw, 'botId', 128, true), retryInvitation: true });
+  });
+
   createBotCanonicalSessionImpl = createBotCanonicalSessionCore({
     captureOwner: () => ({ ...captureBotOperationOwner(), client: getDbClient() }),
     readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),

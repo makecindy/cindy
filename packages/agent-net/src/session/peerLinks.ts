@@ -28,6 +28,7 @@ export type PeerLinks = Pick<DeviceLinkClient,
   PeerLinkRoutedMethod | PeerLinkMergedMethod | PeerLinkConnectionMethod | PeerLinkDeviceLinkTransportMethod> & {
   hasBackgroundTransferPressure?(dst: string): boolean;
   hasPendingInvokeResult?(dst: string, requestId: string): boolean;
+  hasPeerViewPackageSupport?(dst: string): boolean;
   connectionFor(peer: string): PeerLinks;
   crossAccountConnection(): PeerLinks;
   getPeerLinkCounters?(peer: string): {
