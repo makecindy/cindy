@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/a149a87cfcdf78f81928d6a49de3d1a32a9bba9e954151a77d764b37b9a31a58",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/ecb658309c106417b7c9427ba4f7b6f3c1bdf780be9dd8180c84072c28b3a345",
   "creationInfo": {
-    "created": "2026-12-10T17:48:10Z",
+    "created": "2026-12-10T19:35:53Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -10061,8 +10061,8 @@
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-98f88ff4e5a3d486",
-      "versionInfo": "3.15.0",
+      "SPDXID": "SPDXRef-Package-acb55ba1018e8549",
+      "versionInfo": "3.15.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10072,14 +10072,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@3.15.0"
+          "referenceLocator": "pkg:npm/js-yaml@3.15.3"
         }
       ]
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-8ff1ec13f286f8b7",
-      "versionInfo": "4.3.0",
+      "SPDXID": "SPDXRef-Package-474aade1ac197e42",
+      "versionInfo": "4.3.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10089,7 +10089,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@4.3.0"
+          "referenceLocator": "pkg:npm/js-yaml@4.3.3"
         }
       ]
     },
@@ -13750,8 +13750,8 @@
     },
     {
       "name": "react-router",
-      "SPDXID": "SPDXRef-Package-7b28c672d1016067",
-      "versionInfo": "7.18.1",
+      "SPDXID": "SPDXRef-Package-d6034ec302194691",
+      "versionInfo": "7.18.7",
       "downloadLocation": "https://github.com/remix-run/react-router",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -13761,14 +13761,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/react-router@7.18.1"
+          "referenceLocator": "pkg:npm/react-router@7.18.7"
         }
       ]
     },
     {
       "name": "react-router-dom",
-      "SPDXID": "SPDXRef-Package-f129e9834d8d50ad",
-      "versionInfo": "7.18.1",
+      "SPDXID": "SPDXRef-Package-56406a24ba1b49b3",
+      "versionInfo": "7.18.7",
       "downloadLocation": "https://github.com/remix-run/react-router",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -13778,7 +13778,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/react-router-dom@7.18.1"
+          "referenceLocator": "pkg:npm/react-router-dom@7.18.7"
         }
       ]
     },
@@ -19437,12 +19437,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-98f88ff4e5a3d486"
+      "relatedSpdxElement": "SPDXRef-Package-acb55ba1018e8549"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8ff1ec13f286f8b7"
+      "relatedSpdxElement": "SPDXRef-Package-474aade1ac197e42"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20522,12 +20522,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-7b28c672d1016067"
+      "relatedSpdxElement": "SPDXRef-Package-d6034ec302194691"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f129e9834d8d50ad"
+      "relatedSpdxElement": "SPDXRef-Package-56406a24ba1b49b3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

@@ -8953,7 +8953,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           break;
         }
         case 'local-db:sessions:activity': {
-          if (push.deviceId) applyRemoteSessionActivity(push.deviceId, push.payload);
+          if (push.deviceId) {
+            const p = push.payload as { sessionId?: string; phase?: string; lastActivityAtMs?: number } | null;
+            const turnStartedAtMs = p?.phase === 'error' && p.lastActivityAtMs === undefined
+              ? remoteProjectsStore.getDeviceSessions(push.deviceId).find(row => row.id === p.sessionId)?.activeTurnStartedAt
+              : undefined;
+            applyRemoteSessionActivity(push.deviceId, push.payload, turnStartedAtMs);
+          }
           break;
         }
         case 'local-db:sessions:created':

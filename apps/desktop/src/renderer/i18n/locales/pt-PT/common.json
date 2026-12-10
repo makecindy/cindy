@@ -15016,13 +15016,7 @@
       },
       "failureHint": {
         "title": "Respostas falhadas",
-        "one": "{{name}} falhou ao responder",
-        "oneAnonymous": "1 resposta falhada",
-        "many_one": "{{count}} resposta falhada",
-        "many_many": "{{count}} respostas falhadas",
-        "many_other": "{{count}} respostas falhadas",
-        "inlineMany": "{{names}} e {{count}} amigos falharam ao responder",
-        "dismissAll": "Limpar tudo"
+        "inlineMany": "{{names}} e {{count}} amigos falharam ao responder"
       },
       "topicCard": {
         "replyTopic": "Responder ao tópico",
@@ -21015,7 +21009,15 @@
       "deepLink": {
         "copied": "Ligação copiada",
         "copyFailed": "Falha ao copiar. Copie manualmente.",
-        "projectNotFound": "Projeto não encontrado — pode ter sido arquivado ou não existir neste dispositivo"
+        "projectNotFound": "Projeto não encontrado — pode ter sido arquivado ou não existir neste dispositivo",
+        "pluginNotFound": "O plugin «{{plugin}}» não está instalado. Instale-o primeiro em Plugins.",
+        "pluginAmbiguous": "Existem várias instâncias do plugin «{{plugin}}». Escolha uma em Plugins.",
+        "pluginUnavailable": "O plugin «{{name}}» está indisponível de momento. Verifique o estado em Plugins.",
+        "pluginNeedsSetup": "O plugin «{{name}}» precisa de configuração antes de ser usado. Conclua a configuração em Plugins.",
+        "replaceDraftTitle": "Substituir o rascunho atual?",
+        "replaceDraftDescription": "A nova tarefa já tem um rascunho por enviar. Substituir pela pergunta desta ligação?",
+        "replaceDraftConfirm": "Substituir rascunho",
+        "replaceDraftCancel": "Manter rascunho"
       },
       "railUnreadHint": "Nova mensagem a aguardar resposta",
       "railNav": {

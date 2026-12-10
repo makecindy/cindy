@@ -2,7 +2,11 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { projectSessionActivity, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import {
+  projectSessionActivity,
+  SESSION_ERROR_ATTENTION_TTL_MS,
+  type SessionActivitySnapshot,
+} from '@cindy/maker-shared/session-activity';
 import { getIssueConfirmBridge, IssueConfirmBridge, setIssueConfirmBridge } from '../../github-issue/issueConfirmBridge.js';
 import * as schema from '../../localDb/schema.js';
 import { getSessionInterruptionBootAt, setHostAutoContinuePendingRegistry, setSessionInterruptionBootAtForTests } from '../../localDb/sessionInterruptionBoot.js';
@@ -207,9 +211,14 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
     sqlite.close();
   });
   setSessionInterruptionBootAtForTests(200);
+  const now = Date.now();
+  const expiredAt = now - SESSION_ERROR_ATTENTION_TTL_MS;
   sqlite.exec(`CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER);
-    INSERT INTO messages VALUES ('archived-tail', 'error', '{}', 100, NULL), ('cleared-tail', 'error', '{}', 100, NULL),
-      ('dismissed-tail', 'error', '{"dismissed":true}', 100, NULL), ('visible-tail', 'error', '{}', 100, NULL);`);
+    INSERT INTO messages VALUES ('archived-tail', 'error', '{}', ${now}, NULL), ('cleared-tail', 'error', '{}', ${now}, NULL),
+      ('dismissed-tail', 'error', '{"dismissed":true}', ${now}, NULL), ('visible-tail', 'error', '{}', ${now}, NULL),
+      ('expired-tail', 'error', '{}', ${expiredAt}, NULL),
+      ('fresh-error-old-tail', 'error', '{"occurredAtMs":${now}}', ${expiredAt}, NULL),
+      ('fresh-error-cleared-tail', 'error', '{"occurredAtMs":${now}}', ${expiredAt}, NULL);`);
   const cases = [
     ['pre-boot', { startedAt: 199 }, 'error'],
     ['at-boot', { startedAt: 200 }, 'time'],
@@ -218,9 +227,12 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
     ['archived-tail', { status: 'archived' }, 'time'],
     ['closed-turn', { startedAt: 100, endedAt: 100 }, 'time'],
     ['cleared-turn', { startedAt: 100, clearedAt: 100 }, 'time'],
-    ['cleared-tail', { clearedAt: 100 }, 'time'],
+    ['cleared-tail', { clearedAt: now }, 'time'],
     ['dismissed-tail', {}, 'time'],
     ['visible-tail', {}, 'error'],
+    ['expired-tail', {}, 'time'],
+    ['fresh-error-old-tail', {}, 'error'],
+    ['fresh-error-cleared-tail', { clearedAt: expiredAt }, 'time'],
   ] as const;
   const persisted = new Map(cases.map(([id, patch]) => [id, facts(patch)]));
   const read = createCanonicalSessionRightStatusBatchReader(persisted, drizzle(sqlite, { schema }), () => undefined);
@@ -277,7 +289,7 @@ it('shows an owner-local Issue confirmation above running and below error until 
   await expect(readHost('waiting')).resolves.toBe('running');
   bridge.cleanupForSession('waiting', 'session_aborted');
   await expect(createCanonicalSessionRightStatusBatchReader(rows, db)('waiting')).resolves.toBe('running');
-  sqlite.exec(`INSERT INTO messages VALUES ('switched', 'error', '{}', 1, NULL)`);
+  sqlite.exec(`INSERT INTO messages VALUES ('switched', 'error', '{}', ${Date.now()}, NULL)`);
   await expect(createCanonicalSessionRightStatusBatchReader(rows, db)('switched')).resolves.toBe('error');
   sqlite.exec(`UPDATE messages SET content = '{"dismissed":true}' WHERE session_id = 'switched'`);
   await expect(createCanonicalSessionRightStatusBatchReader(rows, db)('switched')).resolves.toBe('awaiting');

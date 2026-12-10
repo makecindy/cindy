@@ -206,6 +206,7 @@ export async function getTeamByLeadSession(
     .select()
     .from(orcaTeams)
     .where(eq(orcaTeams.leadSessionId, leadSessionId))
+    .orderBy(desc(sql`${orcaTeams.status} = 'active'`), desc(orcaTeams.updatedAt), desc(orcaTeams.createdAt))
     .limit(1);
   return row ? teamToRecord(row) : null;
 }

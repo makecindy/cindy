@@ -14813,12 +14813,7 @@
       },
       "failureHint": {
         "title": "回复失败",
-        "one": "{{name}} 回复失败",
-        "oneAnonymous": "1 条回复失败",
-        "many_one": "{{count}} 条回复失败",
-        "many_other": "{{count}} 条回复失败",
-        "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
-        "dismissAll": "全部清除"
+        "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复"
       },
       "topicCard": {
         "replyTopic": "回复话题",
@@ -20675,7 +20670,15 @@
       "deepLink": {
         "copied": "链接已复制",
         "copyFailed": "复制失败，请手动复制",
-        "projectNotFound": "找不到对应的项目，可能已被归档或不在本机"
+        "projectNotFound": "找不到对应的项目，可能已被归档或不在本机",
+        "pluginNotFound": "未安装插件「{{plugin}}」，请先在插件页安装",
+        "pluginAmbiguous": "存在多个同名插件「{{plugin}}」，请从插件页选择实例",
+        "pluginUnavailable": "插件「{{name}}」当前不可用，请先在插件页检查状态",
+        "pluginNeedsSetup": "插件「{{name}}」尚未完成配置，请先在插件页完成设置",
+        "replaceDraftTitle": "替换当前新任务草稿？",
+        "replaceDraftDescription": "新任务输入框中已有未发送内容，是否替换为来自外部链接的提问？",
+        "replaceDraftConfirm": "替换草稿",
+        "replaceDraftCancel": "保留原草稿"
       },
       "railUnreadHint": "有新消息待回复",
       "railNav": {

@@ -14882,12 +14882,7 @@
       },
       "failureHint": {
         "title": "Fehlgeschlagene Antworten",
-        "one": "{{name}} konnte nicht antworten",
-        "oneAnonymous": "1 fehlgeschlagene Antwort",
-        "many_one": "{{count}} fehlgeschlagene Antwort",
-        "many_other": "{{count}} fehlgeschlagene Antworten",
-        "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten",
-        "dismissAll": "Alle löschen"
+        "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten"
       },
       "topicCard": {
         "replyTopic": "Auf Thema antworten",
@@ -20786,7 +20781,15 @@
       "deepLink": {
         "copied": "Link kopiert",
         "copyFailed": "Kopieren fehlgeschlagen, bitte manuell kopieren",
-        "projectNotFound": "Projekt nicht gefunden – es wurde möglicherweise archiviert oder existiert nicht auf diesem Gerät"
+        "projectNotFound": "Projekt nicht gefunden – es wurde möglicherweise archiviert oder existiert nicht auf diesem Gerät",
+        "pluginNotFound": "Plugin „{{plugin}}“ ist nicht installiert. Installiere es zuerst unter Plugins.",
+        "pluginAmbiguous": "Mehrere Instanzen des Plugins „{{plugin}}“ sind installiert. Wähle eine unter Plugins aus.",
+        "pluginUnavailable": "Plugin „{{name}}“ ist derzeit nicht verfügbar. Prüfe den Status unter Plugins.",
+        "pluginNeedsSetup": "Plugin „{{name}}“ muss vor der Nutzung eingerichtet werden. Schließe die Einrichtung unter Plugins ab.",
+        "replaceDraftTitle": "Aktuellen Entwurf ersetzen?",
+        "replaceDraftDescription": "Im Eingabefeld für neue Aufgaben gibt es bereits einen ungesendeten Entwurf. Durch die Frage aus diesem Link ersetzen?",
+        "replaceDraftConfirm": "Entwurf ersetzen",
+        "replaceDraftCancel": "Aktuellen Entwurf behalten"
       },
       "railUnreadHint": "Neue Nachricht wartet auf Antwort",
       "railNav": {

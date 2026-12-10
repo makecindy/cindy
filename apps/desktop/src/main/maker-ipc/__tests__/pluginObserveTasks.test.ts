@@ -253,9 +253,10 @@ it('batches visible terminal hints and preserves native completion, interruption
     ['non-text', Buffer.from('{"dismissed":true}'), 'idle'],
   ] as const;
   const message = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)');
+  const now = Date.now();
   for (const [id, content] of errors) {
     insert(id, '/repo', 1);
-    message.run(id, 'error', content, 15, null);
+    message.run(id, 'error', content, now, null);
   }
   insert('completed', null, 1, "workspace_kind = 'dialogue', active_turn_started_at = 10, last_turn_ended_at = 20");
   message.run('completed', 'error', 'private-error-body', 20, null);
@@ -265,7 +266,7 @@ it('batches visible terminal hints and preserves native completion, interruption
   message.run('cleared', 'error', 'private-error-body', 20, null);
   insert('interrupted', '/repo', 1, 'active_turn_started_at = 21, last_turn_ended_at = 19, cleared_at = 20');
   insert('unread', '/repo', 1);
-  message.run('unread', 'error', 'private-error-body', 20, null);
+  message.run('unread', 'error', 'private-error-body', now, null);
   mocks.phases.set('unread', { phase: 'completed', attention: true });
 
   db.function('error_content', (role, content) => {
