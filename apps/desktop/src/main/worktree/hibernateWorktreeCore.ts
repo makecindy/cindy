@@ -836,36 +836,30 @@ async function verifyLosslessWorktreeCoverageInternal(
     );
   }
 
-  const missingFromDisk: string[] = [];
+  const sparseProfile = options?.sparseProfile;
+  const isRestore = options?.mode === 'restore';
+  const changedFromBaselines = sparseProfile && options?.sparseBaselines?.length
+    ? await readChangedPathsAgainstBaselines(baseRepo, options.sparseBaselines, snapshotTree)
+    : null;
+  const skipWorktreePaths = sparseProfile && !isRestore ? await readSkipWorktreePaths(worktreePath) : null;
   for (const relPath of treeEntries.keys()) {
-    if (!diskEntries.has(relPath) && !(options?.mode === 'restore' && options.allowMissing)) missingFromDisk.push(relPath);
-  }
-  if (missingFromDisk.length > 0) {
-    const sparseProfile = options?.sparseProfile;
-    if (!sparseProfile) {
+    if (isRestore && options.allowMissing && !diskEntries.has(relPath)) continue;
+    const present = diskEntries.has(relPath);
+    const outsideCone = sparseProfile && !isPathCoveredByConeSparsePaths(relPath, sparseProfile.sparsePaths);
+    const omittedOnRestore = outsideCone && changedFromBaselines !== null && !changedFromBaselines.has(relPath);
+    if (present && !isRestore && omittedOnRestore) {
       return fail(
         'WORKTREE_UNSUPPORTED_STATE',
         'uncovered-files',
-        `Snapshot file "${missingFromDisk[0]}" is missing on disk (sparse checkout or concurrent modification).`,
+        `Materialized file "${relPath}" is outside the sparse profile and would be omitted on restore.`,
       );
     }
-    const isRestore = options?.mode === "restore";
-    const skipWorktreePaths = isRestore ? null : await readSkipWorktreePaths(worktreePath);
-    const changedFromBaselines = isRestore && options?.sparseBaselines
-      ? await readChangedPathsAgainstBaselines(baseRepo, options.sparseBaselines, snapshotTree)
-      : null;
-    for (const relPath of missingFromDisk) {
-      const outsideCone = !isPathCoveredByConeSparsePaths(relPath, sparseProfile.sparsePaths);
-      const provenOmitted = isRestore
-        ? outsideCone && changedFromBaselines !== null && !changedFromBaselines.has(relPath)
-        : outsideCone && skipWorktreePaths !== null && skipWorktreePaths.has(relPath);
-      if (!provenOmitted) {
-        return fail(
-          'WORKTREE_UNSUPPORTED_STATE',
-          'uncovered-files',
-          `Snapshot file "${relPath}" is missing on disk (sparse checkout or concurrent modification).`,
-        );
-      }
+    if (!present && !(omittedOnRestore && (isRestore || skipWorktreePaths?.has(relPath)))) {
+      return fail(
+        'WORKTREE_UNSUPPORTED_STATE',
+        'uncovered-files',
+        `Snapshot file "${relPath}" is missing on disk (sparse checkout or concurrent modification).`,
+      );
     }
   }
 
@@ -1629,7 +1623,12 @@ export async function hibernateManagedWorktreeWith(
               return fail('WORKTREE_DIRTY', 'dirty-worktree', 'Worktree has uncommitted changes and require_clean is enabled.');
             }
 
-            const verifyOptions = { platform: ports.platform, checkPermissions, sparseProfile: expectedSparseProfile };
+            const verifyOptions = {
+              platform: ports.platform,
+              checkPermissions,
+              sparseProfile: expectedSparseProfile,
+              sparseBaselines: [snapshot.head, snapshot.indexTree],
+            };
             const lfsFiles: LfsRecoveryFile[] = [];
             const coverage = await verifyLosslessWorktreeCoverageInternal(
               meta.path,
