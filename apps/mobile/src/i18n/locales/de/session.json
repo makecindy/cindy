@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub-PR- oder GitLab-MR-Link",
     "moveUp": "Nach oben",
-    "strip": "Mit dieser Aufgabe verknüpfte PRs"
+    "strip": "Mit dieser Aufgabe verknüpfte PRs",
+    "capsule": {
+      "short": {
+        "failed": "Prüfungen fehlgeschlagen",
+        "conflict": "Hat Konflikte",
+        "pending": "Prüfungen laufen",
+        "passed": "Prüfungen bestanden",
+        "open": "Offen",
+        "draft": "Entwurf",
+        "unavailable": "Status nicht geladen",
+        "merged": "Zusammengeführt",
+        "closed": "Geschlossen"
+      },
+      "pendingProgress": "Prüfungen {{completed}}/{{total}}",
+      "all": {
+        "failed": "Alle fehlgeschlagen",
+        "conflict": "Alle mit Konflikten",
+        "pending": "Prüfungen laufen",
+        "passed": "Alle bestanden",
+        "open": "Alle offen",
+        "draft": "Alle Entwürfe",
+        "unavailable": "Status noch nicht geladen",
+        "merged": "Alle zusammengeführt",
+        "closed": "Alle geschlossen"
+      },
+      "count": {
+        "failed": "{{count}} fehlgeschlagen",
+        "conflict": "{{count}} mit Konflikten",
+        "pending": "{{count}} laufen",
+        "passed": "{{count}} bestanden",
+        "open": "{{count}} offen",
+        "draft": "{{count}} Entwürfe",
+        "unavailable": "{{count}} ohne Status",
+        "merged": "{{count}} zusammengeführt",
+        "closed": "{{count}} geschlossen"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PRs, {{summary}}",
+      "expandHint": "PR-Karten ausklappen",
+      "collapse": "PR-Karten einklappen"
+    }
   },
   "paneResize": {
     "label": "Spaltenbreite",

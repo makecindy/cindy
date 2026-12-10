@@ -629,7 +629,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     };
     const pushSummary = (summary?: BotWorkspaceTasksSummary) => {
       if (!summary) return;
-      for (const { session } of summary.sidebarTasks) pushSession(session);
+      for (const { session } of [...summary.allTasks, ...summary.sidebarTasks]) pushSession(session);
     };
     const isRowExpanded = (rowKey: string) => nestedExpandOverrides[rowKey] ?? true;
     const stripRowKey = (entry: (typeof visibleChats)[number]) => entry.kind === 'group' ? `group:${entry.group.id}`

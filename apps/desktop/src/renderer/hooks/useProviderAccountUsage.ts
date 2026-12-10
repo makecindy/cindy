@@ -106,7 +106,7 @@ export function useProviderAccountUsage(
   }) => Promise<ProviderAccountUsageResult>,
 ): ProviderAccountUsageState {
   const live = options.live === true;
-  const active = !live || options.active !== false;
+  const active = options.active !== false;
   const refreshEpoch = live ? options.refreshEpoch : undefined;
   const fallbackAgents = options.credentialFallbackAgents ?? NO_FALLBACK_AGENTS;
   const owner = getDataOwnerGeneration();

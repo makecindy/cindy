@@ -16,6 +16,7 @@ import { taskBotKey, type RemoteBot } from './remoteBotRoster';
 export { taskBotKey } from './remoteBotRoster';
 import { ensureBotProfilesLoaded, hasLoadedBotProfiles, useBotProfiles, type BotProfile } from './botStore';
 import { useBotGroupList } from './botGroupStore';
+import { useRemoteGroupAssistantSessionKeys } from './remoteGroupAssistantSessions';
 
 const log = createLogger('BotFollowScopes');
 
@@ -186,6 +187,7 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
   const cloud = useCompanionCloud();
   const cindyIds = useRemoteCindyIds();
   const { groups } = useBotGroupList();
+  const remoteGroupSessionKeys = useRemoteGroupAssistantSessionKeys();
   return useMemo(() => {
     const index = new Map<string, Set<string>>();
     const filterKey = (bot: Pick<TaskBotIdentity, 'id' | 'deviceId' | 'templateId'>) =>
@@ -231,9 +233,21 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
         owners.add(group.id);
         index.set(key, owners);
       }
+      const remoteKeys = remoteGroupSessionKeys.get(group.id);
+      if (remoteKeys) {
+        for (const rawKey of remoteKeys) {
+          const sep = rawKey.indexOf(':');
+          const deviceId = sep > 0 ? rawKey.slice(0, sep) : null;
+          const sessionId = sep >= 0 ? rawKey.slice(sep + 1) : rawKey;
+          const key = groupAssistantSessionIndexKey(sessionId, deviceId);
+          const owners = index.get(key) ?? new Set<string>();
+          owners.add(group.id);
+          index.set(key, owners);
+        }
+      }
     }
     return index;
-  }, [scopes, profiles, remote, cloud, cindyIds, groups]);
+  }, [scopes, profiles, remote, cloud, cindyIds, groups, remoteGroupSessionKeys]);
 }
 
 function taskCreatorSessionKey(id: string, deviceId?: string): string {

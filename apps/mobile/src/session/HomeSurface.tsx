@@ -3,7 +3,7 @@ import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { homeDeviceRosterPublisher, type HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useWallpaper, WallpaperContext, wallpaperRaisedFill, type WallpaperScope } from '@/theme/wallpaper';
+import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingSurface, withReadingWallpaper, type WallpaperScope } from '@/theme/wallpaper';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
@@ -615,7 +615,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const ownedSharedTasks = useSharedTasks();
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
-  const listWallpaper = useWallpaper(embedded ? 'effective' : 'app');
+  const selectedWallpaper = useWallpaper(embedded ? 'effective' : 'app');
   const homeGeometry = useAdaptiveWindow();
   const residentList = useResidentHomeList(embedded);
   const teammatesSectionContext = useHomeTeammatesSectionContext();
@@ -631,6 +631,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   screenFocusedRef.current = screenFocused;
   const styles = useHomeStyles(embedded ? 'effective' : 'app');
   const { colors, mode } = useTheme();
+  const listWallpaper = useMemo(() => withReadingWallpaper(selectedWallpaper, mode), [selectedWallpaper, mode]);
+  const paneReadingSurface = embedded && wallpaperReadingSurface(selectedWallpaper.selected, colors.surface, mode, selectedWallpaper.appearance);
   const { t, i18n: i18nInstance } = useTranslation();
   const { user: preferenceUser } = useAuth();
   const preferenceOwner = homeNavigationOwner(preferenceUser);
@@ -4819,7 +4821,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       style={[styles.safeArea, { paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }]}
       testID="devices.screen"
     >
-      {!embedded && <WallpaperBackdrop scope="app" />}
+      {!embedded && <WallpaperBackdrop choice={listWallpaper} />}
+      {paneReadingSurface && <View pointerEvents="none" style={[StyleSheet.absoluteFill, paneReadingSurface]} />}
       {nativeHomeHeader && active ? (
         <HomeNativeStackHeader
           keepMenuTopLeft={keepMenuTopLeft}
