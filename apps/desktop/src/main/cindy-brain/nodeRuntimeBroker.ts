@@ -47,6 +47,8 @@ import {
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
 } from '@cindy/plugin-protocol';
 
+import type { LocalUpdateProcessWait } from './pluginRetirement.js';
+
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_START_TIMEOUT_MS = 10_000;
@@ -1719,17 +1721,21 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  async stopAndWait(ghostId: string, reason?: 'plugin-update'): Promise<void> {
+  async stopAndWait(ghostId: string, reason?: 'plugin-update', update?: LocalUpdateProcessWait): Promise<void> {
     this.stoppedGhosts.add(ghostId);
     this.reconcileProcessExits(ghostId);
     const processes = new Set(this.liveProcesses.get(ghostId) ?? []);
-    const exited = [...processes].map((process) => this.waitForProcessExit(process, ghostId));
+    const nextGeneration = (this.stopGeneration.get(ghostId)?.value ?? 0) + 1;
+    const stopCurrent = () => !this.destroyed && this.stopGeneration.get(ghostId)?.value === nextGeneration &&
+      this.harnessSpawnBlocked.has(ghostId) && !this.liveProcesses.get(ghostId)?.size;
+    const wait = update && { signal: update.signal, onTimeout: (error: Error) => update.onTimeout(error, stopCurrent) };
+    const exited = [...processes].map(process => this.waitForProcessExit(process, ghostId, wait));
     this.stop(ghostId, reason);
     const generation = this.stopGeneration.get(ghostId)?.value ?? 0;
     try {
       await Promise.all(exited);
     } catch (error) {
-      this.notifyWhenStopSettlesLate(ghostId, processes, generation);
+      if (!update) this.notifyWhenStopSettlesLate(ghostId, processes, generation);
       throw error;
     }
   }
@@ -1750,7 +1756,8 @@ export class GhostNodeRuntimeBroker {
     });
   }
 
-  private waitForProcessExit(process: NodeWorkerProcess, ghostId: string): Promise<void> {
+  private waitForProcessExit(process: NodeWorkerProcess, ghostId: string,
+    update?: { signal: AbortSignal; onTimeout(error: Error): void }): Promise<void> {
     return new Promise((resolve, reject) => {
       let settled = false;
       let processError: Error | null = null;
@@ -1759,24 +1766,26 @@ export class GhostNodeRuntimeBroker {
         if (settled) return;
         settled = true;
         if (timer) this.clearTimer(timer);
+        update?.signal.removeEventListener('abort', abort);
+        process.off?.('exit', exit);
         outcome();
       };
-      timer = this.setTimer(
-        () =>
-          settle(() =>
-            reject(
-              processError
-                ? new Error(`插件 Node 进程停止失败(${ghostId}): ${processError.message}`)
-                : new Error(`插件 Node 进程停止超时(${ghostId})`),
-            ),
-          ),
-        PROCESS_STOP_WAIT_TIMEOUT_MS,
-      );
+      const exit = () => settle(resolve);
+      const abort = () => settle(() => reject(update?.signal.reason));
+      const failure = (error: Error) => new Error(`插件 Node 进程停止失败(${ghostId}): ${error.message}`);
+      timer = this.setTimer(() => {
+        const error = processError ? failure(processError) : new Error(`插件 Node 进程停止超时(${ghostId})`);
+        if (update && !processError) update.onTimeout(error);
+        else settle(() => reject(error));
+      }, PROCESS_STOP_WAIT_TIMEOUT_MS);
       timer.unref?.();
-      process.once('exit', () => settle(resolve));
+      process.once('exit', exit);
       process.once('error', (error) => {
         processError = error;
+        if (update) settle(() => reject(failure(error)));
       });
+      update?.signal.addEventListener('abort', abort, { once: true });
+      if (update?.signal.aborted) abort();
     });
   }
 
