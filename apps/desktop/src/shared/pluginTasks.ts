@@ -2,6 +2,7 @@ import type { CreatePluginPageTask, UpdatePluginPageTask } from '@cindy/plugin-p
 export type { PluginPageTaskView } from '@cindy/plugin-protocol';
 import type { MessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from './pluginAttachments.js';
+import type { BotImPluginStatusKind } from './botImConnection.js';
 export type PluginTaskMessageRelay = MessageSourcePluginRelay;
 export interface PluginTaskRoute {
   agentDeviceId?: string;
@@ -117,8 +118,42 @@ export interface PluginImProjectOverride {
   permissionMode?: PluginTaskPermissionMode;
   permissionGrant?: string;
 }
+
+export interface PluginImLaneRef {
+  botId: string;
+  routeKey: string;
+}
+
+export interface PluginImLaneView extends PluginImLaneRef {
+  sessionId: string;
+  title: string;
+  target: 'channel' | 'canonical';
+  chatType: 'direct' | 'group';
+  isOwnerLane: boolean;
+  revision: number;
+  routeOverride?: PluginTaskRoute;
+  permissionMode?: PluginTaskPermissionMode;
+}
+
+export type PluginImLaneRequest =
+  | { kind: 'reportStatus'; botId: string; status: BotImPluginStatusKind; detail?: string }
+  | (PluginImLaneRef & {
+      kind: 'ensureLane';
+      chatType: 'direct' | 'group';
+      title?: string;
+      target?: 'channel' | 'canonical';
+      routeOverride?: PluginImProjectOverride;
+      permissionMode?: PluginTaskPermissionMode;
+    })
+  | { kind: 'listLanes'; botId: string }
+  | (PluginImLaneRef & { kind: 'archiveLane' | 'resetLane'; expectedRevision: number })
+  | (PluginImLaneRef & { kind: 'setLaneModel'; expectedRevision: number; route: PluginTaskRoute | 'plugin-default' });
+
+export type PluginImLaneRequestOf<K extends PluginImLaneRequest['kind']> = Extract<PluginImLaneRequest, { kind: K }>
+  | (K extends 'archiveLane' | 'resetLane' ? PluginImLaneRef & { kind: K; expectedRevision: number } : never);
 export const PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS = 120;
 export type PluginTaskRequest = (
+  | ({ type: 'tasks-request' } & PluginImLaneRequest)
   | ({ type: 'tasks-request'; kind: 'createPage' } & CreatePluginPageTask)
   | ({ type: 'tasks-request'; kind: 'updatePage' } & UpdatePluginPageTask)
   | { type: 'tasks-request'; kind: 'capabilities' | 'models' | 'imProjects' }
@@ -155,11 +190,12 @@ export type PluginTaskRequest = (
   | { type: 'tasks-request'; kind: 'setTeamPlan'; taskId: string; plan: PluginTeamPlan }
   | { type: 'tasks-request'; kind: 'releaseWorker'; taskId: string; workerId: string; completedAt: number }
   | { type: 'tasks-request'; kind: 'requestWriteAccess'; taskId: string; mode?: 'acceptEdits' | 'auto' | 'bypassPermissions' }
-  | { type: 'tasks-request'; kind: 'readMessages'; taskId: string; progressForRun?: string; after?: string; limit?: number }
+  | { type: 'tasks-request'; kind: 'readMessages'; taskId: string; lane?: PluginImLaneRef; progressForRun?: string; after?: string; limit?: number }
   | {
       type: 'tasks-request';
       kind: 'send';
       taskId: string;
+      lane?: PluginImLaneRef;
       requestKey: string;
       expectedRevision: number;
       text: string;
@@ -170,9 +206,9 @@ export type PluginTaskRequest = (
       relay?: PluginTaskMessageRelay;
       followUps?: true;
     }
-  | { type: 'tasks-request'; kind: 'getRun'; runId: string }
-  | { type: 'tasks-request'; kind: 'listRuns'; taskId: string; after?: string; limit?: number }
-  | { type: 'tasks-request'; kind: 'cancel'; runId: string; requestKey: string }
+  | { type: 'tasks-request'; kind: 'getRun'; runId: string; lane?: PluginImLaneRef }
+  | { type: 'tasks-request'; kind: 'listRuns'; taskId: string; lane?: PluginImLaneRef; after?: string; limit?: number }
+  | { type: 'tasks-request'; kind: 'cancel'; runId: string; lane?: PluginImLaneRef; requestKey: string }
 ) & { mobilePageId?: string };
 export type PluginTaskResult =
   | { ok: true; data: unknown }

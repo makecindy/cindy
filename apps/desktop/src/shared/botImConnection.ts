@@ -143,6 +143,39 @@ export interface BotImConnectionView extends BotImConnectionRecord {
 
 export interface BotImConnectionListPayload {
   connections: BotImConnectionView[];
+  pluginConnections?: BotImPluginConnectionView[];
+}
+
+export const BOT_IM_PLUGIN_STATUSES = ['idle', 'connecting', 'connected', 'offline', 'error'] as const;
+export type BotImPluginStatusKind = (typeof BOT_IM_PLUGIN_STATUSES)[number];
+
+export interface BotImPluginStatus {
+  kind: BotImPluginStatusKind;
+  detail?: string;
+}
+
+export interface BotImPluginConnectionView {
+  id: string;
+  botId: string;
+  pluginId: string;
+  name: string;
+  availability: 'enabled' | 'disabled' | 'uninstalled';
+  status: BotImPluginStatus;
+  ownerSenderId?: string;
+  ownerRouteKey?: string;
+}
+
+export interface BotImPluginBindInput {
+  channel: 'plugin';
+  botId: string;
+  pluginId: string;
+  ownerSenderId?: string;
+  ownerRouteKey?: string;
+}
+
+export function isPluginImExternalId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256
+    && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 
 export type BotImConnectionAddInput =

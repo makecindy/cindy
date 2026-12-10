@@ -1379,6 +1379,11 @@ export function effectiveBotLanePermissionMode<T extends string | undefined>(
   role: string,
   routeKey: string | null | undefined,
 ): T | 'ask' | 'auto' {
+  if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
+    const pluginLane = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(routeKey);
+    if (pluginLane?.[1] === 'guest' || pluginLane?.[2] === 'ask') return 'ask';
+    if (pluginLane?.[2] === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+  }
   const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
   if (policy === 'ro') return 'ask';
   if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';

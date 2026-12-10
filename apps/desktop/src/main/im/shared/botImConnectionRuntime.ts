@@ -25,6 +25,7 @@ import {
   type BotImConnectionAddInput,
   type BotImConnectionAddResult,
   type BotImConnectionGroupsPayload,
+  type BotImConnectionLanesPayload,
   BOT_IM_DISCORD_ACCESS_VERSION,
   type BotImDiscordChannelsPayload,
   type BotImConnectionListPayload,
@@ -73,6 +74,15 @@ export interface BotImSettingsIdentity {
 }
 
 export interface BotImConnectionRuntimeDeps {
+  pluginConnections?: {
+    list(botId?: string): NonNullable<BotImConnectionListPayload['pluginConnections']>;
+    bind(input: unknown): Promise<void>;
+    has(id: string): boolean;
+    unbind(id: string): Promise<void>;
+    unbindForBot(botId: string): Promise<void>;
+    lanes(id: string): Promise<BotImConnectionLanesPayload>;
+    manageLane(id: string, sessionId: string, action: 'reset' | 'archive'): Promise<BotImConnectionLanesPayload>;
+  };
   removeWechatCompanionBinding(update: () => void, isCurrent: () => boolean): Promise<void>;
   create(record: BotImConnectionRecord): BotImTransportInstance;
   settingsIdentity(): BotImSettingsIdentity;
@@ -199,10 +209,11 @@ function toView(record: BotImConnectionRecord): BotImConnectionView {
 
 export function buildBotImConnectionListPayload(botId?: string): BotImConnectionListPayload {
   const records = botId === undefined ? listBotImConnections() : listBotImConnectionsForBot(botId);
-  return { connections: records.map(toView) };
+  const pluginConnections = deps?.pluginConnections?.list(botId);
+  return { connections: records.map(toView), ...(pluginConnections ? { pluginConnections } : {}) };
 }
 
-function broadcastChanged(): void {
+export function broadcastBotImConnectionsChanged(): void {
   const payload = buildBotImConnectionListPayload();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
@@ -226,7 +237,7 @@ function instantiate(record: BotImConnectionRecord): LiveInstance {
           log.warn(`bot im connection ${record.id}: persist botContextId failed: ${String(err)}`);
         });
     }
-    broadcastChanged();
+    broadcastBotImConnectionsChanged();
   });
   const live: LiveInstance = { record, transport, offStatus };
   instances.set(record.id, live);
@@ -497,7 +508,7 @@ async function addBotImConnectionNow(
     await releaseInstance(live);
     purgeSecrets(record);
     await removeBotImConnectionRecord(record.id);
-    broadcastChanged();
+    broadcastBotImConnectionsChanged();
     return throwIpcError('PRECONDITION_FAILED', `CONNECT_FAILED: ${reason}`);
   };
 
@@ -575,7 +586,7 @@ async function addBotImConnectionNow(
   log.info(
     `bot im connection ${record.id} (${record.channel}) added for bot=...${record.botId.slice(-8)} status=${connected.kind}`,
   );
-  broadcastChanged();
+  broadcastBotImConnectionsChanged();
   const list = buildBotImConnectionListPayload();
   const view = list.connections.find((item) => item.id === record.id) ?? toView(live.record);
   return { ...list, connection: view };
@@ -642,7 +653,7 @@ export async function configureTeammateIMessageGroup(botId: string, request: Tea
     await claimIMessageGroup(match.connectionRef, match.group, botId, request.revision, request.replyMode, authorization, check,
       () => transport.orchestrator.turnRunner.detachIdleCompanionGroup(transport.im.botContextId!, match.group));
   });
-  broadcastChanged();
+  broadcastBotImConnectionsChanged();
   return inspect();
 }
 
@@ -685,7 +696,7 @@ export async function updateBotIMessageConfig(id: string, input: unknown): Promi
       if (live.transport.kind !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
       try { await live.transport.im.updateCredentials({ ...config, password: p.password as string | undefined }); }
       catch { throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_UPDATE_FAILED'); }
-      finally { broadcastChanged(); }
+      finally { broadcastBotImConnectionsChanged(); }
       return buildBotImConnectionListPayload();
     });
     addQueue = run.catch(() => undefined);
@@ -795,7 +806,7 @@ export async function removeBotImConnection(id: string): Promise<BotImConnection
   purgeSecrets(record);
   await removeBotImConnectionRecord(id);
   log.info(`bot im connection ${id} (${record.channel}) removed archivedLanes=${archivedSessionIds.length}`);
-  broadcastChanged();
+  broadcastBotImConnectionsChanged();
   return { ...buildBotImConnectionListPayload(), archivedSessionIds };
 }
 
@@ -819,6 +830,7 @@ export async function setWechatCompanionBinding(
 }
 
 export async function removeBotImConnectionsForBot(botId: string): Promise<void> {
+  await deps?.pluginConnections?.unbindForBot(botId);
   await removeDelegatedIMessageGroups(botId);
   if (readWechatChannelSettings().companionBotId === botId) {
     await requireDeps().removeWechatCompanionBinding(() => {
@@ -887,9 +899,11 @@ export function parseBotImConnectionAddInput(payload: unknown): BotImConnectionA
 }
 
 const laneOptions = () => ({ knownGroups: (record: BotImConnectionRecord) => requireDeps().listKnownGroups(record) });
-export const listBotImConnectionLanesForSettings = (id: string) => listBotImConnectionLanes(id, laneOptions());
+export const listBotImConnectionLanesForSettings = (id: string) => deps?.pluginConnections?.has(id)
+  ? deps.pluginConnections.lanes(id) : listBotImConnectionLanes(id, laneOptions());
 export const resetBotImConnectionLaneForSettings = (id: string, sessionId: string) =>
-  resetBotImConnectionLane(id, sessionId, laneOptions());
+  deps?.pluginConnections?.has(id)
+    ? deps.pluginConnections.manageLane(id, sessionId, 'reset') : resetBotImConnectionLane(id, sessionId, laneOptions());
 
 export function registerBotImConnectionIpc(): void {
   if (ipcRegistered) return;
@@ -900,6 +914,10 @@ export function registerBotImConnectionIpc(): void {
   });
   ipcMain.handle('botImConnection:add', (e, payload) => {
     assertTrustedAppRendererEvent(e);
+    if (payload?.channel === 'plugin') {
+      if (!deps?.pluginConnections) throwIpcError('UNSUPPORTED_CAPABILITY', 'IM_PLUGIN_BINDING_UNAVAILABLE');
+      return deps.pluginConnections.bind(payload).then(() => buildBotImConnectionListPayload());
+    }
     return addBotImConnection(parseBotImConnectionAddInput(payload));
   });
   ipcMain.handle('botImConnection:get-imessage-config', (e, payload) => {
@@ -916,6 +934,9 @@ export function registerBotImConnectionIpc(): void {
     assertTrustedAppRendererEvent(e);
     const id = (payload as { id?: unknown } | null)?.id;
     if (!isBotImConnectionId(id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
+    if (deps?.pluginConnections?.has(id)) {
+      return deps.pluginConnections.unbind(id).then(() => ({ ...buildBotImConnectionListPayload(), archivedSessionIds: [] }));
+    }
     return removeBotImConnection(id);
   });
   ipcMain.handle('botImConnection:list-groups', (e, payload) => {
@@ -968,7 +989,9 @@ export function registerBotImConnectionIpc(): void {
     if (typeof p.sessionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,200}$/.test(p.sessionId)) {
       throwIpcError('INVALID_PARAMS', 'sessionId is invalid');
     }
-    return archiveBotImConnectionLane(p.id, p.sessionId, laneOptions()).catch((error: unknown) => {
+    const operation = deps?.pluginConnections?.has(p.id)
+      ? deps.pluginConnections.manageLane(p.id, p.sessionId, 'archive') : archiveBotImConnectionLane(p.id, p.sessionId, laneOptions());
+    return operation.catch((error: unknown) => {
       if (isIpcError(error)) throw error;
       if (error instanceof Error && (error.message === 'ARCHIVE_CAPACITY_REACHED' || error.message === 'OWNER_CHANGED')) {
         throwIpcError('PRECONDITION_FAILED', error.message);
