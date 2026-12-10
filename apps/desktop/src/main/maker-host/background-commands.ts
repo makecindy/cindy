@@ -197,6 +197,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
   };
   const pendingReports = new Map<string, BackgroundCommandPendingReport>();
   const activeDeliveryTouches = new Set<() => void>();
+  const releasedWaiters: Array<() => void> = [];
+  const notifyReleased = () => {
+    if (running.size || !releasedWaiters.length) return;
+    for (const resolve of releasedWaiters.splice(0)) resolve();
+  };
   let disposed = false;
   let disposal: Promise<void> | undefined;
   let orphanPoll: NodeJS.Timeout | null = null;
@@ -695,6 +700,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       };
       const endGovernance = () => {
         if (running.delete(runId)) stopGovernance();
+        notifyReleased();
       };
       const groupGone = (): boolean => {
         if (process.platform === 'win32' || !child.pid) return false;
@@ -879,6 +885,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
 
     runningCount(): number {
       return activeCommandCount();
+    },
+
+    whenReleased(): Promise<void> {
+      if (!running.size) return Promise.resolve();
+      return new Promise<void>(resolve => { releasedWaiters.push(resolve); });
     },
 
     getStatusSnapshot(): BackgroundCommandStatusSnapshot {

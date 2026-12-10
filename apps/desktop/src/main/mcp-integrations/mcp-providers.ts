@@ -368,10 +368,19 @@ function getBackgroundCommandService(): BackgroundCommandService {
 }
 
 export function resetBackgroundCommandService(): void {
-  void backgroundCommandService?.dispose();
+  const service = backgroundCommandService;
   backgroundCommandService = undefined;
   backgroundCommandServiceDb = null;
   backgroundCommandServiceOwner = undefined;
+  if (!service) return;
+  const running = service.runningCount();
+  void service.dispose();
+  if (!running) return;
+  const logger = createLogger('mcp/background-commands');
+  logger.info?.('[background-command] service retired while commands are still running', { running });
+  void service.whenReleased().then(() => {
+    logger.info?.('[background-command] retired service released all command ownership', { running });
+  });
 }
 
 export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMcpProvider[] {
