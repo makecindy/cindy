@@ -355,6 +355,7 @@ import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } fr
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
+import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
 import { MessageStreamPreviewRowScope } from './AttachmentCollectionContext';
 import { focusBlockingAnnotationPreview } from './messageStreamAnnotationGuard';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
@@ -6246,6 +6247,7 @@ export function MessageStream({
       <PreviewHostScope.Provider value={sessionId ?? null}>
         <ChatSessionFileProvider value={sessionFileValue}>
       <FilePreviewLightboxProvider key={sessionId} messageStreamId={streamInstanceId}>
+      <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
           <div className="relative h-full w-full">
@@ -6676,6 +6678,7 @@ export function MessageStream({
           </div>
         </>
       </GhostFulfillmentContext.Provider>
+      </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
         </ChatSessionFileProvider>
       </PreviewHostScope.Provider>

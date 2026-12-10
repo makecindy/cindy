@@ -580,6 +580,37 @@ describe('GhostPluginCard', () => {
 });
 
 describe('MarketPluginCard', () => {
+  it('loads a recommendation thumbnail when its face becomes visible', () => {
+    const notify = new Map<Element, () => void>();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element) {
+        notify.set(target, () => this.callback([{ isIntersecting: !target.closest('[hidden]') }]));
+      }
+      disconnect() {}
+    });
+    try {
+      const items = ['first', 'second'].map((id, index) => ({
+        ...marketPlugin, ghostId: id, pluginId: id,
+        icon: { mimeType: 'image/png', sizeBytes: 100, sha256: String(index).repeat(64),
+          url: `https://example.test/${id}.png`, thumbnailUrl: `https://example.test/${id}-small.png`,
+          expiresAt: '2099-01-01T00:00:00Z' },
+      }));
+      const card = (item: PluginMarketItem) => <MarketPluginCard compact item={item} recommendationDeck={{ items }}
+        busy={false} onSelect={vi.fn()} onIconLoadError={vi.fn()} />;
+      const { container, rerender } = render(card(items[0]!));
+      const visibleImage = () => container.querySelector<HTMLImageElement>('[data-recommendation-layer="current"] img');
+      act(() => notify.forEach(report => report()));
+      expect(visibleImage()?.src).toBe(items[0]!.icon.thumbnailUrl);
+      expect(container.querySelector('[hidden] img')).toBeNull();
+      rerender(card(items[1]!));
+      act(() => notify.forEach(report => report()));
+      expect(visibleImage()?.src).toBe(items[1]!.icon.thumbnailUrl);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ['public', 'official', 'settings.ghosts.market.publisherKind.official'],
     ['public', 'personal', 'settings.ghosts.market.publisherKind.community'],
