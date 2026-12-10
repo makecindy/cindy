@@ -7655,7 +7655,7 @@ SECTION 2: npm packages (1738 packages)
 - tar-stream@2.2.0 — MIT — https://github.com/mafintosh/tar-stream
 - terminal-link@2.1.1 — MIT — https://github.com/sindresorhus/terminal-link
 - terminal-link@5.0.0 — MIT — https://github.com/sindresorhus/terminal-link
-- terser@5.49.0 — BSD-2-Clause — https://github.com/terser/terser
+- terser@5.51.4 — BSD-2-Clause — https://github.com/terser/terser
 - throat@5.0.0 — MIT — https://github.com/ForbesLindesay/throat
 - thunky@1.1.0 — MIT — https://github.com/mafintosh/thunky
 - tiny-inflate@1.0.3 — MIT — https://github.com/devongovett/tiny-inflate
@@ -7731,8 +7731,8 @@ SECTION 2: npm packages (1738 packages)
 - use-sync-external-store@1.6.0 — MIT — https://github.com/facebook/react
 - util-deprecate@1.0.2 — MIT — https://github.com/TooTallNate/util-deprecate
 - utils-merge@1.0.1 — MIT — https://github.com/jaredhanson/utils-merge
+- uuid@11.1.1 — MIT — https://github.com/uuidjs/uuid
 - uuid@14.0.1 — MIT — https://github.com/uuidjs/uuid
-- uuid@8.3.2 — MIT — https://github.com/uuidjs/uuid
 - validate-npm-package-name@5.0.1 — ISC — https://github.com/npm/validate-npm-package-name
 - vary@1.1.2 — MIT — https://github.com/jshttp/vary
 - verkit@0.5.0 — MIT — https://github.com/sxzz/verkit
@@ -51530,7 +51530,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[714] Applies to: npm:terser@5.49.0
+[714] Applies to: npm:terser@5.51.4
 ------------------------------------------------------------------------------
 Copyright 2012-2018 (c) Mihai Bazon <mihai.bazon@gmail.com>
 
@@ -52366,7 +52366,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[746] Applies to: npm:uuid@14.0.1, npm:uuid@8.3.2
+[746] Applies to: npm:uuid@11.1.1, npm:uuid@14.0.1
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
