@@ -10,7 +10,7 @@ export interface NativeMediaApi {
   withMediaResponse<T>(id: string, range: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, signal?: AbortSignal): Promise<T>;
 }
 export interface NativeMediaReadActivity { (state: 'queued' | 'active', loaded?: number): void; signal?: AbortSignal; }
-export interface NativeMediaOptions { signal?: AbortSignal; assertCurrent?(): void; onProgress?(bytes: number, total: number): void; binding?: string; }
+export interface NativeMediaOptions { signal?: AbortSignal; assertCurrent?(): void; onProgress?(bytes: number, total: number): void; binding?: string; fileUri?: string; }
 interface MediaSession { id: number; header: string; size: number; encryptedSize: number; headerSha256: string; binding?: string; }
 function check(options: NativeMediaOptions, engine: NativeEnginePort): void {
   if (options.binding !== undefined && !/^[\x21-\x7e]{1,256}$/.test(options.binding)) throw new Error('INVALID_MEDIA_BINDING');
@@ -71,18 +71,30 @@ export async function uploadNativeMedia(api: NativeMediaApi, engine: NativeEngin
       for (let offset = 0; offset < size; offset += BLOCK) {
         check(options, engine);
         if (inFlightError !== null) await drainInFlight();
-        const plain = await read(offset, Math.min(BLOCK, size - offset)); check(options, engine);
-        if (plain.length !== Math.min(BLOCK, size - offset)) throw new Error('MEDIA_SOURCE_CHANGED');
-        const encoded = await engine.command<string>({ op: 'mediaEncrypt', id: session.id, data: toBase64Url(plain) });
-        check(options, engine);
-        const cipher = fromBase64Url(encoded);
-        if (cipher.length !== plain.length + 16) throw new Error('INVALID_MEDIA_CHUNK');
+        const chunkLength = Math.min(BLOCK, size - offset);
+        let cipher: Uint8Array;
+        if (options.fileUri && typeof engine.mediaEncryptFileChunk === 'function') {
+          cipher = await engine.mediaEncryptFileChunk(session.id, options.fileUri, offset, chunkLength);
+          check(options, engine);
+        } else {
+          const plain = await read(offset, chunkLength); check(options, engine);
+          if (plain.length !== chunkLength) throw new Error('MEDIA_SOURCE_CHANGED');
+          if (typeof engine.mediaEncryptBytes === 'function') {
+            cipher = await engine.mediaEncryptBytes(session.id, plain);
+            check(options, engine);
+          } else {
+            const encoded = await engine.command<string>({ op: 'mediaEncrypt', id: session.id, data: toBase64Url(plain) });
+            check(options, engine);
+            cipher = fromBase64Url(encoded);
+          }
+        }
+        if (cipher.length !== chunkLength + 16) throw new Error('INVALID_MEDIA_CHUNK');
         const limit = api.directUploadChunkLimit
           ? api.directUploadChunkLimit(id, created.chunkBytes, session.encryptedSize, queued)
           : created.chunkBytes;
         if (batchBytes + cipher.length > limit) await flush();
         batch.push(cipher); batchBytes += cipher.length;
-        options.onProgress?.(Math.min(size, offset + plain.length), size);
+        options.onProgress?.(Math.min(size, offset + chunkLength), size);
       }
       if (batchBytes) await flush();
       await drainInFlight();

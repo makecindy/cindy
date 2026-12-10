@@ -15,6 +15,8 @@ export interface NativeEnginePort {
   command<T = unknown>(command: Record<string, unknown>): Promise<T>;
   wait?(maxMs: number): Promise<boolean>;
   io?(input: Uint8Array, waitMs?: number, kick?: boolean): Promise<Uint8Array>;
+  mediaEncryptBytes?(sessionId: number, plain: Uint8Array): Promise<Uint8Array>;
+  mediaEncryptFileChunk?(sessionId: number, fileUri: string, offset: number, length: number): Promise<Uint8Array>;
   kick?(): void;
   destroy(): Promise<void>;
   assertCurrent?(): void;

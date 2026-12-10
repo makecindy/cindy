@@ -6,17 +6,29 @@ import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.Promise
 import java.util.concurrent.Executors
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
+import java.security.MessageDigest
 import java.util.UUID
 
 class CindyAgentNetModule : Module() {
-  companion object { init { System.loadLibrary("cindy_agent_net_bridge") } }
+  companion object {
+    private const val MAX_MEDIA_ENCRYPT_BYTES = 1024 * 1024
+    private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
+    private const val MAX_HASH_BYTES = 16 * 1024 * 1024
+    private const val SHA256_FILE_CHUNK_BYTES = 256 * 1024
+    init { System.loadLibrary("cindy_agent_net_bridge") }
+  }
   private val lock = Any()
   private val handles = mutableMapOf<String, Long>()
   private var destroyed = false
@@ -90,6 +102,106 @@ class CindyAgentNetModule : Module() {
     }
   }
   private fun failure(code: String): Nothing = throw CodedException(code, code, null)
+  private fun runAsync(promise: Promise, work: () -> Any) {
+    try {
+      waitThreads.execute {
+        try { promise.resolve(work()) }
+        catch (error: CodedException) { promise.reject(error) }
+        catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
+      }
+    } catch (_: Throwable) {
+      promise.reject(CodedException("AGENT_NET_ENGINE_CLOSED", "AGENT_NET_ENGINE_CLOSED", null))
+    }
+  }
+  private fun parseFile(rawUri: String): File {
+    if (!rawUri.startsWith("file://")) failure("AGENT_NET_INVALID_FILE_URI")
+    val parsed = Uri.parse(rawUri)
+    if (parsed.scheme != "file") failure("AGENT_NET_INVALID_FILE_URI")
+    val path = parsed.path ?: failure("AGENT_NET_INVALID_FILE_URI")
+    if (path.isEmpty()) failure("AGENT_NET_INVALID_FILE_URI")
+    return File(path)
+  }
+  private fun readFileSlice(rawUri: String, offset: Double, length: Int): ByteArray {
+    if (!offset.isFinite() || offset < 0.0 || Math.rint(offset) != offset || offset > MAX_MEDIA_FILE_BYTES.toDouble()
+      || length <= 0 || length > MAX_MEDIA_ENCRYPT_BYTES) {
+      failure("INVALID_MEDIA_CHUNK")
+    }
+    val start = offset.toLong()
+    val file = parseFile(rawUri)
+    val buffer = ByteArray(length)
+    RandomAccessFile(file, "r").use { raf ->
+      val fileSize = raf.length()
+      if (start > fileSize || fileSize - start < length.toLong()) failure("MEDIA_SOURCE_CHANGED")
+      raf.seek(start)
+      var total = 0
+      while (total < length) {
+        val read = raf.read(buffer, total, length - total)
+        if (read <= 0) break
+        total += read
+      }
+      if (total != length) failure("MEDIA_SOURCE_CHANGED")
+    }
+    return buffer
+  }
+  private fun mediaEncryptPlain(id: String, sessionId: Int, plain: ByteArray): ByteArray {
+    if (sessionId <= 0 || plain.isEmpty() || plain.size > MAX_MEDIA_ENCRYPT_BYTES) failure("INVALID_MEDIA_CHUNK")
+    val encoded = Base64.encodeToString(plain, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    val commandBytes = "{\"op\":\"mediaEncrypt\",\"id\":$sessionId,\"data\":\"$encoded\"}".toByteArray(Charsets.UTF_8)
+    if (commandBytes.size > 2 * 1024 * 1024) failure("AGENT_NET_COMMAND_TOO_LARGE")
+    val rawResult = synchronized(lock) {
+      if (destroyed) failure("AGENT_NET_ENGINE_CLOSED")
+      val handle = handles[id] ?: failure("AGENT_NET_ENGINE_CLOSED")
+      nativeCommand(handle, commandBytes) ?: failure("AGENT_NET_COMMAND_FAILED")
+    }
+    val json = try { JSONObject(rawResult) } catch (_: Exception) { failure("AGENT_NET_COMMAND_FAILED") }
+    if (!json.optBoolean("ok", false)) {
+      val code = json.optString("code", "").ifEmpty { "AGENT_NET_NATIVE_COMMAND_FAILED" }
+      failure(code)
+    }
+    val value = json.optString("value", "")
+    if (value.isEmpty()) failure("INVALID_MEDIA_CHUNK")
+    return try {
+      Base64.decode(value, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    } catch (_: IllegalArgumentException) {
+      failure("INVALID_MEDIA_CHUNK")
+    }
+  }
+  private fun hashFileSha256(rawUri: String, expectedSize: Double): Map<String, Any> {
+    if (!expectedSize.isFinite() || expectedSize <= 0.0 || Math.rint(expectedSize) != expectedSize
+      || expectedSize > MAX_MEDIA_FILE_BYTES.toDouble()) {
+      failure("AGENT_NET_INVALID_FILE_SIZE")
+    }
+    val targetSize = expectedSize.toLong()
+    val file = parseFile(rawUri)
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(SHA256_FILE_CHUNK_BYTES)
+    var totalRead = 0L
+    FileInputStream(file).use { stream ->
+      while (totalRead < targetSize) {
+        val toRead = minOf(buffer.size.toLong(), targetSize - totalRead).toInt()
+        val read = stream.read(buffer, 0, toRead)
+        if (read <= 0) break
+        digest.update(buffer, 0, read)
+        totalRead += read.toLong()
+      }
+    }
+    val hex = bytesToHex(digest.digest())
+    return mapOf("sha256" to hex, "bytesRead" to totalRead.toDouble())
+  }
+  private fun bytesToHex(bytes: ByteArray): String {
+    val digits = "0123456789abcdef"
+    val out = CharArray(bytes.size * 2)
+    for (i in bytes.indices) {
+      val v = bytes[i].toInt() and 0xff
+      out[i * 2] = digits[v ushr 4]
+      out[i * 2 + 1] = digits[v and 0x0f]
+    }
+    return String(out)
+  }
+  private fun digestBytes(algorithm: String, data: ByteArray): ByteArray {
+    if (data.size > MAX_HASH_BYTES) failure("AGENT_NET_COMMAND_TOO_LARGE")
+    return MessageDigest.getInstance(algorithm).digest(data)
+  }
   private fun input(value: String): ByteArray = value.toByteArray(Charsets.UTF_8).also {
     if (it.size > 2 * 1024 * 1024) failure("AGENT_NET_COMMAND_TOO_LARGE")
   }
@@ -151,6 +263,24 @@ class CindyAgentNetModule : Module() {
         catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
       }
       if (waitMs > 0) waitThreads.execute(run) else run.run()
+    }
+    AsyncFunction("mediaEncryptBytes") { id: String, sessionId: Int, data: ByteArray, promise: Promise ->
+      runAsync(promise) { mediaEncryptPlain(id, sessionId, data) }
+    }
+    AsyncFunction("mediaEncryptFileChunk") { id: String, sessionId: Int, uri: String, offset: Double, length: Int, promise: Promise ->
+      runAsync(promise) {
+        val plain = readFileSlice(uri, offset, length)
+        mediaEncryptPlain(id, sessionId, plain)
+      }
+    }
+    AsyncFunction("sha256File") { uri: String, expectedSize: Double, promise: Promise ->
+      runAsync(promise) { hashFileSha256(uri, expectedSize) }
+    }
+    AsyncFunction("sha256Bytes") { data: ByteArray, promise: Promise ->
+      runAsync(promise) { digestBytes("SHA-256", data) }
+    }
+    AsyncFunction("md5Bytes") { data: ByteArray, promise: Promise ->
+      runAsync(promise) { digestBytes("MD5", data) }
     }
     Function("kick") { id: String -> pumps[id]?.kick(); Unit }
     AsyncFunction("destroy") { id: String ->

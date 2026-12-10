@@ -6,6 +6,11 @@ export interface AgentNetNativeModule {
   destroy(id: string): Promise<void>;
   wait?(id: string, maxMs: number): Promise<boolean>;
   io?(id: string, input: Uint8Array, waitMs: number, kick: boolean): Promise<Uint8Array>;
+  mediaEncryptBytes?(id: string, sessionId: number, data: Uint8Array): Promise<Uint8Array>;
+  mediaEncryptFileChunk?(id: string, sessionId: number, uri: string, offset: number, length: number): Promise<Uint8Array>;
+  sha256File?(uri: string, expectedSize: number): Promise<{ sha256: string; bytesRead: number }>;
+  sha256Bytes?(data: Uint8Array): Promise<Uint8Array>;
+  md5Bytes?(data: Uint8Array): Promise<Uint8Array>;
   kick?(id: string): void;
   beginNotificationScope?(): string;
   notificationScope?(): string | null;

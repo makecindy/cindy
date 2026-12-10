@@ -38,6 +38,19 @@ export async function sha256MobileAttachmentFile(
   } = {},
 ): Promise<string> {
   assertExpectedSize(expectedSize);
+  if (!options.readChunk && !options.openFile && uri.startsWith('file://')) {
+    if (options.signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
+    const nativeResult = await trySha256FileNative(uri, expectedSize);
+    if (options.signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
+    if (nativeResult) {
+      if (nativeResult.bytesRead !== expectedSize) {
+        throw new Error(i18n.t('composer.upload.incompleteRead', { expected: expectedSize, actual: nativeResult.bytesRead }));
+      }
+      if (/^[a-f0-9]{64}$/.test(nativeResult.sha256)) {
+        return nativeResult.sha256;
+      }
+    }
+  }
   const hash = sha256.create();
   if (!options.readChunk && (options.openFile || uri.startsWith('file://'))) {
     if (options.signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
@@ -116,6 +129,15 @@ export async function sha256MobileAttachmentBody(
     throw new Error(i18n.t('composer.upload.sizeChanged', { expected: expectedSize, actual: seen }));
   }
   return toHex(hash.digest());
+}
+
+async function trySha256FileNative(
+  uri: string,
+  expectedSize: number,
+): Promise<{ sha256: string; bytesRead: number } | null> {
+  const { agentNetNative } = await import('../../modules/cindy-agent-net/src');
+  if (typeof agentNetNative?.sha256File !== 'function') return null;
+  return agentNetNative.sha256File(uri, expectedSize);
 }
 
 async function openFileHandleNative(uri: string): Promise<MobileAttachmentFileHandle> {

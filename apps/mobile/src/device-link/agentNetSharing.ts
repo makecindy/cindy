@@ -393,7 +393,16 @@ async function prepareLive(state: State, route: Route): Promise<Live> {
 }
 function guestApi(route: Route, signer: MobileAgentNetEngine, delegation: Delegation, guard: () => void) {
   return new PortableAgentNetClient(route.server, signer, delegation.issuerCertificate, route.rootPublicKey, {
-    delegation, assertCurrent: guard, sha256: bytes => toBase64Url(sha256(bytes)), createWebSocket: binarySocket,
+    delegation, assertCurrent: guard,
+    sha256: bytes => {
+      if (bytes.byteLength >= 4096 && bytes.byteLength <= 16 * 1024 * 1024
+        && typeof MobileAgentNetEngine.supportsSha256Bytes === 'function' && MobileAgentNetEngine.supportsSha256Bytes()
+        && typeof MobileAgentNetEngine.sha256Bytes === 'function') {
+        return MobileAgentNetEngine.sha256Bytes(bytes).then(native => toBase64Url(native ?? sha256(bytes)));
+      }
+      return toBase64Url(sha256(bytes));
+    },
+    createWebSocket: binarySocket,
     verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
     mediaRoute: mobileAgentNetMediaRoute(route.server) });
 }

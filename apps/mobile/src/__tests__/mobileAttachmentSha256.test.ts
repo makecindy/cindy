@@ -1,4 +1,14 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+const nativeMock = vi.hoisted(() => ({
+  sha256File: undefined as undefined | ReturnType<typeof vi.fn>,
+}));
+
+vi.mock('../../modules/cindy-agent-net/src', () => ({
+  agentNetNative: {
+    get sha256File() { return nativeMock.sha256File; },
+  },
+}));
 
 import { i18n } from '@/i18n';
 import {
@@ -8,6 +18,10 @@ import {
 
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
+});
+
+afterEach(() => {
+  nativeMock.sha256File = undefined;
 });
 
 const ABC_SHA256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
@@ -105,5 +119,49 @@ describe('mobile attachment SHA-256', () => {
         readChunk: async () => bad,
       }),
     ).rejects.toThrow();
+  });
+
+  it('uses native sha256File for file:// URIs when available and checks size and abort', async () => {
+    const sha256File = vi.fn(async () => ({ sha256: ABC_SHA256, bytesRead: 3 }));
+    nativeMock.sha256File = sha256File;
+
+    await expect(sha256MobileAttachmentFile('file:///attachment.bin', 3)).resolves.toBe(ABC_SHA256);
+    expect(sha256File).toHaveBeenCalledExactlyOnceWith('file:///attachment.bin', 3);
+
+    sha256File.mockResolvedValueOnce({ sha256: ABC_SHA256, bytesRead: 2 });
+    await expect(sha256MobileAttachmentFile('file:///attachment.bin', 3)).rejects.toThrow(/文件读取不完整/);
+
+    const controller = new AbortController();
+    sha256File.mockImplementationOnce(async () => {
+      controller.abort();
+      return { sha256: ABC_SHA256, bytesRead: 3 };
+    });
+    await expect(
+      sha256MobileAttachmentFile('file:///attachment.bin', 3, { signal: controller.signal }),
+    ).rejects.toThrow();
+  });
+
+  it('falls back to JS reader when native sha256File is absent or custom reader is provided', async () => {
+    const sha256File = vi.fn(async () => ({ sha256: ABC_SHA256, bytesRead: 3 }));
+    nativeMock.sha256File = sha256File;
+
+    const readChunk = vi.fn(async () => Buffer.from('abc').toString('base64'));
+    await expect(
+      sha256MobileAttachmentFile('file:///attachment.bin', 3, { readChunk }),
+    ).resolves.toBe(ABC_SHA256);
+    expect(sha256File).not.toHaveBeenCalled();
+
+    nativeMock.sha256File = undefined;
+    const close = vi.fn();
+    await expect(
+      sha256MobileAttachmentFile('file:///attachment.bin', 3, {
+        openFile: () => ({
+          offset: 0,
+          readBytes: async () => new Uint8Array([97, 98, 99]),
+          close,
+        }),
+      }),
+    ).resolves.toBe(ABC_SHA256);
+    expect(close).toHaveBeenCalledOnce();
   });
 });

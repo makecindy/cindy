@@ -50,7 +50,7 @@ async function identityFor(enrollment?: MobileAgentNetEnrollmentOptions): Promis
 }
 export { canUploadMobileAgentNetMedia } from './agentNetRuntime';
 export async function uploadMobileAgentNetMedia(deviceId: string | undefined, size: number, contentType: string,
-  read: (offset: number, length: number) => Promise<Uint8Array>, options: { signal?: AbortSignal; assertCurrent?(): void } = {},
+  read: (offset: number, length: number) => Promise<Uint8Array>, options: { signal?: AbortSignal; assertCurrent?(): void; fileUri?: string } = {},
 ): Promise<{ key: string; sha256: string } | null> {
   const scoped = deviceId ? mobileAgentNetSharingMediaTarget(deviceId) : null;
   if (scoped) {
