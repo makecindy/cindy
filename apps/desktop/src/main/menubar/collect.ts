@@ -540,7 +540,7 @@ export function codexSource(
   const codexBuckets = live.some(([, item]) => item !== own)
     ? Object.fromEntries(live.map(([id, item]): [string, MenubarCodexBucketInput] => [id, {
         limitName: item.limitName ?? null,
-        ...(item === own ? {} : { windows: codexWindows(item, nowMs) }),
+        ...(item === own ? {} : { windows: codexWindows(item, nowMs), updatedAtMs: item.updatedAt ?? null }),
       }]))
     : null;
   const credits = bucket?.credits ?? full?.credits ?? null;

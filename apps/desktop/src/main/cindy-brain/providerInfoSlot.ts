@@ -4,7 +4,7 @@ import type {
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import { scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { selectPluginWindowsForModel } from '@cindy/maker-shared/plugin-engine-quota';
-import type { MenubarSubscriptionInput, MenubarWindowInput } from '../menubar/snapshot.js';
+import type { MenubarCodexBucketInput, MenubarSubscriptionInput, MenubarWindowInput } from '../menubar/snapshot.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
 
 export interface ProviderInfoReading {
@@ -12,6 +12,7 @@ export interface ProviderInfoReading {
   topology: GhostProviderInfoSnapshot['topology'];
   accessKind: GhostProviderInfoSnapshot['accessKind'];
   billingMode: GhostProviderInfoSnapshot['billingMode'];
+  resolvedModelId?: string;
   source?: MenubarSubscriptionInput;
   plan?: string | null;
   balances?: readonly GhostProviderInfoBalance[];
@@ -67,10 +68,9 @@ function selectWindows(
 }
 
 function projectWindows(
-  source: MenubarSubscriptionInput, modelId: string | undefined, now: number, updatedAt: number | null,
+  source: MenubarSubscriptionInput, bucket: MenubarCodexBucketInput | null,
+  model: string | undefined, now: number, updatedAt: number | null,
 ): GhostProviderInfoWindow[] {
-  const model = modelId?.replace(/^chatgpt\//, '');
-  const bucket = source.family === 'codex' ? matchCodexBucketForModel(source.codexBuckets, model, now) : null;
   const ordered = selectWindows(source, bucket?.windows ?? source.windows, model, now).map(window => ({
     ...window,
     windowMinutes: window.windowMinutes || source.quotaFacts?.windowMinutes ||
@@ -111,8 +111,10 @@ export function projectProviderInfo(
 ): GhostProviderInfoSnapshot {
   const { connected, topology, accessKind, billingMode, source } = reading;
   const now = Date.parse(at);
-  const updatedAt = providerInfoTimestamp(reading.updatedAt ?? source?.updatedAtMs);
-  const windows = source ? projectWindows(source, query.modelId, now, updatedAt) : [];
+  const model = (reading.resolvedModelId ?? query.modelId)?.replace(/^chatgpt\//, '');
+  const bucket = source?.family === 'codex' ? matchCodexBucketForModel(source.codexBuckets, model, now) : null;
+  const updatedAt = providerInfoTimestamp(bucket?.windows !== undefined ? bucket.updatedAtMs : reading.updatedAt ?? source?.updatedAtMs);
+  const windows = source ? projectWindows(source, bucket, model, now, updatedAt) : [];
   const balances = (reading.balances ?? [
     ...(source?.quotaFacts?.balances ?? []),
     ...(source?.windows ?? []).flatMap(window => window.allowance ? [{

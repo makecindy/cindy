@@ -241,7 +241,10 @@ async function requestPluginHostToolCall(id: string, payload: unknown, current: 
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
-    modelPriceOverrides: () => readModelPriceOverridesSnapshot(),
+    modelPriceOverrides: {
+      read: () => readModelPriceOverridesSnapshot(),
+      displayProvider: (providerId) => displayPricingProvider(providerId),
+    },
     providerInfo: (query) => readDesktopProviderInfo(query),
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
@@ -877,6 +880,7 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { getActiveCatalog, getXdGatewayModels } from '../maker-host/active-catalog.js';
 import { readModelPriceOverridesSnapshot } from '../usage/modelPriceOverrideStore.js';
+import { displayPricingProvider } from '../usage/referenceModelPricing.js';
 import { readDesktopProviderInfo } from './providerInfoDesktop.js';
 import {
   getGrokAccessToken,

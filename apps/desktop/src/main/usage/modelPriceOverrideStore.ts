@@ -530,7 +530,7 @@ export async function commitHostModelPrices(
       const target = { providerId, agent, modelId };
       const key = overrideKey(target);
       const previous = current.value.entries[key];
-      const reference = currentConnectionReference(target, registry);
+      const reference = modelPriceOverrideReference(target, registry);
       const effective = previous && mergedQuote(previous, reference, previous.values, previous.baseReference);
       const unchanged = effective && (['currency', 'inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheCreatePerMtok'] as const)
         .every(field => (effective[field] ?? null) === values[field]);

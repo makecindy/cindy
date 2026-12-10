@@ -5,7 +5,7 @@ import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.j
 import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { isPayAsYouGoProvider, providerWeeklyQuotaSource, routingPlanReaders } from '../../shared/providerQuotaSource.js';
-import { isAutoModelGroupId, isExpandedModelGroupId, SOURCE_ROUTE_PROVIDER_PREFIX } from '../../shared/modelGroups.js';
+import { findModelGroupRoute, isAutoModelGroupId, isExpandedModelGroupId, SOURCE_ROUTE_PROVIDER_PREFIX } from '../../shared/modelGroups.js';
 import { getDeviceId } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { findReceivedShare } from '../device-link/providerShareGuest.js';
@@ -17,18 +17,19 @@ import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { claudeSource, codexPoolPayload, codexSource, pluginEnginePoolSources, xaiSource } from '../menubar/collect.js';
 import { poolAccountId } from '../menubar/routing.js';
 import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
+import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineTaskAccount } from '../plugin-engine-accounts/runtime.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
 import { pinnedOwnAccount, resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { readCachedSubscriptionPoolUsage, readSessionBoundSubscriptionAccount } from '../subscription-accounts/runtime.js';
 import {
   readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot, readXaiSubscriptionUsageSnapshot,
-} from '../usageBroadcasterCore.js';
+} from '../usageBroadcaster.js';
 import { readClaudeCapacityEstimates, readCodexCapacityEstimates, readMenubarCapacityEstimates } from '../usage/subscriptionCapacityQuota.js';
 import type { ProviderInfoReading } from './providerInfoSlot.js';
 
 type Topology = ProviderInfoReading['topology'];
-type Route = { providerId: string; deviceId?: string; accountId?: string };
+type Route = { providerId: string; deviceId?: string; accountId?: string; modelId?: string };
 
 const unknown = (topology: Topology, connected = false): ProviderInfoReading =>
   ({ topology, connected, accessKind: 'unknown', billingMode: 'unknown' });
@@ -86,18 +87,22 @@ async function readNative(provider: ProviderView, accountId: string | undefined,
   return undefined;
 }
 
-function groupRoute(build: QuotaOverviewBuild | null, id: string, modelId: string | undefined): {
+function groupRoute(build: QuotaOverviewBuild | null, { providerId: id, modelId, agentKind }: GhostProviderInfoRequest): {
   connected: boolean; route?: Route;
 } {
   const groupId = id.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX) ? id.slice(SOURCE_ROUTE_PROVIDER_PREFIX.length) : id;
-  const group = build?.input.routes?.find(item => item.id === groupId || item.id === modelId && isExpandedModelGroupId(id));
-  if (!group) return { connected: false };
-  const members = (group.kind === 'merged' ? group.members : group.sources.flatMap(source => source.members))
-    .filter(item => !modelId || !item.partial || item.models?.some(model => model.id === modelId));
-  const distinct = new Map(members.map(item => {
-    const route = { providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId };
-    return [JSON.stringify(route), route];
-  }));
+  const expanded = isExpandedModelGroupId(id)
+    ? findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id }) : null;
+  const group = build?.input.routes?.find(item => item.id === groupId);
+  const groupAgent = agentKind === 'claude-code' ? 'cc' : agentKind === 'acp' || agentKind === 'cc' ? agentKind : routeAgent(agentKind);
+  const members: Route[] = expanded?.parent
+    ? expanded.candidates.filter(item => !item.off && (!groupAgent || item.agentKind === groupAgent)
+      && (!modelId || modelId === expanded.parent?.model || modelId === id || modelId === item.model))
+      .map(item => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId, modelId: item.model }))
+    : (group?.kind === 'merged' ? group.members : group?.sources.flatMap(source => source.members) ?? [])
+      .filter(item => !modelId || !item.partial || item.models?.some(model => model.id === modelId))
+      .map(item => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId }));
+  const distinct = new Map(members.map(item => [JSON.stringify(item), item]));
   return { connected: distinct.size > 0, ...(distinct.size === 1 ? { route: [...distinct.values()][0] } : {}) };
 }
 
@@ -143,19 +148,20 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
   const device = /^device:([^:]+):(.+)$/.exec(query.providerId);
   const group = isExpandedModelGroupId(query.providerId) || isAutoModelGroupId(query.providerId)
     || query.providerId.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX) || build?.input.routes?.some(item => item.id === query.providerId);
+  if (row?.remoteHostId) return unknown(group ? 'group' : 'device');
   let route: Route = { providerId: device?.[2] ?? query.providerId, deviceId: device?.[1] ?? row?.agentDeviceId ?? undefined };
   if (group) {
-    const result = groupRoute(build, query.providerId, query.modelId);
+    const result = groupRoute(build, query);
     if (!result.route) return unknown('group', result.connected);
     route = result.route;
   }
   if (route.deviceId === getDeviceId()) delete route.deviceId;
-  if (row?.remoteHostId) return unknown(group ? 'group' : 'device');
+  const resolvedModel = route.modelId ? { resolvedModelId: route.modelId } : {};
   const directShareId = providerShareIdOfAgentDeviceId(route.providerId);
   const shareId = directShareId ?? providerShareIdOfAgentDeviceId(route.deviceId);
   if (shareId) {
     const reading = readShare(shareId, directShareId ? undefined : route.providerId);
-    return reading && group ? { ...reading, topology: 'group' } : reading;
+    return reading && group ? { ...reading, topology: 'group', ...resolvedModel } : reading;
   }
   const topology = group ? 'group' : route.deviceId ? 'device' : 'local';
   if (route.deviceId) {
@@ -163,7 +169,7 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
       return unknown(topology);
     }
     const source = quotaSource(build, route, agent);
-    return source ? { connected: true, topology, accessKind: 'subscription', billingMode: 'subscription', source } : unknown(topology);
+    return source ? { connected: true, topology, accessKind: 'subscription', billingMode: 'subscription', source, ...resolvedModel } : unknown(topology);
   }
   const engine = listPluginEngineViews().find(item => item.providerId === route.providerId);
   if (engine) {
@@ -178,7 +184,7 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
     return {
       connected, topology, accessKind: source?.plan ? 'subscription' : 'unknown',
       plan: connected ? pool.accounts.find(account => account.id === accountId)?.plan : undefined,
-      billingMode: engine.reportsUsage || source ? 'quota' : 'unknown', source,
+      billingMode: engine.reportsUsage || source ? 'quota' : 'unknown', source, ...resolvedModel,
     };
   }
   const providers = await getDesktopProviderService({ allowSideEffects: false }).listProviders({
@@ -225,5 +231,5 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
   const source = cached?.windows.length ? cached : native?.windows.length ? native : cached ?? native;
   const capacity = source?.capacity ?? (source ? readMenubarCapacityEstimates(source, now) : []);
   return { connected, topology, accessKind: 'subscription', billingMode: 'subscription',
-    source: source && { ...source, capacity } };
+    source: source && { ...source, capacity }, ...resolvedModel };
 }

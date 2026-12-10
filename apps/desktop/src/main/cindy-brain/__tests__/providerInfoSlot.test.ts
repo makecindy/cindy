@@ -20,7 +20,7 @@ describe('provider-info cache projection', () => {
   it('selects the Codex model bucket and projects only the matching capacity', () => {
     const quota = source({
       windows: [window('week', 10080, 20)],
-      codexBuckets: { codex: {}, spark: { limitName: 'Spark', windows: [window('session', 300, 42)] } },
+      codexBuckets: { codex: {}, spark: { limitName: 'Spark', updatedAtMs: now / 1000 - 15, windows: [window('session', 300, 42)] } },
       capacity: [{ poolKey: '5h', windowMinutes: 300, status: 'ready', fullUsd: 50, fullTokens: null,
         remainingUsd: 29, remainingTokens: null, currentWindowUsd: 21, currentWindowTokens: 1,
         remainingPercent: 58, cacheReadRatio: null, sampleCount: 3, observedDeltaPercent: 42,
@@ -28,9 +28,20 @@ describe('provider-info cache projection', () => {
     });
     const out = projectProviderInfo({ providerId: 'openai', modelId: 'codex-spark' }, reading({ source: quota }), at);
     expect(out).toMatchObject({ providerId: 'openai', plan: { label: 'Pro', type: 'pro', tier: null },
-      quota: { status: 'available', updatedAt: now - 30000, windows: [{ windowMinutes: 300, usedPercent: 42,
-        remainingPercent: 58, resetsAt: now + 3600000, updatedAt: now - 30000, capacity: { status: 'ready', fullUsd: 50, remainingUsd: 29 } }] } });
+      quota: { status: 'available', updatedAt: now - 15000, windows: [{ windowMinutes: 300, usedPercent: 42,
+        remainingPercent: 58, resetsAt: now + 3600000, updatedAt: now - 15000, capacity: { status: 'ready', fullUsd: 50, remainingUsd: 29 } }] } });
     expect(out.quota?.windows).toHaveLength(1);
+    expect(projectProviderInfo({ providerId: 'openai', modelId: 'ordinary' }, reading({ source: quota }), at).quota)
+      .toMatchObject({ status: 'available', updatedAt: now - 30000, windows: [{ updatedAt: now - 30000 }] });
+  });
+
+  it.each([now - 180_000, undefined])('does not relabel a Codex bucket with observation %s as fresh', updatedAtMs => {
+    const quota = source({
+      windows: [window('session', 300, 2)],
+      codexBuckets: { codex: {}, spark: { limitName: 'Spark', updatedAtMs, windows: [window('session', 300, 42)] } },
+    });
+    expect(projectProviderInfo({ providerId: 'openai', modelId: 'codex-spark' }, reading({ source: quota }), at).quota)
+      .toMatchObject({ status: 'stale', updatedAt: updatedAtMs ?? null, windows: [{ usedPercent: 42, updatedAt: updatedAtMs ?? null }] });
   });
 
   it('filters Claude scoped windows by model and drops identity-bearing strings', () => {

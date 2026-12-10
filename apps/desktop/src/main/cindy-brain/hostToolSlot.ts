@@ -3,7 +3,7 @@ import { GHOST_PROVIDER_INFO_SERVER, GHOST_PROVIDER_INFO_TOOL, parseGhostProvide
   type GhostProviderInfoRequest } from '@cindy/plugin-protocol';
 import { projectProviderInfo, type ProviderInfoReading } from './providerInfoSlot.js';
 import type { ModelRegistry } from '@cindy/model-providers';
-import { MODEL_PRICES_SERVER, resolvePluginModelPrices } from './modelPricesSlot.js';
+import { MODEL_PRICES_SERVER, resolvePluginModelPrices, type PluginModelPriceOverrideSource } from './modelPricesSlot.js';
 import type { HostToolCaller, HostToolRuntime } from '@cindy/mcps';
 import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghost.js';
 import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
@@ -13,7 +13,6 @@ import { getToolResultRetention, type RetainedPayloadPoint, type ToolResultReten
 import { runPluginHostToolCall } from '../mcp-integrations/hostToolCaller.js';
 import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import type { ModelPriceOverridesSnapshot } from '../usage/modelPriceOverrideStore.js';
 
 export type PluginHostToolGhost = Pick<
   InstalledGhost,
@@ -40,7 +39,7 @@ export interface PluginHostToolPorts {
   retainedToolResults?(): ToolResultRetention;
   isControlPointSelected?(sessionId: string, point: RetainedPayloadPoint, pluginId: string): boolean;
   modelRegistry?(): ModelRegistry | null;
-  modelPriceOverrides?(): ModelPriceOverridesSnapshot;
+  modelPriceOverrides?: PluginModelPriceOverrideSource;
   providerInfo?(query: GhostProviderInfoRequest): Promise<ProviderInfoReading | null>;
 }
 
@@ -160,8 +159,8 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   if (server === MODEL_PRICES_SERVER) {
     if (tool !== 'quote') return fail('UNKNOWN_TOOL');
     const at = new Date().toISOString();
-    const readOverrides = hasPluginHostToolGroupApproval(ghost, 'usage') ? ports.modelPriceOverrides : undefined;
-    const snapshot = resolvePluginModelPrices(args.models, ports.modelRegistry?.() ?? null, at, readOverrides);
+    const overrideSource = hasPluginHostToolGroupApproval(ghost, 'usage') ? ports.modelPriceOverrides : undefined;
+    const snapshot = resolvePluginModelPrices(args.models, ports.modelRegistry?.() ?? null, at, overrideSource);
     if (!snapshot.ok) return fail('INVALID_PARAMS', snapshot.error);
     return { content: [{ type: 'text' as const, text: JSON.stringify(snapshot.snapshot) }] };
   }

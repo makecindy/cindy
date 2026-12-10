@@ -91,6 +91,7 @@ export interface MenubarWindowInput {
 
 export interface MenubarCodexBucketInput {
   limitName?: string | null;
+  updatedAtMs?: number | null;
   windows?: MenubarWindowInput[];
 }
 

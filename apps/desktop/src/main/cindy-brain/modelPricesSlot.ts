@@ -1,9 +1,8 @@
 import { modelPriceQuoteCandidates, providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
-import type { ModelRegistry } from '@cindy/model-providers';
+import type { ModelRegistry, Provider } from '@cindy/model-providers';
 import { pluginComposerProviderId } from '../../shared/pluginComposerState.js';
 import { mergeStoredModelPriceOverride, modelPriceOverrideReference, type ModelPriceOverridesSnapshot } from '../usage/modelPriceOverrideStore.js';
-import { displayPricingProvider } from '../usage/referenceModelPricing.js';
 import {
   GHOST_MODEL_PRICES_MAX_LOOKUPS,
   GHOST_MODEL_PRICES_SOURCE,
@@ -17,6 +16,11 @@ export const MODEL_PRICES_SERVER = 'model-prices';
 export type PluginModelPriceQuote = GhostModelPriceQuote;
 export type PluginModelPriceEntry = GhostModelPriceEntry;
 export type PluginModelPricesSnapshot = GhostModelPricesSnapshot;
+
+export interface PluginModelPriceOverrideSource {
+  read(): ModelPriceOverridesSnapshot;
+  displayProvider(providerId: string): Provider | undefined;
+}
 
 const ENGINE_AGENTS = ['claude-code', 'codex'] as const;
 type EngineAgent = (typeof ENGINE_AGENTS)[number];
@@ -172,14 +176,14 @@ export function resolvePluginModelPrices(
   models: unknown,
   registry: ModelRegistry | null | undefined,
   at: string,
-  readOverrides?: () => ModelPriceOverridesSnapshot,
+  overrideSource?: PluginModelPriceOverrideSource,
 ): { ok: true; snapshot: PluginModelPricesSnapshot } | { ok: false; error: string } {
   if (models === undefined || models === null) models = [];
   if (!Array.isArray(models)) return { ok: false, error: 'models_must_be_array' };
   if (!registry) return { ok: false, error: 'pricing_directory_unavailable' };
   const names = normalizeGhostModelPriceModels(models);
   const index = collectQuotes(registry, at);
-  const overrides = readOverrides?.();
+  const overrides = overrideSource?.read();
   const overrideRecords = Object.values(overrides ?? {}).filter(
     record => record.providerId !== 'xd' && pluginComposerProviderId(record.providerId) !== undefined,
   );
@@ -248,7 +252,7 @@ export function resolvePluginModelPrices(
     const localQuotes: PluginModelPriceQuote[] = [];
     for (const { record } of matches.values()) {
       if (!projectedOverrides.has(record)) {
-        const reference = modelPriceOverrideReference(record, registry, displayPricingProvider(record.providerId), at);
+        const reference = modelPriceOverrideReference(record, registry, overrideSource?.displayProvider(record.providerId), at);
         const quote = mergeStoredModelPriceOverride(record, reference, overrides);
         projectedOverrides.set(record, quote && projectQuote(record.providerId, record.modelId, [record.agent], quote));
       }

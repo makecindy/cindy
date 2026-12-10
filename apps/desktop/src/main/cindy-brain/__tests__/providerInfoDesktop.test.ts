@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { readDesktopProviderInfo } from '../providerInfoDesktop.js';
+import { projectProviderInfo } from '../providerInfoSlot.js';
 
 const deps = vi.hoisted(() => ({
   session: vi.fn(), owner: vi.fn(), dbOwner: vi.fn(), boundary: vi.fn(), list: vi.fn(),
   latest: vi.fn(), shared: vi.fn(), share: vi.fn(), bound: vi.fn(), poolUsage: vi.fn(), codex: vi.fn(),
-  claude: vi.fn(), metered: vi.fn(), engines: vi.fn(), enginePool: vi.fn(), engineTask: vi.fn(),
+  claude: vi.fn(), metered: vi.fn(), engines: vi.fn(), enginePool: vi.fn(), engineTask: vi.fn(), modelGroups: vi.fn(),
 }));
 vi.mock('../../authManager.js', () => ({ getDeviceId: () => 'self' }));
 vi.mock('../../appSessionState.js', () => ({
@@ -19,6 +20,7 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders: deps.list }),
 }));
 vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({ listPluginEngineViews: deps.engines }));
+vi.mock('../../model-groups/store.js', () => ({ readModelGroupsConfigForSelected: deps.modelGroups }));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   readPluginEnginePoolSnapshot: deps.enginePool, readPluginEngineTaskAccount: deps.engineTask,
 }));
@@ -31,7 +33,7 @@ vi.mock('../../subscription-accounts/placement.js', () => ({
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSessionBoundSubscriptionAccount: deps.bound, readCachedSubscriptionPoolUsage: deps.poolUsage,
 }));
-vi.mock('../../usageBroadcasterCore.js', () => ({
+vi.mock('../../usageBroadcaster.js', () => ({
   readCodexAccountUsageSnapshot: deps.codex, readClaudeSubscriptionUsageSnapshot: deps.claude,
   readXaiSubscriptionUsageSnapshot: async () => null,
 }));
@@ -54,6 +56,7 @@ beforeEach(() => {
   deps.engines.mockReturnValue([]);
   deps.list.mockResolvedValue([provider('openai', 'subscription'), provider('anthropic', 'subscription'),
     provider('byok', 'api'), provider('xd', 'managed')]);
+  deps.modelGroups.mockReturnValue({ routes: [] });
 });
 
 describe('provider-info Desktop cache readers', () => {
@@ -111,5 +114,39 @@ describe('provider-info Desktop cache readers', () => {
     await expect(readDesktopProviderInfo({ providerId: 'openai', sessionId: 'owned-task' }))
       .resolves.toMatchObject({ connected: false, topology: 'device', accessKind: 'unknown' });
     expect(deps.list).not.toHaveBeenCalled();
+  });
+
+  it('uses the selected expanded route and its model-specific quota observation', async () => {
+    const now = Date.now();
+    const observedAt = now - 240_000;
+    deps.latest.mockReturnValue({ input: { sources: [], routes: [{
+      id: 'auto:group', kind: 'merged', members: [{ providerId: 'openai' }, { providerId: 'anthropic' }],
+    }] } });
+    deps.modelGroups.mockReturnValue({ routes: [{
+      id: 'src:selected', parent: { id: 'auto:group', model: 'codex-spark' },
+      candidates: [
+        { providerId: 'openai', agentKind: 'codex', model: 'chatgpt/codex-spark' },
+        { providerId: 'anthropic', agentKind: 'cc', model: 'codex-spark', off: true },
+      ],
+    }] });
+    deps.codex.mockResolvedValue({ appServerBuckets: {
+      codex: { updatedAt: now, primary: { usedPercent: 1, windowMinutes: 10080, resetsAt: now / 1000 + 3600 } },
+      spark: { limitName: 'Spark', updatedAt: observedAt,
+        primary: { usedPercent: 75, windowMinutes: 300, resetsAt: now / 1000 + 3600 } },
+    } });
+
+    const query = { providerId: 'src:selected', agentKind: 'codex' };
+    const reading = await readDesktopProviderInfo(query);
+    expect(reading).toMatchObject({ topology: 'group', connected: true, accessKind: 'subscription' });
+    expect(projectProviderInfo(query, reading!, new Date(now).toISOString()).quota).toMatchObject({
+      status: 'stale', updatedAt: observedAt, windows: [{ usedPercent: 75, windowMinutes: 300, updatedAt: observedAt }],
+    });
+    await expect(readDesktopProviderInfo({ ...query, modelId: 'other-model' }))
+      .resolves.toMatchObject({ topology: 'group', connected: false });
+    deps.modelGroups.mockClear();
+    deps.session.mockResolvedValue({ providerId: 'openai', remoteHostId: 'ssh-host' });
+    await expect(readDesktopProviderInfo({ ...query, sessionId: 'remote-task' }))
+      .resolves.toMatchObject({ topology: 'group', connected: false });
+    expect(deps.modelGroups).not.toHaveBeenCalled();
   });
 });

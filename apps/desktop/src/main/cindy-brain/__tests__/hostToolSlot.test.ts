@@ -1264,12 +1264,13 @@ describe('plugin model price quotes', () => {
     tool = 'quote',
     registryOverride?: unknown,
     overrides?: () => ModelPriceOverridesSnapshot,
+    displayProvider: (id: string) => undefined = () => undefined,
   ) => handlePluginHostToolRequest('dashboard', {
     type: 'host-tool-request', server: 'model-prices', tool, args: { models },
   }, () => true, {
     ...f.ports,
     ...(registryOverride === undefined ? {} : { modelRegistry: () => registryOverride as import('@cindy/model-providers').ModelRegistry | null }),
-    modelPriceOverrides: overrides,
+    modelPriceOverrides: overrides ? { read: overrides, displayProvider } : undefined,
   });
   const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
     JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
@@ -1292,6 +1293,7 @@ describe('plugin model price quotes', () => {
 
   it('appends matching local overrides alongside unchanged reference quotes for approved usage callers', async () => {
     const f = fixture();
+    const displayProvider = vi.fn(() => undefined);
     const overrides = vi.fn((): ModelPriceOverridesSnapshot => ({
       [JSON.stringify(['anthropic', 'claude-code', 'claude-sonnet-4-6'])]: {
         providerId: 'anthropic', agent: 'claude-code', modelId: 'claude-sonnet-4-6',
@@ -1306,12 +1308,14 @@ describe('plugin model price quotes', () => {
       },
     }));
     const models = ['anthropic/sonnet', 'CUSTOM:GATEWAY/PRIVATE-MODEL', 'private-model', 'anthropic/private-model', 'missing'];
-    const publicResult = body(await pricesCall(f, models, 'quote', registry(), overrides));
+    const publicResult = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
     expect(overrides).not.toHaveBeenCalled();
+    expect(displayProvider).not.toHaveBeenCalled();
     expect(publicResult.capabilities).toBeUndefined();
     f.ghost.manifest.agent!.hostTools = ['usage'];
-    const answer = body(await pricesCall(f, models, 'quote', registry(), overrides));
+    const answer = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
     expect(overrides).toHaveBeenCalledOnce();
+    expect(displayProvider.mock.calls).toEqual([['anthropic'], ['custom:gateway']]);
     expect(answer.capabilities).toEqual({ userOverrides: true });
     expect(answer.source).toBe('model-registry');
     expect(answer.quotes[0].quotes[0]).toEqual(publicResult.quotes[0].quotes[0]);
