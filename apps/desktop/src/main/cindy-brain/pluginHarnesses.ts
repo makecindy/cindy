@@ -40,6 +40,7 @@ export interface PluginHarnessHostModelProxyConfig {
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
+  profileDir?: string;
   contextWindow?: number;
   maxOutputTokens?: number;
   byokRelay?: { revoke(): void; current(): boolean };

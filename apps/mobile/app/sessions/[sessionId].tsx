@@ -322,7 +322,7 @@ import {
   type ConversationShareSvgHandle,
 } from '@/session/ConversationShareSvg';
 import {
-  buildConversationShareHtml,
+  buildConversationShareHtmlAsync,
   buildConversationShareContentWidth,
   type ConversationShareMessage,
   type ConversationShareWebViewColors,
@@ -392,7 +392,9 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
-import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
+import { compactModelDisplayName } from '@cindy/model-providers/compact-model-name';
+import { clampEffortToSupported, nearestSupportedEffort } from '@cindy/model-providers/effort-resolution';
+import { resolveAgentCapability } from '@cindy/model-providers/unified-selection';
 import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
@@ -6619,7 +6621,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (nativeShareAssetsReady) {
       try {
         const nativeBase64 = await renderConversationShareHtmlToPng({
-          html: buildConversationShareHtml({
+          html: await buildConversationShareHtmlAsync({
             allShareableIds,
             characterSrc: shareCharacterSrc ?? undefined,
             colors: conversationShareColors,
