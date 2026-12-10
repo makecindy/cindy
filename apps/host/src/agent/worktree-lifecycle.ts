@@ -350,7 +350,12 @@ export function createHostWorktreeLifecycle(profileDir: string) {
           }));
         } catch (error) {
           if (error instanceof InvalidRecycleRecordError) {
-            const dirExists = await fsPromises.stat(targetRoot).then((stat) => stat.isDirectory(), () => false);
+            const dirExists = await runBoundedWorkdirOperation(
+              targetRoot,
+              Symbol('attached-worktree-send-stat'),
+              5000,
+              () => fsPromises.stat(targetRoot).then((stat) => stat.isDirectory(), () => false),
+            ).catch(() => false);
             if (!dirExists || error.phase === 'removing' || error.phase === 'restoring') {
               return { status: 'retry', worktreePath: targetRoot };
             }
@@ -391,7 +396,12 @@ export function createHostWorktreeLifecycle(profileDir: string) {
         if (!result.ok || result.snapshotApplied === false) {
           return { status: 'retry', worktreePath: targetRoot };
         }
-        const restoredDirExists = await fsPromises.stat(targetRoot).then((stat) => stat.isDirectory(), () => false);
+        const restoredDirExists = await runBoundedWorkdirOperation(
+          targetRoot,
+          Symbol('attached-worktree-send-restored-stat'),
+          5000,
+          () => fsPromises.stat(targetRoot).then((stat) => stat.isDirectory(), () => false),
+        ).catch(() => false);
         return restoredDirExists ? { status: 'ready' } : { status: 'retry', worktreePath: targetRoot };
       } catch {
         return { status: 'retry', ...(worktreeRoot ? { worktreePath: worktreeRoot } : {}) };

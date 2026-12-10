@@ -19,6 +19,7 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { createHibernateTaskWorktreeService } from '../../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { readRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import * as store from '../../../desktop/src/main/worktree/worktreeStore.js';
 import { createHostScheduler } from '../agent/scheduler.js';
@@ -466,4 +467,38 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
   fs.rmSync(f.worktreePath, { force: true });
   assert.equal(await wd.checkWorkDirExists('target-host', f.repo, 'claude-code'), true);
   assert.equal(fs.readFileSync(path.join(f.worktreePath, 'attached-host.txt'), 'utf8'), 'attached-host-dirty\n');
+
+  const journalFile = path.join(
+    f.profile,
+    'worktree-recycle',
+    `${worktreeResourceId(await physicalWorktreeKey(f.worktreePath))}.json`,
+  );
+  fs.writeFileSync(journalFile, '{invalid-json');
+  let markStatStarted!: () => void;
+  const statStarted = new Promise<void>((resolve) => {
+    markStatStarted = resolve;
+  });
+  const realStat = fsp.stat.bind(fsp);
+  const resolvedWorktree = path.resolve(f.worktreePath);
+  const statMock = t.mock.method(
+    fsp,
+    'stat',
+    ((target: fs.PathLike, options?: Parameters<typeof fsp.stat>[1]) => {
+      if (path.resolve(String(target)) === resolvedWorktree) {
+        markStatStarted();
+        return new Promise<never>(() => {});
+      }
+      return realStat(target, options);
+    }) as typeof fsp.stat,
+  );
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const pending = ensureAttachedReady('target-host', f.repo);
+    await statStarted;
+    t.mock.timers.tick(5000);
+    assert.deepEqual(await pending, { status: 'retry', worktreePath: resolvedWorktree });
+  } finally {
+    t.mock.timers.reset();
+    statMock.mock.restore();
+  }
 });
