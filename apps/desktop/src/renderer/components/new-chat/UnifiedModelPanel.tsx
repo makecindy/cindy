@@ -109,6 +109,8 @@ import {
   withMenuLabels,
 } from '@/components/ui/menu-row';
 import { ModelSourceUsageProvider } from './ModelSourceDetails';
+import { PluginAccountPreviewProvider, type PluginAccountPreviewTarget } from './ModelPickerAccount';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { ModelPoolQuotaSummary } from './ModelPoolQuota';
 import type { ProviderGroupUsageOf, ProviderUsageScope } from './useProviderWeeklyQuota';
 import {
@@ -485,6 +487,7 @@ function UnifiedModelPanelContent({
       ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
       key: engine.key,
       ...(isPluginEngineSelectable(engine) && engine.reportsUsage ? { reportsUsage: true } : {}),
+      ...(engine.accounts ? { accountPool: true } : {}),
     }));
   }, [pluginEngineTabsProp, directPluginEngines, pluginEngineChoiceLabel]);
   const pluginUsageScope = useMemo<ProviderUsageScope | null>(
@@ -497,6 +500,19 @@ function UnifiedModelPanelContent({
           },
     [providerUsage, remoteSources],
   );
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const pluginAccountTargets = useMemo(() => {
+    if (pluginUsageScope === null) return [];
+    const targets = new Map<string, PluginAccountPreviewTarget>();
+    for (const engine of pluginEngines?.engines ?? []) {
+      if (!engine.accounts || !engine.reportsUsage || !isPluginEngineSelectable(engine)) continue;
+      const scopedDevice = engine.deviceId ?? pluginUsageScope.deviceId ?? null;
+      const deviceId = scopedDevice === selfDeviceId ? null : scopedDevice;
+      if (isProviderShareAgentDeviceId(deviceId)) continue;
+      targets.set(JSON.stringify([deviceId, engine.providerId]), { deviceId, providerId: engine.providerId });
+    }
+    return [...targets.values()];
+  }, [pluginEngines?.engines, pluginUsageScope, selfDeviceId]);
   const agentDeviceFavorites = useAgentDeviceFavorites({
     deviceId: remoteSources?.active && !isSharedProvider ? deviceId : undefined,
     homeDeviceId: favoritesHomeDeviceId,
@@ -2695,9 +2711,11 @@ function UnifiedModelPanelContent({
           }
         : {})}
     >
-      {panelContent}
-      {quickFooter}
-      {quickMenuPopover}
+      <PluginAccountPreviewProvider targets={pluginAccountTargets}>
+        {panelContent}
+        {quickFooter}
+        {quickMenuPopover}
+      </PluginAccountPreviewProvider>
     </ModelSourceUsageProvider>
   );
 }
