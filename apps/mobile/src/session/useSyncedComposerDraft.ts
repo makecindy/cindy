@@ -128,6 +128,8 @@ interface LocalDraftScope {
   textEdit?: PendingDraftText;
   handoffEdit?: PendingDraftText;
   submittedEdit?: PendingDraftText;
+  failedEdit?: PendingDraftText;
+  failedEditAttempts?: number;
   latestRemote?: ComposerDraftRecord;
   outstanding: number;
   submittedText?: string;
@@ -148,7 +150,7 @@ function getOrCreateLocalDraftScope(key: string): LocalDraftScope {
 }
 
 function releaseIdleDraftScope(key: string, scope: LocalDraftScope): void {
-  if (localDraftScopes.get(key) === scope && !scope.pending && !scope.textEdit && !scope.handoffEdit && !scope.submittedEdit && !scope.outstanding && scope.submittedText === undefined) {
+  if (localDraftScopes.get(key) === scope && !scope.pending && !scope.textEdit && !scope.handoffEdit && !scope.submittedEdit && !scope.failedEdit && !scope.outstanding && scope.submittedText === undefined) {
     localDraftScopes.delete(key);
   }
 }
@@ -424,6 +426,11 @@ export function useSyncedComposerDraft(
     if (!scope || scope.submittedEdit !== submitted) return false;
     delete scope.submittedEdit;
     if (scope.textEdit !== submitted || !res) {
+      if (!res && scope.textEdit === submitted) {
+        scope.handoffEdit = submitted;
+        scope.failedEdit = submitted;
+        scope.failedEditAttempts = Math.min((scope.failedEditAttempts ?? 0) + 1, 2);
+      }
       releaseIdleDraftScope(key, scope);
       notifyLocalComposerScope({
         type: 'text-write-finished',
@@ -813,6 +820,8 @@ export function useSyncedComposerDraft(
         }
         const pending = getPendingText(targetDeviceId, targetSessionKey);
         if (!pending) return;
+        const currentScope = localDraftScopes.get(scopeKey);
+        if (currentScope?.failedEdit === pending && (currentScope.failedEditAttempts ?? 0) >= 2) return;
         if (localDraftScopes.get(scopeKey)?.submittedText !== undefined) {
           textFlushRef.current = 'waiting-for-writer';
           return;
@@ -831,6 +840,11 @@ export function useSyncedComposerDraft(
           updatedAt,
         });
         delete writeScope.submittedText;
+        if (res && writeScope.textEdit === submittedPending) {
+          delete writeScope.failedEdit;
+          writeScope.failedEditAttempts = 0;
+          delete writeScope.handoffEdit;
+        }
         if (!res) writeOutcomeUncertain = !unsupportedDraftSyncDevices.has(targetDeviceId);
         if (res?.applied || res?.draft) completedRevision = res.revision;
         const sharedWrite = localDraftScopes.get(scopeKey);
@@ -944,13 +958,18 @@ export function useSyncedComposerDraft(
         if (writeScope) {
           if (writeScope.submittedEdit === submittedPending) delete writeScope.submittedEdit;
           delete writeScope.submittedText;
+          if (writeOutcomeUncertain && submittedPending && writeScope.textEdit === submittedPending) {
+            writeScope.failedEdit = submittedPending;
+            writeScope.failedEditAttempts = Math.min((writeScope.failedEditAttempts ?? 0) + 1, 2);
+            if (writeScope.failedEditAttempts < 2) writeScope.handoffEdit = submittedPending;
+          }
           releaseIdleDraftScope(scopeKey, writeScope);
           if (authOwnerGeneration.isMobileAuthOwnerCurrent(owner)) {
             notifyLocalComposerScope({
               type: 'text-write-finished', owner, deviceId: targetDeviceId, sessionKey: targetSessionKey,
               ...(scopeEpochRef.current === epoch ? { initiator: composerInstanceRef.current } : {}),
               ...(completedRevision !== undefined ? { revision: completedRevision } : {}),
-              ...(writeOutcomeUncertain ? { forceTextFlush: true } : {}),
+              ...(writeOutcomeUncertain && (writeScope.failedEditAttempts ?? 0) < 2 ? { forceTextFlush: true } : {}),
             });
           }
         }
@@ -1420,6 +1439,9 @@ export function useSyncedComposerDraft(
       const updatedAt = Date.now();
       const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
       pendingTextRef.current = scope.textEdit = { text, updatedAt };
+      delete scope.failedEdit;
+      scope.failedEditAttempts = 0;
+      delete scope.handoffEdit;
       persistLocalSnapshot(
         targetDeviceId,
         targetSessionKey,
