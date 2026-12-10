@@ -24,14 +24,28 @@ export interface DesktopRemoteOutboxHandlers {
   onRehydrateMessage?: (record: DesktopRemoteOutboxMessageRecord) => void;
 }
 
+interface PendingRemovalState {
+  token: number;
+  status: 'in-flight' | 'failed';
+  retryRequested: boolean;
+}
+
+interface PendingSessionRemovalState extends PendingRemovalState {
+  removedMessageKeys: Set<string>;
+}
+
 const pendingCreations = new Map<string, DesktopRemoteOutboxCreationRecord>();
 const creationWaiters = new Map<string, Set<() => void>>();
 const persistedMessagesByKey = new Map<string, DesktopRemoteOutboxMessageRecord>();
+const pendingMessageRemovals = new Map<string, PendingRemovalState>();
+const pendingSessionRemovals = new Map<string, PendingSessionRemovalState>();
 let handlers: DesktopRemoteOutboxHandlers = {};
 let nextLocalSeq = 1;
+let nextRemovalToken = 1;
 let hydratedOwnerId: string | null | undefined;
 let hydrationState: 'idle' | 'hydrating' | 'hydrated' = 'idle';
 let hydrationEpoch = 0;
+let removedCreationsDuringHydration: Map<string, Set<string>> | null = null;
 let removedMessagesDuringHydration: Set<string> | null = null;
 let removedSessionsDuringHydration: Set<string> | null = null;
 
@@ -128,6 +142,14 @@ export function isDesktopRemoteOutboxHydrated(): boolean {
   return hydrationState === 'hydrated';
 }
 
+function hasPendingMessageRemovalForSession(sessionId: string): boolean {
+  const sessionKeyPrefix = `${sessionId}\u0000`;
+  for (const key of pendingMessageRemovals.keys()) {
+    if (key.startsWith(sessionKeyPrefix)) return true;
+  }
+  return false;
+}
+
 export function hasPersistedRemoteOutboxMessage(sessionId: string, clientId: string): boolean {
   const normalizedSessionId = normalizeDesktopRemoteOutboxId(
     sessionId,
@@ -138,7 +160,8 @@ export function hasPersistedRemoteOutboxMessage(sessionId: string, clientId: str
     DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
   );
   if (!normalizedSessionId || !normalizedClientId) return false;
-  return persistedMessagesByKey.has(messageRecordKey(normalizedSessionId, normalizedClientId));
+  const key = messageRecordKey(normalizedSessionId, normalizedClientId);
+  return persistedMessagesByKey.has(key) || pendingMessageRemovals.has(key);
 }
 
 export function hasPersistedRemoteOutboxSession(sessionId: string): boolean {
@@ -147,12 +170,18 @@ export function hasPersistedRemoteOutboxSession(sessionId: string): boolean {
     DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
   );
   if (!normalizedSessionId) return false;
-  if (pendingCreations.has(normalizedSessionId) || pendingCreations.has(sessionId)) return true;
+  if (
+    pendingCreations.has(normalizedSessionId) ||
+    pendingCreations.has(sessionId) ||
+    pendingSessionRemovals.has(normalizedSessionId)
+  ) {
+    return true;
+  }
   const sessionKeyPrefix = `${normalizedSessionId}\u0000`;
   for (const key of persistedMessagesByKey.keys()) {
     if (key.startsWith(sessionKeyPrefix)) return true;
   }
-  return false;
+  return hasPendingMessageRemovalForSession(normalizedSessionId);
 }
 
 export function trackPersistedRemoteOutboxMessage(record: DesktopRemoteOutboxMessageRecord): void {
@@ -232,6 +261,16 @@ export function recordPendingRemoteCreation(input: {
     ...(input.hostCreateStarted || existing?.hostCreateStarted ? { hostCreateStarted: true } : {}),
   };
   pendingCreations.set(input.sessionId, record);
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    input.sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  if (normalizedSessionId) {
+    const pendingSession = pendingSessionRemovals.get(normalizedSessionId);
+    if (pendingSession) {
+      pendingSession.retryRequested = false;
+    }
+  }
   if (
     isRemoteOutboxPersistenceAvailable() &&
     isValidDesktopRemoteOutboxSessionId(input.sessionId) &&
@@ -328,21 +367,50 @@ export function markPendingRemoteCreationHostStarted(sessionId: string): void {
   }
 }
 
+function ensureTombstonedCreationSetDuringHydration(
+  normalizedSessionId: string,
+): Set<string> | null {
+  if (hydrationState !== 'hydrating' || !removedCreationsDuringHydration) return null;
+  let succeeded = removedCreationsDuringHydration.get(normalizedSessionId);
+  if (!succeeded) {
+    succeeded = new Set<string>();
+    removedCreationsDuringHydration.set(normalizedSessionId, succeeded);
+  }
+  return succeeded;
+}
+
 export function completePendingRemoteCreation(sessionId: string): void {
-  const existing = pendingCreations.get(sessionId);
-  const existed = pendingCreations.delete(sessionId);
-  wakeWaitersForSession(sessionId);
   const normalizedSessionId = normalizeDesktopRemoteOutboxId(
     sessionId,
     DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
   );
+  const existing =
+    pendingCreations.get(sessionId) ??
+    (normalizedSessionId ? pendingCreations.get(normalizedSessionId) : undefined);
+  let existed = pendingCreations.delete(sessionId);
+  if (normalizedSessionId && normalizedSessionId !== sessionId && pendingCreations.delete(normalizedSessionId)) {
+    existed = true;
+  }
+  wakeWaitersForSession(sessionId);
+  if (normalizedSessionId && normalizedSessionId !== sessionId) {
+    wakeWaitersForSession(normalizedSessionId);
+  }
   const normalizedClientId = normalizeDesktopRemoteOutboxId(
     existing?.clientId,
     DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
   );
+  const succeededDuringHydration = normalizedSessionId
+    ? ensureTombstonedCreationSetDuringHydration(normalizedSessionId)
+    : null;
+  const epoch = hydrationEpoch;
   if (isRemoteOutboxPersistenceAvailable() && normalizedSessionId && normalizedClientId) {
     void window.electronAPI!.remoteOutbox!
       .remove({ sessionId: normalizedSessionId, clientId: normalizedClientId, kind: 'creation' })
+      .then(() => {
+        if (epoch === hydrationEpoch && succeededDuringHydration) {
+          succeededDuringHydration.add(normalizedClientId);
+        }
+      })
       .catch((err) => {
         log.warn('remote outbox remove creation failed', err);
       });
@@ -353,20 +421,37 @@ export function completePendingRemoteCreation(sessionId: string): void {
 }
 
 export function failPendingRemoteCreation(sessionId: string): void {
-  const existing = pendingCreations.get(sessionId);
-  pendingCreations.delete(sessionId);
-  wakeWaitersForSession(sessionId);
   const normalizedSessionId = normalizeDesktopRemoteOutboxId(
     sessionId,
     DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
   );
+  const existing =
+    pendingCreations.get(sessionId) ??
+    (normalizedSessionId ? pendingCreations.get(normalizedSessionId) : undefined);
+  pendingCreations.delete(sessionId);
+  if (normalizedSessionId && normalizedSessionId !== sessionId) {
+    pendingCreations.delete(normalizedSessionId);
+  }
+  wakeWaitersForSession(sessionId);
+  if (normalizedSessionId && normalizedSessionId !== sessionId) {
+    wakeWaitersForSession(normalizedSessionId);
+  }
   const normalizedClientId = normalizeDesktopRemoteOutboxId(
     existing?.clientId,
     DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
   );
+  const succeededDuringHydration = normalizedSessionId
+    ? ensureTombstonedCreationSetDuringHydration(normalizedSessionId)
+    : null;
+  const epoch = hydrationEpoch;
   if (isRemoteOutboxPersistenceAvailable() && normalizedSessionId && normalizedClientId) {
     void window.electronAPI!.remoteOutbox!
       .remove({ sessionId: normalizedSessionId, clientId: normalizedClientId, kind: 'creation' })
+      .then(() => {
+        if (epoch === hydrationEpoch && succeededDuringHydration) {
+          succeededDuringHydration.add(normalizedClientId);
+        }
+      })
       .catch((err) => {
         log.warn('remote outbox fail creation remove failed', err);
       });
@@ -441,6 +526,12 @@ export function persistRemoteOutboxMessage(input: {
       ? { expectedClearBoundaryMs: input.expectedClearBoundaryMs }
       : {}),
   };
+  pendingMessageRemovals.delete(key);
+  const pendingSession = pendingSessionRemovals.get(sessionId);
+  if (pendingSession) {
+    pendingSession.retryRequested = false;
+    pendingSession.removedMessageKeys.delete(key);
+  }
   persistedMessagesByKey.set(key, record);
   void window.electronAPI!.remoteOutbox!.upsert(record).catch((err) => {
     log.warn('remote outbox upsert message failed', err);
@@ -485,7 +576,92 @@ export function updateRemoteOutboxMessageAttachments(
   });
 }
 
-export function removeRemoteOutboxMessage(sessionId: string, clientId: string): void {
+function dispatchRemoteOutboxMessageRemoval(
+  normalizedSessionId: string,
+  normalizedClientId: string,
+  key: string,
+): void {
+  const epoch = hydrationEpoch;
+  const token = nextRemovalToken++;
+  const state: PendingRemovalState = { token, status: 'in-flight', retryRequested: false };
+  pendingMessageRemovals.set(key, state);
+  void window.electronAPI!.remoteOutbox!
+    .remove({ sessionId: normalizedSessionId, clientId: normalizedClientId, kind: 'message' })
+    .then(() => {
+      if (epoch === hydrationEpoch && pendingMessageRemovals.get(key)?.token === token) {
+        pendingMessageRemovals.delete(key);
+        pendingSessionRemovals.get(normalizedSessionId)?.removedMessageKeys.delete(key);
+      }
+    })
+    .catch((err) => {
+      log.warn('remote outbox remove message failed', err);
+      const current = pendingMessageRemovals.get(key);
+      if (epoch !== hydrationEpoch || current?.token !== token) return;
+      if (current.retryRequested && isRemoteOutboxPersistenceAvailable() && hydratedOwnerId !== null) {
+        dispatchRemoteOutboxMessageRemoval(normalizedSessionId, normalizedClientId, key);
+        return;
+      }
+      current.status = 'failed';
+    });
+}
+
+function dispatchRemoteOutboxSessionRemoval(
+  normalizedSessionId: string,
+  sessionKeyPrefix: string,
+  removedMessageKeys: Set<string>,
+): void {
+  const epoch = hydrationEpoch;
+  const token = nextRemovalToken++;
+  const state: PendingSessionRemovalState = {
+    token,
+    status: 'in-flight',
+    retryRequested: false,
+    removedMessageKeys,
+  };
+  pendingSessionRemovals.set(normalizedSessionId, state);
+  void window.electronAPI!.remoteOutbox!
+    .removeSession(normalizedSessionId)
+    .then(() => {
+      if (epoch !== hydrationEpoch) return;
+      if (pendingSessionRemovals.get(normalizedSessionId)?.token === token) {
+        pendingSessionRemovals.delete(normalizedSessionId);
+      }
+      for (const [msgKey, msgState] of [...pendingMessageRemovals.entries()]) {
+        if (msgKey.startsWith(sessionKeyPrefix) && msgState.token < token) {
+          pendingMessageRemovals.delete(msgKey);
+        }
+      }
+    })
+    .catch((err) => {
+      log.warn('remote outbox remove session failed', err);
+      const current = pendingSessionRemovals.get(normalizedSessionId);
+      if (epoch !== hydrationEpoch || current?.token !== token) return;
+      if (current.retryRequested && isRemoteOutboxPersistenceAvailable() && hydratedOwnerId !== null) {
+        dispatchRemoteOutboxSessionRemoval(
+          normalizedSessionId,
+          sessionKeyPrefix,
+          new Set(current.removedMessageKeys),
+        );
+        return;
+      }
+      current.status = 'failed';
+      for (const msgKey of current.removedMessageKeys) {
+        if (!persistedMessagesByKey.has(msgKey) && !pendingMessageRemovals.has(msgKey)) {
+          pendingMessageRemovals.set(msgKey, {
+            token,
+            status: 'failed',
+            retryRequested: false,
+          });
+        }
+      }
+    });
+}
+
+export function removeRemoteOutboxMessage(
+  sessionId: string,
+  clientId: string,
+  opts?: { force?: boolean },
+): void {
   const normalizedSessionId = normalizeDesktopRemoteOutboxId(
     sessionId,
     DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
@@ -501,15 +677,22 @@ export function removeRemoteOutboxMessage(sessionId: string, clientId: string): 
     removedMessagesDuringHydration?.add(key);
   }
   if (!isRemoteOutboxPersistenceAvailable()) return;
-  if (!existed && (hydrationState === 'hydrated' || hydratedOwnerId === null)) return;
-  void window.electronAPI!.remoteOutbox!
-    .remove({ sessionId: normalizedSessionId, clientId: normalizedClientId, kind: 'message' })
-    .catch((err) => {
-      log.warn('remote outbox remove message failed', err);
-    });
+  const pending = pendingMessageRemovals.get(key);
+  if (hydratedOwnerId === null && !existed && !pending) return;
+  if (!opts?.force) {
+    if (!existed && pending?.status === 'in-flight') {
+      pending.retryRequested = true;
+      return;
+    }
+    if (!existed && !pending && hydrationState === 'hydrated') return;
+  }
+  dispatchRemoteOutboxMessageRemoval(normalizedSessionId, normalizedClientId, key);
 }
 
-export function removeRemoteOutboxSession(sessionId: string): void {
+export function removeRemoteOutboxSession(
+  sessionId: string,
+  opts?: { force?: boolean },
+): void {
   const normalizedSessionId = normalizeDesktopRemoteOutboxId(
     sessionId,
     DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
@@ -523,10 +706,12 @@ export function removeRemoteOutboxSession(sessionId: string): void {
   if (sessionId !== normalizedSessionId) {
     wakeWaitersForSession(sessionId);
   }
+  const removedMessageKeys = new Set<string>();
   const sessionKeyPrefix = `${normalizedSessionId}\u0000`;
   for (const key of [...persistedMessagesByKey.keys()]) {
     if (key.startsWith(sessionKeyPrefix)) {
       persistedMessagesByKey.delete(key);
+      removedMessageKeys.add(key);
       existed = true;
     }
   }
@@ -534,10 +719,23 @@ export function removeRemoteOutboxSession(sessionId: string): void {
     removedSessionsDuringHydration?.add(normalizedSessionId);
   }
   if (!isRemoteOutboxPersistenceAvailable()) return;
-  if (!existed && (hydrationState === 'hydrated' || hydratedOwnerId === null)) return;
-  void window.electronAPI!.remoteOutbox!.removeSession(normalizedSessionId).catch((err) => {
-    log.warn('remote outbox remove session failed', err);
-  });
+  const pending = pendingSessionRemovals.get(normalizedSessionId);
+  const hasPendingRemoval =
+    pending !== undefined || hasPendingMessageRemovalForSession(normalizedSessionId);
+  if (hydratedOwnerId === null && !existed && !hasPendingRemoval) return;
+  if (!opts?.force) {
+    if (!existed && pending?.status === 'in-flight') {
+      pending.retryRequested = true;
+      return;
+    }
+    if (!existed && !hasPendingRemoval && hydrationState === 'hydrated') return;
+  }
+  if (pending) {
+    for (const key of pending.removedMessageKeys) {
+      removedMessageKeys.add(key);
+    }
+  }
+  dispatchRemoteOutboxSessionRemoval(normalizedSessionId, sessionKeyPrefix, removedMessageKeys);
 }
 
 export function notifyRemoteOutboxReconnect(deviceId?: string): void {
@@ -553,6 +751,9 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
     hydrationEpoch += 1;
     hydratedOwnerId = ownerId;
     hydrationState = 'idle';
+    pendingMessageRemovals.clear();
+    pendingSessionRemovals.clear();
+    removedCreationsDuringHydration = null;
     removedMessagesDuringHydration = null;
     removedSessionsDuringHydration = null;
     return;
@@ -566,12 +767,16 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
   const epoch = ++hydrationEpoch;
   hydratedOwnerId = ownerId;
   hydrationState = 'hydrating';
+  const removedCreations = new Map<string, Set<string>>();
   const removedMessages = new Set<string>();
   const removedSessions = new Set<string>();
+  removedCreationsDuringHydration = removedCreations;
   removedMessagesDuringHydration = removedMessages;
   removedSessionsDuringHydration = removedSessions;
   pendingCreations.clear();
   persistedMessagesByKey.clear();
+  pendingMessageRemovals.clear();
+  pendingSessionRemovals.clear();
   try {
     const listed = await window.electronAPI!.remoteOutbox!.list();
     if (epoch !== hydrationEpoch || hydratedOwnerId !== ownerId) return;
@@ -591,11 +796,38 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
         creation.sessionId,
         DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
       );
-      if (
-        !normalizedSessionId ||
-        removedSessions.has(normalizedSessionId) ||
-        pendingCreations.has(normalizedSessionId)
-      ) {
+      if (!normalizedSessionId) continue;
+      const tombstonedCreationDispatched = removedCreations.get(normalizedSessionId);
+      if (tombstonedCreationDispatched) {
+        const normalizedClientId = normalizeDesktopRemoteOutboxId(
+          creation.clientId,
+          DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+        );
+        const activeClientId = normalizeDesktopRemoteOutboxId(
+          pendingCreations.get(normalizedSessionId)?.clientId,
+          DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+        );
+        if (
+          normalizedClientId &&
+          !removedSessions.has(normalizedSessionId) &&
+          activeClientId !== normalizedClientId &&
+          !tombstonedCreationDispatched.has(normalizedClientId) &&
+          isRemoteOutboxPersistenceAvailable() &&
+          hydratedOwnerId !== null
+        ) {
+          void window.electronAPI!.remoteOutbox!
+            .remove({
+              sessionId: normalizedSessionId,
+              clientId: normalizedClientId,
+              kind: 'creation',
+            })
+            .catch((err) => {
+              log.warn('remote outbox remove tombstoned creation failed', err);
+            });
+        }
+        continue;
+      }
+      if (removedSessions.has(normalizedSessionId) || pendingCreations.has(normalizedSessionId)) {
         continue;
       }
       pendingCreations.set(normalizedSessionId, creation);
@@ -612,11 +844,21 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
       );
       if (!normalizedSessionId || !normalizedClientId) continue;
       const key = messageRecordKey(normalizedSessionId, normalizedClientId);
-      if (
-        removedSessions.has(normalizedSessionId) ||
-        removedMessages.has(key) ||
-        persistedMessagesByKey.has(key)
-      ) {
+      if (removedSessions.has(normalizedSessionId)) {
+        const pendingSession = pendingSessionRemovals.get(normalizedSessionId);
+        if (pendingSession && !persistedMessagesByKey.has(key)) {
+          pendingSession.removedMessageKeys.add(key);
+          if (pendingSession.status === 'failed' && !pendingMessageRemovals.has(key)) {
+            pendingMessageRemovals.set(key, {
+              token: pendingSession.token,
+              status: 'failed',
+              retryRequested: false,
+            });
+          }
+        }
+        continue;
+      }
+      if (removedMessages.has(key) || persistedMessagesByKey.has(key)) {
         continue;
       }
       persistedMessagesByKey.set(key, msg);
@@ -624,6 +866,7 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
     }
     if (epoch === hydrationEpoch && hydratedOwnerId === ownerId) {
       hydrationState = 'hydrated';
+      removedCreationsDuringHydration = null;
       removedMessagesDuringHydration = null;
       removedSessionsDuringHydration = null;
     }
@@ -631,6 +874,7 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
     if (epoch === hydrationEpoch && hydratedOwnerId === ownerId) {
       hydrationState = 'idle';
       hydratedOwnerId = undefined;
+      removedCreationsDuringHydration = null;
       removedMessagesDuringHydration = null;
       removedSessionsDuringHydration = null;
     }
@@ -645,8 +889,11 @@ export function clearDesktopRemoteOutboxRuntimeState(): void {
     wakeWaitersForSession(sessionId);
   }
   persistedMessagesByKey.clear();
+  pendingMessageRemovals.clear();
+  pendingSessionRemovals.clear();
   hydratedOwnerId = undefined;
   hydrationState = 'idle';
+  removedCreationsDuringHydration = null;
   removedMessagesDuringHydration = null;
   removedSessionsDuringHydration = null;
 }
@@ -655,4 +902,5 @@ export function resetDesktopRemoteOutboxForTest(): void {
   clearDesktopRemoteOutboxRuntimeState();
   handlers = {};
   nextLocalSeq = 1;
+  nextRemovalToken = 1;
 }

@@ -1844,7 +1844,11 @@ function clearRemoteOptimisticSend(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxMessage(sessionId, clientId))
   ) {
-    removeRemoteOutboxMessage(sessionId, clientId);
+    removeRemoteOutboxMessage(
+      sessionId,
+      clientId,
+      opts?.forceRemovePersisted ? { force: true } : undefined,
+    );
   }
   if (deleted) syncRemoteOptimisticAttachmentUrls();
 }
@@ -1871,7 +1875,10 @@ function clearRemoteOptimisticSendsForSession(
     !opts?.keepPersisted &&
     (deleted || opts?.forceRemovePersisted || hasPersistedRemoteOutboxSession(sessionId))
   ) {
-    removeRemoteOutboxSession(sessionId);
+    removeRemoteOutboxSession(
+      sessionId,
+      opts?.forceRemovePersisted ? { force: true } : undefined,
+    );
   }
   if (deleted) syncRemoteOptimisticAttachmentUrls();
 }
@@ -2080,7 +2087,6 @@ function cancelRemoteOptimisticSendsForSessionPurge(
     keepPersisted: opts?.keepPersisted,
     forceRemovePersisted:
       !opts?.keepPersisted &&
-      !isDesktopRemoteOutboxHydrated() &&
       (opts?.remoteSession === true || getStickySessionDeviceId(sessionId) !== undefined),
   });
 }
@@ -13678,8 +13684,7 @@ function removeFromQueue(sessionId: string, clientId: string): void {
   )
     .then(() =>
       clearRemoteOptimisticSend(sessionId, clientId, {
-        forceRemovePersisted:
-          getStickySessionDeviceId(sessionId) !== undefined && !isDesktopRemoteOutboxHydrated(),
+        forceRemovePersisted: getStickySessionDeviceId(sessionId) !== undefined,
       }),
     )
     .catch((err) => {
@@ -15536,7 +15541,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     markComposerTransitionsPurged: true,
   });
   clearRemoteOptimisticSendsForSession(sessionId, {
-    forceRemovePersisted: Boolean(remoteDeviceId) && !isDesktopRemoteOutboxHydrated(),
+    forceRemovePersisted: Boolean(remoteDeviceId),
   });
   invalidateRemoteMessageCache(sessionId, remoteDeviceId);
   let guardTimeoutId: ReturnType<typeof setTimeout> | undefined;

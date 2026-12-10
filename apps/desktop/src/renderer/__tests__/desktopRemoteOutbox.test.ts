@@ -4,8 +4,11 @@ import type { DesktopRemoteOutboxRecord } from '../../main/maker-host/remoteOutb
 import {
   clearDesktopRemoteOutboxRuntimeState,
   completePendingRemoteCreation,
+  failPendingRemoteCreation,
   getPendingRemoteCreation,
   hasPendingRemoteCreation,
+  hasPersistedRemoteOutboxMessage,
+  hasPersistedRemoteOutboxSession,
   hydrateDesktopRemoteOutbox,
   notifyRemoteOutboxReconnect,
   persistRemoteOutboxMessage,
@@ -950,5 +953,543 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     removeRemoteOutboxSession('sess-signed-out');
     expect(removeMock).not.toHaveBeenCalled();
     expect(removeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('retries failed message and session removes after hydration while fencing stale success tokens', async () => {
+    storedRecords.push(
+      {
+        kind: 'message',
+        id: 'message:sess-retry:c-retry',
+        deviceId: 'mac-mini',
+        sessionId: 'sess-retry',
+        clientId: 'c-retry',
+        createdAt: 1000,
+        updatedAt: 1000,
+        localSeq: 1,
+        deliveryMode: 'queue',
+        state: 'queued',
+        queued: {
+          clientId: 'c-retry',
+          content: 'retry message remove',
+          createdAt: '2026-12-09T00:00:00.000Z',
+        },
+      },
+      {
+        kind: 'message',
+        id: 'message:sess-retry-s:c-retry-s',
+        deviceId: 'mac-mini',
+        sessionId: 'sess-retry-s',
+        clientId: 'c-retry-s',
+        createdAt: 1001,
+        updatedAt: 1001,
+        localSeq: 2,
+        deliveryMode: 'queue',
+        state: 'queued',
+        queued: {
+          clientId: 'c-retry-s',
+          content: 'retry session remove',
+          createdAt: '2026-12-09T00:00:01.000Z',
+        },
+      },
+    );
+
+    await hydrateDesktopRemoteOutbox('owner-1');
+    removeMock.mockClear();
+    removeSessionMock.mockClear();
+
+    removeMock.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] boundary'));
+    removeRemoteOutboxMessage('sess-retry', 'c-retry');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeMock).toHaveBeenCalledTimes(1);
+    expect(hasPersistedRemoteOutboxMessage('sess-retry', 'c-retry')).toBe(true);
+    expect(storedRecords.some((r) => r.clientId === 'c-retry')).toBe(true);
+
+    let resolveOlder!: (ok: boolean) => void;
+    removeMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveOlder = resolve;
+        }),
+    );
+    removeMock.mockRejectedValueOnce(new Error('[INTERNAL] newer remove failed'));
+
+    removeRemoteOutboxMessage('sess-retry', 'c-retry');
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-retry',
+      clientId: 'c-retry',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-retry',
+        content: 'repersisted retry message',
+        createdAt: '2026-12-09T00:00:02.000Z',
+      },
+    });
+    removeRemoteOutboxMessage('sess-retry', 'c-retry');
+    resolveOlder(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeMock).toHaveBeenCalledTimes(3);
+    expect(hasPersistedRemoteOutboxMessage('sess-retry', 'c-retry')).toBe(true);
+
+    removeRemoteOutboxMessage('sess-retry', 'c-retry');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeMock).toHaveBeenCalledTimes(4);
+    expect(hasPersistedRemoteOutboxMessage('sess-retry', 'c-retry')).toBe(false);
+    expect(storedRecords.some((r) => r.clientId === 'c-retry')).toBe(false);
+
+    removeRemoteOutboxMessage('sess-retry', 'c-retry');
+    expect(removeMock).toHaveBeenCalledTimes(4);
+
+    let rejectInFlight!: (err: Error) => void;
+    removeMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((_resolve, reject) => {
+          rejectInFlight = reject;
+        }),
+    );
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-retry',
+      clientId: 'c-inflight-retry',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-inflight-retry',
+        content: 'coalesced retry while in flight',
+        createdAt: '2026-12-09T00:00:03.000Z',
+      },
+    });
+    removeRemoteOutboxMessage('sess-retry', 'c-inflight-retry');
+    removeRemoteOutboxMessage('sess-retry', 'c-inflight-retry');
+    expect(removeMock).toHaveBeenCalledTimes(5);
+    rejectInFlight(new Error('[PRECONDITION_FAILED] transient'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeMock).toHaveBeenCalledTimes(6);
+    expect(hasPersistedRemoteOutboxMessage('sess-retry', 'c-inflight-retry')).toBe(false);
+    expect(storedRecords.some((r) => r.clientId === 'c-inflight-retry')).toBe(false);
+
+    removeSessionMock.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] boundary'));
+    removeRemoteOutboxSession('sess-retry-s');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeSessionMock).toHaveBeenCalledTimes(1);
+    expect(hasPersistedRemoteOutboxSession('sess-retry-s')).toBe(true);
+
+    removeRemoteOutboxSession('sess-retry-s');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeSessionMock).toHaveBeenCalledTimes(2);
+    expect(hasPersistedRemoteOutboxSession('sess-retry-s')).toBe(false);
+    expect(storedRecords.some((r) => r.sessionId === 'sess-retry-s')).toBe(false);
+
+    removeRemoteOutboxSession('sess-retry-s');
+    expect(removeSessionMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('supports forced cross-window removes after hydration while enforcing shared ID bounds and signed-out guard', async () => {
+    await hydrateDesktopRemoteOutbox('owner-1');
+    removeMock.mockClear();
+    removeSessionMock.mockClear();
+
+    const longClientId = `question-reply:answered:async-question:${'a'.repeat(36)}:${'b'.repeat(64)}`;
+    removeRemoteOutboxMessage('sess-win-a', longClientId, { force: true });
+    removeRemoteOutboxMessage('sess-win-a', '', { force: true });
+    removeRemoteOutboxSession('   ', { force: true });
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(removeSessionMock).not.toHaveBeenCalled();
+
+    removeRemoteOutboxMessage('sess-win-a', 'c-win-a', { force: true });
+    removeRemoteOutboxSession('sess-win-a', { force: true });
+    expect(removeMock).toHaveBeenCalledTimes(1);
+    expect(removeSessionMock).toHaveBeenCalledTimes(1);
+
+    clearDesktopRemoteOutboxRuntimeState();
+    await hydrateDesktopRemoteOutbox(null);
+    removeMock.mockClear();
+    removeSessionMock.mockClear();
+    removeRemoteOutboxMessage('sess-win-a', 'c-win-a', { force: true });
+    removeRemoteOutboxSession('sess-win-a', { force: true });
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(removeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('prevents stale hydration snapshot from resurrecting creations completed or failed during hydration', async () => {
+    const staleComplete: DesktopRemoteOutboxRecord = {
+      kind: 'creation',
+      id: 'creation:sess-complete-hydrating',
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 'sess-complete-hydrating',
+      clientId: 'c-complete',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      state: 'queued',
+      title: 'Complete during hydrate',
+      createArgs: { id: 'sess-complete-hydrating', agentKind: 'claude-code', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c-complete',
+        content: 'complete',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    };
+    const staleFail: DesktopRemoteOutboxRecord = {
+      kind: 'creation',
+      id: 'creation:sess-fail-hydrating',
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 'sess-fail-hydrating',
+      clientId: 'c-fail',
+      createdAt: 1001,
+      updatedAt: 1001,
+      localSeq: 2,
+      state: 'queued',
+      title: 'Fail during hydrate',
+      createArgs: { id: 'sess-fail-hydrating', agentKind: 'claude-code', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c-fail',
+        content: 'fail',
+        createdAt: '2026-12-09T00:00:01.000Z',
+      },
+    };
+
+    storedRecords.push(staleComplete, staleFail);
+
+    let resolveList!: (records: DesktopRemoteOutboxRecord[]) => void;
+    listMock.mockImplementationOnce(
+      () =>
+        new Promise<DesktopRemoteOutboxRecord[]>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+
+    const rehydratedCreations: string[] = [];
+    registerDesktopRemoteOutboxHandlers({
+      onRehydrateCreation: (rec) => rehydratedCreations.push(rec.sessionId),
+    });
+
+    const hydratePromise = hydrateDesktopRemoteOutbox('owner-1');
+    completePendingRemoteCreation('sess-complete-hydrating');
+    failPendingRemoteCreation('sess-fail-hydrating');
+
+    resolveList([staleComplete, staleFail]);
+    await hydratePromise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(rehydratedCreations).toEqual([]);
+    expect(hasPendingRemoteCreation('sess-complete-hydrating')).toBe(false);
+    expect(hasPendingRemoteCreation('sess-fail-hydrating')).toBe(false);
+    expect(storedRecords).toEqual([]);
+
+    clearDesktopRemoteOutboxRuntimeState();
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(rehydratedCreations).toEqual([]);
+    expect(hasPendingRemoteCreation('sess-complete-hydrating')).toBe(false);
+    expect(hasPendingRemoteCreation('sess-fail-hydrating')).toBe(false);
+  });
+
+  it('does not coalesce forced cleanups behind in-flight removes and preserves failed session removal obligations across intervening persists', async () => {
+    storedRecords.push({
+      kind: 'message',
+      id: 'message:sess-interleave:c-old',
+      deviceId: 'mac-mini',
+      sessionId: 'sess-interleave',
+      clientId: 'c-old',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c-old',
+        content: 'old message',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    removeMock.mockClear();
+    removeSessionMock.mockClear();
+
+    removeSessionMock.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] transient'));
+    removeRemoteOutboxSession('sess-interleave');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(hasPersistedRemoteOutboxSession('sess-interleave')).toBe(true);
+    expect(hasPersistedRemoteOutboxMessage('sess-interleave', 'c-old')).toBe(true);
+
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-interleave',
+      clientId: 'c-new',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-new',
+        content: 'new message after failed clear',
+        createdAt: '2026-12-09T00:00:01.000Z',
+      },
+    });
+    await Promise.resolve();
+    removeRemoteOutboxMessage('sess-interleave', 'c-new');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(hasPersistedRemoteOutboxSession('sess-interleave')).toBe(true);
+    expect(hasPersistedRemoteOutboxMessage('sess-interleave', 'c-old')).toBe(true);
+
+    removeRemoteOutboxSession('sess-interleave');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(storedRecords.filter((r) => r.sessionId === 'sess-interleave')).toEqual([]);
+    expect(hasPersistedRemoteOutboxSession('sess-interleave')).toBe(false);
+    expect(hasPersistedRemoteOutboxMessage('sess-interleave', 'c-old')).toBe(false);
+
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-cleanup',
+      clientId: 'c-a',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-a',
+        content: 'msg a',
+        createdAt: '2026-12-09T00:00:02.000Z',
+      },
+    });
+    await Promise.resolve();
+    removeMock.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] msg a'));
+    removeRemoteOutboxMessage('sess-cleanup', 'c-a');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(hasPersistedRemoteOutboxMessage('sess-cleanup', 'c-a')).toBe(true);
+
+    let resolveSessionCleanup!: (count: number) => void;
+    removeSessionMock.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          resolveSessionCleanup = resolve;
+        }),
+    );
+    removeRemoteOutboxSession('sess-cleanup');
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-cleanup',
+      clientId: 'c-b',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-b',
+        content: 'msg b',
+        createdAt: '2026-12-09T00:00:03.000Z',
+      },
+    });
+    resolveSessionCleanup(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(hasPersistedRemoteOutboxMessage('sess-cleanup', 'c-a')).toBe(false);
+    expect(hasPersistedRemoteOutboxMessage('sess-cleanup', 'c-b')).toBe(true);
+
+    removeMock.mockClear();
+    removeSessionMock.mockClear();
+
+    let resolveForceSession1!: (count: number) => void;
+    removeSessionMock.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          resolveForceSession1 = resolve;
+        }),
+    );
+    removeRemoteOutboxSession('sess-force-race', { force: true });
+    storedRecords.push({
+      kind: 'message',
+      id: 'message:sess-force-race:c-win-a',
+      deviceId: 'mac-mini',
+      sessionId: 'sess-force-race',
+      clientId: 'c-win-a',
+      createdAt: 2000,
+      updatedAt: 2000,
+      localSeq: 10,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c-win-a',
+        content: 'window A write during in-flight forced session clear',
+        createdAt: '2026-12-09T00:00:04.000Z',
+      },
+    });
+    removeRemoteOutboxSession('sess-force-race', { force: true });
+    resolveForceSession1(0);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeSessionMock).toHaveBeenCalledTimes(2);
+    expect(storedRecords.filter((r) => r.sessionId === 'sess-force-race')).toEqual([]);
+
+    let resolveForceMsg1!: (ok: boolean) => void;
+    removeMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveForceMsg1 = resolve;
+        }),
+    );
+    removeRemoteOutboxMessage('sess-force-msg', 'c-win-a-msg', { force: true });
+    storedRecords.push({
+      kind: 'message',
+      id: 'message:sess-force-msg:c-win-a-msg',
+      deviceId: 'mac-mini',
+      sessionId: 'sess-force-msg',
+      clientId: 'c-win-a-msg',
+      createdAt: 2001,
+      updatedAt: 2001,
+      localSeq: 11,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c-win-a-msg',
+        content: 'window A write during in-flight forced message remove',
+        createdAt: '2026-12-09T00:00:05.000Z',
+      },
+    });
+    removeRemoteOutboxMessage('sess-force-msg', 'c-win-a-msg', { force: true });
+    resolveForceMsg1(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeMock).toHaveBeenCalledTimes(2);
+    expect(storedRecords.filter((r) => r.sessionId === 'sess-force-msg')).toEqual([]);
+
+    removeSessionMock.mockClear();
+    let rejectCoalescedSession!: (err: Error) => void;
+    removeSessionMock.mockImplementationOnce(
+      () =>
+        new Promise<number>((_resolve, reject) => {
+          rejectCoalescedSession = reject;
+        }),
+    );
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-no-wipe',
+      clientId: 'c-before',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-before',
+        content: 'before clear',
+        createdAt: '2026-12-09T00:00:06.000Z',
+      },
+    });
+    await Promise.resolve();
+    removeRemoteOutboxSession('sess-no-wipe');
+    removeRemoteOutboxSession('sess-no-wipe');
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-no-wipe',
+      clientId: 'c-after',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-after',
+        content: 'must not be wiped by stale session retry',
+        createdAt: '2026-12-09T00:00:07.000Z',
+      },
+    });
+    await Promise.resolve();
+    rejectCoalescedSession(new Error('[PRECONDITION_FAILED] stale session clear'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(removeSessionMock).toHaveBeenCalledTimes(1);
+    expect(storedRecords.some((r) => r.sessionId === 'sess-no-wipe' && r.clientId === 'c-after')).toBe(true);
+    expect(hasPersistedRemoteOutboxMessage('sess-no-wipe', 'c-after')).toBe(true);
+    expect(hasPersistedRemoteOutboxMessage('sess-no-wipe', 'c-before')).toBe(true);
+
+    clearDesktopRemoteOutboxRuntimeState();
+    storedRecords.length = 0;
+    const diskMsgDuringHydrate: DesktopRemoteOutboxRecord = {
+      kind: 'message',
+      id: 'message:sess-hyd-fail:c-hyd-old',
+      deviceId: 'mac-mini',
+      sessionId: 'sess-hyd-fail',
+      clientId: 'c-hyd-old',
+      createdAt: 3000,
+      updatedAt: 3000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c-hyd-old',
+        content: 'disk msg during failed hydration session remove',
+        createdAt: '2026-12-09T00:00:08.000Z',
+      },
+    };
+    storedRecords.push(diskMsgDuringHydrate);
+    let resolveHydrateList!: (records: DesktopRemoteOutboxRecord[]) => void;
+    listMock.mockImplementationOnce(
+      () =>
+        new Promise<DesktopRemoteOutboxRecord[]>((resolve) => {
+          resolveHydrateList = resolve;
+        }),
+    );
+    removeSessionMock.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] hydrate clear failed'));
+    const hydrateFailSessionPromise = hydrateDesktopRemoteOutbox('owner-1');
+    removeRemoteOutboxSession('sess-hyd-fail');
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveHydrateList([diskMsgDuringHydrate]);
+    await hydrateFailSessionPromise;
+    expect(hasPersistedRemoteOutboxMessage('sess-hyd-fail', 'c-hyd-old')).toBe(true);
+    removeRemoteOutboxMessage('sess-hyd-fail', 'c-hyd-old');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(storedRecords.filter((r) => r.sessionId === 'sess-hyd-fail')).toEqual([]);
+
+    clearDesktopRemoteOutboxRuntimeState();
+    storedRecords.length = 0;
+    const creationRetryRecord: DesktopRemoteOutboxRecord = {
+      kind: 'creation',
+      id: 'creation:sess-create-reject',
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 'sess-create-reject',
+      clientId: 'c-create-reject',
+      createdAt: 4000,
+      updatedAt: 4000,
+      localSeq: 1,
+      state: 'queued',
+      title: 'Creation whose remove fails during hydrate',
+      createArgs: { id: 'sess-create-reject', agentKind: 'claude-code', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c-create-reject',
+        content: 'create retry',
+        createdAt: '2026-12-09T00:00:09.000Z',
+      },
+    };
+    storedRecords.push(creationRetryRecord);
+    let resolveCreationRetryList!: (records: DesktopRemoteOutboxRecord[]) => void;
+    listMock.mockImplementationOnce(
+      () =>
+        new Promise<DesktopRemoteOutboxRecord[]>((resolve) => {
+          resolveCreationRetryList = resolve;
+        }),
+    );
+    const hydrateCreationRetryPromise = hydrateDesktopRemoteOutbox('owner-1');
+    recordPendingRemoteCreation({
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 'sess-create-reject',
+      clientId: 'c-create-reject',
+      title: 'Creation whose remove fails during hydrate',
+      createArgs: { id: 'sess-create-reject', agentKind: 'claude-code', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c-create-reject',
+        content: 'create retry',
+        createdAt: '2026-12-09T00:00:09.000Z',
+      },
+    });
+    removeMock.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] create remove failed'));
+    completePendingRemoteCreation('sess-create-reject');
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveCreationRetryList([creationRetryRecord]);
+    await hydrateCreationRetryPromise;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(storedRecords.filter((r) => r.sessionId === 'sess-create-reject')).toEqual([]);
   });
 });

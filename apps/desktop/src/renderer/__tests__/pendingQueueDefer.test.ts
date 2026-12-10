@@ -2251,4 +2251,174 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('cleans up cross-window persisted remote outbox records on explicit /clear, removeFromQueue, and remote purge after empty hydration', async () => {
+    setDataOwnerGeneration('owner-cross-win');
+    resetDesktopRemoteOutboxForTest();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-outbox-cross-win-'));
+    try {
+      const store = createDesktopRemoteOutboxStore({
+        resolveOwnerScope: () => 'owner-cross-win',
+        resolveFilePath: () => path.join(tmpDir, 'desktop-remote-outbox.json'),
+      });
+      const removeSpy = vi.fn(
+        (params: { sessionId: string; clientId: string; kind?: 'message' | 'creation' }) =>
+          store.remove(params),
+      );
+      const removeSessionSpy = vi.fn((sessionId: string) => store.removeSession(sessionId));
+      const w = globalThis as unknown as {
+        window: { electronAPI: Record<string, unknown> };
+      };
+      w.window.electronAPI.remoteOutbox = {
+        list: vi.fn(() => store.list()),
+        upsert: vi.fn((rec: unknown) => store.upsert(rec)),
+        remove: removeSpy,
+        removeSession: removeSessionSpy,
+      };
+
+      makerChatStore.initGlobalListeners();
+      await hydrateDesktopRemoteOutbox('owner-cross-win');
+
+      const remoteClearSid = 'remote-cross-win-clear';
+      const remoteQueueSid = 'remote-cross-win-queue';
+      const remotePurgeSid = 'remote-cross-win-purge';
+      const localSid = 'local-cross-win';
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remoteClearSid);
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remoteQueueSid);
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remotePurgeSid);
+
+      for (const [idx, [sid, cid]] of [
+        [remoteClearSid, 'c-win-a-clear'],
+        [remoteQueueSid, 'c-win-a-queue'],
+        [remotePurgeSid, 'c-win-a-purge'],
+      ].entries()) {
+        await store.upsert({
+          kind: 'message',
+          id: `message:${sid}:${cid}`,
+          deviceId: 'mac-mini',
+          sessionId: sid,
+          clientId: cid,
+          createdAt: 1000 + idx,
+          updatedAt: 1000 + idx,
+          localSeq: idx + 1,
+          deliveryMode: 'queue',
+          state: 'queued',
+          queued: {
+            clientId: cid,
+            content: `from window A ${idx}`,
+            createdAt: '2026-12-09T00:00:00.000Z',
+          },
+        });
+      }
+      expect(await store.list()).toHaveLength(3);
+
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        const sid = typeof args[0] === 'string' ? args[0] : '';
+        if (channel === 'maker:input:clear-session' || channel === 'maker:input:remove') {
+          return projection(sid);
+        }
+        return undefined;
+      });
+
+      await makerChatStore.clearSession(localSid);
+      makerChatStore.removeFromQueue(localSid, 'local-q-1');
+      makerChatStore.purgeSession(localSid);
+      await flushPromises();
+      expect(removeSpy).not.toHaveBeenCalled();
+      expect(removeSessionSpy).not.toHaveBeenCalled();
+
+      await makerChatStore.clearSession(remoteClearSid);
+      await flushPromises();
+      expect((await store.list()).map((r) => r.sessionId)).toEqual([remoteQueueSid, remotePurgeSid]);
+
+      makerChatStore.removeFromQueue(remoteQueueSid, 'c-win-a-queue');
+      await flushPromises();
+      expect((await store.list()).map((r) => r.sessionId)).toEqual([remotePurgeSid]);
+
+      makerChatStore.purgeSession(remotePurgeSid);
+      await flushPromises();
+      expect(await store.list()).toEqual([]);
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(removeSessionSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      resetDesktopRemoteOutboxForTest();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries failed remote outbox remove on subsequent handleMessageCreatedRaw echo and deletes disk record', async () => {
+    setDataOwnerGeneration('owner-echo-retry');
+    resetDesktopRemoteOutboxForTest();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-outbox-echo-retry-'));
+    try {
+      const store = createDesktopRemoteOutboxStore({
+        resolveOwnerScope: () => 'owner-echo-retry',
+        resolveFilePath: () => path.join(tmpDir, 'desktop-remote-outbox.json'),
+      });
+      let failFirstRemove = true;
+      const removeSpy = vi.fn(
+        async (params: { sessionId: string; clientId: string; kind?: 'message' | 'creation' }) => {
+          if (failFirstRemove) {
+            failFirstRemove = false;
+            throw new Error('[PRECONDITION_FAILED] transient boundary');
+          }
+          return store.remove(params);
+        },
+      );
+      const w = globalThis as unknown as {
+        window: { electronAPI: Record<string, unknown> };
+      };
+      w.window.electronAPI.remoteOutbox = {
+        list: vi.fn(() => store.list()),
+        upsert: vi.fn((rec: unknown) => store.upsert(rec)),
+        remove: removeSpy,
+        removeSession: vi.fn((sessionId: string) => store.removeSession(sessionId)),
+      };
+
+      makerChatStore.initGlobalListeners();
+      await hydrateDesktopRemoteOutbox('owner-echo-retry');
+
+      const remoteSid = 'remote-echo-retry';
+      remoteProjectsStore.pinSessionOrigin('mac-mini', remoteSid);
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await makerChatStore.sendMessage(remoteSid, 'must retry remove', MODEL, EFFORT, PERM, WD);
+      await flushPromises();
+      const persisted = await store.list();
+      expect(persisted).toHaveLength(1);
+      const outboxClientId = persisted[0]!.clientId;
+
+      const echoPayload = {
+        deviceId: 'mac-mini',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId: remoteSid,
+          message: {
+            id: 'srv-retry-1',
+            sessionId: remoteSid,
+            clientId: outboxClientId,
+            role: 'user',
+            content: 'must retry remove',
+            createdAt: '2026-12-09T00:00:05.000Z',
+          },
+        },
+      };
+
+      remotePushHandler?.(echoPayload);
+      await flushPromises();
+      expect(removeSpy).toHaveBeenCalledTimes(1);
+      expect(await store.list()).toHaveLength(1);
+
+      remotePushHandler?.(echoPayload);
+      await flushPromises();
+      expect(removeSpy).toHaveBeenCalledTimes(2);
+      expect(await store.list()).toEqual([]);
+
+      remotePushHandler?.(echoPayload);
+      await flushPromises();
+      expect(removeSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      resetDesktopRemoteOutboxForTest();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
