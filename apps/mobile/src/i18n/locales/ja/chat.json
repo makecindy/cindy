@@ -235,6 +235,8 @@
     "retryIn": "{{seconds}} 秒後に自動で再試行"
   },
   "subscriptionAccountError": {
+    "poolCooling": "このモデルのアカウントはクールダウン中です。終了後に再試行してください。",
+    "poolVerification": "タスクを実行しているコンピューターのモデルプロバイダー設定でアカウントの確認を完了してから、再試行してください。",
     "unreachable": "一時的に Codex アカウントサービスに接続できません。",
     "rechecking": "一時的に Codex アカウントサービスに接続できません。{{resetAt}} に再試行します。",
     "poolModelLimited": "このモデルのサブスクリプション利用枠が上限に達しました。別のモデルに切り替えられます。",

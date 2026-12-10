@@ -1,3 +1,4 @@
+import { orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -75,8 +76,10 @@ import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor
 import { createProject } from './createProject.js';
 import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
+import { createHibernateTaskWorktreeHost } from './hibernateTaskWorktree.js';
 import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
-import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { WorktreeManager } from '../worktree/index.js';
+import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { sessionImportCallbacks } from '../session-import/agentTools.js';
@@ -250,6 +253,8 @@ import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
 import { botLearningTracker } from '../maker-ipc/botLearningTracker.js';
 import { assertSharedGuestMemoryAllowed } from '../maker-host/sharedGuestMemoryGuard.js';
+import { guardSharedTaskDispatch, runAgentDispatchAsOwner } from './sharedTaskDispatchGuard.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getLearnController } from '../learn-host/index.js';
 import { HELP_KNOWLEDGE } from '../maker-ipc/helpKnowledge.generated.js';
 import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
@@ -712,7 +717,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         key: JSON.stringify([activeOwnerScopeKey(), getCurrentDbClientSnapshot()?.clientEpoch, input.key, input.boundary,
           lane?.channel, lane?.botId, lane?.chatId, lane?.inputClientId,
           session?.stablePermissionModeState, session?.stablePlanModeState]),
-        accountScoped: lane ? lane.requesterIsOwner : isActiveInputAccountScoped(sessionId),
+        accountScoped: !isSharedGuestTurnActive(sessionId) && (lane ? lane.requesterIsOwner : isActiveInputAccountScoped(sessionId)),
         current: !isAppSessionBoundaryPending() && !!tryGetDbClient() &&
           !!context.sessionInstanceId && session?.instanceId === context.sessionInstanceId &&
           input.permission?.isCurrent?.() === true,
@@ -926,8 +931,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...opts,
             awaitFullCheckout: true,
           }),
-          resolveFreshSource: resolveFreshSourceBranch,
-          resolveExplicitSource: resolveExplicitSourceRef,
+          ...handoffSourceResolvers,
         },
         discardWorktree: async (sessionId) => {
           await WorktreeManager.removeWorktreeForSession(sessionId);
@@ -1370,6 +1374,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }),
       moveSession: createMoveSession(isSessionInTurn),
       createTaskWorktree: createTaskWorktreeHost(),
+      hibernateTaskWorktree: createHibernateTaskWorktreeHost(),
       groupChat: createGroupChatToolCallbacks({
         getService: () => tryGetBotGroupChatService()?.agentTools,
         withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
@@ -1920,7 +1925,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
       ...(remoteSessionHandoff
         ? {
-            sendToRemoteSession: async ({ deviceId, sessionId, message, dispatcherSessionId, silent }) => {
+            sendToRemoteSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({ deviceId, sessionId, message, dispatcherSessionId, silent }) => {
               const first = await remoteSessionHandoff({ deviceId, sessionId }, {
                 message, sender: () => remoteHandoffSender(dispatcherSessionId),
                 ...(silent === true ? { silent: true } : {}),
@@ -1936,7 +1941,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               await reportGroupTaskResumed(dispatcherSessionId, movedTo ?? { deviceId, sessionId },
                 outcome.targetTitle || normalizeAutoTitle(message), silent);
               return { ...outcome, wakeKind: outcome.wakeKind, ...moved };
-            },
+            }),
           }
         : {}),
       turnNotification: {
@@ -1948,9 +1953,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return svc.setCurrentTurnNotification({ sessionId, mode });
         },
       },
-      sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
+      sendToSharedTask: runAgentDispatchAsOwner(params => params.context.sessionId,
+        createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent })),
       supportsFileHandoff: true,
-      sendToSession: async ({
+      sendToSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({
         filePaths,
         expiresAtMs,
         device,
@@ -2139,7 +2145,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         } finally {
           finishCreation?.();
         }
-      },
+      }),
       botMessaging: {
         sendToUser: async (params) => {
           const svc = tryGetBotDirectMessageService();
@@ -2590,6 +2596,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }) } : {}),
     },
     orca: {
+      captureRosterReceipt: id => orcaTeamRosterNotes.captureReceipt(id),
       getWorkerBatchStore: deps.getWorkerBatchStore,
       requiresActiveBatchTurn: () => captureTaskActionGuard() !== undefined,
       authorizeCall: authorizeTaskToolCall,

@@ -11,7 +11,7 @@ import {
   API, AGENT_NET_VERSION, MAX_FRAME_BYTES, MAX_MEDIA_OBJECT_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, MAX_GRANT_LIFETIME_MS, MEDIA_NETWORK_QUOTA_BYTES, ID_PATTERN, KEY_PATTERN, notificationKeyPayload, decodeDatagrams, encodeDatagrams,
   type Delegation, type DeviceCertificate, type DeviceView, type JoinRequest, type PushRegistration, type DeviceMetadata,
   sharingOriginsPayload, sharingOriginsPolicyValid, type SharingOrigins, MAX_CONTROL_BYTES,
-  guestRequestPath, delegationPrincipalMatches, delegationEndpointCertificate, isAgentNetStunHost,
+  guestRequestPath, delegationPrincipalMatches, delegationEndpointCertificate, isAgentNetStunHost, PROVIDER_SHARE_MEMBERSHIPS_FEATURE,
 } from '@cindy/agent-net-protocol';
 import { sha256, verifySignature, verifyCertificate, verifyDelegation, verifyJoinRequest, verifyRequestProof, verifyRequestDigestProof, verifyTenantJoinRequest } from './identity.js';
 import { Store, type DeviceRecord, type NetworkRecord, type RelayStore } from './store.js';
@@ -70,6 +70,7 @@ export interface RelayOptions {
   cluster?: RelayClusterOptions;
   mediaDir?: string;
   mediaStorage?: RelayMediaStorage;
+  preferMediaAccelerate?: (req: IncomingMessage) => boolean;
   trustedProxies?: readonly string[];
 }
 export interface RelayHandle {
@@ -588,7 +589,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       }
     },
     rootPublicKey: networkId => network(networkId).rootPublicKey,
-    synchronize: (req, networkId) => synchronize(req, [networkId]),
+    synchronize: (req, networkIds) => synchronize(req, networkIds),
     grants: networkId => { const n = network(networkId); return Object.values(n.grants).filter(g => g.revokedAt === null && usableDelegation(n, g.delegation)).map(g => g.delegation); },
     memberCertificate: (networkId, deviceId) => { const member = own(network(networkId).devices, deviceId);
       return member?.revokedAt === null && verifyCertificate(network(networkId).rootPublicKey, member.certificate, now()) ? member.certificate : undefined; },
@@ -640,7 +641,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     }
     if (url.pathname === API + '/info' && method === 'GET') return writeJson(res, 200, {
       protocolVersion: AGENT_NET_VERSION, mode, udpPort: advertisedUdpPort,
-      ...(options.stunHost !== undefined && advertisedUdpPort !== null ? { stunHost: options.stunHost } : {}), features: ['encrypted-datagrams-v2', 'owner-pairing-v2', 'directory-v2', 'delegation-v2', 'scoped-device-link-v2', 'media-v2', ...(storage.direct ? ['media-direct-v1'] : []), 'notification-keys-v2', ...(privateSharing ? ['private-sharing-v1'] : []), ...(options.sharing ? ['sharing-authority-v2', 'linked-provider-shares-v1'] : []), ...(options.notify ? ['notify-v2'] : []),
+      ...(options.stunHost !== undefined && advertisedUdpPort !== null ? { stunHost: options.stunHost } : {}), features: ['encrypted-datagrams-v2', 'owner-pairing-v2', 'directory-v2', 'delegation-v2', 'scoped-device-link-v2', 'media-v2', ...(storage.direct ? ['media-direct-v1'] : []), 'notification-keys-v2', ...(privateSharing ? ['private-sharing-v1'] : []), ...(options.sharing ? ['sharing-authority-v2', 'linked-provider-shares-v1'] : []), ...(options.sharing?.authenticateAccount ? [PROVIDER_SHARE_MEMBERSHIPS_FEATURE] : []), ...(options.notify ? ['notify-v2'] : []),
         ...(mode === 'self-hosted' && store.primaryNetworkId() !== undefined ? ['tenants-v1'] : []),
         ...(advertisedUdpPort !== null ? [UDP_RELAY_FEATURE, UDP_RELAY_PROBE_FEATURE] : [])],
     });
@@ -1045,8 +1046,15 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         if (uploads.length >= 1024 || uploads.reduce((s, u) => s + u.size, 0) + size > MEDIA_NETWORK_QUOTA_BYTES) return fail(429, 'MEDIA_QUOTA');
         current.media[id] = { owner: principal.deviceId, recipient, size, received: 0, expiresAt: now() + 24 * 60 * 60 * 1000 };
       });
-      return writeJson(res, 201, { id, chunkBytes: body.chunkFormat === 'binary-v1' ? MAX_MEDIA_BINARY_CHUNK_BYTES : 32_768,
-        ...(body.transfer === MEDIA_TRANSFER_DIRECT && storage.direct ? { transfer: MEDIA_TRANSFER_DIRECT } : {}) });
+      const direct = body.transfer === MEDIA_TRANSFER_DIRECT && storage.direct;
+      return writeJson(res, 201, {
+        id,
+        chunkBytes: body.chunkFormat === 'binary-v1' ? MAX_MEDIA_BINARY_CHUNK_BYTES : 32_768,
+        ...(direct ? {
+          transfer: MEDIA_TRANSFER_DIRECT,
+          ...(storage.direct?.appendAccelerate && shouldPreferMediaAccelerate(req) ? { preferAccelerate: true } : {}),
+        } : {}),
+      });
     }
     const media = url.pathname.match(/^\/api\/agent-net\/media\/([A-Za-z0-9-]+)(?:\/(upload|commit))?$/);
     if (media) {
@@ -1074,14 +1082,33 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_MEDIA_BINARY_CHUNK_BYTES
             || typeof md5 !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(md5)) return fail(400, 'MEDIA_CHUNK_INVALID');
           if (!Number.isSafeInteger(offset) || offset !== stored || stored + size > item.size) return fail(409, 'MEDIA_OFFSET_MISMATCH');
-          return writeJson(res, 200, { request: boundedGrant(await storage.direct.append(media[1], offset, size, md5)) });
+          const request = boundedGrant(await storage.direct.append(media[1], offset, size, md5));
+          const accelerate = await optionalBoundedGrant(storage.direct.appendAccelerate
+            ? () => storage.direct!.appendAccelerate!(media[1], offset, size, md5) : undefined);
+          return writeJson(res, 200, {
+            request,
+            ...(accelerate ? {
+              accelerate,
+              ...(shouldPreferMediaAccelerate(req) ? { preferAccelerate: true } : {}),
+            } : {}),
+          });
         }
         if (method === 'GET') {
           if (item.received !== item.size) return fail(409, 'MEDIA_INCOMPLETE');
           if (storage.direct && req.headers[MEDIA_TRANSFER_HEADER] === MEDIA_TRANSFER_DIRECT) {
             const request = boundedGrant(await storage.direct.read(media[1]));
+            const accelerate = await optionalBoundedGrant(storage.direct.readAccelerate
+              ? () => storage.direct!.readAccelerate!(media[1]) : undefined);
             res.setHeader(MEDIA_TRANSFER_HEADER, MEDIA_TRANSFER_DIRECT);
-            return writeJson(res, 200, { transfer: MEDIA_TRANSFER_DIRECT, size: item.size, request });
+            return writeJson(res, 200, {
+              transfer: MEDIA_TRANSFER_DIRECT,
+              size: item.size,
+              request,
+              ...(accelerate ? {
+                accelerate,
+                ...(shouldPreferMediaAccelerate(req) ? { preferAccelerate: true } : {}),
+              } : {}),
+            });
           }
           let start = 0, end = item.size - 1;
           const range = req.headers.range;
@@ -1134,6 +1161,25 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   function boundedGrant(request: DirectMediaRequest): DirectMediaRequest {
     if (!(request.expiresAt <= now() + DIRECT_GRANT_MAX_MS)) throw new RelayMediaStorageUnavailableError('DIRECT_GRANT_TOO_LONG');
     return request;
+  }
+  async function optionalBoundedGrant(
+    load?: () => Promise<DirectMediaRequest | undefined>,
+  ): Promise<DirectMediaRequest | undefined> {
+    if (!load) return undefined;
+    try {
+      const candidate = await load();
+      return candidate && candidate.expiresAt <= now() + DIRECT_GRANT_MAX_MS ? candidate : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  function shouldPreferMediaAccelerate(req: IncomingMessage): boolean {
+    if (!options.preferMediaAccelerate) return false;
+    try {
+      return options.preferMediaAccelerate(req) === true;
+    } catch {
+      return false;
+    }
   }
   let stateWarnedAt = -Infinity, storageWarnedAt = -Infinity;
   function storageUnavailable(): void {

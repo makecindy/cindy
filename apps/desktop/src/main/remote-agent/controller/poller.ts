@@ -10,7 +10,7 @@ import {
 } from '@cindy/device-link';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
-export type RemoteAgentInvoke = (args: unknown[], options?: { beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
+export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
 
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
 export const REMOTE_AGENT_CONGESTED_GIVE_UP_MS = 5 * 60_000;
@@ -38,6 +38,12 @@ export interface PolledRun {
   walkApproval?(): RemoteAgentWalkApproval | undefined;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
+}
+
+interface RemoteReadSleepGate {
+  now(): number;
+  hold(): boolean;
+  subscribeAwake(listener: () => void): () => void;
 }
 
 interface Entry {
@@ -114,6 +120,7 @@ export class RemoteAgentPoller {
   private pollBytes = REMOTE_AGENT_POLL_MAX_BYTES;
   private readonly inflightCoverage = new Set<ReadonlySet<string>>();
   private unsubscribeRecovery: (() => void) | null = null;
+  private unsubscribeAwake: (() => void) | null = null;
 
   constructor(
     readonly invoke: RemoteAgentInvoke,
@@ -124,6 +131,7 @@ export class RemoteAgentPoller {
     private readonly onPeerRecovered?: (listener: () => void) => () => void,
     private readonly onPollSucceeded?: () => void,
     private readonly onAuthoritativeShareRevoked?: () => void,
+    private readonly sleepGate?: RemoteReadSleepGate,
   ) {}
 
   register(run: PolledRun): void {
@@ -132,6 +140,9 @@ export class RemoteAgentPoller {
     this.entries.set(run.runId, { run, cursor: 0 });
     if (wasEmpty && this.onPeerRecovered && !this.unsubscribeRecovery) {
       this.unsubscribeRecovery = this.onPeerRecovered(() => this.wake());
+    }
+    if (wasEmpty && this.sleepGate) {
+      this.unsubscribeAwake = this.sleepGate.subscribeAwake(() => this.wake());
     }
     this.needFresh = true;
     this.ensure();
@@ -151,6 +162,8 @@ export class RemoteAgentPoller {
     this.attempt = 0;
     this.unsubscribeRecovery?.();
     this.unsubscribeRecovery = null;
+    this.unsubscribeAwake?.();
+    this.unsubscribeAwake = null;
   }
 
   wake(): void {
@@ -369,7 +382,7 @@ export class RemoteAgentPoller {
       this.ensureAfterReturn();
       return;
     }
-    const now = this.now();
+    const now = this.sleepGate?.now() ?? this.now();
     this.congestedSince ??= now;
     if (!shareRefused && this.isPeerDelivering?.() === true) {
       this.unreachableSince = now;
@@ -377,8 +390,9 @@ export class RemoteAgentPoller {
       this.unreachableSince ??= now;
     }
     if (
-      now - this.unreachableSince > REMOTE_AGENT_READ_GIVE_UP_MS
-      || now - this.congestedSince > REMOTE_AGENT_CONGESTED_GIVE_UP_MS
+      (now - this.unreachableSince > REMOTE_AGENT_READ_GIVE_UP_MS
+        || now - this.congestedSince > REMOTE_AGENT_CONGESTED_GIVE_UP_MS)
+      && (shareRefused || !this.sleepGate?.hold())
     ) {
       const unreachableMs = now - this.unreachableSince;
       const congestedMs = now - this.congestedSince;

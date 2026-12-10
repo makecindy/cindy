@@ -431,6 +431,80 @@ describe('composerDraftSyncBridge', () => {
     expect(clearedSpy).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, localKey: remoteNewMakerDraftKey('mac-mini') },
+    { sessionKey: 'remote-sess-1', localKey: 'remote-sess-1' },
+  ])('refreshes an open clean draft on reconnect and stops after closing ($sessionKey)', async ({ sessionKey, localKey }) => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const oldDraft = { sessionKey, text: 'old draft', attachments: [], revision: 1, updatedAt: 1000 };
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: oldDraft, revision: 1 });
+    await bridge.syncRemoteDraft('mac-mini', sessionKey);
+    expect(activeText.get(localKey)).toEqual(plainTextToComposerDocument('old draft'));
+
+    remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+    const stopWatching = bridge.watchRemoteDraft('mac-mini', sessionKey);
+    await bridge.pushText(localKey, plainTextToComposerDocument('old draft'));
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+    remoteInvoke.mockClear();
+    const newDraft = { ...oldDraft, text: 'edited on host', revision: 2, updatedAt: 2000 };
+    remoteInvoke.mockResolvedValue({ sessionKey, draft: newDraft, revision: 2 });
+    bridge.markRemoteDeviceReconnected('other-device');
+    bridge.observeRemoteDevicePresence({ deviceId: 'mac-mini', online: false });
+    bridge.observeRemoteDevicePresence({ deviceId: 'mac-mini', online: true });
+    await bridge.markRemoteDeviceReconnected('mac-mini');
+    expect(activeText.get(localKey)).toEqual(plainTextToComposerDocument('edited on host'));
+    expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+    remoteInvoke.mockClear();
+    bridge.observeRemoteDevicePresence({ deviceId: 'mac-mini', online: true });
+    await Promise.resolve();
+    expect(remoteInvoke).not.toHaveBeenCalled();
+
+    stopWatching();
+    await bridge.markRemoteDeviceReconnected('mac-mini');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
+  it.each(['failed', 'superseded'] as const)('keeps a reconnect refresh queued after an earlier read is %s', async (readResult) => {
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const localKey = remoteNewMakerDraftKey(deviceId);
+    const oldDraft = { sessionKey, text: 'old draft', attachments: [], revision: 1, updatedAt: 1000 };
+    const supersededDraft = { ...oldDraft, text: 'stale connection', revision: 2 };
+    const newDraft = { ...oldDraft, text: 'latest on host', revision: 3 };
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: oldDraft, revision: 1 });
+    const bridge = createBridge();
+    const stopWatching = bridge.watchRemoteDraft(deviceId, sessionKey);
+    await vi.waitFor(() => expect(activeText.get(localKey)).toEqual(plainTextToComposerDocument('old draft')));
+
+    let finishRead!: () => void;
+    remoteInvoke.mockClear();
+    remoteInvoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finishRead = readResult === 'failed'
+        ? () => reject(new Error('[NOT_CONNECTED] previous connection closed'))
+        : () => resolve({ sessionKey, draft: supersededDraft, revision: 2 });
+    }));
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: newDraft, revision: 3 });
+    const firstReconnect = bridge.markRemoteDeviceReconnected(deviceId);
+    await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(1));
+    const nextReconnect = bridge.markRemoteDeviceReconnected(deviceId);
+    finishRead();
+    await Promise.all([firstReconnect, nextReconnect]);
+    expect(activeText.get(localKey)).toEqual(plainTextToComposerDocument('latest on host'));
+    expect(appliedCalls.map(({ update }) => update.text)).toEqual([
+      plainTextToComposerDocument('old draft'),
+      plainTextToComposerDocument('latest on host'),
+    ]);
+    expect(remoteInvoke.mock.calls).toEqual([
+      [deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]],
+      [deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]],
+    ]);
+    stopWatching();
+  });
+
   it('queues offline remote clear and flushes it when the remote device reconnects', async () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, ownerPrefix);
@@ -1245,6 +1319,7 @@ describe('composerDraftSyncBridge', () => {
 
     const unsyncedDoc = plainTextToComposerDocument('typed before debounce');
     activeText.set(key, unsyncedDoc);
+    pendingLocalTimerKeys.add(key);
     activeAttachments.set(key, [
       {
         id: 'att-last',
@@ -1273,6 +1348,42 @@ describe('composerDraftSyncBridge', () => {
 
     expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe('typed before debounce');
     expect(activeAttachments.get(key)).toEqual([]);
+  });
+
+  it('ignores the text and attachments from a read overtaken by removal of the last image', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const imageOnlyDraft = {
+      sessionKey,
+      text: '',
+      revision: 1,
+      updatedAt: 1000,
+      attachments: [{
+        id: 'last-image',
+        name: 'last.png',
+        mimeType: 'image/png',
+        size: 128,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: `cindy-media://blobs/${'9'.repeat(64)}.png`,
+        addedAt: 1000,
+      }],
+    };
+    const bridge = createBridge();
+    let finishRead!: (result: unknown) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+    const read = bridge.syncRemoteDraft(deviceId, sessionKey);
+    remotePushCb?.({
+      deviceId,
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: { sessionKey, op: 'removeAttachment', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000 },
+    });
+    expect(appliedCalls).toHaveLength(1);
+
+    finishRead({ sessionKey, draft: imageOnlyDraft, revision: 1 });
+    await read;
+
+    expect(appliedCalls).toHaveLength(1);
   });
 
   it('preserves unsynced local text when an empty setText push arrives with draft=null', async () => {
@@ -1508,6 +1619,413 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(key)).toEqual(secondMentionDoc);
   });
 
+  it('skips redundant remote pushText when text is already synced or hydrated empty', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: null, revision: 0 };
+      }
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string; richDoc?: Record<string, unknown> | null };
+        return {
+          applied: true,
+          revision: 1,
+          draft: {
+            sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+            text: mut.text ?? '',
+            ...(mut.richDoc ? { richDoc: mut.richDoc, richDocText: mut.text ?? '' } : {}),
+            attachments: [],
+            revision: 1,
+            updatedAt: 1000,
+          },
+        };
+      }
+      return { applied: true, draft: null, revision: 1 };
+    });
+
+    await bridge.syncRemoteDraft('mac-mini', COMPOSER_DRAFT_NEW_SESSION_KEY);
+    remoteInvoke.mockClear();
+
+    await bridge.pushText(key, null);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+
+    const helloDoc = plainTextToComposerDocument('hello remote');
+    activeText.set(key, helloDoc);
+    await bridge.pushText(key, helloDoc);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.pushText(key, helloDoc);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+    const editedDoc = plainTextToComposerDocument('edited offline');
+    activeText.set(key, editedDoc);
+    await bridge.pushText(key, editedDoc);
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+    activeText.set(key, helloDoc);
+    await bridge.pushText(key, helloDoc);
+    expect(remoteInvoke).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['save', 'reopen'] as const)('keeps queued text when an attachment reply precedes a competing write (%s)', async (entryPoint) => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const key = remoteNewMakerDraftKey(deviceId);
+    const original = { sessionKey, text: 'original', attachments: [], revision: 1, updatedAt: 1000 };
+    const firstText = plainTextToComposerDocument('first edit');
+    const queuedText = plainTextToComposerDocument(original.text);
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, revision: 1, draft: original });
+    await bridge.syncRemoteDraft(deviceId, sessionKey);
+    activeText.set(key, firstText);
+    if (entryPoint === 'reopen') {
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await bridge.pushText(key, firstText);
+    }
+    remoteInvoke.mockClear();
+    let finishWrite!: (value: unknown) => void;
+    remoteInvoke.mockReturnValueOnce(new Promise((resolve) => { finishWrite = resolve; }));
+    const write = entryPoint === 'save' ? bridge.pushText(key, firstText) : bridge.syncRemoteDraft(deviceId, sessionKey);
+    activeText.set(key, queuedText);
+    await bridge.pushText(key, queuedText);
+
+    const file = {
+      id: 'image', name: 'image.png', category: 'image' as const, mimeType: 'image/png',
+      size: 128, ext: '.png', path: '/tmp/image.png',
+    };
+    const attachment = { ...file, mediaUrl: `cindy-media://blobs/${'9'.repeat(64)}.png`, addedAt: 2000 };
+    const attached = { ...original, revision: 2, attachments: [attachment] };
+    remoteInvoke.mockResolvedValueOnce({ applied: true, revision: 2, draft: attached, attachment });
+    await bridge.syncAttachmentDiff(key, [file]);
+    await vi.waitFor(() => expect(taggedCalls).toHaveLength(1));
+    const first = { ...attached, text: 'first edit', revision: 3 };
+    const final = { ...attached, revision: 4 };
+    remoteInvoke.mockImplementation(async (_deviceId, channel) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL
+      ? { applied: true, draft: final, revision: 4 }
+      : { sessionKey, draft: final, revision: 4 });
+    finishWrite({ applied: true, draft: first, revision: 3 });
+    await write;
+
+    expect(remoteInvoke.mock.calls.filter(([, channel, args]) =>
+      channel === COMPOSER_DRAFT_MUTATE_CHANNEL && (args[0] as { op: string }).op === 'setText',
+    )).toEqual([
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: first.text, baseRevision: 1 })]],
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: original.text, baseRevision: 3 })]],
+    ]);
+    expect(activeText.get(key)).toEqual(queuedText);
+  });
+
+  it.each([
+    { entryPoint: 'save', applied: true, op: 'setText' },
+    { entryPoint: 'save', applied: false, op: 'setText' },
+    { entryPoint: 'reopen', applied: true, op: 'setText' },
+    { entryPoint: 'reopen', applied: false, op: 'setText' },
+    { entryPoint: 'save', applied: true, op: 'addAttachment' },
+    { entryPoint: 'reopen', applied: false, op: 'removeAttachment' },
+  ])(
+    'preserves local edits when a newer $op snapshot precedes an older response ($entryPoint, applied: $applied)',
+    async ({ entryPoint, applied, op }) => {
+      const key = remoteNewMakerDraftKey('mac-mini');
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+      const localDoc = plainTextToComposerDocument('local edit');
+      const remoteDraft = {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: 'edit from another device',
+        attachments: [],
+        revision: 2,
+        updatedAt: 2000,
+      };
+      let acknowledgeFirst!: (value: unknown) => void;
+      const firstResponse = new Promise((resolve) => { acknowledgeFirst = resolve; });
+      if (entryPoint === 'reopen') {
+        remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+        activeText.set(key, localDoc);
+        await bridge.pushText(key, localDoc);
+      }
+      remoteInvoke.mockReturnValueOnce(firstResponse);
+      remoteInvoke.mockResolvedValueOnce({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        revision: 2,
+        draft: remoteDraft,
+      });
+      activeText.set(key, localDoc);
+      const firstWrite = entryPoint === 'save'
+        ? bridge.pushText(key, localDoc)
+        : bridge.syncRemoteDraft('mac-mini', COMPOSER_DRAFT_NEW_SESSION_KEY);
+
+      remotePushCb?.({
+        deviceId: 'mac-mini',
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: {
+          op,
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          draft: remoteDraft,
+          revision: 2,
+          updatedAt: 2000,
+        },
+      });
+      acknowledgeFirst({
+        applied,
+        draft: { ...remoteDraft, text: 'local edit', revision: 1, updatedAt: 1000 },
+        revision: 1,
+      });
+      await firstWrite;
+      expect(activeText.get(key)).toEqual(localDoc);
+
+      remoteInvoke.mockReset();
+      remoteInvoke.mockResolvedValue({ applied: true, draft: null, revision: 3 });
+      await bridge.pushText(key, localDoc);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(
+        'mac-mini',
+        COMPOSER_DRAFT_MUTATE_CHANNEL,
+        [expect.objectContaining({ op: 'setText', text: 'local edit', baseRevision: 2 })],
+      );
+      await bridge.pushText(key, localDoc);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { op: 'addAttachment', applied: true, matching: false },
+    { op: 'addAttachment', applied: false, matching: false },
+    { op: 'removeAttachment', applied: true, matching: false },
+    { op: 'removeAttachment', applied: false, matching: false },
+    { op: 'addAttachment', applied: true, matching: true },
+    { op: 'removeAttachment', applied: true, matching: true },
+  ])('reconciles a newer $op reply (applied: $applied, matching text: $matching)', async ({ op, applied, matching }) => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const key = remoteNewMakerDraftKey(deviceId);
+    const text = plainTextToComposerDocument('local edit');
+    const file = {
+      id: 'image', name: 'image.png', category: 'image' as const, mimeType: 'image/png',
+      size: 128, ext: '.png', path: '/tmp/image.png',
+    };
+    const attachment = { ...file, mediaUrl: `cindy-media://blobs/${'9'.repeat(64)}.png`, addedAt: 2000 };
+    const oldDraft = {
+      sessionKey, text: 'old host text', attachments: op === 'removeAttachment' ? [attachment] : [],
+      revision: 1, updatedAt: 1000,
+    };
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, revision: 1, draft: oldDraft });
+    await bridge.syncRemoteDraft(deviceId, sessionKey);
+
+    activeText.set(key, text);
+    let finishWrite!: (result: unknown) => void;
+    remoteInvoke.mockReturnValueOnce(new Promise((resolve) => { finishWrite = resolve; }));
+    const write = bridge.pushText(key, text);
+    const attachmentDraft = {
+      ...oldDraft,
+      text: matching ? 'local edit' : 'new host text',
+      attachments: op === 'addAttachment' ? [attachment] : [],
+      revision: 4,
+      updatedAt: 4000,
+    };
+    remoteInvoke.mockResolvedValueOnce({
+      applied: true, revision: 4, attachment, draft: attachmentDraft,
+    });
+    await bridge.syncAttachmentDiff(key, op === 'addAttachment' ? [file] : []);
+    if (op === 'addAttachment') {
+      await vi.waitFor(() => expect(taggedCalls).toHaveLength(1));
+    } else {
+      await vi.waitFor(() =>
+        expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot.revision).toBe(4),
+      );
+    }
+
+    finishWrite({
+      applied, revision: 2,
+      draft: { ...oldDraft, text: applied ? 'local edit' : oldDraft.text, revision: 2, updatedAt: 2000 },
+    });
+    await write;
+    expect(activeText.get(key)).toEqual(text);
+    const saved = readPersistedRemoteComposerDrafts(currentOwnerPrefix())[0]?.snapshot;
+    expect(saved?.text).toEqual(text);
+
+    remoteInvoke.mockReset();
+    if (matching) {
+      expect(saved?.dirtyText).toBeUndefined();
+      const draft = { ...attachmentDraft, text: 'host edit after attachment', revision: 5, updatedAt: 5000 };
+      remotePushCb?.({
+        deviceId, channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { op: 'setText', sessionKey, draft, revision: 5, updatedAt: 5000 },
+      });
+      expect(activeText.get(key)).toEqual(plainTextToComposerDocument(draft.text));
+      remoteInvoke.mockResolvedValue({ sessionKey, draft, revision: 5 });
+      await bridge.syncRemoteDraft(deviceId, sessionKey);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+      return;
+    }
+
+    expect(saved?.dirtyText).toBe(true);
+    remoteInvoke.mockResolvedValue({
+      applied: true, revision: 5,
+      draft: { ...oldDraft, text: 'local edit', revision: 5, updatedAt: 5000 },
+    });
+    await bridge.pushText(key, text);
+    await bridge.pushText(key, text);
+    expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(
+      deviceId,
+      COMPOSER_DRAFT_MUTATE_CHANNEL,
+      [expect.objectContaining({ op: 'setText', text: 'local edit', baseRevision: 4 })],
+    );
+  });
+
+  it.each([
+    { entryPoint: 'save', op: 'addAttachment' },
+    { entryPoint: 'save', op: 'removeAttachment' },
+    { entryPoint: 'reopen', op: 'addAttachment' },
+    { entryPoint: 'reopen', op: 'removeAttachment' },
+  ])('settles text confirmed before a newer attachment snapshot ($entryPoint, $op)', async ({ entryPoint, op }) => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const key = remoteNewMakerDraftKey(deviceId);
+    const localDoc = plainTextToComposerDocument('local edit');
+    const savedDraft = { sessionKey, text: 'local edit', attachments: [], revision: 1, updatedAt: 1000 };
+    const addedFile = {
+      id: 'attachment-1', name: 'note.txt', size: 6, ext: '.txt', category: 'text', mimeType: 'text/plain',
+      stagedPath: '/tmp/note.txt', addedAt: 2000,
+    };
+    const attachmentSnapshot = {
+      ...savedDraft,
+      attachments: op === 'addAttachment' ? [addedFile] : [],
+      revision: 2,
+      updatedAt: 2000,
+    };
+    const sendPush = (kind: string, draft: typeof attachmentSnapshot) => {
+      remotePushCb?.({
+        deviceId,
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: { op: kind, sessionKey, draft, revision: draft.revision, updatedAt: draft.updatedAt },
+      });
+    };
+
+    activeText.set(key, localDoc);
+    if (entryPoint === 'reopen') {
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await bridge.pushText(key, localDoc);
+    }
+    let acknowledge!: (value: unknown) => void;
+    remoteInvoke.mockReturnValueOnce(new Promise((resolve) => { acknowledge = resolve; }));
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: attachmentSnapshot, revision: 2 });
+    const write = entryPoint === 'save'
+      ? bridge.pushText(key, localDoc)
+      : bridge.syncRemoteDraft(deviceId, sessionKey);
+
+    sendPush(op, attachmentSnapshot);
+    acknowledge({ applied: true, draft: savedDraft, revision: 1 });
+    await write;
+
+    const hostEdit = { ...savedDraft, text: 'new host text', revision: 3, updatedAt: 3000 };
+    sendPush('setText', hostEdit);
+    expect(activeText.get(key)).toEqual(plainTextToComposerDocument('new host text'));
+
+    remoteInvoke.mockReset();
+    remoteInvoke.mockResolvedValue({ sessionKey, draft: hostEdit, revision: 3 });
+    await bridge.syncRemoteDraft(deviceId, sessionKey);
+    expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+  });
+
+  it.each(['direct', 'after a lost reply'] as const)(
+    'sends retyped text after the host confirms an already empty draft (%s)',
+    async (path) => {
+      const deviceId = 'mac-mini';
+      const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+      const key = remoteNewMakerDraftKey(deviceId);
+      const doc = plainTextToComposerDocument('same text');
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+      activeText.set(key, doc);
+      remoteInvoke.mockResolvedValueOnce({ applied: true, draft: null, revision: 1 });
+      await bridge.pushText(key, doc);
+
+      activeText.set(key, null);
+      if (path === 'after a lost reply') {
+        remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] clear response lost'));
+        await bridge.pushClear(key);
+      }
+      remoteInvoke.mockResolvedValueOnce({ applied: false, draft: null, revision: 2, clearedAt: 2000 });
+      if (path === 'direct') {
+        await bridge.pushClear(key);
+      } else {
+        remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] reconnect read interrupted'));
+        await bridge.syncRemoteDraft(deviceId, sessionKey);
+      }
+
+      remoteInvoke.mockReset();
+      remoteInvoke.mockResolvedValue({ applied: true, draft: null, revision: 3 });
+      activeText.set(key, doc);
+      await bridge.pushText(key, doc);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(
+        deviceId,
+        COMPOSER_DRAFT_MUTATE_CHANNEL,
+        [expect.objectContaining({ op: 'setText', text: 'same text', baseRevision: 2 })],
+      );
+      await bridge.pushText(key, doc);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('retries an offline edit against the clear revision returned by a rejected write', async () => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const key = remoteNewMakerDraftKey(deviceId);
+    const oldDraft = { sessionKey, text: 'old text', attachments: [], revision: 1, updatedAt: 1000 };
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: oldDraft, revision: 1 });
+    await bridge.syncRemoteDraft(deviceId, sessionKey);
+
+    const localEdit = plainTextToComposerDocument('offline edit');
+    activeText.set(key, localEdit);
+    remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+    await bridge.pushText(key, localEdit);
+
+    const savedDraft = { ...oldDraft, text: 'offline edit', revision: 3, updatedAt: 3000 };
+    const baseRevisions: Array<number | undefined> = [];
+    let hostDraft: typeof savedDraft | null = null;
+    remoteInvoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey, draft: hostDraft, revision: hostDraft?.revision ?? 2 };
+      }
+      const { baseRevision } = args[0] as { baseRevision?: number };
+      baseRevisions.push(baseRevision);
+      if (baseRevision !== 2) return { applied: false, draft: null, revision: 2, clearedAt: 2000 };
+      hostDraft = savedDraft;
+      return { applied: true, draft: savedDraft, revision: 3 };
+    });
+
+    bridge.markRemoteDeviceReconnected(deviceId);
+    await vi.waitFor(() => expect(remoteInvoke).toHaveBeenLastCalledWith(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]));
+    expect(baseRevisions).toEqual([1, 2]);
+    expect(hostDraft).toEqual(savedDraft);
+    expect(activeText.get(key)).toEqual(localEdit);
+  });
+
+  it('clears dirty remote state when empty pushText receives applied=false with draft=null', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    remoteInvoke.mockResolvedValue({ applied: false, draft: null, revision: 0 });
+    await bridge.pushText(key, null);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.pushText(key, null);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+  });
+
   it('replays a reconnect backlog to a legacy peer serially and stops after its first CHANNEL_NOT_ALLOWED', async () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
@@ -1667,6 +2185,180 @@ describe('composerDraftSyncBridge', () => {
     expect(remoteInvoke).toHaveBeenCalledTimes(2);
     expect(remoteInvoke).toHaveBeenLastCalledWith(deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [
       expect.objectContaining({ op: 'setText', text: 'keep syncing' }),
+    ]);
+  });
+
+  it('does not re-upload synced clipboard or unburned annotated images when host metadata matches', async () => {
+    const initialBlob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const burnedBlob = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const sessionKey = 'session-clipboard-image';
+    const clipboardImage: AttachedFile = {
+      id: 'clip-1',
+      name: 'paste.png',
+      path: 'clipboard://paste-1.png',
+      ext: '.png',
+      size: 128,
+      category: 'image',
+      mimeType: 'image/png',
+      url: initialBlob,
+    };
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: 1 };
+      const revision = localMutate.mock.calls.length;
+      return {
+        applied: true,
+        revision,
+        attachment: {
+          id: mutation.attachment.id,
+          name: mutation.attachment.name,
+          mimeType: mutation.attachment.mimeType,
+          size: mutation.attachment.size,
+          ext: mutation.attachment.ext,
+          category: mutation.attachment.category,
+          mediaUrl: mutation.attachment.mediaUrl,
+          addedAt: 1000 + revision,
+        },
+        draft: {
+          sessionKey,
+          text: '',
+          attachments: [
+            {
+              id: mutation.attachment.id,
+              name: mutation.attachment.name,
+              mimeType: mutation.attachment.mimeType,
+              size: mutation.attachment.size,
+              ext: mutation.attachment.ext,
+              category: mutation.attachment.category,
+              mediaUrl: mutation.attachment.mediaUrl,
+              addedAt: 1000 + revision,
+            },
+          ],
+          revision,
+          updatedAt: 1000 + revision,
+        },
+      };
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    await bridge.syncAttachmentDiff(sessionKey, [clipboardImage]);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+
+    const syncedEvent: ComposerDraftChangedEvent = {
+      sessionKey,
+      op: 'addAttachment',
+      revision: 1,
+      updatedAt: 1001,
+      draft: {
+        sessionKey,
+        text: '',
+        attachments: [
+          {
+            id: clipboardImage.id,
+            name: clipboardImage.name,
+            mimeType: clipboardImage.mimeType,
+            size: clipboardImage.size,
+            ext: clipboardImage.ext,
+            category: 'image',
+            mediaUrl: initialBlob,
+            addedAt: 1001,
+          },
+        ],
+        revision: 1,
+        updatedAt: 1001,
+      },
+    };
+    localPushCb?.(syncedEvent, { dataOwnerId: ownerId, ownerGeneration: 1 });
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] }],
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        url: burnedBlob,
+        annotated: true,
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(2);
+    expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        op: 'addAttachment',
+        sessionKey,
+        attachment: expect.objectContaining({ id: clipboardImage.id, mediaUrl: burnedBlob }),
+      }),
+    );
+  });
+
+  it('includes cindy-media stagedPath in remote attachment signatures so updated remote blob paths still upload', async () => {
+    const firstPath = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const secondPath = `cindy-media://blobs/${'2'.repeat(64)}.png`;
+    const remoteKey = remoteNewMakerDraftKey('mac-mini');
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: 1 };
+      const revision = remoteInvoke.mock.calls.length;
+      return {
+        applied: true,
+        revision,
+        attachment: {
+          id: mutation.attachment.id,
+          name: mutation.attachment.name,
+          mimeType: mutation.attachment.mimeType,
+          size: mutation.attachment.size,
+          ext: mutation.attachment.ext,
+          category: mutation.attachment.category,
+          mediaUrl: `cindy-media://blobs/${String(revision).repeat(64)}.png`,
+          addedAt: 1000 + revision,
+        },
+        draft: null,
+      };
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    const baseAttachment: AttachedFile = {
+      id: 'remote-blob-1',
+      name: 'shot.png',
+      path: firstPath,
+      ext: '.png',
+      size: 128,
+      category: 'image',
+      mimeType: 'image/png',
+    };
+
+    await bridge.syncAttachmentDiff(remoteKey, [baseAttachment]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(remoteKey, [
+      {
+        ...baseAttachment,
+        annotationStrokes: [{ points: [{ x: 0.2, y: 0.2 }, { x: 0.5, y: 0.5 }] }],
+      },
+    ]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(remoteKey, [
+      {
+        ...baseAttachment,
+        path: secondPath,
+      },
+    ]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({
+        op: 'addAttachment',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        attachment: expect.objectContaining({ id: baseAttachment.id, stagedPath: secondPath }),
+      }),
     ]);
   });
 });
