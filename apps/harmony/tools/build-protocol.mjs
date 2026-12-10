@@ -36,11 +36,21 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const message = JSON.parse(readFileSync(resolve(directory, 'message.json'), 'utf8'));
   const group = JSON.parse(readFileSync(resolve(directory, 'groupChat.json'), 'utf8'));
   const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
+  const models = JSON.parse(readFileSync(resolve(directory, 'models.json'), 'utf8'));
   managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
     installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
     searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection, connectionNotice,
+    models: {
+      picker: models.picker,
+      options: models.options,
+      unified: models.unified,
+      modelGroups: models.modelGroups,
+      contextWindowSwitch: models.contextWindowSwitch,
+      switchOutcome: models.switchOutcome,
+      modelHiddenReselect: session.common.modelHiddenReselect,
+    },
     mentions: { ambiguous: group.errors.mentionAmbiguous, all: group.mention.all, allBots: group.mention.allBots, allHint: group.mention.allHint,
       allBotsHint: group.mention.allBotsHint, assistant: group.mention.groupBuddyTag, buddy: group.groupSettings.teammateTag,
       owner: group.settings.roles.owner, admin: group.settings.roles.admin, member: group.settings.roles.member, guest: group.settings.roles.guest,
@@ -204,14 +214,28 @@ const bundle = await build({
       export { findAskQuestionContextTarget, buildAskUserFollowUpIndex, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId, asyncQuestionReplyDisplayText, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer, selectionFromAnswer, buildPermissionReviewPresentation } from './packages/maker-shared/src/interaction.ts';
       export { readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from './packages/maker-shared/src/remoteTextStream.ts';
       export { isTurnContinuationBoundaryEvent } from './packages/maker-shared/src/turnContinuation.ts';
-      export { providerMonogram, buildMobileModelSections, flattenProviderSections } from './apps/mobile/src/session/providerModelSections.ts';
-      export { actualSourceIdForModel, nativeDefaultSourceId } from './packages/model-providers/src/registry.ts';
-      export { resolveModelIconKind } from './packages/model-providers/src/sections.ts';
+      export { providerMonogram, buildMobileModelSections, flattenProviderSections, isSelectedSourceDisconnected } from './apps/mobile/src/session/providerModelSections.ts';
+      export { actualSourceIdForModel, nativeDefaultSourceId, getModel, chatEligibleSourcesForModel, modelSupportsFastMode } from './packages/model-providers/src/registry.ts';
+      export { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
+      export { unifiedModelEntries, resolveStoredModelEntry } from '@cindy/model-providers/unified-selection';
+      export { withEffectiveModelContextWindows, remoteInvocationModels } from '@cindy/model-providers/remote-models';
+      export { modelBrand as resolveModelBrand } from '@cindy/model-providers/model-brand';
+      export { isCustomRoutedProvider } from './packages/model-providers/src/provider-identity.ts';
+      export { isModelVisible, resolveModelIconKind } from './packages/model-providers/src/sections.ts';
+      export { mobileUnifiedEntries, listedMobileEntries, resolveMobileModelConfig, sameConfiguration, addModelFavorite, matchesEntry, modelKey } from './apps/mobile/src/session/unifiedMobileModels.ts';
+      export { modelNeedsReselection } from './apps/mobile/src/session/modelReselection.ts';
+      export { quickSpeedOf, quickSpeedFast, subtitleWithoutEffort } from './apps/mobile/src/session/modelQuickConfig.ts';
+      export { mobileCostMarks, mobileQuotaSource, mobileCycleQuota, mobileWeeklyQuota, quotaCountdown, mobileProviderAccountTitle } from './apps/mobile/src/session/mobileModelRowPresentation.ts';
+      export { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_PROVIDER_PREFIX, isPluginEngineProviderId, isPluginEngineSessionKind, pluginEngineKeyFromProviderId, pluginEngineHostRoutedProviderId, MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './apps/mobile/src/session/pluginEngineIdentity.ts';
+      export { parseCompanionModelGroups, MODEL_GROUP_EFFORTS } from './apps/mobile/src/session/companionProfileData.ts';
+      export { MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, MODEL_FAVORITES_CHANGED, parseModelFavorites, MODEL_GROUP_FAVORITE_PROVIDER_ID, MODEL_GROUP_FAVORITE_WIRE_AGENT, PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, agentDeviceFavoriteSource, parseAgentDeviceFavoriteSource, parseProviderShareFavoriteSource } from './packages/device-link/src/modelFavorites.ts';
+      export { pickPluginEngineWeeklyQuota, effectivePluginWindowMinutes } from './packages/maker-shared/src/pluginEngineQuota.ts';
+      export { quotaLevelFromRemaining } from './packages/maker-shared/src/quotaLevel.ts';
       export { resolveProviderLogoKind, isProviderLogoKind, PROVIDER_LOGO_PATHS, MODEL_SPECTRUM_COLORS,
         CINDY_MARK_TRANSFORM, CINDY_MARK_PATH, CINDY_MARK_EARRING_PATH, CINDY_MARK_EARRING_COLOR } from './packages/model-providers/src/providerBranding.ts';
       export { OPENAI_PROVIDER_PATH, ANTHROPIC_PROVIDER_PATH, XD_SYMBOL_PATHS, XD_VIEW_BOX } from './apps/mobile/src/components/vendorIconPaths.ts';
       export { resolveProviderSvgColorScheme } from './apps/mobile/src/session/resolveProviderSvgColorScheme.ts';
-      export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer } from './packages/device-link/src/protocol.ts';
+      export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer, CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from './packages/device-link/src/protocol.ts';
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
       export { dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
@@ -259,6 +283,11 @@ const bundle = await build({
         importer.endsWith('/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
       b.onResolve({filter:/^\.\/pluginEngines$/}, ({importer}) =>
         importer.endsWith('/providerModelSections.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
+      b.onResolve({filter:/^\.\/sourceRouteProviders$/}, ({importer}) =>
+        importer.endsWith('/mobileModelRowPresentation.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
+      b.onResolve({filter:/^@\/device-link\/remoteResources$/}, ({importer}) =>
+        importer.endsWith('/companionProfileData.ts') ? {path:'companion-remote-resources',namespace:'harmony'} : undefined);
+      b.onLoad({filter:/^companion-remote-resources$/,namespace:'harmony'}, () => ({contents:'export function normalizeRemoteCollectionItems() { return []; }'}));
       b.onResolve({filter:/^@\/api\/expoAndroidDnsFailure$/}, () => ({path:resolve(root,'apps/mobile/src/api/expoAndroidDnsFailure.ts')}));
       b.onResolve({filter:/^@\/debug\/mobileDebugLog$/}, ({importer})=>
         importer.endsWith('/mobileVoiceDiagnostics.ts') ? {path:'voice-diagnostic',namespace:'harmony'}:undefined);

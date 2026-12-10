@@ -38,6 +38,8 @@ function artwork(kind, ink, mode) {
 }
 
 export function brandImage(brand, ink, dark, useCustom) {
+  if (!brand) return '';
+  if (useCustom && typeof brand.dataUrl === 'string' && brand.dataUrl.startsWith('data:image/')) return brand.dataUrl;
   const mode = dark ? 'dark' : 'light';
   const svg = useCustom && brand.customSvg ? resolveProviderSvgColorScheme(brand.customSvg, mode) : artwork(brand.kind, ink, mode);
   if (!svg) return '';

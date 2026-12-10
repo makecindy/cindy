@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -5080,4 +5080,268 @@ test('provider-picker-v1 fetches available catalog without retainedModel and loa
 
   await app.applyPreference('model', suspendedOptions[0].id);
   assert.deepEqual([app.state.provider, app.state.model], ['openai', 'gpt-5.4']);
+});
+
+test('unified model picker aligns cross-engine switching, plugin engines, model groups, remote catalogs, favorites, pricing, quotas and hidden send guard', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, filterUnifiedOptions, formatContextWindow, providerSectionTitle } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#unified-model-picker',
+  );
+  assert.equal(formatContextWindow(200000), '200K');
+  assert.equal(formatContextWindow(1000000), '1M');
+  assert.equal(providerSectionTitle({ id: 'xd', name: 'xd' }), 'Cindy AI');
+  assert.equal(providerSectionTitle({ id: 'openai', name: 'OpenAI', subscriptionAccount: { identity: 'dev@example.com' } }), 'OpenAI · dev@example.com');
+
+  const app = new Workspace(() => {});
+  app.session = { id: 'unified-user' };
+  const store = new Map();
+  app.cache = {
+    read: async k => store.get(JSON.stringify(k)),
+    write: async (k, v) => { if (v === null) store.delete(JSON.stringify(k)); else store.set(JSON.stringify(k), v); },
+  };
+  app.show({
+    device: 'host-a',
+    linked: true,
+    devices: [
+      { id: 'host-a', title: 'Mac Studio', platform: 'darwin', offline: false },
+      { id: 'host-b', title: 'Mini Server', platform: 'darwin', offline: false },
+    ],
+  });
+  app.available = id => id === 'host-a' || id === 'host-b';
+  app.client = {
+    invoke: async (peer, { channel }) => {
+      if (peer === 'host-b' && channel === 'maker:provider:list') {
+        return {
+          ok: true,
+          result: {
+            providers: [{
+              id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'],
+              access: { kind: 'subscription' }, routing: { codex: {} },
+              models: { codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', icon: 'openai', efforts: ['low', 'high'], defaultEffort: 'high', contextWindow: 400000 }] },
+            }],
+            modelVisibilityOverrides: {},
+          },
+        };
+      }
+      return { ok: false };
+    },
+  };
+
+  let apiKeyPresent = true;
+  let visibilityOverrides = {};
+  let favorites = [];
+  const switches = [];
+  const groupBinds = [];
+  const groupUnbinds = [];
+  const effortCalls = [];
+  const enqueuePayloads = [];
+  let session = {
+    id: 'sess-unified',
+    workingDir: '/work',
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'gpt-5.4',
+    effort: 'high',
+    fastMode: false,
+    permissionMode: 'ask',
+  };
+
+  const providers = [
+    {
+      id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'],
+      auth: { method: 'oauth', native: 'codex' },
+      access: { kind: 'subscription' },
+      subscriptionAccount: { identity: 'sub@example.com' },
+      routing: { codex: {} },
+      models: { codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', icon: 'openai', efforts: ['high', 'low', 'medium'], defaultEffort: 'high', supportsFast: true, contextWindow: 400000 }] },
+    },
+    {
+      id: 'xd', name: 'Cindy AI', connected: true, agents: ['claude-code', 'codex', 'pi'],
+      access: { kind: 'api-key' },
+      routing: { 'claude-code': {}, codex: {}, pi: {} },
+      models: {
+        'claude-code': [
+          { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', icon: 'anthropic', efforts: ['high', 'medium', 'low'], defaultEffort: 'medium', contextWindow: 200000 },
+        ],
+        codex: [
+          { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', icon: 'anthropic', efforts: ['high', 'medium', 'low'], defaultEffort: 'medium', contextWindow: 200000 },
+        ],
+        pi: [
+          { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', icon: 'gemini', efforts: ['low', 'high'], defaultEffort: 'high', contextWindow: 1000000 },
+        ],
+      },
+    },
+  ];
+
+  app.invoke = async (channel, args) => {
+    switch (channel) {
+      case 'maker:provider:list':
+        return { providers, providerOrder: ['openai', 'xd'], modelVisibilityOverrides: visibilityOverrides };
+      case 'maker:list-available-agents':
+        return ['claude-code', 'codex', 'pi'];
+      case 'maker:list-plugin-engines':
+        return [{
+          key: 'cursor:acp',
+          providerId: 'acp-plugin:cursor:acp',
+          name: 'Cursor ACP',
+          models: [{ id: 'composer-1', displayName: 'Composer 1', efforts: ['high', 'low'], defaultEffort: 'high' }],
+        }];
+      case 'model-groups:get':
+        return {
+          routes: [{
+            id: 'grp-auto',
+            name: 'Auto Coding',
+            strategy: 'expiring',
+            effort: 'high',
+            candidates: [
+              { agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6' },
+              { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+            ],
+          }],
+        };
+      case 'model-groups:get-session-binding':
+        return null;
+      case 'model-groups:resolve':
+        return {
+          outcome: 'routed',
+          groupName: 'Auto Coding',
+          route: { agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6', effort: args[0]?.context?.effort || 'high' },
+        };
+      case 'model-groups:bind-session':
+        groupBinds.push(args[0]);
+        return { ok: true };
+      case 'model-groups:unbind-session':
+        groupUnbinds.push(args[0]);
+        return { unbound: true };
+      case 'maker:usage:model-pricing':
+        return {
+          'claude-sonnet-4-6': {
+            inputUsdPerMtok: 2.4,
+            outputUsdPerMtok: 12,
+            standardInputUsdPerMtok: 3,
+            standardOutputUsdPerMtok: 15,
+          },
+        };
+      case 'maker:api-key:present':
+        return { present: apiKeyPresent };
+      case 'maker:usage:codex-rate-limits':
+        return { rateLimits: { limitId: 'codex', secondary: { usedPercent: 25, windowMinutes: 10080, resetsAt: Math.floor((Date.now() + 7200_000) / 1000) } } };
+      case 'maker:model-favorites:get':
+        return favorites;
+      case 'maker:model-favorites:apply': {
+        const mutation = args[0];
+        if (mutation.kind === 'add') favorites = [...favorites, { ...mutation.item, uid: 'fav-' + (favorites.length + 1) }];
+        if (mutation.kind === 'remove') favorites = favorites.filter(f => f.uid !== mutation.expected.uid);
+        return favorites;
+      }
+      case 'maker:get-capabilities':
+        return { hasFastMode: args[0] === 'codex' };
+      case 'maker:switch-session-agent': {
+        switches.push(args);
+        const [, targetAgent, model, providerId, effort, fastMode, opts] = args;
+        session = {
+          ...session,
+          agentKind: targetAgent,
+          model,
+          providerId: providerId || '',
+          effort: effort || '',
+          fastMode: fastMode || false,
+          agentDeviceId: opts?.agentDeviceId || '',
+          agentSwitchIntent: { targetAgentKind: targetAgent, model, providerId, effort, fastMode, agentDeviceId: opts?.agentDeviceId },
+        };
+        return { deferred: true };
+      }
+      case 'maker:set-effort':
+        effortCalls.push(args);
+        session = { ...session, effort: args[1] };
+        return {};
+      case 'maker:set-model':
+        session = { ...session, model: args[1], providerId: args[2] || '' };
+        return {};
+      case 'local-db:sessions:get':
+        return { ...session };
+      case 'maker:input:enqueue':
+        enqueuePayloads.push(args[1]);
+        return { pendingQueue: [] };
+      case 'maker:input:get-projection':
+        return { inputDeliveryVersion: 1, pendingQueue: [] };
+      default:
+        assert.fail(channel);
+    }
+  };
+
+  app.resetTask();
+  app.ready = true;
+  app.show({ task: session.id, agent: session.agentKind, provider: session.providerId, model: session.model, effort: session.effort, running: false });
+
+  const snap = await app.loadModelPicker();
+  assert.equal(snap.legacy, false);
+  assert.ok(snap.filters.some(f => f.kind === 'group'));
+  assert.ok(snap.filters.some(f => f.kind === 'plugin'));
+  assert.ok(snap.filters.some(f => f.kind === 'remote' && f.remoteDeviceId === 'host-b'));
+  assert.equal(snap.filters.find(f => f.id === 'provider:openai')?.quotaRemaining, 75);
+  assert.ok(snap.subTabs.some(tab => tab.key === 'brand:anthropic'));
+  assert.ok(snap.subTabs.some(tab => tab.key === 'brand:openai'));
+  assert.ok(snap.subTabs.some(tab => tab.key === 'brand:google'));
+
+  const sonnet = snap.options.find(o => o.provider === 'xd' && o.model === 'claude-sonnet-4-6');
+  assert.ok(sonnet);
+  assert.deepEqual(sonnet.efforts, ['low', 'medium', 'high']);
+  assert.equal(sonnet.contextLabel, '200K');
+  assert.match(sonnet.priceLine, /\$2\.4/);
+  assert.match(sonnet.discountLabel, /20%/);
+
+  const favRes = await app.toggleModelFavorite(sonnet.id);
+  assert.equal(favRes.favorite, true);
+  assert.equal(favorites.length, 1);
+  const pinnedList = filterUnifiedOptions(favRes.snapshot.options, { filter: 'all', subTab: 'all', query: '', locale: 'zh-CN' });
+  assert.equal(pinnedList[0].sectionKind, 'favorites');
+  assert.equal(pinnedList[0].model, 'claude-sonnet-4-6');
+
+  const searchRes = filterUnifiedOptions(favRes.snapshot.options, { filter: 'all', subTab: 'all', query: 'gemini', locale: 'zh-CN' });
+  assert.deepEqual(searchRes.map(o => o.model), ['gemini-2.5-pro']);
+
+  await app.setModelParameter(sonnet.id, { agent: 'codex' });
+  assert.equal(app.modelPickerSnapshot().options.find(o => o.id === sonnet.id).agent, 'codex');
+  const restored = await app.restoreModelRecommended(sonnet.id);
+  assert.equal(restored.settings.agent, 'claude-code');
+
+  const groupOpt = snap.options.find(o => o.kind === 'group' && o.modelGroupId === 'grp-auto');
+  await app.applyPreference('model', groupOpt.id);
+  assert.equal(groupBinds.length, 1);
+  assert.equal(app.state.modelGroupId, 'grp-auto');
+  assert.equal(app.state.modelGroupName, 'Auto Coding');
+
+  const pluginOpt = snap.options.find(o => o.kind === 'plugin' && o.model === 'composer-1');
+  await app.applyPreference('model', pluginOpt.id);
+  assert.equal(groupUnbinds.length, 1);
+  assert.equal(switches.at(-1)[1], 'acp');
+  assert.equal(app.state.agent, 'acp');
+
+  const remoteOpt = snap.options.find(o => o.remoteDeviceId === 'host-b' && o.model === 'gpt-5.4');
+  await app.applyPreference('model', remoteOpt.id);
+  assert.equal(switches.at(-1)[6]?.agentDeviceId, 'host-b');
+  assert.equal(app.state.agentDeviceId, 'host-b');
+
+  await app.send('hello remote');
+  assert.equal(enqueuePayloads.length, 1);
+  assert.equal(enqueuePayloads[0].createOpts.agentDeviceId, 'host-b');
+
+  await app.setComposerEffort('low');
+  assert.equal(effortCalls.at(-1)[1], 'low');
+
+  apiKeyPresent = false;
+  const budgetSnap = await app.loadModelPicker();
+  const budgetSonnet = budgetSnap.options.find(o => o.provider === 'xd' && o.model === 'claude-sonnet-4-6');
+  assert.equal(budgetSonnet.disabled, true);
+  await assert.rejects(() => app.applyPreference('model', budgetSonnet.id));
+
+  apiKeyPresent = true;
+  session = { id: 'sess-hidden', workingDir: '/work', agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', effort: 'high', permissionMode: 'ask' };
+  visibilityOverrides = { 'codex:openai:gpt-5.4': false };
+  app.show({ task: session.id, agent: 'codex', provider: 'openai', model: 'gpt-5.4', agentDeviceId: '', modelGroupId: '', modelGroupName: '' });
+  await app.loadModelPicker();
+  assert.equal(app.state.modelWarning, 'hidden');
+  await assert.rejects(() => app.send('should block'), err => err.code === 'MODEL_HIDDEN_RESELECT');
 });

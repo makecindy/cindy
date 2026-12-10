@@ -1,9 +1,10 @@
 import { MessageActionGlyph } from './CompanionMessageActions';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { PreferenceOption } from '../services/workspace';
+import { effortDisplayLabel } from '../services/unifiedModelPicker';
+import { managementText } from '../services/homeManagement';
 
 export const COMPOSER_BUTTON_SIZE: number = 34;
-// Measured from the outside of the composer, including its border.
 export const COMPOSER_TRAILING_INSET: number = 12;
 export const COMPOSER_BORDER_WIDTH: number = 1;
 
@@ -59,35 +60,102 @@ export struct ComposerModelButton {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop model: string = '';
   @Prop option?: PreferenceOption = undefined;
+  @Prop modelGroupName: string = '';
   @Prop effort: string = '';
   @Prop fast: boolean = false;
+  @Prop warning: string = '';
+  @Prop locale: string = 'zh-CN';
   @Prop available: boolean = true;
   open: () => void = () => {};
+  changeEffort: (effort: string) => void = () => {};
+
+  private modelLabel(): string {
+    if (this.modelGroupName) return this.modelGroupName;
+    if (!this.model) return this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.picker_select_model').id);
+    return this.option?.title && this.option.title !== this.model ? this.option.title :
+      this.model.slice(this.model.lastIndexOf('/') + 1) || this.model;
+  }
+
+  private effortLabel(): string {
+    if (!this.effort) return '';
+    return effortDisplayLabel(this.effort, this.locale, this.option?.effortNames);
+  }
 
   private summary(): string {
-    if (!this.model) return this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.picker_select_model').id);
-    const model = this.option?.title && this.option.title !== this.model ? this.option.title :
-      this.model.slice(this.model.lastIndexOf('/') + 1) || this.model;
-    if (!this.effort) return model;
-    const manager = this.getUIContext().getHostContext()?.resourceManager;
-    let level: string = this.option?.effortNames?.[this.effort] || this.effort;
-    if (['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(this.effort) && manager) {
-      level = manager.getStringByNameSync('composer_effort_' + this.effort);
+    const model = this.modelLabel();
+    const level = this.effortLabel();
+    return level ? model + ' · ' + level : model;
+  }
+
+  private supportsQuickEffort(): boolean {
+    return !this.warning && !!this.effort && (this.option?.efforts?.length || 0) >= 2;
+  }
+
+  @Builder
+  effortMenu() {
+    Menu() {
+      MenuItemGroup({ header: managementText(this.locale, 'models.options.reasoningEffort') || '推理强度' }) {
+        ForEach(this.option?.efforts || [], (level: string) => {
+          MenuItem({ content: effortDisplayLabel(level, this.locale, this.option?.effortNames) })
+            .selected(level === this.effort)
+            .selectIcon(true)
+            .onClick(() => {
+              if (level !== this.effort) this.changeEffort(level);
+            })
+        }, (level: string) => level)
+      }
     }
-    return model + ' · ' + level;
   }
 
   build() {
-    Button({ type: ButtonType.Capsule }) {
-      Row({ space: 4 }) {
-        if (this.option?.brand) { ModelBrandIcon({ brand: this.option.brand, control: 'composer-model', glyphSize: 14 }) }
-        Text(this.summary()).fontSize(12 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        if (this.fast) { MessageActionGlyph({ icon: $r('app.media.composer_fast'), glyphSize: 13 }) }
-        SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(10).fontColor([$r('app.color.muted')])
-      }.width('100%')
-    }.id('choose-model').height(34).width('100%').constraintSize({ maxWidth: 236 }).padding({ left: 10, right: 10 })
-      .responseRegion({ x: 0, y: -5, width: '100%', height: 44 })
-      .backgroundColor($r('app.color.chip')).accessibilityText(this.summary()).enabled(this.available).onClick(this.open)
+    if (this.supportsQuickEffort()) {
+      Row() {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 4 }) {
+            if (this.modelGroupName) {
+              SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(13).fontColor([$r('app.color.ink')])
+            } else if (this.option?.brand) {
+              ModelBrandIcon({ brand: this.option.brand, control: 'composer-model', glyphSize: 14 })
+            }
+            Text(this.modelLabel()).fontSize(12 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 140 })
+            if (this.fast) { MessageActionGlyph({ icon: $r('app.media.composer_fast'), glyphSize: 13 }) }
+          }.padding({ left: 10, right: 6 })
+        }.id('choose-model-name').height(34).padding(0).backgroundColor(Color.Transparent)
+          .responseRegion({ x: 0, y: -5, width: '100%', height: 44 })
+          .accessibilityText(this.modelLabel()).enabled(this.available).onClick(this.open)
+        Row().width(1).height(14).backgroundColor($r('app.color.line'))
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 3 }) {
+            Text(this.effortLabel()).fontSize(12 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted')).maxLines(1)
+            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(10).fontColor([$r('app.color.muted')])
+          }.padding({ left: 6, right: 10 })
+        }.id('choose-effort').height(34).padding(0).backgroundColor(Color.Transparent)
+          .responseRegion({ x: 0, y: -5, width: '100%', height: 44 })
+          .accessibilityText(this.effortLabel()).enabled(this.available).bindMenu(this.effortMenu())
+      }.height(34).borderRadius(17).backgroundColor($r('app.color.chip')).constraintSize({ maxWidth: 256 })
+    } else {
+      Button({ type: ButtonType.Capsule }) {
+        Row({ space: 4 }) {
+          if (this.warning) {
+            SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill')).fontSize(13).fontColor([$r('app.color.danger')])
+          } else if (this.modelGroupName) {
+            SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(13).fontColor([$r('app.color.ink')])
+          } else if (this.option?.brand) {
+            ModelBrandIcon({ brand: this.option.brand, control: 'composer-model', glyphSize: 14 })
+          }
+          Text(this.summary()).fontSize(12 * this.uiScale).fontWeight(FontWeight.Medium)
+            .fontColor(this.warning ? $r('app.color.danger') : $r('app.color.ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          if (this.fast && !this.warning) { MessageActionGlyph({ icon: $r('app.media.composer_fast'), glyphSize: 13 }) }
+          SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(10).fontColor([this.warning ? $r('app.color.danger') : $r('app.color.muted')])
+        }.width('100%')
+      }.id('choose-model').height(34).width('100%').constraintSize({ maxWidth: 236 }).padding({ left: 10, right: 10 })
+        .responseRegion({ x: 0, y: -5, width: '100%', height: 44 })
+        .backgroundColor($r('app.color.chip'))
+        .borderWidth(this.warning ? 1 : 0)
+        .borderColor(this.warning ? $r('app.color.danger') : Color.Transparent)
+        .accessibilityText(this.summary()).enabled(this.available).onClick(this.open)
+    }
   }
 }

@@ -13,7 +13,8 @@ import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { ModelPickerRow, ModelSettingsPanel } from './ModelPickerRow';
 import { selectedModel } from '../services/modelPicker';
-import { ModelSettings, ModelParameterChange } from '../services/workspace';
+import { filterUnifiedOptions } from '../services/unifiedModelPicker';
+import { ModelSettings, ModelParameterChange, UnifiedPickerFilter, UnifiedPickerSubTab, UnifiedPickerSnapshot } from '../services/workspace';
 import { AccountSwitcher } from './AccountSwitcher';
 import { HomeManagementPage } from './HomeManagementPage';
 import { HomeConnectionAvatar, HomeDrawerMenu } from './HomeDrawerMenu';
@@ -54,6 +55,10 @@ import { AutomationGroup, Row as Item, RowTag, FollowUpAnswer, PreferenceOption,
 
 const PRIVACY_URL = 'https://cindy.cn/privacy';
 const TERMS_URL = 'https://cindy.cn/terms';
+
+interface CodedError extends Error {
+  code?: string;
+}
 
 interface DirectoryEntry {
   key: string;
@@ -162,6 +167,14 @@ struct Index {
   @State engine: string = '';
   @State engineOptions: string[] = [];
   @State choices: PreferenceOption[] = [];
+  @State private modelQuery: string = '';
+  @State private modelFilter: string = 'all';
+  @State private modelSubTab: string = 'all';
+  @State private modelFilters: UnifiedPickerFilter[] = [];
+  @State private modelSubTabs: UnifiedPickerSubTab[] = [];
+  @State private modelPickerLegacy: boolean = false;
+  @State private modelSearchFocused: boolean = false;
+  private modelListScroller: Scroller = new Scroller();
   @State private settingsOption?: PreferenceOption = undefined;
   @State private modelSettings?: ModelSettings = undefined;
   @State private loadingModels: boolean = false;
@@ -618,7 +631,7 @@ struct Index {
   }
 
   private expanded(): boolean {
-    return this.inputOpen || !!this.view.voice || this.panel === 'permission' || this.panel === 'model' || this.panel === 'model-settings';
+    return this.creating || this.inputOpen || !!this.view.voice || this.panel === 'permission' || this.panel === 'model' || this.panel === 'model-settings';
   }
 
   private foldComposer(): void {
@@ -713,7 +726,17 @@ struct Index {
           return;
         }
       }
-      await this.workspace.send(draft);
+      try {
+        await this.workspace.send(draft);
+      } catch (error) {
+        const err = error as CodedError;
+        if (err.code === 'MODEL_HIDDEN_RESELECT') {
+          this.notice = err.message;
+          await this.showChoices('model');
+          return;
+        }
+        throw err;
+      }
     }
   }
 
@@ -959,9 +982,13 @@ struct Index {
           }
           Row() {
             if (this.view.model || this.creating) {
-              ComposerModelButton({ model: this.view.model || '', option: this.view.modelInfo, effort: this.view.effort || '',
-                fast: !!this.view.fastMode && this.view.modelInfo?.supportsFast !== false, available: !this.busy && this.view.linked,
-                open: () => this.run(() => this.showChoices('model')) })
+              ComposerModelButton({ model: this.view.model || '', option: this.view.modelInfo,
+                modelGroupName: this.view.modelGroupName || '', effort: this.view.effort || '',
+                fast: !!this.view.fastMode && this.view.modelInfo?.supportsFast !== false,
+                warning: this.view.modelWarning || '', locale: this.interfaceLocale,
+                available: !this.busy && this.view.linked && !this.view.running,
+                open: () => this.run(() => this.showChoices('model')),
+                changeEffort: (effort: string) => { this.run(() => this.workspace.setComposerEffort(effort)); } })
             }
           }.layoutWeight(1).justifyContent(FlexAlign.Start).onAppear(() => this.workspace.loadComposerModel())
           this.trailingActions()
@@ -1688,14 +1715,60 @@ struct Index {
     }
   }
 
+  private applyPickerSnapshot(snap: UnifiedPickerSnapshot | null): void {
+    if (!snap) return;
+    this.choices = snap.options;
+    this.modelFilters = snap.filters;
+    this.modelSubTabs = snap.subTabs;
+    this.modelPickerLegacy = !!snap.legacy;
+  }
+
+  private filteredModelChoices(): PreferenceOption[] {
+    if (this.panel !== 'model' || this.modelPickerLegacy) return this.choices;
+    return filterUnifiedOptions(this.choices, {
+      filter: this.modelFilter,
+      subTab: this.modelSubTab,
+      query: this.modelQuery,
+      locale: this.interfaceLocale,
+    });
+  }
+
+  private scrollToSelectedModel(): void {
+    const visible = this.filteredModelChoices();
+    const index = visible.findIndex((opt: PreferenceOption) =>
+      opt.sectionKind !== 'favorites' &&
+      selectedModel(opt, this.view.model, this.view.provider, this.view.agent, this.view.agentDeviceId, this.view.modelGroupId));
+    if (index > 2) {
+      setTimeout(() => {
+        if (this.panel === 'model') this.modelListScroller.scrollToIndex(index, false, ScrollAlign.CENTER);
+      }, 60);
+    }
+  }
+
+  private quotaBadgeColor(level: string): ResourceColor {
+    if (level === 'critical' || level === 'empty') return $r('app.color.danger');
+    if (level === 'low' || level === 'warning') return $r('app.color.warning');
+    return $r('app.color.faint');
+  }
+
   private async showChoices(kind: string): Promise<void> {
     if (kind === 'model') {
       this.panel = 'model';
       this.choices = [];
+      this.modelQuery = '';
+      this.modelFilter = 'all';
+      this.modelSubTab = 'all';
+      this.modelFilters = [];
+      this.modelSubTabs = [];
+      this.modelPickerLegacy = false;
+      this.modelSearchFocused = false;
       this.loadingModels = true;
       try {
-        const rows = await this.workspace.preferences('model');
-        if (this.panel === 'model') this.choices = rows;
+        const snap = await this.workspace.loadModelPicker();
+        if (this.panel === 'model') {
+          this.applyPickerSnapshot(snap);
+          this.scrollToSelectedModel();
+        }
       } finally {
         this.loadingModels = false;
       }
@@ -1725,12 +1798,24 @@ struct Index {
     this.openChild('model-settings');
   }
 
+  private async quickChangeModelParameter(option: PreferenceOption, change: ModelParameterChange): Promise<void> {
+    await this.workspace.setModelParameter(option.id, change);
+    const snap = this.workspace.modelPickerSnapshot();
+    if (snap) this.applyPickerSnapshot(snap);
+  }
+
   private async changeModelParameter(change: ModelParameterChange): Promise<void> {
     const option = this.settingsOption;
     if (!option) return;
     try {
       const settings = await this.workspace.setModelParameter(option.id, change);
-      if (this.panel === 'model-settings' && this.settingsOption?.id === option.id) this.modelSettings = settings;
+      const snap = this.workspace.modelPickerSnapshot();
+      if (snap) {
+        this.applyPickerSnapshot(snap);
+        const updated = snap.options.find((o: PreferenceOption) => o.id === option.id || (o.provider === option.provider && o.canonicalModelId && o.canonicalModelId === option.canonicalModelId));
+        if (updated) this.settingsOption = updated;
+      }
+      if (this.panel === 'model-settings') this.modelSettings = settings;
     } catch (error) {
       if (this.panel === 'model-settings' && this.settingsOption?.id === option.id) {
         const restored = await this.workspace.modelSettings(option.id);
@@ -1738,6 +1823,32 @@ struct Index {
       }
       throw error as Error;
     }
+  }
+
+  private async toggleCurrentModelFavorite(): Promise<void> {
+    const option = this.settingsOption;
+    if (!option) return;
+    const result = await this.workspace.toggleModelFavorite(option.id);
+    if (result.snapshot) {
+      this.applyPickerSnapshot(result.snapshot);
+      const updated = result.snapshot.options.find((o: PreferenceOption) => o.id === option.id);
+      if (updated) this.settingsOption = updated;
+    }
+    if (this.panel === 'model-settings' && this.settingsOption) {
+      this.modelSettings = await this.workspace.modelSettings(this.settingsOption.id);
+    }
+  }
+
+  private async restoreCurrentModelRecommended(): Promise<void> {
+    const option = this.settingsOption;
+    if (!option) return;
+    const result = await this.workspace.restoreModelRecommended(option.id);
+    if (result.snapshot) {
+      this.applyPickerSnapshot(result.snapshot);
+      const updated = result.snapshot.options.find((o: PreferenceOption) => o.id === result.optionId);
+      if (updated) this.settingsOption = updated;
+    }
+    if (this.panel === 'model-settings') this.modelSettings = result.settings;
   }
 
   private hostName(id: string): string {
@@ -2577,33 +2688,141 @@ struct Index {
       }) })
     } else if (this.panel === 'model-settings' && this.settingsOption && this.modelSettings) {
       ModelSettingsPanel({ option: this.settingsOption, settings: this.modelSettings, agent: this.view.agent || '',
-        available: !this.busy && this.view.linked && !this.view.running,
-        change: (patch: ModelParameterChange) => { this.run(() => this.changeModelParameter(patch)); } })
+        locale: this.interfaceLocale, available: !this.busy && this.view.linked && !this.view.running,
+        change: (patch: ModelParameterChange) => { this.run(() => this.changeModelParameter(patch)); },
+        toggleFavorite: () => { this.run(() => this.toggleCurrentModelFavorite()); },
+        restoreRecommended: () => { this.run(() => this.restoreCurrentModelRecommended()); } })
     } else if (this.panel === 'model' || this.panel === 'permission') {
-      List() {
-        if (this.creating && this.panel === 'model' && !this.view.legacyPicker) {
+      if (this.panel === 'model' && !this.modelPickerLegacy) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(16).fontColor([$r('app.color.muted')])
+            TextInput({
+              text: this.modelQuery,
+              placeholder: managementText(this.interfaceLocale, 'models.picker.searchPlaceholder') || '搜索模型…',
+            })
+              .id('model-search-input')
+              .layoutWeight(1)
+              .fontSize(14 * this.uiScale)
+              .fontColor($r('app.color.ink'))
+              .placeholderColor($r('app.color.faint'))
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 0, right: 0, top: 6, bottom: 6 })
+              .onChange((val: string) => { this.modelQuery = val; })
+              .onFocus(() => { this.modelSearchFocused = true; })
+              .onBlur(() => { this.modelSearchFocused = false; })
+            if (this.modelQuery) {
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.xmark')).fontSize(12).fontColor([$r('app.color.muted')])
+              }.width(24).height(24).padding(0).backgroundColor(Color.Transparent)
+                .id('model-search-clear')
+                .onClick(() => { this.modelQuery = ''; })
+            }
+          }.margin({ left: 16, right: 16 }).padding({ left: 12, right: 10, top: 2, bottom: 2 }).borderRadius(10).backgroundColor($r('app.color.chip'))
+          if (this.modelFilters.length > 1) {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.modelFilters, (tile: UnifiedPickerFilter, idx: number) => {
+                  if (tile.kind === 'remote' && idx > 0 && this.modelFilters[idx - 1].kind !== 'remote') {
+                    Row().width(1).height(24).backgroundColor($r('app.color.line')).margin({ left: 2, right: 2 })
+                  }
+                  Button({ type: ButtonType.Normal }) {
+                    Column({ space: 2 }) {
+                      Row({ space: 4 }) {
+                        if (tile.kind === 'all') {
+                          SymbolGlyph($r('sys.symbol.square_grid_2x2')).fontSize(15)
+                            .fontColor([this.modelFilter === tile.id ? $r('app.color.on_action') : $r('app.color.ink')])
+                        } else if (tile.kind === 'group') {
+                          SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(15)
+                            .fontColor([this.modelFilter === tile.id ? $r('app.color.on_action') : $r('app.color.ink')])
+                        } else if (tile.brand) {
+                          ModelBrandIcon({ brand: tile.brand, control: 'filter-' + tile.id, glyphSize: 16 })
+                        }
+                        Text(tile.label)
+                          .fontSize(12 * this.uiScale)
+                          .fontWeight(this.modelFilter === tile.id ? FontWeight.Medium : FontWeight.Regular)
+                          .fontColor(this.modelFilter === tile.id ? $r('app.color.on_action') : $r('app.color.ink'))
+                          .maxLines(1)
+                        if (tile.quotaRemaining !== undefined) {
+                          Text(`${tile.quotaRemaining}%`)
+                            .fontSize(11 * this.uiScale)
+                            .fontColor(this.modelFilter === tile.id ? $r('app.color.on_action') : this.quotaBadgeColor(tile.quotaLevel || ''))
+                            .maxLines(1)
+                        }
+                      }.alignItems(VerticalAlign.Center)
+                      if (tile.remoteDeviceName) {
+                        Text(tile.remoteDeviceName)
+                          .fontSize(10 * this.uiScale)
+                          .fontColor(this.modelFilter === tile.id ? $r('app.color.on_action') : $r('app.color.faint'))
+                          .maxLines(1)
+                      }
+                    }.padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  }.id('model-filter-' + tile.id).constraintSize({ minHeight: 34 }).padding(0).borderRadius(10)
+                    .backgroundColor(this.modelFilter === tile.id ? $r('app.color.action') : $r('app.color.chip'))
+                    .accessibilitySelected(this.modelFilter === tile.id)
+                    .onClick(() => { this.modelFilter = tile.id; })
+                }, (tile: UnifiedPickerFilter) => tile.id)
+              }.padding({ left: 16, right: 16 })
+            }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
+          }
+          if (!this.modelQuery.trim() && this.modelFilter === 'all' && this.modelSubTabs.length > 1) {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.modelSubTabs, (tab: UnifiedPickerSubTab) => {
+                  Button({ type: ButtonType.Capsule }) {
+                    Text(tab.label)
+                      .fontSize(12 * this.uiScale)
+                      .fontWeight(this.modelSubTab === tab.key ? FontWeight.Medium : FontWeight.Regular)
+                      .fontColor(this.modelSubTab === tab.key ? $r('app.color.on_action') : $r('app.color.muted'))
+                      .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                  }.id('model-subtab-' + tab.key).constraintSize({ minHeight: 30 }).padding(0)
+                    .backgroundColor(this.modelSubTab === tab.key ? $r('app.color.action') : $r('app.color.chip'))
+                    .accessibilitySelected(this.modelSubTab === tab.key)
+                    .onClick(() => { this.modelSubTab = tab.key; })
+                }, (tab: UnifiedPickerSubTab) => tab.key)
+              }.padding({ left: 16, right: 16 })
+            }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
+          }
+        }.width('100%').padding({ left: 0, right: 0, top: 4, bottom: 4 })
+      }
+      List({ scroller: this.panel === 'model' ? this.modelListScroller : undefined }) {
+        if (this.creating && this.panel === 'model' && this.modelPickerLegacy) {
           ListItem() { OptionRow({ label: $r('app.string.engine'), value: this.view.agent || $r('app.string.host_default'), action: () => this.run(async () => {
             const engines = await this.workspace.engines();
             if (this.panel === 'model') { this.engineOptions = engines; this.openChild('engines'); }
           }), control: 'picker-engine' }) }.sheetInset()
         }
-        ForEach(this.choices, (opt: PreferenceOption) => {
+        ForEach(this.filteredModelChoices(), (opt: PreferenceOption) => {
           if (opt.sectionBrand) {
             ListItem() {
               Row({ space: 8 }) {
-                ModelBrandIcon({ brand: opt.sectionBrand, control: 'provider-' + opt.provider })
-                Text(opt.summary).fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted')).layoutWeight(1)
-              }.padding({ left: 12, right: 12, top: 8, bottom: 4 }).width('100%').accessibilityGroup(true)
+                if (opt.sectionKind === 'favorites') {
+                  SymbolGlyph($r('sys.symbol.star_fill')).fontSize(15).fontColor([$r('app.color.warning')])
+                } else if (opt.sectionKind === 'group') {
+                  SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(15).fontColor([$r('app.color.ink')])
+                } else {
+                  ModelBrandIcon({ brand: opt.sectionBrand, control: 'provider-' + (opt.sectionKey || opt.provider || '') })
+                }
+                Text(opt.sectionTitle || opt.summary).fontSize(13 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                if (opt.sectionQuota) {
+                  Text(opt.sectionQuota).fontSize(12 * this.uiScale).fontColor($r('app.color.faint')).maxLines(1)
+                }
+              }.padding({ left: 12, right: 12, top: 10, bottom: 4 }).width('100%').accessibilityGroup(true)
             }.sheetInset()
           }
           ListItem() {
             if (this.panel === 'model') {
-              ModelPickerRow({ option: opt, selected: selectedModel(opt, this.view.model, this.view.provider),
+              ModelPickerRow({ option: opt,
+                selected: selectedModel(opt, this.view.model, this.view.provider, this.view.agent, this.view.agentDeviceId, this.view.modelGroupId),
                 available: !this.busy && this.view.linked && !this.view.running,
+                locale: this.interfaceLocale,
                 choose: () => this.run(async () => {
                   await this.workspace.applyPreference('model', opt.id);
                   if (this.panel === 'model') this.panel = '';
-                }), configure: () => this.run(() => this.showModelSettings(opt)) })
+                }),
+                configure: () => this.run(() => this.showModelSettings(opt)),
+                quickChange: (patch: ModelParameterChange) => { this.run(() => this.quickChangeModelParameter(opt, patch)); } })
             } else {
               ChoiceRow({ label: permissionLabel(opt.id, opt.title), detail: opt.summary || '', description: opt.summary || '',
                 control: 'pref-' + opt.id, group: 'permission', selected: opt.id === this.view.permission,
@@ -2612,14 +2831,21 @@ struct Index {
                 }) })
             }
           }.sheetInset()
-        }, (opt: PreferenceOption) => opt.id)
+        }, (opt: PreferenceOption) => opt.listKey || opt.id)
         if (this.loadingModels) {
           ListItem() { LoadingProgress().width(24).height(24).margin(16) }.sheetInset()
         } else if (this.panel === 'model' && this.notice && !this.choices.length) {
           ListItem() { PillAction({ label: $r('app.string.retry'), available: !this.busy && this.view.linked,
             onTap: () => this.run(() => this.showChoices('model')) }).id('model-retry') }.sheetInset()
-        } else if (!this.choices.length) {
-          ListItem() { Text($r('app.string.no_choices')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')).padding(16) }.sheetInset()
+        } else if (!this.filteredModelChoices().length) {
+          ListItem() {
+            Text(this.panel === 'model' && this.modelSubTab === 'favorites'
+              ? (managementText(this.interfaceLocale, 'models.unified.favoritesEmpty') || $r('app.string.no_choices'))
+              : this.panel === 'model' && this.modelQuery.trim()
+                ? (managementText(this.interfaceLocale, 'models.picker.noResults') || $r('app.string.no_choices'))
+                : $r('app.string.no_choices'))
+              .fontSize(15 * this.uiScale).fontColor($r('app.color.muted')).padding(16)
+          }.sheetInset()
         }
       }.layoutWeight(1).width('100%')
     }
@@ -2679,11 +2905,6 @@ struct Index {
         OptionRow({ label: $r('app.string.engine'), value: this.view.agent || $r('app.string.host_default'), action: () => this.run(() => this.showChoices('engines')), control: 'new-task-engine' })
       }
       OptionRow({ label: $r('app.string.workspace_label'), value: this.project ? this.basename(this.project) : $r('app.string.dialogue'), action: () => { this.panel = 'projects'; }, control: 'new-task-project' })
-      if (!this.expanded()) {
-        OptionRow({ label: $r('app.string.model'), value: this.view.modelInfo?.title || this.view.model || $r('app.string.picker_select_model'),
-          action: () => this.run(() => this.showChoices('model')), control: 'new-task-model' })
-          .enabled(!this.busy && this.view.linked)
-      }
       if (this.treeChoice) {
         Row(){
           Text($r('app.string.worktree_use')).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -3522,7 +3743,7 @@ struct Index {
           if (this.initializing) this.loginWidth = Math.min(440, Number(area.width));
         })
     }.bindSheet(this.isSheet(), this.sheetContent(), {
-      height: ['browse','x-tags','x-collab','x-queue','x-info','x-tree','companion-profile','companion-import','voice-call-settings','buddy-call'].includes(this.panel) ? SheetSize.LARGE : SheetSize.MEDIUM, dragBar: true, showClose: false,
+      height: (this.panel === 'model' && (this.modelSearchFocused || !!this.modelQuery.trim())) || ['browse','x-tags','x-collab','x-queue','x-info','x-tree','companion-profile','companion-import','voice-call-settings','buddy-call'].includes(this.panel) ? SheetSize.LARGE : SheetSize.MEDIUM, dragBar: true, showClose: false,
       backgroundColor: $r('app.color.panel'), onWillDismiss: (event: DismissSheetAction) => {
         this.closePanel();
         if (!this.isSheet()) event.dismiss();

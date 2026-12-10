@@ -1,14 +1,23 @@
+import { orderEffortsForDisplay } from './protocol.generated';
+
 export function missingPickerChannel(error) {
   return ['NOT_FOUND', 'CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'].includes(error?.code);
 }
 
-export function selectedModel(option, model, provider) {
+export function selectedModel(option, model, provider, agent = '', remoteDeviceId = '', modelGroupId = '') {
+  if (!option) return false;
+  if (option.kind === 'group') return !!modelGroupId && option.modelGroupId === modelGroupId;
+  if (modelGroupId) return false;
+  if ((option.remoteDeviceId || '') !== (remoteDeviceId || '')) return false;
+  if (option.kind === 'plugin') return agent === 'acp' && option.provider === provider && option.model === model;
+  if (agent === 'acp') return false;
   return option.model === model && (!option.provider ||
     (provider ? option.provider === provider : !!option.activeSource));
 }
 
 export function modelControls(model) {
-  const efforts = Array.isArray(model.efforts) ? model.efforts.filter(value => typeof value === 'string' && value) : [];
+  const raw = Array.isArray(model.efforts) ? model.efforts.filter(value => typeof value === 'string' && value) : [];
+  const efforts = orderEffortsForDisplay(raw);
   const defaultEffort = efforts.includes(model.defaultEffort) ? model.defaultEffort :
     efforts.includes('medium') ? 'medium' : efforts[0] || '';
   return {
