@@ -9,6 +9,7 @@ import { isInSystemTemporaryDirectory } from '../../../desktop/src/main/worktree
 import { hasReadableGitHead } from '../../../desktop/src/main/git-context/headReader.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { CreateWorktreeReq, CreateWorktreeResp, WorktreeError, WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
+import { isValidWorktreeSparseProfileId } from '../../../desktop/src/shared/worktreeSparseProfile.js';
 import type { WorktreeProvisioningProgress } from '../../../desktop/src/shared/worktreeProvisioning.js';
 import { captureHostWorktreeWrite, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -26,7 +27,7 @@ const discardResult = { result: { discarded: 'required', branchDeleted: 'optiona
 const worktreeMetaFields = {
   sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
   sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
-  quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', multibox: 'optional',
+  quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', sparseProfile: 'optional', multibox: 'optional',
   multiboxEnv: 'optional', multiboxWarnings: 'optional', pendingSessionTransfer: 'optional', ownerStamp: 'optional',
 } as const satisfies ResultFields<WorktreeMeta>;
 const pendingSessionTransferFields = { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' } as const;
@@ -94,7 +95,8 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
       const key = request.recoveryKey;
       if ((request.name.trim() && validateWorktreeName(request.name)) || request.sourceBranch.startsWith('-')
         || /[\x00-\x1f]/.test(request.sourceBranch) || /[\x00-\x1f]/.test(request.sessionId)
-        || (key !== undefined && !/^[A-Za-z0-9_-]{16,256}$/.test(key))) {
+        || (key !== undefined && !/^[A-Za-z0-9_-]{16,256}$/.test(key))
+        || (request.sparseProfile !== undefined && !isValidWorktreeSparseProfileId(request.sparseProfile))) {
         throwIpcError('INVALID_PARAMS', 'Invalid worktree creation parameters');
       }
       const lifecycle = ports.getLifecycle();

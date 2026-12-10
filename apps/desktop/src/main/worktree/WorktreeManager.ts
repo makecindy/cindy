@@ -39,6 +39,13 @@ import {
   shouldUseMultibox,
   type MultiboxProgressUpdate,
 } from './multibox';
+import {
+  applyWorktreeSparseProfile,
+  listWorktreeSparseProfiles,
+  resolveWorktreeSparseProfile,
+  type ResolvedWorktreeSparseProfile,
+} from './sparseProfiles';
+import { isValidWorktreeSparseProfileId } from '../../shared/worktreeSparseProfile.js';
 import { maybeTriggerMultiboxAutoUpdate } from './multiboxAutoUpdate';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { applyWorktreeIncludeFile, listChangedWorktreeIncludeFiles } from './includePatternsEngine';
@@ -72,6 +79,7 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
+  reapAbandonedWorktreeRuntimeLeases,
   recordWorktreeRuntimeLeaseChild,
   reclaimOrphanedWorktreeRuntimeLeases,
   releaseWorktreeRuntimeLease,
@@ -211,7 +219,7 @@ async function resolveSafeDirectorySpellings(
   return [...spellings];
 }
 
-async function removeWorktreeSafeDirectory(
+export async function removeWorktreeSafeDirectory(
   baseRepo: string,
   ...paths: (string | null | undefined)[]
 ): Promise<void> {
@@ -440,6 +448,8 @@ export async function listBranches(baseRepo: string, exec = gitExec): Promise<Li
   }
   return { branches, current };
 }
+
+export { listWorktreeSparseProfiles };
 
 export async function revParseCommit(repoDir: string, ref: string): Promise<string | null> {
   try {
@@ -770,6 +780,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
           }
         }
         if (multibox) {
+          await reapAbandonedWorktreeRuntimeLeases(wp, assertWriteAllowed);
           await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
         } else {
           await gitExec(['worktree', 'remove', wp], baseRepo);
@@ -1107,6 +1118,10 @@ function createAbortError(reason?: unknown): Error {
   return err;
 }
 
+export function hasActiveBackgroundCheckout(sessionId: string): boolean {
+  return activeBackgroundCheckouts.has(sessionId);
+}
+
 export async function awaitBackgroundCheckout(sessionId: string): Promise<void> {
   await activeBackgroundCheckouts.get(sessionId)?.done;
 }
@@ -1289,6 +1304,19 @@ async function createWorktreeInner(
       };
     }
 
+    const sparseProfileId = typeof req.sparseProfile === 'string' && req.sparseProfile.trim()
+      ? req.sparseProfile.trim()
+      : undefined;
+    if (req.sparseProfile !== undefined && (!sparseProfileId || !isValidWorktreeSparseProfileId(sparseProfileId))) {
+      return {
+        ok: false,
+        error: {
+          kind: 'unknown',
+          message: 'worktree 稀疏配置名称非法',
+        },
+      };
+    }
+
     const cwdInfo = await timed('detect cwd', () => detectCwd(req.baseRepo));
     options?.assertCurrent?.();
     if (!cwdInfo.gitInstalled) {
@@ -1310,6 +1338,21 @@ async function createWorktreeInner(
       };
     }
     const baseRepo = cwdInfo.repoRoot ?? path.resolve(req.baseRepo);
+    let resolvedSparseProfile: ResolvedWorktreeSparseProfile | undefined;
+    if (sparseProfileId) {
+      const profile = await timed('resolve sparse profile', () => resolveWorktreeSparseProfile(baseRepo, sparseProfileId));
+      if (!profile) {
+        return {
+          ok: false,
+          error: {
+            kind: 'unknown',
+            message: `未找到或无效的稀疏检出配置 "${sparseProfileId}"`,
+            hint: '请检查仓库中的 .cindy/worktree-profiles.json 配置，或改选完整工作区',
+          },
+        };
+      }
+      resolvedSparseProfile = profile;
+    }
     let replacedResidue: string | null = null;
     if (scopedReceipt) {
       const previous = store.getForRead(req.sessionId);
@@ -1338,7 +1381,8 @@ async function createWorktreeInner(
         const sameRepo = sameKey && (await sameNormalizedPath(existing.baseRepo, baseRepo));
         const sameBranch = sameKey
           && (existing.sourceBranch === sourceBranch || existing.sourceBranch === req.sourceBranch);
-        if (sameKey && sameRepo && sameBranch && !existing.quarantinePath && (await pathExists(existing.path))) {
+        const sameSparseProfile = (existing.sparseProfile ?? undefined) === (sparseProfileId ?? undefined);
+        if (sameKey && sameRepo && sameBranch && sameSparseProfile && !existing.quarantinePath && (await pathExists(existing.path))) {
           if (options?.awaitFullCheckout) {
             releaseRepoQueue();
             await ensureBackgroundCheckoutReady(req.sessionId, signal, options ?? {});
@@ -1444,6 +1488,7 @@ async function createWorktreeInner(
       const receipt: WorktreeMeta = {
         sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch, sourceBranch,
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
+        ...(resolvedSparseProfile ? { sparseProfile: resolvedSparseProfile.id } : {}),
       };
       if (scopedReceipt) {
         snap.pendingReceipt = {
@@ -1466,7 +1511,9 @@ async function createWorktreeInner(
       });
       snap.parentEnsured = parentDir;
 
-      const useMultibox = await timed('detect multibox', () => shouldUseMultibox(baseRepo, { purpose: 'create' }));
+      const useMultibox = resolvedSparseProfile
+        ? false
+        : await timed('detect multibox', () => shouldUseMultibox(baseRepo, { purpose: 'create' }));
       throwIfCreateAborted(signal);
       const pathPreexisted = await pathExists(worktreePath);
       const branchOrigin: CreatedBranchOrigin | undefined =
@@ -1567,7 +1614,9 @@ async function createWorktreeInner(
         releaseRepoQueue();
         let requireCompleteCheckout = true;
         try {
-          const sparse = await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
+          const sparse = resolvedSparseProfile
+            ? true
+            : await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
           requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
           if (requireCompleteCheckout) {
             const gitOptions: GitExecOpts = {
@@ -1576,8 +1625,15 @@ async function createWorktreeInner(
               signal,
               onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
             };
-            await timed('full checkout', () => withCheckoutQueue(async () => {
-              if (sparse) {
+            await timed(resolvedSparseProfile ? 'sparse checkout' : 'full checkout', () => withCheckoutQueue(async () => {
+              if (resolvedSparseProfile) {
+                await applyWorktreeSparseProfile(
+                  worktreePath,
+                  resolvedSparseProfile,
+                  gitOptions,
+                  () => { snap.checkoutIncomplete = false; },
+                );
+              } else if (sparse) {
                 const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
                 const head = stdout.trim();
                 await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, gitOptions);
@@ -1762,7 +1818,7 @@ async function createWorktreeInner(
   }
 }
 
-export const REMOVAL_PREVIEW_BUDGET_MS = 2_000;
+export const REMOVAL_PREVIEW_BUDGET_MS = 5_000;
 
 export interface RemovalPreviewOptions {
   budgetMs?: number;
@@ -2240,6 +2296,7 @@ async function removeWorktreeForSessionInner(
           ? ['worktree', 'remove', '--force', removalPath]
           : ['worktree', 'remove', removalPath];
       if (useMultibox) {
+        await reapAbandonedWorktreeRuntimeLeases(removalPath, assertWrite);
         await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
       } else {
         await gitExec(removeArgs, meta.baseRepo);

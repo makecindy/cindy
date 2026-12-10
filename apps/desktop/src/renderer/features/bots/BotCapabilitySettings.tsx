@@ -1,4 +1,5 @@
 import type { GhostControlPointCandidate } from '../../../shared/ghost';
+import type { CompanionPayloadScope } from '../../../shared/pluginRuntime';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { Collapse } from '@/components/ui/collapse';
@@ -70,7 +71,7 @@ export function BotCapabilitySettings({
   const [pendingSkill, setPendingSkill] = useState<string | null>(null);
   const selected = { skill: skills, mcp: capabilities.mcpServers, toolset: capabilities.toolsets };
   const target = useBotSettingsTarget();
-  const defaultChain = target.useDefaultModelChain();
+  const { modelChain: defaultChain } = target.useModelDefaults();
   const modelChain = capabilities.modelChainOverride === null ? defaultChain : capabilities.modelChain;
   const modelChainKey = JSON.stringify(modelChain);
   const catalogKey = JSON.stringify([
@@ -369,64 +370,80 @@ const linkClass =
 function CompanionPayloadPlugins({ botId, needle, onlyGroup }: { botId: string; needle: string; onlyGroup: boolean }) {
   const { t } = useBotTranslation();
   const [candidates, setCandidates] = useState<GhostControlPointCandidate[] | null>(null);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Record<CompanionPayloadScope, string[]>>({ main: [], delegations: [] });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [open, setOpen] = useState(false);
   const api = window.electronAPI.ghosts;
   useEffect(() => {
     let mounted = true;
     const owner = getDataOwnerGeneration();
     const current = () => mounted && isDataOwnerGenerationCurrent(owner);
-    void Promise.all([api.listControlPointCandidates('will-model-request'), api.companionPayloadPlugins(botId)])
-      .then(([plugins, granted]) => {
+    void Promise.all([
+      api.listControlPointCandidates('will-model-request'),
+      api.companionPayloadPlugins(botId),
+      api.companionPayloadPlugins(botId, undefined, undefined, 'delegations'),
+    ]).then(([plugins, main, delegations]) => {
         if (!current()) return;
         setCandidates(plugins);
-        setSelected(granted);
+        setSelected({ main, delegations });
       }, () => { if (current()) setFailed(true); });
     return () => { mounted = false; };
   }, [api, botId]);
 
-  const available = candidates ?? [];
-  const groupMatches = [t('runtimePlugins.companionPayloadTitle'), t('runtimePlugins.companionPayloadDescription')]
-    .join(' ').toLocaleLowerCase().includes(needle);
-  const rows = folded([
-    ...available.map(plugin => ({
-      id: plugin.pluginId, name: plugin.name, checked: selected.includes(plugin.pluginId), available: true, disabled: false,
-    })),
-    ...selected.filter(id => !available.some(plugin => plugin.pluginId === id))
-      .map(id => ({ id, name: id, checked: true, available: false, disabled: false })),
-  ].filter(plugin => groupMatches || plugin.name.toLocaleLowerCase().includes(needle)), open, !!needle);
-  if (!rows.shown.length && !failed) {
-    return candidates && needle && onlyGroup
-      ? <p className="py-12 text-center text-13 text-[var(--text-secondary)]">{t('bots.capabilities.empty')}</p>
-      : null;
-  }
-  const update = async (id: string, enabled: boolean) => {
+  const update = async (scope: CompanionPayloadScope, id: string, enabled: boolean) => {
     const owner = getDataOwnerGeneration();
     setBusy(true);
     setFailed(false);
     try {
-      const granted = await api.companionPayloadPlugins(botId, id, enabled);
-      if (isDataOwnerGenerationCurrent(owner)) setSelected(granted);
+      const granted = await api.companionPayloadPlugins(botId, id, enabled, scope);
+      if (isDataOwnerGenerationCurrent(owner)) setSelected(current => ({ ...current, [scope]: granted }));
     } catch {
       if (isDataOwnerGenerationCurrent(owner)) setFailed(true);
     } finally {
       if (isDataOwnerGenerationCurrent(owner)) setBusy(false);
     }
   };
+  const available = candidates ?? [];
+  const sections = (['main', 'delegations'] as const).map(scope => {
+    const title = t(scope === 'main' ? 'runtimePlugins.companionPayloadTitle' : 'runtimePlugins.companionDelegationPayloadTitle');
+    const description = t(scope === 'main' ? 'runtimePlugins.companionPayloadDescription' : 'runtimePlugins.companionDelegationPayloadDescription');
+    const groupMatches = `${title} ${description}`.toLocaleLowerCase().includes(needle);
+    const grants = selected[scope];
+    const rows = [
+      ...available.map(plugin => ({
+        id: plugin.pluginId, name: plugin.name, checked: grants.includes(plugin.pluginId), available: true, disabled: false,
+      })),
+      ...grants.filter(id => !available.some(plugin => plugin.pluginId === id))
+        .map(id => ({ id, name: id, checked: true, available: false, disabled: false })),
+    ].filter(plugin => groupMatches || plugin.name.toLocaleLowerCase().includes(needle));
+    return { scope, title, description, rows };
+  }).filter(section => section.rows.length > 0);
+  return <>
+    {sections.map(({ scope, ...section }) => <CompanionPayloadPluginGroup key={scope} {...section}
+      searching={!!needle} busy={busy} update={(id, enabled) => void update(scope, id, enabled)} />)}
+    {failed && <p role="alert" className="px-4 py-3 text-12 text-[var(--text-secondary)]">{t('runtimePlugins.failed')}</p>}
+    {!failed && candidates && needle && onlyGroup && !sections.length &&
+      <p className="py-12 text-center text-13 text-[var(--text-secondary)]">{t('bots.capabilities.empty')}</p>}
+  </>;
+}
+
+function CompanionPayloadPluginGroup({ title, description, rows, searching, busy, update }: {
+  title: string; description: string; rows: Row[]; searching: boolean; busy: boolean;
+  update(id: string, enabled: boolean): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { shown, hidden } = folded(rows, open, searching);
   const row = (plugin: Row) => (
     <ListRow key={plugin.id} title={plugin.name} control={
       <Switch aria-label={plugin.name} checked={plugin.checked} disabled={busy}
-        onCheckedChange={enabled => void update(plugin.id, enabled)} />
+        onCheckedChange={enabled => update(plugin.id, enabled)} />
     } />
   );
   return (
-    <Group title={t('runtimePlugins.companionPayloadTitle')}>
-      <p className="px-4 py-3 text-12 leading-[1.667] text-[var(--text-secondary)]">{t('runtimePlugins.companionPayloadDescription')}</p>
-      {rows.shown.map(row)}
-      <Fold hidden={rows.hidden.map(row)} count={rows.hidden.length} open={open} onToggle={() => setOpen(value => !value)} />
-      {failed && <p role="alert" className="px-4 py-3 text-12 text-[var(--text-secondary)]">{t('runtimePlugins.failed')}</p>}
+    <Group title={title}>
+      <p className="px-4 py-3 text-12 leading-[1.667] text-[var(--text-secondary)]">{description}</p>
+      {shown.map(row)}
+      <Fold hidden={hidden.map(row)} count={hidden.length} open={open} onToggle={() => setOpen(value => !value)} />
     </Group>
   );
 }

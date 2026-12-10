@@ -29,6 +29,14 @@ async function normalizeComparePath(value: string): Promise<string> {
 }
 
 const processToken = randomUUID();
+const managedTokenPrefix = 'maintenance-v1:';
+type MaintenanceReceiptIdentity = Pick<Receipt, 'id' | 'botId' | 'pid' | 'processIdentity' | 'processToken'>;
+export type WorkspaceMaintenanceCheck = (receipt: Readonly<MaintenanceReceiptIdentity>) => Promise<void>;
+
+function maintenanceIdentity(r: Receipt): MaintenanceReceiptIdentity {
+  return { id: r.id, botId: r.botId, pid: r.pid, processIdentity: r.processIdentity && { ...r.processIdentity }, processToken: r.processToken };
+}
+
 const startupWarnings = new Map<string, { id: string; code: string }>();
 type Phase =
   | 'pending'
@@ -193,7 +201,7 @@ function isAlive(pid: number): boolean {
 }
 
 async function requesterIsActive(receipt: Receipt): Promise<boolean> {
-  if (receipt.processToken === processToken) return true;
+  if (receipt.processToken === processToken || receipt.processToken === managedTokenPrefix + processToken) return true;
   if (!isAlive(receipt.pid)) return false;
   if (!receipt.processIdentity) return true;
   const identity = await readDesktopProcessIdentity(receipt.pid);
@@ -340,12 +348,13 @@ export async function requestWorkspaceMove(
   target: string,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  bindMaintenance?: WorkspaceMaintenanceCheck,
 ) {
   const assertLive = () => {
     signal?.throwIfAborted();
     assertCurrent();
   };
-  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal));
+  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal, bindMaintenance));
 }
 
 async function requestMove(
@@ -354,11 +363,14 @@ async function requestMove(
   target: string,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  bindMaintenance?: WorkspaceMaintenanceCheck,
 ) {
   const existing = await read(ownerRoot, botId);
   if (existing && !['failed', 'cancelled'].includes(existing.phase)) {
-    if ((await normalizeComparePath(target)) === (await normalizeComparePath(existing.target)))
+    if ((await normalizeComparePath(target)) === (await normalizeComparePath(existing.target))) {
+      if (bindMaintenance && !existing.processToken.startsWith(managedTokenPrefix)) throw new Error('MIGRATION_REGISTRAR_UNKNOWN');
       return workspaceMoveStatus(ownerRoot, botId);
+    }
     if (existing.phase !== 'completed') throw new Error('MIGRATION_ALREADY_REGISTERED');
   }
   const planned = await preflight(ownerRoot, botId, target, existing, signal);
@@ -394,24 +406,54 @@ async function requestMove(
     }
     await syncDirectory(history);
   }
-  await save(
-    ownerRoot,
-    {
-      version: 1,
-      id: randomUUID(),
-      botId,
-      target: planned.target,
-      sourceIdentity: planned.sourceIdentity,
-      previousTarget: planned.previousTarget,
-      parentIdentity: planned.parentIdentity,
-      processToken,
-      ...(identity ? { processIdentity: identity } : {}),
-      pid: process.pid,
-      phase: 'pending',
-    },
-    assertCurrent,
-  );
+  const receipt: Receipt = {
+    version: 1,
+    id: randomUUID(),
+    botId,
+    target: planned.target,
+    sourceIdentity: planned.sourceIdentity,
+    previousTarget: planned.previousTarget,
+    parentIdentity: planned.parentIdentity,
+    processToken: bindMaintenance ? managedTokenPrefix + processToken : processToken,
+    ...(identity ? { processIdentity: identity } : {}),
+    pid: process.pid,
+    phase: 'pending',
+  };
+  if (bindMaintenance) {
+    if (!identity) throw new Error('MIGRATION_REGISTRAR_UNKNOWN');
+    await bindMaintenance(maintenanceIdentity(receipt));
+  }
+  await save(ownerRoot, receipt, assertCurrent);
   return workspaceMoveStatus(ownerRoot, botId);
+}
+
+export async function withWorkspaceMaintenanceLaunch<T>(
+  ownerRoot: string, launch: (receipts: ReadonlyArray<MaintenanceReceiptIdentity>) => Promise<T>,
+): Promise<T> {
+  return locked(ownerRoot, async () => {
+    const directory = path.join(ownerRoot, 'workspace-migrations');
+    const receipts: MaintenanceReceiptIdentity[] = [];
+    for (const name of await fs.readdir(directory)) {
+      if (!name.endsWith('.json')) continue;
+      const receipt = await readJournal(ownerRoot, path.join(directory, name));
+      if (receipt && receipt.processToken.startsWith(managedTokenPrefix) && receipt.phase !== 'cancelled'
+        && receipt.phase !== 'failed' && (receipt.phase !== 'completed' || receipt.backupRemaining))
+        receipts.push(maintenanceIdentity(receipt));
+    }
+    return launch(receipts);
+  });
+}
+
+export async function withWorkspaceMaintenanceReceipt<T>(
+  ownerRoot: string, botId: string, expectedId: string,
+  visit: (identity: Readonly<MaintenanceReceiptIdentity>, phase: Phase) => Promise<T>,
+): Promise<T> {
+  return locked(ownerRoot, async () => {
+    const receipt = await read(ownerRoot, botId);
+    if (!receipt || receipt.id !== expectedId || !receipt.processToken.startsWith(managedTokenPrefix))
+      throw new Error('MIGRATION_RECEIPT_CHANGED');
+    return visit(maintenanceIdentity(receipt), receipt.phase);
+  });
 }
 
 export async function cancelWorkspaceMove(
@@ -697,6 +739,7 @@ export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
   isBotDeleted?: (botId: string) => Promise<boolean>,
+  checkMaintenance?: WorkspaceMaintenanceCheck,
 ): Promise<void> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
   const names = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -726,6 +769,11 @@ export async function recoverWorkspaceMovesAtStartup(
     let executedIndex = 0;
     try {
       for (const { journal, receipt } of receipts) {
+        if (exclusiveStartup && receipt.processToken.startsWith(managedTokenPrefix)
+          && (receipt.phase !== 'completed' || receipt.backupRemaining)) {
+          if (!checkMaintenance) throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+          await checkMaintenance(maintenanceIdentity(receipt));
+        }
         try {
           if (receipt.phase === 'completed') {
             if (

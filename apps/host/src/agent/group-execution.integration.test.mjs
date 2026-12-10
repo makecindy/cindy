@@ -31,6 +31,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
+import { inspectWaitingGroupSession } from './group-handoff-inspection.ts';
 import { createHostGroupEntry } from './group-entry.ts';
 import { createHostCompanionStart } from './companion-start.ts';
 import { botGroupAttachmentsPath } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.ts';
@@ -93,7 +94,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const database = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => db.db.close() });
   setCurrentDbClient(database, ownerId);
   setSessionOpeningModelAdmission(async body => ({ model: 'stored-model', agentKind: 'cc', providerId: 'xd', ...body }));
-  const scope = { id: randomUUID(), kind: roomKind, name: 'Design review', state: 'joined', response_mode: 'mentioned',
+  const scope = { id: randomUUID(), kind: roomKind, archived: false, name: 'Design review', state: 'joined', response_mode: 'mentioned',
     revision: 1, created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() };
   const rooms = [scope, ...Array.from({ length: extraRooms }, (_, index) => ({ ...scope, id: randomUUID(), name: `Review ${index + 1}` }))];
   const [humanId, botActor, assistantId, guestId, peerActor] = Array.from({ length: 5 }, () => randomUUID());
@@ -548,6 +549,30 @@ for (const legacy of [false, true]) {
     assert.notEqual(detail.supportsGroupAssistant, true);
   });
 }
+
+test('Host group lists keep the last spoken message behind the snapshot and the first main page', async t => {
+  const f = await fixture(t);
+  const createdAt = new Date().toISOString();
+  const spoken = f.say(f.human, 'Earlier main chat', { createdAt });
+  for (let i = 0; i < 21; i++) f.say(f.human, 'Member joined', { origin: 'system', createdAt });
+  for (let i = 0; i < 100; i++) f.say(f.human, 'Topic reply', { threadRootId: spoken.id, createdAt });
+  const entry = createHostGroupEntry({
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    captureAccess: () => () => {},
+    request: async (route, ...args) => {
+      const result = await f.chat(route, ...args);
+      if (route.endsWith('/snapshot')) return { ...result, messages: result.messages.slice(0, 100) };
+      if (route.includes('/messages?limit=20')) return result.filter(message => !message.threadRootId).slice(0, 20);
+      return result;
+    },
+  });
+  t.after(() => entry.dispose());
+  const desktop = await entry.listDesktopGroups();
+  assert.equal(desktop.ok, true);
+  assert.equal(desktop.groups[0].lastMessage?.messageId, spoken.id);
+  assert.equal((await entry.listScheduleGroupRooms())[0].lastMessage?.messageId, spoken.id);
+});
 
 async function outboxFixture(t, afterService, options = {}) {
   const f = await fixture(t, { ...options, loopback: true });
@@ -1642,6 +1667,54 @@ test('automatically hands off Host → Desktop → Host after failed plan reads 
   assert.deepEqual(continuations()[2].body, continuations()[1].body);
   assert.equal([...f.executions.values()].filter(row => row.plan_id === plan.id && row.plan_step === 2).length, 1);
   assert.ok(f.sockets[1].sent.some(message => message.type === 'unsubscribe' && message.scope === scope));
+});
+
+test('proves a waiting successor uses the same active lane across a Host restart', async t => {
+  const f = await fixture(t, { crossDevicePlan: true, loopback: true });
+  await f.send('Prepare, review, then revise the proposal', [], true);
+  const plan = await until(() => f.plans[0], 'the division card');
+  await f.act('plan-auto-continue', { planId: plan.id, autoContinue: true, expectedPlanRevision: plan.revision });
+  await f.act('plan-start', { planId: plan.id });
+  await f.advance();
+  const first = await until(() => f.maker().listActiveSessions().find(routeActor), 'the original bot session');
+  const firstRun = [...f.executions.values()].find(row => row.plan_id === plan.id && row.plan_step === 0);
+  const original = { deviceId: hostId, botId: f.actor.externalId, sessionId: first.id,
+    access: { mode: firstRun.access_mode, revision: firstRun.access_revision } };
+  const laneRows = () => f.sqlite.prepare('SELECT bot_id, route_key, session_id, archived_at FROM bot_session_links ORDER BY id').all();
+  done(first);
+  await until(() => plan.current_step === 1, 'the peer step');
+  const peer = await f.chat('/executions/claim', null, 'POST', { operationId: randomUUID(), executorId: 'desktop-fixture' }, f.peerActor);
+  await f.chat(`/conversations/${f.scope.id}/executions/${peer.execution.id}`, null, 'POST', {
+    operationId: randomUUID(), executorId: 'desktop-fixture', action: 'complete', epoch: peer.execution.epoch,
+  }, f.peerActor);
+  assert.equal(plan.status, 'waiting');
+  const rows = laneRows();
+  const ctx = { db: f.database.drizzle, endpoint: f.chatEndpoint, selfId: f.human.id, current: () => true,
+    get: route => f.chat(route, null, 'GET'), actorId: local => f.actors.find(actor => actor.externalId === local)?.id };
+  const inspect = expected => inspectWaitingGroupSession(ctx, f.scope.id, plan.id, expected);
+  assert.equal(await inspect(original), first.id);
+  const originalRoom = { ...f.scope };
+  for (const patch of [{ dissolved_at: new Date().toISOString(), archived: false }, { kind: 'direct' }]) {
+    Object.assign(f.scope, patch);
+    assert.equal(await inspect(original), null, JSON.stringify(patch));
+    for (const key of Object.keys(patch)) delete f.scope[key];
+    Object.assign(f.scope, originalRoom);
+  }
+  assert.equal(await inspect({ ...original, sessionId: randomUUID() }), null);
+  assert.equal(await inspect({ ...original, deviceId: deskId }), null);
+  assert.equal(await inspect({ ...original, access: { ...original.access, revision: original.access.revision + 1 } }), null);
+  assert.deepEqual(laneRows(), rows);
+  const at = f.requests.length;
+  await f.restart();
+  await f.advance(1000);
+  const successor = await until(() => f.maker().listActiveSessions().find(routeActor), 'the successor after restart');
+  assert.equal(successor.id, first.id);
+  assert.equal(successor.sent.length, 1);
+  done(successor);
+  await until(() => plan.status === 'done', 'successor settlement');
+  assert.equal(f.requests.slice(at).filter(req => req.body?.action === 'continue').length, 1);
+  assert.equal(f.requests.slice(at).filter(req => req.body?.action === 'complete').length, 1);
+  assert.deepEqual(laneRows(), rows);
 });
 
 test('keeps old Chat Server capabilities at G1 without idle probes', async t => {

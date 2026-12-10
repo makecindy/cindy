@@ -15,6 +15,8 @@ export const DIRECT_GRANT_MAX_MS = 10 * 60_000;
 export interface RelayDirectMedia {
   append(id: string, offset: number, size: number, contentMd5: string): Promise<DirectMediaRequest>;
   read(id: string): Promise<DirectMediaRequest>;
+  appendAccelerate?(id: string, offset: number, size: number, contentMd5: string): Promise<DirectMediaRequest | undefined>;
+  readAccelerate?(id: string): Promise<DirectMediaRequest | undefined>;
 }
 export class RelayMediaStorageError extends Error {
   constructor(readonly code: 'MEDIA_OFFSET_MISMATCH' | 'MEDIA_DATA_MISSING') { super(code); }
@@ -33,7 +35,14 @@ export function guardMediaStorage(storage: RelayMediaStorage): RelayMediaStorage
   return {
     length: guard(id => storage.length(id)), append: guard((id, offset, data) => storage.append(id, offset, data)),
     read: guard((id, start, end) => storage.read(id, start, end)), remove: guard(id => storage.remove(id)),
-    ...(direct ? { direct: { append: guard((id, offset, size, md5) => direct.append(id, offset, size, md5)), read: guard(id => direct.read(id)) } } : {}),
+    ...(direct ? {
+      direct: {
+        append: guard((id, offset, size, md5) => direct.append(id, offset, size, md5)),
+        read: guard(id => direct.read(id)),
+        ...(direct.appendAccelerate ? { appendAccelerate: guard((id, offset, size, md5) => direct.appendAccelerate!(id, offset, size, md5)) } : {}),
+        ...(direct.readAccelerate ? { readAccelerate: guard(id => direct.readAccelerate!(id)) } : {}),
+      },
+    } : {}),
   };
 }
 

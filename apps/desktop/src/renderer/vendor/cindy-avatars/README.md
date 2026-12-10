@@ -18,7 +18,7 @@ cp <handoff>/sdk/cindy-avatars.{js,d.ts} ./
 pnpm --filter desktop portraits:render
 ```
 
-第二步用新引擎重新渲染内置形象图（`resources/teammate-portrait-gallery.png` 与各端 `cindy.png`），并刷新形象指纹表。
+第二步用新引擎重新渲染内置形象图（`resources/teammate-portrait-gallery.png`、桌面端 `cindy.png` 与移动端 `cindy.webp`），并刷新形象指纹表。
 
 ## 渲染环境
 

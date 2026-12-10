@@ -22,8 +22,12 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
+import {
+  cleanupWorktreeBatches,
+  selectWorktreeCleanupFailureToastKey,
+} from '@/lib/worktreeCleanupBatches';
 import type { BranchSyncStatus } from '../../../shared/worktreeBranchSync';
+import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
   type WorktreeAutoCleanupDays,
@@ -42,10 +46,18 @@ export interface WorktreeModeCardProps {
   perProjectScope?: boolean;
   disabled?: boolean;
   cantUseReason?: string;
+  sparseProfiles?: readonly WorktreeSparseProfileOption[];
+  selectedSparseProfile?: string | null | undefined;
+  onSparseProfileChange?: (profileId: string | null) => void;
+  sparseProfileLoadFailed?: boolean;
+  onRetrySparseProfiles?: () => void;
+  onUseFullCheckout?: () => void;
   onToggle: (next: boolean) => void;
   onPromoteOneOff?: () => void;
   onCancelOneOff?: () => void;
 }
+
+const FULL_WORKTREE_SCOPE_VALUE = '__full__';
 
 export function WorktreeModeCard({
   checked,
@@ -54,6 +66,12 @@ export function WorktreeModeCard({
   perProjectScope = false,
   disabled,
   cantUseReason,
+  sparseProfiles,
+  selectedSparseProfile,
+  onSparseProfileChange,
+  sparseProfileLoadFailed = false,
+  onRetrySparseProfiles,
+  onUseFullCheckout,
   onToggle,
   onPromoteOneOff,
   onCancelOneOff,
@@ -132,6 +150,94 @@ export function WorktreeModeCard({
             <div className="shrink-0 pt-0.5">{switchEl}</div>
           )}
         </div>
+
+        {effectiveChecked && sparseProfiles && sparseProfiles.length > 0 && onSparseProfileChange && (
+          <div
+            data-testid="worktree-sparse-profile-picker"
+            className="mt-2 border-t border-[var(--border-default)] pt-2"
+          >
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="text-11 font-medium text-[var(--text-secondary)]">
+                {t('newChat.workspaceCapsule.sparseScopeLabel')}
+              </span>
+              {selectedSparseProfile && (
+                <span className="rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium text-[var(--status-success)]">
+                  {t('newChat.workspaceCapsule.sparseScopeFastBadge')}
+                </span>
+              )}
+            </div>
+            <Select
+              id="worktree-sparse-profile-select"
+              size="compact"
+              width="full"
+              truncateOptions
+              disabled={disabled}
+              label={t('newChat.workspaceCapsule.sparseScopeLabel')}
+              value={selectedSparseProfile ?? FULL_WORKTREE_SCOPE_VALUE}
+              onValueChange={(value) => {
+                onSparseProfileChange(value === FULL_WORKTREE_SCOPE_VALUE ? null : value);
+              }}
+              options={[
+                {
+                  value: FULL_WORKTREE_SCOPE_VALUE,
+                  label: t('newChat.workspaceCapsule.sparseScopeFullLabel'),
+                  description: t('newChat.workspaceCapsule.sparseScopeFullDesc'),
+                },
+                ...sparseProfiles.map((profile) => ({
+                  value: profile.id,
+                  label: profile.label ? `${profile.label} (${profile.id})` : profile.id,
+                  description: profile.summary,
+                  endAdornment: profile.pathCount > 0 ? (
+                    <span className="rounded bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 text-[var(--text-tertiary)]">
+                      {t('newChat.workspaceCapsule.sparsePathCount', { count: profile.pathCount })}
+                    </span>
+                  ) : undefined,
+                })),
+              ]}
+            />
+          </div>
+        )}
+
+        {effectiveChecked && sparseProfileLoadFailed && (
+          <div
+            data-testid="worktree-sparse-profile-error"
+            className="mt-2 border-t border-[var(--border-default)] pt-2"
+          >
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle size={12} className="mt-[2px] shrink-0 text-[var(--warning-accent)]" aria-hidden />
+              <p className="text-11 leading-[1.4] text-[var(--text-secondary)]">
+                {t('newChat.workspaceCapsule.sparseScopeLoadFailed')}
+              </p>
+            </div>
+            <div className="mt-1.5 flex items-center gap-1.5">
+              {onUseFullCheckout && (
+                <Button
+                  compact
+                  size="sm"
+                  variant="secondary"
+                  data-testid="worktree-sparse-use-full-btn"
+                  disabled={disabled}
+                  onClick={onUseFullCheckout}
+                >
+                  {t('newChat.workspaceCapsule.sparseScopeFullLabel')}
+                </Button>
+              )}
+              {onRetrySparseProfiles && (
+                <Button
+                  compact
+                  size="sm"
+                  variant="secondary"
+                  tone="quiet"
+                  data-testid="worktree-sparse-retry-btn"
+                  disabled={disabled}
+                  onClick={onRetrySparseProfiles}
+                >
+                  {t('newChat.workspaceCapsule.sparseScopeRetry')}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         {isOneOff && (onPromoteOneOff || onCancelOneOff) && (
           <div className="mt-2 flex items-center justify-between gap-2 border-t border-dashed border-[var(--border-default)] pt-1.5">
@@ -1005,6 +1111,7 @@ export function WorkspaceCleanupPane({
         allowUnpushed: selectedHasUnpushed,
         deleteMergedBranches: autoPolicy?.deleteMergedBranches ?? true,
       });
+      const failureToastKey = selectWorktreeCleanupFailureToastKey(result);
       if (result.removedCount > 0) {
         setDoneBanner({ count: result.removedCount, bytes: result.reclaimedBytes });
         toast.success(
@@ -1013,6 +1120,11 @@ export function WorkspaceCleanupPane({
             size: formatBytes(result.reclaimedBytes),
           }),
         );
+        if (failureToastKey) {
+          toast.error(t(failureToastKey));
+        }
+      } else if (failureToastKey) {
+        toast.error(t(failureToastKey));
       } else {
         toast.info(t('newChat.workspaceCleanup.directNothingRemoved'));
       }

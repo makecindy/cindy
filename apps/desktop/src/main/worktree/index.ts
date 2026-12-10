@@ -17,6 +17,7 @@ import {
   scheduleIdleWorktreeAutoCleanupAfterPolicyChange,
   setWorktreeAutoCleanupPolicy,
 } from './idleWorktreeCleanup';
+import { openMultiboxUi } from './multibox';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
   WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
@@ -134,6 +135,30 @@ export function registerWorktreeIpc(
     return readWorkspaceClutterSummary(baseRepo);
   });
 
+  ipcMain.handle('worktree:open-multibox-ui', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:open-multibox-ui is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return openMultiboxUi(baseRepo);
+  });
+
+  const readRunningSessionPaths = async (): Promise<readonly string[] | null> => {
+    try {
+      const activities = await listActivity();
+      return activities
+        .filter((activity) => activity.running && !activity.remoteHostId && Boolean(activity.workDir))
+        .map((activity) => activity.workDir as string);
+    } catch {
+      return null;
+    }
+  };
+
   ipcMain.handle('worktree:cleanup-candidates', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-candidates is local only');
     assertTrustedAppRendererEvent(event);
@@ -142,7 +167,7 @@ export function registerWorktreeIpc(
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
-    return listWorktreeCleanupCandidates(baseRepo);
+    return listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths });
   });
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
@@ -165,8 +190,12 @@ export function registerWorktreeIpc(
       paths.push(p);
     }
     const allowUnpushed = body.allowUnpushed === true;
+    const force = body.force === true;
     const deleteMergedBranches = body.deleteMergedBranches !== false;
-    return cleanupIdleWorktrees({ baseRepo, paths, allowUnpushed, deleteMergedBranches });
+    return cleanupIdleWorktrees(
+      { baseRepo, paths, allowUnpushed, force, deleteMergedBranches },
+      { readRunningSessionPaths },
+    );
   });
 
   ipcMain.handle('worktree:get-auto-cleanup-policy', (event) => {
@@ -311,6 +340,16 @@ export function registerWorktreeIpc(
     const remoteDefaultBranch = await readOriginDefaultBranch(req.baseRepo).catch(() => undefined);
     const remote = await readMobileWorktreeBranches(req.baseRepo);
     return { ...branches, remoteDefaultBranch, ...remote };
+  });
+
+  ipcMain.handle('worktree:list-sparse-profiles', async (event, input: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return WorktreeManager.listWorktreeSparseProfiles(baseRepo);
   });
 
   ipcMain.handle('worktree:removal-preview', (_e, sessionId: unknown) => {

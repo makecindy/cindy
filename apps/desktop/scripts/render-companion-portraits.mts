@@ -54,9 +54,11 @@ const repoRoot = path.resolve(desktopRoot, '../..');
 const SDK_PATH = path.join(desktopRoot, 'src/renderer/vendor/cindy-avatars/cindy-avatars.js');
 const GALLERY_PATH = 'apps/desktop/resources/teammate-portrait-gallery.png';
 const CINDY_PATH = 'apps/desktop/src/renderer/assets/bot-presets/cindy.png';
-const CINDY_COPIES = ['apps/desktop/resources/companion-preset-avatars/cindy.png', 'apps/mobile/assets/bot-presets/cindy.png'];
+const CINDY_COPIES = ['apps/desktop/resources/companion-preset-avatars/cindy.png'];
+const MOBILE_CINDY_PATH = 'apps/mobile/assets/bot-presets/cindy.webp';
+const MOBILE_PRESET_WEBP = { quality: 85, effort: 6 } as const;
 const FINGERPRINTS_PATH = 'apps/desktop/src/renderer/features/bots/animated-avatar/portraitFingerprints.json';
-const OUTPUT_PATHS = [GALLERY_PATH, CINDY_PATH, ...CINDY_COPIES, FINGERPRINTS_PATH];
+const OUTPUT_PATHS = [GALLERY_PATH, CINDY_PATH, ...CINDY_COPIES, MOBILE_CINDY_PATH, FINGERPRINTS_PATH];
 const PORTRAIT_BROWSER_ENV = 'PORTRAIT_BROWSER';
 const WINDOWS_BROWSER_ROOTS: readonly (readonly [string, string | null])[] = [
   ['PROGRAMFILES', 'C:\\Program Files'],
@@ -388,6 +390,7 @@ async function buildArtifacts(
       { path: GALLERY_PATH, contents: gallery },
       { path: CINDY_PATH, contents: preset },
       ...CINDY_COPIES.map((target) => ({ path: target, contents: preset })),
+      { path: MOBILE_CINDY_PATH, contents: await sharp(preset).webp(MOBILE_PRESET_WEBP).toBuffer() },
       { path: FINGERPRINTS_PATH, contents: Buffer.from(`${JSON.stringify(table, null, 2)}\n`, 'utf8') },
     ],
     entries,

@@ -1,6 +1,12 @@
 import type { ManualCompactResult } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+export class NativeSessionUnrecoverableError extends Error {
+  constructor(readonly sdkSessionId: string, options?: ErrorOptions) {
+    super('The native session cannot be recovered', options);
+  }
+}
+
 export interface AcpCompactionRow {
   status: string;
   remoteHostId: string | null;
@@ -16,6 +22,7 @@ export interface AcpCompactableSession {
 }
 
 export interface AcpNativeCompactionDeps {
+  restorePolicy?: 'host';
   readRow(sessionId: string): Promise<AcpCompactionRow | undefined>;
   getLive(sessionId: string): AcpCompactableSession | undefined;
   hasPendingHandoff(sessionId: string): Promise<boolean>;
@@ -36,9 +43,15 @@ export async function compactAcpSessionNatively(
   deps: AcpNativeCompactionDeps,
 ): Promise<{ result: ManualCompactResult } | null> {
   const row = await deps.readRow(sessionId);
-  if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId) return null;
+  if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId) {
+    if (deps.restorePolicy === 'host') throwIpcError(row ? 'PRECONDITION_FAILED' : 'NOT_FOUND', 'Task unavailable for local compaction');
+    return null;
+  }
   const live = deps.getLive(sessionId);
-  if (live?.isTurnRunning()) return null;
+  if (live?.isTurnRunning()) {
+    if (deps.restorePolicy === 'host') throwIpcError('PRECONDITION_FAILED', 'Task is running');
+    return null;
+  }
   if (await deps.hasPendingHandoff(sessionId)) return null;
   if (!live && (!row.sdkSessionId || row.sdkSessionId === '<pending>')) return null;
 
@@ -46,6 +59,10 @@ export async function compactAcpSessionNatively(
   try {
     session = await deps.restore(sessionId);
   } catch (error) {
+    if (deps.restorePolicy === 'host' && !(error instanceof NativeSessionUnrecoverableError &&
+        error.sdkSessionId === row.sdkSessionId)) {
+      try { await deps.release(sessionId); } finally { throw error; }
+    }
     deps.log.warn('plugin engine compaction: native session not restored; rebuilding from the handoff', {
       sessionId, error: error instanceof Error ? error.message : String(error),
     });
@@ -53,6 +70,9 @@ export async function compactAcpSessionNatively(
     return null;
   }
   try {
+    if (deps.restorePolicy === 'host' && session?.agentKind !== 'acp') {
+      throwIpcError('PRECONDITION_FAILED', 'The native session restore result is unknown');
+    }
     if (session?.agentKind !== 'acp') return null;
     await hooks.beforeMutation?.();
     let result: ManualCompactResult;

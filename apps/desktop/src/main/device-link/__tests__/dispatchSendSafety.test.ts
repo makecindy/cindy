@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ipcMain } from 'electron';
 import {
   DeviceLinkClient,
   DeviceLinkError,
@@ -32,6 +33,7 @@ import { handleGithubReadInvoke } from '../../git-context/githubToolRouting';
 import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
 
 vi.mock('electron', () => ({
+  ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
   app: {
     getAppPath: () => '/tmp/xdt-maker-test/app',
     getPath: () => '/tmp/xdt-maker-test',
@@ -52,7 +54,8 @@ vi.mock('../settings-store.desktop', () => ({
 }));
 
 import { __testing, dropAllControllers, getActiveControllers, getUpdateRelaunchControllers, runInvoke, setRemoteDesktopSessionActivity, wireInboundDispatch, pushSessionActivityToController, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
-import { __testing as registry } from '../invoke-registry';
+import { __testing as registry, installInvokeCapture } from '../invoke-registry';
+import { registerRetiredBotDelegationIpc } from '../../maker-ipc/retiredBotDelegationIpc.js';
 import { setRemoteBotSessionLookup, type RemoteSessionLookupKind } from '../remoteBotSessionBoundary';
 import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
 import { currentDbRpcAdmissionClass } from '../../localDb/client/rpcAdmission';
@@ -1274,6 +1277,20 @@ it('preserves structured NOT_FOUND only for the exact client ID read', async () 
 });
 
 describe('remote companion Session visibility at the device-link boundary', () => {
+  it('returns the retirement result for a legacy cancel through the registered device invoke', async () => {
+    const { handle, removeHandler } = ipcMain;
+    installInvokeCapture();
+    try {
+      registerRetiredBotDelegationIpc();
+      expect(await runInvoke('ctrl-1', { channel: 'maker:bot-delegation:cancel', args: ['delegation-id'] }))
+        .toMatchObject({ ok: true, result: { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' } });
+    } finally {
+      registry.reset();
+      ipcMain.handle = handle;
+      ipcMain.removeHandler = removeHandler;
+    }
+  });
+
   it.each([
     ['local-db:sessions:get', ['s1']],
     ['local-db:messages:list', ['s1', {}]],

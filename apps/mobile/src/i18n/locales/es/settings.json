@@ -243,7 +243,10 @@
     "liveActivityHint": "Muestra las tareas en curso en la pantalla bloqueada y en la Dynamic Island. Se configura aparte de las notificaciones; desactivar una no afecta a la otra.",
     "liveActivitySystemOff": "Las Actividades en vivo de {{appName}} están desactivadas en Ajustes de iOS. Actívalas allí para ver las tareas.",
     "liveActivityOpenSystem": "Abrir Ajustes",
-    "liveActivitySaveFailed": "El ajuste se aplica por ahora, pero no se pudo guardar."
+    "liveActivitySaveFailed": "El ajuste se aplica por ahora, pero no se pudo guardar.",
+    "liveUpdates": "Actualizaciones en vivo",
+    "liveUpdatesHint": "Muestra las tareas en curso en la pantalla bloqueada y en la barra de estado. Se configura aparte de las notificaciones; desactivar una no afecta a la otra.",
+    "liveUpdatesSystemOff": "Las Actualizaciones en vivo de {{appName}} están desactivadas en Ajustes de Android. Actívalas allí para ver las tareas."
   },
   "about": {
     "sectionTitle": "Acerca de este teléfono",
@@ -257,8 +260,8 @@
     "connecting": "Conectando al relé",
     "stopped": "Relé no conectado",
     "lastSynced": "Última sincronización {{time}}",
-    "canSync": "Las sesiones remotas se pueden sincronizar.",
-    "reconnectHint": "Las sesiones remotas se volverán a suscribir automáticamente cuando la red se recupere.",
+    "canSync": "Las tareas remotas se pueden sincronizar.",
+    "reconnectHint": "Las tareas remotas se volverán a suscribir automáticamente cuando la red se recupere.",
     "resumeHint": "La conexión se reanuda cuando vuelves a la aplicación o inicias sesión de nuevo."
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "¿Cerrar sesión?",
-    "logoutConfirmRunning": "Algunas sesiones aún están en marcha. Seguirán ejecutándose en tu computadora, pero este teléfono dejará de recibirlas y controlarlas, y se borrarán todas las cuentas y espejos locales guardados en este teléfono.",
-    "logoutHint": "Borra todas las cuentas y el espejo remoto de este teléfono. Las sesiones en tu computadora no se ven afectadas.",
+    "logoutConfirmRunning": "Algunas tareas aún están en marcha. Seguirán ejecutándose en tu computadora, pero este teléfono dejará de recibirlas y controlarlas, y se borrarán todas las cuentas y espejos locales guardados en este teléfono.",
+    "logoutHint": "Borra todas las cuentas y el espejo remoto de este teléfono. Las tareas en tu computadora no se ven afectadas.",
     "logout": "Cerrar sesión",
     "loggingOut": "Cerrando sesión",
     "loggingOutAccessibility": "Cerrando sesión"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + cruceta arriba/abajo",
       "triggerScroll": "Desplazar contenido visible",
       "sendText": "Enviar texto escrito",
-      "taskHint": "Estos atajos funcionan en las páginas de sesión. Si un botón está asignado a voz, esa función tiene prioridad; al soltarlo, el texto queda en el cuadro de mensaje."
+      "taskHint": "Estos atajos funcionan en las páginas de tarea. Si un botón está asignado a voz, esa función tiene prioridad; al soltarlo, el texto queda en el cuadro de mensaje."
     }
   },
   "projectInfo": {
@@ -695,5 +698,40 @@
     "sectionTitle": "Comunidad",
     "officialGroupLabel": "Comunidad de Cindy",
     "officialGroupHint": "Únete al grupo oficial en Cindy para compartir comentarios y consejos con el equipo y otros usuarios."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnóstico y comentarios",
+    "toggle": "Enviar diagnósticos de fallos y errores",
+    "footer": "Desactivado de forma predeterminada en las versiones de tienda y activado en las compilaciones TestFlight, Beta y Canary. Puedes desactivarlo cuando quieras. Solo se envían tipos de error, códigos de error y recuentos anonimizados; nunca tus conversaciones, archivos adjuntos ni los registros de depuración detallados de este teléfono.",
+    "unconfigured": "La subida de diagnósticos no está disponible en esta versión.",
+    "status": {
+      "idle": "No hay diagnósticos pendientes",
+      "uploading": "Enviando…",
+      "pending": "{{n}} pendientes",
+      "lastUpload": "Último envío {{time}}",
+      "lastUploadCode": "Último envío {{time}} · #{{code}}",
+      "waitingNetwork": "Se reenviará al recuperar la conexión"
+    },
+    "snapshot": "Enviar instantánea del estado",
+    "upload": "Subir diagnósticos",
+    "sending": "Enviando…",
+    "enabledFeedback": "Activado. Los fallos y errores enviarán diagnósticos automáticamente.",
+    "disabledFeedback": "Desactivado. Se borraron los diagnósticos pendientes de este teléfono.",
+    "saveFailed": "No se pudo guardar el ajuste. Puede volver al valor anterior tras reiniciar.",
+    "result": {
+      "uploaded": "Enviado. Referencia #{{code}}",
+      "uploadedCopied": "Enviado. Referencia #{{code}} copiada",
+      "uploadedNoCode": "Enviado",
+      "queuedOffline": "Sin conexión. Se enviará cuando vuelvas a estar en línea.",
+      "queuedRetry": "Aún no se ha enviado. Se reintentará automáticamente.",
+      "offline": "Sin conexión. Inténtalo de nuevo cuando estés en línea.",
+      "unconfigured": "La subida de diagnósticos no está disponible en esta versión.",
+      "consentRequired": "Acepta la Política de privacidad antes de subir diagnósticos.",
+      "consentUnknown": "No se pudo confirmar tu consentimiento de privacidad. Inténtalo de nuevo en breve.",
+      "authPending": "Aún se está confirmando tu sesión. Inténtalo de nuevo en breve.",
+      "busy": "Ya se está enviando. Espera un momento.",
+      "disabled": "Activa primero los diagnósticos de fallos y errores.",
+      "failed": "No se pudo enviar. Inténtalo más tarde."
+    }
   }
 }
