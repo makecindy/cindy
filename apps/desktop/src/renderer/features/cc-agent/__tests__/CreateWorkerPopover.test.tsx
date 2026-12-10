@@ -45,8 +45,13 @@ import {
   isAbsoluteRemoteDir,
   parseExecutionDevices,
 } from '../CreateWorkerPopover';
+import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import { createOrcaEnableRequest } from '../orcaMemberCreation';
+import { clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
 
 const mocks = vi.hoisted(() => ({
+  region: 'global',
   modelsByAgent: {
     codex: [] as Array<{
       id: string;
@@ -148,6 +153,11 @@ const mocks = vi.hoisted(() => ({
     sourceRoutes: [] as Array<{ id: string; name: string; sources: Array<{ providerId: string }> }>,
   },
   modelGroupsLoaded: true,
+}));
+
+vi.mock('../../../../shared/brandRegion', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../shared/brandRegion')>(),
+  get CURRENT_CINDY_REGION() { return mocks.region; },
 }));
 
 vi.mock('@/features/model-groups/modelGroupsClient', () => ({
@@ -443,6 +453,128 @@ describe('CreateWorkerPopover', () => {
     window.localStorage.clear();
     resetProviderModelMemoryForTest();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it.each([
+    [false, 'global', false],
+    [false, 'cn', false],
+    [false, 'dev', true],
+    [true, 'global', true],
+  ] as const)('offers the team switch for the expected build (DEV %s, region %s)', async (dev, region, available) => {
+    vi.stubEnv('DEV', dev);
+    mocks.region = region;
+    onTestFinished(() => {
+      mocks.region = 'global';
+      vi.unstubAllEnvs();
+    });
+    await act(async () => { render(<CreateWorkerPopover
+      leadSessionId="lead"
+      open
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Task', onSubmit: vi.fn() }}
+    />); });
+    expect(Boolean(screen.queryByRole('radio', { name: 'orca.teamMode.team' }))).toBe(available);
+  });
+
+  it.each(['background', 'first rejected'] as const)('keeps the team draft across modes and handles the real queue (%s)', async scenario => {
+    let workers: { id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }[] = [];
+    const firstWrite = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const add = (label: string) => {
+      const workerId = `worker-${label}`;
+      const workerSessionId = `session-${label}`;
+      workers = [...workers, { id: workerId, sessionId: workerSessionId, teamId: 'team', leadSessionId: 'lead', label, status: 'idle' }];
+      return { workerId, workerSessionId, dispatched: false };
+    };
+    const enableOrca = vi.fn(async (_id: string, { label }: { label: string }) => {
+      firstWrite.resolve();
+      await releaseFirst.promise;
+      if (scenario === 'first rejected' && enableOrca.mock.calls.length === 1) {
+        throw new Error('[WORKER_LIMIT_HARD_EXCEEDED] Member limit reached');
+      }
+      return add(label);
+    });
+    const createWorker = vi.fn(async ({ label }: { label: string }) => add(label));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      maker: { enableOrca, listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: vi.fn(async () => ({ workerHardLimit: 5, workerSoftLimit: 3 })),
+        listWorkersByLeads: async () => ({ lead: workers }),
+        getByLeadSession: async () => null,
+        createWorker,
+      } },
+    };
+    const user = userEvent.setup();
+    const onCreateSingle = vi.fn();
+    const enable = createOrcaEnableRequest();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const { run } = useOrcaTeamEnableRun('lead');
+      return <>
+        <button onClick={() => run ? orcaTeamEnableRuns.view(run) : setOpen(true)}>Open collaboration</button>
+        <OrcaTeamEnableDialog
+          leadSessionId="lead"
+          leadName="Task"
+          leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+          open={open}
+          onClose={() => setOpen(false)}
+          onCreate={onCreateSingle}
+          projectSelectionEnabled={false}
+          enableFirst={enable}
+          onFirstCreated={vi.fn()}
+          eligible
+        />
+      </>;
+    }
+    onTestFinished(() => {
+      releaseFirst.resolve();
+      setDataOwnerGeneration(null);
+      clearWorkerProjectionStore();
+    });
+    render(<Harness />);
+    await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+    expect(screen.getByRole('radio', { name: 'orca.teamMode.team' }).title).toBe('orca.teamMode.newHint');
+    expect(screen.getByTestId('orca-team-new-dot')).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    expect(screen.queryByTestId('orca-team-new-dot')).toBeNull();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'orca.teamView.developmentReview' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    expect(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+    const submit = await screen.findByRole('button', { name: 'orca.teamView.start' });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    await user.click(submit);
+    await waitFor(() => expect(enableOrca).toHaveBeenCalledTimes(1));
+    await firstWrite.promise;
+    expect(createWorker).not.toHaveBeenCalled();
+    if (scenario === 'first rejected') {
+      await act(async () => { releaseFirst.resolve(); });
+      await user.click(await screen.findByRole('button', { name: 'orca.teamProgress.edit' }));
+      expect(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeTruthy();
+      expect(enableOrca).toHaveBeenCalledTimes(1);
+      expect(createWorker).not.toHaveBeenCalled();
+      await waitFor(() => expect((screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement).disabled).toBe(false));
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.start' }));
+      await waitFor(() => expect(createWorker).toHaveBeenCalledTimes(1));
+      await user.click(await screen.findByRole('button', { name: 'orca.teamProgress.done' }));
+      expect(enableOrca).toHaveBeenCalledTimes(2);
+      expect(onCreateSingle).not.toHaveBeenCalled();
+      return;
+    }
+    await user.click(screen.getByRole('button', { name: 'orca.teamProgress.background' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => { releaseFirst.resolve(); });
+    await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: 'lead', label: 'reviewer' })));
+    await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+    await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+    expect(screen.getAllByText('orca.teamProgress.status.created')).toHaveLength(2);
+    expect(enableOrca).toHaveBeenCalledTimes(1);
+    expect(onCreateSingle).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'orca.teamProgress.done' }));
   });
 
   it('submits a plugin engine Worker only when plugin engines are offered, and a built-in pick replaces it', async () => {

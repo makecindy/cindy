@@ -24266,6 +24266,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Modo de colaboración",
+      "single": "Individual",
+      "team": "Equipo",
+      "newHint": "Nuevo: organiza varios miembros en distintos equipos"
+    },
+    "teamProgress": {
+      "title": "Progreso de creación del equipo",
+      "summary": "{{created}} de {{total}} miembros creados",
+      "initialInstructionNotSent": "No se envió la tarea inicial",
+      "initialInstructionUnconfirmed": "No se pudo confirmar el envío de la tarea inicial",
+      "rosterCandidate": "Mismo nombre en la lista: {{name}}",
+      "retry": "Reintentar",
+      "retryFailed": "Reintentar miembros con errores",
+      "reconcile": "Comprobar la lista",
+      "edit": "Editar equipo",
+      "background": "Continuar en segundo plano",
+      "done": "Listo",
+      "softLimitExceeded": "El equipo supera el tamaño recomendado.",
+      "rosterUnavailable": "No se pudo confirmar la lista de miembros.",
+      "noCandidates": "No se encontraron miembros con nombres coincidentes.",
+      "status": {
+        "pending": "En cola",
+        "creating": "Creando",
+        "created": "Creado",
+        "not-created": "No creado",
+        "uncertain": "Sin confirmar",
+        "not-started": "Sin iniciar"
+      },
+      "reason": {
+        "owner-changed": "La cuenta ha cambiado.",
+        "team-changed": "El equipo activo ha cambiado.",
+        "device-unavailable": "El acceso al equipo informático ha cambiado.",
+        "stopped": "Se detuvo la creación.",
+        "state-unavailable": "No se pudo confirmar el equipo activo o las plazas disponibles.",
+        "capacity": "El equipo alcanzó el límite de miembros.",
+        "first-member-failed": "No se creó el primer miembro.",
+        "first-member-uncertain": "El resultado del primer miembro es incierto."
+      }
+    },
     "teamView": {
       "templates": "Plantillas",
       "developmentReview": "Desarrollo + revisión",
