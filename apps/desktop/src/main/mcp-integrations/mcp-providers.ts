@@ -151,7 +151,7 @@ import { getImOutboundBridge } from '../hook-control/imOutboundBridge.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
-import { getScheduler } from '../scheduler-host/index.desktop.js';
+import { getProjectAutomationLoader, getScheduler } from '../scheduler-host/index.desktop.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
 import { stabilizeHookCommand } from '../scheduler-host/hook-script-generator.js';
 import { assertPreRunHookCommandSyntax } from '../scheduler-host/pre-run-hook.js';
@@ -954,6 +954,19 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
+      updateProjectScheduleModelRoute: (scheduler, id, buildPatch, expected) => {
+        const owner = tryGetDbClient();
+        const plugin = getPluginHostToolCaller();
+        const loader = getProjectAutomationLoader();
+        const assertCurrent = () => {
+          plugin?.assertCurrent();
+          if (!owner || isAppSessionBoundaryPending() || owner !== tryGetDbClient() || getScheduler() !== scheduler) {
+            throw new Error('Account changed');
+          }
+        };
+        assertCurrent();
+        return loader.updateScheduleModelRoute(id, buildPatch, expected, assertCurrent);
+      },
       getLocalDeviceId: deps.getLocalDeviceId,
       getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       getPluginPendingCallSessionIds: (pluginId) =>

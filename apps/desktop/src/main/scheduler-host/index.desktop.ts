@@ -69,6 +69,7 @@ import { withTeammateHomeGuard } from './teammateHomeGuard.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTeammateProject.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
+import type { ProjectRunModelRoute } from './project-automation-loader.js';
 import { withQuietRunArchive } from './quietRunArchive.js';
 import {
   archiveQuietScheduledTarget,
@@ -144,8 +145,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         return readAutoReviewHistoryPage(sessionId);
       },
       onUndispatchedUserTurn: deps.onUndispatchedUserTurn,
-      resolveInheritedModel: schedule => resolveTeammateScheduleModel(schedule, {
-        follows: (dir, id): Promise<boolean> => desktop.getProjectAutomationLoader().followsTeammateModel(dir, id),
+      resolveInheritedModel: (schedule, signal) => resolveTeammateScheduleModel(schedule, {
+        readRoute: (): Promise<ProjectRunModelRoute> => desktop.getProjectAutomationLoader().readModelRouteForRun(schedule, signal),
         isOwnProject: async dir => (await ownTeammateProjectState(dir)) !== null,
         primaryModel: dir => ownTeammateProjectPrimaryModel(dir, readEffectiveBotModelChain),
       }),

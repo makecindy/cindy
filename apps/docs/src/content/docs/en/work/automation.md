@@ -6,6 +6,8 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/features/scheduler/**"
   - "apps/desktop/src/main/scheduler-host/runner.ts"
+  - "apps/desktop/src/main/scheduler-host/project-automation-loader.ts"
+  - "apps/desktop/src/main/scheduler-host/teammateScheduleModel.ts"
 verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 ---

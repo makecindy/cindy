@@ -257,6 +257,12 @@ export interface SchedulerMcpDeps {
   captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<'authorized' | 'confirm' | undefined>) | undefined;
   resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  updateProjectScheduleModelRoute?: (
+    scheduler: import('@cindy/maker-scheduler').Scheduler,
+    id: string,
+    buildPatch: Parameters<import('@cindy/maker-scheduler').Scheduler['updateFromCurrent']>[1],
+    expected?: import('@cindy/maker-scheduler').ScheduleMutationGuard,
+  ) => Promise<import('@cindy/maker-scheduler').Schedule>;
   getLocalDeviceId?: () => string | null;
   supportsScheduleDesktopNotification?: boolean;
   describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;

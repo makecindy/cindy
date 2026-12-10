@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createSchedulerMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerMcpServer';
 import { Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
 
 import {
@@ -11,6 +14,7 @@ import {
   schedulesDiffer,
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
+import { resolveTeammateScheduleModel } from '../teammateScheduleModel';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
 import { schedules, sessions } from '../../localDb/schema';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
@@ -86,6 +90,107 @@ describe('project automation persistent task binding', () => {
   });
 });
 
+describe('project automation model changes through scheduler MCP', () => {
+  it.each(['save', 'unreadable', 'storage-failure', 'owner-change', 'owner-change-after-write', 'retry'] as const)(
+    'keeps the explicit route consistent with the project file (%s)', async scenario => {
+      const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-model-'));
+      const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      type Row = Parameters<typeof scheduleToCamel>[0];
+      const rows = new Map<string, Row>();
+      let failStorage = false;
+      let retryStorage = false;
+      const storage = {
+        list: async () => [...rows.values()].map(scheduleToCamel),
+        get: async (id: string) => rows.has(id) ? scheduleToCamel(rows.get(id)!) : null,
+        insert: async (schedule: Schedule) => {
+          rows.set(schedule.id, scheduleCreateToRow(schedule) as Row);
+          return scheduleToCamel(rows.get(schedule.id)!);
+        },
+        update: async (id: string, patch: Partial<Schedule>) => {
+          if (failStorage) throw new Error('storage unavailable');
+          if (retryStorage) { retryStorage = false; return null; }
+          if (!rows.has(id)) return null;
+          rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow(patch) });
+          return scheduleToCamel(rows.get(id)!);
+        },
+      };
+      const runner = { fire: vi.fn() };
+      const scheduler = new Scheduler({ storage: storage as ScheduleStorage, runner, passive: true });
+      const loader = new ProjectAutomationLoader({
+        scheduler, storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({}) as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: {}, getTeammateProjectState: async () => 'active',
+      });
+      const assertCurrent = () => {
+        if (scenario === 'owner-change' ||
+            (scenario === 'owner-change-after-write' && readFileSync(file, 'utf8').includes('test-model'))) {
+          throw new Error('Account changed');
+        }
+      };
+      const server = createSchedulerMcpServer({
+        getScheduler: () => scheduler,
+        updateProjectScheduleModelRoute: (_scheduler, id, buildPatch, expected) =>
+          loader.updateScheduleModelRoute(id, buildPatch, expected, assertCurrent),
+      });
+      const client = new Client({ name: 'project-model-test', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const response = await client.callTool({ name: 'call_tool', arguments: { name, args } });
+        return JSON.parse((response.content as { text: string }[])[0].text);
+      };
+      try {
+        const original = projectConfig({ id: 'teammate-memory-review', followTeammateModel: true, persistentSession: true });
+        const other = projectConfig({ id: 'unrelated', name: 'Other' });
+        await loader.upsertSchedule(dir, original);
+        await loader.upsertSchedule(dir, other);
+        const schedule = (await scheduler.list()).find(item => item.projectConfigId === original.id)!;
+        const route = { agentKind: 'pi', modelAgentKind: 'pi', modelAgentDeviceId: '', model: 'test-model',
+          providerId: 'test-provider', effort: 'high' };
+        if (scenario === 'unreadable') await fs.writeFile(file, '{broken');
+        const before = await fs.readFile(file, 'utf8');
+        failStorage = scenario === 'storage-failure';
+        retryStorage = scenario === 'retry';
+        const result = await call('schedule_update', { id: schedule.id, ...route });
+        const readback = await call('schedule_get', { id: schedule.id });
+        if (scenario === 'save' || scenario === 'retry') {
+          expect(result.ok).toBe(true);
+          expect(readback.data).toMatchObject(route);
+          const contents = JSON.parse(await fs.readFile(file, 'utf8'));
+          expect(contents.schedules).toHaveLength(2);
+          const saved = contents.schedules.find((item: ProjectScheduleConfig) => item.id === original.id);
+          const { followTeammateModel: _follow, ...originalFields } = original;
+          expect(saved).toMatchObject({ ...originalFields, ...route });
+          expect(saved).not.toHaveProperty('followTeammateModel');
+          expect(contents.schedules.find((item: ProjectScheduleConfig) => item.id === other.id)).toEqual(other);
+          await loader.upsertSchedule(dir, { ...saved, cronExpr: '15 18 * * *' });
+          expect((await call('schedule_get', { id: schedule.id })).data).toMatchObject({ ...route, cronExpr: '15 18 * * *' });
+          const cleared = await call('schedule_update', { id: schedule.id, model: null, modelAgentKind: null,
+            providerId: null, effort: null, modelAgentDeviceId: null });
+          expect(cleared.ok).toBe(true);
+          const clearedConfig = JSON.parse(await fs.readFile(file, 'utf8')).schedules.find((item: ProjectScheduleConfig) => item.id === original.id);
+          expect(clearedConfig).not.toHaveProperty('model');
+          expect(clearedConfig).not.toHaveProperty('providerId');
+          expect(clearedConfig).not.toHaveProperty('followTeammateModel');
+          expect((await call('schedule_get', { id: schedule.id })).data.model).toBeUndefined();
+          expect((await call('schedule_update', { id: schedule.id, ...route })).ok).toBe(true);
+          await loader.upsertSchedule(dir, { ...original, cronExpr: '15 18 * * *' });
+          expect((await call('schedule_get', { id: schedule.id })).data.model).toBeUndefined();
+          expect(await loader.followsTeammateModel(dir, original.id)).toBe(true);
+        } else {
+          expect(result.ok).toBe(false);
+          expect(readback.data.model).toBeUndefined();
+          expect(await fs.readFile(file, 'utf8')).toBe(before);
+        }
+        expect(runner.fire).not.toHaveBeenCalled();
+      } finally {
+        await client.close();
+        await server.close();
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+});
+
 describe('project automation working dir aliases', () => {
   it('keeps an aliased spelling on the same project instead of asking again', async () => {
     const real = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-alias-'));
@@ -156,6 +261,7 @@ async function withConcurrentProject(
     sessionProjectDirs: Array<string | null>;
     sessionRemoteHostIds: Array<string | null>;
     validate: ReturnType<typeof vi.fn<(schedule: Schedule) => Promise<void>>>;
+    beforeScheduleUpdate: ReturnType<typeof vi.fn<() => Promise<void>>>;
     setDeleted: () => void;
     files: Map<string, string>;
     fileKey: (file: string) => string;
@@ -171,11 +277,13 @@ async function withConcurrentProject(
   const sessionProjectDirs: Array<string | null> = [];
   const sessionRemoteHostIds: Array<string | null> = [];
   const validate = vi.fn<(schedule: Schedule) => Promise<void>>().mockResolvedValue();
+  const beforeScheduleUpdate = vi.fn<() => Promise<void>>().mockResolvedValue();
   const storage = {
     list: async () => [...stored.values()].map((s) => ({ ...s })),
     get: async (id: string) => stored.has(id) ? { ...stored.get(id)! } : null,
     insert: async (schedule: Schedule) => { stored.set(schedule.id, { ...schedule }); return schedule; },
     update: async (id: string, patch: Partial<Schedule>) => {
+      await beforeScheduleUpdate();
       const current = stored.get(id);
       if (!current) return null;
       const updated = { ...current, ...patch };
@@ -231,13 +339,69 @@ async function withConcurrentProject(
       files.delete(fileKey(String(from)));
     });
     vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
-    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
+    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate, beforeScheduleUpdate,
       setDeleted: () => { deleted = true; }, files, fileKey });
   } finally {
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
+
+describe('project automations with a bound plugin-engine route', () => {
+  const acp = { modelAgentKind: 'acp', model: 'fixture-acp', providerId: 'acp-plugin:fixture:engine' } as const;
+  const pi = { modelAgentKind: 'pi', model: 'fixture-pi', providerId: 'fixture-pi-provider' } as const;
+  const clear = { modelAgentKind: undefined, model: undefined, providerId: undefined };
+
+  it.each([
+    ['clearing an ACP override', acp, clear, 'claude-code'],
+    ['overriding an ACP task with Pi', acp, pi, 'pi'],
+    ['overriding a Pi task with ACP', pi, acp, 'acp'],
+  ] as const)('keeps the project file usable after %s', async (_scenario, original, route, persistedAgent) => {
+    await withConcurrentProject(async ({ dir, loader, scheduler }) => {
+      const config = projectConfig({ ...original, agentKind: original.modelAgentKind, persistentSession: true });
+      const other = projectConfig({ id: 'other', name: 'Other automation' });
+      await loader.upsertSchedule(dir, config);
+      await loader.upsertSchedule(dir, other);
+      const schedule = (await scheduler.list()).find(item => item.projectConfigId === config.id)!;
+      const targetSessionId = 'existing-project-task';
+      await scheduler.update(schedule.id, { targetSessionId });
+
+      const updated = await loader.updateScheduleModelRoute(schedule.id, async () => route, undefined, () => {});
+      expect(updated).toMatchObject({ ...route, agentKind: original.modelAgentKind, targetSessionId });
+      const configs = await loader.loadProjectSchedules(dir);
+      expect(configs).toHaveLength(2);
+      expect(configs?.find(item => item.id === other.id)).toEqual(other);
+      const saved = configs?.find(item => item.id === config.id);
+      expect(saved).toMatchObject({ agentKind: persistedAgent, persistentSession: true });
+      expect(saved?.modelAgentKind).toBe(route.modelAgentKind);
+      expect(saved?.model).toBe(route.model);
+      expect(saved?.providerId).toBe(route.providerId);
+
+      await loader.upsertSchedule(dir, { ...saved!, cronExpr: '15 18 * * *' });
+      expect(await scheduler.get(schedule.id)).toMatchObject({
+        ...route, agentKind: persistedAgent, targetSessionId, cronExpr: '15 18 * * *',
+      });
+      expect((await loader.loadProjectSchedules(dir))?.find(item => item.id === other.id)).toEqual(other);
+    });
+  });
+
+  it('rejects an unrepresentable route without changing the project file or stored schedule', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
+      const config = projectConfig({ ...pi, agentKind: 'pi' });
+      await loader.upsertSchedule(dir, config);
+      const [schedule] = await scheduler.list();
+      const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      const before = files.get(filename);
+
+      await expect(loader.updateScheduleModelRoute(schedule.id, async () => ({
+        ...clear, agentDeviceId: 'fixture-device', modelAgentDeviceId: '',
+      }), undefined, () => {})).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+      expect(files.get(filename)).toBe(before);
+      expect(await scheduler.get(schedule.id)).toEqual(schedule);
+    });
+  });
+});
 
 it.each(['.cindy-worktrees', '.xdt-worktrees'])('skips project automation imports from %s', async (container) => {
   await withConcurrentProject(async ({ dir, loader, stored, scheduler, sessionDirs, files, fileKey }) => {
@@ -371,6 +535,126 @@ function deferredValidation() {
   const pending = new Promise<void>((resolve) => { release = resolve; });
   return { started, release, validate: async () => { entered(); await pending; } };
 }
+
+describe('project automation model resolution during saves', () => {
+  it.each(['commit', 'rollback'] as const)('reads one consistent route after %s', async outcome => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, beforeScheduleUpdate, files, fileKey }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [before] = await scheduler.list();
+      const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      const oldFile = files.get(filename);
+      const pinned = { agentKind: 'pi', modelAgentKind: 'pi', model: 'pinned-model', providerId: 'pinned-provider',
+        effort: 'high', modelAgentDeviceId: '', fastMode: true } as const;
+      const gate = deferredValidation();
+      beforeScheduleUpdate.mockImplementationOnce(async () => {
+        await gate.validate();
+        if (outcome === 'rollback') throw new Error('storage refused model update');
+      });
+      const write = loader.updateScheduleModelRoute(before.id, async () => pinned, undefined, () => {});
+      const writeError = write.then(() => null, (error: unknown) => error);
+      await gate.started;
+      const fileDuringWrite = files.get(filename);
+      const rowDuringWrite = await scheduler.get(before.id);
+      const resolveRoute = () => resolveTeammateScheduleModel(before, {
+        isOwnProject: async () => true,
+        readRoute: () => loader.readModelRouteForRun(before),
+        primaryModel: async () => ({ harness: 'codex', model: 'buddy-model', providerId: 'buddy-provider',
+          effort: '', fastMode: false }),
+      });
+      let readFinished = false;
+      const reading = resolveRoute().then(route => { readFinished = true; return route; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const finishedBeforeStorage = readFinished;
+      gate.release();
+      const error = await writeError;
+      const resolved = await reading;
+
+      expect(fileDuringWrite).toContain('pinned-model');
+      expect(rowDuringWrite?.model).toBeUndefined();
+      expect(finishedBeforeStorage).toBe(false);
+      if (outcome === 'commit') {
+        expect(error).toBeNull();
+        expect(resolved).toMatchObject(pinned);
+        expect(await resolveRoute()).toMatchObject(pinned);
+      } else {
+        expect(error).toMatchObject({ message: 'storage refused model update' });
+        expect(resolved).toMatchObject({ model: 'buddy-model', providerId: 'buddy-provider' });
+        expect(files.get(filename)).toBe(oldFile);
+      }
+    });
+  });
+
+  it.each(['different target', 'unsynced project file'] as const)('rejects stale input from a %s', async scenario => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      if (scenario === 'different target') {
+        await scheduler.update(snapshot.id, { targetSessionId: 'changed-task' });
+      } else {
+        const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+        files.set(filename, JSON.stringify({ version: 1, schedules: [{ ...config, model: 'file-only' }] }));
+      }
+      await expect(loader.readModelRouteForRun(snapshot)).rejects.toThrow(
+        scenario === 'different target' ? 'changed before model resolution' : 'has not been synchronized',
+      );
+    });
+  });
+
+  it('ends a cancelled route read before deletion releases the project lock without letting later writes bypass it', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      const deletionEntered = deferredValidation();
+      const deletionFinishes = deferredValidation();
+      const controller = new AbortController();
+      const abortReason = new Error('schedule removed');
+      const deleteSchedule = scheduler.delete.bind(scheduler);
+      vi.spyOn(scheduler, 'delete').mockImplementationOnce(async (...args) => {
+        await deletionEntered.validate();
+        controller.abort(abortReason);
+        await deletionFinishes.validate();
+        return deleteSchedule(...args);
+      });
+
+      const deleting = loader.removeSchedule(dir, config.id);
+      await deletionEntered.started;
+      let readError: unknown;
+      const reading = loader.readModelRouteForRun(snapshot, controller.signal).catch((error: unknown) => {
+        readError = error;
+      });
+      deletionEntered.release();
+      await deletionFinishes.started;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const errorDuringDeletion = readError;
+      let writeFinished = false;
+      const nextWrite = loader.upsertSchedule(dir, projectConfig({ id: 'other' }))
+        .then(() => { writeFinished = true; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const writeFinishedDuringDeletion = writeFinished;
+      deletionFinishes.release();
+      await Promise.all([deleting, reading, nextWrite]);
+
+      expect(errorDuringDeletion).toBe(abortReason);
+      expect(writeFinishedDuringDeletion).toBe(false);
+      expect((await scheduler.list()).map(item => item.projectConfigId)).toEqual(['other']);
+    });
+  });
+
+  it('does not read the schedule row if the run was already cancelled', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      const read = vi.spyOn(scheduler, 'get');
+      const abortReason = new Error('schedule already removed');
+      await expect(loader.readModelRouteForRun(snapshot, AbortSignal.abort(abortReason))).rejects.toBe(abortReason);
+      expect(read).not.toHaveBeenCalled();
+    });
+  });
+});
 
 describe('project automation concurrent mutations', () => {
   it.each(['upsert', 'reconcile'].flatMap((first) =>

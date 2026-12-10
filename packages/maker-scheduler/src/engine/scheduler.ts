@@ -272,6 +272,8 @@ function validateScheduleExecutionShape(
   }
 }
 
+export type PrepareScheduleUpdate = (candidate: Schedule, current: Schedule) => Promise<(() => Promise<void>) | undefined>;
+
 export interface SchedulerOptions {
   storage: ScheduleStorage;
   runner: ScheduleRunner;
@@ -2548,12 +2550,13 @@ export class Scheduler extends EventEmitter {
     id: string,
     buildPatch: (current: Schedule) => Promise<UpdateScheduleInput>,
     expected?: ScheduleMutationGuard,
+    prepare?: PrepareScheduleUpdate,
   ): Promise<Schedule> {
     return this.serializeScheduleMutation(id, async () => {
       const current = await this.get(id);
       if (!current) throw new Error(`Schedule not found: ${id}`);
       assertScheduleMutationGuard(expected, current);
-      return this.updateUnlocked(id, await buildPatch(current), expected);
+      return this.updateUnlocked(id, await buildPatch(current), expected, prepare);
     });
   }
 
@@ -2563,7 +2566,7 @@ export class Scheduler extends EventEmitter {
     return { ...plugin, pluginId: this.resolvePreRunPlugin(plugin.pluginId) };
   }
 
-  private async updateUnlocked(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard): Promise<Schedule> {
+  private async updateUnlocked(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard, prepare?: PrepareScheduleUpdate): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     patch = this.normalizeManagedWorkingDir(patch);
     if (
@@ -2762,8 +2765,19 @@ export class Scheduler extends EventEmitter {
       if (nextSchedule.status === 'active') updates.status = 'expired';
     }
     this.assertWorkingDirNotFenced(nextSchedule);
-    const updated = await this.trackScheduleWrite(() => this.storage.update(id, updates, existing));
-    if (!updated) return this.updateUnlocked(id, patch, expected);
+    const updated = await this.trackScheduleWrite(prepare ? async () => {
+      const rollback = await prepare({ ...existing, ...updates }, existing);
+      let saved: Schedule | null;
+      try {
+        saved = await this.storage.update(id, updates, existing);
+      } catch (err) {
+        await rollback?.();
+        throw err;
+      }
+      if (!saved) await rollback?.();
+      return saved;
+    } : () => this.storage.update(id, updates, existing));
+    if (!updated) return this.updateUnlocked(id, patch, expected, prepare);
     this.resetPersistentPrecheck(id);
     this.refreshAutomaticDispatchSchedules(updated);
     if (updated.status === 'active') {
