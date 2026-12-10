@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { startFeishuTurnCarrier } from '../streamingText.js';
 
 describe('Feishu session links', () => {
-  it('keeps the plan panel and preserves direct session links in progress and final process records', async () => {
+  it.each(['cindy', 'xdt-maker'])('keeps the plan panel and preserves %s session links in progress and final process records', async scheme => {
     vi.useFakeTimers();
     try {
-      const link = '[任务](cindy://session/task)';
+      const link = `[任务](${scheme}://session/task)`;
       const progress = vi.fn(async (_card: unknown) => 'om_progress');
       const final = vi.fn(async (_id: string | null, _card: unknown) => 'om_final');
       const carrier = startFeishuTurnCarrier({
