@@ -1202,6 +1202,50 @@ describe('transfer', () => {
     expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
   });
 
+  it.each(['filesystem error', 'wrapped validation error'] as const)('retries an unchanged memory whose filename resembles an oversize error (%s)', async errorShape => {
+    vi.useFakeTimers();
+    try {
+      const filename = 'reference_notes-shard-too-large.md';
+      const key = `companion.memory.v1:${filename}`;
+      const t = setup({
+        home: 'desk',
+        handler: (route, method) => {
+          if (route === '/preferences' && method === 'GET') return [
+            { key: 'companion.profile.v1', value: MIA, revision: 1 },
+            { key, value: { filename, content: 'short note' }, revision: 2 },
+          ];
+          if (route.startsWith('/preferences?key=') && method === 'GET') {
+            return [{ key, value: { filename, content: 'short note' }, revision: 2 }];
+          }
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      const message = `EBUSY: resource busy, open '${filename}'`;
+      const error = errorShape === 'filesystem error'
+        ? Object.assign(new Error(message), { code: 'EBUSY' })
+        : createIpcError('INVALID_PARAMS', message);
+      vi.mocked(t.local.host.restoreMemory)
+        .mockImplementationOnce(async () => { throw error; })
+        .mockImplementation(async (_bot, file, raw) => { t.local.memories.set(file, raw); });
+
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion take-over will retry', {
+        actorId: 'actor-1', code: 'RESTORE_INCOMPLETE',
+      });
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      await t.runtime.reconcile([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.local.host.restoreMemory).toHaveBeenCalledTimes(2);
+      expect(t.local.memories.get(filename)).toBe('short note');
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+    } finally { runtime?.dispose(); vi.useRealTimers(); }
+  });
+
   it('blocks repeated oversized memory downloads and prompts for a model after the memory changes', async () => {
     vi.useFakeTimers();
     try {

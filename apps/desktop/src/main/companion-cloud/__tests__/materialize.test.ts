@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_MEMORY_CONFIG, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
+import { DEFAULT_MEMORY_CONFIG, MemoryError, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -352,16 +352,18 @@ describe('materializeCompanion', () => {
     expect(backupHome).toHaveBeenCalledTimes(1);
   });
 
-  it('throws CompanionRestoreBlockedError and protects restoreBlockedKeys when strict restore only hits oversized memory', async () => {
+  it.each([
+    ['memory error', new MemoryError('shard-too-large', 'body exceeds the limit')],
+    ['plain memory tag', new Error('memory:shard-too-large body exceeds the limit')],
+    ['serialized IPC wrapper', new Error('[INVALID_PARAMS] memory:shard-too-large body exceeds the limit')],
+  ] as const)('blocks strict restore and protects upload keys for a genuine oversized memory (%s)', async (_shape, oversize) => {
     const oversizedKey = 'companion.memory.v1:project_big.md';
     const { api } = cloud([profilePref,
       { key: 'companion.memory.v1:user_ok.md', value: { filename: 'user_ok.md', content: 'ok' } },
       { key: oversizedKey, value: { filename: 'project_big.md', content: 'x'.repeat(9032) } }]);
     const local = fakeLocal();
     vi.mocked(local.host.restoreMemory).mockImplementation(async (_bot: string, filename: string, raw: string) => {
-      if (filename === 'project_big.md') {
-        throw new Error('[INVALID_PARAMS] memory:shard-too-large body 9032 bytes > 硬上限 8192');
-      }
+      if (filename === 'project_big.md') throw oversize;
       local.memories.set(filename, raw);
     });
     const { state } = memoryState();
