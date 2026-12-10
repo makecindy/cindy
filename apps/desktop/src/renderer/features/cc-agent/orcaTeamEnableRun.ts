@@ -44,6 +44,9 @@ const runState = new Map<TeamEnableRun, {
   teamEnded: boolean;
   released: boolean;
   card: TeamChatCard | null;
+  newTask: boolean;
+  pendingNewTaskView: boolean;
+  leadInputSent: boolean;
   noteTeamEnd: (event: TeamEndEvent) => void;
   deviceId: string | undefined;
 }>();
@@ -125,7 +128,7 @@ export const orcaTeamEnableRuns = {
     result: Extract<OrcaMemberCreationResult, { status: 'created' }>,
     form: CreateWorkerForm,
     foreground: boolean,
-  ) => void, { viewId, createsCompanionLead = false }: { viewId: string; createsCompanionLead?: boolean }): TeamEnableRun | null {
+  ) => void, { viewId, createsCompanionLead = false }: { viewId?: string; createsCompanionLead?: boolean }): TeamEnableRun | null {
     if (!isOrcaTeamModeEnabled() || input.members.length === 0) return null;
     const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId));
     if (previousRuns.some(isTeamEnableRunBlocking)) return null;
@@ -147,6 +150,9 @@ export const orcaTeamEnableRuns = {
       teamEnded: false,
       released: false,
       card: null as TeamChatCard | null,
+      newTask: viewId === undefined,
+      pendingNewTaskView: viewId === undefined,
+      leadInputSent: false,
       noteTeamEnd,
       deviceId,
     };
@@ -190,15 +196,33 @@ export const orcaTeamEnableRuns = {
       notifiedFirstCreated = true;
       queueMicrotask(() => {
         if (isDataOwnerGenerationCurrent(owner)) {
-          onFirstCreated(first, input.members[0].form, !state.backgrounded && !state.teamEnded && isViewing(run, viewId));
+          onFirstCreated(first, input.members[0].form, !!viewId && !state.backgrounded && !state.teamEnded && isViewing(run, viewId));
         }
       });
     }
     runState.set(run, state);
-    publish({ runs: [...snapshot.runs, run], viewing: { run, viewId } });
+    publish({ runs: [...snapshot.runs, run], viewing: viewId ? { run, viewId } : snapshot.viewing });
     if (!createsCompanionLead) insertChatCard(input.leadSessionId);
     void queue.start();
     return run;
+  },
+  presentNewTaskRun(leadSessionId: string, viewId: string) {
+    if (!isOrcaTeamModeEnabled()) return;
+    const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.pendingNewTaskView);
+    const state = run && runState.get(run);
+    if (!run || !state) return;
+    state.pendingNewTaskView = false;
+    publish({ ...snapshot, viewing: { run, viewId } });
+  },
+  noteLeadInputSent(leadSessionId: string) {
+    const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.newTask);
+    const state = run && runState.get(run);
+    if (!state || state.leadInputSent) return;
+    state.leadInputSent = true;
+    publish({ ...snapshot });
+  },
+  hasSentLeadInput(run: TeamEnableRun) {
+    return runState.get(run)?.leadInputSent === true;
   },
   view(run: TeamEnableRun, viewId: string) {
     if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });

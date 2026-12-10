@@ -1,6 +1,8 @@
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { pluginEngineSessionCreateFields, remotePluginEngineChoices, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
+import { readLegacyTeamMember } from '@/features/cc-agent/workerTeamDraft';
+import { createWorkerDraft } from '@/features/cc-agent/workerFormDraft';
 import type { PluginEngineView } from '../../shared/pluginEngines';
 
 class MemLocalStorage {
@@ -72,6 +74,39 @@ async function openSecondWindow() {
 }
 
 describe('newMakerDraft store', () => {
+  it('restores the configured team and member options from the versioned draft', async () => {
+    const store = await loadModule();
+    const values = { ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask: 'Check the changes' };
+    const team = {
+      version: 1 as const,
+      draft: { members: [{ id: 'member', values }], pinnedDevices: [], customRoles: [] },
+      members: [{ id: 'member', form: {
+        role: 'reviewer', agent: 'codex' as const, model: values.model, providerId: null,
+        initialTask: values.initialTask, followsWorkerPermissionDefault: true as const,
+        projectPath: '/project', workingDir: '/project', worktree: { sourceBranch: 'main' },
+      } }],
+    };
+    store.patchCollab({ enabled: true, team });
+
+    await reloadModule();
+
+    expect(store.getDraft().collab.team).toEqual(team);
+  });
+
+  it('uses a stored legacy Worker as a single member when entering team planning', async () => {
+    const store = await loadModule();
+    store.patchCollab({ enabled: true, worker: 'pi', workerConfig: {
+      role: 'tester', model: 'claude-sonnet-5', effort: 'high', followsWorkerPermissionDefault: true,
+    } });
+    await reloadModule();
+    const collab = store.getDraft().collab;
+
+    expect(readLegacyTeamMember(collab)?.members.map(member => member.values)).toMatchObject([{
+      selectedRole: 'tester', agent: 'pi', model: 'claude-sonnet-5', effort: 'high', permissionChosen: false,
+    }]);
+    expect(collab.team).toBeUndefined();
+  });
+
   it('默认状态:vendor=cc,workingDir=null,lastByVendor 各 vendor 的硬默认填齐', async () => {
     const { getDraft } = await loadModule();
     const d = getDraft();

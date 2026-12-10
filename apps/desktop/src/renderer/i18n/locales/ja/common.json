@@ -23945,6 +23945,15 @@
       "team": "チーム",
       "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Lead にメッセージを書く",
+      "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
+      "teamCount_other": "チーム · {{count}} 人",
+      "members": "チームメンバー：{{names}}",
+      "sendAndEnable": "送信してコラボレーションを開始",
+      "firstMessageSent": "最初のメッセージを Lead に送信しました"
+    },
     "teamProgress": {
       "title": "チーム作成の進行状況",
       "summary": "{{total}} 人中 {{created}} 人を作成しました",

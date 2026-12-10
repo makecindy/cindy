@@ -23945,6 +23945,15 @@
       "team": "团队",
       "newHint": "新功能：一次编排多个成员，分到多台电脑"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "写给 Lead 的话",
+      "createTogether": "发送第一句话时，会话和团队一起创建",
+      "teamCount_other": "团队 · {{count}} 人",
+      "members": "已配置成员：{{names}}",
+      "sendAndEnable": "发送并开启协同",
+      "firstMessageSent": "第一句话已发给 Lead"
+    },
     "teamProgress": {
       "title": "团队创建进度",
       "summary": "已创建 {{created}} 位，共 {{total}} 位",

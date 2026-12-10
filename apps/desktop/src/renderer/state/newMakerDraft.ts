@@ -1,6 +1,7 @@
 import {
   markRemoteDraftEngineManuallySelected, persistedDraftVendor, resetRemoteDraftEngineFollow, vendorAfterRemotePreferenceWrite,
 } from '@/features/cc-agent/remoteDraftEngineFollow';
+import { readNewTaskTeamDraft, type NewTaskTeamDraft } from '@/features/cc-agent/newTaskTeamDraft';
 
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
@@ -71,6 +72,7 @@ export interface CollabDraft {
   enabled: boolean;
   worker: 'cc' | 'codex' | 'pi' | 'acp';
   workerConfig?: CollabWorkerConfig;
+  team?: NewTaskTeamDraft;
 }
 
 export interface NewMakerDraft {
@@ -337,7 +339,8 @@ function sanitize(raw: unknown): NewMakerDraft {
   const collabWorker: CollabDraft['worker'] =
     collabRaw?.worker === 'cc' || collabRaw?.worker === 'pi' || collabRaw?.worker === 'acp'
       ? collabRaw.worker : 'codex';
-  const collabEnabled = collabRaw?.enabled === true;
+  const team = readNewTaskTeamDraft(collabRaw?.team);
+  const collabEnabled = collabRaw?.enabled === true && (collabRaw.team === undefined || !!team);
   const workerConfig: CollabWorkerConfig | undefined = (() => {
     const wc = collabRaw?.workerConfig;
     if (!wc || typeof wc !== 'object') return undefined;
@@ -365,9 +368,9 @@ function sanitize(raw: unknown): NewMakerDraft {
         : { workerPermissionMode: wc.workerPermissionMode === 'bypassPermissions' ? 'bypassPermissions' as const : 'auto' as const }),
     };
   })();
-  const collab: CollabDraft = collabWorker === 'acp' && (remoteHostId || r.deviceLinkDeviceId || !workerConfig?.providerId)
+  const collab: CollabDraft = !team && collabWorker === 'acp' && (remoteHostId || r.deviceLinkDeviceId || !workerConfig?.providerId)
     ? defaultCollab()
-    : { enabled: collabEnabled, worker: collabWorker, workerConfig };
+    : { enabled: collabEnabled, worker: collabWorker, workerConfig, ...(team ? { team } : {}) };
   const newChatDefaultPermissionMode =
     r.newChatDefaultPermissionMode === 'auto' || r.newChatDefaultPermissionMode === 'bypassPermissions'
       ? r.newChatDefaultPermissionMode : null;
@@ -1310,7 +1313,7 @@ export function resetDraftWorkspaceTargets(
     explicitNoProject,
     extraDirs: [],
     writableDirs: [],
-    collab: { ...currentDraft.collab, enabled: false },
+    collab: { ...currentDraft.collab, enabled: false, team: undefined },
   });
 }
 

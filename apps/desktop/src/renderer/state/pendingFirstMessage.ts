@@ -1,15 +1,18 @@
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
+import type { NewTaskTeamDraft } from '@/features/cc-agent/newTaskTeamDraft';
 import type { DeferredUiAssignment } from '@/features/cc-agent/deferredUiAssignment';
 import type { BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 
-export interface PendingRemoteCollab {
+export type PendingRemoteCollab = {
   deviceId: string;
-  options: Record<string, unknown>;
   pendingLeadInput?: string;
-}
+} & (
+  | { options: Record<string, unknown>; team?: never }
+  | { options?: never; team: NewTaskTeamDraft }
+);
 
 export interface PendingPayload {
   text: string;
@@ -24,6 +27,7 @@ export interface PendingPayload {
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
   remoteCollab?: PendingRemoteCollab;
+  newTaskTeam?: true;
   deferredUiAssignment?: DeferredUiAssignment;
   createdAt: number;
 }

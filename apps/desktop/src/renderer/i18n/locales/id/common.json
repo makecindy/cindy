@@ -24045,6 +24045,15 @@
       "team": "Tim",
       "newHint": "Baru: atur beberapa anggota di berbagai komputer"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Tulis ke Lead",
+      "createTogether": "Pesan pertama membuat tugas dan tim sekaligus",
+      "teamCount_other": "Tim · {{count}} anggota",
+      "members": "Anggota tim: {{names}}",
+      "sendAndEnable": "Kirim dan mulai kolaborasi",
+      "firstMessageSent": "Pesan pertama dikirim ke Lead"
+    },
     "teamProgress": {
       "title": "Progres pembuatan tim",
       "summary": "{{created}} dari {{total}} anggota dibuat",

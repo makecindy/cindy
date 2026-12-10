@@ -232,6 +232,7 @@ export interface CreateWorkerPopoverProps {
   teamEnable?: {
     leadName: string;
     editDraft?: WorkerTeamDraft;
+    newTask?: { seedDraft?: WorkerTeamDraft };
     onSubmit: (members: readonly TeamEnableMember[], draft: WorkerTeamDraft) => boolean;
   };
 }
@@ -339,9 +340,16 @@ function CreateWorkerPopoverForm({
   const [teamLimits, setTeamLimits] = useState<WorkerTeamLimits | null>(null);
   const [preparedMembers, setPreparedMembers] = useState<ReadonlyMap<string, PreparedTeamMember>>(() => new Map());
   const [showPermissionConflicts, setShowPermissionConflicts] = useState(false);
-  const teamAvailable = Boolean(teamEnable && leadSessionId && !leadDeviceId && !sshRemote
+  const teamAvailable = Boolean(teamEnable && (teamEnable.newTask || (leadSessionId && !leadDeviceId)) && !sshRemote
+    && !isSharedTaskPeer(leadDeviceId ?? '')
     && typeof window !== 'undefined' && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled());
   const showTeam = teamAvailable && teamSelected;
+  const chooseTeamMode = (team: boolean) => {
+    if (team && teamDraft.members.length === 0 && teamEnable?.newTask?.seedDraft) {
+      setTeamDraft(teamEnable.newTask.seedDraft);
+    }
+    setTeamSelected(team);
+  };
   const visibleSingle = open && !showTeam && !teamMember;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   const editingTeamMember = !!teamMember;
@@ -385,16 +393,30 @@ function CreateWorkerPopoverForm({
     }
   }, [editDraft, open, owner, teamAvailable]);
   useEffect(() => {
-    if (!open || !showTeam || !leadSessionId) return;
+    if (!open || !showTeam) return;
     let current = true;
     setTeamLimits(null);
-    void refreshWorkerCreationState(leadSessionId).then((result) => {
-      if (!current || !isDataOwnerGenerationCurrent(owner) || result.status !== 'applied'
-        || result.hardLimit === null || !Number.isSafeInteger(result.hardLimit)) return;
-      setTeamLimits({ activeCount: getActiveWorkerCount(result.workers), hardLimit: result.hardLimit, softLimit: result.softLimit });
+    const readLimits = async (): Promise<WorkerTeamLimits | null> => {
+      if (leadSessionId) {
+        const result = await refreshWorkerCreationState(leadSessionId);
+        if (result.status !== 'applied' || result.hardLimit === null || !Number.isSafeInteger(result.hardLimit)) return null;
+        return { activeCount: getActiveWorkerCount(result.workers), hardLimit: result.hardLimit, softLimit: result.softLimit };
+      }
+      const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI.localDb.orcaWorkflows;
+      const settings = await workflows.getCollaborationSettings() as {
+        workerHardLimit?: unknown;
+        workerSoftLimit?: unknown;
+      } | null;
+      const hardLimit = settings?.workerHardLimit;
+      if (typeof hardLimit !== 'number' || !Number.isSafeInteger(hardLimit) || hardLimit < 0) return null;
+      const softLimit = settings?.workerSoftLimit;
+      return { activeCount: 0, hardLimit, softLimit: typeof softLimit === 'number' ? softLimit : undefined };
+    };
+    void readLimits().then((result) => {
+      if (current && isDataOwnerGenerationCurrent(owner)) setTeamLimits(result);
     }).catch(() => {});
     return () => { current = false; };
-  }, [leadSessionId, open, owner, showTeam]);
+  }, [leadDeviceId, leadSessionId, open, owner, showTeam]);
   const {
     selectedRole, selectedBotKey, carrySourceContext, agent, model, effort, fast,
     providerSource, modelGroup, modelGroupOrigin, pluginEngine, pluginEngineOrigin, initialTask,
@@ -2207,7 +2229,7 @@ function CreateWorkerPopoverForm({
   }) : [];
   const teamEditorContext: TeamEditorContext | null = showTeam ? {
     props: {
-      leadSessionId, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
+      leadSessionId, deviceId: leadDeviceId, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
       remoteAgentDevices, catalogHostDeviceId, pluginEnginesEnabled, leadPermissionMode, leadModel,
       requireWorkerPermissionModeSupport, companionLaunchContext,
     },
@@ -2278,7 +2300,7 @@ function CreateWorkerPopoverForm({
             ) : null}
           </div>
           {teamAvailable && <div className="ml-auto shrink-0">
-            <OrcaTeamModeSwitch team={false} disabled={isSubmitting || taskVoice.isBusy} onChange={setTeamSelected} />
+            <OrcaTeamModeSwitch team={false} disabled={isSubmitting || taskVoice.isBusy} onChange={chooseTeamMode} />
           </div>}
           <Tip text={t('orca.createWorker.closeAria')}>
             <Button
@@ -2361,7 +2383,9 @@ function CreateWorkerPopoverForm({
           Editor={TeamWorkerEditor}
           prepareAllMembers
           title={resolvedTitle}
-          headerControls={(afterVoice) => <OrcaTeamModeSwitch team onChange={(next) => afterVoice(() => setTeamSelected(next))} />}
+          submitLabel={teamEnable.newTask ? t('orca.newTaskTeam.writeToLead') : undefined}
+          submitHint={teamEnable.newTask ? t('orca.newTaskTeam.createTogether') : undefined}
+          headerControls={(afterVoice) => <OrcaTeamModeSwitch team onChange={(next) => afterVoice(() => chooseTeamMode(next))} />}
           onSubmit={(members, displayNames) => {
             if (!isOrcaTeamModeEnabled() || !isDataOwnerGenerationCurrent(owner) || submittingRef.current) return;
             if (permissionConflicts.size > 0) {

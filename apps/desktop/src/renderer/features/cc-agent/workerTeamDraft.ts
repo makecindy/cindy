@@ -1,6 +1,7 @@
+import type { CollabDraft } from '@/state/newMakerDraft';
 import type { WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
 import type { SelectableCompanion } from './WorkerFormFields';
-import { workerDraftFromSavedModel, type ExecutionDeviceOption, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
+import { createWorkerDraft, workerDraftFromSavedModel, type ExecutionDeviceOption, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
 
 export const WORKER_TEAM_TEMPLATES = [
   { id: 'developmentReview', roles: ['developer', 'reviewer'] },
@@ -81,5 +82,44 @@ export function workerTeamMemberDraft(
     customRole: '',
     selectedBotKey: null,
     executionDeviceId: seed.executionDeviceId,
+  };
+}
+
+export function readLegacyTeamMember(collab: CollabDraft): WorkerTeamDraft | undefined {
+  const config = collab.workerConfig;
+  if (!collab.enabled || !config) return undefined;
+  const agent = collab.worker === 'cc' ? 'claude-code' : collab.worker;
+  const { providerId = null } = config;
+  if (agent === 'acp' && !providerId) return undefined;
+  const route = {
+    model: config.model,
+    agentDeviceId: config.agentDeviceId ?? null,
+    effort: config.effort ?? '',
+    ...(config.modelGroup ? { modelGroup: config.modelGroup } : {}),
+  };
+  const model = agent === 'acp'
+    ? workerDraftFromSavedModel({ ...route, agent, providerId: providerId! })
+    : workerDraftFromSavedModel({ ...route, agent, providerId, fast: config.fast ?? false });
+  const values = createWorkerDraft(false);
+  return {
+    members: [{
+      id: 'legacy-worker',
+      values: {
+        ...values,
+        ...model,
+        selectedRole: config.role,
+        selectedBotKey: config.botId ? `${config.executionDeviceId ?? 'local'}:${config.botId}` : null,
+        initialTask: config.initialTask ?? '',
+        executionDeviceId: config.executionDeviceId ?? null,
+        remoteDir: config.executionWorkingDir ?? '',
+        remoteDirMode: config.executionWorkingDir ? 'path' : 'dialogue',
+        selectedWorkerPermissionMode: config.workerPermissionMode ?? values.selectedWorkerPermissionMode,
+        permissionChosen: config.followsWorkerPermissionDefault !== true && config.workerPermissionMode !== undefined,
+        modelSelectionChosen: true,
+        restoredModelSelection: true,
+      },
+    }],
+    pinnedDevices: [],
+    customRoles: [],
   };
 }

@@ -488,6 +488,42 @@ describe('CreateWorkerPopover', () => {
     expect(Boolean(screen.queryByRole('radio', { name: 'orca.teamMode.team' }))).toBe(available);
   });
 
+  it('saves a team for the Lead composer before any session exists', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const getCollaborationSettings = vi.fn(async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }));
+    const enableOrca = vi.fn();
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      maker: { enableOrca, listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: { getCollaborationSettings } },
+    };
+    const submit = vi.fn(() => true);
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover
+      open
+      onClose={vi.fn()}
+      onCreate={onCreate}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit }}
+    />);
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const template = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentReview' });
+    await waitFor(() => expect(template.disabled).toBe(false));
+    await user.click(template);
+    expect(screen.getByText('orca.newTaskTeam.createTogether')).toBeTruthy();
+    const writeToLead = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    await waitFor(() => expect(writeToLead.disabled).toBe(false));
+    await user.click(writeToLead);
+
+    expect(getCollaborationSettings).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ form: expect.objectContaining({ role: 'developer' }) }),
+      expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer' }) }),
+    ], expect.objectContaining({ members: [expect.anything(), expect.anything()] }));
+    expect(enableOrca).not.toHaveBeenCalled();
+    expect(onCreate).not.toHaveBeenCalled();
+  });
+
   it.each([
     'background', 'first rejected', 'capacity', 'state unavailable',
     'uncertain ended here', 'uncertain ended elsewhere', 'uncertain still active', 'uncertain lookup failed',

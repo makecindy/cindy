@@ -24358,6 +24358,17 @@
       "team": "Equipa",
       "newHint": "Novo: organize vários membros em computadores diferentes"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Escrever ao Lead",
+      "createTogether": "O envio da primeira mensagem cria a tarefa e a equipa",
+      "members": "Membros da equipa: {{names}}",
+      "sendAndEnable": "Enviar e iniciar colaboração",
+      "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "teamCount_one": "Equipa · {{count}} membro",
+      "teamCount_many": "Equipa · {{count}} membros",
+      "teamCount_other": "Equipa · {{count}} membros"
+    },
     "teamProgress": {
       "title": "Progresso da criação da equipa",
       "summary": "{{created}} de {{total}} membros criados",

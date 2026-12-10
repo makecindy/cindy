@@ -67,6 +67,8 @@ export interface WorkerTeamViewProps {
   Editor: ComponentType<WorkerTeamEditorProps>;
   onSubmit: (members: readonly WorkerMemberDraft[], displayNames: readonly string[]) => void;
   title?: string;
+  submitLabel?: string;
+  submitHint?: string;
   headerControls?: (afterVoice: (action: () => void) => void) => ReactNode;
   prepareAllMembers?: boolean;
 }
@@ -83,7 +85,7 @@ interface TeamMemberCard {
 export function WorkerTeamView({
   open, onClose, lead, draft, onDraftChange, devices, roles, companions, limits,
   restoreMember, changeRole, validateMember, memberError, modelLabel, Editor, onSubmit, title, headerControls,
-  prepareAllMembers = false,
+  prepareAllMembers = false, submitLabel, submitHint,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
   const idPrefix = useId();
@@ -550,6 +552,7 @@ export function WorkerTeamView({
                         : t('orca.rolePill.softLimitHint', { count: softLimit })}
                 </p>
               )}
+              {submitHint && <span className="mr-auto text-12 text-[var(--text-secondary)]">{submitHint}</span>}
               <Button size="md" variant="cta" palette="confirmation" disabled={!canSubmit || settlingVoice} onClick={() => {
                 if (!canSubmit) return;
                 void afterVoiceSettles((stopped) => {
@@ -561,7 +564,7 @@ export function WorkerTeamView({
                   }
                 });
               }}>
-                {t('orca.teamView.start', { count })}
+                {submitLabel ?? t('orca.teamView.start', { count })}
               </Button>
             </footer>
           </Dialog.Content>

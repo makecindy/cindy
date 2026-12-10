@@ -3,6 +3,8 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import type { OrcaActiveTeamCreationState } from '../orcaMemberCreationQueue';
 import { isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import * as creationState from '../orcaMemberCreationState';
+import { startNewTaskTeam } from '../startNewTaskTeam';
 import type { CreateWorkerForm } from '../workerFormDraft';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
 
@@ -42,9 +44,38 @@ afterEach(() => {
   setDataOwnerGeneration(null);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('Orca team enable progress', () => {
+  it('uses the first Worker to enable a new task, then appends through the existing queue', async () => {
+    const createWorker = hostCreation();
+    const leadId = 'new-task';
+    const enableOrca = vi.fn(async () => firstCreated(leadId));
+    Object.assign(window.electronAPI, { maker: { enableOrca } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState')
+      .mockResolvedValueOnce(noTeam)
+      .mockResolvedValue(teamWithFirst());
+
+    const team = { version: 1 as const, draft, members };
+    const first = await startNewTaskTeam(leadId, team, 'First note to Lead');
+    const run = orcaTeamEnableRuns.getSnapshot().runs[0];
+
+    expect(first).toMatchObject({ workerSessionId: 'first-session' });
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith(leadId, expect.objectContaining({ role: 'reviewer' }));
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
+    expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(false);
+    orcaTeamEnableRuns.noteLeadInputSent(leadId);
+    expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(true);
+    await run.queue.start();
+    expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: leadId }));
+    orcaTeamEnableRuns.background(viewId);
+    orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+  });
+
   it('retries a rejected member on its original Lead after the same companion creates another team', async () => {
     const createWorker = hostCreation().mockRejectedValueOnce(new Error('[WORKER_LIMIT_HARD_EXCEEDED] No slot'));
     const source = 'companion-source';

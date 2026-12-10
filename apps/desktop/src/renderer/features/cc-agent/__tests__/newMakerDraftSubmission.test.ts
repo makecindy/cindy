@@ -16,6 +16,7 @@ import {
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, providerOffersModel, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { createWorkerLabel } from '../workerLabel';
+import { createWorkerDraft } from '../workerFormDraft';
 import * as draftStore from '@/state/newMakerDraft';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import * as workdirModelMemory from '@/state/workdirModelMemory';
@@ -541,7 +542,10 @@ async function submit(options: {
     if (options.leaveDuringPreflight) activeDraftPage.current = null;
     return { proceed: options.authCatalogKey === undefined || params.deviceId === options.authCatalogKey };
   });
+  const startNewTaskTeam = vi.fn(async () => ({ workerSessionId: 'worker-first', deferredUiAssignment: undefined }));
+  const noteLeadInputSent = vi.fn();
   const environment = {
+    startNewTaskTeam, orcaTeamEnableRuns: { noteLeadInputSent },
     checkDraftBranchBeforeStart, activeDraftPage, extractIpcError,
     setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
@@ -823,6 +827,59 @@ async function submit(options: {
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
+
+describe('new-task team submission', () => {
+  const members = ['developer', 'reviewer'].map(role => ({
+    id: role,
+    form: { role, agent: 'codex' as const, model: 'gpt-5.5', providerId: null, initialTask: '' },
+  }));
+  const team = {
+    version: 1 as const,
+    draft: {
+      members: members.map(({ id }) => ({ id, values: { ...createWorkerDraft(false), selectedRole: id } })),
+      pinnedDevices: [],
+      customRoles: [],
+    },
+    members,
+  };
+  const collab = { enabled: true, worker: 'codex' as const, team };
+
+  it.each([
+    ['ordinary', { entry: 'send' }],
+    ['worktree', { entry: 'send', worktreeSkills: [] }],
+    ['goal', { entry: 'goal' }],
+  ] as const)('starts the configured team before delivering a local %s submission', async (_path, params) => {
+    const result = await submit({
+      entry: params.entry,
+      ...('worktreeSkills' in params ? { worktreeSkills: [] } : {}),
+      workingDir: '/fixture/repo',
+      collab,
+    });
+    const delivery = params.entry === 'goal' ? result.setGoal : result.sendMessage;
+    const input = params.entry === 'goal' ? 'hello goal' : 'hello';
+
+    expect(result.errors).toEqual([]);
+    expect(result.enableOrca).not.toHaveBeenCalled();
+    expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('created', team, input);
+    expect(delivery).toHaveBeenCalledOnce();
+    expect(result.environment.startNewTaskTeam.mock.invocationCallOrder[0]).toBeLessThan(delivery.mock.invocationCallOrder[0]);
+    expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).toHaveBeenCalledWith('created');
+  });
+
+  it.each(['send', 'goal'] as const)('preserves every row for the remote %s handoff', async entry => {
+    const result = await submit({ entry, deviceId: 'host-b', workingDir: '/host-b/project', collab });
+    const handoff = entry === 'goal' ? result.setPendingGoal : result.setPending;
+
+    expect(result.errors).toEqual([]);
+    expect(result.environment.startNewTaskTeam).not.toHaveBeenCalled();
+    expect(result.enableOrca).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(handoff).toHaveBeenCalledExactlyOnceWith('remote-created', expect.objectContaining({
+      remoteCollab: { deviceId: 'host-b', pendingLeadInput: entry === 'goal' ? 'hello goal' : 'hello', team },
+    }));
+  });
+});
 
 describe('homepage submission to Main admission and first-message handoff', () => {
   it('renders /help from the client directory before creating a task', async () => {

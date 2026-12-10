@@ -24081,6 +24081,16 @@
       "team": "Team",
       "newHint": "New: plan multiple members across computers"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Write to Lead",
+      "createTogether": "Sending the first message creates the session and team together",
+      "members": "Team members: {{names}}",
+      "sendAndEnable": "Send and start collaboration",
+      "firstMessageSent": "First message sent to Lead",
+      "teamCount_one": "Team · {{count}} member",
+      "teamCount_other": "Team · {{count}} members"
+    },
     "teamProgress": {
       "title": "Team setup progress",
       "summary": "{{created}} of {{total}} members created",

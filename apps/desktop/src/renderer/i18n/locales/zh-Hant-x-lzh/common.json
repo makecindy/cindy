@@ -23945,6 +23945,15 @@
       "team": "團隊",
       "newHint": "新用：一舉布眾員於數機"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "致 Lead",
+      "createTogether": "首言既發，任務與團隊同建",
+      "teamCount_other": "團隊 · {{count}} 人",
+      "members": "已備成員：{{names}}",
+      "sendAndEnable": "發言並啟協同",
+      "firstMessageSent": "首言已達 Lead"
+    },
     "teamProgress": {
       "title": "組隊之進",
       "summary": "共 {{total}} 員，已置 {{created}} 員",
