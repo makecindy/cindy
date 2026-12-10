@@ -51,6 +51,7 @@ import { mergeCompanionsInto } from '../../desktop/src/main/companion-cloud/merg
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 
 const until = async (check, reason, timeoutMs = 5000) => {
@@ -63,7 +64,7 @@ const until = async (check, reason, timeoutMs = 5000) => {
 
 const INSTALL_FIXTURE_TIMEOUT_MS = 30_000;
 
-export async function exerciseHostCompanion(t, ready) {
+export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cindy-companion-runtime-'));
   const owner = 'companion-start-fixture';
   configureAppDataDir(home);
@@ -356,10 +357,14 @@ export async function exerciseHostCompanion(t, ready) {
       },
     },
     profileHold: () => input.profileHoldReason(),
+    profileHoldGeneration: () => input.profileHoldGeneration(),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => input.workingDirectoryRecovery()),
     schedulerQueue: () => input.schedulerQueue(),
     scriptBroker: { async call() { assert.fail('The companion plan only runs a pre-run check'); } },
     async bootstrapSession() { assert.fail('The pre-run check must skip before creating a task'); },
     restoreArchivedSessionForSend: async () => {},
+    getManagedWorktreeReadinessForSession: async (_id, dir) =>
+      lstat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
     listProviders: async () => [],
     agents: () => ['pi'],
     quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
@@ -446,7 +451,7 @@ export async function exerciseHostCompanion(t, ready) {
     openSocket: async url => openSocket(url),
     local: () => ({
       profileDir: home, listMcpServers: async () => [],
-      readEffectiveBotModelChain: async () => [{ harness: 'pi', providerId: 'fixture-provider', model: 'fixture-model' }],
+      readEffectiveBotModelChain: async () => [{ harness, providerId: 'fixture-provider', model: 'fixture-model' }],
       validateTaskModel: async () => true, memory: () => null, remoteControlEnabled: () => true,
       insertHistory: persistMessage, onSessionCreated() {},
       deleteProjectSchedules: scheduler.deleteCompanionProjectSchedules,
@@ -467,7 +472,7 @@ export async function exerciseHostCompanion(t, ready) {
       listDevices: deviceLink.listCompanionDevices, receiveVersion: deviceLink.getCompanionReceiveVersion, uploadAvatar: async () => { throw new Error('This fixture uses an emoji avatar'); },
     },
     supportsProjectAutomation: () => projectAutomation && scheduler.supportsProjectAutomation(),
-    changed: () => hub.publish({ type: 'companion_roster_changed' }), accountPreferenceChanged() {}, log,
+    changed: () => hub.publish({ type: 'companion_roster_changed' }), accountPreferenceChanged() {}, accountChangesResumed() {}, log,
   });
   t.after(async () => {
     current = false;

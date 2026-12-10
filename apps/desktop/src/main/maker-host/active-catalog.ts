@@ -2,7 +2,7 @@ import type { ModelImageInputCatalogModel } from '../../shared/modelImageInputOv
 import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import { projectCurrentModelSources } from './model-source-snapshots.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
-import type { ModelDisplayPricing, RealtimeVoiceDefaults } from '@cindy/model-providers';
+import type { ModelDisplayPricing, RealtimeEndpoint, RealtimePurpose, RealtimeVoiceDefaults } from '@cindy/model-providers';
 import {
   projectProviderMediaModels, projectSelectionAliases,
   isCustomRoutedProvider,
@@ -139,6 +139,8 @@ export interface XdGatewayAgentOverride {
 }
 
 export interface XdGatewayModelInfo {
+  realtimePurpose?: RealtimePurpose;
+  realtimeEndpoints?: RealtimeEndpoint[];
   displayPricing?: ModelDisplayPricing;
   currency?: 'USD' | 'CNY';
   id: string;
@@ -1977,6 +1979,10 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
     }),
   );
   markChanged();
+}
+
+export function getActiveCustomProviderConfigs(): readonly CustomProviderConfig[] | null {
+  return customConfigs;
 }
 
 export function hasCodexApiModelCapabilities(): boolean {

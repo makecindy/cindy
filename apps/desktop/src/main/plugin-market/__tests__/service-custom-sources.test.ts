@@ -70,6 +70,7 @@ vi.mock('../../authManager.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: vi.fn(() => ({ ...runtime.session })),
+  peekCommittedAppSession: () => ({ ...runtime.session }),
   isAppSessionBoundaryPending: vi.fn(() => runtime.boundaryPending),
   ownerScopedUserDataPath: vi.fn((...parts: string[]) =>
     path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', ...parts),
@@ -82,6 +83,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
+  readInitializedGhostUninstallRoster: vi.fn(() => runtime.ghosts),
   refreshPluginUsageBindings: vi.fn(async () => undefined),
   confirmLegacyLibraryReattach: async () => false,
   getGhostManager: () => ({
@@ -157,7 +159,8 @@ vi.mock('../../cindy-brain/index.js', () => ({
   hasRunningGhostCindyWork: vi.fn(() => runtime.cindyWork),
   rejectReservedGhostIdForCustomMarket: vi.fn(),
   isBuiltinGhostRemovedByUser: (id: string) => runtime.builtinRemoved.has(id),
-  uninstallGhostAndCleanup: runtime.uninstall,
+  uninstallGhostAndCleanup: (id: string, options: unknown, withLedger?: (remove: (commit: () => void) => Promise<void>) => Promise<void>) =>
+    withLedger ? withLedger(async commit => { await runtime.uninstall(id, options); commit(); }) : runtime.uninstall(id, options),
 }));
 vi.mock('../download.js', () => ({
   downloadVerifiedPlugin: vi.fn(async () => undefined),

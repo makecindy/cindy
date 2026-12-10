@@ -140,7 +140,7 @@
       "confirm": {
         "title": "更新「{{name}}」上的 Cindy？",
         "description": "將把 Cindy 從 {{from}} 更新到 {{to}}。更新完成後該裝置會重啟 Cindy，遠端連線會短暫中斷。",
-        "busyWarning": "該裝置目前有執行中的任務或背景工作，重啟會將其中斷。",
+        "busyWarning": "該裝置目前有執行中的任務或背景工作。符合條件的對話任務會在更新重啟後自動繼續，背景指令與生成工作會被中止。",
         "linuxPermissionHint": "Linux 受管安裝可能需要在目標裝置上輸入系統密碼。",
         "windowsPermissionHint": "若安裝在受保護目錄，可能需要在目標裝置上確認系統權限。",
         "action": "立即更新"
@@ -298,7 +298,7 @@
       "sessionCount": "{{count}} 個任務",
       "messageCount": "{{count}} 則訊息",
       "status": {
-        "archived": "已封存",
+        "archived": "已歸檔",
         "deleted": "已刪除"
       },
       "preview": {
@@ -321,7 +321,7 @@
           "active": "活躍任務",
           "waiting": "待處理任務",
           "automation": "自動化產生的任務",
-          "archived": "封存任務",
+          "archived": "歸檔任務",
           "all": "全部任務"
         },
         "hint": {
@@ -329,8 +329,8 @@
           "active": "開啟任務可繼續控制，長按任務可進入批次選取。",
           "waiting": "需要在手機端確認的權限、計畫和問題會集中顯示在這裡。",
           "automation": "自動化產生的任務會依計畫彙整，展開後可進入單次執行。",
-          "archived": "長按封存任務可進入批次選取，然後取消封存或刪除。",
-          "all": "活躍、封存和自動化產生的任務會一起顯示，方便快速尋找。"
+          "archived": "長按歸檔任務可進入批次選取，然後取消歸檔或刪除。",
+          "all": "活躍、歸檔和自動化產生的任務會一起顯示，方便快速尋找。"
         }
       },
       "empty": {
@@ -347,8 +347,8 @@
           "copy": "自動化執行後，對應任務會彙整在這裡。"
         },
         "archived": {
-          "title": "沒有封存任務",
-          "copy": "長按任務可批次封存或刪除。"
+          "title": "沒有歸檔任務",
+          "copy": "長按任務可批次歸檔或刪除。"
         },
         "active": {
           "title": "這臺電腦目前沒有活躍任務",
@@ -394,7 +394,7 @@
           "copy": "自動化執行後，對應任務會依專案彙整在這裡。"
         },
         "archived": {
-          "title": "沒有封存任務",
+          "title": "沒有歸檔任務",
           "copy": "切換到全部或活躍篩選，繼續查看目前的專案和任務。"
         },
         "noSession": {
@@ -423,10 +423,10 @@
     },
     "bulk": {
       "action": {
-        "archive": "封存",
+        "archive": "歸檔",
         "delete": "刪除",
         "pin": "置頂",
-        "restore": "取消封存",
+        "restore": "取消歸檔",
         "unpin": "取消置頂"
       },
       "title": "{{action}} {{count}} 個任務",
@@ -439,8 +439,8 @@
       "newTask": "新增任務",
       "allTasks": "全部任務",
       "search": "搜尋",
-      "archiveAll": "封存全部任務",
-      "unarchiveAll": "還原全部已封存任務"
+      "archiveAll": "歸檔全部任務",
+      "unarchiveAll": "還原全部已歸檔任務"
     },
     "taskSuggestions": {
       "connected": "電腦已連線",
@@ -584,7 +584,7 @@
       },
       "status": {
         "active": "活躍",
-        "archived": "已封存",
+        "archived": "已歸檔",
         "all": "全部"
       },
       "filterHeading": "篩選",
@@ -648,7 +648,7 @@
         "complete": "完成",
         "wake": "立即取回",
         "restore": "恢復任務",
-        "process": "標記已處理（封存）",
+        "process": "標記已處理（歸檔）",
         "empty": "收件匣已清空",
         "cleared": {
           "coffee": {
@@ -807,19 +807,19 @@
     },
     "projectArchive": {
       "manageSection": "專案管理",
-      "projectTitle": "封存「{{name}}」下的所有任務？",
-      "archiveTitle": "封存全部任務？",
+      "projectTitle": "歸檔「{{name}}」下的所有任務？",
+      "archiveTitle": "歸檔全部任務？",
       "unarchiveTitle": "取消歸檔全部任務",
       "archiveConfirm": "歸檔全部",
       "unarchiveConfirm": "全部取消歸檔",
-      "archiveDescription": "將封存「{{name}}」下 {{count}} 個任務，封存後將從列表移除。",
-      "archiveDescriptionWithSkip": "將封存「{{name}}」下 {{count}} 個任務，{{skip}}會保留。",
+      "archiveDescription": "將歸檔「{{name}}」下 {{count}} 個任務，歸檔後將從列表移除。",
+      "archiveDescriptionWithSkip": "將歸檔「{{name}}」下 {{count}} 個任務，{{skip}}會保留。",
       "unarchiveDescription": "將恢復該專案下 {{count}} 個已歸檔任務。恢復後將從「已歸檔」列表移除，並回到「活躍」列表。",
       "skipRunning": "{{count}} 個執行中",
       "skipPinned": "{{count}} 個已置頂",
       "skipAttached": "{{count}} 個已綁定 IM",
       "skipSeparator": "、",
-      "dirtyWorktreeWarning": "其中 {{count}} 個 worktree 有未提交改動，封存時會先保存更改快照再回收目錄。",
+      "dirtyWorktreeWarning": "其中 {{count}} 個 worktree 有未提交改動，歸檔時會先保存更改快照再回收目錄。",
       "allPinnedOrRunning": "該專案下任務全部已置頂或在執行中，無可歸檔項",
       "allPinned": "該專案下任務全部已置頂，不會歸檔",
       "allRunning": "該專案下所有任務都在執行中，請先停止後再歸檔",
@@ -828,7 +828,7 @@
       "archivePartialFailure": "已歸檔 {{ok}} 個，{{fail}} 個失敗，請重試",
       "unarchivePartialFailure": "已恢復 {{ok}} 個，{{fail}} 個失敗，請重試",
       "previewFailed": "讀取專案任務失敗，請稍後重試。",
-      "unsupported": "這台電腦上的 Cindy 版本暫不支援整專案封存，請先更新電腦端。",
+      "unsupported": "這台電腦上的 Cindy 版本暫不支援整專案歸檔，請先更新電腦端。",
       "skippedNotice": "已略過{{skip}}的任務"
     }
   },
@@ -880,18 +880,18 @@
       "pinning": "置頂中",
       "unpinning": "取消置頂中",
       "archiving": "歸檔中",
-      "restoring": "取消封存中",
+      "restoring": "取消歸檔中",
       "deleting": "刪除中",
       "pinA11y": "批次置頂選中任務",
       "unpinA11y": "批次取消置頂選中任務",
       "archiveA11y": "批次歸檔選中任務",
-      "restoreA11y": "批次取消封存選中任務",
+      "restoreA11y": "批次取消歸檔選中任務",
       "deleteA11y": "批次刪除選中任務",
       "cancelA11y": "取消批次操作",
       "partialFailure": "已處理 {{done}} 個，{{failed}} 個失敗（已還原，可重試）。",
       "noArchivable": "當前選擇裡沒有可歸檔的活躍任務。",
       "noPinnable": "當前選擇裡沒有可置頂的活躍任務。",
-      "noRestorable": "當前選擇裡沒有可取消封存的任務。",
+      "noRestorable": "當前選擇裡沒有可取消歸檔的任務。",
       "noUnpinnable": "當前選擇裡沒有已置頂的任務。",
       "noDeletable": "當前選擇裡沒有可刪除的任務。",
       "noneModifiable": "當前選擇的任務都不能修改。"

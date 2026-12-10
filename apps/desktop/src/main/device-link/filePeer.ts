@@ -23,6 +23,7 @@ import {
   createFileTransferWatchdog,
   fileTransferPath,
   filePeerReuseMs,
+  filePeerStreamReadsInFlight,
   validFileVersion,
   type FileTransferPath,
   FILE_PEER_CHANNEL,
@@ -114,9 +115,15 @@ interface Outgoing {
   stream?: boolean;
 }
 const outgoing = new Map<string, Outgoing>();
-const STREAM_READS_IN_FLIGHT = 4;
 let streamTransport: (peer: string) => boolean = () => false;
-export function setFilePeerStreamTransport(check: (peer: string) => boolean): void { streamTransport = check; }
+let streamPath: (peer: string) => FileTransferPath | null = () => null;
+export function setFilePeerStreamTransport(
+  check: (peer: string) => boolean,
+  pathOf: (peer: string) => FileTransferPath | null = () => null,
+): void {
+  streamTransport = check;
+  streamPath = pathOf;
+}
 const FILE_PEER_PREVIEW_MIN_SOURCE_BYTES = FILE_PEER_CHUNK_BYTES;
 const previewCache = createImagePreviewCache();
 let previewCacheOwner: Owner | undefined;
@@ -426,7 +433,8 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
   const pending: Array<{ offset: number; bytes: number; data: Promise<string> }> = [];
   let next = 0, queuedEnd = false;
   const fill = () => {
-    while (pending.length < STREAM_READS_IN_FLIGHT && !queuedEnd) {
+    const limit = filePeerStreamReadsInFlight(streamPath(conn.peer));
+    while (pending.length < limit && !queuedEnd) {
       const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, c.size - next);
       const data = read(next, Math.max(1, bytes));
       data.catch(() => undefined);

@@ -58,10 +58,13 @@ export function setBotInvitationRuntimeReady(hooks: BotInvitationRuntimeHooks | 
 }
 
 const log = createLogger('botInvitation');
-type InvitationTask = () => Promise<void | 'waiting-for-model'>;
+interface InvitationTask {
+  retry: boolean;
+  run(): Promise<void | 'waiting-for-model'>;
+}
 const pending = new Map<string, InvitationTask>();
 const waitingForModel = new Map<string, InvitationTask>();
-const running = new Set<string>();
+const running = new Map<string, InvitationTask>();
 const MAX_RUNNING = 2;
 let modelRetryTimer: ReturnType<typeof setTimeout> | undefined;
 let unsubscribeDefaults: (() => void) | undefined;
@@ -137,7 +140,11 @@ export function queueBotInvitation(
   const userDataDir = ownerScopedUserDataPath();
   const client = getDbClient();
   const key = `${owner}:${botId}`;
-  if (pending.has(key) || running.has(key) || waitingForModel.has(key)) return;
+  const existing = pending.get(key) ?? running.get(key) ?? waitingForModel.get(key);
+  if (existing) {
+    if (retry) existing.retry = true;
+    return;
+  }
   const assertOwner = () => {
     if (
       isAppSessionBoundaryPending() ||
@@ -146,7 +153,11 @@ export function queueBotInvitation(
     )
       throw new Error('INVITATION_OWNER_CHANGED');
   };
-  pending.set(key, async () => {
+  const task: InvitationTask = { retry, run };
+  pending.set(key, task);
+  drainInvitations();
+
+  async function run(): Promise<void | 'waiting-for-model'> {
     const db = client.drizzle;
     const load = async () => {
       assertOwner();
@@ -178,8 +189,8 @@ export function queueBotInvitation(
     const first = await load();
     if (
       !first.invitation ||
-      (first.invitation.stage === 'ready' && !(retry && first.invitation.avatarSkipped)) ||
-      (first.invitation.stage === 'failed' && !retry)
+      (first.invitation.stage === 'ready' && !(task.retry && first.invitation.avatarSkipped)) ||
+      (first.invitation.stage === 'failed' && !task.retry)
     )
       return;
     const portraitOnly =
@@ -339,7 +350,10 @@ export function queueBotInvitation(
               role: 'assistant',
               content: text,
               agentKind: null,
-              ...(options.length ? { agentMeta: { botStarterOptions: options } } : {}),
+              agentMeta: {
+                botOpening: { botId, invitationId, text },
+                ...(options.length ? { botStarterOptions: options } : {}),
+              },
             },
             {
               broadcastOwnerScope: captureDataOwnerBroadcastScope(),
@@ -381,8 +395,7 @@ export function queueBotInvitation(
       });
       await save({ stage: 'failed' }).catch(() => undefined);
     }
-  });
-  drainInvitations();
+  }
 }
 
 const OPENING_WRITE_ATTEMPTS = 3;
@@ -393,9 +406,9 @@ function drainInvitations(): void {
   while (running.size < MAX_RUNNING && pending.size) {
     const [key, task] = pending.entries().next().value!;
     pending.delete(key);
-    running.add(key);
+    running.set(key, task);
     let waiting = false;
-    void task()
+    void task.run()
       .then(outcome => {
         waiting = outcome === 'waiting-for-model';
       })

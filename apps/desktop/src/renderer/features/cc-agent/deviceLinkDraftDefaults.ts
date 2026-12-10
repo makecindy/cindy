@@ -23,6 +23,13 @@ export interface RemoteDraftDefaults {
   >;
   worktreeEnabled?: boolean;
   selectedAgentKind?: AgentKind;
+  selectedAgentDevice?: {
+    deviceId: string;
+    providerId: string | null;
+    model: string;
+    effort: string;
+    fastMode: boolean | 'ultrafast';
+  };
   selectedModelGroup?: { type: 'route'; id: string } | null;
   selectedPluginEngine?: NewTaskPluginEngineSelection | null;
 }

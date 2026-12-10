@@ -38,6 +38,7 @@ function setup(opts?: {
   live?: ReturnType<typeof projectSessionActivity> | null;
   persisted?: PersistedSessionActivityFacts | null;
   terminal?: { status: 'error'; createdAt?: number };
+  turnRunning?: boolean;
 }) {
   const deps = {
     getLiveSnapshot: vi.fn(() => opts?.live ?? null),
@@ -45,6 +46,7 @@ function setup(opts?: {
       opts && 'persisted' in opts ? (opts.persisted ?? null) : facts(),
     ),
     getLatestTerminal: vi.fn(async () => opts?.terminal),
+    isTurnRunning: vi.fn(() => opts?.turnRunning === true),
   };
   return { deps, read: createSessionActivityReader(deps) };
 }
@@ -135,6 +137,34 @@ describe('canonical session activity reader', () => {
       currentTurnActive: false,
       attention: false,
       currentActionSummary: null,
+    });
+  });
+
+  it('does not read a turn that is still running as an interrupted one', async () => {
+    const { read } = setup({
+      persisted: facts({ startedAt: 300, endedAt: 200, clearedAt: 250 }),
+      turnRunning: true,
+    });
+
+    await expect(read('working')).resolves.toMatchObject({
+      phase: 'running',
+      currentTurnActive: true,
+      currentActionSummary: null,
+      attention: false,
+    });
+  });
+
+  it('keeps the durable error in phase while the newer turn is active', async () => {
+    const { read } = setup({
+      persisted: facts({ startedAt: 300, endedAt: 200, clearedAt: 250 }),
+      terminal: { status: 'error', createdAt: 260 },
+      turnRunning: true,
+    });
+
+    await expect(read('working')).resolves.toMatchObject({
+      phase: 'error',
+      currentTurnActive: true,
+      currentActionSummary: '上次运行出错',
     });
   });
 

@@ -92,6 +92,10 @@ export default {
     adaptive: { about: 'Default symbol follows theme and saves without a fixed color' },
     legacy: { about: 'Old hosts retain uncolored icon editing', data: { version: 2 } },
     color: { about: 'Color-only edits, default reset, picker cancel and profile save' },
+    'soft-palette': { about: 'Soft colors appear before vivid colors on a current host', data: { version: 11 } },
+    'gradient-selected': { about: 'Gradient swatches and selected brand artwork retain multistop color', data: { version: 11 } },
+    'letters-no-gradient': { about: 'Initials offer soft colors but no gradients', data: { version: 11 } },
+    'old-host-colors': { about: 'Version 10 host offers only legacy colors', data: { version: 10 } },
     default: {
       about: 'Draft editing, searchable icon picker, upload, cancel and one profile save',
     },
@@ -355,7 +359,7 @@ export default {
       }
       return page.getByRole('button', {
         name: await ui.t(
-          key.startsWith('colors.') && key !== 'colors.default'
+          key.startsWith('colors.') && key !== 'colors.default' && !key.startsWith('colors.gradient-') && !['peach','apricot','butter','lime','mint','aqua','sky','periwinkle','lilac','orchid','sakura','rosy'].includes(key.slice(7))
             ? `taskTags.${key.slice(7)}`
             : `projectSettings.${key}`,
         ),
@@ -653,6 +657,36 @@ export default {
       .getByRole('radio', { name: await ui.t('projectSettings.symbols'), exact: true })
       .click();
     await page.getByRole('button', { name: 'Rocket', exact: true }).click();
+    if (ui.case === 'soft-palette') {
+      await (await button('colors.peach')).waitFor();
+      await page.getByText(await ui.t('projectSettings.colors.soft'), { exact: true }).waitFor();
+      await ui.capture('soft-palette');
+      await (await button('colors.peach')).click();
+      await ui.capture('soft-selected');
+      return;
+    }
+    if (ui.case === 'gradient-selected') {
+      await (await button('colors.gradient-holo')).waitFor();
+      await ui.capture('gradient-palette');
+      await (await button('colors.gradient-holo')).click();
+      await page.getByRole('button', { name: 'CindyMark', exact: true }).click();
+      await ui.capture('gradient-brand');
+      return;
+    }
+    if (ui.case === 'letters-no-gradient') {
+      await page.getByRole('radio', { name: await ui.t('projectSettings.letters'), exact: true }).click();
+      await (await button('colors.peach')).waitFor();
+      if (await (await button('colors.gradient-holo')).count()) throw new Error('Gradient offered for letters');
+      await ui.capture('letters-soft');
+      return;
+    }
+    if (ui.case === 'old-host-colors') {
+      await (await button('colors.blue')).waitFor();
+      if (await (await button('colors.peach')).count() || await (await button('colors.gradient-holo')).count())
+        throw new Error('New colors offered to a version 10 host');
+      await ui.capture('legacy-palette');
+      return;
+    }
     if (ui.case === 'legacy') {
       if (await (await button('colors.blue')).count())
         throw new Error('Color controls shown on v2 host');

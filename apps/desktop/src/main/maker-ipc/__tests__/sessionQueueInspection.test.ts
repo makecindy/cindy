@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
   projectSessionQueueForInspection,
+  readVisibleSessionQueueBlock,
   resolveSessionQueueCounts,
   type SessionQueueCountDeps,
   type SessionQueueInspectionEntry,
@@ -233,4 +234,16 @@ describe('projectSessionQueueForInspection', () => {
       }),
     ).rejects.toThrow('snapshot unavailable');
   });
+});
+
+it('only reads a blocked head for the same visible current session', async () => {
+  const block = { code: 'NOT_FOUND', nextAction: 'list_session_queue', queuedMessageId: 'first' } as const;
+  const active = { status: 'active', source: 'bot' };
+  for (const row of [null, { ...active, source: 'shared' }, { ...active, hiddenAt: 10 },
+    { ...active, status: 'deleted' }, { ...active, remoteHostId: 'other' }]) {
+    expect(await readVisibleSessionQueueBlock(() => block, async () => row)).toBeUndefined();
+  }
+  const current = vi.fn().mockReturnValueOnce(block).mockReturnValueOnce(undefined);
+  expect(await readVisibleSessionQueueBlock(current, async () => active)).toBeUndefined();
+  expect(await readVisibleSessionQueueBlock(() => block, async () => active)).toEqual(block);
 });

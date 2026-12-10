@@ -378,6 +378,8 @@ test('plugin pool and bound session reads never start account or quota probes', 
 
   reconcilePluginHarnesses([ghost]);
   const pool = await h.invokeSubscription({ action: 'read', providerId });
+  assert.equal(pool.pluginEngine.canRefreshUsage, undefined);
+  await assert.rejects(h.invokeSubscription({ action: 'read', providerId, refreshUsageAccountId: 'default' }), { code: 'INVALID_PARAMS' });
   assert.deepEqual(probes, [], 'a published engine must not receive status or usage calls');
   assert.equal(pool.pluginEngine.statusReadOnly, true);
   assert.equal(pool.accounts[0].status, 'unavailable');

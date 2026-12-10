@@ -32,6 +32,7 @@ import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPu
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.ts';
 import { fileIdentity, readUninstallCleanup, writeUninstallCleanup } from '../../../desktop/src/main/skillhub/uninstallJournal.ts';
 import { nativeTrashStage, runNativeSkillUninstall, withNativeSkillTrashLock } from '../../../desktop/src/main/skillhub/nativeTrash.ts';
+import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.ts';
 
 const channel = 'skillhub:uninstall';
 const token = 'synthetic-skill-test';
@@ -39,7 +40,7 @@ const instanceId = 'uninstall-host';
 const document = { id: 'first-window', signal: new AbortController().signal };
 const entry = findHostIpcEntry(channel);
 
-test('native Skill uninstall credentials and both restart outcomes over production loopback HTTP', { timeout: 15_000 }, async t => {
+test('native Skill uninstall credentials and both restart outcomes over production loopback HTTP', { timeout: slowFsScaledTimeout(15_000, 'credentials and both restart outcomes run as one stateful scenario whose slowed file writes add up past the plain budget') }, async t => {
   t = lifoCleanup(t);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-uninstall-test-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

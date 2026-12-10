@@ -455,6 +455,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -483,6 +484,21 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     );
   });
 
+  it.each(['archived', 'deleted'])('detaches a %s binding and creates a new task for the thread', async (status) => {
+    const scopeKey = '300.3';
+    mocks.bindingGet.mockReturnValue('desktop-sess-1');
+    mocks.dbSelect.mockReturnValue({
+      from: () => ({ where: () => ({ limit: async () => [{ ...rowFor('desktop-sess-1'), status }] }) }),
+    });
+
+    await runTurn(scopeKey);
+
+    expect(mocks.bindingDetach).toHaveBeenCalledWith({ channel: 'slack', botContextId: 'T1', userId: 'U1', scopeKey });
+    expect(fakeRepo.createSession).toHaveBeenCalledTimes(1);
+    expect(harnesses.has('desktop-sess-1')).toBe(false);
+    expect(harnesses.get('slack_T1_U1_300_3')?.send).toHaveBeenCalledTimes(1);
+  });
+
   it('replacement detach keeps the old listener until its active turn drains', async () => {
     mocks.bindingGet.mockImplementation(
       (id: { scopeKey?: string }) =>
@@ -494,6 +510,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -582,6 +599,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-new-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -998,6 +1016,26 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { activateImAccountBoundary(); }
   });
 
+  it.each([true, false])('rechecks the recovered WeCom destination before one top-level final (current=%s)', async current => {
+    const h = makeSessionHarness('wecom-recovery');
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'wecom' }, fakeRepo, fakeCards);
+    const finalRouteCurrent = vi.fn(async () => current);
+    const route = { attached: false, companionChannel: true, finalRouteCurrent };
+    for (let i = 0; i < 2; i++) runner.attachSessionOutput(h.session, 'U1', route, 'other-task');
+    h.emit({ type: 'text', turnScope: 'background', data: { text: 'internal report' } });
+    h.emit({ type: 'text', data: { text: 'conclusion', isFinal: true } });
+    expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+    h.emit({ type: 'done', data: {} });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+    if (current) {
+      await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('conclusion'));
+      expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { activeOnly: true, threadTs: undefined });
+    } else expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+  });
+
   it('重启后仅恢复输出监听，不新建会话；重复恢复不会重复回复', async () => {
     const h = makeSessionHarness('cold-session');
     const stub = streamingHandleStub();
@@ -1394,6 +1432,7 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',

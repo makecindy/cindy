@@ -456,6 +456,7 @@ export interface QueryResponsePayload {
   ok: boolean;
   error: string | null;
   workspaces?: string[];
+  replyTarget?: 'companion';
   agents?: QueryAgentModels[];
   sessions?: QuerySessionEntry[];
   sessionId?: string;
@@ -987,3 +988,122 @@ export type HookParseResult = { ok: true; message: HookMessage } | { ok: false; 
 export const HOOK_FEATURE_FEISHU_MULTI_APP = 'feishu-multi-app-v1';
 
 export const HOOK_FEATURE_TELEGRAM_QUESTION_OPS = 'telegram-question-ops-v1';
+
+export const HOOK_FEATURE_IM_OUTBOUND = 'im-outbound-v1';
+
+export const HOOK_FEATURE_IM_OUTBOUND_V2 = 'im-outbound-v2';
+
+export const IM_OUTBOUND_TOOL_LIST_TARGETS = 'im.list_targets';
+export const IM_OUTBOUND_TOOL_SEND_MESSAGE = 'im.send_message';
+export const IM_OUTBOUND_TOOL_SEND_FILE = 'im.send_file';
+export const IM_OUTBOUND_TOOL_EDIT_MESSAGE = 'im.edit_message';
+export const IM_OUTBOUND_TOOL_DELETE_MESSAGE = 'im.delete_message';
+export const IM_OUTBOUND_TOOL_SET_REACTION = 'im.set_reaction';
+export const IM_OUTBOUND_TOOL_PIN_MESSAGE = 'im.pin_message';
+export const IM_OUTBOUND_TOOL_READ_MESSAGES = 'im.read_messages';
+export const IM_OUTBOUND_TOOL_SEND_POLL = 'im.send_poll';
+
+export type ImOutboundTargetKind = 'dm' | 'group' | 'channel';
+
+export type ImOutboundRenderedMode =
+  | 'rich_markdown'
+  | 'html_fallback'
+  | 'card_v2'
+  | 'markdown'
+  | 'plain_text';
+
+export interface ImOutboundTargetCapabilities {
+  sendText: boolean;
+  sendFile: boolean;
+  editMessage: boolean;
+  deleteMessage: boolean;
+  replyMessage: boolean;
+  reactions: boolean;
+  pinMessage: boolean;
+  readMessages: boolean;
+  sendPoll: boolean;
+}
+
+export interface ImOutboundTarget {
+  chatId: string;
+  threadId?: string | null;
+  kind: ImOutboundTargetKind;
+  name: string | null;
+  bindingId: string;
+  scopeId: string;
+  scopeName?: string | null;
+  canSendText: boolean;
+  canSendFile: boolean;
+  capabilities?: ImOutboundTargetCapabilities;
+}
+
+export interface ImOutboundListTargetsResult {
+  targets: ImOutboundTarget[];
+  incomplete?: boolean;
+  note?: string;
+}
+
+export interface ImOutboundSendResult {
+  deliveryState: 'sent';
+  messageId: string;
+  messageIds?: string[];
+  chatId: string;
+  threadId?: string | null;
+  attributed?: boolean;
+  renderedMode?: ImOutboundRenderedMode;
+}
+
+export interface ImOutboundEditResult {
+  edited: true;
+  messageId: string;
+  chatId: string;
+  renderedMode?: ImOutboundRenderedMode;
+}
+
+export interface ImOutboundDeleteResult {
+  deleted: true;
+  deletedIds: string[];
+  failed?: Array<{ messageId: string; code: string; message: string }>;
+  chatId: string;
+}
+
+export interface ImOutboundReactionResult {
+  ok: true;
+  messageId: string;
+  emoji: string | null;
+  removed: boolean;
+  reactionId?: string;
+}
+
+export interface ImOutboundPinResult {
+  pinned: boolean;
+  messageId: string;
+  chatId: string;
+}
+
+export interface ImOutboundReadMessageItem {
+  messageId: string;
+  senderId: string | null;
+  senderName: string | null;
+  isBot: boolean;
+  text: string;
+  createdAt: number | null;
+  replyToMessageId?: string | null;
+  threadId?: string | null;
+  attachments?: Array<{ name: string; mimeType?: string | null }>;
+}
+
+export interface ImOutboundReadMessagesResult {
+  messages: ImOutboundReadMessageItem[];
+  source: 'live_api' | 'local_cache';
+  nextCursor?: string | null;
+  note?: string;
+}
+
+export interface ImOutboundPollResult {
+  deliveryState: 'sent';
+  messageId: string;
+  pollId?: string;
+  chatId: string;
+  threadId?: string | null;
+}

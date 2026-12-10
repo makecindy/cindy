@@ -5,6 +5,7 @@ import {
   type RealtimeProtocol,
 } from '../../shared/realtimeVoice.js';
 
+import { DashScopeRealtimeBridge } from './dashscopeRealtime.js';
 import type { RealtimeConnection } from './realtimeModels.js';
 
 const PROMPT_ECHO_PUNCTUATION = /[\s,，、.。;；:：!！?？"'`()（）[\]【】\-_/]+/g;
@@ -81,7 +82,7 @@ export function realtimeHeaders(
 export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: string): RealtimeConnection {
   const tag = locale?.trim().replaceAll('_', '-');
   if (
-    binding.protocol !== 'openai-realtime' ||
+    (binding.protocol !== 'openai-realtime' && !binding.gatewayNative) ||
     binding.diagnostics?.credentialSource !== 'gateway' ||
     !tag || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(tag)
   ) {
@@ -367,16 +368,32 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
       };
       break;
     }
-    case 'qwen-audio-realtime':
+    case 'qwen-audio-realtime': {
+      const speed = options.speed;
+      const range = options.speedRange;
       session = {
-        ...instructions, modalities: ['text', 'audio'], voice, output_audio_format: 'pcm',
+        ...instructions,
+        modalities: ['text', 'audio'],
+        output_audio_format: 'pcm',
+        ...(voice ? { voice } : {}),
+        ...(speed !== undefined &&
+        range &&
+        Number.isFinite(speed) &&
+        speed >= range.min &&
+        speed <= range.max
+          ? { speech_rate: speed }
+          : {}),
         ...(call && {
           input_audio_format: 'pcm',
-          tools: fullCallTools.map((tool) => ({ type: 'function', function: tool })),
+          tools:
+            options.toolsSupported === false
+              ? []
+              : fullCallTools.map((tool) => ({ type: 'function', function: tool })),
         }),
         turn_detection: call ? { ...vad, threshold: 0.5 } : null,
       };
       break;
+    }
     case 'glm-realtime':
       session = {
         ...instructions, model, modalities: ['audio', 'text'], voice,
@@ -437,8 +454,15 @@ function toolRequest(event: WireEvent, requestKey: string): RealtimeToolRequest 
   };
 }
 
+export type RealtimeProtocolAdapterOptions = {
+  gatewayNative?: boolean;
+  locale?: string;
+};
+
 export class RealtimeProtocolAdapter {
+  readonly gatewayNative: boolean;
   private readonly resampler?: RealtimePcmResampler;
+  private readonly dashScope?: DashScopeRealtimeBridge;
   private geminiModel?: string;
   private geminiSeq = 0;
   private geminiUserInputSeq = 0;
@@ -455,17 +479,36 @@ export class RealtimeProtocolAdapter {
   private geminiExpectingExplicitTurn = false;
   private geminiPendingUsage: Record<string, unknown> | null = null;
 
-  constructor(readonly protocol: RealtimeProtocol) {
+  constructor(readonly protocol: RealtimeProtocol, options?: RealtimeProtocolAdapterOptions) {
+    this.gatewayNative = Boolean(options?.gatewayNative);
     if (protocol === 'openai-realtime') this.resampler = new RealtimePcmResampler();
+    if (protocol === 'qwen-audio-realtime') {
+      this.dashScope = new DashScopeRealtimeBridge(options?.locale);
+    }
   }
 
   get isGeminiLive() { return this.protocol === 'gemini-live'; }
+  get isDashScope() { return this.protocol === 'qwen-audio-realtime'; }
+  get dashScopeBridge() { return this.dashScope; }
   get untaggedToolResults() { return this.protocol === 'glm-realtime'; }
   get requestsUserResponses() { return this.protocol === 'glm-realtime'; }
-  get supportsItemDeletion() { return this.protocol === 'openai-realtime'; }
+  get supportsItemDeletion() {
+    return this.protocol === 'openai-realtime' || this.protocol === 'qwen-audio-realtime';
+  }
 
   deleteItem(id: string) {
     return { type: 'conversation.item.delete', item_id: id };
+  }
+
+  dashScopeMessage(role: 'system' | 'user' | 'assistant', text: string) {
+    return {
+      type: 'conversation.item.create',
+      item: {
+        type: 'message',
+        role,
+        content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }],
+      },
+    };
   }
 
   checkCallAcknowledgement(event: WireEvent) {
@@ -498,7 +541,18 @@ export class RealtimeProtocolAdapter {
     return sessionUpdate(this.protocol, options);
   }
 
+  encodeEvents(event: WireEvent, options?: { historyReplay?: boolean }): string[] {
+    if (this.dashScope) {
+      return this.dashScope.prepareOutgoing(event, options).map((frame) => JSON.stringify(frame));
+    }
+    const encoded = this.encode(event);
+    return encoded === null ? [] : [encoded];
+  }
+
   encode(event: WireEvent): string | null {
+    if (this.dashScope) {
+      return this.encodeEvents(event).at(-1) ?? null;
+    }
     if (this.protocol === 'gemini-live') {
       if (event.setup) return JSON.stringify(event);
       if (event.type === 'input_audio_buffer.append' && typeof event.audio === 'string') {
@@ -543,11 +597,41 @@ export class RealtimeProtocolAdapter {
       ? { client_timestamp: Date.now(), ...event } : event);
   }
 
-  decodeEvents(raw: string): WireEvent[] {
+  decodeIncoming(raw: string): { events: WireEvent[]; rawTypes: string[] } {
     if (this.protocol === 'gemini-live') {
-      return this.decodeGeminiEvents(raw);
+      const msg = JSON.parse(raw);
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        throw new Error('invalid_event');
+      }
+      const rawTypes: string[] = [];
+      if (msg.setupComplete) rawTypes.push('gemini.setupComplete');
+      if (msg.goAway) rawTypes.push('gemini.goAway');
+      if (msg.toolCallCancellation) rawTypes.push('gemini.toolCallCancellation');
+      if (msg.toolCall) rawTypes.push('gemini.toolCall');
+      if (msg.voiceActivity) rawTypes.push('gemini.voiceActivity');
+      if (msg.serverContent && typeof msg.serverContent === 'object') {
+        const sc = msg.serverContent as Record<string, unknown>;
+        if (sc.interrupted === true) rawTypes.push('gemini.serverContent.interrupted');
+        if (sc.modelTurn) rawTypes.push('gemini.serverContent.modelTurn');
+        if (sc.outputTranscription) rawTypes.push('gemini.serverContent.outputTranscription');
+        if (sc.inputTranscription) rawTypes.push('gemini.serverContent.inputTranscription');
+        if (sc.turnComplete) rawTypes.push('gemini.serverContent.turnComplete');
+        if (!rawTypes.some((t) => t.startsWith('gemini.serverContent.'))) {
+          rawTypes.push('gemini.serverContent');
+        }
+      }
+      if (msg.usageMetadata && !rawTypes.length) rawTypes.push('gemini.usageMetadata');
+      return { events: this.decodeGeminiPayload(msg), rawTypes };
     }
-    return [this.decode(raw)];
+    const { event, rawType } = this.parseWireEventWithRawType(raw);
+    if (this.dashScope) {
+      return { events: this.dashScope.handleIncoming(event), rawTypes: [rawType] };
+    }
+    return { events: [event], rawTypes: [rawType] };
+  }
+
+  decodeEvents(raw: string): WireEvent[] {
+    return this.decodeIncoming(raw).events;
   }
 
   private finishGeminiTranscription(out: WireEvent[], allowUnmarked: boolean): void {
@@ -592,11 +676,7 @@ export class RealtimeProtocolAdapter {
     });
   }
 
-  private decodeGeminiEvents(raw: string): WireEvent[] {
-    const msg = JSON.parse(raw);
-    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
-      throw new Error('invalid_event');
-    }
+  private decodeGeminiPayload(msg: Record<string, any>): WireEvent[] {
     const out: WireEvent[] = [];
     if (msg.setupComplete) {
       out.push({
@@ -773,18 +853,27 @@ export class RealtimeProtocolAdapter {
     return out;
   }
 
-  decode(raw: string): WireEvent {
-    if (this.protocol === 'gemini-live') {
-      return this.decodeGeminiEvents(raw)[0] ?? { type: 'gemini.noop' };
-    }
+  private parseWireEventWithRawType(raw: string): { event: WireEvent; rawType: string } {
     const event = JSON.parse(raw);
     if (!event || typeof event.type !== 'string') throw new Error('invalid_event');
+    const rawType = event.type;
     switch (event.type) {
       case 'response.output_audio.delta': event.type = 'response.audio.delta'; break;
       case 'response.output_audio_transcript.delta': event.type = 'response.audio_transcript.delta'; break;
       case 'response.output_audio_transcript.done': event.type = 'response.audio_transcript.done'; break;
     }
-    return event;
+    return { event, rawType };
+  }
+
+  decode(raw: string): WireEvent {
+    const { events } = this.decodeIncoming(raw);
+    if (this.protocol === 'gemini-live') {
+      return events[0] ?? { type: 'gemini.noop' };
+    }
+    if (this.dashScope) {
+      return events[0] ?? { type: 'dashscope.noop' };
+    }
+    return events[0]!;
   }
 
   inputAudio(pcm: ArrayBuffer) {

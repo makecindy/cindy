@@ -521,6 +521,7 @@ export interface HostedRemoteCollectionItem {
   host: RemoteResourceHostTarget;
   item: RemoteCollectionItem;
   lastReplySequence?: string;
+  failureAt?: number;
   chatUnread?: { count: number; mentioned: boolean; threadCount: number; threadMentioned: boolean };
   groupMembers?: readonly Pick<BotGroupMemberView, 'botId' | 'name' | 'avatar' | 'avatarUrl' | 'avatarColor'>[];
 }

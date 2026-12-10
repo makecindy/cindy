@@ -2,7 +2,8 @@ import { EventEmitter } from 'node:events';
 import { powerMonitor, screen } from 'electron';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DesktopInputHost, readDesktopLockState } from '../inputHost';
+import { DesktopInputHost, lockDesktopScreen, readDesktopLockState } from '../inputHost';
+import { isSystemLockShortcutHeld } from '../systemLockShortcut';
 import { x11InputGeometry, isX11Desktop } from '../linuxInput';
 import { HUMAN_INPUT_QUIET_MS, withAgentDesktopInput } from '../inputOwnership';
 import { openWindowsDesktopConnection } from '../windowsHost';
@@ -911,5 +912,33 @@ it('starts an X11 input helper on mixed-DPI monitors using RandR physical pixels
     c.exit();
     query.mockRestore();
     readOutputs.mockRestore();
+  }
+});
+
+it('releases the macOS system lock shortcut while --lock-screen runs and restores it afterwards', async () => {
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' }, resourcesPath: { value: '/test-resources' },
+  }));
+  let finish!: (value: { stdout: string }) => void;
+  let fail!: (error: Error & { stdout?: string }) => void;
+  try {
+    expect(isSystemLockShortcutHeld()).toBe(false);
+    probe.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const ok = lockDesktopScreen(() => true, new AbortController().signal);
+    await flush();
+    expect(isSystemLockShortcutHeld()).toBe(true);
+    finish({ stdout: 'locked\n' });
+    await expect(ok).resolves.toBeUndefined();
+    expect(isSystemLockShortcutHeld()).toBe(false);
+
+    probe.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const failed = lockDesktopScreen(() => true, new AbortController().signal);
+    await flush();
+    expect(isSystemLockShortcutHeld()).toBe(true);
+    fail(Object.assign(new Error('exit 2'), { stdout: 'lock-failed timeout\n' }));
+    await expect(failed).rejects.toThrow('DESKTOP_LOCK_FAILED');
+    expect(isSystemLockShortcutHeld()).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
   }
 });

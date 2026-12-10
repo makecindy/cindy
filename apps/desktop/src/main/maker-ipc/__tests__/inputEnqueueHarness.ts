@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.desktop.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
@@ -103,6 +105,7 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
     ipcMain: { handle: (_channel: string, callback: Handler) => { handler = callback; } },
     MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
     isDeviceLinkInvoke: () => false, assertRemoteInputControlBoundary: async () => {},
+    readExpectedTailRecoveryId, throwIpcError,
   };
   new Function(...Object.keys(bindings), program)(...Object.values(bindings));
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);

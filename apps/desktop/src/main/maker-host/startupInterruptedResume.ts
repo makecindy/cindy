@@ -29,6 +29,8 @@ export function requestStartupInterruptedResumeMarker(userDataDir: string): (() 
   };
 }
 
+const latchedMarkers = new Map<string, { requested: boolean; rendererConsumed: boolean }>();
+
 export function consumeStartupInterruptedResumeMarker(userDataDir: string): boolean {
   const file = path.join(userDataDir, MARKER);
   try {
@@ -39,4 +41,24 @@ export function consumeStartupInterruptedResumeMarker(userDataDir: string): bool
   } catch {
     return false;
   }
+}
+
+export function latchStartupInterruptedResumeMarker(userDataDir: string): boolean {
+  const existing = latchedMarkers.get(userDataDir);
+  if (existing) return existing.requested;
+  const requested = consumeStartupInterruptedResumeMarker(userDataDir);
+  latchedMarkers.set(userDataDir, { requested, rendererConsumed: false });
+  return requested;
+}
+
+export function consumeLatchedStartupInterruptedResumeMarkerForRenderer(userDataDir: string): boolean {
+  const requested = latchStartupInterruptedResumeMarker(userDataDir);
+  const entry = latchedMarkers.get(userDataDir);
+  if (!requested || !entry || entry.rendererConsumed) return false;
+  entry.rendererConsumed = true;
+  return true;
+}
+
+export function resetStartupInterruptedResumeMarkerLatchForTests(): void {
+  latchedMarkers.clear();
 }

@@ -588,7 +588,7 @@ export function CloudSettingsPanel({
         aria-label={t('cloudSettings.title')}
         data-testid="cloud-settings"
       >
-        <div className="flex h-full min-h-0 w-full justify-start pb-5">
+        <div className="flex h-full min-h-0 w-full justify-start pb-5 max-sm:flex-col">
           <SettingsSidebar
             title={t('settings.title')}
             width={outlet?.sidebarWidth}

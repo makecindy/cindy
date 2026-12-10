@@ -34,6 +34,7 @@ vi.mock('../contexts/AuthContext', () => ({
 }));
 vi.mock('../cindy-brain/ghostPanels', () => ({ ensureGhostPanelsRegistered: vi.fn() }));
 vi.mock('../cindy-brain/PluginModelPickerHost', () => ({ PluginModelPickerHost: () => null }));
+vi.mock('../components/MainConfirmationHost', () => ({ MainConfirmationHost: () => null }));
 vi.mock('../components/layout/SidebarWindowLayout', () => ({
   SidebarWindowLayout: () => <div>sidebar host</div>,
 }));

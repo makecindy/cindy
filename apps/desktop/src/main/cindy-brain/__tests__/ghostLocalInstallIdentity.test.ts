@@ -52,10 +52,16 @@ describe('local installation consent identity', () => {
     const packageSha256 = 'a'.repeat(64);
     const prompt = vi.fn<(request: Omit<GhostInstallConsentRequest, 'requestId'>) => Promise<boolean>>(async () => allow);
     const release = vi.fn();
+    let owner = 'original';
+    const notify = vi.fn();
+    const installer = createGhostProductionCallbacks<{ installAndDock: typeof installAndDock }>({ variables: ['installAndDock'] })({
+      createDesktopGhostPackageInstaller, notifyHostRosterChanged: notify, getActiveAppSession: () => ({ dataOwnerId: owner }),
+      recordGhostAdded() {}, spawnIfResident() {}, bindPluginUsage: async () => {}, log: { warn() {} },
+    });
     const manager = {
       list: () => [organization],
       inspect: vi.fn(async () => ({ manifest, packageSha256, trust: { level: 'unverified' } })),
-      install: vi.fn(async () => ({ ghost: root })),
+      install: vi.fn(async () => { owner = 'next'; return { ghost: root }; }),
     };
     const callbacks = createCallbacks({
       manager, assertTrustedAppRendererEvent: vi.fn(), captureGhostMutationOwner: () => 'owner',
@@ -63,7 +69,7 @@ describe('local installation consent identity', () => {
       rejectBrokerWithoutDeclaredRedirectPort: vi.fn(), rejectUnauthorizedTokenBroker: vi.fn(),
       throwIpcError: (code: string) => { throw new Error(code); },
       throwInstallError: () => { throw new Error('install rejected'); },
-      obtainGhostInstallConsent, installAndDock,
+      obtainGhostInstallConsent, installAndDock: installer.installAndDock,
       createWindowGhostInstallConsentPrompt: () => prompt,
       findInstalledGhostForDeliveryTarget, installedGhostStoragePart,
       withGhostInstallLock: async (_id: string, operation: () => unknown) => operation(),
@@ -75,10 +81,12 @@ describe('local installation consent identity', () => {
     if (allow) {
       await expect(installing).resolves.toMatchObject({ ghost: root });
       expect(manager.install).toHaveBeenCalledOnce();
+      expect(notify).toHaveBeenCalledExactlyOnceWith('install', [installedGhostStoragePart(root)], 'original');
       expect(release).toHaveBeenCalledOnce();
     } else {
       await expect(installing).rejects.toThrow();
       expect(manager.install).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
     }
     expect(prompt).toHaveBeenCalledOnce();
     expect(prompt.mock.calls[0]?.[0]).toMatchObject({ facts: { kind: 'install' } });
