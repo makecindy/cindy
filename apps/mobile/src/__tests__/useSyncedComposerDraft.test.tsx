@@ -3810,6 +3810,38 @@ describe('useSyncedComposerDraft', () => {
     expect(sentTexts).toEqual([{ text: 'typed before debounce', baseRevision: 1 }]);
   });
 
+  it('records the clear time from removing the last synced attachment', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'last-attachment-removal-clear';
+    const blobUrl = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    const attachment = { id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 128, ext: '.png', category: 'image' as const, path: blobUrl, mediaUrl: blobUrl, addedAt: 1000 };
+    let getCalls = 0;
+    const cleared = vi.fn();
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        getCalls += 1;
+        return getCalls === 1
+          ? { sessionKey, revision: 1, draft: { sessionKey, text: '', attachments: [attachment], revision: 1, updatedAt: 1000 } }
+          : { sessionKey, draft: null, revision: 3, clearedAt: 2000 };
+      }
+      return { applied: true, draft: null, revision: 2, clearedAt: 2000 };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true,
+      invoke: invoke as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => [attachment],
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: () => {}, onRemoteCleared: cleared,
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { hook.current.syncRemovedAttachment(attachment.id); });
+    expect(cleared).not.toHaveBeenCalled();
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getCalls).toBe(2);
+    expect(cleared).not.toHaveBeenCalled();
+  });
+
   it('preserves newer local edits when an empty setText push arrives with draft=null', async () => {
     const sentTexts: Array<{ text: string; baseRevision?: number }> = [];
     let resolveEmptyWrite!: (value: unknown) => void;

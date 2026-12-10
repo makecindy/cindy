@@ -485,8 +485,11 @@ export function useSyncedComposerDraft(
     if (receipt.applied || receipt.draft || !hasPendingText) {
       revisionRef.current = Math.max(revisionRef.current, receipt.revision);
     }
+    if (!record && receipt.applied && receipt.clearedAt !== undefined && !hasPendingText) {
+      noteClearedAt(receipt.clearedAt);
+    }
     return record;
-  }, []);
+  }, [noteClearedAt]);
 
   const settleAttachmentRemoval = useCallback((
     targetDeviceId: string,
