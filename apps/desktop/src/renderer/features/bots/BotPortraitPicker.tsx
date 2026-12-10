@@ -44,6 +44,7 @@ export function BotPortraitPicker({
   const [busy, setBusy] = useState(false);
   const [candidate, setCandidate] = useState<string>();
   const [error, setError] = useState(false);
+  const popoverOpen = open && !disabled;
   const [cropSession, setCropSession] = useState<{ source: AvatarSource; crop: AvatarCrop } | null>(
     null,
   );
@@ -65,6 +66,9 @@ export function BotPortraitPicker({
   const finishPreparing = (request: number) => {
     if (request === generation.current) setPreparing(false);
   };
+  useEffect(() => {
+    if (!popoverOpen) setHoveredPortrait(null);
+  }, [popoverOpen]);
   useEffect(() => {
     currentToken.current = token;
     choosing.current = false;
@@ -174,7 +178,7 @@ export function BotPortraitPicker({
     }
   };
   return (
-    <Popover.Root open={open && !disabled} onOpenChange={setOpen}>
+    <Popover.Root open={popoverOpen} onOpenChange={setOpen}>
       <div className="relative shrink-0">
         <Tip text={t(disabled ? 'bots.autosave.saving' : 'bots.profile.changeAvatar')}>
           <Popover.Trigger asChild>
