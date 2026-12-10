@@ -35,8 +35,9 @@ describe('伙伴行的间距基线', () => {
 
   it('头像与正文之间 10px', () => {
     expect(ROW_BUTTON_CLASS).toContain('gap-2.5');
-    expect(source).toContain('<span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" motion={avatarMotionForBot(bot)} /></span>');
+    expect(source).toContain('<span className="relative flex shrink-0"><TeammateAvatar bot={bot} size="row" activity={avatarActivityForBot(bot)} /></span>');
     expect(code).not.toContain('<span className="relative shrink-0"><BotAvatar');
+    expect(code).not.toContain('<span className="relative shrink-0"><TeammateAvatar');
   });
 
   it('两行之间 2px,行内元素之间 8px', () => {
@@ -47,7 +48,9 @@ describe('伙伴行的间距基线', () => {
   it('五要素的字号与固定尺寸不漂', () => {
     expect(source).toContain("'min-w-0 flex-1 truncate text-14 leading-5',");
     expect(source).toContain("'min-w-0 truncate text-12 leading-4',");
-    expect(source).toContain('<BotAvatar bot={bot} size="row" motion={avatarMotionForBot(bot)} />');
+    expect(source).toContain('<TeammateAvatar bot={bot} size="row" activity={avatarActivityForBot(bot)} />');
+    expect(source).toContain('<BotAvatar bot={bot} size={size} motion={{ ownerKey: companionAvatarOwnerKey(bot), activity }} />');
+    expect(source).toMatch(/<RemoteCompanionAvatar[^>]*\bsize=\{size\}/);
   });
 
   it.each([
