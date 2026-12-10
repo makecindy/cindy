@@ -2890,17 +2890,27 @@ async function accessPluginAutomationHost(
     const previousHost = choice ? toHost(role) : undefined;
     if (choice) {
       if (choice.revision !== role.revision) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
+      const { targetDeviceId, targetDeviceName, clearAnyDevice, useThisDevice, revision } = choice;
+      const crossDevice = targetDeviceId !== undefined || clearAnyDevice === true;
+      const select = crossDevice
+        ? account.prepareCrossDeviceSelection(role, { targetDeviceId, clearAnyDevice })
+        : () => account.select(revision, useThisDevice);
+      if (!select) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
       const parent = confirm ? getDeepLinkMainWindow() : null;
       if ((confirm && (!parent || parent.isDestroyed())) || primaryChoiceOpen) return { ok: false, errorCode: 'HOST_NOT_READY' };
       primaryChoiceOpen = true;
       try {
         if (confirm && parent) {
-          const message = choice.targetDeviceId
-            ? t('settings.ghosts.detail.automationHostSelectOther')
-              .replaceAll('{{name}}', () => ghost.manifest.name)
-              .replaceAll('{{device}}', () => choice.targetDeviceName || choice.targetDeviceId!.slice(0, 8))
-            : t(choice.useThisDevice ? 'settings.ghosts.detail.automationHostSelect' : 'settings.ghosts.detail.automationHostClear')
-              .replaceAll('{{name}}', () => ghost.manifest.name);
+          const messageKey = targetDeviceId
+            ? 'settings.ghosts.detail.automationHostSelectOther'
+            : clearAnyDevice
+              ? 'settings.ghosts.detail.automationHostClearCurrent'
+              : useThisDevice
+                ? 'settings.ghosts.detail.automationHostSelect'
+                : 'settings.ghosts.detail.automationHostClear';
+          const deviceLabel = targetDeviceName || targetDeviceId?.slice(0, 8) || '';
+          const message = t(messageKey).replace(/\{\{(device|name)\}\}/g,
+            (_, field: string) => field === 'device' ? deviceLabel : ghost.manifest.name);
           const confirmed = await confirmInWindow(parent, {
             title: message,
             message,
@@ -2911,17 +2921,14 @@ async function accessPluginAutomationHost(
         }
         if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
         try {
-          role = await account.select(choice.revision, choice.useThisDevice, {
-            ...(choice.targetDeviceId !== undefined ? { targetDeviceId: choice.targetDeviceId } : {}),
-            ...(choice.clearAnyDevice ? { clearAnyDevice: true } : {}),
-          });
+          role = await select();
         } catch (err) {
           const statusCode = (err as { statusCode?: number }).statusCode;
           if (statusCode === 409) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-          if ((choice.targetDeviceId !== undefined || choice.clearAnyDevice) && statusCode === 400) {
+          if (crossDevice && statusCode === 400) {
             return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
           }
-          if (choice.targetDeviceId !== undefined && statusCode === 403) {
+          if (targetDeviceId !== undefined && statusCode === 403) {
             return { ok: false, errorCode: 'TARGET_UNAVAILABLE' };
           }
           return { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' };

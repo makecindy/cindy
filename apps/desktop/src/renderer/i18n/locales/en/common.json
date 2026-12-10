@@ -10673,6 +10673,7 @@
         "automationHostSelect": "Use this computer for {{name}}’s automatic tasks?",
         "automationHostSelectOther": "Use {{device}} as the automation host for {{name}}?",
         "automationHostClear": "Clear the primary computer for {{name}}’s automatic tasks?",
+        "automationHostClearCurrent": "Clear the current automation host for {{name}}?",
         "browserSwitchTitle": "Switch browser extension connection?",
         "browserSwitchMessage": "Use “{{name}}” for this browser connection?",
         "browserSwitchDetail": "Instance: {{instance}}\nRegistration: {{host}}\nThis replaces the current registration. The extension will connect to this plugin.",

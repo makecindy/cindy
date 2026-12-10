@@ -10611,6 +10611,7 @@
         "automationHostSelect": "このコンピュータで「{{name}}」の自動タスクを実行しますか？",
         "automationHostSelectOther": "「{{device}}」で「{{name}}」の自動タスクを実行しますか？",
         "automationHostClear": "「{{name}}」の自動タスク用コンピュータの指定を解除しますか？",
+        "automationHostClearCurrent": "「{{name}}」の自動タスクに現在指定されているコンピュータを解除しますか？",
         "browserSwitchTitle": "ブラウザー拡張機能の接続を切り替えますか？",
         "browserSwitchMessage": "この接続で「{{name}}」を使用しますか？",
         "browserSwitchDetail": "インスタンス: {{instance}}\n登録名: {{host}}\n現在の登録を置き換え、拡張機能をこのプラグインに接続します。",

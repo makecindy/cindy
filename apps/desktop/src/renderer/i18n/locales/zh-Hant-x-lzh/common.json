@@ -10597,6 +10597,7 @@
         "automationHostSelect": "以此機主理「{{name}}」之自動任務乎？",
         "automationHostSelectOther": "以「{{device}}」主理「{{name}}」之自動任務乎？",
         "automationHostClear": "解此機主理「{{name}}」自動任務之任乎？",
+        "automationHostClearCurrent": "解「{{name}}」今之自動任務主機乎？",
         "browserSwitchTitle": "切換瀏覽器擴充連線？",
         "browserSwitchMessage": "以「{{name}}」承此連線？",
         "browserSwitchDetail": "實例：{{instance}}\n註冊名：{{host}}\n將替今之註冊，擴充功能轉連此法器。",

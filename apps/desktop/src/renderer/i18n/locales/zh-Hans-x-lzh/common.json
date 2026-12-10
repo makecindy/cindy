@@ -10597,6 +10597,7 @@
         "automationHostSelect": "以此机独掌「{{name}}」之自动事务乎？",
         "automationHostSelectOther": "以「{{device}}」独掌「{{name}}」之自动事务乎？",
         "automationHostClear": "撤此机所掌「{{name}}」之自动事务乎？",
+        "automationHostClearCurrent": "撤「{{name}}」今之自动事务主机乎？",
         "browserSwitchTitle": "切换浏览器扩展连接？",
         "browserSwitchMessage": "以「{{name}}」承此连接？",
         "browserSwitchDetail": "实例：{{instance}}\n注册名：{{host}}\n将替今之注册，扩展转连此法器。",

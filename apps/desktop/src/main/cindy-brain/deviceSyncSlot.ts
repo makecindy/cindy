@@ -41,6 +41,7 @@ export function supportsPluginAutomationHost(ghost: InstalledGhost | null): bool
     ghost && (
       ghost.manifest.agent?.schedule === true ||
       ghost.manifest.launch === 'resident' ||
+      ghost.manifest.node?.lifecycle === 'resident' ||
       ghost.manifest.agent?.tasks === true ||
       ghost.manifest.agent?.targets === true
     ),
@@ -256,7 +257,8 @@ export class PluginDeviceSync {
           return error('INVALID_PARAMS');
         }
         const targetDeviceId = raw.targetDeviceId;
-        if (targetDeviceId !== undefined && (raw.useThisDevice || typeof targetDeviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(targetDeviceId))) {
+        if (targetDeviceId !== undefined && (raw.useThisDevice || typeof targetDeviceId !== 'string' ||
+          targetDeviceId.length < 1 || targetDeviceId.length > 128 || targetDeviceId.includes('\0') || /[\uD800-\uDFFF]/u.test(targetDeviceId))) {
           return error('INVALID_PARAMS');
         }
         const clearAnyDevice = raw.clearAnyDevice;

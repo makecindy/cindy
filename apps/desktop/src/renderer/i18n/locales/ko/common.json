@@ -10611,6 +10611,7 @@
         "automationHostSelect": "이 컴퓨터를 {{name}} 자동 작업의 기본 기기로 지정할까요?",
         "automationHostSelectOther": "「{{device}}」을(를) {{name}} 자동 작업의 기본 기기로 지정할까요?",
         "automationHostClear": "이 컴퓨터의 {{name}} 자동 작업 기본 기기 지정을 해제할까요?",
+        "automationHostClearCurrent": "{{name}} 자동 작업에 현재 지정된 기본 기기를 해제할까요?",
         "browserSwitchTitle": "브라우저 확장 연결을 전환할까요?",
         "browserSwitchMessage": "이 연결에 “{{name}}”을(를) 사용할까요?",
         "browserSwitchDetail": "인스턴스: {{instance}}\n등록 이름: {{host}}\n현재 등록을 바꾸고 확장을 이 플러그인에 연결합니다.",

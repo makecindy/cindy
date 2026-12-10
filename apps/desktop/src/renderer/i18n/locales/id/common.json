@@ -10659,6 +10659,7 @@
         "automationHostSelect": "Pakai komputer ini untuk tugas otomatis {{name}}?",
         "automationHostSelectOther": "Pakai {{device}} untuk tugas otomatis {{name}}?",
         "automationHostClear": "Hapus komputer utama untuk tugas otomatis {{name}}?",
+        "automationHostClearCurrent": "Hapus komputer utama saat ini untuk tugas otomatis {{name}}?",
         "browserSwitchTitle": "Ganti koneksi ekstensi browser?",
         "browserSwitchMessage": "Serahkan koneksi browser ini ke “{{name}}”?",
         "browserSwitchDetail": "Instance: {{instance}}\nRegistrasi: {{host}}\nIni menggantikan registrasi saat ini; ekstensi akan terhubung ke Plugin ini.",
