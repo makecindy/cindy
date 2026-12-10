@@ -51,6 +51,11 @@ it('parses direct media grants with optional accelerate while ignoring malformed
   const primary = { method: 'POST' as const, url: 'https://oss-cn.example.test/obj?position=0', headers: { 'content-md5': 'abc==' }, expiresAt: 100_000 };
   const accelerate = { method: 'POST' as const, url: 'https://oss-accelerate.example.test/obj?position=0', headers: { 'content-md5': 'abc==' }, expiresAt: 100_000 };
   expect(parseDirectMediaGrant({ request: primary, accelerate }, false)).toEqual({ request: primary, accelerate });
+  expect(parseDirectMediaGrant({ request: primary, accelerate, preferAccelerate: true }, false)).toEqual({ request: primary, accelerate, preferAccelerate: true });
+  expect(parseDirectMediaGrant({ request: primary, accelerate, preferAccelerate: false }, false)).toEqual({ request: primary, accelerate });
+  expect(parseDirectMediaGrant({ request: primary, accelerate, preferAccelerate: 'yes' }, false)).toEqual({ request: primary, accelerate });
+  expect(parseDirectMediaGrant({ request: primary, preferAccelerate: true }, false)).toEqual({ request: primary });
+  expect(parseDirectMediaGrant({ request: primary, accelerate: 'invalid', preferAccelerate: true }, false)).toEqual({ request: primary });
   expect(parseDirectMediaGrant({ request: primary }, false)).toEqual({ request: primary });
   expect(parseDirectMediaGrant({ request: primary, accelerate: { ...accelerate, url: primary.url } }, false)).toEqual({ request: primary });
   expect(parseDirectMediaGrant({ request: primary, accelerate: { ...accelerate, method: 'PUT' } }, false)).toEqual({ request: primary });
@@ -91,4 +96,39 @@ it('tracks direct media route preference, slow primary promotion, TTL expiry and
   now += 2;
   expect(route.prefersAccelerate()).toBe(false);
   expect(route.shouldProbeFirstChunk()).toBe(true);
+});
+
+it('honors server preferAccelerate hint without pinning it, suppresses broken accelerate for TTL, and resets cleanly', () => {
+  let now = 50_000;
+  const route = new DirectMediaRouteState(() => now);
+  expect(route.prefersAccelerate(true)).toBe(true);
+  expect(route.shouldProbeFirstChunk(true)).toBe(false);
+  expect(route.prefersAccelerate(false)).toBe(false);
+  expect(route.shouldProbeFirstChunk(false)).toBe(true);
+
+  route.noteAccelerateHealthy();
+  expect(route.prefersAccelerate(false)).toBe(false);
+  expect(route.prefersAccelerate(true)).toBe(true);
+
+  route.clearAccelerate();
+  expect(route.prefersAccelerate(true)).toBe(false);
+  expect(route.shouldProbeFirstChunk(true)).toBe(true);
+  route.notePrimaryHealthy();
+  expect(route.prefersAccelerate(true)).toBe(false);
+  expect(route.shouldProbeFirstChunk(true)).toBe(false);
+
+  now += DIRECT_ACCELERATE_PREFERENCE_TTL_MS - 1;
+  expect(route.prefersAccelerate(true)).toBe(false);
+  now += 2;
+  expect(route.prefersAccelerate(true)).toBe(true);
+
+  route.clearAccelerate();
+  expect(route.prefersAccelerate(true)).toBe(false);
+  route.preferAccelerate();
+  expect(route.prefersAccelerate(false)).toBe(true);
+  route.clearAccelerate();
+  expect(route.prefersAccelerate(true)).toBe(false);
+  route.reset();
+  expect(route.prefersAccelerate(true)).toBe(true);
+  expect(route.prefersAccelerate(false)).toBe(false);
 });
