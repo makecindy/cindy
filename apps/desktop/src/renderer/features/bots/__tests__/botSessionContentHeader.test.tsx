@@ -4,6 +4,10 @@ import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  applyRemoteSessionActivity,
+  clearRemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
@@ -135,6 +139,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   resetCompanionCloudStoreForTests();
+  clearRemoteSessionActivity();
   navigate.mockClear();
   deviceData.local = [];
   deviceData.remote = [];
@@ -288,6 +293,59 @@ describe('BotSessionContentHeader', () => {
     });
     expect(avatar.activityPhase).toBe(expected?.phase);
     expect(avatar.activityAt).toBe(String(expected?.lastActivityAtMs));
+  });
+
+  it('reacts to a live push without a roster rerender', () => {
+    const remote = { ...remoteCindy, generation: { phase: 'replying' as const, startedAt: 1 }, activityAt: 5_000 } as import('../remoteBotRoster').RemoteBot;
+    deviceData.remote = [remote];
+    render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+    const before = deviceData.avatarRenders;
+    act(() => {
+      applyRemoteSessionActivity('cloud', {
+        sessionId: 'remote-chat',
+        phase: 'completed',
+        completionToken: 'turn-live-1',
+        attention: false,
+        turnInboxPolicy: 'silent',
+      });
+    });
+    expect(deviceData.avatarRenders).toBeGreaterThan(before);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('completed');
+    expect(screen.getByTestId('bot-avatar').dataset.activityWorkingPhase).toBe('');
+  });
+
+  it('does not rerender for live pushes of other sessions', () => {
+    const remote = { ...remoteCindy, generation: { phase: 'replying' as const, startedAt: 1 }, activityAt: 5_000 } as import('../remoteBotRoster').RemoteBot;
+    deviceData.remote = [remote];
+    render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
+    const before = deviceData.avatarRenders;
+    act(() => {
+      applyRemoteSessionActivity('cloud', {
+        sessionId: 'another-session',
+        phase: 'completed',
+        completionToken: 'other-1',
+        attention: true,
+      });
+    });
+    expect(deviceData.avatarRenders).toBe(before);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+  });
+
+  it('feeds the header the live activity while the session has a live entry', () => {
+    const remote = { ...remoteCindy, generation: { phase: 'replying' as const, startedAt: 1 }, activityAt: 5_000 } as import('../remoteBotRoster').RemoteBot;
+    deviceData.remote = [remote];
+    applyRemoteSessionActivity('cloud', {
+      sessionId: 'remote-chat',
+      phase: 'completed',
+      completionToken: 'turn-silent-1',
+      attention: false,
+      turnInboxPolicy: 'silent',
+    });
+    render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
+    const avatar = screen.getByTestId('bot-avatar').dataset;
+    expect(avatar.activityPhase).toBe('completed');
+    expect(avatar.activityAt).toBe('');
   });
 
   it('returns the header avatar to idle when the remote snapshot stops reporting a run', () => {

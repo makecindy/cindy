@@ -4,6 +4,10 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
+import {
+  applyRemoteSessionActivity,
+  clearRemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
 
 import {
   COMPANION_AVATAR_DONE_MS,
@@ -12,7 +16,10 @@ import {
   type CompanionAvatarActivity,
 } from '../animated-avatar/companionAvatarState';
 import { useCompanionAvatarState } from '../animated-avatar/useCompanionAvatarState';
-import { remoteCompanionAvatarActivity } from '../teammateRosterStatus';
+import {
+  remoteCompanionAvatarActivity,
+  resolveRemoteCompanionAvatarActivity,
+} from '../teammateRosterStatus';
 import type { RemoteBot } from '../remoteBotRoster';
 
 const NOW = 1_000_000;
@@ -55,6 +62,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   dataOwnerTesting.reset();
   resetCompanionAvatarHoldsForTests();
+  clearRemoteSessionActivity();
 });
 
 afterEach(() => {
@@ -90,19 +98,15 @@ function liveTerminal(
   };
 }
 
-function rosterRunning(startedAt = 1_000) {
-  return remoteCompanionAvatarActivity(remoteBot({
-    teammateActivity: { phase: 'running' },
-    generation: { phase: 'thinking', startedAt },
-  }));
+function pushLive(activity: Record<string, unknown>) {
+  applyRemoteSessionActivity('device-1', { sessionId: 'sess-1', ...activity });
 }
 
-function rosterTerminal(activityAt: number) {
-  return remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'completed' }, activityAt }));
-}
-
-function rosterTerminalWithReply(lastReplyAt: number) {
-  return remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'completed' }, lastReplyAt }));
+function resolvedBubble() {
+  return resolveRemoteCompanionAvatarActivity(
+    { deviceId: 'device-1', sessionId: 'sess-1', ownerId: 'bot-1' },
+    null,
+  );
 }
 
 describe('useCompanionAvatarState remote terminal holds', () => {
@@ -194,77 +198,77 @@ describe('useCompanionAvatarState remote terminal holds', () => {
     expect(result.current).toBe('idle');
   });
 
-  it('keeps a consumed completion closed while the roster still reports the old running', () => {
-    const top = renderState(rosterRunning());
-    const bubble = renderState(liveRunning());
+  it('keeps a live completion closed while the roster still reports the previous turn', () => {
+    pushLive({ phase: 'running', workingPhase: 'thinking', attention: false });
+    const top = renderState(remoteCompanionAvatarActivity(remoteBot()));
+    const bubble = renderState(resolvedBubble());
     expect(top.result.current).toBe('thinking');
     expect(bubble.result.current).toBe('thinking');
     advance(1_100);
-    bubble.rerender({ activity: liveTerminal('completed', 'turn-1') });
-    expect(bubble.result.current).toBe('done');
-    advance(1_000);
-    top.rerender({ activity: rosterRunning() });
-    expect(top.result.current).toBe('thinking');
-    bubble.rerender({ activity: liveTerminal('completed', 'turn-1') });
-    expect(bubble.result.current).toBe('done');
-    advance(1_000);
-    top.rerender({ activity: rosterTerminal(NOW + HOUR) });
-    expect(top.result.current).toBe('done');
-    advance(COMPANION_AVATAR_DONE_MS - 1_000 - 1_000 - 1);
+    pushLive({ phase: 'completed', completionToken: 'turn-a', attention: true });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
+    bubble.rerender({ activity: resolvedBubble() });
     expect(top.result.current).toBe('done');
     expect(bubble.result.current).toBe('done');
-    advance(2);
+    advance(COMPANION_AVATAR_DONE_MS + 1);
     expect(top.result.current).toBe('idle');
     expect(bubble.result.current).toBe('idle');
-    top.rerender({ activity: rosterRunning() });
-    expect(top.result.current).toBe('thinking');
-    bubble.rerender({ activity: liveTerminal('completed', 'turn-1') });
-    expect(bubble.result.current).toBe('idle');
-    advance(1_000);
-    top.rerender({ activity: rosterTerminal(NOW + HOUR) });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot({
+      teammateActivity: { phase: 'running' },
+      generation: { phase: 'thinking', startedAt: 2_000 },
+    })) });
     expect(top.result.current).toBe('idle');
+    advance(500);
+    pushLive({ phase: 'running', workingPhase: 'replying', attention: false });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
+    bubble.rerender({ activity: resolvedBubble() });
+    expect(top.result.current).toBe('coding');
+    expect(bubble.result.current).toBe('coding');
+    advance(900);
+    pushLive({ phase: 'completed', completionToken: 'turn-b', attention: true });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
+    bubble.rerender({ activity: resolvedBubble() });
+    expect(top.result.current).toBe('done');
+    expect(bubble.result.current).toBe('done');
+    advance(COMPANION_AVATAR_DONE_MS + 1);
+    expect(top.result.current).toBe('idle');
+    expect(bubble.result.current).toBe('idle');
   });
 
-  it('keeps the next turn completion after the roster lags a turn behind', () => {
-    const top = renderState(rosterRunning());
-    const bubble = renderState(liveRunning());
+  it('records the roster terminal when the live entry disappears and starts the next roster completion', () => {
+    pushLive({ phase: 'running', workingPhase: 'thinking', attention: false });
+    const top = renderState(remoteCompanionAvatarActivity(remoteBot()));
     expect(top.result.current).toBe('thinking');
-    expect(bubble.result.current).toBe('thinking');
     advance(1_000);
-    bubble.rerender({ activity: liveTerminal('completed', 'turn-a') });
-    expect(bubble.result.current).toBe('done');
-    advance(1_000);
-    top.rerender({ activity: rosterTerminalWithReply(NOW + 2_000) });
+    pushLive({ phase: 'completed', completionToken: 'turn-a', attention: true });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
     expect(top.result.current).toBe('done');
-    advance(COMPANION_AVATAR_DONE_MS - 1_000 + 2);
+    clearRemoteSessionActivity();
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot({
+      teammateActivity: { phase: 'completed' },
+      lastReplyAt: NOW + 1_000,
+    })) });
     expect(top.result.current).toBe('idle');
-    expect(bubble.result.current).toBe('idle');
-    top.rerender({ activity: rosterRunning(2_000) });
-    bubble.rerender({ activity: liveRunning() });
-    advance(400);
-    top.rerender({ activity: rosterTerminalWithReply(NOW + 2_000) });
-    expect(top.result.current).toBe('idle');
-    advance(4_900);
-    bubble.rerender({ activity: liveTerminal('completed', 'turn-b') });
-    expect(bubble.result.current).toBe('done');
-    top.rerender({ activity: rosterTerminalWithReply(NOW + 10_000) });
+    advance(COMPANION_AVATAR_DONE_MS);
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot({
+      teammateActivity: { phase: 'completed' },
+      lastReplyAt: NOW + 8_000,
+    })) });
     expect(top.result.current).toBe('done');
-    advance(COMPANION_AVATAR_DONE_MS - 1);
-    expect(bubble.result.current).toBe('done');
-    expect(top.result.current).toBe('done');
-    advance(2);
-    expect(bubble.result.current).toBe('idle');
+    advance(COMPANION_AVATAR_DONE_MS + 1);
     expect(top.result.current).toBe('idle');
   });
 
   it('ends the top surface and the message bubble hold at the same moment', () => {
-    const top = renderState(rosterRunning());
-    const bubble = renderState(liveRunning({ workingPhase: 'replying' }));
-    expect(top.result.current).toBe('thinking');
+    pushLive({ phase: 'running', workingPhase: 'replying', attention: false });
+    const top = renderState(remoteCompanionAvatarActivity(remoteBot()));
+    const bubble = renderState(resolvedBubble());
+    expect(top.result.current).toBe('coding');
     expect(bubble.result.current).toBe('coding');
     advance(700);
-    bubble.rerender({ activity: liveTerminal('completed', 'turn-1') });
-    top.rerender({ activity: rosterTerminal(NOW + HOUR) });
+    pushLive({ phase: 'completed', completionToken: 'turn-1', attention: true });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
+    bubble.rerender({ activity: resolvedBubble() });
     expect(top.result.current).toBe('done');
     expect(bubble.result.current).toBe('done');
     advance(COMPANION_AVATAR_DONE_MS - 1);

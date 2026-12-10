@@ -1,5 +1,10 @@
 import { resolveTeammateStatus, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
+import {
+  getRemoteSessionLifecycle,
+  type RemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
+import { readWorkingPhase } from '../../../shared/workingStatus';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { liveCompanionActivity, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
 import { withoutBotHiddenLanes } from './botGroupLane';
@@ -16,17 +21,47 @@ export function localCompanionAvatarActivity(
   ]);
 }
 
-export function remoteCompanionAvatarActivity(bot: RemoteBot): CompanionAvatarActivity | null {
-  const identity = { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id, stream: 'snapshot' as const };
-  if (bot.generation) {
-    const startedAt = bot.generation.startedAt;
-    return {
-      ...identity,
-      phase: 'running',
-      workingPhase: bot.generation.phase,
-      turnId: typeof startedAt === 'number' && Number.isFinite(startedAt) ? `g${startedAt}` : null,
-    };
+export interface RemoteCompanionAvatarIdentity {
+  deviceId: string;
+  sessionId: string | null;
+  ownerId: string;
+}
+
+function liveCompanionAvatarActivity(
+  entry: RemoteSessionActivity,
+  identity: RemoteCompanionAvatarIdentity,
+): CompanionAvatarActivity | null {
+  if (entry.phase === 'running') {
+    const workingPhase = readWorkingPhase(entry.workingPhase);
+    return { ...identity, stream: 'live', phase: 'running', ...(workingPhase ? { workingPhase } : {}) };
   }
+  if (entry.phase === 'completed' || entry.phase === 'error') {
+    return { ...identity, stream: 'live', phase: entry.phase, eventId: entry.completionToken ?? null };
+  }
+  return null;
+}
+
+export function resolveRemoteCompanionAvatarActivity(
+  identity: RemoteCompanionAvatarIdentity,
+  snapshot: CompanionAvatarActivity | null,
+): CompanionAvatarActivity | null {
+  if (identity.sessionId) {
+    const live = getRemoteSessionLifecycle(identity.sessionId, identity.deviceId);
+    if (live) return liveCompanionAvatarActivity(live, identity);
+  }
+  return snapshot && snapshot.sessionId === identity.sessionId ? snapshot : null;
+}
+
+export function remoteCompanionAvatarActivity(bot: RemoteBot): CompanionAvatarActivity | null {
+  return resolveRemoteCompanionAvatarActivity(
+    { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id },
+    remoteCompanionSnapshotActivity(bot),
+  );
+}
+
+export function remoteCompanionSnapshotActivity(bot: RemoteBot): CompanionAvatarActivity | null {
+  const identity = { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id, stream: 'snapshot' as const };
+  if (bot.generation) return { ...identity, phase: 'running', workingPhase: bot.generation.phase };
   const phase = bot.teammateActivity?.phase;
   if (phase === 'running') return { ...identity, phase: 'running' };
   if (phase !== 'completed' && phase !== 'error') return null;

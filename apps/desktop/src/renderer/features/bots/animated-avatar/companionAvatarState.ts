@@ -18,7 +18,6 @@ export interface CompanionAvatarActivity {
   ownerId?: string | null;
   turnGeneration?: number | null;
   stream?: 'live' | 'snapshot';
-  turnId?: string | null;
   eventId?: string | null;
 }
 
@@ -48,20 +47,19 @@ const TERMINAL_HOLD_MS: Readonly<Partial<Record<CompanionAvatarState, number>>> 
 
 const IDLE: CompanionAvatarStateResolution = { state: 'idle', settlesAtMs: null };
 
-interface CompanionAvatarConsumedEvent {
-  turnId: string | null;
+type CompanionAvatarActivitySource = 'live' | 'snapshot' | 'local';
+
+interface CompanionAvatarTerminalIdentity {
+  id: string | null;
   state: CompanionAvatarState;
-  liveEventId: string | null;
-  snapshotEventId: string | null;
-  hold: CompanionAvatarHold | null;
 }
 
 interface CompanionAvatarSessionRecord {
   phase: string;
-  pendingTurn: boolean;
-  pendingTurnId: string | null;
-  pendingTurnLive: boolean;
-  consumed: CompanionAvatarConsumedEvent | null;
+  source: CompanionAvatarActivitySource | null;
+  awaitingTerminal: boolean;
+  terminal: CompanionAvatarTerminalIdentity | null;
+  hold: CompanionAvatarHold | null;
 }
 
 let holdOwnerKey = '';
@@ -109,21 +107,12 @@ function terminalHold(
   };
 }
 
-function eventMarker(live: boolean, turnId: string | null, eventId: string | null, nowMs: number): string {
-  return `${live ? 'live' : 'snapshot'}:${turnId ?? '-'}:${eventId ?? '-'}:${nowMs}`;
+function activitySource(activity: CompanionAvatarActivity): 'live' | 'snapshot' {
+  return activity.stream === 'live' ? 'live' : 'snapshot';
 }
 
-function turnTimestamp(turnId: string | null): number | null {
-  const match = turnId === null ? null : /^g(\d+)$/.exec(turnId);
-  return match ? Number(match[1]) : null;
-}
-
-function isNewerTurn(turnId: string, knownTurnId: string | null): boolean {
-  if (knownTurnId === null) return false;
-  const next = turnTimestamp(turnId);
-  const known = turnTimestamp(knownTurnId);
-  if (next !== null && known !== null) return next > known;
-  return turnId !== knownTurnId;
+function eventMarker(source: CompanionAvatarActivitySource, eventId: string | null, nowMs: number): string {
+  return `${source}:${eventId ?? '-'}:${nowMs}`;
 }
 
 function scopedHoldRecords(): Map<string, CompanionAvatarSessionRecord> {
@@ -156,10 +145,10 @@ function sessionRecord(
   if (known) return known;
   const created: CompanionAvatarSessionRecord = {
     phase,
-    pendingTurn: false,
-    pendingTurnId: null,
-    pendingTurnLive: false,
-    consumed: null,
+    source: null,
+    awaitingTerminal: false,
+    terminal: null,
+    hold: null,
   };
   records.set(scope, created);
   return created;
@@ -167,7 +156,7 @@ function sessionRecord(
 
 function trimHoldRecords(records: Map<string, CompanionAvatarSessionRecord>, nowMs: number): void {
   for (const record of records.values()) {
-    if (record.consumed?.hold && record.consumed.hold.settlesAtMs <= nowMs) record.consumed.hold = null;
+    if (record.hold && record.hold.settlesAtMs <= nowMs) record.hold = null;
   }
   while (records.size > COMPANION_AVATAR_HOLD_LIMIT) {
     const oldest = records.keys().next().value;
@@ -191,121 +180,82 @@ export function observeCompanionAvatarTerminal(
   const scope = companionAvatarScope(activity);
   const record = sessionRecord(records, scope, activity.phase);
   const state = terminalState(activity);
-  if (state === null) {
-    const turnId = activity.turnId ?? null;
-    const live = activity.stream === 'live';
-    if (record.consumed === null) {
-      record.pendingTurn = true;
-      record.pendingTurnId = turnId;
-      record.pendingTurnLive = live;
-    } else if (live) {
-      record.pendingTurn = true;
-      record.pendingTurnId = null;
-      record.pendingTurnLive = true;
-    } else if (turnId !== null && record.consumed.turnId === null) {
-      record.consumed.turnId = turnId;
-    } else if (turnId !== null && isNewerTurn(turnId, record.consumed.turnId)) {
-      record.pendingTurn = true;
-      record.pendingTurnId = turnId;
-      record.pendingTurnLive = false;
+  record.phase = activity.phase;
+  if (!activity.deviceId) {
+    if (state === null) {
+      record.source = 'local';
+      trimHoldRecords(records, nowMs);
+      return previous;
     }
-    record.phase = activity.phase;
+    const marker = activityMarker(activity);
+    const since = activitySinceMs(activity);
+    const hold = marker === null || since === null ? null : terminalHold(scope, state, marker, Math.min(since, nowMs));
+    record.source = 'local';
+    record.terminal = marker === null ? null : { id: marker, state };
+    record.hold = hold;
+    record.awaitingTerminal = false;
+    trimHoldRecords(records, nowMs);
+    return activeHold(hold, nowMs);
+  }
+  const source = activitySource(activity);
+  const switched = record.source !== source;
+  if (switched) {
+    record.source = source;
+    record.awaitingTerminal = false;
+    record.terminal = null;
+    record.hold = null;
+  }
+  if (state === null) {
+    if (activity.phase === 'running') record.awaitingTerminal = true;
     trimHoldRecords(records, nowMs);
     return previous;
   }
-  if (!activity.deviceId) {
-    const marker = activityMarker(activity);
-    const since = activitySinceMs(activity);
-    const hold = marker === null || since === null
-      ? null
-      : terminalHold(scope, state, marker, Math.min(since, nowMs));
-    record.phase = activity.phase;
-    record.consumed = { turnId: marker, state, liveEventId: null, snapshotEventId: null, hold };
-    trimHoldRecords(records, nowMs);
-    return activeHold(hold, nowMs);
-  }
-  const live = activity.stream === 'live';
-  const turnId = activity.turnId ?? null;
   const eventId = activity.eventId ?? null;
-  record.phase = activity.phase;
-  if (record.pendingTurn) {
-    const consumedForSource = live ? record.consumed?.liveEventId ?? null : record.consumed?.snapshotEventId ?? null;
-    const replayed = eventId !== null && consumedForSource === eventId;
-    const unattributed = !live && eventId === null && record.pendingTurnLive && record.consumed !== null;
-    if (replayed || unattributed) {
-      trimHoldRecords(records, nowMs);
-      return activeHold(record.consumed?.hold ?? null, nowMs);
-    }
-    const hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);
-    record.consumed = {
-      turnId: record.pendingTurnId ?? turnId,
-      state,
-      liveEventId: live ? eventId : null,
-      snapshotEventId: live ? null : eventId,
-      hold,
-    };
-    record.pendingTurn = false;
-    record.pendingTurnId = null;
-    record.pendingTurnLive = false;
-    trimHoldRecords(records, nowMs);
-    return activeHold(hold, nowMs);
-  }
-  const consumed = record.consumed;
-  if (consumed === null) {
-    record.consumed = {
-      turnId,
-      state,
-      liveEventId: live ? eventId : null,
-      snapshotEventId: live ? null : eventId,
-      hold: null,
-    };
+  if (switched) {
+    record.terminal = { id: eventId, state };
+    record.awaitingTerminal = false;
     trimHoldRecords(records, nowMs);
     return null;
   }
-  const sameTurn = consumed.turnId === turnId || turnId === null || consumed.turnId === null;
-  if (!sameTurn) {
-    const hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);
-    record.consumed = {
-      turnId,
-      state,
-      liveEventId: live ? eventId : null,
-      snapshotEventId: live ? null : eventId,
-      hold,
-    };
+  const known = record.terminal;
+  if (record.awaitingTerminal) {
+    record.awaitingTerminal = false;
+    if (known !== null && eventId !== null && known.id === eventId) {
+      record.terminal = { id: eventId, state };
+      trimHoldRecords(records, nowMs);
+      return activeHold(record.hold, nowMs);
+    }
+    const hold = terminalHold(scope, state, eventMarker(source, eventId, nowMs), nowMs);
+    record.terminal = { id: eventId, state };
+    record.hold = hold;
     trimHoldRecords(records, nowMs);
-    return activeHold(record.consumed.hold, nowMs);
+    return activeHold(hold, nowMs);
   }
-  if (consumed.turnId === null && turnId !== null) consumed.turnId = turnId;
-  const knownEventId = live ? consumed.liveEventId : consumed.snapshotEventId;
-  if (knownEventId === null) {
-    if (consumed.state !== state) {
-      consumed.state = state;
-      consumed.hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);
-    }
-    if (live) consumed.liveEventId = eventId;
-    else consumed.snapshotEventId = eventId;
-  } else if (eventId !== null && eventId !== knownEventId) {
-    if (!live && consumed.liveEventId !== null && consumed.state === state) {
-      consumed.snapshotEventId = eventId;
-    } else {
-      consumed.state = state;
-      consumed.hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);
-      if (live) consumed.liveEventId = eventId;
-      else consumed.snapshotEventId = eventId;
-    }
-  } else if (consumed.state !== state) {
-    consumed.state = state;
-    consumed.hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);
+  if (known !== null && known.id === eventId && (eventId !== null || known.state === state)) {
+    record.terminal = { id: eventId, state };
+    trimHoldRecords(records, nowMs);
+    return activeHold(record.hold, nowMs);
   }
+  if (eventId === null) {
+    record.terminal = { id: null, state };
+    trimHoldRecords(records, nowMs);
+    return activeHold(record.hold, nowMs);
+  }
+  const hold = terminalHold(scope, state, eventMarker(source, eventId, nowMs), nowMs);
+  record.terminal = { id: eventId, state };
+  record.hold = hold;
   trimHoldRecords(records, nowMs);
-  return activeHold(consumed.hold, nowMs);
+  return activeHold(hold, nowMs);
 }
 
 export function companionAvatarTerminalKey(activity: CompanionAvatarActivity | null | undefined): string | null {
   const state = terminalState(activity);
-  if (state === null) return null;
+  if (state === null || !activity) return null;
   const record = touchHoldRecord(scopedHoldRecords(), companionAvatarScope(activity));
-  return record?.consumed?.hold && record.consumed.hold.state === state ? record.consumed.hold.key : null;
+  if (!record) return null;
+  const source = activity.deviceId ? activitySource(activity) : 'local';
+  if (record.source !== source) return null;
+  return record.hold && record.hold.state === state ? record.hold.key : null;
 }
 
 function terminalResolution(
@@ -357,7 +307,7 @@ export function companionAvatarSettleDelayMs(
 export function companionAvatarHoldStatsForTests(): { records: number; holds: number } {
   const records = scopedHoldRecords();
   let holds = 0;
-  for (const record of records.values()) if (record.consumed?.hold) holds += 1;
+  for (const record of records.values()) if (record.hold) holds += 1;
   return { records: records.size, holds };
 }
 

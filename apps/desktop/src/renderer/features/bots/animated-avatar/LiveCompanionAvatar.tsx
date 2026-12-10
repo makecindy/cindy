@@ -1,17 +1,11 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useMemo } from 'react';
 
-import {
-  getRemoteSessionLifecycle,
-  subscribeRemoteSessionActivity,
-} from '@/features/device-link/remoteSessionActivityStore';
 import { useAgentIslandActivitySelection } from '@/state/agentIslandActivity';
-import { readWorkingPhase } from '../../../../shared/workingStatus';
 import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
 import { BotAvatar, type BotAvatarProps, type BotAvatarSize } from '../BotAvatar';
-import { companionAvatarOwnerKey, type CompanionAvatarActivity } from './companionAvatarState';
+import { companionAvatarOwnerKey } from './companionAvatarState';
+import { useRemoteCompanionAvatarActivity, useRemoteCompanionBot } from './useRemoteCompanionAvatarActivity';
 import { companionPortraitHubKey, sameCompanionActivity } from './companionPortraitRuntime';
-
-const REMOTE_ACTIVITY_KEY_SEPARATOR = '\u0000';
 
 export type LiveCompanionAvatarCompanion = BotAvatarProps['bot'] & { id: string };
 
@@ -23,30 +17,6 @@ export interface LiveCompanionAvatarProps {
   size?: BotAvatarSize;
   className?: string;
   animateWhenIdle?: boolean;
-}
-
-export function remoteCompanionSessionActivityKey(
-  sessionId: string,
-  remoteDeviceId: string | null | undefined,
-): string {
-  if (!sessionId || !remoteDeviceId) return '';
-  const activity = getRemoteSessionLifecycle(sessionId, remoteDeviceId);
-  if (!activity) return '';
-  const workingPhase = readWorkingPhase(activity.workingPhase) ?? '';
-  return `${activity.phase}${REMOTE_ACTIVITY_KEY_SEPARATOR}${workingPhase}${REMOTE_ACTIVITY_KEY_SEPARATOR}${activity.completionToken ?? ''}`;
-}
-
-export function remoteCompanionSessionActivity(key: string): CompanionAvatarActivity | null {
-  if (!key) return null;
-  const [phase, workingPhase, completionToken] = key.split(REMOTE_ACTIVITY_KEY_SEPARATOR);
-  if (phase === 'running') {
-    const known = readWorkingPhase(workingPhase);
-    return known ? { phase, workingPhase: known } : { phase };
-  }
-  if (phase === 'completed' || phase === 'error') {
-    return { phase, eventId: completionToken ? completionToken : null };
-  }
-  return null;
 }
 
 function companionHubKey(
@@ -99,17 +69,11 @@ function RemoteLiveCompanionAvatar({
   companion: LiveCompanionAvatarCompanion;
   remoteDeviceId: string;
 }) {
-  const readKey = useCallback(
-    () => remoteCompanionSessionActivityKey(sessionId ?? '', remoteDeviceId),
-    [remoteDeviceId, sessionId],
+  const remoteBot = useRemoteCompanionBot(remoteDeviceId, companion.id);
+  const activity = useRemoteCompanionAvatarActivity(
+    { deviceId: remoteDeviceId, sessionId: sessionId ?? null, ownerId: companion.id },
+    remoteBot,
   );
-  const activityKey = useSyncExternalStore(subscribeRemoteSessionActivity, readKey, readKey);
-  const activity = useMemo(() => {
-    const known = remoteCompanionSessionActivity(activityKey);
-    return known
-      ? { ...known, deviceId: remoteDeviceId, sessionId, ownerId: companion.id, stream: 'live' as const }
-      : null;
-  }, [activityKey, companion.id, remoteDeviceId, sessionId]);
   const ownerKey = useMemo(() => companionHubKey(companion, sessionId), [companion, sessionId]);
   return (
     <BotAvatar

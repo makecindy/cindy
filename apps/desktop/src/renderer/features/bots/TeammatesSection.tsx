@@ -5,14 +5,14 @@ import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-share
 import {
   localCompanionAvatarActivity,
   localTeammateStatus,
-  remoteCompanionAvatarActivity,
   remoteTeammateStatus,
   groupTeammateStatus,
 } from './teammateRosterStatus';
-import { companionAvatarOwnerKey } from './animated-avatar/companionAvatarState';
+import { companionAvatarOwnerKey, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
+import { RemoteCompanionAvatar } from './animated-avatar/RemoteCompanionAvatar';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ReactElement, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import {
   BotIconStripActiveTasks,
   BotNestedExpandToggle,
@@ -166,6 +166,29 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
     return () => observer.disconnect();
   }, [element]);
   return width > 0 ? Math.max(1, Math.floor((width + 4) / AVATAR_SLOT_PX)) : Number.POSITIVE_INFINITY;
+}
+
+function TeammateAvatar({
+  bot,
+  size,
+  activity,
+}: {
+  bot: BotProfile | RemoteBot;
+  size: 'row' | 'strip';
+  activity: CompanionAvatarActivity | null;
+}): ReactElement {
+  if ('deviceId' in bot) {
+    return (
+      <RemoteCompanionAvatar
+        bot={bot}
+        identity={{ deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id }}
+        snapshot={bot}
+        ownerKey={companionAvatarOwnerKey(bot)}
+        size={size}
+      />
+    );
+  }
+  return <BotAvatar bot={bot} size={size} motion={{ ownerKey: companionAvatarOwnerKey(bot), activity }} />;
 }
 
 export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask }: {
@@ -406,10 +429,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
     : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
-  const avatarMotionForBot = (bot: BotProfile | (typeof remoteBots)[number]) => ({
-    ownerKey: companionAvatarOwnerKey(bot),
-    activity: 'deviceId' in bot ? remoteCompanionAvatarActivity(bot) : localCompanionAvatarActivity(bot, islandActivity),
-  });
+  const avatarActivityForBot = (bot: BotProfile | (typeof remoteBots)[number]): CompanionAvatarActivity | null =>
+    'deviceId' in bot ? null : localCompanionAvatarActivity(bot, islandActivity);
   const cindyStatus = aggregateTeammateStatus(cindyOptions.map(option => statusForBot(option.bot)));
   const hasMultipleCindys = cindyOptions.length > 1;
   const routeCindy = cindyOptions.find(option => option.key === cindyDeviceKey({ id: botId ?? '', deviceId }));
@@ -1474,10 +1495,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         {entry.kind === 'group' ? (
                           <BotGroupSidebarAvatar members={entry.group.members} group={entry.group} compact />
                         ) : (entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) ? (
-                          <BotAvatar
+                          <TeammateAvatar
                             bot={(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!}
                             size="strip"
-                            motion={avatarMotionForBot((entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!)}
+                            activity={avatarActivityForBot((entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!)}
                           />
                         ) : null}
                         <TeammateStatusDot status={status} mentioned={mentioned} group={entry.kind === 'group'} />
@@ -1706,7 +1727,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                           SIDEBAR_LIST_ROW_HEIGHT_CLASS,
                         )}>
-                        <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" motion={avatarMotionForBot(bot)} /></span>
+                        <span className="relative flex shrink-0"><TeammateAvatar bot={bot} size="row" activity={avatarActivityForBot(bot)} /></span>
                         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
                           <span className="flex min-w-0 items-baseline gap-2">
                             <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
@@ -1816,7 +1837,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                     }}
                     className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
                   >
-                    <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" motion={avatarMotionForBot(bot)} /></span>
+                    <span className="relative flex shrink-0"><TeammateAvatar bot={bot} size="row" activity={avatarActivityForBot(bot)} /></span>
                     <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
                       <span className="flex min-w-0 items-baseline gap-2">
                         {bot.pinnedAt ? (

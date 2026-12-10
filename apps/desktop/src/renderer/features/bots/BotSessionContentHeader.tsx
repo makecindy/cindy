@@ -19,13 +19,15 @@ import {
   type CompanionAvatarActivity,
 } from './animated-avatar/companionAvatarState';
 import { sameCompanionActivity } from './animated-avatar/companionPortraitRuntime';
+import { RemoteCompanionAvatar } from './animated-avatar/RemoteCompanionAvatar';
 import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
 import { useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
-import { localCompanionAvatarActivity, remoteCompanionAvatarActivity } from './teammateRosterStatus';
+import { localCompanionAvatarActivity } from './teammateRosterStatus';
 import { useRemoteBots } from './useRemoteBots';
+import type { RemoteBot } from './remoteBotRoster';
 
 export interface BotChatIdentity {
   id: string;
@@ -83,7 +85,10 @@ function BotSessionActions({
   );
 }
 
-function useHeaderCompanionActivity(bot: BotChatIdentity): CompanionAvatarActivity | null {
+function useHeaderCompanionActivity(bot: BotChatIdentity): {
+  remote: RemoteBot | null;
+  activity: CompanionAvatarActivity | null;
+} {
   const profiles = useBotProfiles();
   const remoteBots = useRemoteBots();
   const profile = useMemo(
@@ -106,11 +111,7 @@ function useHeaderCompanionActivity(bot: BotChatIdentity): CompanionAvatarActivi
     [bot.deviceId, bot.sessionId, profile],
   );
   const localActivity = useAgentIslandActivitySelection(select, sameCompanionActivity);
-  const remoteActivity = useMemo(
-    () => (remote ? remoteCompanionAvatarActivity(remote) : null),
-    [remote],
-  );
-  return bot.deviceId ? remoteActivity : localActivity;
+  return { remote, activity: bot.deviceId ? null : localActivity };
 }
 
 export function BotSessionContentHeader({
@@ -124,7 +125,7 @@ export function BotSessionContentHeader({
 }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
-  const activity = useHeaderCompanionActivity(bot);
+  const { remote, activity } = useHeaderCompanionActivity(bot);
   return (
     <div
       data-testid="bot-session-content-header"
@@ -139,11 +140,22 @@ export function BotSessionContentHeader({
         className="flex min-w-0 items-center gap-2 rounded-full px-2 py-1 text-13 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
         style={WINDOW_NO_DRAG_STYLE}
       >
-        <BotAvatar
-          bot={bot}
-          size="xs"
-          motion={{ ownerKey: companionAvatarOwnerKey(bot), activity, animateWhenIdle: true }}
-        />
+        {remote ? (
+          <RemoteCompanionAvatar
+            bot={bot}
+            identity={{ deviceId: remote.deviceId, sessionId: remote.sessionId, ownerId: remote.id }}
+            snapshot={remote}
+            ownerKey={companionAvatarOwnerKey(bot)}
+            size="xs"
+            animateWhenIdle
+          />
+        ) : (
+          <BotAvatar
+            bot={bot}
+            size="xs"
+            motion={{ ownerKey: companionAvatarOwnerKey(bot), activity, animateWhenIdle: true }}
+          />
+        )}
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
       {showActions && <BotSessionActions bot={bot} rightSidebarHost={rightSidebarHost} />}
