@@ -155,7 +155,8 @@ describe('Orca team enable progress', () => {
     await run.queue.start();
     orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
     await orcaTeamEnableRuns.complete(run, viewId);
-    expect(orcaTeamEnableRuns.getSnapshot().runs).not.toContain(run);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    expect(orcaTeamEnableRuns.findChatCardRun(leadId, run.id)).toBe(run);
     expect(dispatchOrcaUiAssignment).not.toHaveBeenCalled();
 
     acceptLeadInput();
