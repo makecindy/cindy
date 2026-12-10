@@ -3860,6 +3860,8 @@ export function sendMobileBotGroupNotify(payload: {
   body: string;
   eventId: string;
   generation?: number;
+  teammateBotId?: string;
+  teammateAvatar?: NotifySender['avatar'];
 }): boolean {
   if (!isDelegatedToLiveDaemon() && !client) return false;
   if (payload.generation !== undefined && payload.generation !== mobileNotifyGeneration) return false;
@@ -3873,6 +3875,8 @@ export function sendMobileBotGroupNotify(payload: {
     title: payload.title,
     body: payload.body,
     selfDeviceId,
+    ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
+    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
   });
   const sent = isDelegatedToLiveDaemon()
     ? sendNotifyViaRemoteDaemon(notifyPayload)

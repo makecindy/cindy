@@ -942,7 +942,7 @@ import { botGroupMembersVisibleRemotely, registerBotGroupRemoteResourceProvider 
 import { broadcastBotGroupRemoteResourceChanged } from './botGroupRemoteResourceInvalidation.js';
 import { getBotGroupStepNotificationBody, getInputHandoffNotificationBody } from '../sessionNotificationCopy.js';
 import { readSessionTitle } from '../im/shared/controlProjects.js';
-import { readSessionNotificationPreview } from '../localDb/sessionNotificationPreview.js';
+import { readBotNotificationIdentity, readSessionNotificationPreview } from '../localDb/sessionNotificationPreview.js';
 import { botGroupFolderPath, createBotGroupWorkDir } from './botGroupWorkDir.js';
 import { createBotGroupAttachmentStore } from './botGroupAttachments.js';
 import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
@@ -16218,14 +16218,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const ownerScope = scope as ReturnType<typeof captureDataOwnerBroadcastScope> | undefined;
       if (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
       const generation = getMobileNotifyGeneration();
-      void botGroupMembersVisibleRemotely(event.memberBotIds).then((visible) => {
+      void botGroupMembersVisibleRemotely(event.memberBotIds).then(async (visible) => {
         if (!visible || (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope))) return;
+        const teammate = event.botId ? await readBotNotificationIdentity(event.botId).catch(() => undefined) : undefined;
+        if (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
         sendMobileBotGroupNotify({
           groupId: event.groupId,
           title: event.groupName,
           body: getBotGroupStepNotificationBody(event),
           eventId: `${event.planId}:${event.position}:${event.outcome}:${Date.now()}`,
           generation,
+          ...(teammate?.teammateBotId ? { teammateBotId: teammate.teammateBotId } : {}),
+          ...(teammate?.teammateAvatar ? { teammateAvatar: teammate.teammateAvatar } : {}),
         });
       }).catch((error: unknown) => {
         log.warn('bot group step push skipped', { error: error instanceof Error ? error.message : String(error) });

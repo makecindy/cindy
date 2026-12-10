@@ -192,6 +192,27 @@ describe('buildBotGroupNotifyPayload', () => {
     expect(buildBotGroupNotifyPayload({ groupId: 'g', title: 'x'.repeat(500), body: 'y', selfDeviceId: 'd' }).title)
       .toHaveLength(NOTIFY_TITLE_MAX_LENGTH);
   });
+
+  it('attaches sender identity and avatar when acting companion is provided', () => {
+    const payload = buildBotGroupNotifyPayload({
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '小满做完了「设计」，等你继续',
+      selfDeviceId: 'desk-1',
+      teammateBotId: 'xiaoman',
+      teammateAvatar: { kind: 'preset', value: 'cindy' },
+    });
+    expect(payload.sender).toEqual({
+      id: createHash('sha256').update('desk-1:bot:xiaoman').digest('hex'),
+      avatar: { kind: 'preset', value: 'cindy' },
+    });
+    expect(buildBotGroupNotifyPayload({
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '完成',
+      selfDeviceId: 'desk-1',
+    }).sender).toBeUndefined();
+  });
 });
 
 it('shares one exact event identity across mirrored senders but not newer events or another execution host', () => {
