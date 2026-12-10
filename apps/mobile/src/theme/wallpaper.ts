@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
-import type { ThemeMode } from './tokens';
+import type { ThemeColors, ThemeMode } from './tokens';
 import type { ImagePickerAsset } from 'expo-image-picker';
 
 export function supportsAppWallpaper(platform: string) {
@@ -257,15 +257,37 @@ function textSurfaceFill(surface: string, visible: number, maxArtwork: number, m
   return surface + alpha.toString(16).padStart(2, '0').toUpperCase();
 }
 
+export function isWallpaperActive(selected: WallpaperId, appearance?: WallpaperAppearance) {
+  return selected !== 'none' && appearance?.visibility !== 0;
+}
+
 export function wallpaperReadingFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
   return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 6, 0);
 }
 
 export function wallpaperReadingSurface(selected: WallpaperId, surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
-  return selected === 'none' || appearance?.visibility === 0
+  return !isWallpaperActive(selected, appearance)
     ? undefined : { backgroundColor: wallpaperReadingFill(surface, mode, appearance) };
 }
 
 export function wallpaperRaisedFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
   return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 1, mode === 'dark' ? 0xA3 : 0xB8);
+}
+
+export interface WallpaperTableSurface {
+  bodyFill: string;
+  headerFill: string;
+}
+
+export function wallpaperTableSurface(
+  selected: WallpaperId,
+  colors: Pick<ThemeColors, 'surface' | 'surfaceElevated'>,
+  mode: ThemeMode,
+  appearance?: WallpaperAppearance,
+): WallpaperTableSurface | undefined {
+  if (!isWallpaperActive(selected, appearance)) return undefined;
+  return {
+    bodyFill: wallpaperRaisedFill(colors.surface, mode, appearance),
+    headerFill: wallpaperRaisedFill(colors.surfaceElevated, mode, appearance),
+  };
 }

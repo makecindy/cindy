@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
+import type { MessageSourceSendToSessionHint } from '@cindy/maker-shared/message-source';
 import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 
 export type TurnNotificationMode = 'notify' | 'silent';
@@ -334,7 +335,7 @@ export function isSilencedTurnEvent(
 }
 
 export function buildSilentTurnWireNote(
-  hint?: { agentKind: 'claude-code' | 'codex' | 'pi' },
+  hint?: Pick<MessageSourceSendToSessionHint, 'agentKind'>,
 ): string {
   const notifyCall = hint?.agentKind === 'pi'
     ? 'cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"notify_current_turn","args":{}}'

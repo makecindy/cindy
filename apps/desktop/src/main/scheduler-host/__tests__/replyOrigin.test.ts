@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../replyOrigin';
+import { ScheduleReplyOrigins, withoutScheduleReplyOrigin, withScheduleReplyOrigin } from '../replyOrigin';
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => { throw new Error('live owner access forbidden'); },
   isAppSessionBoundaryPending: () => false,
@@ -13,7 +13,7 @@ vi.mock('../../im/feishu/notificationOrigin', () => ({
 }));
 import { hasFeishuOutputAssociation, readFeishuReplyInput } from '../../im/feishu/notificationOrigin';
 import { ChannelReplyUnavailableError } from '../../maker-ipc/channelReplyRequest';
-import { createScheduleReplyOriginFiles, scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
+import { createScheduleReplyOriginFiles, scheduledReplyRequest, scheduleReplyOrigins, shouldSendScheduleOwnerNotification } from '../replyOrigin.desktop';
 
 function fixture() {
   const records = new Map<string, string>();
@@ -67,6 +67,30 @@ describe('scheduled reply provenance', () => {
       if (associated) await expect(result).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
       else await expect(result).resolves.toBeUndefined();
     } finally { read.mockRestore(); }
+  });
+  it('keeps owner notifications for local runs but not for schedules bound to a Feishu reply', async () => {
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue(null);
+    vi.mocked(hasFeishuOutputAssociation).mockResolvedValue(false);
+    const schedule = { id: 'daily', targetSessionId: 'task' };
+    try {
+      expect(await shouldSendScheduleOwnerNotification(schedule)).toBe(true);
+      read.mockResolvedValue({ sessionId: 'task', clientId: 'saved-input' });
+      vi.mocked(readFeishuReplyInput).mockResolvedValue(null);
+      expect(await shouldSendScheduleOwnerNotification(schedule)).toBe(true);
+      vi.mocked(readFeishuReplyInput).mockResolvedValue({ im: 'feishu' });
+      expect(await shouldSendScheduleOwnerNotification(schedule)).toBe(false);
+    } finally { read.mockRestore(); }
+  });
+  it('lets a past notification receipt block only schedules whose saved input is gone', async () => {
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue({ sessionId: 'task', clientId: 'desktop-input' });
+    vi.mocked(hasFeishuOutputAssociation).mockImplementation(async (_id, options) => options?.includeNotifications === true);
+    try {
+      vi.mocked(readFeishuReplyInput).mockResolvedValue(null);
+      await expect(scheduledReplyRequest({ id: 'daily', targetSessionId: 'task' })).resolves.toBeUndefined();
+      await expect(shouldSendScheduleOwnerNotification({ id: 'daily', targetSessionId: 'task' })).resolves.toBe(true);
+      vi.mocked(readFeishuReplyInput).mockRejectedValue(new ChannelReplyUnavailableError());
+      await expect(scheduledReplyRequest({ id: 'daily', targetSessionId: 'task' })).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    } finally { read.mockRestore(); vi.mocked(hasFeishuOutputAssociation).mockReset(); }
   });
   it('does not mask storage or owner failures as missing local inputs', async () => {
     const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue({ sessionId: 'task', clientId: 'input' });
@@ -195,5 +219,16 @@ describe('scheduled reply provenance', () => {
     expect(await h.store.read('schedule', 'task')).toBeNull();
     await (await h.store.prepare('unrelated', 'task'))();
     expect(h.records.has('unrelated')).toBe(false);
+  });
+  it('exits reply-origin context synchronously for detached work and restores it afterward', async () => {
+    const h = fixture();
+    await withScheduleReplyOrigin({ targetSessionId: 'task-A', request: { sessionId: 'task-A', clientId: 'client-A' } }, async () => {
+      const detached = withoutScheduleReplyOrigin(() => h.store.prepare('other-schedule', undefined, false));
+      await (await detached)();
+      await expect(h.store.prepare('other-schedule', undefined, false)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      await expect(h.store.prepare('other-schedule', 'task-B')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      await (await h.store.prepare('schedule-A', 'task-A'))();
+    });
+    expect(await h.store.read('schedule-A', 'task-A')).toEqual({ sessionId: 'task-A', clientId: 'client-A' });
   });
 });

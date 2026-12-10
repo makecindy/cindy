@@ -457,8 +457,8 @@ describe('task runtime plugin control', () => {
 
   it('composes only selected providers in task order', async () => {
     const f = fixture({ 'will-start-turn': [{ pluginId: 'second', onFailure: 'block' }, { pluginId: 'first', onFailure: 'block' }] });
-    f.screen.mockImplementation(async (_point, data, target) => {
-      if (!('route' in data)) throw new Error('Route fixture required');
+    f.screen.mockImplementation(async (_point, data, target): Promise<GhostRuntimeControlPointResult> => {
+      if (!('route' in data) || data.route.agentKind === 'acp') throw new Error('Built-in route fixture required');
       return { action: 'route', ghostId: target.pluginId, ghostName: target.pluginId,
         reason: '', route: { ...data.route, model: `${data.route.model}-next` } };
     });
@@ -696,6 +696,80 @@ describe('task runtime plugin control', () => {
       expect(f.screen).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('skips inherited defaults before and during managed ACP request preparation', async () => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'default-plugin', onFailure: 'skip-optimization' }] };
+    const request = { model: 'm1', input: 'original' };
+    const rewritten = { model: 'm1', input: 'folded' };
+    let granted = false;
+    const screen = vi.fn(async () => ({ action: 'transform' as const, ghostId: 'folder', ghostName: 'Folder', request: rewritten }));
+    const control = createRuntimePluginControl({
+      readSettings: () => settings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen,
+    });
+    const companionSettings = {
+      hasCompanionPayloadPlugins: () => true,
+      readCompanionPayloadTargets: async (id: string) => granted && id === 'main' ? [{
+        pluginId: 'folder', onFailure: 'allow' as const,
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted },
+      }] : [],
+    };
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => control, readSettings: () => settings, readTaskSettings: () => undefined,
+      ...companionSettings,
+    });
+    const turns = createTaskRuntimePlugins({
+      control, readSettings: () => settings, ...companionSettings,
+      readRoute: async () => { throw new Error('Task runtime unavailable'); },
+      managedAcpRequestSupported: async () => true,
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    const send = (sessionId: string) => policy.prepareManagedModelRequest({
+      sessionId, harnessId: 'sample:engine', providerId: 'fixture', companionEligible: () => true,
+    }, request, new AbortController().signal);
+    expect(await send('main')).toEqual({ kind: 'unchanged' });
+    granted = true;
+    await expect(turns.prepare('main', 'continue')).resolves.toEqual({});
+    expect(await send('other')).toEqual({ kind: 'unchanged' });
+    expect(screen).not.toHaveBeenCalled();
+    const outcome = await send('main');
+    expect(outcome).toMatchObject({ kind: 'transformed', request: rewritten });
+    expect(screen).toHaveBeenCalledOnce();
+    expect(screen).toHaveBeenCalledWith('will-model-request', expect.objectContaining({
+      sessionId: 'main', phase: 'payload', route: { agentKind: 'acp', harnessId: 'sample:engine', providerId: 'fixture', model: 'm1' },
+    }), expect.objectContaining({ pluginId: 'folder' }), expect.any(Number));
+    granted = false;
+    if (outcome.kind === 'transformed') expect(await outcome.isCurrent?.()).toBe(false);
+  });
+
+  it.each(['allow', 'skip-optimization'] as const)('discards a final managed rewrite after a task selection with %s is revoked', async onFailure => {
+    let settings: RuntimePluginSettings | undefined = { 'will-model-request': [{ pluginId: 'task-plugin', onFailure }] };
+    const request = { model: 'm1', input: 'original' };
+    const rewritten = { model: 'm1', input: 'folded' };
+    const onApplied = vi.fn();
+    const control = createRuntimePluginControl({
+      readSettings: () => settings, readTaskSettings: () => settings, captureOwner: () => () => true, onApplied,
+      screen: async (_point, _data, target) => target.pluginId === 'folder'
+        ? { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewritten }
+        : { action: 'allow' },
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => control, readSettings: () => settings, readTaskSettings: () => settings,
+      hasCompanionPayloadPlugins: () => true,
+      readCompanionPayloadTargets: async () => [{
+        pluginId: 'folder', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true },
+      }],
+    });
+    const outcome = await policy.prepareManagedModelRequest({
+      sessionId: 'task', harnessId: 'sample:engine', providerId: 'fixture', companionEligible: () => true,
+    }, request, new AbortController().signal);
+
+    expect(outcome.kind).toBe('transformed');
+    if (outcome.kind !== 'transformed') throw new Error('Expected rewritten model request');
+    settings = undefined;
+    await expect(outcome.isCurrent?.()).resolves.toBe(false);
+    expect(onApplied).not.toHaveBeenCalled();
+  });
 
   it.each(['unused grant', 'contributor grant', 'contributor installation'] as const)(
     'keeps only authorized contributors in a compressed request after losing the %s',
@@ -963,6 +1037,40 @@ describe('task runtime plugin control', () => {
     }
   });
 
+  it.each(['allow', 'skip-optimization'] as const)('allows an ACP send without request control under optional policy %s', async onFailure => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure }] };
+    const f = fixture(settings);
+    const managedAcpRequestSupported = vi.fn(async () => false);
+    const service = createTaskRuntimePlugins({
+      control: f.control, readSettings: () => settings,
+      readRoute: async () => { throw new Error('Task runtime unavailable'); },
+      managedAcpRequestSupported,
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    await expect(service.prepare('direct', 'hello')).resolves.toEqual({});
+    expect(f.screen).not.toHaveBeenCalled();
+    expect(managedAcpRequestSupported).not.toHaveBeenCalled();
+  });
+
+  it.each(['skip', 'block'] as const)('requires the managed ACP proxy for policy %s even with a default-on optimizer', async onFailure => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [
+      { pluginId: 'default-plugin', onFailure: 'skip-optimization' }, { pluginId: 'guard', onFailure },
+    ] };
+    const f = fixture(settings);
+    const managedAcpRequestSupported = vi.fn(async (id: string) => id === 'managed');
+    const service = createTaskRuntimePlugins({
+      control: f.control, readSettings: () => settings,
+      readRoute: async () => { throw new Error('Task runtime unavailable'); },
+      managedAcpRequestSupported,
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    await expect(service.prepare('managed', 'hello')).resolves.toEqual({});
+    await expect(service.prepare('standalone', 'hello')).rejects.toMatchObject({
+      pluginId: 'guard', action: onFailure, failure: true, reason: 'unsupported-engine',
+    });
+    expect(f.screen).not.toHaveBeenCalled();
+  });
+
   it.each(['allow', 'skip-optimization', 'skip', 'block'] as const)(
     'enforces will-model-request policy on direct Claude Code subscription routes: %s',
     async onFailure => {
@@ -987,24 +1095,26 @@ describe('task runtime plugin control', () => {
         });
       }
 
+      const requestSupported = vi.fn(async () => false);
       const implicitService = createTaskRuntimePlugins({
         control: f.control,
         readSettings: () => settings,
         readRoute: async () => ({ agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6' }),
-        requestSupported: async () => false,
+        requestSupported,
         routeAvailable: async () => true,
         applyRoute: vi.fn(),
         changed: vi.fn(),
       });
       const implicitResult = implicitService.prepare('task-cc-implicit', 'hello');
+      requestSupported.mockRejectedValueOnce(new Error('Task runtime unavailable'));
+      const probeFailure = implicitService.prepare('task-cc-unavailable', 'hello');
       if (onFailure === 'allow' || onFailure === 'skip-optimization') {
         await expect(implicitResult).resolves.toEqual({});
+        await expect(probeFailure).resolves.toEqual({});
       } else {
-        await expect(implicitResult).rejects.toMatchObject({
-          action: onFailure,
-          failure: true,
-          reason: 'unsupported-engine',
-        });
+        const expected = { action: onFailure, failure: true, reason: 'unsupported-engine' };
+        await expect(implicitResult).rejects.toMatchObject(expected);
+        await expect(probeFailure).rejects.toMatchObject(expected);
       }
     },
   );

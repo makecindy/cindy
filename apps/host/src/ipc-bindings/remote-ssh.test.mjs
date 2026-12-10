@@ -74,7 +74,7 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, ipcDiagnostics = false } = {}) {
+async function fixture(t, { encrypted = false, beforeAuthenticate, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, taskFixture, ipcDiagnostics = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
@@ -125,7 +125,8 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
         ctx.reject();
         return;
       }
-      ctx.accept();
+      if (!beforeAuthenticate) return ctx.accept();
+      void beforeAuthenticate().then(() => ctx.accept(), () => ctx.reject());
     });
     client.on('session', accept => accept().on('exec', (allow, _deny, info) => {
       if (info.command !== 'fixture-action' && onRemoteExec) {
@@ -383,6 +384,50 @@ test('encrypted keys require the window passphrase and the secret stays out of p
   assert.deepEqual((await profileFingerprint(f.profileDir)).map(([name]) => name), ['remote-ssh', path.join('remote-ssh', 'known-hosts.json')]);
   assert.equal((await fs.readFile(f.knownHosts, 'utf8')).includes(FIXTURE_PASSPHRASE), false);
   assert.equal((await f.disconnect()).host.status, 'disconnected');
+});
+
+test('cancelled passphrase prompt preserves SSH_PASSPHRASE_REQUIRED over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  await f.attachWindow(request => (request.method === 'ssh.passphrase' ? null : true));
+  await assert.rejects(f.connect(), { code: 'SSH_PASSPHRASE_REQUIRED' });
+  assert.equal(f.connects.length, 0);
+});
+
+test('unavailable ssh-agent preserves SSH_AGENT_UNAVAILABLE over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await fs.writeFile(f.config, [
+    'Host fixture',
+    '  HostName 127.0.0.1',
+    `  Port ${f.port}`,
+    '  User fixture',
+    '  IdentityAgent $CINDY_UNSET_SSH_AGENT_FIXTURE',
+    '',
+  ].join('\n'));
+  await assert.rejects(f.connect(), { code: 'SSH_AGENT_UNAVAILABLE' });
+  await assert.rejects(f.installCodex(), { code: 'SSH_AGENT_UNAVAILABLE' });
+  assert.equal(f.connects.length, 0);
+});
+
+test('unsupported SSH config auth preserves SSH_CONFIG_AUTH_UNSUPPORTED and redacts identity paths over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const identityPosix = f.keyPath.split(path.sep).join('/');
+  await fs.writeFile(f.config, [
+    'Host fixture',
+    '  HostName 127.0.0.1',
+    `  Port ${f.port}`,
+    '  User fixture',
+    '  IdentitiesOnly yes',
+    `  IdentityFile "${identityPosix}"`,
+    '',
+  ].join('\n'));
+  await assert.rejects(f.connect(), error => {
+    assert.equal(error.code, 'SSH_CONFIG_AUTH_UNSUPPORTED');
+    assert.equal(error.message.includes('<identity-file>'), true);
+    assert.equal(error.message.includes(f.keyPath), false);
+    assert.equal(error.message.includes(identityPosix), false);
+    return true;
+  });
+  assert.equal(f.connects.length, 0);
 });
 
 for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
@@ -788,6 +833,32 @@ test('Host SSH Codex catalog reads a ready daemon and the embedded model project
   assert.deepEqual(await profileFingerprint(f.profileDir), before);
   assert.equal(f.connects.length, 1);
   assert.ok(!f.logs.some(item => item.outcome === 'result_mismatch'));
+});
+
+test('pending non-interactive SSH reads share one dial without sharing caller cancellation', { timeout: 20_000 }, async t => {
+  const authenticating = Promise.withResolvers();
+  const releaseAuth = Promise.withResolvers();
+  const f = await fixture(t, { async beforeAuthenticate() { authenticating.resolve(); await releaseAuth.promise; } });
+  await f.pinHost();
+  const cancelled = new AbortController();
+  const first = assert.rejects(f.pool.connectForCatalog('fixture', cancelled.signal), { name: 'AbortError' });
+  try {
+    await authenticating.promise;
+    const remaining = Promise.all([f.pool.connectForCatalog('fixture'), f.pool.connectForCatalog('fixture')]);
+    void remaining.catch(() => {});
+    await assert.rejects(f.pool.connect('fixture'), { code: 'PRECONDITION_FAILED' });
+    cancelled.abort();
+    await first;
+    releaseAuth.resolve();
+    const [second, third] = await remaining;
+    assert.equal(second, third);
+    assert.equal(second, f.pool.get('fixture'));
+    assert.equal(second.getStatus(), 'ready');
+    assert.equal(f.connects.length, 1);
+  } finally {
+    cancelled.abort();
+    releaseAuth.resolve();
+  }
 });
 
 test('SSH catalog reports a client start failure as an execution error', { timeout: 20_000 }, async t => {

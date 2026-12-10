@@ -42,6 +42,7 @@ interface SidebarSettingsPlatform {
     owner: DataOwnerPushStamp,
     target: 'app' | 'trusted',
   ): void;
+  projectVisibilityChanged?(owner: DataOwnerPushStamp): void;
   refreshInputDeviceTaskSlots(): Promise<unknown>;
 }
 let platform: SidebarSettingsPlatform = {
@@ -81,6 +82,7 @@ const stores = new Map<
   ReturnType<typeof createOverrideSettingsFile<SidebarSettingsShape>>
 >();
 const writeChains = new Map<string, Promise<unknown>>();
+let pushedHiddenProjectKeys: { scopeKey: string; projectKeys: readonly string[] } | null = null;
 
 function normalizeHiddenProjectKeys(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -201,12 +203,29 @@ function readCurrentSettings(): {
     return { settings: { ...DEFAULTS }, pinnedOrderIsAuthoritative: false };
   }
   const store = currentStore();
+  const scopeKey = activeOwnerScopeKey();
+  if (pushedHiddenProjectKeys?.scopeKey !== scopeKey) {
+    pushedHiddenProjectKeys = { scopeKey, projectKeys: store.readState().value.hiddenProjectKeys };
+  }
   store.invalidateIfChanged();
   const current = store.readState();
   return {
     settings: current.value,
     pinnedOrderIsAuthoritative: hasAuthoritativePinnedOrder(current.customizedKeys),
   };
+}
+
+export function inspectSidebarHiddenProjectKeys(): readonly string[] | null {
+  const session = getActiveAppSession();
+  if (!session.dataOwnerId || (session.mode !== 'cloud' && session.mode !== 'local')) return null;
+  const file = ownerScopedUserDataPath(SETTINGS_FILE_NAME);
+  const snapshot = inspectSettingsJson(file, raw => {
+    if (raw.hiddenProjectKeys !== undefined && !Array.isArray(raw.hiddenProjectKeys)) return null;
+    return normalizeHiddenProjectKeys(raw.hiddenProjectKeys);
+  }, MAX_SETTINGS_BYTES);
+  if (snapshot.status !== 'ready') return null;
+  if (!snapshot.missing) return snapshot.value;
+  return session.mode === 'local' && scopedSidebarPathState(file) === 'missing' ? [] : null;
 }
 
 export function inspectSidebarSettings(ownerRoot: string, mode: 'local' | 'cloud') {
@@ -439,8 +458,13 @@ function broadcastPinnedOrderChanged(
 function broadcastHiddenProjectKeysChanged(
   projectKeys: readonly string[],
   ownerStamp: DataOwnerPushStamp,
+  catalogChanged = true,
 ): void {
-  emitProjectCatalogChanged();
+  pushedHiddenProjectKeys = { scopeKey: activeOwnerScopeKey(), projectKeys: Array.from(projectKeys) };
+  if (catalogChanged) {
+    emitProjectCatalogChanged();
+    platform.projectVisibilityChanged?.(ownerStamp);
+  }
   platform.broadcast(
     'sidebar-settings:hidden-project-keys-changed',
     projectKeys,
@@ -458,6 +482,18 @@ function broadcastHiddenMainViewGhostIdsChanged(
     ownerStamp,
     'app',
   );
+}
+
+export function broadcastSidebarSettingsFromFile(): void {
+  if (isAppSessionBoundaryPending() || sidebarStoreAccessResult() === 'blocked') return;
+  const snapshot = loadSidebarSettingsSnapshot();
+  if (currentStore().isUnreadable()) return;
+  const owner = { dataOwnerId: snapshot.dataOwnerId, ownerGeneration: snapshot.ownerGeneration };
+  broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
+  const previous = pushedHiddenProjectKeys?.scopeKey === activeOwnerScopeKey() ? pushedHiddenProjectKeys.projectKeys : null;
+  const hiddenChanged = !previous || !sameStringArray(previous, snapshot.hiddenProjectKeys);
+  broadcastHiddenProjectKeysChanged(snapshot.hiddenProjectKeys, owner, hiddenChanged);
+  broadcastHiddenMainViewGhostIdsChanged(snapshot.hiddenMainViewGhostIds, owner);
 }
 
 export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {

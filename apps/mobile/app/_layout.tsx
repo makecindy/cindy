@@ -18,6 +18,8 @@ import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
+import { startMobileStructuredDiagnostics } from '@/debug/mobileStructuredDiagnostics';
+import { StructuredDiagnosticsBridge } from '@/debug/StructuredDiagnosticsBridge';
 import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
@@ -142,6 +144,20 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
   const { instant, run: switchFromTaskList, finish: finishTaskListSwitch } = useTaskListTransition();
   const sessionHeaderShown = Platform.OS === 'ios'
     && (windowGeometry.barEdge !== 'none' || !sessionPaneLayout(windowGeometry).persistent);
+  const iosSearchScreenHeaderOptions = useMemo(
+    () =>
+      Platform.OS === 'ios'
+        ? {
+            headerShown: true,
+            headerTransparent: false,
+            headerShadowVisible: false,
+            headerBackVisible: false,
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.textPrimary,
+          }
+        : undefined,
+    [colors.surface, colors.textPrimary],
+  );
   return useMemo(() => (
     <TaskListTransitionContext.Provider value={switchFromTaskList}><SharedTaskListProvider key={accountGeneration}><Stack
       key={accountGeneration}
@@ -163,6 +179,9 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         headerBackVisible: false,
         headerStyle: { backgroundColor: 'transparent' },
       }} />
+      <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="sessions/new" options={({ route }) => ({
         animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph) ? 'none' : 'default',
       })} />
@@ -178,7 +197,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         }}
       />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
-  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
+  ), [accountGeneration, sessionHeaderShown, iosSearchScreenHeaderOptions, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }
 
 function NavigationGate() {
@@ -481,6 +500,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
         <UsageWidgetBridge />
         <AgentActivityBridge />
         <ShortcutsRuntimeBridge />
+        <StructuredDiagnosticsBridge />
         <HandheldModeBridge />
         <RootErrorBoundary fallback={renderErrorFallback}>
           <NavigationGate />
@@ -500,6 +520,7 @@ const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperP
 
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
+  useEffect(() => startMobileStructuredDiagnostics(), []);
   useEffect(() => startHistoryDiskBackgroundFlush({ beginWork: beginBackgroundWork }), []);
   useEffect(() => {
     noteRootCommitted();

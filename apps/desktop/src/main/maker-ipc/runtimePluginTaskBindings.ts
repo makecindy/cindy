@@ -70,7 +70,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
 
 export function createPrepareTaskRuntimePluginTurn({
   maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, applyRoute, log,
-  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin,
+  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin, managedAcpRequestSupported,
 }: {
   maker: Pick<Maker, 'getSession'>;
   runtimePluginControl: ReturnType<typeof createRuntimePluginControl>;
@@ -80,11 +80,13 @@ export function createPrepareTaskRuntimePluginTurn({
   log: Pick<MakerSendTransactionDeps['log'], 'info'>;
   readClaudeApiKey?(): string | null;
   hasClaudeNativeLogin?(): boolean;
+  managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
 }): NonNullable<MakerSendTransactionDeps['prepareRuntimeTurn']> {
   const taskRuntimePlugins = createTaskRuntimePlugins({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
     hasCompanionPayloadPlugins,
     readCompanionPayloadTargets,
+    managedAcpRequestSupported,
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;
@@ -171,7 +173,7 @@ export function createCompanionPayloadPluginHandler<Owner, Caller>({
   resolveGhostControlPointPlugin: PluginHost['resolveGhostControlPointPlugin'];
   capturePluginTarget(pluginId: string): string | null;
 }) {
-  return async (caller: Caller, botId: unknown, pluginId?: unknown, enabled?: unknown) => {
+  return async (caller: Caller, botId: unknown, pluginId?: unknown, enabled?: unknown, scope: unknown = 'main') => {
     assertCaller(caller);
     const owner = captureDataOwnerBroadcastScope();
     const db = getCurrentDbClientSnapshot();
@@ -184,6 +186,9 @@ export function createCompanionPayloadPluginHandler<Owner, Caller>({
     assertCurrent();
     if (typeof botId !== 'string' || !botId || botId.length > 256) {
       throwIpcError('INVALID_PARAMS', 'Invalid companion id');
+    }
+    if (scope !== 'main' && scope !== 'delegations') {
+      throwIpcError('INVALID_PARAMS', 'Invalid companion plugin scope');
     }
     let change: { pluginId: string; enabled: boolean; target: string | null } | undefined;
     if (pluginId !== undefined || enabled !== undefined) {
@@ -207,10 +212,10 @@ export function createCompanionPayloadPluginHandler<Owner, Caller>({
         if (capturePluginTarget(pluginId) !== target) {
           throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
         }
-      });
+      }, scope);
       assertCurrent();
     }
-    return Object.keys(readCompanionPayloadGrants(botId));
+    return Object.keys(readCompanionPayloadGrants(botId, scope));
   };
 }
 

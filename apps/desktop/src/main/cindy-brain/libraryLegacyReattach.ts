@@ -78,7 +78,7 @@ function isIdentity(value: unknown, version: 1 | 2): boolean {
   return isPart(identity.dev) && isPart(identity.ino);
 }
 
-function isJournal(value: unknown): value is LegacyLibraryReattachJournal {
+export function isLegacyLibraryReattachJournal(value: unknown): value is LegacyLibraryReattachJournal {
   if (!value || typeof value !== 'object') return false;
   const journal = value as Partial<LegacyLibraryReattachJournal>;
   return (journal.version === 1 || journal.version === 2) &&
@@ -108,7 +108,7 @@ export async function readLegacyLibraryReattachJournal(
     throw error;
   }
   const parsed: unknown = JSON.parse(raw);
-  if (!isJournal(parsed)) throw new Error('library reattach journal is invalid');
+  if (!isLegacyLibraryReattachJournal(parsed)) throw new Error('library reattach journal is invalid');
   return parsed;
 }
 

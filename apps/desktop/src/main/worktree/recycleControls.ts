@@ -19,6 +19,7 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
   if (reason === 'unmerged-conflict') return 'conflict';
   if (reason === 'submodule-unsupported') return 'submodule';
   if (reason === 'git-metadata-missing') return 'missing';
+  if (reason === 'git-locked') return 'locked';
   if (['ENOSPC', 'EACCES', 'EPERM'].includes(reason)) return 'storage';
   if (['directory-replaced', 'legacy-identity-unprovable', 'unmanaged-path', 'redirected-worktree-parent', 'legacy-quarantine-needs-review'].includes(reason)) return 'identity';
   return 'failed';

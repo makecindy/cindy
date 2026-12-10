@@ -1,14 +1,18 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import {
-  REMOTE_DESKTOP_CHANNEL,
-  taskLiveScreens,
-  type RemoteDesktopCapabilities,
-  type RemoteLiveScreen,
-} from '@cindy/device-link';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { taskLiveScreens, type RemoteLiveScreen } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import {
+  getRemoteDesktopProbeHub,
+  remoteDesktopProbeFingerprint,
+  RETRYABLE_PROBE_REASONS,
+} from './remoteDesktopProbeCache';
 
 const REFRESH_MS = 15_000;
 const REFOCUS_MS = 3_000;
@@ -44,18 +48,25 @@ export function useTaskLiveScreens(
     device.remoteDesktopEnabled !== false &&
     !revoked.has(device.deviceId) &&
     !unresponsive.has(device.deviceId);
+  const owner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const fingerprint = reachable && device ? remoteDesktopProbeFingerprint(device) : '';
   const key = reachable && deviceId && sessionId ? `${deviceId}:${sessionId}` : '';
+  const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  const hub = useMemo(() => getRemoteDesktopProbeHub(api), [api, owner]);
   const [state, setState] = useState<{ key: string; value: TaskLiveScreens }>({
     key: '',
     value: UNKNOWN,
   });
   useEffect(() => {
-    if (!key || !deviceId || !sessionId) return;
+    if (!key || !deviceId || !sessionId || !hub) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let busy = false;
     let readAt = 0;
-    let supported: boolean | null = null;
     const publish = (screens: RemoteLiveScreen[], loaded = true) => {
       if (cancelled) return;
       setState((current) =>
@@ -66,46 +77,78 @@ export function useTaskLiveScreens(
           : { key, value: { screens, loaded } },
       );
     };
-    const invoke = (op: 'capabilities' | 'screens') =>
-      window.electronAPI.deviceLink.invoke(deviceId, REMOTE_DESKTOP_CHANNEL, [{ op }]);
     const inFront = () => !document.hidden && document.hasFocus();
-    const refresh = async () => {
+    const refresh = async (maxScreensAgeMs = 0) => {
       clearTimeout(timer);
       if (cancelled || busy || !inFront()) return;
       busy = true;
-      readAt = Date.now();
+      let nextDelayMs = REFRESH_MS;
       try {
-        if (supported === null) {
-          const caps = (await invoke('capabilities')) as RemoteDesktopCapabilities | null;
-          supported = caps?.version === 1 && caps.enabled && caps.liveScreens === true;
+        const cachedCaps = hub.getCachedCapabilities(deviceId);
+        const shouldForceCaps =
+          cachedCaps !== null &&
+          cachedCaps.fingerprint === fingerprint &&
+          cachedCaps.capabilities === null &&
+          cachedCaps.reason !== null &&
+          RETRYABLE_PROBE_REASONS.has(cachedCaps.reason);
+        const entry = await hub.probeCapabilities(deviceId, fingerprint, {
+          force: shouldForceCaps,
+        });
+        if (cancelled) return;
+        const caps = entry.capabilities;
+        if (caps === null) {
+          readAt = Date.now();
+          publish(NONE, false);
+          return;
         }
+        const supported = caps.version === 1 && caps.enabled && caps.liveScreens === true;
         if (!supported) {
+          readAt = Date.now();
           publish(NONE);
           return;
         }
-        publish(taskLiveScreens(await invoke('screens'), sessionId));
+        const cachedScreens =
+          maxScreensAgeMs > 0 ? hub.getCachedScreens(deviceId, maxScreensAgeMs) : null;
+        if (cachedScreens) {
+          readAt = cachedScreens.fetchedAt;
+          publish(taskLiveScreens(cachedScreens.raw, sessionId));
+          nextDelayMs = Math.max(0, REFRESH_MS - (Date.now() - cachedScreens.fetchedAt));
+          return;
+        }
+        readAt = Date.now();
+        publish(taskLiveScreens(await hub.readScreens(deviceId), sessionId));
       } catch {
-        supported = null;
         publish(NONE, false);
       } finally {
         busy = false;
-        if (!cancelled) timer = setTimeout(() => void refresh(), REFRESH_MS);
+        if (!cancelled) timer = setTimeout(() => void refresh(0), nextDelayMs);
       }
     };
     const returned = () => {
       if (cancelled || busy || !inFront()) return;
       clearTimeout(timer);
-      timer = setTimeout(() => void refresh(), Math.max(0, readAt + REFOCUS_MS - Date.now()));
+      timer = setTimeout(() => void refresh(REFOCUS_MS), Math.max(0, readAt + REFOCUS_MS - Date.now()));
     };
+    let lastEpoch = hub.getResetEpoch(deviceId);
+    const offHub = hub.subscribe(() => {
+      const nextEpoch = hub.getResetEpoch(deviceId);
+      if (nextEpoch === lastEpoch) return;
+      lastEpoch = nextEpoch;
+      if (!cancelled && !busy && inFront()) {
+        clearTimeout(timer);
+        void refresh(0);
+      }
+    });
     document.addEventListener('visibilitychange', returned);
     window.addEventListener('focus', returned);
-    void refresh();
+    void refresh(REFRESH_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      offHub();
       document.removeEventListener('visibilitychange', returned);
       window.removeEventListener('focus', returned);
     };
-  }, [key, deviceId, sessionId]);
+  }, [key, deviceId, sessionId, fingerprint, hub]);
   return key && state.key === key ? state.value : UNKNOWN;
 }

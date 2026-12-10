@@ -7,7 +7,7 @@ import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
 const mocks = vi.hoisted(() => ({
   auth: { canEnterApp: false, isInitializing: false, isAuthenticated: false, mode: 'signed-out' },
-  db: { localDbGateStatus: 'pending', coverHeld: false },
+  db: { localDbGateStatus: 'pending', coverHeld: false, startupTarget: 'splash' as string },
   env: { status: 'passed' },
   handoff: {
     brandStageMounted: false,
@@ -31,8 +31,15 @@ const mocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
   getLogUploadSettings: vi.fn(),
   writeText: vi.fn(),
+  requestPublicGroup: vi.fn(),
 }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => mocks.auth,
+  useOptionalAuthUser: () => (mocks.auth.isAuthenticated ? { id: 'user-1' } : null),
+}));
+vi.mock('@/features/bots/chatInviteQueue', () => ({
+  requestPublicGroup: mocks.requestPublicGroup,
+}));
 vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => mocks.db }));
 vi.mock('@/contexts/EnvCheckContext', () => ({ useEnvCheck: () => mocks.env }));
 vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => mocks.handoff }));
@@ -58,6 +65,7 @@ beforeEach(() => {
   mocks.auth.mode = 'signed-out';
   mocks.db.localDbGateStatus = 'pending';
   mocks.db.coverHeld = false;
+  mocks.db.startupTarget = 'splash';
   mocks.env.status = 'passed';
   mocks.handoff.brandStageMounted = false;
   mocks.handoff.phase = 'done';
@@ -199,6 +207,17 @@ describe('startup log support', () => {
     fireEvent.click(upload);
     expect((await screen.findByRole('status')).textContent).toContain('ABCD-EFGH');
     expect(mocks.uploadLogsNow).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('offers the official feedback group shortcut after log upload when signed in', async () => {
+    mocks.auth.isAuthenticated = true;
+    render(<UploadLogsRow />);
+    const upload = screen.getByRole<HTMLButtonElement>('button', { name: '上传' });
+    await waitFor(() => expect(upload.disabled).toBe(false));
+    fireEvent.click(upload);
+    expect((await screen.findByRole('status')).textContent).toContain('ABCD-EFGH');
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.openOfficialGroup }));
+    expect(mocks.requestPublicGroup).toHaveBeenCalledExactlyOnceWith('cindy');
   });
 
   it('does not show the consent action for already-consented users in About', async () => {
@@ -565,6 +584,17 @@ describe('startup gate stall report', () => {
       () => {
         mocks.handoff.brandStageMounted = true;
         mocks.handoff.startSignals.loginPanelMounted = true;
+      },
+    ],
+    [
+      'a fullscreen route crash screen is already visible without splash cover',
+      () => {
+        mocks.auth.canEnterApp = true;
+        mocks.auth.isAuthenticated = true;
+        mocks.db.localDbGateStatus = 'pending';
+        mocks.db.coverHeld = false;
+        mocks.db.startupTarget = 'route-error';
+        mocks.handoff.brandStageMounted = false;
       },
     ],
     ['startup finishes before the threshold', null],

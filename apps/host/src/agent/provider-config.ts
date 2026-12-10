@@ -34,6 +34,7 @@ import { readModelCatalogOverrides } from '../../../desktop/src/main/maker-host/
 import { readProviderConnectionIcons, readProviderPresentation } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
 import { readProviderRunLocation } from '../../../desktop/src/main/maker-host/provider-run-location-store.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
+import { readModelContextLimits } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { hasClaudeNativeLogin, hasClaudeNativeLoginReadOnly } from '../../../desktop/src/main/maker-host/claude-native-auth.js';
 import { isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
@@ -318,6 +319,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         getProviderConnectionIcons: readProviderConnectionIcons,
         getProviderPresentation: readProviderPresentation,
         getModelAccess: readModelDisableOverrides,
+        getModelContextLimits: readModelContextLimits,
         connection: {
           xd: () => gatewayConnected,
           anthropic: () => safeRead('anthropic', () => (readOnly() ? hasClaudeNativeLoginReadOnly() : hasClaudeNativeLogin()), false),

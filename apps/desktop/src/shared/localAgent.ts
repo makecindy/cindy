@@ -1,3 +1,5 @@
+export type LocalAppToolPolicy = 'native' | 'client-only';
+
 export interface LocalAgentConnection {
   id: string;
   name: string;

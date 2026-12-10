@@ -1,10 +1,10 @@
+import { readChannelReplyInput } from '../shared/replyInput';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { FeishuIM, IMMessageEvent } from '@cindy/im';
 import { getDbClient } from '../../localDb/client/current';
-import { botProfiles, botSessionLinks, imNotificationOrigins, messages, sessions } from '../../localDb/schema';
+import { botProfiles, botSessionLinks, imNotificationOrigins, sessions } from '../../localDb/schema';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
-import { ChannelReplyUnavailableError } from '../../maker-ipc/channelReplyRequest';
 import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
 import {
   captureImAccountGeneration,
@@ -16,14 +16,16 @@ import {
 const log = createLogger('im:feishu:notification');
 const sending = new Map<string, Set<Promise<unknown>>>();
 
-export async function hasFeishuOutputAssociation(sessionId: string): Promise<boolean> {
+export async function hasFeishuOutputAssociation(
+  sessionId: string, { includeNotifications = false }: { includeNotifications?: boolean } = {},
+): Promise<boolean> {
   const generation = captureImAccountGeneration();
   if (generation === null) throw new ImAccountScopeClosedError();
   const db = getDbClient();
   const [row] = await db.drizzle.select({ source: sessions.source }).from(sessions)
     .where(eq(sessions.id, sessionId)).limit(1);
-  const [notification] = await db.drizzle.select({ sessionId: imNotificationOrigins.sessionId }).from(imNotificationOrigins)
-    .where(and(eq(imNotificationOrigins.channel, 'feishu'), eq(imNotificationOrigins.sessionId, sessionId))).limit(1);
+  const [notification] = includeNotifications ? await db.drizzle.select({ sessionId: imNotificationOrigins.sessionId }).from(imNotificationOrigins)
+    .where(and(eq(imNotificationOrigins.channel, 'feishu'), eq(imNotificationOrigins.sessionId, sessionId))).limit(1) : [];
   const links = await db.drizzle.select({ routeKey: botSessionLinks.routeKey }).from(botSessionLinks)
     .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, 'channel'), isNull(botSessionLinks.archivedAt))).limit(8);
   if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
@@ -31,16 +33,8 @@ export async function hasFeishuOutputAssociation(sessionId: string): Promise<boo
 }
 
 export async function readFeishuReplyInput(sessionId: string, clientId: string): Promise<ImMessageSource | null> {
-  const generation = captureImAccountGeneration();
-  if (generation === null) throw new ImAccountScopeClosedError();
-  const [row] = await getDbClient().drizzle.select({ agentMeta: messages.agentMeta }).from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
-      eq(messages.role, 'user'), isNull(messages.rewindAt))).limit(1);
-  if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
-  if (!row) throw new ChannelReplyUnavailableError();
-  if (!row.agentMeta) return null;
-  const meta = JSON.parse(row.agentMeta) as { imSource?: ImMessageSource };
-  return meta.imSource?.im === 'feishu' || meta.imSource?.im === 'lark' ? meta.imSource : null;
+  const input = await readChannelReplyInput(sessionId, clientId);
+  return input?.im === 'feishu' || input?.im === 'lark' ? input : null;
 }
 
 export async function resolveFeishuReplyInput(

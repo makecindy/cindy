@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { capturePlanCard, createPlanCommandGate, planChannels } from '../../desktop/src/main/maker-ipc/botGroupPlanCommandCore.ts';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
@@ -418,6 +419,14 @@ const STUB_BINDINGS_DEPS = {
   invalidatePiEnvironment: () => {},
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
+  memoryEntries: {
+    getManager: () => null,
+    profileHold: () => null,
+    readOwnerStamp: () => OWNER,
+    isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => {},
+  },
 };
 
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
@@ -436,6 +445,81 @@ test('Host bindings mirror the registry families, and the production table binds
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
 });
 
+test('sealed bot group plan writes are absent from the production manifest and HTTP routes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const bindings = createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext());
+  const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => OWNER, assertWritable: () => {}, bindings });
+  const request = await serve(t, { ipcRoute: route });
+  const manifest = await request('/control/ipc-manifest', { headers: pinned() });
+  assert.equal(manifest.status, 200);
+  assert.ok(manifest.body.entries.some(entry => entry.channel === CHANNEL));
+  for (const action of ['start', 'dismiss', 'continue', 'retry', 'edit']) {
+    const channel = `maker:bot-group:plan-${action}`;
+    assert.equal(manifest.body.entries.some(entry => entry.channel === channel), false, channel);
+    assert.equal(Object.hasOwn(bindings, channel), false, channel);
+    const response = await request(hostIpcPath(channel), { headers: pinned(), body: { args: [{}], owner: OWNER } });
+    assert.deepEqual([response.status, response.body.error.code], [404, 'channel_unknown'], channel);
+  }
+});
+
+test('explicit plan fixture negotiates the HTTP manifest before sending any of the five writes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const groupId = randomUUID(), planId = randomUUID();
+  const entries = Object.values(planChannels).map(channel => ({
+    channel, contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer',
+    params: [{ type: 'json' }], result: { type: 'json' },
+  }));
+  const expected = Object.fromEntries(entries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
+  const accepted = [];
+  let writable = true;
+  const bindings = Object.fromEntries(entries.map(entry => [entry.channel, async ([input]) => {
+    accepted.push([entry.channel, input.operationId]);
+    return { ok: true };
+  }]));
+  const senders = new Map(entries.map(entry => [entry.channel, entry]));
+  const makeRoute = (selected) => createHostIpcRoute({
+    entries: selected, instanceId: 'host-a', readOwnerStamp: () => OWNER,
+    assertWritable: () => assert.ok(writable),
+    bindings: Object.fromEntries(selected.map(entry => [entry.channel, bindings[entry.channel]])),
+  });
+  const call = await serve(t, { ipcRoute: makeRoute(entries) });
+  const partial = await serve(t, { ipcRoute: makeRoute(entries.filter(entry => entry.channel !== planChannels.edit)) });
+  const gate = createPlanCommandGate(expected, {
+    captureAttachment: () => () => true,
+    captureScope: () => ({ writable: () => writable, canDeliver: () => true }),
+    read: async () => ({ id: planId, revision: 1, status: 'proposed', creator_id: 'creator', steps: [], source_message_id: 'source' }),
+    authorize: async () => ({}),
+    cleanup: () => ({ room: () => undefined, current: () => true }),
+    post: async (_room, _plan, body, _actor, beforeDispatch) => {
+      beforeDispatch();
+      const channel = body.action === 'remove' ? planChannels.edit : planChannels[body.action];
+      const reply = await call(hostIpcPath(channel), {
+        headers: pinned({ 'x-cindy-ipc-contract': hostIpcFingerprint(senders.get(channel)) }),
+        body: { owner: OWNER, args: [body] },
+      });
+      assert.equal(reply.status, 200);
+    },
+  });
+  const ticket = gate.attach('host-a');
+  const command = selection => capturePlanCard(ticket, { groupId, planId, revision: 1 }, selection)();
+  const negotiate = async request => {
+    const { body } = await request('/control/ipc-manifest', { headers: pinned() });
+    return gate.negotiate(ticket, body.instanceId, new Map(body.entries.map(e => [e.channel, e.fingerprint])));
+  };
+  assert.equal(await negotiate(partial), false);
+  for (const [action, channel] of Object.entries(planChannels)) {
+    await assert.rejects(gate.invoke(channel, command(action === 'edit' ? { action: 'remove', position: 0 } : { action })), /UNSUPPORTED_CAPABILITY/);
+  }
+  assert.deepEqual(accepted, []);
+  assert.equal(await negotiate(call), true);
+  for (const [action, channel] of Object.entries(planChannels)) {
+    const input = command(action === 'edit' ? { action: 'remove', position: 0 } : { action });
+    assert.equal((await gate.invoke(channel, input)).status, 'committed');
+    assert.deepEqual(accepted.at(-1), [channel, input.operationId]);
+  }
+  writable = false;
+  await assert.rejects(gate.invoke(planChannels.start, command({ action: 'start' })), /PRECONDITION_FAILED/);
+  assert.equal(accepted.length, 5);
+});
+
 test('createHostIpcBindings serves a manifest family with the ctx main.ts built, and its result fields join the table', { timeout: TEST_TIMEOUT_MS }, async () => {
   const runtime = { owner: 'owner-probe-a' };
   const ctx = testAssemblyContext({ runtime });
@@ -452,7 +536,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
   assert.equal(bound.length, 1);
   assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
   assert.deepEqual(Object.keys(table).sort(),
-    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx)), 'assembly-probe:get'].sort());
+    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, HOST_FAMILY_ASSEMBLY)), 'assembly-probe:get'].sort());
   runtime.owner = 'owner-probe-b';
   assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
 

@@ -29,7 +29,10 @@ import {
   markXdGatewayModelAccessUnknown,
   setXdGatewayModels,
 } from '../maker-host/active-catalog.js';
-import { clearOpeningGreetingAudioCache } from '../voice-conversation/realtimeSession.js';
+import {
+  clearOpeningGreetingAudioCache,
+  syncOpeningGreetingAudioCacheSignature,
+} from '../voice-conversation/realtimeSession.js';
 import {
   migrateLegacyNamespacedModelDisableOverrides,
   onProviderDisableChange,
@@ -174,13 +177,16 @@ export function peekGatewayRealtimeGuide(modelId: string) {
 let lastAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
 
 function realtimeGatewaySnapshotSignature(
-  models: readonly Pick<ModelAccessGatewayModel, 'id' | 'mode' | 'availability'>[],
+  models: readonly Pick<
+    ModelAccessGatewayModel,
+    'id' | 'mode' | 'availability' | 'realtimePurpose' | 'realtimeEndpoints'
+  >[],
   defaults: RealtimeVoiceDefaults | null | undefined,
 ): string {
   const ids = models
     .filter((model) => model.mode === 'realtime' && model.availability === 'available')
-    .map((model) => model.id)
-    .sort();
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(({ id, realtimePurpose, realtimeEndpoints }) => [id, realtimePurpose, realtimeEndpoints]);
   return JSON.stringify([ids, defaults?.standard ?? '', defaults?.pro ?? '']);
 }
 
@@ -225,7 +231,14 @@ function applyGatewayModels(
   }
   resetExecutableMediaModelCache();
   if (prevRealtimeSig !== nextRealtimeSig) {
-    clearOpeningGreetingAudioCache();
+    const hasRealtimeModels = models.some(
+      (model) => model.mode === 'realtime' && model.availability === 'available',
+    );
+    if (hasRealtimeModels) {
+      syncOpeningGreetingAudioCacheSignature(nextRealtimeSig);
+    } else {
+      clearOpeningGreetingAudioCache({ includeDisk: false });
+    }
   }
   setXdGatewayModels(models, {
     authoritative: options.authoritative ?? false,
@@ -265,7 +278,7 @@ async function runModelsSync(
           realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
           realtimeGatewaySnapshotSignature(filtered, null)
         ) {
-          clearOpeningGreetingAudioCache();
+          clearOpeningGreetingAudioCache({ includeDisk: false });
         }
         setXdGatewayModels(filtered, {
           authoritative: false,
@@ -290,7 +303,7 @@ async function runModelsSync(
         realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
         realtimeGatewaySnapshotSignature(filtered, null)
       ) {
-        clearOpeningGreetingAudioCache();
+        clearOpeningGreetingAudioCache({ includeDisk: false });
       }
       setXdGatewayModels(filtered, {
         authoritative: false,

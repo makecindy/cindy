@@ -4,11 +4,13 @@ const {
   AndroidConfig,
   IOSConfig,
   withAndroidManifest,
+  withAppDelegate,
   withDangerousMod,
   withInfoPlist,
   withStringsXml,
   withXcodeProject,
 } = require('@expo/config-plugins');
+const withCarPlay = require('./with-carplay');
 
 const SOURCES = [
   'CindyShortcutEntities.swift',
@@ -33,23 +35,6 @@ const LOCALIZATIONS = [
 
 const STRINGS_FILES = ['Localizable.strings', 'AppShortcuts.strings'];
 
-const SCENE_ANCHOR = '// Extension point for config plugins.';
-const SCENE_EXTENSION = `// Cindy Shortcuts: adopt a headless React Native root booted by a background App Intent.
-  override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
-                      options connectionOptions: UIScene.ConnectionOptions) {
-    if let windowScene = scene as? UIWindowScene,
-       let adopted = CindyShortcutsBootstrap.adoptIfNeeded(into: windowScene) {
-      window = adopted
-      super.scene(scene, openURLContexts: connectionOptions.urlContexts)
-      for activity in connectionOptions.userActivities { super.scene(scene, continue: activity) }
-      if let shortcut = connectionOptions.shortcutItem {
-        super.windowScene(windowScene, performActionFor: shortcut) { _ in }
-      }
-      return
-    }
-    super.scene(scene, willConnectTo: session, options: connectionOptions)
-  }`;
-
 function hasCarPlayPlugin(config) {
   const plugins = config.plugins || [];
   return plugins.some((entry) => {
@@ -58,19 +43,6 @@ function hasCarPlayPlugin(config) {
     }
     return entry === './plugins/with-carplay';
   });
-}
-
-function patchSceneDelegate(source) {
-  if (source.includes('CindyCarPlayBootstrap')) {
-    return source;
-  }
-  const stripped = source
-    .replace(/^(?:internal )?import CindyShortcuts\n/m, '')
-    .replace(SCENE_EXTENSION, SCENE_ANCHOR);
-  if (!stripped.includes(SCENE_ANCHOR)) {
-    throw new Error('Shortcuts: Expo SceneDelegate changed; review headless root adoption');
-  }
-  return `internal import CindyShortcuts\n${stripped.replace(SCENE_ANCHOR, SCENE_EXTENSION)}`;
 }
 
 function mergeStringsContent(existingContent, incomingContent) {
@@ -261,6 +233,10 @@ module.exports = function withShortcuts(config) {
   });
 
   if (!hasCarPlayPlugin(config)) {
+    config = withAppDelegate(config, (mod) => {
+      mod.modResults.contents = withCarPlay.patchAppDelegate(mod.modResults.contents, true);
+      return mod;
+    });
     config = withDangerousMod(config, [
       'ios',
       async (mod) => {
@@ -271,7 +247,7 @@ module.exports = function withShortcuts(config) {
         );
         if (fs.existsSync(file)) {
           const current = fs.readFileSync(file, 'utf8');
-          fs.writeFileSync(file, patchSceneDelegate(current), 'utf8');
+          fs.writeFileSync(file, withCarPlay.patchSceneDelegate(current, true), 'utf8');
         }
         return mod;
       },
@@ -282,7 +258,6 @@ module.exports = function withShortcuts(config) {
 };
 
 module.exports.configureXcodeProject = configureXcodeProject;
-module.exports.patchSceneDelegate = patchSceneDelegate;
 module.exports.mergeStringsContent = mergeStringsContent;
 module.exports.buildAndroidShortcutsXml = buildAndroidShortcutsXml;
 module.exports.attachAndroidShortcutsMetaData = attachAndroidShortcutsMetaData;

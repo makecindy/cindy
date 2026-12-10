@@ -25,6 +25,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
+import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
 import { claudeLongLivedTokenFile, claudeLongLivedTokenFileVersion } from './cli-login-status.js';
 import { claudeMcpServerToolsReport, type ClaudeMcpServerStatusEntry } from './mcp-server-tools.js';
 import { callClaudeToolCatalog } from './native-tool-catalog.js';
@@ -69,7 +70,6 @@ import { preparePinnedClaudeSkillInvocation } from './pinned-skill-invocation.js
 import { isBotMcpServerAllowed } from '../shared/bot-runtime-policy.js';
 import { SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { loadMemoryContext } from '../../memory/context.js';
-import { MemoryFlushController } from '../../memory/flush-controller.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import type {
   Capabilities,
@@ -211,6 +211,7 @@ import {
 } from '../shared/sensitive-credential-paths.js';
 import {
   assertReviewMessageContentPaths,
+  confineReadOnlyMessageContent,
   buildReviewReadGrants,
   resolveReviewReadPath,
   type ReviewReadGrant,
@@ -1527,7 +1528,6 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     let makerMemoryRules = '';
     let makerMemoryIndex = '';
-    let memoryFlushController: MemoryFlushController | null = null;
     let mutableModel = opts.model;
     let mutableProviderId = opts.providerId ?? null;
     let midConversationSystemProviderId = opts.providerId;
@@ -1583,11 +1583,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
         makerMemoryRules = memoryContext.rules;
         makerMemoryIndex = memoryContext.index;
-        memoryFlushController = new MemoryFlushController({
-          logger: log.child('memory-flush'),
-          workdir: memoryScopeKey,
-          agentKind: 'claude-code',
-        });
         log.debug('maker memory loaded for session', {
           rulesBytes: makerMemoryRules.length,
           indexBytes: makerMemoryIndex.length,
@@ -2749,6 +2744,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       mutablePlanMode || planTurnActive ? 'plan' : toSdkPermissionMode(mutablePermissionMode);
     const nativeAutoQueries = new WeakSet<Query>();
     const queryLongLivedTokenVersions = new WeakMap<Query, { version: string | null }>();
+    const processExitDiagnostics = new WeakMap<Query, ClaudeProcessExitDiagnostics>();
 
     const currentTurnSdkPermissionMode = (): SdkPermissionMode =>
       planTurnActive ? 'plan' : toSdkPermissionMode(mutablePermissionMode);
@@ -3734,6 +3730,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           ? []
           : hosted ? ['project', 'local'] : ['user', 'project', 'local'];
       const localQueryTokenRef: { version: string | null } = { version: null };
+      const exitDiagnostics = new ClaudeProcessExitDiagnostics();
       appliedMidConversationSystemFallback = await midConversationSystemFallbackFor(
         currentSdkModel, spawnMidConversationSystemProviderId,
       );
@@ -3837,7 +3834,9 @@ export class ClaudeCodeAgent extends BaseAgent {
                       ? () => this.deps.trackCcDebugFile?.(ccDebugFile, opts.sessionId) ?? (() => {})
                       : undefined,
                     onStderr: vo.onStderrLine as ((line: string) => void) | undefined,
-                    onExit: ({ pid, exitCode, signal, abortRequested }) => {
+                    onExit: (observation) => {
+                      exitDiagnostics.noteExit(turnState.generation, observation);
+                      const { pid, exitCode, signal, abortRequested } = observation;
                       const details = {
                         pid,
                         exitCode,
@@ -3929,6 +3928,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         };
       }
       queryLongLivedTokenVersions.set(query, localQueryTokenRef);
+      processExitDiagnostics.set(query, exitDiagnostics);
       if (sdkStartPermissionMode === 'auto') nativeAutoQueries.add(query);
       if (modelUsageCumulativeStartsAtZero) modelUsageStartsAtZeroQueries.add(query);
       if (resumeSdkSid) resumedStartupQueries.add(query);
@@ -4898,6 +4898,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
 
     function startForwardLoop(currentQ: Query): void {
+      const exitDiagnostics = processExitDiagnostics.get(currentQ);
       turnState.interruptRequested = false;
       continuationCancellationGeneration = null;
       lastSteerTurnGeneration = null;
@@ -5111,6 +5112,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               });
             }
             noteUpstreamResponseActivity(typeof rawType === 'string' ? rawType : 'unknown');
+            if (rawMsg) exitDiagnostics?.noteProtocol(turnState.generation, rawMsg);
             const shouldCorrelateResumeFailure =
               rawType === 'result' && (rawMsg as { is_error?: unknown } | null)?.is_error === true &&
               (resumeValidationPending ||
@@ -5189,16 +5191,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 }
                 if (pendingToolIds.size === 0) armUpstreamResponseIdle();
               },
-              ...(memoryFlushController || autoCompactController
+              ...(autoCompactController
                 ? {
                     onUsageUpdate: (used, window) => {
-                      memoryFlushController?.onUsageUpdate(used, window);
-                      autoCompactController?.onUsageUpdate(used, window);
+                      autoCompactController.onUsageUpdate(used, window);
                     },
                     onCompactBoundary: () => {
                       hostAutoCompactInFlight = false;
-                      memoryFlushController?.onCompactBoundary();
-                      autoCompactController?.onCompactBoundary();
+                      autoCompactController.onCompactBoundary();
                     },
                   }
                 : {}),
@@ -5268,6 +5268,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
         } catch (e) {
           const expectedResumeSessionId = resumeValidationPending ? configuredResumeSessionId : undefined;
+          const diagnostic = exitDiagnostics?.describe(e, turnState.generation) ?? { message: String(e) };
+          const errorMessage = diagnostic.message;
           const invalidConversationId =
             expectedResumeSessionId ??
             (freshSessionValidationPending ? sdkSessionId : undefined);
@@ -5277,11 +5279,11 @@ export class ClaudeCodeAgent extends BaseAgent {
             surfaceUnrecoverableInvalidResume(e);
           } else if (closed) {
             flushDeferredResumeFailure();
-            log.debug('event loop exited (closed)', { reason: String(e) });
+            log.debug('event loop exited (closed)', { reason: errorMessage });
           } else if (pendingRewindTo || rewindTransitionQueries.has(currentQ) || canceledBridgeQueries.has(currentQ)) {
             flushDeferredResumeFailure();
             log.debug('event loop exited (rewind/canceled bridge transition)', {
-              reason: String(e),
+              reason: errorMessage,
               pendingRewindTo,
               activeBridgeRewindResumeAt,
               rewindTransition: rewindTransitionQueries.has(currentQ),
@@ -5303,14 +5305,14 @@ export class ClaudeCodeAgent extends BaseAgent {
           } else if (activeBridgeKind !== null) {
             flushDeferredResumeFailure();
             log.error('event loop crashed during bridge turn', {
-              error: String(e),
+              error: errorMessage,
               activeBridgeRewindResumeAt,
               queuedBridgeTurns,
             });
             clearBridgeState();
             eventQueue.push({
               type: 'error',
-              data: { message: String(e), isTerminal: true, reason: 'bridge_sdk_stream_crashed' },
+              data: { ...diagnostic, isTerminal: true, reason: 'bridge_sdk_stream_crashed' },
               source: 'claude-code',
             });
             if (turnInFlight) {
@@ -5326,14 +5328,14 @@ export class ClaudeCodeAgent extends BaseAgent {
               pendingContinuationTerminalBoundaries > 0
             ) {
               log.warn('event loop crashed while idle; skipping terminal error', {
-                error: String(e),
+                error: errorMessage,
               });
               teardownDeadHandle('idle crash teardown');
             } else {
-              log.error('event loop crashed', { error: String(e) });
+              log.error('event loop crashed', diagnostic);
               eventQueue.push({
                 type: 'error',
-                data: { message: String(e), isTerminal: true, reason: 'sdk_stream_crashed' },
+                data: { ...diagnostic, isTerminal: true, reason: 'sdk_stream_crashed' },
                 source: 'claude-code',
               });
               if (turnWasInFlight) {
@@ -6042,6 +6044,11 @@ export class ClaudeCodeAgent extends BaseAgent {
               opts.workingDir,
               reviewReadGrants,
             );
+          } else if (readOnlyTools) {
+            message = {
+              ...message,
+              content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+            };
           }
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
           let providerContent = message.content;
@@ -6124,6 +6131,11 @@ export class ClaudeCodeAgent extends BaseAgent {
             opts.workingDir,
             reviewReadGrants,
           );
+        } else if (readOnlyTools) {
+          message = {
+            ...message,
+            content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+          };
         }
         const content = await toClaudeSdkContent(
           message.content,

@@ -37,6 +37,7 @@ export async function enqueueChatShare(store: DurableOutboxStore, accountId: str
 export function pendingChatMessage(record: DurableOutboxRecord): BotGroupMessageView {
   return { id: `local:${record.item.clientId}`, sequence: record.chat!.after, kind: 'message',
     authorKind: 'user', authorBotId: null, authorName: '', isSelf: true,
+    ...(record.chat!.input.title ? { title: record.chat!.input.title } : {}),
     content: record.chat!.input.text, mentions: record.chat!.input.mentions,
     quote: record.chat!.quote, threadRootId: record.chat!.input.threadRootId,
     noticeCode: null, planId: null, files: [], attachments: (record.chat!.input.attachments ?? []).map(attachment => ({
@@ -115,6 +116,7 @@ function postedMessageFromReceipt(
       : new Date(row.createdAt).toISOString(),
     deleted: false,
     threadRootId: body.threadRootId ?? row.chat?.input.threadRootId ?? null,
+    ...(body.title ? { title: body.title } : {}),
     mentions: body.mentions,
     ...(body.mentionAudience ? { mentionAudience: body.mentionAudience } : {}),
     content: body.content,
@@ -130,6 +132,11 @@ function diagnosticErrorCode(error: unknown): string {
     return error.name || 'Error';
   }
   return 'CHAT_SEND_FAILED';
+}
+
+function refusedOperation(error: unknown): string | undefined {
+  const code = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : undefined);
+  return code === 'TOPIC_POST_FORBIDDEN' || code === 'THREAD_SHARE_FORBIDDEN' ? code : undefined;
 }
 
 export function createChatOutboxDelivery(deps: {
@@ -161,14 +168,14 @@ export function createChatOutboxDelivery(deps: {
   ): Promise<{ stale?: boolean; refused?: boolean }> => {
     if (!current(row)) return { stale: true };
     if (revoking.has(room)) return {};
-    const lost = chatAccessLost(error);
+    const lost = chatAccessLost(error) && !refusedOperation(error);
     if (lost) revoking.add(room);
     const status = (error as { status?: number })?.status;
     const message = row.chat?.messageId && row.chat.shareToMain
       ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
       : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
     const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN'].includes(message);
+      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED'].includes(message);
     let retryWaitMs: number | undefined;
     const attempt = (roomRetry.get(room)?.attempts ?? 0) + 1;
     if (refused && stage !== 'confirm') {
@@ -257,9 +264,10 @@ export function createChatOutboxDelivery(deps: {
             if (result.messageId === null) newlyShared.add(row);
             void confirm(true).catch(() => undefined);
           } catch (error) {
-            if (error === ACCOUNT_COOLDOWN || !authority.current() || chatAccessLost(error)) throw error;
+            const refused = refusedOperation(error);
+            if (error === ACCOUNT_COOLDOWN || !authority.current() || (chatAccessLost(error) && !refused)) throw error;
             if (!current(row)) continue;
-            const unavailable = error instanceof Error && error.message === 'SHARE_UNAVAILABLE';
+            const unavailable = !!refused || (error instanceof Error && error.message === 'SHARE_UNAVAILABLE');
             await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
               state: unavailable ? 'unavailable' : 'failed', error: unavailable ? 'SHARE_UNAVAILABLE' : 'THREAD_SHARE_FAILED' } } });
             continue;

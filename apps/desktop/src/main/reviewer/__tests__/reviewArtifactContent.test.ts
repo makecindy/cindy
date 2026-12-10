@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { classifyReviewArtifact, extractReviewArtifactContent } from '../reviewArtifactContent.js';
-import type { ReviewPdfUtilityChildLike } from '../reviewPdfProcess.js';
+import { extractReviewPdfTextInChild, type ReviewPdfUtilityChildLike } from '../reviewPdfProcess.js';
 import type {
   ReviewPdfUtilityRequest,
   ReviewPdfUtilityResponse,
@@ -121,7 +121,7 @@ describe('extractReviewArtifactContent', () => {
       mimeType: 'text/markdown',
       filePath,
       maxChars: 24_000,
-    });
+    }, extractReviewPdfTextInChild);
 
     expect(result.excerpt).toMatchObject({
       label: 'launch.md',
@@ -144,7 +144,7 @@ describe('extractReviewArtifactContent', () => {
         'Governing law: California and New York.',
       ]),
       maxChars: 24_000,
-    });
+    }, extractReviewPdfTextInChild);
 
     expect(result.excerpt).toMatchObject({
       label: 'contract.pdf',
@@ -162,7 +162,7 @@ describe('extractReviewArtifactContent', () => {
       category: 'pdf',
       data: simplePdf([]),
       maxChars: 24_000,
-    });
+    }, extractReviewPdfTextInChild);
 
     expect(result.excerpt).toBeNull();
     expect(result.warnings.map((item) => item.message).join('\n')).toContain('没有可提取文字');
@@ -175,13 +175,13 @@ describe('extractReviewArtifactContent', () => {
       category: 'pdf',
       data: Buffer.from('not a pdf'),
       maxChars: 24_000,
-    });
+    }, extractReviewPdfTextInChild);
     const office = await extractReviewArtifactContent({
       label: 'contract.docx',
       category: 'office',
       data: Buffer.from('PK'),
       maxChars: 24_000,
-    });
+    }, extractReviewPdfTextInChild);
 
     expect(invalidPdf.excerpt).toBeNull();
     expect(invalidPdf.warnings.map((item) => item.message).join('\n')).toContain('提取失败');
@@ -196,7 +196,7 @@ describe('extractReviewArtifactContent', () => {
       category: 'text',
       data: Buffer.from('A'.repeat(100)),
       maxChars: 40,
-    });
+    }, extractReviewPdfTextInChild);
 
     expect(result.excerpt?.content.length).toBeLessThanOrEqual(40);
     expect(result.excerpt?.coverage).toContain('后续内容未覆盖');
@@ -214,7 +214,7 @@ describe('extractReviewArtifactContent', () => {
       category: 'pdf',
       filePath,
       maxChars: 24_000,
-    });
+    }, extractReviewPdfTextInChild);
     const renamed = path.join(dir, 'renamed.pdf');
     await fs.rename(filePath, renamed);
 
@@ -236,7 +236,7 @@ describe('extractReviewArtifactContent', () => {
       category: 'text',
       filePath: linked,
       maxChars: 24_000,
-    });
+    }, extractReviewPdfTextInChild);
 
     expect(result.excerpt).toBeNull();
     expect(result.warnings.map((item) => item.message).join('\n')).toContain(

@@ -1,8 +1,15 @@
-import { useEffect } from 'react';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { useEffect, useSyncExternalStore } from 'react';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerPushCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
 import { getCindyMakeMessageAttention } from '../../shared/cindyMakeAttention';
 import {
   addSessionAttention,
+  applyMainSessionAttentionCleared,
   clearSessionAttention,
   getSessionAttentionKind,
 } from '../lib/sessionAttentionStore';
@@ -11,24 +18,73 @@ import { createLogger } from '../lib/logger';
 const log = createLogger('pending-alert-attention');
 
 const MAX_INITIAL_ATTEMPTS = 5;
-let _startedThisWindow = false;
-const _interruptedOwned = new Set<string>();
-const _errorTailOwned = new Set<string>();
-let _refreshInFlight: Promise<void> | null = null;
-let _refreshDirty = false;
-let _queryGen = 0;
-let _appliedGen = 0;
-const _interruptedAckedEarly = new Set<string>();
+const awaitingAnswerListeners = new Set<() => void>();
+
+function createPendingAlerts(owner: DataOwnerGeneration) {
+  return {
+    owner,
+    started: false,
+    interrupted: new Set<string>(),
+    awaitingAnswer: new Map<string, string>(),
+    errorTail: new Set<string>(),
+    refreshInFlight: null as Promise<void> | null,
+    refreshDirty: false,
+    queryGen: 0,
+    appliedGen: 0,
+    initialQueryGen: 0,
+    interruptedAckedEarly: new Set<string>(),
+  };
+}
+
+type PendingAlerts = ReturnType<typeof createPendingAlerts>;
+let pendingAlerts = createPendingAlerts(getDataOwnerGeneration());
+
+function currentPendingAlerts(): PendingAlerts {
+  const owner = getDataOwnerGeneration();
+  if (pendingAlerts.owner === owner) return pendingAlerts;
+  const previous = pendingAlerts;
+  pendingAlerts = createPendingAlerts(owner);
+  for (const id of previous.awaitingAnswer.keys()) {
+    if (getSessionAttentionKind(id) === 'awaiting') applyMainSessionAttentionCleared(id, 'passive');
+  }
+  for (const id of new Set([...previous.interrupted, ...previous.errorTail])) {
+    if (getSessionAttentionKind(id) === 'error') applyMainSessionAttentionCleared(id, 'explicit');
+  }
+  return pendingAlerts;
+}
 
 export function _resetPendingAlertAttentionForTests(): void {
-  _startedThisWindow = false;
-  _interruptedOwned.clear();
-  _errorTailOwned.clear();
-  _interruptedAckedEarly.clear();
-  _refreshInFlight = null;
-  _refreshDirty = false;
-  _queryGen = 0;
-  _appliedGen = 0;
+  pendingAlerts = createPendingAlerts(getDataOwnerGeneration());
+}
+
+function getInterruptedAskClientId(sessionId: string): string | null {
+  if (pendingAlerts.owner !== getDataOwnerGeneration()) return null;
+  return pendingAlerts.awaitingAnswer.get(sessionId) ?? null;
+}
+
+function subscribeAwaitingAnswers(notify: () => void): () => void {
+  awaitingAnswerListeners.add(notify);
+  const unsubscribeOwner = subscribeDataOwnerGeneration(notify);
+  return () => {
+    awaitingAnswerListeners.delete(notify);
+    unsubscribeOwner();
+  };
+}
+
+export function useInterruptedAskClientId(sessionId: string | undefined): string | null {
+  return useSyncExternalStore(subscribeAwaitingAnswers, () => sessionId ? getInterruptedAskClientId(sessionId) : null);
+}
+
+export function isInterruptedAwaitingAnswer(sessionId: string): boolean {
+  return getInterruptedAskClientId(sessionId) !== null;
+}
+
+function markAwaitingAnswer(state: PendingAlerts, sessionId: string, askClientId: string): void {
+  const changed = state.awaitingAnswer.get(sessionId) !== askClientId;
+  state.awaitingAnswer.set(sessionId, askClientId);
+  state.interrupted.delete(sessionId);
+  addSessionAttention(sessionId, 'awaiting');
+  if (changed) for (const notify of awaitingAnswerListeners) notify();
 }
 
 function markAlert(sessionId: string): void {
@@ -40,78 +96,103 @@ function clearAlertIfStillError(sessionId: string): void {
   clearSessionAttention(sessionId, { intent: 'explicit' });
 }
 
-async function reconcileErrorTail(): Promise<void> {
-  const gen = ++_queryGen;
+async function reconcileErrorTail(state: PendingAlerts): Promise<void> {
+  const gen = ++state.queryGen;
   const ids = await window.electronAPI.localDb.sessions.errorTailPending();
-  if (gen < _appliedGen) return;
-  _appliedGen = gen;
+  if (state.owner !== getDataOwnerGeneration() || gen < state.appliedGen) return;
+  state.appliedGen = gen;
   const next = new Set(ids);
 
   for (const id of next) {
-    _errorTailOwned.add(id);
+    state.errorTail.add(id);
     markAlert(id);
   }
 
-  for (const id of _interruptedOwned) markAlert(id);
+  for (const id of state.interrupted) markAlert(id);
 
-  for (const id of [..._errorTailOwned]) {
+  for (const id of [...state.errorTail]) {
     if (next.has(id)) continue;
-    _errorTailOwned.delete(id);
-    if (_interruptedOwned.has(id)) continue;
+    state.errorTail.delete(id);
+    if (state.interrupted.has(id)) continue;
     clearAlertIfStillError(id);
   }
 }
 
 export function refreshPendingAlerts(): Promise<void> {
-  if (_refreshInFlight) {
-    _refreshDirty = true;
-    return _refreshInFlight;
+  const state = currentPendingAlerts();
+  if (state.refreshInFlight) {
+    state.refreshDirty = true;
+    return state.refreshInFlight;
   }
-  const run = reconcileErrorTail()
+  const run = reconcileErrorTail(state)
     .catch((err) => {
       log.warn('error-tail refresh failed:', err);
     })
     .then(() => {
-      _refreshInFlight = null;
-      if (_refreshDirty) {
-        _refreshDirty = false;
+      state.refreshInFlight = null;
+      if (state.refreshDirty && state.owner === getDataOwnerGeneration()) {
+        state.refreshDirty = false;
         return refreshPendingAlerts();
       }
       return undefined;
     });
-  _refreshInFlight = run;
+  state.refreshInFlight = run;
   return run;
 }
 
-function noteInterruptedAck(sessionId: string): void {
-  _interruptedAckedEarly.add(sessionId);
-  if (!_interruptedOwned.delete(sessionId)) return;
-  if (_errorTailOwned.has(sessionId)) return;
+function noteInterruptedAck(state: PendingAlerts, sessionId: string): void {
+  state.interruptedAckedEarly.add(sessionId);
+  if (state.awaitingAnswer.delete(sessionId)) {
+    if (getSessionAttentionKind(sessionId) === 'awaiting') clearSessionAttention(sessionId);
+    for (const notify of awaitingAnswerListeners) notify();
+  }
+  if (!state.interrupted.delete(sessionId)) return;
+  if (state.errorTail.has(sessionId)) return;
   clearAlertIfStillError(sessionId);
 }
 
-export function noteSessionTurnStartedForAlerts(sessionId: string): void {
-  if (!_errorTailOwned.has(sessionId)) return;
-  void refreshPendingAlerts();
+function refreshIfErrorTailMayHaveChanged(sessionId: string): void {
+  const state = currentPendingAlerts();
+  if (state.errorTail.has(sessionId) || state.refreshInFlight || state.initialQueryGen > state.appliedGen) {
+    void refreshPendingAlerts();
+  }
 }
 
-async function initialFetch(): Promise<void> {
-  const gen = ++_queryGen;
+export function noteSessionTurnStartedForAlerts(sessionId: string): void {
+  refreshIfErrorTailMayHaveChanged(sessionId);
+}
+
+async function initialFetch(state: PendingAlerts): Promise<void> {
+  const gen = ++state.queryGen;
+  state.initialQueryGen = gen;
   const sessions = window.electronAPI.localDb.sessions;
-  const [interrupted, errorTail] = await Promise.all([
+  const [interrupted, errorTail, awaitingAnswer] = await Promise.all([
     sessions.interruptedPending(),
     sessions.errorTailPending(),
+    sessions.interruptedAwaitingAnswer?.().catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
+        || message.includes('No handler registered')
+        || message.includes('CHANNEL_NOT_ALLOWED')
+      ) return [];
+      throw error;
+    }),
   ]);
+  if (state.owner !== getDataOwnerGeneration()) return;
+  for (const { sessionId, askClientId } of awaitingAnswer ?? []) {
+    if (!state.interruptedAckedEarly.has(sessionId)) markAwaitingAnswer(state, sessionId, askClientId);
+  }
   for (const id of interrupted) {
-    if (_interruptedAckedEarly.has(id)) continue;
-    _interruptedOwned.add(id);
+    if (state.interruptedAckedEarly.has(id) || state.awaitingAnswer.has(id)) continue;
+    state.interrupted.add(id);
     markAlert(id);
   }
-  _interruptedAckedEarly.clear();
-  if (gen < _appliedGen) return;
-  _appliedGen = gen;
+  state.interruptedAckedEarly.clear();
+  if (gen < state.appliedGen) return;
+  state.appliedGen = gen;
   for (const id of errorTail) {
-    _errorTailOwned.add(id);
+    state.errorTail.add(id);
     markAlert(id);
   }
   const total = new Set([...interrupted, ...errorTail]).size;
@@ -119,20 +200,25 @@ async function initialFetch(): Promise<void> {
 }
 
 export function usePendingAlertAttention(): void {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   useEffect(() => {
-    if (_startedThisWindow) return;
-    _startedThisWindow = true;
+    if (owner !== getDataOwnerGeneration()) return;
+    const state = currentPendingAlerts();
+    if (state.started || !owner.dataOwnerId) return;
+    state.started = true;
     const tryFetch = (attempt: number): void => {
-      initialFetch().catch((err) => {
+      if (owner !== getDataOwnerGeneration()) return;
+      initialFetch(state).catch((err) => {
+        if (owner !== getDataOwnerGeneration()) return;
         if (attempt >= MAX_INITIAL_ATTEMPTS) {
           log.warn('pending-alerts initial fetch gave up:', err);
           return;
         }
         setTimeout(() => tryFetch(attempt + 1), 2000 * attempt);
-      });
+      }).finally(() => { state.initialQueryGen = 0; });
     };
     tryFetch(1);
-  }, []);
+  }, [owner]);
 
   useEffect(() => {
     const sessionsPush = window.electronAPI?.localDb?.sessionsPush;
@@ -140,20 +226,26 @@ export function usePendingAlertAttention(): void {
     return sessionsPush.onPatched(({ sessionId, patch }, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
       if (!patch || typeof patch !== 'object') return;
+      const state = currentPendingAlerts();
       if (patch.status === 'archived' || patch.status === 'deleted' || typeof patch.hiddenAt === 'string'
         || (patch.autoContinuePending === true && patch.interruptedTurnStartedAt === null)) {
-        noteInterruptedAck(sessionId);
+        noteInterruptedAck(state, sessionId);
         return;
       }
       if (typeof patch.interruptedTurnStartedAt === 'number' && !('lastTurnEndedAt' in patch)) {
-        _interruptedAckedEarly.delete(sessionId);
-        _interruptedOwned.add(sessionId);
+        const askClientId = state.awaitingAnswer.get(sessionId);
+        if (askClientId !== undefined) {
+          markAwaitingAnswer(state, sessionId, askClientId);
+          return;
+        }
+        state.interruptedAckedEarly.delete(sessionId);
+        state.interrupted.add(sessionId);
         markAlert(sessionId);
         return;
       }
       if ('lastTurnEndedAt' in patch || (patch.autoContinuePending === false && typeof patch.clearedAt === 'string')) {
-        noteInterruptedAck(sessionId);
-        if (_errorTailOwned.has(sessionId) || _appliedGen === 0) void refreshPendingAlerts();
+        noteInterruptedAck(state, sessionId);
+        refreshIfErrorTailMayHaveChanged(sessionId);
       }
     });
   }, []);
@@ -172,17 +264,18 @@ export function usePendingAlertAttention(): void {
     if (!onCreated) return;
     return onCreated(({ sessionId, message }, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
+      const state = currentPendingAlerts();
       const makeAttention = message && getCindyMakeMessageAttention(message);
       if (
         message?.role === 'error' ||
         (makeAttention &&
-          (makeAttention.kind !== 'running' || _errorTailOwned.has(sessionId) || _refreshInFlight))
+          (makeAttention.kind !== 'running' || state.errorTail.has(sessionId) || state.refreshInFlight))
       ) {
         void refreshPendingAlerts();
         return;
       }
-      if (message?.role === 'user' && _errorTailOwned.has(sessionId)) {
-        void refreshPendingAlerts();
+      if (message?.role === 'user') {
+        refreshIfErrorTailMayHaveChanged(sessionId);
       }
     });
   }, []);

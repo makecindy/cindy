@@ -1121,3 +1121,68 @@ it('asks a Host without PR references once per link, keeps its tasks unarchivabl
     focus.mockRestore();
   }
 });
+
+it('deduplicates fresh remote PR status reads across sibling sessions on the same device and refreshes after the interval', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const clock = statusClock();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  mocks.listAllPrRefs.mockResolvedValue([]);
+  let currentStatus: 'open' | 'merged' = 'open';
+  const statusCalls: Array<{ sessionId: string; prs: number[] }> = [];
+  const makeRef = (sessionId: string) => ({
+    id: `pr-${sessionId}`,
+    sessionId,
+    owner: 'makecindy',
+    repo: 'cindy',
+    prNumber: 42,
+    url: 'https://github.com/makecindy/cindy/pull/42',
+    firstSeenAt: 1,
+    lastSeenAt: 1,
+  });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: mocks.listAllPrRefs, onPrRefsChanged: mocks.onPrRefsChanged },
+    deviceLink: {
+      invoke: vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+        if (channel === 'git-context:pr-refs:list') return [makeRef(String(args[0]))];
+        const req = args[0] as { sessionId: string; queries: Array<{ prNumber: number }> };
+        statusCalls.push({ sessionId: req.sessionId, prs: req.queries.map((q) => q.prNumber) });
+        return req.queries.map((q) => ({ ...makeRef(req.sessionId), ...q, ok: true, status: currentStatus }));
+      }),
+    },
+  } as unknown as typeof window.electronAPI;
+  function SessionStatus({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer } = usePrActions();
+    const status = usePrStatus(sessionId, 'makecindy/cindy#42');
+    useEffect(() => registerPrConsumer(sessionId, 'mac-studio'), [registerPrConsumer, sessionId]);
+    return <span data-testid={`status-${sessionId}`}>{status?.ok ? status.status : 'none'}</span>;
+  }
+  const { unmount } = render(
+    <PrRefsProvider>
+      <SessionStatus sessionId="sess-a" />
+      <SessionStatus sessionId="sess-b" />
+    </PrRefsProvider>,
+  );
+  try {
+    await act(async () => {});
+    expect(screen.getByTestId('status-sess-a').textContent).toBe('open');
+    expect(screen.getByTestId('status-sess-b').textContent).toBe('open');
+    expect(statusCalls).toEqual([{ sessionId: 'sess-a', prs: [42] }]);
+
+    currentStatus = 'merged';
+    clock.advance(PR_STATUS_REFRESH_INTERVAL_MS);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS);
+    });
+    expect(screen.getByTestId('status-sess-a').textContent).toBe('merged');
+    expect(screen.getByTestId('status-sess-b').textContent).toBe('merged');
+    expect(statusCalls).toEqual([
+      { sessionId: 'sess-a', prs: [42] },
+      { sessionId: 'sess-a', prs: [42] },
+    ]);
+  } finally {
+    unmount();
+    focus.mockRestore();
+    clock.restore();
+    vi.useRealTimers();
+  }
+});

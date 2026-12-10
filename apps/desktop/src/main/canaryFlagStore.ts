@@ -22,6 +22,22 @@ export function read(): boolean {
   }
 }
 
+export function readState(): boolean | null {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(getFlagPath(), 'utf-8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? false : null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { canary?: unknown } | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.canary !== 'boolean') return null;
+    return parsed.canary === true;
+  } catch {
+    return null;
+  }
+}
+
 export function write(): void {
   try {
     fs.writeFileSync(getFlagPath(), JSON.stringify({ canary: true }));
@@ -34,6 +50,7 @@ export function clear(): void {
   try {
     fs.unlinkSync(getFlagPath());
   } catch {
+    return;
   }
 }
 

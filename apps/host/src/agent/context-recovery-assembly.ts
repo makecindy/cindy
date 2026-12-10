@@ -35,11 +35,16 @@ import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/ma
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
 import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../../../desktop/src/main/localDb/contextRebuildQueries.ts';
+import { COMPANION_SESSION_IDS_LIMIT } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
+import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { findPendingAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffPendingQueries.ts';
 import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConversion.ts';
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../../desktop/src/shared/modelContextLimit.ts';
 import { MESSAGE_METADATA_REFRESH } from '../events.mjs';
 import { explicitPorts } from './explicit-ports.ts';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
+import { sharedNativeSessionNeedsAccountIndexScrub } from '../../../desktop/src/main/im/shared/channelSessionLanes.ts';
 
 type Log = ContextOverflowRolloverDeps['log'];
 
@@ -105,10 +110,11 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
   });
   return createContextOverflowRollover(explicitPorts<Parameters<typeof createContextOverflowRollover>[0]>({
     hasExternalRecoveryOwner: () => false,
-    listCompanionSessionIds: undefined,
+    listCompanionSessionIds: (sessionId) => listBotRecallSessionIds(sessionId, COMPANION_SESSION_IDS_LIMIT),
     sendToSessionHint: undefined,
     needsNativeSessionHandoff: undefined,
-    getRuntimeSession: undefined,
+    needsSharedAccountIndexRebuild: (id, row) => sharedNativeSessionNeedsAccountIndexScrub(id, row, isSessionSharedTaskActive(id)),
+    getRuntimeSession: sessionId => host.getMaker().getSession(sessionId),
     rehydrateColdPiRuntimeForWindowVerification: host.rehydrateColdPiRuntimeForWindowVerification,
     getSessionRow: readSession,
     classifyCodexHistory: (threadId: string) => classifyCodexHistoryWithPorts({
@@ -148,6 +154,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
       return host.pendingHandoff.set(sessionId, handoff, expectedGeneration);
     },
     readPendingHandoffGeneration: sessionId => host.pendingHandoff.readGeneration(sessionId),
+    hasPendingUnconsumedHandoff: async sessionId => Boolean(await findPendingAgentHandoff(sessionId)),
     onRebuilt: sessionId => {
       contextRecoveryRebuilt(callbacks, sessionId);
       runtime.noteRebuilt(sessionId);
