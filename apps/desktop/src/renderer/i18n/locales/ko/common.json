@@ -10034,12 +10034,14 @@
         "pluginNameLabel": "플러그인",
         "pluginIdLabel": "플러그인 id",
         "hostsLabel": "조직 ID 요청 호스트",
-        "debugTitle": "Cindy ID 자체 테스트 확인",
-        "debugDescription": "설치 후 이 개발용 사본은 현재 개인 ID를 사용하여 아래 호스트용으로 플러그인 전용 ID가 담긴 디버그 토큰을 요청할 수 있습니다. 방금 빌드한 플러그인이 맞는지 확인하세요.",
-        "debugHostsLabel": "Cindy ID 수신 호스트",
+        "debugTitle": "Cindy 디버그 ID 확인",
+        "debugDescription": "설치 후 이 개발용 사본은 아래 도메인으로 요청을 보낼 때 현재 개인 ID로 발급된 디버그 토큰을 함께 보냅니다. 방금 빌드한 플러그인이 맞는지 확인하세요. 확인하지 않아도 설치는 진행되며, 디버그 ID만 사용하지 않습니다.",
+        "debugHostsLabel": "디버그 토큰을 받는 도메인",
         "typedIdLabel": "확인하려면 플러그인 id <strong>{{id}}</strong> 입력",
         "confirm": "설치 및 테스트 허용",
-        "cancel": "취소"
+        "cancel": "취소",
+        "debugConfirm": "설치하고 디버그 ID 사용",
+        "debugCancel": "설치만 하기"
       },
       "installConsent": {
         "purposeTitle": "설치 후 할 수 있는 일",

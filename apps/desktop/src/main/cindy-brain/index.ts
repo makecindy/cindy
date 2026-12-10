@@ -725,6 +725,7 @@ import {
 import { GhostFormSlot } from './formSlot.js';
 import { getGhostFormDialogBridge, initGhostFormDialogBridge } from './ghostFormDialogBridge.js';
 import {
+  confirmForgeOidcInstall,
   createForgeOidcInstallMainWindowSender,
   forgeOidcInstallConfirmFacts,
   forgeInstallOriginForMembership,
@@ -8714,16 +8715,18 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     inspected.packageSha256,
   );
   const confirmFacts = forgeOidcInstallConfirmFacts(inspected.manifest, forgeNamespace === null ? 'personal' : membershipKind, forgeNamespace === LOCAL_PLUGIN_NAMESPACE ? 'local' : 'other');
-  if (confirmFacts) {
-    let confirmed = false;
-    try {
-      confirmed = await ensureForgeOidcInstallConfirmBridge().request(confirmFacts);
-    } catch {
-      throwIpcError('PRECONDITION_FAILED', '当前无法显示 Cindy 身份使用确认，请稍后重试');
-    }
-    if (!confirmed) {
-      throwIpcError('MUTATION_CANCELLED', '用户取消了 Cindy 身份插件安装');
-    }
+  const oidcConfirm = await confirmForgeOidcInstall(
+    confirmFacts,
+    (facts) => ensureForgeOidcInstallConfirmBridge().request(facts),
+  );
+  if (oidcConfirm === 'unavailable') {
+    throwIpcError('PRECONDITION_FAILED', '当前无法显示企业身份使用确认，请稍后重试');
+  }
+  if (oidcConfirm === 'cancelled') {
+    throwIpcError('MUTATION_CANCELLED', '用户取消了企业身份插件安装');
+  }
+  if (oidcConfirm === 'debug-declined') {
+    log.info('forge debug identity not confirmed; installing without it', { ghostId: inspected.manifest.id });
   }
   if (expected.isCurrent?.() === false) {
     throwIpcError(
@@ -8749,7 +8752,7 @@ export async function installOrUpdateLocalGhostPackageFromForge(
           (installed && existingForForge && installedGhostStoragePart(installed) !== installedGhostStoragePart(existingForForge))) {
         throwIpcError('PRECONDITION_FAILED', '目标插件在确认后已变化，请重新选择');
       }
-      const debugConfirmed = confirmFacts?.purpose === 'debug';
+      const debugConfirmed = oidcConfirm === 'debug-confirmed';
       if (!installed) {
         const ghost = await installAndDock(manager, cindyFilePath, {
           ghostId: inspected.manifest.id,

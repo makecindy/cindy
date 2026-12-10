@@ -10034,12 +10034,14 @@
         "pluginNameLabel": "插件",
         "pluginIdLabel": "插件 id",
         "hostsLabel": "企业身份请求域名",
-        "debugTitle": "确认 Cindy 身份自测",
-        "debugDescription": "安装后，这个开发副本可以使用你当前的个人身份，向下列域名请求调试用的插件专属 ID 令牌。请确认这是你刚刚构建的插件。",
-        "debugHostsLabel": "Cindy 身份接收域名",
+        "debugTitle": "确认使用 Cindy 调试身份",
+        "debugDescription": "安装后，这个开发副本向下列域名发送请求时，会附带用你当前个人身份签发的调试令牌。请确认这是你刚刚构建的插件；不确认也会照常安装，只是不使用调试身份。",
+        "debugHostsLabel": "接收调试令牌的域名",
         "typedIdLabel": "输入插件 id <strong>{{id}}</strong> 以确认",
         "confirm": "安装并允许自测",
-        "cancel": "取消"
+        "cancel": "取消",
+        "debugConfirm": "安装并使用调试身份",
+        "debugCancel": "仅安装"
       },
       "installConsent": {
         "purposeTitle": "安装后能做什么",

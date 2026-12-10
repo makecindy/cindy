@@ -77,8 +77,12 @@ export function ForgeOidcInstallConfirmHost() {
                 />
               ),
             },
-            confirmText: t('settings.ghosts.forgeOidcInstallConfirm.confirm'),
-            cancelText: t('settings.ghosts.forgeOidcInstallConfirm.cancel'),
+            confirmText: t(debug
+              ? 'settings.ghosts.forgeOidcInstallConfirm.debugConfirm'
+              : 'settings.ghosts.forgeOidcInstallConfirm.confirm'),
+            cancelText: t(debug
+              ? 'settings.ghosts.forgeOidcInstallConfirm.debugCancel'
+              : 'settings.ghosts.forgeOidcInstallConfirm.cancel'),
           });
         } finally {
           try {

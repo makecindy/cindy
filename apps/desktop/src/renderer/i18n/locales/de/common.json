@@ -10096,12 +10096,14 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "Plugin-ID",
         "hostsLabel": "Hosts für Anfragen zur Organisationsidentität",
-        "debugTitle": "Test der Cindy-Identität bestätigen",
-        "debugDescription": "Nach der Installation kann diese Entwicklungskopie deine aktuelle persönliche Identität nutzen, um Debug-Token mit einer pluginspezifischen ID für die unten aufgeführten Hosts anzufordern. Bestätige, dass dies das Plugin ist, das du gerade erstellt hast.",
-        "debugHostsLabel": "Hosts, die die Cindy-Identität empfangen",
+        "debugTitle": "Cindy-Debug-Identität bestätigen",
+        "debugDescription": "Nach der Installation hängt diese Entwicklungskopie an Anfragen an die unten aufgeführten Domains ein Debug-Token an, das mit deiner aktuellen persönlichen Identität ausgestellt wird. Bestätige, dass dies das Plugin ist, das du gerade erstellt hast. Ohne Bestätigung wird das Plugin trotzdem installiert, nur ohne Debug-Identität.",
+        "debugHostsLabel": "Domains, die das Debug-Token erhalten",
         "typedIdLabel": "Zur Bestätigung die Plugin-ID <strong>{{id}}</strong> eingeben",
         "confirm": "Installieren und Tests erlauben",
-        "cancel": "Abbrechen"
+        "cancel": "Abbrechen",
+        "debugConfirm": "Installieren und Debug-Identität verwenden",
+        "debugCancel": "Nur installieren"
       },
       "installConsent": {
         "purposeTitle": "Was dieses Plugin kann",

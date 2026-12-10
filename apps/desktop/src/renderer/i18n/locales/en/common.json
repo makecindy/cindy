@@ -10095,12 +10095,14 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "Plugin id",
         "hostsLabel": "Organization identity request hosts",
-        "debugTitle": "Confirm Cindy identity testing",
-        "debugDescription": "After installation, this development copy can use your current personal identity to request debug tokens carrying a plugin-specific ID for the hosts below. Confirm that this is the plugin you just built.",
-        "debugHostsLabel": "Cindy identity receiving hosts",
+        "debugTitle": "Confirm Cindy debug identity",
+        "debugDescription": "After installation, this development copy will attach a debug token issued under your current personal identity when it sends requests to the domains below. Confirm that this is the plugin you just built. If you skip this, the plugin still installs, just without a debug identity.",
+        "debugHostsLabel": "Domains that receive the debug token",
         "typedIdLabel": "Enter the plugin id <strong>{{id}}</strong> to confirm",
         "confirm": "Install and allow testing",
-        "cancel": "Cancel"
+        "cancel": "Cancel",
+        "debugConfirm": "Install and use debug identity",
+        "debugCancel": "Install only"
       },
       "installConsent": {
         "purposeTitle": "What this plugin does",

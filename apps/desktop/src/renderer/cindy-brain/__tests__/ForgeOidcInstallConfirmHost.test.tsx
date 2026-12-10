@@ -90,6 +90,21 @@ describe('ForgeOidcInstallConfirmHost', () => {
     expect(screen.getByText('files.acme.test')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
     expect(resolveConfirm).toHaveBeenCalledWith('request-1', true);
+    expect(mocks.confirm.mock.calls[0][0]).toMatchObject({
+      confirmText: 'settings.ghosts.forgeOidcInstallConfirm.confirm',
+      cancelText: 'settings.ghosts.forgeOidcInstallConfirm.cancel',
+    });
+  });
+
+  it.each([
+    ['zh-CN', zhCNCommon, '仅安装', /照常安装/],
+    ['zh-TW', zhTWCommon, '僅安裝', /照常安裝/],
+    ['en', enCommon, 'Install only', /still installs/],
+  ])('%s debug copy says skipping still installs and the domains receive the token', (_locale, common, cancel, installsAnyway) => {
+    const copy = common.settings.ghosts.forgeOidcInstallConfirm;
+    expect(copy.debugCancel).toBe(cancel);
+    expect(copy.debugDescription).toMatch(installsAnyway);
+    expect(copy.debugDescription).not.toMatch(/向下列域名请求|向下列網域請求|to request debug tokens/);
   });
 
   it('uses the debug copy for a local development copy and still requires the typed id', async () => {
@@ -109,10 +124,14 @@ describe('ForgeOidcInstallConfirmHost', () => {
       title: string;
       description: string;
       content: ReactNode;
+      confirmText: string;
+      cancelText: string;
       requireTypedConfirmation: { expected: string };
     };
     expect(options.title).toBe('settings.ghosts.forgeOidcInstallConfirm.debugTitle');
     expect(options.description).toBe('settings.ghosts.forgeOidcInstallConfirm.debugDescription');
+    expect(options.confirmText).toBe('settings.ghosts.forgeOidcInstallConfirm.debugConfirm');
+    expect(options.cancelText).toBe('settings.ghosts.forgeOidcInstallConfirm.debugCancel');
     expect(options.requireTypedConfirmation.expected).toBe('acme-tool');
     render(<>{options.content}</>);
     expect(screen.getByText('settings.ghosts.forgeOidcInstallConfirm.debugHostsLabel')).toBeTruthy();

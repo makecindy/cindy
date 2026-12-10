@@ -10196,12 +10196,14 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "ID du plugin",
         "hostsLabel": "Hôtes de requête d'identité de l'organisation",
-        "debugTitle": "Confirmer le test de l'identité Cindy",
-        "debugDescription": "Après l'installation, cette copie de développement pourra utiliser votre identité personnelle actuelle pour demander des jetons de débogage contenant un identifiant propre au plugin pour les hôtes ci-dessous. Confirmez qu'il s'agit bien du plugin que vous venez de créer.",
-        "debugHostsLabel": "Hôtes recevant l'identité Cindy",
+        "debugTitle": "Confirmer l'identité de débogage Cindy",
+        "debugDescription": "Après l'installation, cette copie de développement joindra un jeton de débogage émis avec votre identité personnelle actuelle aux requêtes qu'elle envoie aux domaines ci-dessous. Confirmez qu'il s'agit bien du plugin que vous venez de créer. Sans confirmation, le plugin est tout de même installé, mais sans identité de débogage.",
+        "debugHostsLabel": "Domaines qui reçoivent le jeton de débogage",
         "typedIdLabel": "Saisissez l'ID du plugin <strong>{{id}}</strong> pour confirmer",
         "confirm": "Installer et autoriser le test",
-        "cancel": "Annuler"
+        "cancel": "Annuler",
+        "debugConfirm": "Installer et utiliser l'identité de débogage",
+        "debugCancel": "Installer uniquement"
       },
       "installConsent": {
         "purposeTitle": "Ce que fait cette extension",

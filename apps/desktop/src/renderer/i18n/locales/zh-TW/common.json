@@ -10034,12 +10034,14 @@
         "pluginNameLabel": "插件",
         "pluginIdLabel": "插件 id",
         "hostsLabel": "企業身分請求網域",
-        "debugTitle": "確認 Cindy 身份自測",
-        "debugDescription": "安裝後，這個開發副本可以使用你目前的個人身份，向下列網域請求除錯用的插件專屬 ID 權杖。請確認這是你剛剛建置的插件。",
-        "debugHostsLabel": "Cindy 身份接收網域",
+        "debugTitle": "確認使用 Cindy 除錯身分",
+        "debugDescription": "安裝後，這個開發副本向下列網域傳送請求時，會附上以你目前個人身分簽發的除錯權杖。請確認這是你剛剛建置的插件；不確認也會照常安裝，只是不使用除錯身分。",
+        "debugHostsLabel": "接收除錯權杖的網域",
         "typedIdLabel": "輸入插件 id <strong>{{id}}</strong> 以確認",
         "confirm": "安裝並允許自測",
-        "cancel": "取消"
+        "cancel": "取消",
+        "debugConfirm": "安裝並使用除錯身分",
+        "debugCancel": "僅安裝"
       },
       "installConsent": {
         "purposeTitle": "安裝後能做什麼",

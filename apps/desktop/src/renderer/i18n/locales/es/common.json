@@ -10196,12 +10196,14 @@
         "pluginNameLabel": "Complemento",
         "pluginIdLabel": "Identificador del complemento",
         "hostsLabel": "Hosts de solicitudes de identidad de la organización",
-        "debugTitle": "Confirmar pruebas de identidad de Cindy",
-        "debugDescription": "Después de la instalación, esta copia de desarrollo puede usar tu identidad personal actual para solicitar tokens de depuración con un identificador específico del complemento para los hosts que aparecen abajo. Confirma que este es el complemento que acabas de compilar.",
-        "debugHostsLabel": "Hosts que reciben la identidad de Cindy",
+        "debugTitle": "Confirmar identidad de depuración de Cindy",
+        "debugDescription": "Después de la instalación, esta copia de desarrollo adjuntará un token de depuración emitido con tu identidad personal actual cuando envíe solicitudes a los dominios que aparecen abajo. Confirma que este es el complemento que acabas de compilar. Si no lo confirmas, se instalará igualmente, pero sin identidad de depuración.",
+        "debugHostsLabel": "Dominios que reciben el token de depuración",
         "typedIdLabel": "Ingresa el identificador del complemento <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar y permitir pruebas",
-        "cancel": "Cancelar"
+        "cancel": "Cancelar",
+        "debugConfirm": "Instalar y usar identidad de depuración",
+        "debugCancel": "Solo instalar"
       },
       "installConsent": {
         "purposeTitle": "Qué puede hacer este complemento",

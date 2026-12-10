@@ -40,6 +40,30 @@ export function forgeOidcInstallConfirmFacts(
   return { ghostId: manifest.id, ghostName: manifest.name, hosts };
 }
 
+export type ForgeOidcInstallConfirmOutcome =
+  | 'not-needed'
+  | 'confirmed'
+  | 'cancelled'
+  | 'unavailable'
+  | 'debug-confirmed'
+  | 'debug-declined';
+
+export async function confirmForgeOidcInstall(
+  facts: ForgeOidcInstallConfirmFacts | null,
+  request: (facts: ForgeOidcInstallConfirmFacts) => Promise<boolean>,
+): Promise<ForgeOidcInstallConfirmOutcome> {
+  if (!facts) return 'not-needed';
+  const debug = facts.purpose === 'debug';
+  let confirmed: boolean;
+  try {
+    confirmed = await request(facts);
+  } catch {
+    return debug ? 'debug-declined' : 'unavailable';
+  }
+  if (debug) return confirmed === true ? 'debug-confirmed' : 'debug-declined';
+  return confirmed === true ? 'confirmed' : 'cancelled';
+}
+
 export interface ForgeOidcInstallConfirmBridgeDeps {
   sendToWindow(payload: ForgeOidcInstallConfirmPush): boolean;
   timeoutMs?: number;

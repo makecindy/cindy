@@ -10034,12 +10034,14 @@
         "pluginNameLabel": "プラグイン",
         "pluginIdLabel": "プラグイン id",
         "hostsLabel": "組織 ID のリクエスト先ホスト",
-        "debugTitle": "Cindy ID のセルフテストを確認",
-        "debugDescription": "インストール後、この開発用コピーは現在の個人 ID を使用して、以下のホスト向けにプラグイン専用 ID を含むデバッグ用トークンをリクエストできます。今ビルドしたプラグインであることを確認してください。",
-        "debugHostsLabel": "Cindy ID の受信ホスト",
+        "debugTitle": "Cindy のデバッグ ID を確認",
+        "debugDescription": "インストール後、この開発用コピーは以下のドメインにリクエストを送るとき、現在の個人 ID で発行されたデバッグ用トークンを添付します。今ビルドしたプラグインであることを確認してください。確認しなくてもインストールは行われますが、デバッグ ID は使用されません。",
+        "debugHostsLabel": "デバッグ用トークンを受け取るドメイン",
         "typedIdLabel": "確認するにはプラグイン id <strong>{{id}}</strong> を入力",
         "confirm": "インストールしてテストを許可",
-        "cancel": "キャンセル"
+        "cancel": "キャンセル",
+        "debugConfirm": "インストールしてデバッグ ID を使用",
+        "debugCancel": "インストールのみ"
       },
       "installConsent": {
         "purposeTitle": "インストールするとできること",

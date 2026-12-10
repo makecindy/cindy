@@ -24,7 +24,7 @@ import type { GhostInstallConsentPrompt } from '../ghostInstallConsent.js';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
-import { forgeOidcInstallConfirmFacts } from '../forgeOidcInstallConfirmBridge.js';
+import { confirmForgeOidcInstall, forgeOidcInstallConfirmFacts } from '../forgeOidcInstallConfirmBridge.js';
 
 const installAndDock = createDesktopGhostPackageInstaller({
   reject: rejection => { throw new Error(rejection.reason); },
@@ -116,7 +116,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
     forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true, isValidNewGhostId: () => true,
     readLocalGhostUpdateSource: () => ({ sourceChanged: true, authorizationOverrides: {} }),
     ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget,
-    forgeOidcInstallConfirmFacts: () => null, beginGhostMutation: () => () => {},
+    forgeOidcInstallConfirmFacts: () => null, confirmForgeOidcInstall, beginGhostMutation: () => () => {},
     withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(), installAndDock: install,
     updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {},
     syncForgeDebugIdentityConfirmation: syncConfirmation,
@@ -560,7 +560,8 @@ it('keeps an already installed plugin enabled when its page is absent at startup
 
 it.each([
   ['a personal identity confirms the typed plugin id', 'personal', true, true],
-  ['a personal identity cancels the typed plugin id', 'personal', false, null],
+  ['a personal identity cancels the typed plugin id and still installs', 'personal', false, false],
+  ['a personal identity whose confirmation cannot be shown still installs', 'personal', 'unavailable', false],
   ['an enterprise identity installs a local copy without the debug confirmation', 'org', true, false],
 ] as const)('Forge debug identity confirmation: %s', async (_name, membershipKind, typed, recorded) => {
   const manifest: InstalledGhost['manifest'] = { schemaVersion: 3, minCindyVersion: '0.0.0', id: 'helper', name: 'Helper',
@@ -568,7 +569,10 @@ it.each([
       label: 'Cindy identity', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } };
   const local: InstalledGhost = { manifest, namespace: 'local', instanceKey: '_ns__local__helper', dir: '/plugins/_ns/local/helper',
     enabled: true, approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' } };
-  const request = vi.fn(async () => typed);
+  const request = vi.fn(async () => {
+    if (typed === 'unavailable') throw new Error('no window');
+    return typed;
+  });
   const syncConfirmation = vi.fn();
   const install = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async () => local);
   const entry = forgeCallbacks({
@@ -579,20 +583,15 @@ it.each([
     forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true, isValidNewGhostId: () => true,
     readLocalGhostUpdateSource: () => ({ sourceChanged: false, authorizationOverrides: {} }),
     ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget, forgeOidcInstallConfirmFacts,
-    ensureForgeOidcInstallConfirmBridge: () => ({ request }),
+    confirmForgeOidcInstall, ensureForgeOidcInstallConfirmBridge: () => ({ request }),
     beginGhostMutation: () => () => {}, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
     installAndDock: install, markGhostRecommendationInstalled() {}, syncForgeDebugIdentityConfirmation: syncConfirmation,
-    throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
+    throwIpcError: (code: string) => { throw new Error(code); }, log: { info() {}, warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
   const pending = entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: 'a'.repeat(64), mutationOwner: {},
     consentPrompt: async () => true, namespace: 'local', installCopy: true });
-  if (recorded === null) {
-    await expect(pending).rejects.toThrow('MUTATION_CANCELLED');
-    expect(install).not.toHaveBeenCalled();
-    expect(syncConfirmation).not.toHaveBeenCalled();
-    return;
-  }
   await expect(pending).resolves.toMatchObject({ action: 'installed' });
+  expect(install).toHaveBeenCalledTimes(1);
   expect(request).toHaveBeenCalledTimes(membershipKind === 'personal' ? 1 : 0);
   if (membershipKind === 'personal') expect(request.mock.calls[0]?.[0]).toMatchObject({ purpose: 'debug', hosts: ['api.example.com'] });
   expect(syncConfirmation).toHaveBeenCalledWith(local, 'local', recorded);
@@ -610,7 +609,7 @@ it.each([false, true])('Forge same local instance with another copy: sourceChang
     getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'org', orgSlug: 'acme' } }),
     forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true,
     readLocalGhostUpdateSource: () => ({ sourceChanged, authorizationOverrides: {} }),
-    ghostInstallApprovalToken, obtainGhostInstallConsent, forgeOidcInstallConfirmFacts: () => null,
+    ghostInstallApprovalToken, obtainGhostInstallConsent, forgeOidcInstallConfirmFacts: () => null, confirmForgeOidcInstall,
     beginGhostMutation: () => () => {}, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
     updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {},
     syncForgeDebugIdentityConfirmation() {},

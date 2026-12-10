@@ -10196,12 +10196,14 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "Identificador do plugin",
         "hostsLabel": "Anfitriões de pedidos de identidade da organização",
-        "debugTitle": "Confirmar teste de identidade Cindy",
-        "debugDescription": "Após a instalação, esta cópia de desenvolvimento pode utilizar a sua identidade pessoal atual para solicitar tokens de depuração com um identificador específico do plugin para os anfitriões abaixo. Confirme que este é o plugin que acabou de criar.",
-        "debugHostsLabel": "Anfitriões que recebem a identidade Cindy",
+        "debugTitle": "Confirmar identidade de depuração Cindy",
+        "debugDescription": "Após a instalação, esta cópia de desenvolvimento anexará um token de depuração emitido com a sua identidade pessoal atual aos pedidos que enviar para os domínios abaixo. Confirme que este é o plugin que acabou de criar. Se não confirmar, o plugin é instalado na mesma, mas sem identidade de depuração.",
+        "debugHostsLabel": "Domínios que recebem o token de depuração",
         "typedIdLabel": "Introduza o identificador do plugin <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar e permitir testes",
-        "cancel": "Cancelar"
+        "cancel": "Cancelar",
+        "debugConfirm": "Instalar e utilizar identidade de depuração",
+        "debugCancel": "Apenas instalar"
       },
       "installConsent": {
         "purposeTitle": "O que este plug-in faz",
