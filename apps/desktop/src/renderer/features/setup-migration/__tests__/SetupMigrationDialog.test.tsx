@@ -13,7 +13,7 @@ import type {
   SetupMigrationReloadResume,
   SetupMigrationProgress,
 } from '../../../../shared/setupMigration';
-import { buildReviewGroups, SetupMigrationDialog } from '../SetupMigrationDialog';
+import { buildReviewGroups, defaultSelection, SetupMigrationDialog } from '../SetupMigrationDialog';
 import { SetupMigrationHost } from '../SetupMigrationHost';
 import { SetupMigrationSection } from '@/components/settings/SetupMigrationSection';
 import {
@@ -220,6 +220,49 @@ describe('SetupMigrationDialog', () => {
 
     await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(1));
     expect(setupMigration.apply.mock.calls[0]?.[0]).toMatchObject({ approvedPluginKeys: ['plugin:_root:gmail'] });
+    expect(setupMigration.apply.mock.calls[0]?.[0]?.keys).not.toContain('plugin:_root:weather');
+  });
+
+  it('leaves a Cindy identity plugin the user turned off here unchecked instead of turning it back on', async () => {
+    const { setupMigration } = installApi();
+    const reenablePlan: SetupMigrationPlan = {
+      ...plan,
+      plugins: [
+        plan.plugins[0]!,
+        {
+          ...plan.plugins[0]!,
+          key: 'plugin:_root:weather',
+          ghostId: 'weather',
+          name: 'Weather',
+          pluginId: 'plg_weather',
+          consent: null,
+          reenablesIdentity: true,
+        },
+        {
+          ...plan.plugins[0]!,
+          key: 'plugin:_root:notes',
+          ghostId: 'notes',
+          name: 'Notes',
+          pluginId: 'plg_notes',
+          consent: null,
+        },
+      ],
+    };
+    expect(defaultSelection(reenablePlan)).not.toContain('plugin:_root:weather');
+    expect(defaultSelection(reenablePlan)).toContain('plugin:_root:notes');
+    setupMigration.preview.mockResolvedValue(reenablePlan);
+    render(<SetupMigrationDialog />);
+    await openAndChooseSource();
+
+    await screen.findByText('Weather');
+    expect((screen.getByRole('checkbox', { name: 'Weather' }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: 'Notes' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.review.start' }));
+    await screen.findByText('setupMigration.permissions.description');
+    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.permissions.confirm' }));
+
+    await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(1));
+    expect(setupMigration.apply.mock.calls[0]?.[0]?.keys).toContain('plugin:_root:notes');
     expect(setupMigration.apply.mock.calls[0]?.[0]?.keys).not.toContain('plugin:_root:weather');
   });
 

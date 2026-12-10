@@ -608,8 +608,8 @@ function SetupMigrationDialogBody({
       const nextPlan: SetupMigrationPlan = next.rendererPrefs
         ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
         : next;
-      const readyKeys = new Set(defaultSelection(nextPlan));
-      const retryKeys = new Set([...failedKeys].filter((key) => readyKeys.has(key)));
+      const readyNow = new Set(readyKeys(nextPlan));
+      const retryKeys = new Set([...failedKeys].filter((key) => readyNow.has(key)));
       const retryingSecrets = retryKeys.has(SETUP_MIGRATION_SECRETS_KEY);
       if (retryingSecrets && filterEffectiveSecrets(nextPlan, retryKeys).length === 0) {
         retryKeys.delete(SETUP_MIGRATION_SECRETS_KEY);
@@ -1193,7 +1193,7 @@ function SetupMigrationDialogBody({
   );
 }
 
-export function defaultSelection(plan: SetupMigrationPlan): string[] {
+function readyKeys(plan: SetupMigrationPlan): string[] {
   return [
     ...plan.plugins,
     ...plan.skills,
@@ -1208,6 +1208,11 @@ export function defaultSelection(plan: SetupMigrationPlan): string[] {
   ]
     .filter((item) => item.state === 'ready')
     .map((item) => item.key);
+}
+
+export function defaultSelection(plan: SetupMigrationPlan): string[] {
+  const optIn = new Set(plan.plugins.filter((item) => item.reenablesIdentity === true).map((item) => item.key));
+  return readyKeys(plan).filter((key) => !optIn.has(key));
 }
 
 function secretName(item: SetupMigrationSecretRef): string {

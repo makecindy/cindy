@@ -122,6 +122,7 @@ export interface SetupMigrationPluginItem extends ItemBase {
   marketName: string | null;
   enabledOnSource: boolean;
   consent: GhostInstallConsentFacts | null;
+  reenablesIdentity?: true;
 }
 
 export interface SetupMigrationSkillItem extends ItemBase {

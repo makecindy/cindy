@@ -43,6 +43,25 @@ describe('buildSetupPlan', () => {
     expect(plan.plugins[0]).toMatchObject({ state: 'ready', consent: null, enabledOnSource: false });
   });
 
+  it('marks turning a Cindy identity plugin back on so it is not selected by default', () => {
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: snapshot({ plugins: [plugin({ ghostId: 'x', enabled: true }), plugin({ ghostId: 'y', enabled: true }),
+          plugin({ ghostId: 'z', enabled: false })] }),
+        ghosts: [
+          { ghostId: 'x', namespace: null, instanceKey: '_root__x', enabled: false, builtin: false, declaresIdentity: true },
+          { ghostId: 'y', namespace: null, instanceKey: '_root__y', enabled: false, builtin: false, declaresIdentity: false },
+          { ghostId: 'z', namespace: null, instanceKey: '_root__z', enabled: true, builtin: false, declaresIdentity: true },
+        ],
+      }),
+    );
+    expect(plan.plugins[0]).toMatchObject({ state: 'ready', enabledOnSource: true, reenablesIdentity: true });
+    expect(plan.plugins[1]).toMatchObject({ state: 'ready', enabledOnSource: true });
+    expect(plan.plugins[1]).not.toHaveProperty('reenablesIdentity');
+    expect(plan.plugins[2]).toMatchObject({ state: 'ready', enabledOnSource: false });
+    expect(plan.plugins[2]).not.toHaveProperty('reenablesIdentity');
+  });
+
   it('keeps root and organization installs with the same id apart', () => {
     const plan = buildSetupPlan(
       planInputs({

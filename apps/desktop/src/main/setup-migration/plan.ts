@@ -37,6 +37,7 @@ export interface TargetGhostFact {
   instanceKey: string;
   enabled: boolean;
   builtin: boolean;
+  declaresIdentity?: boolean;
 }
 
 export interface TargetCatalogFact {
@@ -114,7 +115,12 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
       consent: null,
     };
     if (local) {
-      plugins.push({ ...base, state: local.enabled === plugin.enabled ? 'present' : 'ready' });
+      const reenablesIdentity = !local.enabled && plugin.enabled && local.declaresIdentity === true;
+      plugins.push({
+        ...base,
+        state: local.enabled === plugin.enabled ? 'present' : 'ready',
+        ...(reenablesIdentity ? { reenablesIdentity: true as const } : {}),
+      });
       continue;
     }
     if (plugin.source === 'builtin') continue;

@@ -205,6 +205,13 @@ function ghostFact(ghost: InstalledGhost): TargetGhostFact {
   };
 }
 
+function targetGhostFact(ghost: InstalledGhost): TargetGhostFact {
+  return {
+    ...ghostFact(ghost),
+    declaresIdentity: (ghost.manifest.network?.secrets ?? []).some((secret) => secret.source === 'oidc-token'),
+  };
+}
+
 function findGhost(ghostId: string, namespace: string | null): InstalledGhost | null {
   const sameId = listGhosts().filter((ghost) => ghost.manifest.id === ghostId);
   return (
@@ -557,7 +564,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       if (reply.ok) return reply.result;
       throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
     },
-    targetGhosts: () => listGhosts().map(ghostFact),
+    targetGhosts: () => listGhosts().map(targetGhostFact),
     catalog: async (plugins: SetupSnapshotPlugin[]) => {
       const out = new Map<string, TargetCatalogFact>();
       const ids = [...new Set(plugins.map(plugin => plugin.ghostId))];
