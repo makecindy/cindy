@@ -84,6 +84,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 const {
   acquirePluginEngineAccount,
   canSwitchHostedPluginEngineAccount,
+  checkBoundPluginAccountForNetworkRecovery,
   checkLocalPluginEngineCandidateAvailable,
   listPluginEnginePoolSources,
   probeLocalPluginEngineCandidateAvailable,
@@ -139,6 +140,86 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it.each(['fast', 'slow', 'offline', 'signed-out', 'mismatch'] as const)(
+    'rechecks the bound account before recovering a native session: %s', async result => {
+      const sessionId = 'recover-acp';
+      const nativeId = 'native-a';
+      const keys = [`task:${sessionId}`, `native:${nativeId}`];
+      const row = { providerId: PROVIDER, sdkSessionId: nativeId };
+      await writePluginEngineBindings(ENGINE, [...keys, 'task:recover-peer'], A, PROVIDER);
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.map(account => account.id === A
+          ? { ...account, reloginIdentity: 'a@example.com' } : account),
+      }));
+      const start = vi.fn(async (_options: StartSessionOptions) => ({ id: nativeId, close: async () => {} } as AgentSessionHandle));
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      const options = { providerId: PROVIDER, sessionId, resumeSessionId: nativeId, workingDir: '/w' } as StartSessionOptions;
+      const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        h.status.set(A, { state: 'signed-out' });
+        await expect(agent.startSession(options)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+        vi.advanceTimersByTime(45_000);
+        const connectedAt = Date.now();
+        const check = (id: string) => checkBoundPluginAccountForNetworkRecovery(id, row, connectedAt);
+        probe.mockClear();
+        h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+        await expect(agent.startSession(options)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+        expect(probe).not.toHaveBeenCalled();
+        const pending = Promise.withResolvers<Awaited<ReturnType<typeof probe>>>();
+        const entered = Promise.withResolvers<void>();
+        probe.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
+        const checks = Promise.all([check(sessionId), check('recover-peer')]);
+        await entered.promise;
+        if (result === 'slow') {
+          await vi.advanceTimersByTimeAsync(2_001);
+          expect(start).not.toHaveBeenCalled();
+        }
+        if (result === 'offline') pending.reject(new Error('ETIMEDOUT'));
+        else if (result === 'signed-out') pending.resolve({ state: 'signed-out' });
+        else pending.resolve({ state: 'signed-in', identity: { email: result === 'mismatch' ? 'b@example.com' : 'a@example.com' } });
+        expect(await checks).toEqual([result !== 'offline', result !== 'offline']);
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(path.basename(probe.mock.calls[0]![1]!)).toBe(A);
+        if (result === 'signed-out' || result === 'mismatch') {
+          await expect(agent.startSession(options)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+        } else if (result !== 'offline') {
+          await (await agent.startSession(options)).close();
+          expect(start).toHaveBeenCalledOnce();
+          expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(A);
+        }
+        expect(readPluginEngineBinding(ENGINE, keys[0]!)?.accountId).toBe(A);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('rechecks an account when a pre-reconnect probe returns signed out', async () => {
+    const sessionId = 'late-offline-probe';
+    const keys = [`task:${sessionId}`];
+    await writePluginEngineBindings(ENGINE, keys, A, PROVIDER);
+    const old = Promise.withResolvers<Awaited<ReturnType<typeof pluginHarnesses.readPluginHarnessAccountStatus>>>();
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    probe.mockClear().mockReturnValueOnce(old.promise);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const offline = expect(acquirePluginEngineAccount(PROVIDER, undefined, keys)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      expect(probe).toHaveBeenCalledOnce();
+      vi.setSystemTime(Date.now() + 61_000);
+      const afterReconnect = checkBoundPluginAccountForNetworkRecovery(sessionId, { providerId: PROVIDER }, Date.now());
+      old.resolve({ state: 'signed-out' });
+      await offline;
+      expect(await afterReconnect).toBe(true);
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, keys);
+      expect(lease?.accountId).toBe(A);
+      lease?.release();
+      expect(probe.mock.calls.map(([, dir]) => path.basename(dir!))).toEqual([A, A]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retains only the last identified plan across failed settings reads', async () => {
     const a = { state: 'signed-in' as const, identity: { email: 'a@example.com' }, plan: 'Basic' };
     const b = { state: 'signed-in' as const, identity: { email: 'b@example.com' }, plan: 'Pro' };

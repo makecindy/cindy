@@ -23,6 +23,7 @@ import {
   readPublishedPluginHarness,
   type PluginHarness,
 } from '../cindy-brain/pluginHarnesses.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { AccountServiceUnreachableError } from '../subscription-accounts/accountServiceError.js';
@@ -861,6 +862,36 @@ function accountBlocked(state: AccountViewState, engineKey: string, account: Plu
   if (snapshot && !snapshot.failed
     && (!signedInFor(snapshot, account) || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
   return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
+}
+
+export async function checkBoundPluginAccountForNetworkRecovery(
+  sessionId: string,
+  row: { providerId: string | null; sdkSessionId?: string | null },
+  connectivityCheckedAt: number,
+): Promise<boolean> {
+  const ref = parsePluginEngineProviderId(row.providerId);
+  if (!ref || ref.hostProviderId || !pluginEngineHasAccountPool(ref.engineKey)) return true;
+  const state = currentRuntime();
+  assertOwner(state);
+  const task = readPluginEngineBinding(ref.engineKey, `task:${sessionId}`);
+  const native = row.sdkSessionId ? readPluginEngineBinding(ref.engineKey, `native:${row.sdkSessionId}`) : undefined;
+  const binding = task ?? native;
+  if (!binding || (native && native.accountId !== binding.accountId)) return true;
+  const routed = await readModelGroupRoutedAccount(sessionId, ref.providerId);
+  assertOwner(state);
+  if (routed && routed !== binding.accountId) return true;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const account = pool.accounts.find(entry => entry.id === binding.accountId);
+  if (!account || account.paused || hasActiveLogin(state, ref.engineKey, account.id)
+    || ((binding.via ?? pluginEngineProviderId(ref.engineKey)) !== ref.providerId
+      && accountSuffix(pool, account.id) !== ref.suffix)) return true;
+  const key = accountKey(ref.engineKey, account.id);
+  const prior = await (state.statusFlights.get(key) ?? state.status.get(key));
+  assertOwner(state);
+  if (prior && prior.requestedAt >= connectivityCheckedAt && isStatusFresh(prior, Date.now())) return !prior.failed;
+  const snapshot = await readStatus(state, ref, account.id, 'retry');
+  assertOwner(state);
+  return !snapshot.failed;
 }
 
 export async function refreshPluginEngineAccountForSend(engineKey: string, accountId: string): Promise<void> {

@@ -233,6 +233,7 @@ export interface NetworkRecoveryAutoResumeDeps {
     sessionId: string,
     token: number,
     info: AutoResumeInfo,
+    connectivityCheckedAt: number,
   ): Promise<NetworkRecoveryContinueOutcome>;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -653,13 +654,14 @@ export class NetworkRecoveryAutoResume {
         }
       }
 
+      const connectivityCheckedAt = this.deps.now();
       readyToWake.forEach((entry, index) => {
         const { sessionId, wait } = entry;
         if (this.waits.get(sessionId) !== wait || wait.wakingTimer !== null || wait.firing || this.isWaitHeld(sessionId, wait)) return;
         const staggerMs = Math.min(index * NETWORK_RECOVERY_STAGGER_STEP_MS, NETWORK_RECOVERY_STAGGER_MAX_MS);
         wait.wakingTimer = this.deps.setTimer(() => {
           wait.wakingTimer = null;
-          void this.fire(sessionId, wait.token, entry.countAsOnlineAttempt);
+          void this.fire(sessionId, wait.token, entry.countAsOnlineAttempt, connectivityCheckedAt);
         }, staggerMs);
       });
     } finally {
@@ -675,7 +677,7 @@ export class NetworkRecoveryAutoResume {
     }
   }
 
-  private async fire(sessionId: string, token: number, countAsOnlineAttempt: boolean): Promise<void> {
+  private async fire(sessionId: string, token: number, countAsOnlineAttempt: boolean, connectivityCheckedAt: number): Promise<void> {
     const wait = this.waits.get(sessionId);
     if (!wait || wait.token !== token || wait.firing || this.isWaitHeld(sessionId, wait)) return;
     if (this.disposed || !this.deps.isCurrent(sessionId, token)) {
@@ -724,7 +726,7 @@ export class NetworkRecoveryAutoResume {
           attempt: Math.max(1, nextAttempt),
           maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
           sessionTotal: 0,
-        });
+        }, connectivityCheckedAt);
       } catch (err) {
         this.deps.log('network-recovery auto-resume failed', {
           sessionId,
