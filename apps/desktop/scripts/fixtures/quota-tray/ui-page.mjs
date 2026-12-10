@@ -242,6 +242,21 @@ async function checkUsageLens(page, ui) {
   const headline = usage.locator('.usage-total');
   const rangeTotal = await headline.innerText();
   await ui.capture('usage-models');
+  const chart = usage.locator('.chart');
+  const box = await chart.boundingBox();
+  const rangeHeight = await page.locator('html').getAttribute('data-quota-natural-height');
+  const pointerY = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * 28 / 29, pointerY);
+  await split.getByText(await ui.t('menubar.ui.noUsage'), { exact: true }).waitFor();
+  if (!/^0\s/.test(await headline.innerText())) throw new Error('Empty day did not show zero tokens');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  if (await page.locator('html').getAttribute('data-quota-natural-height') !== rangeHeight ||
+      (await chart.boundingBox()).y !== box.y) throw new Error('Empty day moved the bottom-anchored chart');
+  await page.mouse.move(box.x + box.width - 1, pointerY);
+  await split.getByText('Opus 5.5', { exact: true }).waitFor();
+  if (!(await headline.innerText()).startsWith('54.0M')) throw new Error('Adjacent day did not show its own usage');
+  await page.mouse.move(box.x, box.y - 2);
+  if (await headline.innerText() !== rangeTotal) throw new Error('Leaving the chart did not restore the range');
   await enginesTab.click();
   for (const name of ['Codex', 'Claude Code', 'Antigravity', 'DSH']) {
     await split.locator('.setting').filter({ hasText: name }).first().waitFor();

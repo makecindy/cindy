@@ -2651,6 +2651,20 @@ interface ElectronAPI {
   uploadLogsNow: (options?: ManualLogUploadOptions) => Promise<LogUploadResult>;
   acceptManualLogUploadConsent: (policyVersion: string) => Promise<LogUploadSettingsPayload>;
   onLogUploadSettingsChange: (callback: (payload: LogUploadSettingsPayload) => void) => () => void;
+  getStructuredDiagnosticsStatus: () => Promise<import('../shared/logUpload').StructuredDiagnosticsStatusPayload | null>;
+  recordStructuredDiagnostic: (input: import('../shared/logUpload').RendererStructuredDiagnosticInput) => Promise<boolean>;
+  reportStructuredDiagnosticCrash: (
+    input: import('../shared/logUpload').RendererStructuredDiagnosticInput,
+  ) => Promise<import('../shared/logUpload').StructuredDiagnosticsReceipt>;
+  sendStructuredDiagnosticsSnapshot: () => Promise<import('../shared/logUpload').StructuredDiagnosticsReceipt>;
+  previewStructuredDiagnostics: () => Promise<import('../shared/logUpload').StructuredDiagnosticsPreviewPayload | null>;
+  sendCrashSummaryOnce: (
+    input: import('../shared/logUpload').RendererStructuredDiagnosticInput,
+  ) => Promise<import('../shared/logUpload').CrashSummaryUploadResult>;
+  notifyDiagnosticsNetworkOnline: () => Promise<void>;
+  onStructuredDiagnosticsStatusChange: (
+    callback: (status: import('../shared/logUpload').StructuredDiagnosticsStatusPayload) => void,
+  ) => () => void;
 
   // ── Profile 编辑(设置 → 用户卡片编辑名字 / 头像;直写服务端,跨设备生效) ──
   profileGetState: () => Promise<{
@@ -3082,6 +3096,7 @@ interface ElectronAPI {
       thinking?: boolean;
       /** 本机自定义路由新建默认同步；null = 清除当前自定义路由。 */
       modelGroup?: { type: 'route'; id: string } | null;
+      permissionMode?: import('./lib/userPreferences.types').PermissionMode;
       /** 跨电脑插件引擎所在设备 ID（agent === 'acp' 时可选）。 */
       deviceId?: string;
       /** 内置引擎模型所在的 Agent 设备 ID（其他设备写回「模型在别的设备上」的选择时携带）。 */

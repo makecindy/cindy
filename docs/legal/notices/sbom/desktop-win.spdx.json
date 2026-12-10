@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/eec4fefba3f64780ab44ad4956c251c5bb934f5ad4f9ae692d4dab5daacc6d89",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/4f5f143bb5983f6b491dbc98c3676b4c0fd3d9f8ac848277db0d1a461592e990",
   "creationInfo": {
-    "created": "2026-12-10T05:16:41Z",
+    "created": "2026-12-10T08:53:25Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -13108,8 +13108,8 @@
     },
     {
       "name": "fast-uri",
-      "SPDXID": "SPDXRef-Package-300f8b013996e2d6",
-      "versionInfo": "3.1.4",
+      "SPDXID": "SPDXRef-Package-3b253c4b62579aad",
+      "versionInfo": "3.1.9",
       "downloadLocation": "https://github.com/fastify/fast-uri",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -13119,7 +13119,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/fast-uri@3.1.4"
+          "referenceLocator": "pkg:npm/fast-uri@3.1.9"
         }
       ]
     },
@@ -25244,7 +25244,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-300f8b013996e2d6"
+      "relatedSpdxElement": "SPDXRef-Package-3b253c4b62579aad"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

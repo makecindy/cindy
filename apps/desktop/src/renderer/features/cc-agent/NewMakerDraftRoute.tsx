@@ -107,6 +107,7 @@ import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import {
   COMPOSER_DRAFT_NEW_SESSION_KEY,
   isCloudDeviceId,
+  isScopedPeer,
   isSharedTaskPeer,
 } from '@cindy/device-link';
 import {
@@ -372,7 +373,16 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
-import { getCachedRemoteSelectedAgentKind, getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, forgetRemoteDraftDefaults } from './remoteDraftDefaultsCache';
+import {
+  applyPendingRemoteDraftPermission,
+  getCachedRemoteSelectedAgentKind,
+  getRemoteDraftEngineConfirmation,
+  rememberRemoteDraftDefaults,
+  rememberRemoteDraftPermission,
+  rollbackRemoteDraftPermission,
+  forgetRemoteDraftDefaults,
+} from './remoteDraftDefaultsCache';
+import { equivalentPermissionModes, isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { isRemoteDraftEngineFollowSettled, isRemoteDraftEngineManuallySelected, nextRemoteDraftEngine } from './remoteDraftEngineFollow';
 import { resolveDraftModelPending, shouldApplyControlledDraftMirror } from './draftModelPending';
 import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
@@ -1267,11 +1277,57 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [remoteDraftPermission, setRemoteDraftPermission] = useState<{
     deviceId: string;
     permissionMode: PermissionMode;
-  } | null>(null);
+  } | null>(() => {
+    const recovered = (location.state as {
+      remotePermissionSelection?: { deviceId?: unknown; permissionMode?: unknown };
+    } | null)?.remotePermissionSelection;
+    if (
+      recovered &&
+      typeof recovered.deviceId === 'string' &&
+      recovered.deviceId.length > 0 &&
+      isSharedPermissionMode(recovered.permissionMode) &&
+      recovered.permissionMode !== 'plan'
+    ) {
+      return { deviceId: recovered.deviceId, permissionMode: recovered.permissionMode };
+    }
+    return null;
+  });
   const remoteDraftPermissionForDevice =
     isDeviceLinkDraft && effectiveDeviceLinkDeviceId && remoteDraftPermission?.deviceId === effectiveDeviceLinkDeviceId
       ? remoteDraftPermission.permissionMode
       : null;
+  const remoteFixedPermission =
+    isDeviceLinkDraft && !isScopedPeer(effectiveDeviceLinkDeviceId)
+      ? (draft.newChatDefaultPermissionMode ?? null)
+      : null;
+  const rememberRemotePermission = useCallback(
+    (
+      deviceId: string,
+      mode: PermissionMode,
+      explicitlyChosen: boolean,
+      remoteStoredPermission?: string,
+    ) => {
+      if (isScopedPeer(deviceId)) return;
+      if (!isSharedPermissionMode(mode) || mode === 'plan') return;
+      const matchesStored =
+        isSharedPermissionMode(remoteStoredPermission)
+        && equivalentPermissionModes(mode).includes(remoteStoredPermission);
+      const appliesFixed =
+        remoteFixedPermission !== null
+        && equivalentPermissionModes(mode).includes(remoteFixedPermission)
+        && !matchesStored;
+      const shouldWriteBack = explicitlyChosen || appliesFixed;
+      if (!shouldWriteBack) return;
+      if (explicitlyChosen) setDraftPermissionMode(mode);
+      const token = rememberRemoteDraftPermission(deviceId, mode);
+      window.electronAPI?.deviceLink
+        ?.invoke?.(deviceId, 'maker:apply-new-maker-draft-pref', [{ active: true, permissionMode: mode }])
+        ?.catch(() => {
+          rollbackRemoteDraftPermission(deviceId, token);
+        });
+    },
+    [remoteFixedPermission],
+  );
   const remoteDraftPermissionRef = useRef<PermissionMode | null>(null);
   const dlPluginEngine =
     controlledPluginEnginesAllowed &&
@@ -1377,7 +1433,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   } = useProviders();
   const activePluginEngine = useMemo(() => {
     if (controlledPluginEnginesAllowed) {
-      return resolveActivePluginEngine(pluginEngineChoices, dlPluginEngine, remoteDraftPermissionForDevice, deviceLinkHostProviders);
+      return resolveActivePluginEngine(
+        pluginEngineChoices,
+        dlPluginEngine,
+        remoteDraftPermissionForDevice ?? remoteFixedPermission,
+        deviceLinkHostProviders,
+      );
     }
     if (pluginEnginesAllowed) {
       return resolveActivePluginEngine(pluginEngineChoices, draft.pluginEngine, draftPermissionPreference, localProviders);
@@ -1389,6 +1450,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     pluginEngineChoices,
     dlPluginEngine,
     remoteDraftPermissionForDevice,
+    remoteFixedPermission,
     draft.pluginEngine,
     draftPermissionPreference,
     deviceLinkHostProviders,
@@ -2311,9 +2373,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     remoteDraftState.value,
   ]);
 
-  const mirroredControlledPluginEngine = controlledPluginEnginesAllowed && remoteDraftState.status === 'ready'
-    ? remoteDraftState.value?.selectedPluginEngine
-    : undefined;
+  const mirroredControlledPluginEngine = useMemo(() => {
+    if (!controlledPluginEnginesAllowed || remoteDraftState.status !== 'ready') return undefined;
+    const engine = remoteDraftState.value?.selectedPluginEngine;
+    if (!engine) return engine;
+    const fallbackPermission = remoteDraftState.value?.permissionMode;
+    return !engine.permissionMode && isPluginEnginePermissionModeId(fallbackPermission) && fallbackPermission !== 'plan'
+      ? { ...engine, permissionMode: fallbackPermission }
+      : engine;
+  }, [
+    controlledPluginEnginesAllowed,
+    remoteDraftState.status,
+    remoteDraftState.value?.selectedPluginEngine,
+    remoteDraftState.value?.permissionMode,
+  ]);
   const mirroredControlledModelGroup = isDeviceLinkDraft && remoteDraftState.status === 'ready'
     ? remoteDraftState.value?.selectedModelGroup
     : undefined;
@@ -2785,10 +2858,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ? resolveBuiltinVendorPermissionMode(
         draft.vendor,
         (remoteDraftPermissionForDevice ??
-          deviceLinkInitial?.permissionMode ??
-          (effectiveAgentDeviceId
-            ? (remoteDraftState.value?.permissionMode as PermissionMode | undefined)
-            : undefined) ??
+          remoteFixedPermission ??
+          (deviceLinkInitial?.permissionMode ??
+            (remoteDraftState.value?.permissionMode as PermissionMode | undefined)) ??
           chatPrefs.permissionMode),
         capabilities?.permissionModes?.map((mode) => mode.id),
       )
@@ -3665,6 +3737,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (deviceChanged) {
         setRemoteDraftPluginEngine(null);
         setRemoteDraftModelGroup(null);
+        setRemoteDraftPermission(null);
       }
       if (req.deviceId && req.remoteSnapshot) {
         evictDeviceCapabilities(req.deviceId, { directOnly: true });
@@ -3681,13 +3754,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setConfirmedEngine(confirmed);
           rememberRemoteDraftDefaults(req.deviceId, capabilityAgentKind, req.remoteSnapshot.defaults, wtPreferenceTransactionRef.current);
         }
-        setRemoteDraftState({ status: 'ready', value: req.remoteSnapshot.defaults });
+        const snapshotDefaults = req.deviceId
+          ? applyPendingRemoteDraftPermission(req.deviceId, capabilityAgentKind, req.remoteSnapshot.defaults)
+          : req.remoteSnapshot.defaults;
+        setRemoteDraftState({ status: 'ready', value: snapshotDefaults });
       } else if (req.remoteSnapshot) {
         const {
           capabilities: freshCaps,
-          defaults: freshDefaults,
+          defaults: rawFreshDefaults,
           providers: freshProviders,
         } = req.remoteSnapshot;
+        if (req.deviceId) {
+          const confirmed = getRemoteDraftEngineConfirmation(req.deviceId, rawFreshDefaults);
+          confirmedEngineRef.current = confirmed;
+          setConfirmedEngine(confirmed);
+          rememberRemoteDraftDefaults(req.deviceId, capabilityAgentKind, rawFreshDefaults, wtPreferenceTransactionRef.current);
+        }
+        const freshDefaults = req.deviceId
+          ? applyPendingRemoteDraftPermission(req.deviceId, capabilityAgentKind, rawFreshDefaults)
+          : rawFreshDefaults;
         dlSeedKeyRef.current = req.deviceId ? `${req.deviceId}:${capabilityAgentKind}` : null;
         dlSeedCapabilitiesRef.current = freshCaps;
         dlSeedDefaultsRef.current = freshDefaults;
@@ -3731,12 +3816,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   req.deviceId,
                 ),
           );
-        }
-        if (req.deviceId) {
-          const confirmed = getRemoteDraftEngineConfirmation(req.deviceId, freshDefaults);
-          confirmedEngineRef.current = confirmed;
-          setConfirmedEngine(confirmed);
-          rememberRemoteDraftDefaults(req.deviceId, capabilityAgentKind, freshDefaults, wtPreferenceTransactionRef.current);
         }
         setRemoteDraftState({ status: 'ready', value: freshDefaults });
       } else if (deviceChanged) {
@@ -5407,6 +5486,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const createFields = pluginEngineSessionCreateFields(selection);
       const enginePermissionMode = pluginEnginePermissionMode(permissionMode, selection.engine);
       const remoteDeviceId = isDeviceLinkDraft ? effectiveDeviceLinkDeviceId : undefined;
+      const shouldRememberRemotePermission = Boolean(
+        remoteDeviceId && remoteDraftPermissionForDevice !== null,
+      );
+      const remoteStoredPermission =
+        remoteDraftState.value?.selectedPluginEngine?.permissionMode ?? remoteDraftState.value?.permissionMode;
       const remoteDeviceName = remoteDeviceId
         ? deviceDisplayName(remoteDeviceId, effectiveDeviceLinkDeviceName)
         : '';
@@ -5613,6 +5697,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     ...(remoteDeviceId ? {
                       remotePluginEngineSelection: { deviceId: remoteDeviceId, selection: engineSelectionAtSend },
                       remoteModelGroupSelection: { deviceId: remoteDeviceId, selection: dlModelGroup },
+                      ...(shouldRememberRemotePermission
+                        ? { remotePermissionSelection: { deviceId: remoteDeviceId, permissionMode: enginePermissionMode } }
+                        : {}),
                     } : {}),
                   },
                 });
@@ -5760,6 +5847,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
             rememberCreatedWorkspace();
+            rememberRemotePermission(
+              remoteDeviceId,
+              enginePermissionMode,
+              shouldRememberRemotePermission,
+              remoteStoredPermission,
+            );
             const remoteSendWorkingDir = created.workDir ?? selectedWorkingDir;
             const remoteDirectSend = !!remoteSendWorkingDir;
             commitRemoteSessionHandoff({
@@ -6210,7 +6303,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       persistedAgentKind,
       capabilityAgentKind,
       dlModelGroup,
+      remoteDraftPermissionForDevice,
+      remoteDraftState.value?.selectedPluginEngine?.permissionMode,
+      remoteDraftState.value?.permissionMode,
       rememberCreatedWorkspace,
+      rememberRemotePermission,
       beginPendingCreatedWorkspace,
       clearPendingLocalWorkdirModelRestore,
       refreshWorktreeForSession,
@@ -6415,6 +6512,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
       const shouldRememberPermission =
         !isDeviceLinkDraft && sourceDraft?.permissionModeOverride !== undefined;
+      const shouldRememberRemotePermission = Boolean(
+        isDeviceLinkDraft && effectiveDeviceLinkDeviceId && remoteDraftPermissionForDevice !== null,
+      );
+      const remoteStoredPermission = remoteDraftState.value?.permissionMode;
       const targetDraft = getDraft();
       const builtInSkillIntent = sourceDraft?.builtInSkillIntent;
       const isCurrentDataOwner = () =>
@@ -6791,6 +6892,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     remoteCreationRecoveryId: presetSessionId,
                     remotePluginEngineSelection: { deviceId, selection: dlPluginEngine },
                     remoteModelGroupSelection: { deviceId, selection: dlModelGroup },
+                    ...(shouldRememberRemotePermission
+                      ? { remotePermissionSelection: { deviceId, permissionMode } }
+                      : {}),
                   },
                 });
               };
@@ -6876,6 +6980,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             if (!remoteProjectsStore.getCreationPreview(presetSessionId)) return;
             rememberCreatedWorkspace();
+            rememberRemotePermission(
+              deviceId,
+              createArgs.permissionMode,
+              shouldRememberRemotePermission,
+              remoteStoredPermission,
+            );
             if (modelGroupAtSend && modelGroupOwner) {
               let bindTimer: ReturnType<typeof setTimeout> | undefined;
               await Promise.race([
@@ -7895,12 +8005,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveAgentDeviceId,
       remoteModelListStatus,
       remoteDraftState.status,
+      remoteDraftState.value?.permissionMode,
+      remoteDraftPermissionForDevice,
       deviceProviders,
       agentCatalogProviders,
       deviceProvidersLoading,
       effectiveDeviceLinkDeviceId,
       effectiveDeviceLinkDeviceName,
       rememberCreatedWorkspace,
+      rememberRemotePermission,
       beginPendingCreatedWorkspace,
       clearPendingLocalWorkdirModelRestore,
       dataOwnerId,
@@ -7952,6 +8065,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       };
       const shouldRememberPermission =
         !isDeviceLinkDraft && getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride !== undefined;
+      const shouldRememberRemotePermission = Boolean(
+        isDeviceLinkDraft && effectiveDeviceLinkDeviceId && remoteDraftPermissionForDevice !== null,
+      );
+      const remoteStoredPermission = remoteDraftState.value?.permissionMode;
       markSendInFlight(true);
       let goalSessionId: string | null = null;
       let optimisticGoalTitle: string | null = null;
@@ -8351,7 +8468,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!remoteSessionId) {
             throw new Error(t('ccAgent.draft.createSessionFailed'));
           }
+          if (!isCurrentDataOwner()) {
+            throw new RemotePrecreatedWorktreeOwnerChangedError();
+          }
           rememberCreatedWorkspace();
+          rememberRemotePermission(
+            deviceId,
+            createArgs.permissionMode,
+            shouldRememberRemotePermission,
+            remoteStoredPermission,
+          );
           goalSessionId = remoteSessionId;
           if (goalModelGroup && goalModelGroupOwner) {
             let bindTimer: ReturnType<typeof setTimeout> | undefined;
@@ -8668,6 +8794,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       isRemoteProjectDraft,
       remoteModelListStatus,
       remoteDraftState.status,
+      remoteDraftState.value?.permissionMode,
+      remoteDraftPermissionForDevice,
       deviceProviders,
       agentCatalogProviders,
       deviceProvidersLoading,
@@ -8682,6 +8810,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveDeviceLinkDeviceId,
       effectiveDeviceLinkDeviceName,
       rememberCreatedWorkspace,
+      rememberRemotePermission,
       clearPendingLocalWorkdirModelRestore,
       effectiveWorkingDir,
       dataOwnerId,

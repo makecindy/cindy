@@ -74,6 +74,9 @@ export function createSleepAware(deps: SleepAwareDeps) {
   let observedSleepGap = false;
   let screenLocked = false;
   let recentInputSince: number | undefined;
+  let loggedAsleepInput = false;
+  let sleepStartedAt: number | undefined;
+  let elapsedSleepMs = 0;
   let observeWakeUntil: number | undefined;
   let confirmedWake: { at: number; reason: TransitionReason } | undefined;
   const listeners = new Set<(state: SleepState) => void>();
@@ -89,6 +92,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
       log('asleep wake segment', { durationMs: Math.max(0, lastSampleAt - asleepSegmentStartedAt) });
       asleepSegmentStartedAt = undefined;
     }
+    loggedAsleepInput = false;
   }
 
   function transition(next: SleepState, reason: TransitionReason, idleSeconds?: number) {
@@ -108,7 +112,16 @@ export function createSleepAware(deps: SleepAwareDeps) {
     observeWakeUntil = undefined;
     recentInputSince = undefined;
     state = next;
-    continuousSince = lastSampleAt = deps.now();
+    const transitionAt = deps.now();
+    if (mode === 'enforce') {
+      if (previous === 'awake') {
+        sleepStartedAt = reason === 'false-wake-reverted' ? Math.min(lastSampleAt, transitionAt) : transitionAt;
+      } else if (next === 'awake' && sleepStartedAt !== undefined) {
+        elapsedSleepMs += Math.max(0, transitionAt - sleepStartedAt);
+        sleepStartedAt = undefined;
+      }
+    }
+    continuousSince = lastSampleAt = transitionAt;
     log('state changed', {
       from: previous, to: next, reason,
       ...(previous === 'waking' && next === 'awake' ? { sinceResumeMs: Math.max(0, lastSampleAt - resumedAt) } : {}),
@@ -136,6 +149,12 @@ export function createSleepAware(deps: SleepAwareDeps) {
       : continuousSince;
     const inputAfterBoundary = idleSeconds >= 0 && idleSeconds * 1000 + IDLE_TIME_PRECISION_MS < now - inputSince;
     if (state !== 'asleep' || mode !== 'enforce') return inputAfterBoundary;
+    if (!loggedAsleepInput && idleSeconds >= 0 && idleSeconds <= RECENT_INPUT_IDLE_SECONDS) {
+      loggedAsleepInput = true;
+      const reason = screenLocked
+        ? 'screen-locked' : (inputAfterBoundary ? 'awaiting-sustained-input' : 'before-input-boundary');
+      log('wake input observed', { idleSeconds, screenLocked, reason });
+    }
     if (!inputAfterBoundary || screenLocked || idleSeconds > RECENT_INPUT_IDLE_SECONDS) {
       recentInputSince = undefined;
       return false;
@@ -222,6 +241,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
     getMode: () => mode,
     getState: () => state,
     getWakeAt: () => confirmedWake?.at,
+    workNow: () => (sleepStartedAt ?? deps.now()) - elapsedSleepMs,
     isHeld: () => mode === 'enforce' && state !== 'awake',
     subscribe(listener: (state: SleepState) => void) {
       listeners.add(listener);
@@ -278,6 +298,20 @@ export const DESKTOP_SLEEP_WORK_GATE: SleepWorkGate = {
 
 export function holdSleepDecision(decision: SleepDecision, fields?: SleepLogFields): boolean {
   return activeSleepAware?.hold(decision, fields) ?? false;
+}
+
+export function createSleepTimeoutGate(
+  source: 'codex-reconnect-watchdog' | 'remote-agent-stream' | 'scheduler-pre-run-hook',
+) {
+  const isEnforcing = () => activeSleepAware?.getMode() === 'enforce';
+  return {
+    isEnforcing,
+    now: () => activeSleepAware?.workNow() ?? Date.now(),
+    hold: () => holdSleepDecision('would-hold', { source }),
+    subscribeAwake: (listener: () => void) => subscribeSleepState(state => {
+      if (state === 'awake' && isEnforcing()) listener();
+    }),
+  };
 }
 
 export const SLEEP_SCHEDULER_NETWORK_WAIT_MS = 90_000;

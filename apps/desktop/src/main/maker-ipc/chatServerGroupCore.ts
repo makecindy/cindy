@@ -58,6 +58,7 @@ export interface ChatMe {
 }
 
 export const chatId = z.string().uuid();
+export const chatOperationId = z.string().min(8).max(160).regex(/^[a-zA-Z0-9_.:-]+$/);
 export const isGroupRoom = (room: Pick<Room, 'kind'>) => room.kind === 'group';
 export const readChatMe = (request: ChatRequest) => request<ChatMe>('/me');
 export const readChatActors = (request: ChatRequest) => request<Actor[]>('/actors');
@@ -287,7 +288,8 @@ export function createChatGroupProjection(ports: {
       messageOrigin: m.origin ?? null,
       deleted: m.deleted,
     });
-    return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, ...(canDelete ? { canDelete: true } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
+    const revision = typeof m.revision === 'number' && Number.isSafeInteger(m.revision) && m.revision > 0 ? m.revision : 1;
+    return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, revision, ...(!m.deleted && revision > 1 ? { edited: true } : {}), ...(canDelete ? { canDelete: true } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
       isSelf: m.authorId === selfId, threadRootId: m.threadRootId, ...(topicTitle ? { title: topicTitle } : {}), replyCount: m.replyCount ?? 0, reactions: m.reactions ?? [], ...(quote ? { quote } : {}), ...(task ? { task } : {}), ...(process ? { process } : {}),
       ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}),
       authorBotId: ports.botId(m.authorId) ?? m.authorId, authorName: legacy?.authorKind === 'system' && typeof legacy.authorName === 'string' ? legacy.authorName
