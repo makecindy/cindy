@@ -49,7 +49,6 @@ import {
   expectedConeSparseCheckoutLines,
   foldGitPathCase,
   createConeSparsePathMatcher, isPathCoveredByConeSparsePathMatcher,
-  isPathCoveredByConeSparsePaths,
   readSparseCheckoutIgnoreCase,
   resolveWorktreeSparseProfile,
   WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
@@ -372,7 +371,7 @@ async function verifySparseCheckoutRulesFile(
       "Worktree info/sparse-checkout is not a readable regular file within safe verification limits.",
     );
   }
-  const lines = rawText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const lines = rawText.split(/\r?\n/).filter(Boolean);
   if (lines.length < 2 || lines[0] !== "/*" || lines[1] !== "!/*/") {
     return fail(
       "WORKTREE_UNSUPPORTED_STATE",
@@ -382,16 +381,14 @@ async function verifySparseCheckoutRulesFile(
   }
   const expected = expectedConeSparseCheckoutLines(sparseProfile.sparsePaths, ignoreCase);
   const canonicalLines = ignoreCase ? lines.map(foldGitPathCase) : lines;
-  const actual = new Set(canonicalLines);
-  const expectedLines = [...expected];
-  if (actual.size !== canonicalLines.length || canonicalLines.some((line, index) => line !== expectedLines[index])) {
-    return fail(
-      "WORKTREE_UNSUPPORTED_STATE",
-      "uncaptured-git-state",
-      "Worktree info/sparse-checkout contains duplicate rules and would be rewritten on restore.",
-    );
-  }
-  if (actual.size !== expected.size || [...actual].some((line) => !expected.has(line))) {
+  const seen = new Set<string>();
+  const valid = canonicalLines.every((line) => {
+    if (!expected.has(line) || seen.has(line)) return false;
+    if (line.startsWith('!/') && line !== '!/*/' && !seen.has(line.slice(1, -2))) return false;
+    seen.add(line);
+    return true;
+  });
+  if (!valid || seen.size !== expected.size) {
     return fail(
       "WORKTREE_UNSUPPORTED_STATE",
       "uncaptured-git-state",

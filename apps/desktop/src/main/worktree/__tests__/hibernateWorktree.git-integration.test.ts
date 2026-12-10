@@ -1214,7 +1214,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
         'docs-only': {
           summary: 'Docs and scripts',
           sparse_mode: 'cone',
-          sparse_paths: ['DOCS', 'docs/sub', 'SCRIPTS/nested'],
+          sparse_paths: ['docs', 'DOCS/sub', 'SCRIPTS/nested'],
           lfs_exclude: ['assets/**'],
         },
       },
@@ -1226,6 +1226,8 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await fs.writeFile(path.join(repoDir, 'docs', 'sub', 'details.md'), 'nested guide\n');
     await fs.writeFile(path.join(repoDir, 'scripts', 'check.txt'), 'ok\n');
     await fs.writeFile(path.join(repoDir, 'scripts', 'nested', 'included.txt'), 'included\n');
+    await fs.mkdir(path.join(repoDir, 'scripts', 'other'));
+    await fs.writeFile(path.join(repoDir, 'scripts', 'other', 'excluded.txt'), 'excluded\n');
     await fs.writeFile(path.join(repoDir, '.gitattributes'), 'assets/staged.txt text eol=crlf\n');
     await fs.writeFile(path.join(repoDir, 'assets', 'staged.txt'), 'original\n');
     await fs.writeFile(path.join(repoDir, 'assets', 'staged-source.txt'), 'staged edit\n');
@@ -1275,6 +1277,15 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const preflight = await preflightHibernateManagedWorktree(sparseMeta, OWNER_ID, fs);
     expect(preflight).toEqual({ ok: true });
 
+    const sparseSibling = path.join(sparsePath, 'scripts', 'other', 'excluded.txt');
+    await expect(fs.access(sparseSibling)).rejects.toMatchObject({ code: 'ENOENT' });
+    await fs.mkdir(path.dirname(sparseSibling), { recursive: true });
+    git(sparsePath, 'checkout-index', '--ignore-skip-worktree-bits', '--', 'scripts/other/excluded.txt');
+    expect(await runHibernate(sparseMeta)).toMatchObject({ ok: false, reason: 'uncovered-files' });
+    await fs.unlink(sparseSibling);
+    await fs.rmdir(path.dirname(sparseSibling));
+    git(sparsePath, 'update-index', '--skip-worktree', '--', 'scripts/other/excluded.txt');
+
     const materializedPath = path.join(sparsePath, 'assets', 'heavy', 'texture.bin');
     await fs.mkdir(path.dirname(materializedPath), { recursive: true });
     git(sparsePath, 'checkout-index', '--ignore-skip-worktree-bits', '--', 'assets/heavy/texture.bin');
@@ -1313,6 +1324,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const restored = await runRestore(sparseSessionId, sparsePath);
     expect(restored).toBe(true);
     expect(git(sparsePath, 'branch', '--show-current')).toBe('cindy/sparse-task');
+    await expect(fs.access(sparseSibling)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await fs.readFile(path.join(sparsePath, 'docs', 'guide.md'), 'utf8')).toBe('initial guide\nuncommitted sparse edit\n');
     expect(await fs.readFile(path.join(sparsePath, 'docs', 'other', 'unchanged.md'), 'utf8')).toBe('unchanged guide\n');
     expect(await fs.readFile(path.join(sparsePath, 'docs', 'sub', 'details.md'), 'utf8')).toBe('nested guide\n');
@@ -1329,7 +1341,8 @@ describe('hibernateWorktreeCore real-Git integration', () => {
   it('rejects hibernating a sparse-profile worktree when config.worktree has uncaptured settings or sparse-checkout rules diverge', async () => {
     const repoDir = path.join(root, 'repo-sparse-tampered');
     await fs.mkdir(path.join(repoDir, '.cindy'), { recursive: true });
-    await fs.mkdir(path.join(repoDir, 'docs'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'docs', 'sub', 'deep'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'Tools', 'nested'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'assets', 'heavy'), { recursive: true });
     await fs.writeFile(path.join(repoDir, '.cindy', 'worktree-profiles.json'), JSON.stringify({
       schema_version: 1,
@@ -1337,17 +1350,20 @@ describe('hibernateWorktreeCore real-Git integration', () => {
         'docs-only': {
           summary: 'Docs only',
           sparse_mode: 'cone',
-          sparse_paths: ['docs'],
+          sparse_paths: ['docs/sub/deep', 'Tools/nested'],
         },
       },
     }, null, 2));
     await fs.writeFile(path.join(repoDir, 'README.md'), '# Repo\n');
     await fs.writeFile(path.join(repoDir, 'docs', 'guide.md'), 'guide\n');
+    await fs.writeFile(path.join(repoDir, 'docs', 'sub', 'deep', 'doc.txt'), 'doc\n');
+    await fs.writeFile(path.join(repoDir, 'Tools', 'nested', 'tool.txt'), 'tool\n');
     await fs.writeFile(path.join(repoDir, 'assets', 'heavy', 'texture.bin'), 'heavy\n');
     git(repoDir, 'init', '-b', 'main');
     git(repoDir, 'config', 'user.name', 'Test User');
     git(repoDir, 'config', 'user.email', 'test@example.com');
     git(repoDir, 'config', 'core.autocrlf', 'false');
+    git(repoDir, 'config', 'core.ignoreCase', 'false');
     git(repoDir, 'add', '.');
     git(repoDir, 'commit', '-m', 'init');
     git(repoDir, 'config', 'extensions.worktreeConfig', 'true');
@@ -1393,5 +1409,15 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const duplicateRulesRes = await runHibernate(duplicateRulesMeta);
     expect(duplicateRulesRes).toMatchObject({ ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state' });
     expect(await fs.access(duplicateRulesMeta.path).then(() => true, () => false)).toBe(true);
+
+    const reorderedRulesMeta = await mkSparse('sparse-reordered-rules');
+    const reorderedRulesPath = git(reorderedRulesMeta.path, 'rev-parse', '--path-format=absolute', '--git-path', 'info/sparse-checkout');
+    expect(await preflightHibernateManagedWorktree(reorderedRulesMeta, OWNER_ID, fs)).toEqual({ ok: true });
+    const canonicalRules = await fs.readFile(reorderedRulesPath, 'utf8');
+    const reorderedRules = canonicalRules.replace(/\/docs\/\r?\n!\/docs\/\*\/\r?\n/, '!/docs/*/\n/docs/\n');
+    expect(reorderedRules).not.toBe(canonicalRules);
+    await fs.writeFile(reorderedRulesPath, reorderedRules);
+    expect(await runHibernate(reorderedRulesMeta)).toMatchObject({ ok: false, reason: 'uncaptured-git-state' });
+    expect(await fs.readFile(path.join(reorderedRulesMeta.path, 'docs', 'sub', 'deep', 'doc.txt'), 'utf8')).toBe('doc\n');
   });
 });
