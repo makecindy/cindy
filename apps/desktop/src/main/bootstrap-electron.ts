@@ -1826,8 +1826,9 @@ function installHostClientMode(): boolean {
         return ipcProxy.invoke(entry, args, document);
       }
       if (entry.channel === 'local-db:orca-workflows:get-by-worker-session'
+        || entry.channel === 'local-db:orca-workflows:get-by-lead'
         || entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
-        if (entry.channel !== 'local-db:orca-workflows:get-by-worker-session') {
+        if (entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
           const { sender } = event;
           memberRefresh.observeListRead(args[0], document.signal, (leads, owner) => {
             if (!sender.isDestroyed() && isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender))) {

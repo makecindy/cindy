@@ -143,4 +143,35 @@ describe('reading the current Lead state for Orca creation', () => {
     expect(ipc.getByLeadSession).toHaveBeenCalledExactlyOnceWith(leadSessionId);
     expect(ipc.getCollaborationSettings).not.toHaveBeenCalled();
   });
+
+  it.each(['supported', 'missing'] as const)('appends to an empty active team only when the Host confirms its identity (%s)', async capability => {
+    const ipc = stubIpc();
+    ipc.listWorkersByLead.mockResolvedValue([]);
+    if (capability === 'supported') ipc.getByLeadSession.mockResolvedValue(active);
+    else ipc.getByLeadSession.mockRejectedValue(new Error(
+      '[UNSUPPORTED_CAPABILITY] Capability local-db:orca-workflows:get-by-lead is not supported in host client mode',
+    ));
+    const append = vi.fn().mockResolvedValue({
+      status: 'created', leadSessionId, workerId: 'worker-new', workerSessionId: 'worker-session-new', label: 'tester',
+      dispatched: false,
+    });
+    const queue = createOrcaMemberCreationQueue({
+      expectedTeamId: active.id,
+      leadSessionId,
+      members: [{ id: 'row-1', form: { role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '' } }],
+      append,
+    });
+    const pending = queue.start();
+    await vi.runAllTimersAsync();
+
+    const row = (await pending).members[0].progress;
+    if (capability === 'supported') {
+      expect(row).toMatchObject({ status: 'created', leadSessionId });
+      expect(append).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId }));
+    } else {
+      expect(row).toEqual({ status: 'not-started', reason: 'state-unavailable' });
+      expect(append).not.toHaveBeenCalled();
+    }
+    expect(ipc.getByLeadSession).toHaveBeenCalledExactlyOnceWith(leadSessionId);
+  });
 });
