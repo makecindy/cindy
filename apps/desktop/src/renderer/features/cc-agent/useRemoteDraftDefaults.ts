@@ -6,10 +6,12 @@ import { extractIpcError } from '@/utils/ipcError';
 import type { AgentCapabilities, AgentKind } from '@/hooks/useAgentCapabilities';
 import type { ProviderView } from '@cindy/model-providers';
 import {
+  applyPendingRemoteDraftPermission,
   getCachedRemoteSelectedAgentKind,
   getRemoteDraftDefaults,
   getRemoteDraftEngineConfirmation,
   isUnpublishedRemoteDraftDefaults,
+  reconcileRemoteDraftPermissionBatch,
   rememberRemoteDraftDefaults,
 } from './remoteDraftDefaultsCache';
 import { isRemoteDraftEngineManuallySelected } from './remoteDraftEngineFollow';
@@ -120,9 +122,12 @@ export function useRemoteDraftDefaults({
           setConfirmedEngine(confirmed);
         }
         if (slotCurrent) {
+          const nextValue = confirmed.unpublished && rawCached !== undefined
+            ? rawCached
+            : applyPendingRemoteDraftPermission(effectiveDeviceLinkDeviceId, capabilityAgentKind, received);
           setRemoteDraftState({
             status: 'ready',
-            value: confirmed.unpublished && rawCached !== undefined ? rawCached : received,
+            value: nextValue,
           });
         }
       })
@@ -336,12 +341,26 @@ export function useRemoteDraftPush({
       });
       const engineSlot = payload[vendorSlot]?.selectedAgentKind ? vendorSlot
         : slots.find(([slotKey]) => payload[slotKey]?.selectedAgentKind)?.[0] ?? (complete ? vendorSlot : undefined);
+      const presentSlots: Array<readonly [AgentKind, RemoteDraftDefaults | null]> = [];
+      for (const [slotKey, slotAgent] of slots) {
+        const value = payload[slotKey];
+        if (value !== undefined) presentSlots.push([slotAgent, value]);
+      }
+      reconcileRemoteDraftPermissionBatch(
+        effectiveDeviceLinkDeviceId,
+        presentSlots,
+        wtPreferenceTransactionRef.current,
+      );
       for (const [slotKey, slotAgent] of slots) {
         const value = payload[slotKey];
         if (value === undefined) continue;
         const remembered = rememberRemoteDraftDefaults(
-          effectiveDeviceLinkDeviceId, slotAgent, value, wtPreferenceTransactionRef.current,
+          effectiveDeviceLinkDeviceId,
+          slotAgent,
+          value,
+          wtPreferenceTransactionRef.current,
           slotKey === engineSlot ? 'all' : 'slot',
+          { skipPermissionConfirm: true },
         );
         if (slotKey === engineSlot && remembered) {
           const confirmed = getRemoteDraftEngineConfirmation(effectiveDeviceLinkDeviceId, value);
@@ -351,20 +370,26 @@ export function useRemoteDraftPush({
       }
       const next = payload[vendorSlot];
       if (next === undefined || isUnpublishedRemoteDraftDefaults(next)) return;
+      const mergedNext = applyPendingRemoteDraftPermission(effectiveDeviceLinkDeviceId, capabilityAgentKind, next);
       remoteDraftRevisionRef.current += 1;
-      setRemoteDraftState({ status: 'ready', value: next });
+      setRemoteDraftState({ status: 'ready', value: mergedNext });
       if (capabilities && !effectiveAgentDeviceId) {
         setDlSel((prev) => {
           if (!prev) return prev;
           const re = resolveDeviceLinkDraftDefaults(
             capabilities,
-            next,
+            mergedNext,
             prev.model,
             capabilityAgentKind,
             agentCatalogProviders,
             effectiveDeviceLinkDeviceId,
           );
-          return { ...prev, effort: re.effort, fastMode: re.fastMode };
+          return {
+            ...prev,
+            effort: re.effort,
+            fastMode: re.fastMode,
+            permissionMode: re.permissionMode ?? prev.permissionMode,
+          };
         });
       }
     });

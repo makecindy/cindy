@@ -403,7 +403,12 @@ import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
-import { permissionModeOrAsk, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import {
+  isSharedPermissionMode,
+  permissionModeOrAsk,
+  resolvePermissionModeForOptions,
+  type SharedPermissionMode,
+} from '@cindy/maker-shared/permission-mode';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -8574,6 +8579,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       selectDraftAgent?: unknown;
       taskProviderId?: unknown;
       modelGroup?: unknown;
+      permissionMode?: unknown;
       deviceId?: unknown;
       agentDeviceId?: unknown;
       agentDeviceName?: unknown;
@@ -8599,10 +8605,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         modelGroup = valid;
       }
     }
-    if (p.agent === undefined && p.modelId === undefined && hasModelGroup) {
+    const hasPermissionMode = 'permissionMode' in p && p.permissionMode !== undefined;
+    let permissionMode: SharedPermissionMode | undefined;
+    if (hasPermissionMode) {
+      if (p.active !== true || p.taskProviderId !== undefined) {
+        throwIpcError('INVALID_PARAMS', 'permissionMode requires active draft without taskProviderId');
+      }
+      if (!isSharedPermissionMode(p.permissionMode) || p.permissionMode === 'plan') {
+        throwIpcError('INVALID_PARAMS', 'permissionMode must be a valid new-task permission mode');
+      }
+      permissionMode = p.permissionMode;
+    }
+    if (p.agent === undefined && p.modelId === undefined && (hasModelGroup || hasPermissionMode)) {
       broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
         active: true,
-        modelGroup,
+        ...(hasModelGroup ? { modelGroup } : {}),
+        ...(hasPermissionMode ? { permissionMode } : {}),
       });
       return;
     }
@@ -8634,6 +8652,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         selectDraftAgent: true,
         ...(p.effort !== undefined ? { effort: p.effort } : {}),
         ...(deviceId ? { deviceId } : {}),
+        ...(hasPermissionMode ? { permissionMode } : {}),
       });
       return;
     }
@@ -8683,6 +8702,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(p.fast !== undefined ? { fast: p.fast } : {}),
       ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
       ...(hasModelGroup ? { modelGroup } : {}),
+      ...(hasPermissionMode ? { permissionMode } : {}),
       ...(agentDevice ? agentDevice : {}),
     });
   });
