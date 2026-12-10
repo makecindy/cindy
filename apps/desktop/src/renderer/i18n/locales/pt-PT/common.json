@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins da conversa principal",
+    "companionDelegationPayloadTitle": "Plugins de tarefas delegadas",
+    "companionDelegationPayloadDescription": "Permita que os plugins selecionados leiam e otimizem os pedidos ao modelo nas tarefas delegadas por este amigo.",
     "companionPayloadDescription": "Ao utilizar uma ligação a um modelo compatível neste computador, permite que os plugins selecionados leiam e alterem o conteúdo dos pedidos ao modelo na conversa principal deste amigo.",
     "save": "Guardar",
     "promptUnsupported": "Este local de execução do Pi não suporta fragmentos de instruções de sistema.",
