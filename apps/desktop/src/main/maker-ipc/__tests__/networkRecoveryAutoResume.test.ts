@@ -1,4 +1,6 @@
-import { REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { parseProviderSharePeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
+import { readRemoteRunResume, remoteReadShareIdentity } from '../../remote-agent/controller/readRecovery.js';
 import { EventEmitter } from 'node:events';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -827,8 +829,11 @@ function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRec
   const wakeStart = source.indexOf('  continueSession: async (sessionId, token, info)', source.indexOf('const networkRecoveryAutoResume ='));
   const wakeEnd = source.indexOf('  log: (message, fields)', wakeStart);
   if (helperStart < 0 || helperEnd < 0 || wakeStart < 0 || wakeEnd < 0) throw new Error('Startup network wake wiring not found');
+  const routeStart = source.indexOf('function remoteRunRecoveryRoute(');
+  const routeEnd = source.indexOf('export function recordRemoteRunEnded(', routeStart);
   const wakeBody = transpileModule(
-    source.slice(helperStart, helperEnd) + 'return ({' + source.slice(wakeStart, wakeEnd) + '}).continueSession;',
+    source.slice(routeStart, routeEnd) + source.slice(helperStart, helperEnd)
+      + 'return ({' + source.slice(wakeStart, wakeEnd) + '}).continueSession;',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   return new Function(...Object.keys(bindings), wakeBody)(...Object.values(bindings)) as NetworkRecoveryAutoResumeDeps['continueSession'];
@@ -856,6 +861,85 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+
+  it.each([false, true])('waits after a long sleep to resume an ordinary shared Claude Code turn (changed membership=%s)', async changed => {
+    const sessionId = 'ordinary-shared-claude';
+    const shareId = 'share-claude';
+    const agentDeviceId = `share:${shareId}`;
+    const target = providerShareHostPeer(shareId, 'host-mac');
+    const share = { shareId, memberId: 'member-1', hostDeviceId: 'host-mac', providerId: 'provider-1', status: 'active' } as ProviderShareReceived;
+    const run = { runId: '12345678-1234-4234-8234-123456789012', cursor: 0, nativeId: 'native-1',
+      deviceId: agentDeviceId, target, shareIdentity: remoteReadShareIdentity(share) };
+    const item = makeQueuedItem('original-turn', 'Run the next step');
+    item.createOpts = { ...item.createOpts, agentKind: 'claude-code', agentDeviceId };
+    const dispatched = vi.fn();
+    const wait = vi.fn();
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => run.nativeId,
+      sendToAgent: async (_id, wire, options, sendOptions) => {
+        await sendOptions.persistUserMessage?.onPersisted?.(sendOptions.signal);
+        dispatched(wire, readRemoteRunResume(options));
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+      onNetworkRecoverableError: wait,
+      providerGroupSwitchCandidate: () => 'unavailable',
+    }));
+    await coordinator.enqueue(sessionId, item);
+    await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+    const now = Date.now();
+    const row = { id: sessionId, source: 'desktop', status: 'active', agentDeviceId, sdkSessionId: run.nativeId,
+      activeTurnStartedAt: now - 10 * 60_000 };
+    coordinator.onTurnEvent(sessionId, 'error', 'Remote agent stream closed (missing)', { reason: REMOTE_RUN_ENDED_REASON });
+    coordinator.onTurnEvent(sessionId, 'done');
+    expect(wait).toHaveBeenCalledOnce();
+    const token = wait.mock.calls[0][3] as number;
+    const record: SavedNetworkRecoveryWait = {
+      ...coordinator.snapshotNetworkRecovery(sessionId, token)!,
+      sessionId, id: 'wait', route: 'route', endedRemoteRun: run,
+      reason: 'remote-device', agentDeviceId: target, savedAt: now, firstFailedAt: now,
+      expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    };
+    expect(coordinator.armNetworkRecoveryWait(sessionId, token, record.expiresAt, record.reason)).toBe(true);
+    let available = false;
+    const unavailable = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+    const currentShare = () => available && changed ? { ...share, memberId: 'different-member' } : share;
+    const take = vi.fn(async () => true);
+    const refresh = vi.fn(async () => target);
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', agentInputCoordinatorHolder: coordinator, networkRecoverySuspended: false,
+      networkRecoveryAutoResume: { probeWaitingConnectivity: async () => true },
+      savedNetworkRecoveryWaits: new Map([[sessionId, { token, record }]]),
+      isSavedNetworkRecoveryWaitValid: async () => true,
+      getSessionRowSnapshot: async () => row, pendingSchedulerAutoResumeRunBySession: new Map(),
+      isLocalSleepWait: () => true, networkRecoveryStore: { take },
+      parseProviderShareAgentDeviceId: () => shareId, parseProviderSharePeer,
+      findReceivedShare: currentShare, findReceivedShareForExecution: () => available ? currentShare() : null,
+      remoteReadShareIdentity, liveDirectGuestSession: () => null,
+      resolveRemoteAgentTarget: () => { if (!available) throw new Error(unavailable); return target; },
+      PROVIDER_SHARE_UNAVAILABLE_MESSAGE: unavailable, resolveRemoteAgentTargetWhenReady: refresh,
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+    await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(agentDeviceId, { retryDirectory: true });
+    expect(take).not.toHaveBeenCalled();
+    expect(dispatched).toHaveBeenCalledOnce();
+
+    available = true;
+    await expect(wake(sessionId, token, info)).resolves.toBe(changed ? 'no-progress' : 'resumed');
+    if (changed) {
+      expect(take).not.toHaveBeenCalled();
+      expect(dispatched).toHaveBeenCalledOnce();
+    } else {
+      await vi.waitFor(() => expect(dispatched).toHaveBeenCalledTimes(2));
+      expect(dispatched).toHaveBeenLastCalledWith(
+        expect.objectContaining({ content: CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT }), { ...run, sessionId },
+      );
+      await expect(wake(sessionId, token, info)).resolves.toBe('superseded');
+      expect(dispatched).toHaveBeenCalledTimes(2);
+      expect(take).toHaveBeenCalledOnce();
+    }
+  });
   it.each([
     { at: 'arm', message: 'ECONNREFUSED' },
     { at: 'wake', message: 'Overloaded', errorStatus: 529 },

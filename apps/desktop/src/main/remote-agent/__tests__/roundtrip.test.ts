@@ -1,3 +1,5 @@
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import type { RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter } from '../../provider-group/router.js';
@@ -27,6 +29,7 @@ import * as sessionDb from '../../localDb/client/current.js';
 
 import type {
   AgentEvent,
+  AgentKind,
   AgentSessionHandle,
   InteractionDecision,
   InteractionRequest,
@@ -4161,7 +4164,7 @@ describe('shared startup lease budget', () => {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
   };
-  function fixture() {
+  function fixture(onRemoteRunEnded?: (sessionId: string, run: RemoteRunReadCheckpoint) => boolean) {
     const owner = 'share:startup-budget';
     const target = providerShareHostPeer('startup-budget', 'executor-m');
     const generation = '11111111-1111-4111-8111-111111111111';
@@ -4179,7 +4182,7 @@ describe('shared startup lease budget', () => {
     let allocations = 0;
     const renewals = new Map<string, number>();
     const guestSwitch = createProviderGroupGuestSwitch(() => Date.now());
-    const state = { pluginEngine: false, device: 'executor-m' as unknown, duration: 2000 as unknown, delayCaps: 0, ready: false, holdSend: false, holdModel: false,
+    const state = { agentKind: 'codex' as AgentKind, pluginEngine: false, device: 'executor-m' as unknown, duration: 2000 as unknown, delayCaps: 0, ready: false, holdSend: false, holdModel: false,
       startFailure: '', startFailureName: 'AgentStartupStoppedError', startedId: undefined as string | undefined, localFailure: '',
       startupEnd: undefined as { reason: string; idleReclaimed?: true } | undefined,
       switchAvailable: true, pauseSwitch: false, legacySwitch: false, closeLinkOnFailure: false,
@@ -4225,7 +4228,7 @@ describe('shared startup lease budget', () => {
       calls.push({ device, ...request });
       if (device === owner && state.ownerOffline) throw Object.assign(new Error('owner offline'), { code: 'NOT_CONNECTED' });
       if (device === owner && state.ownerPaused) throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
-      if (request.op === 'direct-locate') return { ok: true, result: { deviceId: 'executor-m', agentKind: 'codex' } };
+      if (request.op === 'direct-locate') return { ok: true, result: { deviceId: 'executor-m', agentKind: state.agentKind } };
       if (request.op === 'direct-switch') {
         if (state.pauseSwitch) await allocation.promise;
         return { ok: true, result: state.switchAvailable ? { token: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -4252,7 +4255,7 @@ describe('shared startup lease budget', () => {
         if (state.delayCaps) { const ms = state.delayCaps; state.delayCaps = 0; await vi.advanceTimersByTimeAsync(ms); }
         return { ok: true, result: { version: 1, maxRuns: state.maxRuns, idleReclaimMinutes: state.idleReclaimMinutes, uploadChunkBytes: 65536, maxPayloadBytes: 1000000,
           virtualWorkspace: true, directGuestExecution: true, ...(state.pluginEngine ? { pluginEngines: true, localApplication: true } : {}), ...(state.agentNetStandby ? { directGuestStandby: true } : {}),
-          agents: [{ kind: 'codex', available: true }, ...(state.pluginEngine ? [{ kind: 'acp', available: true, providerId: 'acp-plugin:fixture:engine' }] : [])] } };
+          agents: [{ kind: state.agentKind, available: true }, ...(state.pluginEngine ? [{ kind: 'acp', available: true, providerId: 'acp-plugin:fixture:engine' }] : [])] } };
       }
       if (request.op === 'open') {
         if (state.rejectHandoff && request.payload?.json?.requireGroupSwitchToken) return { ok: false,
@@ -4305,6 +4308,7 @@ describe('shared startup lease budget', () => {
       },
       makerMemory: () => undefined, captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
       groupSwitch: guestSwitch,
+      onRemoteRunEnded,
       logger: historyLogger,
     });
     historyInvoke.mockImplementation(remoteInvoke);
@@ -4313,7 +4317,7 @@ describe('shared startup lease budget', () => {
     historyCrossRegion.mockReturnValue(false);
     return { owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
-      open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string) => start({ agentKind: 'codex', deviceId,
+      open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string) => start({ agentKind: state.agentKind, deviceId,
         options: { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) } }) };
   }
   beforeEach(() => {
@@ -4329,6 +4333,43 @@ describe('shared startup lease budget', () => {
     standbyPlacement.directory = root;
   });
   afterEach(() => { guestPermission.availabilityOwner = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); historyInvoke.mockReset(); historyOpenLink.mockReset(); });
+
+  it.each([false, true])('classifies a shared Claude Code run missing after sleep with changed permission=%s', async changed => {
+    const onRemoteRunEnded = vi.fn(() => true);
+    const f = fixture(onRemoteRunEnded);
+    f.state.ready = true;
+    f.state.duration = 360_000;
+    f.state.agentKind = 'claude-code';
+    guestPermission.availabilityOwner = { hostDeviceId: 'executor-m', memberId: 'member', hostOnline: true };
+    const initialEpoch = guestPermission.epoch;
+    const handle = await f.open('ordinary-shared-after-sleep');
+    try {
+      await handle.send({ type: 'user', content: 'Run the next step' });
+      const originalRun = [...f.runs.values()][0];
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      guestPermission.unavailable = true;
+      if (changed) guestPermission.epoch++;
+      originalRun.onLost('missing', { code: 'REMOTE_AGENT_EXPIRED', message: 'run collected while disconnected' });
+      const events = handle.events()[Symbol.asyncIterator]();
+      expect((await events.next()).value).toMatchObject({
+        type: 'error',
+        data: { reason: changed ? REMOTE_RUN_MANUAL_RECOVERY_REASON : REMOTE_RUN_ENDED_REASON },
+      });
+      if (changed) {
+        expect(onRemoteRunEnded).not.toHaveBeenCalled();
+      } else {
+        expect(onRemoteRunEnded).toHaveBeenCalledExactlyOnceWith('ordinary-shared-after-sleep', {
+          runId: originalRun.runId, cursor: 0, nativeId: handle.id,
+          deviceId: f.owner, target: f.target, shareIdentity: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+      }
+      expect(f.calls.filter(call => call.op === 'open')).toHaveLength(1);
+    } finally {
+      guestPermission.unavailable = false;
+      guestPermission.epoch = initialEpoch;
+      await handle.close();
+    }
+  });
 
   it('coalesces periodic direct task status for an owner that advertises batching', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 360_000; f.state.directStatusBatch = true;

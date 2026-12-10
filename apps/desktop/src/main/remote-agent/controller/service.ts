@@ -788,8 +788,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           }) === true;
         },
         onRunEnded: (runId: string, nativeId: string) => {
-          if (shared && (!shareId || !shareIdentity || runTarget === input.deviceId || findReceivedShareForExecution(shareId)?.status !== 'active'
-            || (initialAccessEpoch !== undefined && providerShareAccessEpoch(shareId) !== initialAccessEpoch))) return false;
+          if (shared) {
+            const currentShare = shareId ? findReceivedShare(shareId, { retainUnavailable: true }) : null;
+            if (!shareId || !shareIdentity || runTarget === input.deviceId
+              || activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending()
+              || providerShareAccessEpoch(shareId) !== initialAccessEpoch
+              || (currentShare && remoteReadShareIdentity(currentShare) !== shareIdentity)) return false;
+          }
           return deps.onRemoteRunEnded?.(sessionId, {
             runId, cursor: 0, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
           }) === true;

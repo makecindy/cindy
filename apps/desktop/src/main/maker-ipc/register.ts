@@ -671,7 +671,7 @@ import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { readGeneratedImageFile, MAX_GENERATED_IMAGE_BYTES } from '../cindy-media/generatedMedia.js';
 import { createDesktopGeneratedImageDelivery } from '../cindy-media/generatedImageDelivery.desktop.js';
 import { authorizeSharedTaskHistory, liveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
-import { assertReceivedShareNotRemoved, findReceivedShare, parseProviderShareAgentDeviceId, providerShareAccessEpoch, providerShareReceivedChangeSequence, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady } from '../device-link/providerShareGuest.js';
+import { assertReceivedShareNotRemoved, findReceivedShare, findReceivedShareForExecution, parseProviderShareAgentDeviceId, providerShareAccessEpoch, providerShareReceivedChangeSequence, PROVIDER_SHARE_UNAVAILABLE_MESSAGE, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady } from '../device-link/providerShareGuest.js';
 import { readReceivedProviderShareQuota } from '../device-link/providerShareRuntime.js';
 import { setGeneratedImageRecovery } from '../cindy-media/generatedImageRecovery.js';
 import {
@@ -2568,20 +2568,24 @@ const interruptedRemoteReads = new Map<string, { id: string; scope: string; read
 const endedRemoteRuns = new Map<string, { scope: string; read: RemoteRunReadCheckpoint }>();
 const remoteRunReaders = new WeakMap<SavedNetworkRecoveryWait, ReturnType<typeof createRemoteRunReader>>();
 
-function matchesRemoteRun(sessionId: string, row: SessionRowSnapshot, run: RemoteRunReadCheckpoint): boolean {
-  if (row.agentDeviceId !== run.deviceId || row.sdkSessionId !== run.nativeId || row.remoteHostId) return false;
-  if (!isProviderShareAgentDeviceId(run.deviceId)) return run.target === run.deviceId;
+function remoteRunRecoveryRoute(sessionId: string, row: SessionRowSnapshot, run: RemoteRunReadCheckpoint): 'ready' | 'waiting' | 'invalid' {
+  if (row.agentDeviceId !== run.deviceId || row.sdkSessionId !== run.nativeId || row.remoteHostId) return 'invalid';
+  const shareId = parseProviderShareAgentDeviceId(run.deviceId);
+  if (!shareId) return run.target === run.deviceId ? 'ready' : 'invalid';
+  const peer = parseProviderSharePeer(run.target);
+  if (!run.shareIdentity || peer?.role !== 'host' || peer.shareId !== shareId) return 'invalid';
+  const share = findReceivedShare(shareId, { retainUnavailable: true });
+  if (share && remoteReadShareIdentity(share) !== run.shareIdentity) return 'invalid';
+  const activePeer = liveDirectGuestSession(sessionId)?.target;
+  if (activePeer && activePeer !== run.deviceId && activePeer !== run.target) return 'invalid';
   try {
-    const shareId = parseProviderShareAgentDeviceId(run.deviceId);
-    const share = shareId ? findReceivedShare(shareId, { existingLease: true }) : null;
-    if (!share || share.status !== 'active' || remoteReadShareIdentity(share) !== run.shareIdentity) return false;
-    const activePeer = liveDirectGuestSession(sessionId)?.target;
-    const activeTarget = activePeer === run.deviceId ? resolveRemoteAgentTarget(run.deviceId) : activePeer;
-    const peer = parseProviderSharePeer(run.target);
-    return activeTarget !== undefined ? activeTarget === run.target
-      : resolveRemoteAgentTarget(run.deviceId) === run.target || !!peer && peer.role === 'host' && peer.shareId === shareId;
-  } catch {
-    return false;
+    const directoryTarget = resolveRemoteAgentTarget(run.deviceId);
+    if (activePeer === run.deviceId && directoryTarget !== run.target) return 'invalid';
+    const executable = findReceivedShareForExecution(shareId);
+    if (!executable) return 'waiting';
+    return remoteReadShareIdentity(executable) === run.shareIdentity ? 'ready' : 'invalid';
+  } catch (error) {
+    return error instanceof Error && error.message === PROVIDER_SHARE_UNAVAILABLE_MESSAGE ? 'waiting' : 'invalid';
   }
 }
 
@@ -2605,7 +2609,7 @@ export function recordRemoteReadInterrupted(sessionId: string, read: RemoteRunRe
   const saved = (async () => {
     const row = await getSessionRowSnapshot(sessionId);
     if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt
-        || row.activeTurnStartedAt <= (row.lastTurnEndedAt ?? 0) || !matchesRemoteRun(sessionId, row, read)
+        || row.activeTurnStartedAt <= (row.lastTurnEndedAt ?? 0) || remoteRunRecoveryRoute(sessionId, row, read) === 'invalid'
         || !isCurrent() || !await isStartupInterruptedSessionEligible(sessionId, row, async () => true, true)) return;
     const item = buildStartupContinueQueuedItem(row);
     item.text = item.persistedContent = CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT;
@@ -2667,7 +2671,7 @@ async function isNetworkRecoveryAutoResumeEligible(sessionId: string, waitToken?
     const saved = savedNetworkRecoveryWaits.get(sessionId)?.record;
     const ending = endedRemoteRuns.get(sessionId);
     const read = saved?.remoteRead ?? saved?.endedRemoteRun ?? (ending?.scope === owner ? ending?.read : undefined);
-    if (!readInterruptedTurnAutoResumeSettings().enabled || !row.workingDir || !read || !matchesRemoteRun(sessionId, row, read)) return false;
+    if (!readInterruptedTurnAutoResumeSettings().enabled || !row.workingDir || !read || remoteRunRecoveryRoute(sessionId, row, read) === 'invalid') return false;
     return await isStartupInterruptedSessionEligible(sessionId, row, async () => true, true)
       && activeOwnerScopeKey() === owner && !agentInputCoordinatorHolder?.isExecutionPaused(sessionId);
   }
@@ -2715,7 +2719,7 @@ async function isSavedNetworkRecoveryWaitValid(record: SavedNetworkRecoveryWait)
       (row.clearedAt ?? 0) >= record.startupInterruptedAt
     )) ||
     usageLimitSavedRoute(row) !== record.route ||
-    ((record.remoteRead || record.endedRemoteRun) && !matchesRemoteRun(record.sessionId, row, (record.remoteRead ?? record.endedRemoteRun)!))
+    ((record.remoteRead || record.endedRemoteRun) && remoteRunRecoveryRoute(record.sessionId, row, (record.remoteRead ?? record.endedRemoteRun)!) === 'invalid')
   ) {
     return false;
   }
@@ -3574,6 +3578,20 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
     }
     if (holdForSleep()) return 'capacity-wait';
     const read = saved.record.remoteRead ?? saved.record.endedRemoteRun;
+    if (read?.shareIdentity) {
+      let row = await getSessionRowSnapshot(sessionId);
+      if (!row || !isCurrent()) return 'superseded';
+      let route = remoteRunRecoveryRoute(sessionId, row, read);
+      if (route === 'waiting') {
+        await resolveRemoteAgentTargetWhenReady(read.deviceId, { retryDirectory: true }).catch(() => undefined);
+        if (!await isSavedNetworkRecoveryWaitValid(saved.record) || !isCurrent()) return 'superseded';
+        row = await getSessionRowSnapshot(sessionId);
+        if (!row || !isCurrent()) return 'superseded';
+        route = remoteRunRecoveryRoute(sessionId, row, read);
+      }
+      if (route === 'waiting' || holdForSleep()) return 'capacity-wait';
+      if (route === 'invalid') return 'no-progress';
+    }
     const pin = read ? { ...read, sessionId } : undefined;
     if (saved.record.remoteRead) {
       let reader = remoteRunReaders.get(saved.record);
@@ -23874,7 +23892,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (pin) {
           const row = await getSessionRowSnapshot(sessionId);
           const live = getStableSessionForTurnBoundary(sessionId);
-          if (!row || !matchesRemoteRun(sessionId, row, pin) || !readInterruptedTurnAutoResumeSettings().enabled
+          if (!row || remoteRunRecoveryRoute(sessionId, row, pin) !== 'ready' || !readInterruptedTurnAutoResumeSettings().enabled
             || (live && (live.sdkSessionId !== pin.nativeId || live.agentDeviceId !== pin.deviceId))) {
             throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation is no longer available.');
           }
