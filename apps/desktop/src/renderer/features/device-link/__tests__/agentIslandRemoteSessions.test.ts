@@ -324,14 +324,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       'device-a',
       new Map([['a-1', { phase: 'completed', attention: true }]]),
     );
-    clearRemoteSessionActivity();
-    applyRemoteSessionActivity('device-a', {
-      sessionId: 'a-1',
-      phase: 'completed',
-      attention: true,
-      recovered: true,
-      compactDetail: '',
-    });
+    expect(getRemoteSessionActivity('a-1', 'device-a')?.recovered).toBe(true);
     sync();
     expect(events).toEqual([]);
 
@@ -341,6 +334,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       compactDetail: 'Done',
       attention: true,
     });
+    expect(getRemoteSessionActivity('a-1', 'device-a')?.recovered).toBeUndefined();
     sync();
 
     expect(events).toEqual([]);

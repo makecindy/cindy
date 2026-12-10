@@ -403,7 +403,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     if (activity.phase === host.phase) continue;
     writeRemoteSessionActivityEntry(sessionId, deviceId, {
       ...activity,
-      phase: host.phase,
+      phase: host.phase === 'error' ? 'error' : 'completed',
       attention: true,
       recovered: true,
       compactDetail: '',

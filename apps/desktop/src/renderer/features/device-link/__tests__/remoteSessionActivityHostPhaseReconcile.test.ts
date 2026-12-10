@@ -592,7 +592,7 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     );
     expect(hasRemoteSessionActivityToReconcile(DEVICE)).toBe(true);
 
-    const receipt = acknowledgeRemoteSessionActivity('remote-task', DEVICE, 'active');
+    const receipt = acknowledgeRemoteSessionActivity('remote-task', DEVICE, 'explicit');
     expect(receipt).toBeDefined();
     receipt?.(true);
 
