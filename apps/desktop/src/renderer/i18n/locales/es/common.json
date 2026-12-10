@@ -1391,6 +1391,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconectando…",
     "connectionTimeout": "Se agotó el tiempo de conexión. Comprueba tu red y que la computadora esté en línea, y luego vuelve a conectarte.",
+    "lockScreenServiceRequired": "La computadora con Windows está bloqueada y «Control de pantalla de bloqueo» no está activo (debe volver a autorizarse después de actualizar o reiniciar Cindy). Desbloquea primero la computadora, vuelve a autorizar «Control de pantalla de bloqueo» en Cindy en «Configuración → Conexión remota → Escritorio remoto» y reconéctate.",
     "connectionBusy": "Hay otro dispositivo conectado a este escritorio remoto. Sal del escritorio remoto en ese dispositivo y luego vuelve a intentar conectarte.",
     "takeoverConnection": "Tomar el control de la conexión",
     "connectionBusyTakeover": "Hay otro dispositivo conectado a este escritorio. Tomar el control desconectará ese dispositivo.",

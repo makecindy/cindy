@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "正在重新連線…",
     "connectionTimeout": "連線逾時。請檢查網路及電腦是否在線，然後重新連線。",
+    "lockScreenServiceRequired": "目標 Windows 電腦目前已鎖定，且「鎖定畫面控制」未開啟（Cindy 更新或重新啟動後需重新授權）。請先在本機解鎖，並在 Cindy「設定 → 遠端連線 → 遠端桌面 → 鎖定畫面控制」中重新授權後再重新連線。",
     "connectionBusy": "已有其他裝置連線至此遠端桌面。請先在該裝置上退出遠端桌面，再嘗試連線。",
     "takeoverConnection": "接管連線",
     "connectionBusyTakeover": "已有其他裝置連線至此遠端桌面。接管連線後，上一台裝置會中斷。",

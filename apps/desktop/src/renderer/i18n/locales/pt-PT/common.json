@@ -1391,6 +1391,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "A restabelecer a ligação…",
     "connectionTimeout": "A ligação excedeu o tempo limite. Verifique a rede e se o computador está online e volte a ligar.",
+    "lockScreenServiceRequired": "O computador com Windows está bloqueado e «Controlo do ecrã de bloqueio» não está ativo (é necessário voltar a autorizar após atualizar ou reiniciar o Cindy). Desbloqueie primeiro o computador, volte a autorizar «Controlo do ecrã de bloqueio» no Cindy em «Definições → Ligação remota → Ambiente de trabalho remoto» e volte a ligar.",
     "connectionBusy": "Outro dispositivo está ligado a este ambiente de trabalho remoto. Saia do ambiente de trabalho remoto nesse dispositivo e tente ligar novamente.",
     "takeoverConnection": "Assumir a ligação",
     "connectionBusyTakeover": "Outro dispositivo está ligado a este ambiente de trabalho. Assumir a ligação irá desligar esse dispositivo.",
