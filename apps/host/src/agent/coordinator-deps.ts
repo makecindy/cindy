@@ -90,7 +90,7 @@ export interface HostCoordinatorExecutor {
 }
 
 export interface HostCoordinatorContext {
-  deps: HostCoordinatorQueueDeps;
+  deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
   scheduleBridge(): SchedulerQueueBridge;
@@ -127,7 +127,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       : ctx.autoResume.autoResumeBookkeeping.flushSuppressedErrorForRetry(id, item.clientId);
   return explicitPorts<AgentInputCoordinatorDeps>({
     now: Date.now,
-    mayStartQueuedDispatch: ctx.mayStartQueuedDispatch,
+    assertNewInputAccepted: deps.maintenance?.assertAccepting,
+    mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
       if (item.origin?.kind === 'orca') await deps.getOrca?.()?.assertQueuedExecution(id, item.origin, item);

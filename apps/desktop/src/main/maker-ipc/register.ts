@@ -1348,7 +1348,8 @@ import { registerWorkerCreationPrefsIpc } from './workerCreationPrefsIpc.js';
 import {
   containsManagedAttachment,
   createMakerSendTransaction,
-  liveSharedClaudeNativeId,
+  isSubscriptionAccountUnavailableError,
+  liveSharedNativeId,
   type MakerSendTransactionDeps,
   prepareDirectoryGrantsForBootstrap,
   stampTrustedDeviceLinkQueuedOrigin,
@@ -10518,10 +10519,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (reconnect) {
           if (o.resumeSessionId && o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId) {
             if (reconnect.liveQuotaNativeId) {
-              if (o.agentKind === 'claude-code' && o.resumeSessionId === reconnect.liveQuotaNativeId && o.id) {
-                quotaProbe = await probeSharedReconnectQuota(o.id, start, assertResumeRecoveryCurrent);
-                assertResumeRecoveryCurrent();
-                quotaProbe?.offer?.();
+              const unavailableRejection = isSubscriptionAccountUnavailableError(reconnect.error);
+              if (o.resumeSessionId === reconnect.liveQuotaNativeId && o.id) {
+                if (unavailableRejection && getProviderGroupGuestSwitch().hasOffer(o.id)) {
+                  quotaProbe = { offer: () => {} };
+                } else if (unavailableRejection || o.agentKind === 'claude-code') {
+                  quotaProbe = await probeSharedReconnectQuota(o.id, start, assertResumeRecoveryCurrent);
+                  assertResumeRecoveryCurrent();
+                  quotaProbe?.offer?.();
+                }
               }
             } else reconnect.offer?.();
           }
@@ -13755,7 +13761,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const device = live.agentDeviceId;
     const nativeId = live.sdkSessionId;
     const recovery = providerGroupService.trackGuestStartRecovery(session.id);
-    const permissions = liveSharedClaudeNativeId(live) && !live.hasReclaimedSharedRun()
+    const permissions = liveSharedNativeId(live) && !live.hasReclaimedSharedRun()
       ? watchSessionPermissionChanges(session.id) : undefined;
     const signal = permissions ? AbortSignal.any([recovery.signal, permissions.signal]) : recovery.signal;
     let loggedRecoveryFailure: string | null = null;
@@ -24302,7 +24308,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }),
   }, sessionId => {
     const live = maker.getSession(sessionId);
-    const nativeId = live && liveSharedClaudeNativeId(live);
+    const nativeId = live && liveSharedNativeId(live);
     if (!live || !nativeId || live.hasReclaimedSharedRun()) return undefined;
     const recovery = captureSharedReconnectRecovery(live);
     return recovery ? { session: live, nativeId, recovery } : undefined;

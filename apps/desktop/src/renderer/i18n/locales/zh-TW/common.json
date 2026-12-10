@@ -1213,7 +1213,7 @@
       "scrollHint": "在選取範圍內向上或向下捲動，也可點擊自動捲動",
       "recordHint": "在預覽上繪製標註，標註會出現在錄影中。",
       "format": "格式",
-      "videoFormat": "影片 (WebM)",
+      "videoFormat": "影片 (MP4)",
       "prepareHint": "點擊開始後倒數 3 秒。",
       "countdown": "{{count}} 秒後開始錄製",
       "systemAudio": "揚聲器",
@@ -16214,7 +16214,14 @@
           "earlierSteps_one": "… 更早的 {{count}} 項未列出",
           "earlierSteps_other": "… 更早的 {{count}} 項未列出",
           "recordTitle_one": "過程記錄 · {{count}} 項 · {{elapsed}}",
-          "recordTitle_other": "過程記錄 · {{count}} 項 · {{elapsed}}"
+          "recordTitle_other": "過程記錄 · {{count}} 項 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前面還有 {{count}} 項",
+          "planOmittedBefore_other": "… 前面還有 {{count}} 項",
+          "planOmittedAfter_one": "… 後面還有 {{count}} 項",
+          "planOmittedAfter_other": "… 後面還有 {{count}} 項",
+          "planRecordTitle": "過程記錄 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "過程記錄 · {{completed}}/{{total}} · {{count}} 項 · {{elapsed}}",
+          "recordTitleWithPlan_other": "過程記錄 · {{completed}}/{{total}} · {{count}} 項 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 張圖片未能作為附件傳送。",
@@ -17445,6 +17452,7 @@
       "inputNotSupported": "這部電腦暫不支援向這個任務傳送這類訊息。",
       "taskClearedBeforeSend": "任務已清空或正在清空，訊息仍儲存在這部裝置上。",
       "invalidInput": "這則訊息包含無效內容，電腦未接收。",
+      "maintenanceRetry": "Cindy 背景服務正在準備維護。草稿已保留，請稍後再試。",
       "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "other": "這個操作沒有完成。請稍後重試。",
       "deleteConfirmTitle": "刪除這則訊息？",
@@ -20284,6 +20292,7 @@
         "custom": "拖曳專案列"
       },
       "filterCreatorsHeading": "夥伴",
+      "showTeammateTasks": "顯示夥伴任務",
       "filterCreatorsAny": "全部",
       "hideHeading": "隱藏",
       "hideOptions": {
@@ -26870,6 +26879,8 @@
     "refresh": "重新整理配額"
   },
   "subscriptionAccounts": {
+    "readingUsage": "正在讀取剩餘配額…",
+    "usageTimedOut": "讀取剩餘配額逾時",
     "refreshUsage": "重新整理餘額",
     "managementUnavailable": "此視窗暫不支援管理訂閱帳號。",
     "pluginLoginTimeout": "登入逾時，請重新登入。",

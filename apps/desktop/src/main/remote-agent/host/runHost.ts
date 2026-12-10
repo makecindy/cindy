@@ -7,6 +7,7 @@ import { createSharedImageJobs } from '../../cindy-media/sharedImageJobs.js';
 import { generateSharedImage, type SharedImageStart } from '../../cindy-media/sharedImageClient.js';
 import { createRemoteDecisionJobs, type RemoteDecisionOutcome, type RemoteDecisionUsage } from '../../cindy-evaluate/remoteDecisionJobs.js';
 import { listRemoteHostedDecisions, runRemoteHostedDecision, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
+import { unprefixDecisionModelId } from '../../cindy-evaluate/decisionModelExecution.js';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget.js';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
@@ -227,10 +228,10 @@ export interface RemoteAgentHostDeps {
   decisions?: {
     list(controller: string, isGuest: boolean, isAllowed: (providerId: string, model: string) => boolean,
       options?: { relay?: string; reshareKey?: string }): Promise<RemoteHostedDecisionModel[]> | RemoteHostedDecisionModel[];
-    supportsLocalModel?(providerId: string, model: string): boolean;
-    run(request: { providerId: string; model: string; questions: Record<string, unknown>; state: unknown },
+    supportsLocalModel?(providerId: string, model: string, executionMode?: 'native'): boolean;
+    run(request: { providerId: string; model: string; questions: Record<string, unknown>; state: unknown; executionMode?: 'native' },
       assertAllowed: () => void, signal: AbortSignal,
-      onUsage?: (usage: RemoteDecisionUsage) => void): Promise<RemoteDecisionOutcome>;
+      onUsage: (usage: RemoteDecisionUsage) => void, ownComputer: boolean): Promise<RemoteDecisionOutcome>;
   };
   decisionMemberAllowed?(providerId: string, member: GroupRelayMember, reshareKey?: string): boolean;
   readLimits?(): RemoteAgentLimits;
@@ -4529,7 +4530,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               observedUsage = true;
               recordDecisionUsage(PROVIDER_GROUP_LOCAL_MEMBER_KEY, usage);
               reportUsage(usage);
-            });
+            }, effectiveTrust !== 'guest');
             if (!observedUsage && outcome.usage) {
               recordDecisionUsage(PROVIDER_GROUP_LOCAL_MEMBER_KEY, outcome.usage);
               reportUsage(outcome.usage);
@@ -4569,7 +4570,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               assertRoute();
               if (plan?.kind !== 'member') {
                 if (plan?.kind === 'local' && decisions.supportsLocalModel
-                  && !decisions.supportsLocalModel(request.providerId, request.model)) {
+                  && !decisions.supportsLocalModel(request.providerId, request.model, request.executionMode)) {
                   if (exclude.has(PROVIDER_GROUP_LOCAL_MEMBER_KEY)) fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this decision request');
                   exclude.add(PROVIDER_GROUP_LOCAL_MEMBER_KEY);
                   continue;
@@ -4592,9 +4593,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 : null;
               signal.throwIfAborted();
               assertRoute();
-              const offersDecisionModel = memberModels !== null
-                && memberModels.some(item => item.providerId === plan.providerId && item.id === request.model);
-              if (!offersDecisionModel) {
+              const offered = memberModels?.find(item => item.providerId === plan.providerId
+                && unprefixDecisionModelId(item.id) === unprefixDecisionModelId(request.model)
+                && (!request.executionMode || item.execution_mode === request.executionMode));
+              if (!offered) {
                 if (exclude.has(plan.memberKey)) fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this decision request');
                 exclude.add(plan.memberKey);
                 continue;
@@ -4615,6 +4617,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 ...request,
                 requestId: forwardedRequestId,
                 providerId: plan.providerId,
+                model: offered.id,
                 relay: forwardedRelay,
                 ...(plan.sameAccount ? {} : { reshareKey }),
               }, signal, usage => {

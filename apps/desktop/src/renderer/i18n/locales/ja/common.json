@@ -1213,7 +1213,7 @@
       "scrollHint": "選択範囲内を上下にスクロールするか、自動スクロールを選択してください",
       "recordHint": "プレビューに描いた注釈は録画に含まれます。",
       "format": "形式",
-      "videoFormat": "動画 (WebM)",
+      "videoFormat": "動画 (MP4)",
       "prepareHint": "開始を押すと3秒後に録画します。",
       "countdown": "{{count}}秒後に録画開始",
       "systemAudio": "スピーカー",
@@ -16214,7 +16214,14 @@
           "earlierSteps_one": "… それ以前の {{count}} 件は省略しています",
           "earlierSteps_other": "… それ以前の {{count}} 件は省略しています",
           "recordTitle_one": "経過記録 · {{count}} 件 · {{elapsed}}",
-          "recordTitle_other": "経過記録 · {{count}} 件 · {{elapsed}}"
+          "recordTitle_other": "経過記録 · {{count}} 件 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前の {{count}} 件を省略",
+          "planOmittedBefore_other": "… 前の {{count}} 件を省略",
+          "planOmittedAfter_one": "… 残り {{count}} 件を省略",
+          "planOmittedAfter_other": "… 残り {{count}} 件を省略",
+          "planRecordTitle": "経過記録 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "経過記録 · {{completed}}/{{total}} · {{count}} 件 · {{elapsed}}",
+          "recordTitleWithPlan_other": "経過記録 · {{completed}}/{{total}} · {{count}} 件 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} 枚の画像を添付ファイルとして送信できませんでした。",
@@ -17445,6 +17452,7 @@
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
+      "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
       "other": "この操作は完了しませんでした。しばらくしてからもう一度お試しください。",
       "deleteConfirmTitle": "このメッセージを削除しますか？",
@@ -20284,6 +20292,7 @@
         "custom": "プロジェクト行をドラッグ"
       },
       "filterCreatorsHeading": "仲間",
+      "showTeammateTasks": "仲間のタスクを表示",
       "filterCreatorsAny": "すべて",
       "hideHeading": "非表示",
       "hideOptions": {
@@ -26870,6 +26879,8 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "readingUsage": "残りの割り当てを取得中…",
+    "usageTimedOut": "残りの割り当ての取得がタイムアウトしました",
     "refreshUsage": "残りの利用枠を更新",
     "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",

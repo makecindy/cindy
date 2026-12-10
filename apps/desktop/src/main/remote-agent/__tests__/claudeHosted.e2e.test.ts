@@ -621,7 +621,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect' | 'relay-cold',
     { disconnectHandoff = false, replayAttachments = false, orcaInput,
       stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
-      quotaInvalidation, relayQuota = false, relayCold, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace }: {
+      quotaInvalidation, relayQuota = false, relayCold, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace, pausedOriginal = false }: {
+        pausedOriginal?: boolean;
         reviewNew?: 'direct-fifo' | 'mcp-unconfirmed' | 'mcp-transport-error' | 'direct-no-offer' | 'initial-transport-error' | 'clear-inflight' | 'admission-pause' | 'prepare-failed';
         reviewSetting?: 'permission' | 'plan';
         ordinarySend?: boolean;
@@ -1408,6 +1409,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           poolCli.signedOut.add(originalDir);
           await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
             ? { ...account, reloginIdentity: 'previous@example.invalid' } : account) }));
+        } else if (pausedOriginal) {
+          await updatePool('anthropic', value => ({ ...value, accounts: value.accounts.map(account => account.id === accounts[original]
+            ? { ...account, paused: true } : account) }));
         } else {
           if (!ordinarySend) poolCli.limited.add(originalDir);
         }
@@ -2385,8 +2389,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           expect(acceptQueuedInput).toHaveBeenCalledOnce();
           expect(writeHandoff).toHaveBeenCalledOnce();
         }
-        expect(opens).toHaveLength(3);
-        expect(opens[1].options.resumeSessionId).toBe(oldNative);
+        if (pausedOriginal && liveQuota) {
+          expect(opens).toHaveLength(2);
+        } else {
+          expect(opens).toHaveLength(3);
+          expect(opens[1].options.resumeSessionId).toBe(oldNative);
+        }
         expect(opens.at(-1)?.groupSwitchToken).toEqual(expect.any(String));
         expect(opens.at(-1)?.options.resumeSessionId).toBeUndefined();
         if (!checkQueuedTails) expect(sends).toBe(liveQuota ? 3 : 2);
@@ -2596,6 +2604,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   it.each(['single', 'replacement-start', 'stop', 'stop-after-offer', 'quota-reset'] as const)(
     'preserves the original native session when live quota recovery ends at %s', { timeout: 90_000 },
     async liveQuotaBoundary => exercise('a', 'live-quota-reconnect', { liveQuotaBoundary }));
+  it('switches automatically when the bound shared account is paused on a live run', { timeout: 90_000 },
+    async () => exercise('a', 'live-quota-reconnect', { pausedOriginal: true }));
+  it('switches automatically when the bound shared account is paused after idle reclaim', { timeout: 90_000 },
+    async () => exercise('a', 'reconnect', { pausedOriginal: true }));
   it.each(['runtime-quota', 'non-limited'] as const)(
     'leaves the existing error path in place for %s', { timeout: 90_000 },
     async liveQuotaBoundary => exercise('a', 'live-quota-reconnect', { liveQuotaBoundary }));

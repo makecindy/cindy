@@ -11,6 +11,7 @@ import { createLogger } from '../logger';
 const log = createLogger('im:msg-persist');
 
 export function createImUserMessagePersistence(ports: {
+  rejected?(sessionId: string, clientId: string): boolean;
   createMessage(...args: Parameters<typeof createMessage>): Promise<unknown>;
   patchMessageAgentMeta: typeof patchMessageAgentMeta;
   broadcastMessageAgentMetaUpdate: typeof broadcastMessageAgentMetaUpdate;
@@ -28,6 +29,7 @@ export function createImUserMessagePersistence(ports: {
     existingClientId?: string;
     inputClientId?: string;
     acceptInboxInput?: boolean;
+    claimIsNew?: boolean;
   }): Promise<{ clientId: string } | null> {
     const { sessionId, text, attachments = [] } = args;
     const clientId = args.existingClientId ?? args.inputClientId ?? createId();
@@ -38,7 +40,8 @@ export function createImUserMessagePersistence(ports: {
         : null;
 
     try {
-      if (args.existingClientId) {
+      if (args.existingClientId && ports.rejected?.(sessionId, clientId)) return null;
+      if (args.existingClientId && !args.claimIsNew) {
         if (args.source || ownerReviewMeta) {
           return await enqueueDurableWrite(sessionId, 'im-context-snapshot', async (ownerScope) => {
             const patched = await patchMessageAgentMeta(sessionId, clientId, {
@@ -67,14 +70,14 @@ export function createImUserMessagePersistence(ports: {
         content,
         ...(agentMeta ? { agentMeta } : {}),
       }, ...(args.acceptInboxInput ? [{ acceptInboxInput: true }] as const : [] as const));
-      return { clientId };
+      return args.claimIsNew && ports.rejected?.(sessionId, clientId) ? null : { clientId };
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err && err.code === 'OWNER_SCOPE_SUPERSEDED') {
         return null;
       }
       const msg = err instanceof Error ? err.message : String(err);
       log.warn(`persistUserMessage failed (non-fatal) sessionId=...${sessionId.slice(-8)}: ${msg}`);
-      return args.existingClientId ? { clientId } : null;
+      return args.existingClientId && !args.claimIsNew ? { clientId } : null;
     }
   };
 }
