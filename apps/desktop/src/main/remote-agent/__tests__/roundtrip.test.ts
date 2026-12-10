@@ -726,6 +726,92 @@ describe('remote agent round trip', () => {
       expect(hostInputs).toEqual([]);
     } finally { await host.dispose(); }
   });
+  it('reopens a direct shared task with its selected model without changing authorization during the rebuild check', async () => {
+    const ownerRoute = 'share:shared-model-switch';
+    const allocate = vi.fn();
+    const nativeProbe = vi.fn(async () => false);
+    const models: string[] = [];
+    const starts: Array<{ model: string; resumeSessionId?: string }> = [];
+    let grantedModel = '';
+    const member = createRemoteAgentHost({
+      readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
+      startHosted: async input => {
+        starts.push({ model: input.options.model, resumeSessionId: input.options.resumeSessionId });
+        const events = queue();
+        return {
+          ...fakeHostedAgent(input), id: 'native-original',
+          async send() { models.push(input.options.model); events.push({ type: 'done', source: input.kind, data: {} }); },
+          requiresModelSwitchRebuild: nativeProbe, events: () => events, async close() { events.end(); },
+        };
+      },
+      controllerTrust: () => 'guest', isControllerAuthorized: () => true,
+      providerAccess: {
+        resolve: async (_kind, model) => model === grantedModel ? 'shared-provider' : null,
+        isAllowed: (_provider, _controller, model) => model === grantedModel,
+      },
+      bindGuestProviderRoute: async () => ({ routeToken: 'fixture', modelIds: [grantedModel], release() {} }),
+      directGuestExecution: {
+        ownerScope: () => 'account', locate: async () => null, allocate: async () => null,
+        status: () => undefined, release: async () => undefined, switch: async () => ({}),
+        usage: () => undefined, sessionAllowed: () => !!grantedModel, sessionDelegated: () => !!grantedModel,
+        delegate: async () => true, forget: () => true,
+      },
+      captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+    });
+    historyInvoke.mockImplementation(async (device, _channel, [request]) => {
+      if (device === ownerRoute) {
+        if (request.op === 'direct-locate') return { ok: true, result: { deviceId: 'executor-m', agentKind: 'codex' } };
+        if (request.op === 'allocate') {
+          allocate(request.model);
+          grantedModel = request.model;
+          return { ok: true, result: { deviceId: 'executor-m', generation: randomUUID(), leaseDurationMs: 30 * 60_000 } };
+        }
+        return { ok: true, result: {} };
+      }
+      const result = await member.handle(CONTROLLER, JSON.parse(JSON.stringify(request)));
+      return { ok: true, result: request.op === 'caps' ? { ...result as object, directGuestExecution: true } : result };
+    });
+    const start = createDeviceAgentStarter({
+      remoteInvoke: historyInvoke, rgPath: () => RG, mcpProviders: () => [],
+      prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
+      logger: historyLogger, renewSharedProviderLink: async () => undefined,
+    });
+    const open = (model: string, resumeSessionId?: string) => start({
+      agentKind: 'codex', deviceId: ownerRoute,
+      options: { sessionId: 'shared-model-switch', workingDir: project, model, resumeSessionId },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await open('gpt-6.2-astra');
+      expect(await handle.requiresModelSwitchRebuild!('gpt-6.2-astra')).toBe(false);
+      expect(nativeProbe).toHaveBeenCalledTimes(1);
+      expect(await handle.requiresModelSwitchRebuild!('gpt-6.2-sol')).toBe(true);
+      expect(nativeProbe).toHaveBeenCalledTimes(1);
+      expect(allocate.mock.calls).toEqual([['gpt-6.2-astra']]);
+      await handle.close({ reason: 'navigation' });
+      await expect(handle.requiresModelSwitchRebuild!('gpt-6.2-sol')).rejects.toThrow('shared task authorization has ended');
+      handle = await open('gpt-6.2-sol', 'native-original');
+      await handle.send({ type: 'user', content: 'continue' });
+      expect(await handle.requiresModelSwitchRebuild!('gpt-6.2-sol')).toBe(false);
+      expect(await handle.requiresModelSwitchRebuild!('gpt-6.2-astra')).toBe(true);
+      await handle.close({ reason: 'navigation' });
+      handle = await open('gpt-6.2-astra', 'native-original');
+      await handle.send({ type: 'user', content: 'continue again' });
+      expect(starts).toEqual([
+        { model: 'gpt-6.2-astra', resumeSessionId: undefined },
+        { model: 'gpt-6.2-sol', resumeSessionId: 'native-original' },
+        { model: 'gpt-6.2-astra', resumeSessionId: 'native-original' },
+      ]);
+      expect(allocate.mock.calls).toEqual([['gpt-6.2-astra'], ['gpt-6.2-sol'], ['gpt-6.2-astra']]);
+      expect(models).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra']);
+    } finally {
+      await handle?.close();
+      await member.dispose();
+      historyInvoke.mockReset();
+    }
+  });
+
   it.each(['idle', 'busy', 'revoked', 'expired', 'o-offline-recovery', 'reissued-open-transient', 'unconfirmed-no-renew', 'historical-batch'] as const)('recovers the pinned direct executor after restart: %s', async mode => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const ownerRoute = 'share:restart-share';
