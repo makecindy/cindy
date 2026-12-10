@@ -18153,6 +18153,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",
+      "branchOnlyTitle": "Muitas branches locais",
+      "branchOnlyEmpty": "O aviso se refere à quantidade de branches locais. Não há Worktrees para limpar diretamente.",
       "entryUrgentTitle": "Limpar Worktrees inativos",
       "entrySub": "{{cindyBranches}} branches antigas e {{idleWorktrees}} cópias inativas",
       "entrySubWithFailed": "{{cindyBranches}} branches, {{idleWorktrees}} inativas e {{failed}} pendente(s)",

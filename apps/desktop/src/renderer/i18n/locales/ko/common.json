@@ -17889,6 +17889,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "유휴 worktree 및 브랜치 정리",
+      "branchOnlyTitle": "로컬 브랜치가 많음",
+      "branchOnlyEmpty": "로컬 브랜치 수에 대한 알림입니다. 직접 정리할 수 있는 worktree가 없습니다.",
       "entryUrgentTitle": "유휴 worktree 정리 권장",
       "entrySub": "이전 브랜치 {{cindyBranches}}개 · 유휴 복사본 {{idleWorktrees}}개 누적",
       "entrySubWithFailed": "이전 브랜치 {{cindyBranches}}개 · 유휴 {{idleWorktrees}}개 · 회수 대기 {{failed}}건",
