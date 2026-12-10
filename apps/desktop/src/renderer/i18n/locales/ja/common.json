@@ -20292,6 +20292,7 @@
         "custom": "プロジェクト行をドラッグ"
       },
       "filterCreatorsHeading": "仲間",
+      "showTeammateTasks": "仲間のタスクを表示",
       "filterCreatorsAny": "すべて",
       "hideHeading": "非表示",
       "hideOptions": {

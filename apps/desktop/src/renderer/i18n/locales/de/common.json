@@ -20403,6 +20403,7 @@
         "custom": "Projektzeilen ziehen"
       },
       "filterCreatorsHeading": "Freunde",
+      "showTeammateTasks": "Aufgaben von Freunden anzeigen",
       "filterCreatorsAny": "Alle",
       "hideHeading": "Ausblenden",
       "hideOptions": {

@@ -20292,6 +20292,7 @@
         "custom": "拖动项目行"
       },
       "filterCreatorsHeading": "伙伴",
+      "showTeammateTasks": "显示伙伴任务",
       "filterCreatorsAny": "全部",
       "hideHeading": "隐藏",
       "hideOptions": {
