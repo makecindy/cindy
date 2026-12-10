@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/4f5f143bb5983f6b491dbc98c3676b4c0fd3d9f8ac848277db0d1a461592e990",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/050904bb98a4c28d3f5378c349de091400a4a8129a717aedeafc7899fb0a769b",
   "creationInfo": {
-    "created": "2026-12-10T08:53:25Z",
+    "created": "2026-12-10T09:49:23Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -10354,8 +10354,8 @@
     },
     {
       "name": "brace-expansion",
-      "SPDXID": "SPDXRef-Package-3a4b46a93421a532",
-      "versionInfo": "1.1.16",
+      "SPDXID": "SPDXRef-Package-64a9d5a734f224ad",
+      "versionInfo": "1.1.22",
       "downloadLocation": "https://github.com/juliangruber/brace-expansion",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10365,14 +10365,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/brace-expansion@1.1.16"
+          "referenceLocator": "pkg:npm/brace-expansion@1.1.22"
         }
       ]
     },
     {
       "name": "brace-expansion",
-      "SPDXID": "SPDXRef-Package-eaaa93c51184f79c",
-      "versionInfo": "2.1.2",
+      "SPDXID": "SPDXRef-Package-a33f36abccc4f565",
+      "versionInfo": "2.1.8",
       "downloadLocation": "https://github.com/juliangruber/brace-expansion",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10382,7 +10382,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/brace-expansion@2.1.2"
+          "referenceLocator": "pkg:npm/brace-expansion@2.1.8"
         }
       ]
     },
@@ -24434,12 +24434,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3a4b46a93421a532"
+      "relatedSpdxElement": "SPDXRef-Package-64a9d5a734f224ad"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-eaaa93c51184f79c"
+      "relatedSpdxElement": "SPDXRef-Package-a33f36abccc4f565"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
