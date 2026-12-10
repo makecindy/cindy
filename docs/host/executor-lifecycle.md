@@ -55,6 +55,14 @@ Reuse the automation runtime's language-neutral lifecycle contract for backgroun
 
 A common implementation language does not make kernel containment or historical release evidence portable. Keep platform-specific evidence below the shared lifecycle contract rather than duplicating business logic or treating cooperative protocol completion as resource release.
 
+### Immediate one-shot automation versus background commands
+
+`Scheduler.runNow` already supports immediate execution of a stored automation. It loads a schedule, establishes a run record and returns its run ID after the runner settles. `ScriptScheduleRunner` expects JSONL on stdout and a successful `complete` frame. A protocol-compatible script can already use this path. An arbitrary command that emits ordinary stdout does not meet that contract.
+
+The existing background command contract differs: it accepts a command and shell selection, logs ordinary stdout/stderr to a file, returns a completed result within the short start grace or a running receipt, and delivers the later result to the originating session. The scheduler run result alone is not a durable session-delivery receipt. Task-level script capability grants also do not replace command approval.
+
+When evaluating reuse, treat these differences as acceptance requirements, not reasons to maintain duplicate lifecycle machinery. Compare the original command receipt, raw output, exit status, authorization, account isolation, run history and late delivery against the existing behavior. Do not create a second scheduler, add recurring automation records for one-shot commands, or treat a wrapper's completion as proof of complete process release. Reusing the existing automation runner is a candidate, not an implemented or verified equivalent.
+
 ### Resource acceptance
 
 Measure the same workload before and after the ownership change, with identical platform, Node/Electron version and schedule counts. Record idle and active host memory, CPU time, handle count (or file descriptors), process count, stop latency, database writes and WAL growth. Include natural completion, normal stop, host failure and repeated execution; check that completed generations retain no live handles or timers. Report external observer overhead separately. Native smoke tests establish behavior on test processes; their absolute process memory and elapsed time do not establish product overhead or cross-host recovery.
