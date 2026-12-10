@@ -156,6 +156,7 @@
     "photosAndVideos": "照片与视频",
     "takePhoto": "拍照",
     "file": "文件",
+    "originalImage": "原图",
     "joinConversation": "加入对话（{{num}} 张）",
     "paletteLoading": "读取中",
     "noMatchingCommands": "没有匹配的命令",

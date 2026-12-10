@@ -35,11 +35,13 @@ async function cleanupLocalUris(uris: readonly string[]): Promise<void> {
 
 export async function pickDeferredLibraryPhotos(
   limit: number,
+  options?: { original?: boolean },
 ): Promise<MobileLocalAttachmentUploadCandidate[] | null> {
   const { requireOptionalNativeModule } = await import('expo-modules-core');
   const native = requireOptionalNativeModule<DeferredPhotoPicker>('CindyPhotoPicker');
   if (!native?.pickMedia) return null;
   const selected = await native.pickMedia(limit).catch((error) => throwLocalizedPhotoError(error));
+  const original = options?.original === true;
   return selected.map((photo, index) => {
     const isVideo = photo.mediaType === 'video';
     let released = false;
@@ -70,14 +72,19 @@ export async function pickDeferredLibraryPhotos(
           if (signal?.aborted || released) throw new Error(i18n.t('composer.upload.cancelled'));
           if (isVideo) {
             if (!uri) throw new Error(i18n.t('composer.upload.noFileRead'));
-            return { uri, name: asset.fileName?.trim() || photo.name,
-              size: asset.fileSize ?? 0, mimeType: asset.mimeType || undefined };
+            return {
+              uri,
+              name: asset.fileName?.trim() || photo.name,
+              size: asset.fileSize ?? 0,
+              mimeType: asset.mimeType || undefined,
+              alreadySnapshotted: true,
+            };
           }
-          const candidate = buildMobileImageAttachmentCandidate({ ...photo, ...asset }, index);
-          if (!candidate.resolve) return candidate;
+          const candidate = buildMobileImageAttachmentCandidate({ ...photo, ...asset }, index, { original });
+          if (!candidate.resolve) return { ...candidate, alreadySnapshotted: true };
           const converted = await candidate.resolve();
           if (uri && converted.uri !== uri) void cleanupLocalUris([uri]).catch(() => undefined);
-          return { ...candidate, ...converted };
+          return { ...candidate, ...converted, alreadySnapshotted: true };
         } catch (error) {
           if (uri) void cleanupLocalUris([uri]).catch(() => undefined);
           throw error;

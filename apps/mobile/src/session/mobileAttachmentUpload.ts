@@ -361,6 +361,7 @@ export async function uploadMobileAttachmentFromFile(
     deps?: UploadDeps;
     signal?: AbortSignal;
     isActive?: () => boolean;
+    alreadySnapshotted?: boolean;
   },
 ): Promise<RemoteSerializedAttachment> {
   const owner = getMobileAuthOwner();
@@ -383,7 +384,9 @@ export async function uploadMobileAttachmentFromFile(
     ? await options.deps.snapshotFile(fileUri)
     : options.deps?.readFileChunk
       ? { uri: fileUri, size: candidate.size }
-      : await snapshotMobileAttachmentFile(fileUri);
+      : options.alreadySnapshotted
+        ? await verifySnapshottedAttachmentFile(fileUri)
+        : await snapshotMobileAttachmentFile(fileUri);
   const retain = async (attachment: RemoteSerializedAttachment) => {
     if (attachment.category === 'image' && isActive()) {
       try {
@@ -489,6 +492,36 @@ export async function uploadMobileAttachmentFromFile(
   } finally {
     await snapshot.cleanup?.()?.catch(() => undefined);
   }
+}
+
+function isInsideCacheDirectory(uri: string, cacheDir: string | null | undefined): boolean {
+  if (!cacheDir) return false;
+  const cleanUri = uri.split(/[?#]/)[0] ?? '';
+  const normalizedDir = cacheDir.endsWith('/') ? cacheDir : `${cacheDir}/`;
+  if (!cleanUri.startsWith(normalizedDir)) return false;
+  const relative = cleanUri.slice(normalizedDir.length);
+  if (!relative || relative.includes('\\')) return false;
+  const segments = relative.split('/');
+  return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+}
+
+async function verifySnapshottedAttachmentFile(uri: string): Promise<{
+  uri: string;
+  size: number;
+  cleanup?: () => Promise<void>;
+}> {
+  const FileSystem = await import('expo-file-system/legacy');
+  if (!isInsideCacheDirectory(uri, FileSystem.cacheDirectory)) {
+    return snapshotMobileAttachmentFile(uri);
+  }
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists || typeof info.size !== 'number') {
+    throw new Error(i18n.t('composer.upload.snapshotFailed'));
+  }
+  return {
+    uri,
+    size: info.size,
+  };
 }
 
 async function snapshotMobileAttachmentFile(uri: string): Promise<{

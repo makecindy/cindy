@@ -35,8 +35,139 @@ export const MOBILE_IMAGE_UPLOAD_MIN_SHORT_EDGE = UPLOAD_IMAGE_MIN_SHORT_EDGE;
 export const MOBILE_IMAGE_UPLOAD_MAX_PIXELS = UPLOAD_IMAGE_MAX_PIXELS;
 export const MOBILE_IMAGE_UPLOAD_HARD_MAX_LONG_EDGE = UPLOAD_IMAGE_HARD_MAX_LONG_EDGE;
 export const MOBILE_IMAGE_UPLOAD_JPEG_QUALITY = 0.8;
+export const MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY = 0.95;
 export const MOBILE_IMAGE_UPLOAD_SKIP_BYTES = 400 * 1024;
 export const MOBILE_IMAGE_PREPROCESS_MAX_BYTES = 30 * 1024 * 1024;
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const PNG_IHDR_OFFSET = 8;
+const PNG_IHDR_DATA_LENGTH = 13;
+const PNG_COLOR_TYPE_OFFSET = 25;
+const PNG_FIRST_CHUNK_AFTER_IHDR = 33;
+const PNG_MAX_CHUNK_LENGTH = 0x7fffffff;
+const PNG_HEADER_INITIAL_BYTES = 4096;
+const PNG_FALLBACK_PREFIX_BYTES = 65536;
+const PNG_MAX_HEADER_CHUNKS = 64;
+const PNG_MAX_HEADER_SCAN_BYTES = 2 * 1024 * 1024;
+const CHUNK_IHDR = 0x49484452;
+const CHUNK_TRNS = 0x74524e53;
+const CHUNK_IDAT = 0x49444154;
+const CHUNK_IEND = 0x49454e44;
+
+export interface MobilePngAlphaProbeHandle {
+  offset: number | null;
+  readBytes(length: number): Promise<Uint8Array>;
+  close(): void;
+}
+
+export interface MobilePngAlphaProbeDeps {
+  openFile?: (uri: string) => Promise<MobilePngAlphaProbeHandle> | MobilePngAlphaProbeHandle;
+  readPrefixBytes?: (uri: string, length: number) => Promise<Uint8Array>;
+}
+
+type PngPrefixInspection =
+  | { status: 'alpha' }
+  | { status: 'opaque' }
+  | { status: 'invalid' }
+  | { status: 'continue'; nextOffset: number; chunksScanned: number };
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset]! << 24)
+      | (bytes[offset + 1]! << 16)
+      | (bytes[offset + 2]! << 8)
+      | bytes[offset + 3]!)
+    >>> 0
+  );
+}
+
+function inspectPngPrefix(bytes: Uint8Array): PngPrefixInspection {
+  if (bytes.byteLength < PNG_FIRST_CHUNK_AFTER_IHDR) return { status: 'invalid' };
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return { status: 'invalid' };
+  }
+  if (readUint32BE(bytes, PNG_IHDR_OFFSET) !== PNG_IHDR_DATA_LENGTH) return { status: 'invalid' };
+  if (readUint32BE(bytes, PNG_IHDR_OFFSET + 4) !== CHUNK_IHDR) return { status: 'invalid' };
+
+  const colorType = bytes[PNG_COLOR_TYPE_OFFSET];
+  if (colorType === 4 || colorType === 6) return { status: 'alpha' };
+  if (colorType !== 0 && colorType !== 2) return { status: 'invalid' };
+
+  let offset = PNG_FIRST_CHUNK_AFTER_IHDR;
+  let chunksScanned = 0;
+  while (offset + 8 <= bytes.byteLength && chunksScanned < PNG_MAX_HEADER_CHUNKS) {
+    const length = readUint32BE(bytes, offset);
+    const type = readUint32BE(bytes, offset + 4);
+    if (type === CHUNK_TRNS) return { status: 'alpha' };
+    if (type === CHUNK_IDAT || type === CHUNK_IEND) return { status: 'opaque' };
+    if (length > PNG_MAX_CHUNK_LENGTH) return { status: 'invalid' };
+    const nextOffset = offset + 12 + length;
+    if (nextOffset <= offset || nextOffset > PNG_MAX_HEADER_SCAN_BYTES) return { status: 'invalid' };
+    chunksScanned += 1;
+    offset = nextOffset;
+  }
+  if (chunksScanned >= PNG_MAX_HEADER_CHUNKS || offset > PNG_MAX_HEADER_SCAN_BYTES) {
+    return { status: 'invalid' };
+  }
+  return { status: 'continue', nextOffset: offset, chunksScanned };
+}
+
+export function detectPngAlphaFromBytes(bytes: Uint8Array): boolean | null {
+  const result = inspectPngPrefix(bytes);
+  if (result.status === 'alpha') return true;
+  if (result.status === 'opaque') return false;
+  return null;
+}
+
+export async function probePngHasAlpha(
+  uri: string,
+  deps: MobilePngAlphaProbeDeps = {},
+): Promise<boolean | null> {
+  try {
+    if (!deps.readPrefixBytes && (deps.openFile || uri.startsWith('file://'))) {
+      const handle = deps.openFile
+        ? await deps.openFile(uri)
+        : await openPngProbeHandleNative(uri);
+      try {
+        handle.offset = 0;
+        const prefix = await handle.readBytes(PNG_HEADER_INITIAL_BYTES);
+        const inspected = inspectPngPrefix(prefix);
+        if (inspected.status === 'alpha') return true;
+        if (inspected.status === 'opaque') return false;
+        if (inspected.status === 'invalid') return null;
+
+        let offset = inspected.nextOffset;
+        let chunksScanned = inspected.chunksScanned;
+        while (chunksScanned < PNG_MAX_HEADER_CHUNKS && offset <= PNG_MAX_HEADER_SCAN_BYTES) {
+          handle.offset = offset;
+          const header = await handle.readBytes(8);
+          if (header.byteLength < 8) return null;
+          const length = readUint32BE(header, 0);
+          const type = readUint32BE(header, 4);
+          if (type === CHUNK_TRNS) return true;
+          if (type === CHUNK_IDAT || type === CHUNK_IEND) return false;
+          if (length > PNG_MAX_CHUNK_LENGTH) return null;
+          const nextOffset = offset + 12 + length;
+          if (nextOffset <= offset || nextOffset > PNG_MAX_HEADER_SCAN_BYTES) return null;
+          offset = nextOffset;
+          chunksScanned += 1;
+        }
+        return null;
+      } finally {
+        try {
+          handle.close();
+        } catch {
+        }
+      }
+    }
+    const bytes = deps.readPrefixBytes
+      ? await deps.readPrefixBytes(uri, PNG_FALLBACK_PREFIX_BYTES)
+      : await readPngPrefixBase64Native(uri, PNG_FALLBACK_PREFIX_BYTES);
+    return detectPngAlphaFromBytes(bytes);
+  } catch {
+    return null;
+  }
+}
 
 export function planMobileImageLongEdgeResize(
   width?: number | null,
@@ -50,7 +181,9 @@ export function planMobileImageLongEdgeResize(
 }
 
 export function planMobileImageUploadPreprocess(
-  input: Pick<MobileImagePreprocessInput, 'mimeType' | 'size' | 'width' | 'height'>,
+  input: Pick<MobileImagePreprocessInput, 'mimeType' | 'size' | 'width' | 'height'> & {
+    pngHasAlpha?: boolean | null;
+  },
 ): MobileImagePreprocessPlan | null {
   const mime = (input.mimeType ?? '').trim().toLowerCase();
   if (mime === 'image/gif') return null;
@@ -59,6 +192,15 @@ export function planMobileImageUploadPreprocess(
   const resize = planMobileImageLongEdgeResize(input.width, input.height);
   const needsResize = resize !== null;
   const isBig = input.size > MOBILE_IMAGE_UPLOAD_SKIP_BYTES;
+
+  if (mime === 'image/png' && input.pngHasAlpha === false) {
+    if (!needsResize && !isBig) return null;
+    return {
+      resize,
+      format: 'jpeg',
+      compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    };
+  }
 
   if (mime === 'image/png' || mime === 'image/webp') {
     if (!needsResize) return null;
@@ -92,6 +234,7 @@ export type MobileImageManipulateRunner = (
 export interface MobileImagePreprocessDeps {
   run?: MobileImageManipulateRunner;
   statSize?: (uri: string) => Promise<number>;
+  probePngHasAlpha?: (uri: string) => Promise<boolean | null>;
 }
 
 export async function preprocessMobileImageForUpload(
@@ -104,7 +247,17 @@ export async function preprocessMobileImageForUpload(
     mimeType: input.mimeType,
     size: input.size,
   };
-  const plan = planMobileImageUploadPreprocess(input);
+  const mime = (input.mimeType ?? '').trim().toLowerCase();
+  const shouldProbePng = mime === 'image/png'
+    && input.size <= MOBILE_IMAGE_PREPROCESS_MAX_BYTES
+    && (
+      input.size > MOBILE_IMAGE_UPLOAD_SKIP_BYTES
+      || planMobileImageLongEdgeResize(input.width, input.height) !== null
+    );
+  const pngHasAlpha = shouldProbePng
+    ? await (deps.probePngHasAlpha ?? probePngHasAlpha)(input.uri)
+    : undefined;
+  const plan = planMobileImageUploadPreprocess({ ...input, pngHasAlpha });
   if (!plan) return original;
   let generatedUri: string | undefined;
   try {
@@ -131,6 +284,22 @@ export async function preprocessMobileImageForUpload(
     }
   }
   return original;
+}
+
+async function openPngProbeHandleNative(uri: string): Promise<MobilePngAlphaProbeHandle> {
+  const { File } = await import('expo-file-system');
+  return new File(uri).open();
+}
+
+async function readPngPrefixBase64Native(uri: string, length: number): Promise<Uint8Array> {
+  const FileSystem = await import('expo-file-system/legacy');
+  const encoded = await FileSystem.readAsStringAsync(uri, {
+    encoding: FileSystem.EncodingType.Base64,
+    position: 0,
+    length,
+  });
+  const { fromBase64Url } = await import('@cindy/agent-net/portable');
+  return fromBase64Url(encoded.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
 }
 
 async function runManipulateNative(

@@ -158,6 +158,7 @@
     "photosAndVideos": "Fotos y vídeos",
     "takePhoto": "Tomar foto",
     "file": "Archivo",
+    "originalImage": "Imagen original",
     "joinConversation": "Añadir al chat ({{num}})",
     "paletteLoading": "Cargando",
     "noMatchingCommands": "No hay comandos que coincidan",

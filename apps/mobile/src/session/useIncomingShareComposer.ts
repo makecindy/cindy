@@ -14,6 +14,7 @@ import {
 } from './incomingShare';
 import type { useMobileLocalAttachments } from './useMobileLocalAttachments';
 import type { NewSessionDeviceOption } from './newSession';
+import { useSendOriginalImagesPreference } from './originalImagePreference';
 import { useTranslation } from 'react-i18next';
 
 export function useIncomingShareComposer(options: {
@@ -33,6 +34,9 @@ export function useIncomingShareComposer(options: {
   const batch = useIncomingShareBatchForDestination(options.destination);
   const focused = useIsFocused();
   const auth = useAuth();
+  const { enabled: sendOriginalImages } = useSendOriginalImagesPreference();
+  const sendOriginalImagesRef = useRef(sendOriginalImages);
+  sendOriginalImagesRef.current = sendOriginalImages;
   const { t } = useTranslation();
   const translateRef = useRef(t); translateRef.current = t;
   const latest = useRef(options); latest.current = options;
@@ -71,7 +75,7 @@ export function useIncomingShareComposer(options: {
       selectDevice?.(batch.newSessionDevice);
       return;
     }
-    const selection = selectIncomingShareUploadCandidates(batch.payloads);
+    const selection = selectIncomingShareUploadCandidates(batch.payloads, { original: sendOriginalImagesRef.current });
     if (target.attachmentsSupported === false && selection.candidates.length > 0) {
       target.onError(translate('composer.upload.noFileRead'));
       return;

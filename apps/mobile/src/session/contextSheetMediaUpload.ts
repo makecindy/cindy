@@ -1,6 +1,7 @@
 import { buildMobileImageAttachmentCandidate } from './mobileImageAttachment';
 import { MOBILE_IMAGE_PREPROCESS_MAX_BYTES } from './mobileImagePreprocess';
 import type { MobileLocalAttachmentUploadCandidate } from './mobileLocalAttachmentUpload';
+import { getSendOriginalImagesPreference } from './originalImagePreference';
 import { resolveContextSheetMediaAssetForUpload, type ContextSheetMediaAsset } from './useContextSheetMediaAssets';
 
 let batchSequence = 0;
@@ -26,9 +27,11 @@ async function deleteLocalFileUris(uris: readonly string[]): Promise<void> {
 
 export function contextSheetMediaUploadCandidates(
   assets: readonly ContextSheetMediaAsset[],
+  options?: { original?: boolean },
 ): MobileLocalAttachmentUploadCandidate[] {
   batchSequence += 1;
   const batchId = `recent-photos-${batchSequence}`;
+  const original = options?.original ?? getSendOriginalImagesPreference();
   return assets.map((asset, index) => {
     const ownedConvertedUris = new Set<string>();
     return {
@@ -45,8 +48,9 @@ export function contextSheetMediaUploadCandidates(
         await deleteLocalFileUris(owned);
       },
       resolve: async () => {
-        const resolved = await resolveContextSheetMediaAssetForUpload(asset);
-        if (resolved.optimized === true && resolved.uri !== asset.uri) {
+        const resolved = await resolveContextSheetMediaAssetForUpload(asset, { original });
+        const generatedDuringAssetResolve = resolved.optimized === true && resolved.uri !== asset.uri;
+        if (generatedDuringAssetResolve) {
           ownedConvertedUris.add(resolved.uri);
         }
         const candidate = buildMobileImageAttachmentCandidate({
@@ -54,7 +58,7 @@ export function contextSheetMediaUploadCandidates(
           uri: resolved.uri,
           width: resolved.width,
           height: resolved.height,
-        }, index);
+        }, index, { original });
         if (candidate.resolve) {
           const sourceSize = resolved.size !== undefined
             ? resolved.size
@@ -71,13 +75,15 @@ export function contextSheetMediaUploadCandidates(
             };
           }
           const converted = await candidate.resolve();
-          if (converted.uri !== resolved.uri) ownedConvertedUris.add(converted.uri);
+          const generatedDuringCandidateConvert = converted.uri !== resolved.uri;
+          if (generatedDuringCandidateConvert) ownedConvertedUris.add(converted.uri);
           return {
             uri: converted.uri,
             name: converted.name,
             mimeType: converted.mimeType,
             size: converted.size,
             skipPreprocess: converted.skipPreprocess === true,
+            ...(generatedDuringCandidateConvert ? { alreadySnapshotted: true } : {}),
           };
         }
         return {
@@ -86,7 +92,8 @@ export function contextSheetMediaUploadCandidates(
           mimeType: candidate.mimeType,
           width: resolved.width,
           height: resolved.height,
-          skipPreprocess: resolved.optimized === true,
+          skipPreprocess: original || resolved.optimized === true,
+          ...(generatedDuringAssetResolve ? { alreadySnapshotted: true } : {}),
         };
       },
     };
