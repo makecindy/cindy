@@ -123,20 +123,21 @@ export function nextArchivedSessionRetryDelay(previousMs: number): number {
 export function startSessionListTokenRefresh(
   refresh: () => Promise<unknown> = readCachedSessionList,
   isReady: () => boolean = sessionListOwnerTokensReady,
+  initialRead?: Promise<unknown>,
 ): () => void {
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let retryDelayMs = 0;
-  const refreshUntilReady = async (): Promise<void> => {
+  const refreshUntilReady = async (read?: Promise<unknown>): Promise<void> => {
     if (cancelled) return;
-    await refresh();
+    await (read ?? refresh());
     if (cancelled) return;
     if (!isReady()) {
       retryDelayMs = nextSessionListTokenRetryDelay(retryDelayMs);
       timer = setTimeout(refreshUntilReady, retryDelayMs);
     }
   };
-  void refreshUntilReady();
+  void refreshUntilReady(initialRead);
   return () => {
     cancelled = true;
     if (timer) clearTimeout(timer);
@@ -324,7 +325,7 @@ export function useDeviceLinkRemoteProjects(
   periodicReconcileActive = true,
   windowRole: 'main' | 'sidebar' = 'main',
 ): void {
-  const { isAuthenticated, deviceId: selfDeviceId, dataOwnerId } = useAuth();
+  const { isAuthenticated, deviceId: selfDeviceId } = useAuth();
   const periodicReconcileActiveRef = useRef(periodicReconcileActive);
   periodicReconcileActiveRef.current = periodicReconcileActive;
   const mainPresenceRef = useRef(
@@ -356,14 +357,6 @@ export function useDeviceLinkRemoteProjects(
       window.removeEventListener('keydown', note);
     };
   }, [windowRole]);
-
-  const ownerBoundaryGeneration = `${dataOwnerId ?? ''}`;
-  useEffect(() => {
-    clearMirrorCacheAccountState();
-    remoteProjectAliases.clear();
-    if (!isAuthenticated || !dataOwnerId) return;
-    return startSessionListTokenRefresh();
-  }, [ownerBoundaryGeneration, isAuthenticated]);
 
   const startRemoteProjects = useCallback(() => {
     if (!isAuthenticated || !selfDeviceId) {
@@ -889,7 +882,12 @@ export function useDeviceLinkRemoteProjects(
       void reseed();
     };
 
-    const initialCacheRead = readCachedSessionList().then((devices) => {
+    const readSessionList = () => readCachedSessionList(() => !disposed);
+    const cachedSessions = readSessionList();
+    const stopTokenRefresh = getDataOwnerGeneration().dataOwnerId
+      ? startSessionListTokenRefresh(readSessionList, sessionListOwnerTokensReady, cachedSessions)
+      : undefined;
+    const initialCacheRead = cachedSessions.then((devices) => {
       if (disposed || devices.length === 0) return;
       const usable = devices.filter((device) => !cacheHydrationBlocked.has(device.deviceId));
       if (usable.length === 0) return;
@@ -1411,6 +1409,7 @@ export function useDeviceLinkRemoteProjects(
 
     return () => {
       disposed = true;
+      stopTokenRefresh?.();
       stopOfflineInboxSync();
       offOfflineInboxReplay?.();
       resetOfflineInboxIntents();
@@ -1464,12 +1463,14 @@ export function useDeviceLinkRemoteProjects(
   }, [isAuthenticated, selfDeviceId, windowRole]);
 
   useEffect(() => {
-    let dispose = startRemoteProjects();
-    const offOwner = subscribeDataOwnerGeneration(() => {
+    let dispose: ReturnType<typeof startRemoteProjects>;
+    const restart = (enabled: boolean) => {
       dispose?.();
       clearMirrorCacheAccountState();
-      dispose = getDataOwnerGeneration().dataOwnerId === null ? undefined : startRemoteProjects();
-    });
+      dispose = enabled ? startRemoteProjects() : undefined;
+    };
+    restart(true);
+    const offOwner = subscribeDataOwnerGeneration(() => restart(getDataOwnerGeneration().dataOwnerId !== null));
     return () => {
       offOwner();
       dispose?.();
