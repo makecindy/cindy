@@ -975,6 +975,73 @@ test('approval contention covers aliases of the same physical root', bounded, as
   });
 });
 
+for (const scenario of ['before-start', 'before-lock', 'unchanged', 'legacy'] as const) {
+  test('Host uninstall checks the corrupt receipt before changing tasks: ' + scenario, bounded, async t => {
+    const f = await fixture(t);
+    const ghost = f.current();
+    const relId = installedGhostPhysicalRelId(ghost);
+    const receiptRoot = f.manager.approvalStateRoot();
+    const receipts = new GhostInstallReceiptStore(() => receiptRoot);
+    const receipt = path.join(receiptRoot, relId + '.json');
+    const workerFile = path.join(ghost.dir, 'worker.cjs');
+    const originalWorker = await fs.readFile(workerFile);
+    const original = '{invalid-a';
+    const replacement = '{invalid-b';
+    await fs.writeFile(receipt, original);
+    const approval = receipts.read(relId);
+    assert.ok(approval.state === 'invalid' && approval.fingerprint);
+
+    const raw = new Database(':memory:');
+    const db = { drizzle: drizzle(raw) } as unknown as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+    t.after(() => { clearCurrentDbClient(db); raw.close(); });
+    raw.exec(
+      'CREATE TABLE sessions(id TEXT,title TEXT,status TEXT,updated_at INTEGER,source TEXT,hidden_at INTEGER); ' +
+      'CREATE TABLE plugin_task_requests(id TEXT,plugin_id TEXT,operation TEXT,payload TEXT,revision INTEGER); ' +
+      "INSERT INTO sessions VALUES('task','Fixture','idle',1,'plugin',1)",
+    );
+    raw.prepare("INSERT INTO plugin_task_requests VALUES('task',?,'create','{}',1), ('grant',?,'imPermission','{}',1)")
+      .run(f.id, f.id);
+    const readTask = () => raw.prepare('SELECT hidden_at FROM sessions WHERE id = ?').get('task');
+    const readOwnership = () => raw.prepare('SELECT payload,revision FROM plugin_task_requests ORDER BY id').all();
+    const initialOwnership = readOwnership();
+    const stops = t.mock.method(f.runtime.node, 'stopAndWait');
+    const withApprovalLock = f.manager.withInstallApprovalLock.bind(f.manager);
+    const lock = t.mock.method(f.manager, 'withInstallApprovalLock', <T>(id: string, run: () => Promise<T>) => {
+      if (scenario === 'before-lock') syncFs.writeFileSync(receipt, replacement);
+      return withApprovalLock(id, run);
+    });
+    if (scenario === 'before-start' || scenario === 'legacy') await fs.writeFile(receipt, replacement);
+    const removal = f.runtime.uninstall(f.id, 'invalid', () => {}, scenario === 'legacy' ? undefined : approval.fingerprint);
+
+    if (scenario === 'before-start' || scenario === 'before-lock') {
+      await assert.rejects(removal, { code: 'PRECONDITION_FAILED' });
+      assert.equal(lock.mock.callCount(), scenario === 'before-lock' ? 1 : 0);
+      assert.equal(stops.mock.callCount(), 0);
+      assert.deepEqual(readTask(), { hidden_at: 1 });
+      assert.deepEqual(readOwnership(), initialOwnership);
+      assert.deepEqual(await fs.readFile(workerFile), originalWorker);
+      assert.equal(await fs.readFile(receipt, 'utf8'), replacement);
+      assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
+    } else {
+      await removal;
+      assert.deepEqual(readTask(), { hidden_at: null });
+      assert.deepEqual(readOwnership(), [
+        { payload: '{"ownershipRevoked":true}', revision: 2 },
+        { payload: '{"ownershipRevoked":true}', revision: 2 },
+      ]);
+      await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+      if (scenario === 'legacy') {
+        assert.equal(await fs.readFile(receipt, 'utf8'), replacement);
+        assert.equal(receipts.readPendingMutationSync(relId).state, 'valid');
+      } else {
+        await assert.rejects(fs.stat(receipt), { code: 'ENOENT' });
+        assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
+      }
+    }
+  });
+}
+
 function remoteUninstallFixture(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
   const id = installedGhostPhysicalRelId(f.current());
   const receiptPath = path.join(f.manager.approvalStateRoot(), ...id.split('/').slice(0, -1), id.split('/').at(-1) + '.json');

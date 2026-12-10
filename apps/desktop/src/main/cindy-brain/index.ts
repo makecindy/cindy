@@ -8988,6 +8988,15 @@ export function setGhostUninstallLedgerPreparer(preparer: GhostUninstallLedgerPr
   prepareGhostUninstallLedgerCompletion = preparer;
 }
 
+function matchesConfirmedGhost(current: InstalledGhost | undefined, confirmed: ConfirmedGhostUninstall): boolean {
+  return current !== undefined &&
+    installedGhostPhysicalRelId(current) === confirmed.physicalId &&
+    current.manifest.version === confirmed.version &&
+    ghostInstallApprovalToken(current.approval) === confirmed.approval &&
+    (confirmed.approval !== 'invalid' || confirmed.fingerprint === undefined ||
+      (current.approval.state === 'invalid' && current.approval.fingerprint === confirmed.fingerprint));
+}
+
 export async function uninstallGhostAndCleanup(
   id: string,
   options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
@@ -9007,8 +9016,7 @@ export async function uninstallGhostAndCleanup(
       ? findInstalledGhostByInstanceId(availableGhostsIn(getGhostManager, { roster }), id)
       : findGhostForInstanceId(id);
     if (!ghost) throwIpcError('NOT_FOUND', '目标插件实例已不存在');
-    if (confirmed && (installedGhostPhysicalRelId(ghost) !== confirmed.physicalId ||
-        ghostInstallApprovalToken(ghost.approval) !== confirmed.approval || ghost.manifest.version !== confirmed.version)) {
+    if (confirmed && !matchesConfirmedGhost(ghost, confirmed)) {
       throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
     }
     const release = beginGhostMutation();
@@ -9093,7 +9101,7 @@ async function uninstallGhostAndCleanupLocked(
         if (options?.confirmed) {
           assertConfirmedGhostUninstallOwner(options.confirmed);
           const current = findInstalledGhostByInstanceId(manager.readUninstallRoster() ?? [], id);
-          if (!current || installedGhostPhysicalRelId(current) !== relId || ghostInstallApprovalToken(current.approval) !== options.confirmed.approval)
+          if (relId !== options.confirmed.physicalId || !matchesConfirmedGhost(current, options.confirmed))
             throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
         }
         return withLedger ? withLedger(remove) : remove();

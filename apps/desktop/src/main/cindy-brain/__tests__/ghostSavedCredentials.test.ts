@@ -17,7 +17,7 @@ const createReuseLifecycle = createGhostProductionCallbacks<{
   relocateGhostUserData(from: string, to: string): Promise<void>;
   uninstallGhostAndCleanup(id: string, options?: { confirmed: ConfirmedGhostUninstall }): Promise<void>;
   relocateGhostAccountReuseReferences(from: string, to: string | null): Promise<void>;
-}>({ functions: ['relocateGhostUserData', 'uninstallGhostAndCleanup', 'relocateGhostAccountReuseReferences'] });
+}>({ functions: ['relocateGhostUserData', 'matchesConfirmedGhost', 'uninstallGhostAndCleanup', 'relocateGhostAccountReuseReferences'] });
 
 const createReuseIpc = createGhostProductionCallbacks<{
   list(event: { trusted: boolean }, id: string): unknown;

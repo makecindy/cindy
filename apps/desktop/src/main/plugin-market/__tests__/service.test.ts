@@ -5526,7 +5526,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
     runtime.uninstall.mockImplementation(async () => { fs.unlinkSync(manifestFile); });
     const entry = createGhostProductionCallbacks<{ uninstallGhostAndCleanup: typeof uninstallGhostAndCleanup }>({
-      functions: ['uninstallGhostAndCleanup'],
+      functions: ['matchesConfirmedGhost', 'uninstallGhostAndCleanup'],
     })({
       parsePluginInstanceId, assertConfirmedGhostUninstallOwner, throwIpcError, findInstalledGhostByInstanceId,
       readInitializedGhostUninstallRoster,
@@ -5573,7 +5573,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     const stop = vi.fn();
     const entry = createGhostProductionCallbacks<{
       uninstallGhostAndCleanup: typeof uninstallGhostAndCleanup;
-    }>({ functions: ['uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'readInitializedGhostUninstallRoster',
+    }>({ functions: ['matchesConfirmedGhost', 'uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'readInitializedGhostUninstallRoster',
       'findGhostForInstanceId', 'isGhostAvailableForActiveSession', 'availableGhosts', 'requireGhostAvailableForActiveSession'] })({
       managerSingleton: manager, getGhostManager: () => manager, parsePluginInstanceId, withGhostInstallLock,
       beginGhostMutation: () => () => {}, findInstalledGhostByInstanceId, assertConfirmedGhostUninstallOwner,

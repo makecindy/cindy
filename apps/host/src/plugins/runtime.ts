@@ -1235,10 +1235,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }));
     }
   }
-  function requireInstallation(id: string, approval: string) {
-    const ghost = findGhost(id);
+  function requireInstallation(id: string, approval: string, fingerprint?: string, lockedTargetDir?: string) {
+    const ghost = lockedTargetDir === undefined ? findGhost(id) : current()
+      ? findInstalledGhostByInstanceId(options.manager.readUninstallRoster() ?? [], id) : undefined;
     if (!ghost || installedGhostStoragePart(ghost) !== id ||
-        ghostInstallApprovalToken(ghost.approval) !== approval)
+        (lockedTargetDir !== undefined && ghost.dir !== lockedTargetDir) ||
+        ghostInstallApprovalToken(ghost.approval) !== approval ||
+        (approval === 'invalid' && fingerprint !== undefined &&
+          (ghost.approval.state !== 'invalid' || ghost.approval.fingerprint !== fingerprint)))
       throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
     return ghost;
   }
@@ -1246,10 +1250,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const available = captureManagementMutation();
     const generation = getActiveAppSession().generation;
     const check = () => { checkPeer(); available(); };
-    const ghost = requireInstallation(id, approval);
+    const ghost = requireInstallation(id, approval, fingerprint);
     await scheduleInstallationChange(() => withGhostInstallLock(ghost.manifest.id, async () => {
       check();
-      const target = requireInstallation(id, approval);
+      const target = requireInstallation(id, approval, fingerprint);
       const release = mutation.acquire();
       let stopped = false;
       let committed = false;
@@ -1257,9 +1261,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       try {
         await options.manager.runExclusiveMutation(async manager => {
           check();
-          if (requireInstallation(id, approval).dir !== target.dir)
+          if (requireInstallation(id, approval, fingerprint).dir !== target.dir)
             throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
-          const withMarketRemoval = identity.prepareLocalUninstall(target, options.ownerId);
           const remove = async (commitMarketRemoval?: () => void) => {
             check();
             stopped = true;
@@ -1281,7 +1284,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           try {
             await options.manager.withInstallApprovalLock(installedGhostPhysicalRelId(target), async () => {
               check();
-              requireInstallation(id, approval);
+              requireInstallation(id, approval, fingerprint, target.dir);
+              const withMarketRemoval = identity.prepareLocalUninstall(target, options.ownerId);
               return withMarketRemoval ? withMarketRemoval(check, remove) : remove();
             });
           } catch (error) {
