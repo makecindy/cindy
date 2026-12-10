@@ -23886,10 +23886,10 @@
       },
       "reason": {
         "owner-changed": "アカウントが切り替わりました。",
-        "team-changed": "有効なチームが変更されました。",
+        "team-changed": "アクティブなチームが変更されました。",
         "device-unavailable": "コンピューターへのアクセス権が変更されました。",
         "stopped": "作成を停止しました。",
-        "state-unavailable": "有効なチームまたは空き枠を確認できませんでした。",
+        "state-unavailable": "アクティブなチームまたは空き枠を確認できませんでした。",
         "capacity": "メンバー数の上限に達しました。",
         "first-member-failed": "最初のメンバーは作成されませんでした。",
         "first-member-uncertain": "最初のメンバーの結果を確認できません。"
