@@ -222,6 +222,7 @@ export function createByokRuntime(
         && (liveDirectory !== live || installedOrganization !== (owner?.organizationId ?? null)
           || !isDeepStrictEqual(previousBindings, nextBindings));
       if (!live || installedOrganization !== (owner?.organizationId ?? null)) resetByokPluginInstallStates();
+      else if (bindingStateChanged) resetByokPluginInstallStates(directory);
       installedOrganization = owner?.organizationId ?? null;
       liveDirectory = live;
       authoritativeDirectory = authoritative;

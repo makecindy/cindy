@@ -2,6 +2,8 @@ import { market, official, rows, scenarios } from './officialModelMarketFixture.
 import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
 import { isIpcError } from '../../../shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../ipcError.js';
+import type { ByokProvider } from '@cindy/model-providers';
+import { byokProviderPresentation } from '../../model-access/byokProvider.js';
 import { boundByokModelsForRecord, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
 import { MarketSourceStore } from '../sources/store';
 import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
@@ -876,7 +878,7 @@ it('finds canonical root and organization instance keys without listing', () => 
 });
 
 describe('PluginMarketService migration and defaultInstall', () => {
-  it.each(['unbind', 'purge', 'late exit', 'rebound before exit', 'late Node exit', 'rebound before Node exit'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
+  it.each(['unbind', 'purge', 'late exit', 'rebound before exit', 'late Node exit', 'rebound before Node exit', 'ghostId correction', 'wrong first', 'wrong last'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
     const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
     const items = [item];
     const removals: PluginRemovalNotice[] = [];
@@ -903,9 +905,17 @@ describe('PluginMarketService migration and defaultInstall', () => {
     let authoritative = true;
     const canonicalId = 'c' + 'd'.repeat(24);
     const binding = { market: 'organization' as const, pluginId: canonicalId, ghostId: item.ghostId, name: 'Droid' };
-    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live, authoritative, providers: bound ? [{
-      id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, models: [], ...(invalid ? { invalidPluginEngine: { ghostId: 'wrong-ghost' } } : { pluginEngine: binding }),
-    }] : [] }));
+    const modelId = 'byok-fixture/sonnet';
+    const supplier: ByokProvider = {
+      id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, pluginEngine: binding,
+      models: [{ id: modelId, name: 'Sonnet', mode: 'chat', agents: [], perAgent: {},
+        pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    const wrong = { ...supplier, id: 'byok-wrong', pluginEngine: { ...binding, ghostId: 'wrong-ghost' } };
+    let suppliers = removalKind === 'wrong first' ? [wrong, supplier] : removalKind === 'wrong last' ? [supplier, wrong] : [supplier];
+    const readDirectory = () => ({ organizationId: 'org-1', live, authoritative, providers: !bound ? []
+      : invalid ? [{ ...supplier, pluginEngine: undefined, invalidPluginEngine: { ghostId: 'wrong-ghost' } }] : suppliers });
+    setByokPluginDirectoryReader(readDirectory);
     try {
       await h.service.reconcileByokBindings();
       expect(h.api.detail).not.toHaveBeenCalled();
@@ -917,6 +927,32 @@ describe('PluginMarketService migration and defaultInstall', () => {
       expect(h.api.download).toHaveBeenCalledWith(item.id, item.currentRelease.id);
       expect(runtime.install).toHaveBeenCalledOnce();
       expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true, byokManaged: true, pluginId: item.id, byokBindingId: canonicalId });
+      const routes = () => boundByokModelsForRecord(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!, readDirectory());
+      if (removalKind === 'wrong first' || removalKind === 'wrong last') {
+        expect(h.api.detail).toHaveBeenCalledOnce();
+        expect(routes()).toEqual({ [supplier.id]: [modelId] });
+        expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'installed' });
+        expect(byokProviderPresentation(wrong)).toMatchObject({ byokPluginBindingInvalid: true });
+        await h.service.reconcileByokBindings();
+        expect(routes()).toEqual({ [supplier.id]: [modelId] });
+        expect(h.api.detail).toHaveBeenCalledOnce();
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        expect(runtime.install).toHaveBeenCalledOnce();
+        return;
+      }
+      if (removalKind === 'ghostId correction') {
+        suppliers = [{ ...wrong, id: supplier.id }];
+        await h.service.reconcileByokBindings();
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        expect(routes()).toEqual({});
+        expect(byokProviderPresentation(suppliers[0]!)).toMatchObject({ byokPluginBindingInvalid: true });
+        suppliers = [supplier];
+        await h.service.reconcileByokBindings();
+        expect(routes()).toEqual({ [supplier.id]: [modelId] });
+        expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'installed' });
+        expect(runtime.install).toHaveBeenCalledOnce();
+        return;
+      }
       invalid = true;
       await h.service.reconcileByokBindings();
       expect(runtime.uninstall).not.toHaveBeenCalled();
@@ -1069,7 +1105,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       await h.service.reconcileByokBindings();
       await h.service.reconcileByokBindings();
       expect(h.api.detail).toHaveBeenCalledOnce();
-      expect(readByokPluginInstallState(item.id)).toBe('failed');
+      expect(readByokPluginInstallState({ id: 'byok-fixture', pluginEngine: binding })).toBe('failed');
       const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 60_000);
       try {
         await h.service.reconcileByokBindings();
@@ -1082,7 +1118,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       expect(h.api.detail).toHaveBeenCalledTimes(3);
       expect(decline).toHaveBeenCalledOnce();
       expect(runtime.install).not.toHaveBeenCalled();
-      expect(readByokPluginInstallState(item.id)).toBe('confirmation-required');
+      expect(readByokPluginInstallState({ id: 'byok-fixture', pluginEngine: binding })).toBe('confirmation-required');
       const confirm = vi.fn(async () => true);
       await h.service.retryByokBinding(item.id, confirm);
       expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initiator: 'user', origin: 'market' }));

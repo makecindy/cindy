@@ -63,22 +63,31 @@ export function readByokPluginDirectory() {
   return pluginDirectoryReader();
 }
 
-type PluginInstallState = NonNullable<import('@cindy/model-providers').Provider['byokPluginInstallState']>;
-const pluginInstallStates = new Map<string, PluginInstallState>();
+type PluginInstallState = NonNullable<import('@cindy/model-providers').Provider['byokPluginInstallState']> | 'identity-mismatch';
+type ByokBindingRow = Pick<ByokProvider, 'id' | 'pluginEngine'>;
+const pluginInstallStates = new Map<string, { pluginId: string; ghostId: string; state: PluginInstallState }>();
 let pluginInstallChanged = () => {};
 
-export function readByokPluginInstallState(pluginId: string) {
-  return pluginInstallStates.get(pluginId);
+export function readByokPluginInstallState(provider: ByokBindingRow): PluginInstallState | undefined {
+  const entry = pluginInstallStates.get(provider.id);
+  return entry && entry.pluginId === provider.pluginEngine?.pluginId && entry.ghostId === provider.pluginEngine.ghostId
+    ? entry.state : undefined;
 }
 
-export function setByokPluginInstallState(pluginId: string, state: PluginInstallState): void {
-  if (pluginInstallStates.get(pluginId) === state) return;
-  pluginInstallStates.set(pluginId, state);
-  pluginInstallChanged();
+export function setByokPluginInstallState(providers: readonly ByokBindingRow[], state: PluginInstallState): void {
+  let changed = false;
+  for (const provider of providers) {
+    const binding = provider.pluginEngine;
+    if (!binding || readByokPluginInstallState(provider) === state) continue;
+    pluginInstallStates.set(provider.id, { pluginId: binding.pluginId, ghostId: binding.ghostId, state });
+    changed = true;
+  }
+  if (changed) pluginInstallChanged();
 }
 
-export function resetByokPluginInstallStates(): void {
-  pluginInstallStates.clear();
+export function resetByokPluginInstallStates(providers: readonly ByokBindingRow[] = []): void {
+  const valid = new Set(providers.filter(provider => readByokPluginInstallState(provider) !== undefined).map(provider => provider.id));
+  for (const id of pluginInstallStates.keys()) if (!valid.has(id)) pluginInstallStates.delete(id);
 }
 
 export function setByokPluginInstallChanged(listener: () => void): void {
@@ -94,11 +103,14 @@ export function boundByokModelsForRecord(
   record: Pick<import('../plugin-market/ledger.js').PluginMarketInstallationRecord, 'ghostId' | 'pluginId' | 'byokManaged' | 'byokBindingId' | 'byokBindingProviderIds'>,
   directory: ReturnType<typeof readByokPluginDirectory>,
 ): Record<string, string[]> | undefined {
-  const candidates = directory.providers.filter(provider => provider.pluginEngine?.ghostId === record.ghostId);
-  if (hasInvalidByokBinding(directory.providers, record.ghostId, record.byokBindingProviderIds, record.byokBindingId ?? record.pluginId)) return {};
-  const bound = candidates.filter(provider => provider.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId));
-  if (!bound.length && candidates.length) return {};
-  if (!bound.length) return record.byokManaged || (!directory.authoritative && record.byokBindingProviderIds?.length) ? {} : undefined;
+  const bindingId = record.byokBindingId ?? record.pluginId;
+  const candidates = directory.providers.filter(provider => provider.pluginEngine?.pluginId === bindingId);
+  const bound = candidates.filter(provider => !provider.invalidPluginEngine && provider.pluginEngine?.ghostId === record.ghostId);
+  if (!bound.length) {
+    return candidates.length || record.byokManaged
+      || (!directory.authoritative && record.byokBindingProviderIds?.length)
+      || hasInvalidByokBinding(directory.providers, record.ghostId, record.byokBindingProviderIds, bindingId) ? {} : undefined;
+  }
   return Object.fromEntries(bound.map(provider => [
     provider.id, directory.live ? provider.models.filter(model => model.pluginEngine?.wireProtocol === "anthropic-messages").map(model => model.id) : [],
   ]));
