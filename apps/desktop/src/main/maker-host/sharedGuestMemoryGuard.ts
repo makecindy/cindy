@@ -21,3 +21,7 @@ export function withBlockedSharedGuestMemory(
 ): Promise<SessionSendResult> {
   return blockedGuestTurns.track(session, send);
 }
+
+export function blockSharedGuestMemoryForTurn(session: SharedGuestMemoryGuardSession): () => void {
+  return blockedGuestTurns.mark(session);
+}

@@ -1237,7 +1237,7 @@
       "scrollHint": "Faites défiler vers le haut ou le bas dans la sélection, ou choisissez Défilement auto.",
       "recordHint": "Dessinez sur l'aperçu pour annoter l'enregistrement.",
       "format": "Format",
-      "videoFormat": "Vidéo (WebM)",
+      "videoFormat": "Vidéo (MP4)",
       "prepareHint": "Démarre après un compte à rebours de 3 secondes.",
       "countdown": "L'enregistrement démarre dans {{count}}",
       "systemAudio": "Haut-parleur",
@@ -5160,7 +5160,14 @@
           "writeFailed": "Impossible d’enregistrer l’emplacement d’exécution. Veuillez réessayer."
         },
         "sameAccountConnections": "Connexions enregistrées pour ce compte",
-        "sameAccountConnectionsHint": "Ce compte apparaît une seule fois. Choisir une connexion change uniquement les réglages à gérer ; les tâches existantes conservent leur connexion."
+        "sameAccountConnectionsHint": "Ce compte apparaît une seule fois. Choisir une connexion change uniquement les réglages à gérer ; les tâches existantes conservent leur connexion.",
+        "googleAiPlan": {
+          "title": "Crédits API mensuels Google AI Pro / Ultra",
+          "description": "Réclamez 10 $/mois (Pro) ou 40–100 $/mois (Ultra) dans AI Studio pour vos clés API Gemini payantes ; consultez le solde restant dans Google Cloud Billing.",
+          "viewBilling": "Facturation et solde",
+          "openAntigravity": "Ouvrir Antigravity",
+          "connectAntigravity": "Connecter l’abonnement Antigravity"
+        }
       },
       "detect": {
         "groupLabel": "Détecté sur cet appareil",
@@ -5269,7 +5276,48 @@
           "signInWithGoogle": "Se connecter avec Google",
           "addAnotherAccount": "Connecter un autre compte Google",
           "signingInHint": "Terminez la connexion Google dans la fenêtre du navigateur.",
-          "cliSetupHint": "Installez la CLI locale Antigravity ci-dessous pour passer automatiquement à la connexion Google."
+          "cliSetupHint": "Installez la CLI locale Antigravity ci-dessous pour passer automatiquement à la connexion Google.",
+          "planSubtitle": "Choisissez comment connecter votre abonnement Google AI Pro ou Ultra.",
+          "pathGroupLabel": "Mode de connexion de l’abonnement Google AI",
+          "recommendedBadge": "Recommandé",
+          "perMonth": "/ mois",
+          "pathAntigravity": {
+            "title": "Plugin Antigravity",
+            "desc": "Utilisez directement le quota hebdomadaire de votre abonnement Google AI avec gestion multi-compte.",
+            "point1": "Quota hebdomadaire supérieur · Sans reconnexion à 7 jours",
+            "point2": "Recherche web et génération d’images incluses"
+          },
+          "pathApiCredits": {
+            "title": "Crédits API mensuels",
+            "desc": "Réclamez les crédits mensuels Google Cloud inclus dans Pro ou Ultra avec une clé API payante.",
+            "point1": "Pro 10 $ · Ultra 40 $ / 100 $ par mois",
+            "point2": "Sans CLI · Compatible avec tous les moteurs intégrés"
+          },
+          "setupSteps": {
+            "plugin": "Installer le plugin officiel",
+            "cli": "Vérifier la CLI locale",
+            "signIn": "Connexion Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Réclamer vos crédits mensuels Google Cloud dans AI Studio",
+            "claimDesc": "Associez un compte Cloud Billing (prépayé dès 5 $ ; chaque crédit mensuel est valable 12 mois et consommé en premier).",
+            "keyTitle": "Créer ou copier une clé API Gemini payante",
+            "keyDesc": "Utilisez une clé issue du projet lié à ce compte de facturation.",
+            "connectTitle": "Coller votre clé API dans Cindy",
+            "connectDesc": "Utilisez Gemini 4 dans Pi, Claude Code et Codex avec recherche web et génération d’images."
+          },
+          "claimCreditsAction": "Réclamer les crédits mensuels",
+          "continueApiKey": "Continuer vers la clé API"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Vous avez un abonnement Google AI Pro ou Ultra ?",
+          "planHintDesc": "Les offres personnelles incluent 10 $/mois (Pro) ou 40 $/100 $/mois (Ultra) de crédits API Gemini (valables 12 mois). Saisissez une clé API payante pour tous les moteurs intégrés.",
+          "switchToAntigravity": "Utiliser le plugin Antigravity"
         }
       },
       "local": {
@@ -16440,7 +16488,17 @@
           "earlierSteps_many": "… {{count}} étapes précédentes non affichées",
           "recordTitle_one": "Journal d'activité · {{count}} étape · {{elapsed}}",
           "recordTitle_other": "Journal d'activité · {{count}} étapes · {{elapsed}}",
-          "recordTitle_many": "Journal d'activité · {{count}} étapes · {{elapsed}}"
+          "recordTitle_many": "Journal d'activité · {{count}} étapes · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} étape précédente masquée",
+          "planOmittedBefore_other": "… {{count}} étapes précédentes masquées",
+          "planOmittedBefore_many": "… {{count}} étapes précédentes masquées",
+          "planOmittedAfter_one": "… {{count}} étape suivante masquée",
+          "planOmittedAfter_other": "… {{count}} étapes suivantes masquées",
+          "planOmittedAfter_many": "… {{count}} étapes suivantes masquées",
+          "planRecordTitle": "Journal d'activité · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Journal d'activité · {{completed}}/{{total}} · {{count}} étape · {{elapsed}}",
+          "recordTitleWithPlan_other": "Journal d'activité · {{completed}}/{{total}} · {{count}} étapes · {{elapsed}}",
+          "recordTitleWithPlan_many": "Journal d'activité · {{completed}}/{{total}} · {{count}} étapes · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} image n'a pas pu être envoyée en pièce jointe.",
@@ -17677,6 +17735,7 @@
       "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",
       "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
+      "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
       "other": "Cette action n'a pas abouti. Réessayez dans un instant.",
       "deleteConfirmTitle": "Supprimer ce message ?",
@@ -20599,6 +20658,7 @@
         "custom": "Faites glisser les lignes"
       },
       "filterCreatorsHeading": "Amis",
+      "showTeammateTasks": "Afficher les tâches des amis",
       "filterCreatorsAny": "Tous",
       "hideHeading": "Masquer",
       "hideOptions": {
@@ -27275,6 +27335,8 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Lecture du quota restant…",
+    "usageTimedOut": "Le délai de lecture du quota est dépassé",
     "refreshUsage": "Actualiser le quota restant",
     "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",

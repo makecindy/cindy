@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { getSharp } from '../utils/lazySharp.js';
 import type { CindyEvaluateToolRequest } from 'cindy-tools';
 import { refreshXdGatewayModels } from '../model-access/index.js';
 import { getAuthState } from '../authManager.js';
@@ -8,31 +7,28 @@ import { resolveGatewayConnection, GatewayConnectionError } from '../model-acces
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { getMaker } from '../maker-host/index.js';
 import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
-import { desktopAnthropicImageCodec } from '../maker-host/anthropic-image-codec.js';
 import { getGatewayModelPricing, getModelPriceQuote } from '../usage/modelPricing.js';
 import { computeGatewayTurnCost } from '../usage/turnCostCalculator.js';
 import { parseGatewayMediaBillingHeader } from '../usage/gatewayMediaBillingHeader.js';
 import { prepareGatewayMediaBilling } from '../usage/gatewayMediaBilling.js';
+import { withAuxiliaryUsage } from '../usage/auxiliaryUsage.js';
 
-const MAX_BYTES = 32 * 1024 * 1024;
-const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const OWN_MODEL_TIMEOUT_MS = 60_000;
 export { EvaluationError } from './errors.js';
 import { EvaluationError } from './errors.js';
 export { evaluationFailure } from './ownModelFailure.js';
 import { evaluationFailure, ownModelFailure } from './ownModelFailure.js';
 import { listEvaluationModels } from './models.js';
-import { listOwnDecisionModels, type OwnDecisionModel } from './ownModels.js';
+import { listOwnDecisionModels, resolveOwnDecisionModel, type OwnDecisionModel } from './ownModels.js';
 import { callRemoteDecisions, listRemoteDecisionModels } from './remoteDecisions.js';
 import { planTextDecisions, readTextDecisionAnswers } from './textDecisions.js';
 import { EVALUATION_GUIDE } from './guide.js';
+import { MAX_BYTES, prepareState, responseJson, type EvaluationContext } from './decisionInput.js';
+import { decisionsNativeFirst } from './decisionModelExecution.js';
+import { nativeDecisionUsageTokens, runOpenAiNativeDecisions } from './openaiNativeDecisions.js';
 export { listEvaluationModels } from './models.js';
-export interface EvaluationContext {
-  sessionId?: string;
-  signal?: AbortSignal;
-  readImage(ref: string): Promise<Buffer>;
-  assertCurrent(): void;
-}
+export type { EvaluationContext } from './decisionInput.js';
+
 export async function readEvaluationImageFile(path: string): Promise<Buffer> {
   const file = await fs.open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
@@ -50,69 +46,18 @@ export async function readEvaluationImageFile(path: string): Promise<Buffer> {
     return data.subarray(0, offset);
   } finally { await file.close(); }
 }
-async function prepareState(state: unknown, context: EvaluationContext, model: string): Promise<unknown> {
-  if (!Array.isArray(state)) return state;
-  const requiresMinEdge = model.startsWith('typesafe/');
-  let count = 0;
-  let total = 0;
-  const result: unknown[] = [];
-  for (const item of state) {
-    if (!item || typeof item !== 'object' || item.type !== 'image_url') { result.push(item); continue; }
-    if (++count > 16 || typeof item.image_url?.url !== 'string') throw new EvaluationError('INVALID_INPUT', '单次最多 16 张图片，图片必须提供地址');
-    context.assertCurrent();
-    const bytes = await context.readImage(item.image_url.url);
-    total += bytes.length;
-    if (total > MAX_BYTES) throw new EvaluationError('INVALID_INPUT', '图片总大小超过 32 MiB');
-    const sharp = getSharp();
-    const metadata = await sharp(bytes, { limitInputPixels: 100_000_000 }).metadata();
-    if (!metadata.width || !metadata.height) throw new EvaluationError('INVALID_INPUT', '图片尺寸无效');
-    if (requiresMinEdge && Math.min(metadata.width, metadata.height) < 256) {
-      throw new EvaluationError('INVALID_INPUT', '此模型要求图片的每边至少为 256 像素');
-    }
-    const image = await desktopAnthropicImageCodec.normalize({ data: bytes.toString('base64'), mediaType: '',
-      maxEdge: 1568, qualities: [85, 70, 55, 40], hardCap: 8 * 1024 * 1024,
-      allowedMediaTypes: ['image/png', 'image/jpeg'] });
-    if (!image) throw new EvaluationError('INVALID_INPUT', '图片无法解码');
-    const normalized = await sharp(Buffer.from(image.data, 'base64')).metadata();
-    if (requiresMinEdge && Math.min(normalized.width ?? 0, normalized.height ?? 0) < 256) throw new EvaluationError('INVALID_INPUT', '图片缩放后短边不足 256 像素，请裁剪后重试');
-    result.push({ ...item, image_url: { ...item.image_url, url: `data:${image.mediaType};base64,${image.data}` } });
-  }
-  return result;
-}
-async function responseJson(response: Response): Promise<Record<string, unknown>> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('Empty response');
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const next = await reader.read();
-      if (next.done) break;
-      size += next.value.length;
-      if (size > MAX_RESPONSE_BYTES) { await reader.cancel(); throw new Error('Response too large'); }
-      chunks.push(next.value);
-    }
-    const text = Buffer.concat(chunks).toString('utf8');
-    let value: unknown;
-    try { value = JSON.parse(text); }
-    catch { if (!response.ok) return { error: { message: text.slice(0, 1000) } }; throw new Error('Invalid response'); }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid response');
-    return value as Record<string, unknown>;
-  } finally { reader.releaseLock(); }
-}
+
 function readOwnDecisionModels(): OwnDecisionModel[] {
   try { return listOwnDecisionModels(); } catch { return []; }
 }
-function resolveOwnDecisionModel(request: CindyEvaluateToolRequest, native: readonly { id: string }[]): OwnDecisionModel | undefined {
+function selectOwnDecisionModel(request: CindyEvaluateToolRequest, native: readonly { id: string }[]): OwnDecisionModel | undefined {
   if (request.provider_id === 'xd') return undefined;
   const external = Boolean(request.provider_id);
   if (!external && (!request.model_id || native.some(item => item.id === request.model_id))) return undefined;
-  if (external && !request.model_id) throw new EvaluationError('MODEL_REQUIRED', '请从 list_models 返回的模型中指定 model_id');
-  const matches = readOwnDecisionModels().filter(item => item.id === request.model_id
-    && (!external || item.provider_id === request.provider_id));
-  if (matches.length > 1) throw new EvaluationError('MODEL_REQUIRED', '同名模型来自多个供应商，请同时传入 list_models 返回的 provider_id');
-  if (!matches.length && external) throw new EvaluationError('MODEL_NOT_AUTHORIZED', '模型不可用或已停用');
-  return matches[0];
+  if (!request.model_id) throw new EvaluationError('MODEL_REQUIRED', '请从 list_models 返回的模型中指定 model_id');
+  const match = resolveOwnDecisionModel(request.model_id, request.provider_id || undefined);
+  if (!match && external) throw new EvaluationError('MODEL_NOT_AUTHORIZED', '模型不可用或已停用');
+  return match;
 }
 export async function callEvaluate(request: CindyEvaluateToolRequest, context: EvaluationContext): Promise<Record<string, unknown>> {
   let submitted = false;
@@ -134,10 +79,12 @@ export async function callEvaluate(request: CindyEvaluateToolRequest, context: E
       assertCurrent();
       return { ok: true, guide: EVALUATION_GUIDE[api], models: [
         ...models.map(item => ({ ...item, source: 'cindy' })),
-        ...readOwnDecisionModels().map(item => ({
-          id: item.id, provider_id: item.provider_id, name: item.name, source: item.source, subscription: item.subscription,
-        })),
-        ...remote,
+        ...[
+          ...readOwnDecisionModels().map(({ id, provider_id, name, source, subscription, execution_mode, capabilities }) => ({
+            id, provider_id, name, source, subscription, execution_mode, capabilities,
+          })),
+          ...remote,
+        ].sort(decisionsNativeFirst),
       ] };
     }
     if (api === 'rerank' && request.agent_device_id) {
@@ -155,10 +102,11 @@ export async function callEvaluate(request: CindyEvaluateToolRequest, context: E
         questions: request.questions,
         state: request.state,
         assertCurrent,
+        readImage: context.readImage,
         ...(context.signal ? { signal: context.signal } : {}),
       });
     }
-    const own = api === 'decisions' ? resolveOwnDecisionModel(request, models) : undefined;
+    const own = api === 'decisions' ? selectOwnDecisionModel(request, models) : undefined;
     if (!own && request.provider_id && request.provider_id !== 'xd') throw new EvaluationError('MODEL_NOT_FOUND', '该来源不支持决策或重排');
     const model = own?.id ?? request.model_id ?? (models.length === 1 ? models[0].id : undefined);
     if (!model) throw new EvaluationError('MODEL_REQUIRED', '请从 list_models 返回的模型中指定 model_id');
@@ -168,6 +116,18 @@ export async function callEvaluate(request: CindyEvaluateToolRequest, context: E
       if (!request.questions || typeof request.questions !== 'object' || Array.isArray(request.questions) || !Object.keys(request.questions).length || (request.state === null || (typeof request.state !== 'string' && typeof request.state !== 'object'))) throw new EvaluationError('INVALID_INPUT', 'decisions 必须提供 questions 和 state');
       for (const question of Object.values(request.questions)) {
         if (!question || typeof question !== 'object' || !('type' in question) || !['noul', 'choice', 'score', 'box'].includes(String(question.type)) || !('instructions' in question) || typeof question.instructions !== 'string') throw new EvaluationError('INVALID_INPUT', '问题必须提供合法 type 和 instructions');
+      }
+      if (own?.execution_mode === 'native') {
+        const { questions, state } = request;
+        const result = await withAuxiliaryUsage({
+          source: 'decisions', sessionId: context.sessionId, providerId: own.provider_id, model: own.id,
+          transport: 'openai-decisions',
+        }, record => runOpenAiNativeDecisions({
+          model: own, questions, state, context: { ...context, assertCurrent },
+          onUsage: usage => record(nativeDecisionUsageTokens(usage)),
+        }));
+        if (!result.ok) return result;
+        return { ...result, model: own.id, provider_id: own.provider_id, source: 'own', estimated_cost: null };
       }
       if (own) {
         const plan = planTextDecisions(request.questions, request.state);

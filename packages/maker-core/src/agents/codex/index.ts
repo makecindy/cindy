@@ -6644,6 +6644,11 @@ assertRouteCurrent();
         model: mutableModel,
         native: approvalsReviewerRouteSupported,
       });
+      this.deps.registerCodexReviewerRouteContext?.({
+        sessionId: sid,
+        threadId: targetThreadId,
+        model: mutableCatalogModel ?? mutableModel,
+      });
     };
 
     if (opts.resumeSessionId && !isLikelyValidThreadId(opts.resumeSessionId)) {

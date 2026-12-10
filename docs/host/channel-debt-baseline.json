@@ -544,8 +544,6 @@
     "invoke:maker:xai-oauth:cancel",
     "invoke:maker:xai-oauth:login",
     "invoke:maker:xai-oauth:logout",
-    "invoke:model-access:byok-retry",
-    "invoke:model-access:byok-status",
     "invoke:model-access:rotate",
     "invoke:model-groups:apply-switch-offer",
     "invoke:plugin-author:review-updates",
