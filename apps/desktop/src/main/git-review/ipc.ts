@@ -110,6 +110,7 @@ export const panelReadDeps: GitReviewDeps = {
 type GitReviewIpcOptions = Pick<GitReviewDeps, 'isSessionRunning'> & {
   hostClientMode?: boolean;
   hostOpenFile?: (event: IpcMainInvokeEvent, payload: unknown) => Promise<void>;
+  openFilePath?: (filePath: string) => Promise<string>;
 };
 
 export const GIT_REVIEW_HOST_CLIENT_UNSUPPORTED = [
@@ -514,7 +515,9 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
   ipcMain.handle(GIT_REVIEW_INVOKE.OPEN_FILE, async (_event, payload: unknown) => {
     try {
       const { sessionId, path: gitPath } = parseOpenFilePayload(payload);
-      await withSessionReviewExecution(sessionId, () => openReviewFile(sessionId, gitPath));
+      await withSessionReviewExecution(sessionId, () =>
+        openReviewFile(sessionId, gitPath, undefined, options.openFilePath),
+      );
     } catch (err) {
       rethrowReviewIpcError(err);
     }

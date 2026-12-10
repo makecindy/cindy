@@ -30,6 +30,23 @@
 首次连接先分页读取所需历史；事件顺序号只属于当次宿主运行，不能用作跨重启游标。
 停用、卸载、移除声明、更新安装或账号切换后，旧缓冲不会继续投递给新安装或新账号。
 
+### 输入区快照（Desktop）
+
+在清单声明 `subscribe.topics: ["composer-state"]` 和 `mcpApps.host.capabilities: ["draft","context"]`。
+安装或更新确认会列出此订阅。整版批准且已启用后，通过 `onHostMessage` 接收
+`{ type: "event", topic: "composer-state", name: "did-composer-state-changed", seq, ts, data }`。
+
+`data` 包含 `{ sessionId, draftText, draftRevision, attachments, runtimeConfig, contextTokens }`。
+`draftText` 是输入或粘贴的纯文本。一次观察期间，文本、待发附件或运行配置任一变更都会递增 `draftRevision`。仅上下文计数变化时沿用当前修订号。
+`attachments` 的每项仅有 `{ kind, mimeType?, sizeBytes?, name? }`。名称是文件名，快照不含文件字节或路径。
+`runtimeConfig` 取待生效配置，缺省取当前有效配置，字段为
+`{ agentKind, model, providerId?, effort, fastMode, permissionMode }`。`providerId` 只返回供应商标识，
+未选定时可为 `null`，旧宿主或无法安全投影时可缺省。`contextTokens` 是输入区对应任务的当前上下文计数。
+
+本机已有任务的输入区开始被观察时推送初值，包括订阅启用或切换任务。变化合并约 250 毫秒后推送当前值。
+新建空白页和远程任务不提供此快照。切任务、停用或切账户后丢弃旧待投递快照。
+快照不会写入历史或参与发送裁决。处理异步结果时按 `sessionId` 和 `draftRevision` 核对是否仍适用。
+
 ### 查询会话状态（Desktop）
 
 重启、错过归档事件或收到 `dropped` 后，电子脑可用 `cindy.sessionStates({ sessionIds })`
@@ -71,7 +88,7 @@ async function reconcileSessionStates(sessionIds) {
 成功次数只计 `completed`，中断和异常单独记。统计已消耗 token 时，按任何终态实际提供的 `usage` 记账。
 
 `did-session-switched` 只报告切到台前的会话。多窗、分屏中的原生入口以
-[`ui-consumers` 活跃集合](plugin-host-ui.md#原生小控件按需更新)判断哪些任务和窗口需要更新。
+[`ui-consumers` 活跃集合](plugin-host-ui-sdk.md#原生小控件按需更新)判断哪些任务和窗口需要更新。
 
 以下为原有元数据旁听与消息钩子，行为保持：一种事件模型,两个类型:
 - **监听(`did-`)** = 纯数据通知,事后告诉你发生了什么,你改变不了流程——适合做
