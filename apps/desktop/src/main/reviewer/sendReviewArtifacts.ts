@@ -97,7 +97,9 @@ export async function sendConfirmedReviewArtifacts<T>(input: {
       }
     }
     await recheck();
-    return await wait(() => sink.finish(scope));
+    const result = await wait(() => sink.finish(scope));
+    await recheck();
+    return result;
   } finally {
     input.signal.removeEventListener('abort', stop);
     lifetime.abort();

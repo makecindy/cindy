@@ -211,3 +211,35 @@ test('inline limits and in-flight receipts retain their operation boundary', asy
     assert.throws(() => assembly.append(scope, chunk()));
   }
 });
+
+test('sender rejects an assembled receipt when the Desktop operation expires without aborting', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-receipt-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const attachments = [{ name: 'approved', base64: 'YQ' }];
+  const grant = await authorizeReviewExplicitArtifacts({ workingDir: root, attachments, resolvePath: async () => null, confirm: async () => true });
+  const assembled = Promise.withResolvers<void>(), releaseReceipt = Promise.withResolvers<void>();
+  const signal = new AbortController().signal;
+  let currentOperation = scope.operationId;
+  const transfer = sendConfirmedReviewArtifacts({ scope, grant, attachments, signal, directory: await reviewTransferDirectory(root),
+    owner: { instanceId: 'receipt', processId: process.pid },
+    assertCurrent(peer) { assert.equal(peer.operationId, currentOperation, 'Desktop operation expired'); },
+    resolveGrantedPath: async () => assert.fail(),
+    open(peer, wire, digest, lifetime) {
+      const assembly = openReviewArtifactAssembly(peer, () => {}, lifetime, wire, digest);
+      return {
+        append: assembly.append,
+        async finish(caller) {
+          const result = assembly.finish(caller);
+          assembled.resolve();
+          await releaseReceipt.promise;
+          return result;
+        },
+      };
+    } });
+  const rejected = assert.rejects(transfer, /Desktop operation expired/);
+  await Promise.race([assembled.promise, rejected]);
+  currentOperation = 'next-operation';
+  releaseReceipt.resolve();
+  await rejected;
+  assert.equal(signal.aborted, false);
+});
