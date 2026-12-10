@@ -371,10 +371,13 @@ export class ProjectAutomationLoader {
         if (!previous || read.kind !== 'loaded') {
           throw new Error('Project automation config is unreadable or missing');
         }
+        const projectAgentKind = candidate.modelAgentKind === 'acp' || candidate.agentKind === 'acp'
+          ? candidate.modelAgentKind ?? 'claude-code'
+          : candidate.agentKind;
         const config: ProjectScheduleConfig = {
           ...previous,
           followTeammateModel: undefined,
-          agentKind: candidate.agentKind,
+          agentKind: projectAgentKind,
           modelAgentKind: candidate.modelAgentKind,
           modelAgentDeviceId: candidate.modelAgentDeviceId,
           model: candidate.model,
@@ -384,6 +387,9 @@ export class ProjectAutomationLoader {
           fastMode: candidate.fastMode,
           modelGroup: candidate.modelGroup,
         };
+        if (!isProjectScheduleConfig(config)) {
+          throwInvalidParams('model route cannot be saved in project automation config');
+        }
         assertCurrent();
         if (JSON.stringify(previous) === JSON.stringify(config)) return;
         const written = await this.writeProjectAutomationsFile(workingDir, {

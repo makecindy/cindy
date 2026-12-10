@@ -343,6 +343,62 @@ async function withConcurrentProject(
   }
 }
 
+describe('project automations with a bound plugin-engine route', () => {
+  const acp = { modelAgentKind: 'acp', model: 'fixture-acp', providerId: 'acp-plugin:fixture:engine' } as const;
+  const pi = { modelAgentKind: 'pi', model: 'fixture-pi', providerId: 'fixture-pi-provider' } as const;
+  const clear = { modelAgentKind: undefined, model: undefined, providerId: undefined };
+
+  it.each([
+    ['clearing an ACP override', acp, clear, 'claude-code'],
+    ['overriding an ACP task with Pi', acp, pi, 'pi'],
+    ['overriding a Pi task with ACP', pi, acp, 'acp'],
+  ] as const)('keeps the project file usable after %s', async (_scenario, original, route, persistedAgent) => {
+    await withConcurrentProject(async ({ dir, loader, scheduler }) => {
+      const config = projectConfig({ ...original, agentKind: original.modelAgentKind, persistentSession: true });
+      const other = projectConfig({ id: 'other', name: 'Other automation' });
+      await loader.upsertSchedule(dir, config);
+      await loader.upsertSchedule(dir, other);
+      const schedule = (await scheduler.list()).find(item => item.projectConfigId === config.id)!;
+      const targetSessionId = 'existing-project-task';
+      await scheduler.update(schedule.id, { targetSessionId });
+
+      const updated = await loader.updateScheduleModelRoute(schedule.id, async () => route, undefined, () => {});
+      expect(updated).toMatchObject({ ...route, agentKind: original.modelAgentKind, targetSessionId });
+      const configs = await loader.loadProjectSchedules(dir);
+      expect(configs).toHaveLength(2);
+      expect(configs?.find(item => item.id === other.id)).toEqual(other);
+      const saved = configs?.find(item => item.id === config.id);
+      expect(saved).toMatchObject({ agentKind: persistedAgent, persistentSession: true });
+      expect(saved?.modelAgentKind).toBe(route.modelAgentKind);
+      expect(saved?.model).toBe(route.model);
+      expect(saved?.providerId).toBe(route.providerId);
+
+      await loader.upsertSchedule(dir, { ...saved!, cronExpr: '15 18 * * *' });
+      expect(await scheduler.get(schedule.id)).toMatchObject({
+        ...route, agentKind: persistedAgent, targetSessionId, cronExpr: '15 18 * * *',
+      });
+      expect((await loader.loadProjectSchedules(dir))?.find(item => item.id === other.id)).toEqual(other);
+    });
+  });
+
+  it('rejects an unrepresentable route without changing the project file or stored schedule', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
+      const config = projectConfig({ ...pi, agentKind: 'pi' });
+      await loader.upsertSchedule(dir, config);
+      const [schedule] = await scheduler.list();
+      const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      const before = files.get(filename);
+
+      await expect(loader.updateScheduleModelRoute(schedule.id, async () => ({
+        ...clear, agentDeviceId: 'fixture-device', modelAgentDeviceId: '',
+      }), undefined, () => {})).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+      expect(files.get(filename)).toBe(before);
+      expect(await scheduler.get(schedule.id)).toEqual(schedule);
+    });
+  });
+});
+
 it.each(['.cindy-worktrees', '.xdt-worktrees'])('skips project automation imports from %s', async (container) => {
   await withConcurrentProject(async ({ dir, loader, stored, scheduler, sessionDirs, files, fileKey }) => {
     const project = path.join(dir, 'ordinary');
