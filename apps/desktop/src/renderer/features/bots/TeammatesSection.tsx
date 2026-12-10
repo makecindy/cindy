@@ -42,6 +42,7 @@ import {
 import { matchPath, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
+import type { Session } from '@/lib/ccAgent.types';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { Tip } from '@/components/ui/tooltip';
@@ -620,18 +621,41 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     return keys;
   }, [nestedTasksByGroup]);
   const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners, groupOwnedSessionKeys);
-  const visibleNestedTaskKeys = JSON.stringify([...new Set([
-    ...[...nestedTasksByPartner.values()].flatMap((summary) =>
-      [...summary.allTasks, ...summary.sidebarTasks]
-        .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
-        .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
-    ),
-    ...[...nestedTasksByGroup.values()].flatMap((summary) =>
-      summary.sidebarTasks
-        .filter(({ session }) => !session.pinnedAt)
-        .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
-    ),
-  ])].sort());
+  const renderedNestedTaskKeys = useMemo(() => {
+    const keys: string[] = [];
+    const pushSession = (session: Session) => {
+      if (session.status === 'archived' || session.status === 'deleted' || session.pinnedAt) return;
+      keys.push(`${session.deviceLinkDeviceId ?? ''}:${session.id}`);
+    };
+    const pushSummary = (summary?: BotWorkspaceTasksSummary) => {
+      if (!summary) return;
+      for (const { session } of summary.sidebarTasks) pushSession(session);
+    };
+    const isRowExpanded = (rowKey: string) => nestedExpandOverrides[rowKey] ?? true;
+    const stripRowKey = (entry: (typeof visibleChats)[number]) => entry.kind === 'group' ? `group:${entry.group.id}`
+      : entry.kind === 'cindy' ? 'cindy-devices'
+        : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : `local:${entry.bot.id}`;
+    const pushStripSummary = (rowKey: string, entry: (typeof visibleChats)[number]) => {
+      pushSummary(entry.kind === 'group' ? nestedTasksByGroup.get(entry.group.id) : nestedTasksByPartner.get(rowKey));
+    };
+    if (!showIconStrip && !(collapsed && attentionChats.length === 0)) {
+      for (const entry of displayedChats) {
+        const rowKey = stripRowKey(entry);
+        if (isRowExpanded(rowKey)) pushStripSummary(rowKey, entry);
+      }
+    }
+    const stripCollapsed = showIconStrip
+      ? !(collapsed ? collapsedTasksExpanded : iconTasksExpanded)
+      : !(collapsed && collapsedTasksExpanded);
+    if (!stripCollapsed) {
+      const shownRows = showIconStrip ? new Set<string>() : new Set(displayedChats.map(stripRowKey));
+      const candidates = showIconStrip ? visibleChats : visibleChats.filter((entry) => !shownRows.has(stripRowKey(entry)));
+      for (const entry of candidates) pushStripSummary(stripRowKey(entry), entry);
+    }
+    return keys;
+  }, [attentionChats.length, collapsed, collapsedTasksExpanded, displayedChats, iconTasksExpanded,
+    nestedExpandOverrides, nestedTasksByGroup, nestedTasksByPartner, showIconStrip, visibleChats]);
+  const visibleNestedTaskKeys = JSON.stringify([...new Set(renderedNestedTaskKeys)].sort());
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
   }, [onNestedTaskKeys, visibleNestedTaskKeys]);
