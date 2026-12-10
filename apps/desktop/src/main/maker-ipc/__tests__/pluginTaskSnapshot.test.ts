@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import ts from 'typescript';
-import { PluginTaskError, readPluginTaskPlanReceipt } from '../pluginTaskService.js';
+import { PluginTaskError, readPluginTaskPlanReceipt, resolvePluginSessionTokenUsage } from '../pluginTaskService.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
 import { modelGroupCandidateKey } from '../../../shared/modelGroups.js';
@@ -670,7 +670,9 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
   const epoch = { client: { drizzle: { select: () => query } } };
   const workspace = vi.fn(async () => ({ ok: true, workers: [] }));
   const run = handler('getTeam', 'create', {
-    PluginTaskError, readPluginTaskPlanReceipt, getCurrentDbClientSnapshot: () => epoch, service: { get: async () => ({}) },
+    PluginTaskError, readPluginTaskPlanReceipt, resolvePluginSessionTokenUsage,
+    readPluginSessionDailyTokens: async () => new Map<string, number>(),
+    getCurrentDbClientSnapshot: () => epoch, service: { get: async () => ({}) },
     getOrcaWorkspaceInfoReadOnly: workspace, createOrcaDiagnosticsDeps: () => ({}),
     maker: { getSession: () => undefined }, sessions: {}, eq: vi.fn(),
     createPluginTaskStore: () => ({ get: async () => ({ payload: '{}' }) }),
@@ -688,4 +690,73 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
   const result = run('plugin', { kind: 'getTeam', taskId: 'task' });
   if (state === 'incomplete' || state === 'error') await expect(result).rejects.toThrow();
   else expect((await result).leadWorking).toBe(state === 'pending');
+});
+
+it('getTeam resolves worker and coordinator token usage from daily_session_usage when sessions.total_token_usage is 0', async () => {
+  const msgQuery = { from: () => msgQuery, where: () => msgQuery, orderBy: () => msgQuery, limit: async () => [{ at: 1000 }] };
+  const leadQuery = { from: () => leadQuery, where: () => leadQuery, limit: async () => [{ totalTokenUsage: 0, totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false }] };
+  let selectCall = 0;
+  const epoch = {
+    client: {
+      drizzle: {
+        select: () => {
+          selectCall += 1;
+          return selectCall <= 2 ? msgQuery : leadQuery;
+        },
+      },
+    },
+  };
+  const readPluginSessionDailyTokens = vi.fn(async () => new Map([
+    ['lead-task', 2653171],
+    ['worker-acp-sess', 11126624],
+  ]));
+  const run = handler('getTeam', 'create', {
+    PluginTaskError,
+    readPluginTaskPlanReceipt,
+    resolvePluginSessionTokenUsage,
+    readPluginSessionDailyTokens,
+    readPluginWorkerCompletion: async () => ({
+      row: {
+        createdAt: 900,
+        activeTurnStartedAt: 1000,
+        lastTurnEndedAt: 2000,
+        totalTokenUsage: 0,
+        totalCostCurrency: null,
+        totalCostAmount: 0,
+        totalCostIsApproximate: false,
+        permissionMode: 'bypassPermissions',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        fastMode: false,
+      },
+      completedAt: 2000,
+      status: 'done',
+    }),
+    getCurrentDbClientSnapshot: () => epoch,
+    service: { get: async () => ({}) },
+    getOrcaWorkspaceInfoReadOnly: async () => ({
+      ok: true,
+      workers: [{ worker_id: 'w1', session_id: 'worker-acp-sess', status: 'done', label: 'eval-1' }],
+    }),
+    createOrcaDiagnosticsDeps: () => ({}),
+    maker: { getSession: () => undefined },
+    sessions: {},
+    messages: { createdAt: 'created_at', sessionId: 'session_id', role: 'role', rewindAt: 'rewind_at' },
+    and: vi.fn(),
+    asc: vi.fn(),
+    eq: vi.fn(),
+    gte: vi.fn(),
+    inArray: vi.fn(),
+    isNull: vi.fn(),
+    readCollaborationSettings: () => ({ workerHardLimit: 8 }),
+    workerCapacitySnapshot: (limit: { workerHardLimit: number }) => ({ ...limit, occupiedSlots: 1, remainingSlots: limit.workerHardLimit - 1 }),
+    inputCoordinator: {
+      ensureQueueRestored: async () => undefined,
+      isQueueRestored: () => true,
+      getQueueControlSnapshot: () => ({ pendingQueue: [] }),
+    },
+  });
+  const result = await run('plugin', { kind: 'getTeam', taskId: 'lead-task' });
+  expect(readPluginSessionDailyTokens).toHaveBeenCalledWith(epoch, ['lead-task', 'worker-acp-sess']);
+  expect(result.coordinatorUsage.tokens).toBe(2653171);
+  expect(result.workers[0].usage.tokens).toBe(11126624);
 });

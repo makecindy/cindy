@@ -1280,4 +1280,23 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       }),
   };
 }
+export function resolvePluginSessionTokenUsage(
+  sessionTotalTokens: number | null | undefined,
+  dailySessionTokens: number | null | undefined,
+): number | null {
+  const recorded =
+    typeof sessionTotalTokens === 'number' && Number.isFinite(sessionTotalTokens) && sessionTotalTokens > 0
+      ? sessionTotalTokens
+      : 0;
+  const daily =
+    typeof dailySessionTokens === 'number' && Number.isFinite(dailySessionTokens) && dailySessionTokens > 0
+      ? dailySessionTokens
+      : 0;
+  const best = Math.max(recorded, daily);
+  if (best > 0) return best;
+  return typeof sessionTotalTokens === 'number' && Number.isFinite(sessionTotalTokens)
+    ? sessionTotalTokens
+    : null;
+}
+
 export type PluginTaskService = ReturnType<typeof createPluginTaskService>;
