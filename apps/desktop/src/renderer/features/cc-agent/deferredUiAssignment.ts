@@ -1,4 +1,6 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { makerApiForDevice } from '@/lib/makerTransport';
+import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 
 type EnableOrcaOptions = Parameters<typeof window.electronAPI.maker.enableOrca>[1];
 
@@ -158,13 +160,18 @@ export function dispatchDeferredUiAssignment(
     const maker = target.deviceId
       ? makerApiForDevice(target.deviceId)
       : window.electronAPI.maker;
-    await maker.dispatchOrcaUiAssignment(
+    const owner = getDataOwnerGeneration();
+    const receipt = await maker.dispatchOrcaUiAssignment(
       leadSessionId,
       target.workerSessionId,
       target.initialTask,
       target.snapshotBeforeMs,
       options.waitForLeadHistory !== false,
     );
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (receipt && typeof receipt === 'object' && 'ok' in receipt && receipt.ok === true) {
+      orcaTeamEnableRuns.confirmFirstAssignment(leadSessionId, target.workerSessionId);
+    }
     const latest = readTable();
     if (latest[leadSessionId]?.assignment.workerSessionId === target.workerSessionId) {
       delete latest[leadSessionId];

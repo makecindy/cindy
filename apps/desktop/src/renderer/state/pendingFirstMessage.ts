@@ -33,7 +33,7 @@ export interface PendingPayload {
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
   remoteCollab?: PendingRemoteCollab;
-  newTaskTeam?: true;
+  newTaskTeam?: NewTaskTeamDraft;
   deferredUiAssignment?: DeferredUiAssignment;
   createdAt: number;
 }

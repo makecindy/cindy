@@ -47,6 +47,7 @@ const runState = new Map<TeamEnableRun, {
   newTask: boolean;
   pendingNewTaskView: boolean;
   leadInputSent: boolean;
+  firstAssignmentConfirmed: boolean;
   onLeadInputSent?: () => void;
   noteTeamEnd: (event: TeamEndEvent) => void;
   deviceId: string | undefined;
@@ -158,6 +159,7 @@ export const orcaTeamEnableRuns = {
       newTask: viewId === undefined,
       pendingNewTaskView: viewId === undefined,
       leadInputSent: false,
+      firstAssignmentConfirmed: false,
       onLeadInputSent,
       noteTeamEnd,
       deviceId,
@@ -234,6 +236,20 @@ export const orcaTeamEnableRuns = {
   },
   hasSentLeadInput(run: TeamEnableRun) {
     return runState.get(run)?.leadInputSent === true;
+  },
+  confirmFirstAssignment(leadSessionId: string, workerSessionId: string) {
+    const run = snapshot.runs.find(item => {
+      const first = item.queue.getSnapshot().members[0]?.progress;
+      return item.sourceSessionId === leadSessionId && runState.get(item)?.newTask
+        && first?.status === 'created' && first.workerSessionId === workerSessionId;
+    });
+    const state = run && runState.get(run);
+    if (!state || state.firstAssignmentConfirmed) return;
+    state.firstAssignmentConfirmed = true;
+    publish({ ...snapshot });
+  },
+  hasConfirmedFirstAssignment(run: TeamEnableRun) {
+    return runState.get(run)?.firstAssignmentConfirmed === true;
   },
   view(run: TeamEnableRun, viewId: string) {
     if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });

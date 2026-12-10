@@ -119,8 +119,9 @@ it.each([
   };
   const reply = Promise.withResolvers<void>();
   const inputReply = Promise.withResolvers<void>();
+  const assignmentReply = Promise.withResolvers<{ ok: true }>();
   const assign = vi.fn<(lead: string, worker: string, task: string, cutoff: number) => Promise<{ ok: true }>>(
-    async () => ({ ok: true }),
+    () => assignmentReply.promise,
   );
   const assignmentClaims = createOrcaUiAssignmentDispatchClaims();
   let leadIdentity: { clientId: string; createdAt: string };
@@ -305,6 +306,13 @@ it.each([
   const [firstWorker] = workers;
   const cutoff = Date.parse(leadIdentity!.createdAt);
   await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(session.id, firstWorker.sessionId, 'Review the changes', cutoff));
+  if (!retry) {
+    expect(within(progress).getByText(i18n.t('orca.teamProgress.initialInstructionUnconfirmed'))).toBeTruthy();
+  }
+  await act(async () => assignmentReply.resolve({ ok: true }));
+  if (!retry) {
+    await waitFor(() => expect(within(progress).queryByText(i18n.t('orca.teamProgress.initialInstructionUnconfirmed'))).toBeNull());
+  }
   expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([
     [deviceId, 'maker:worker:dispatch-ui-assignment', [session.id, firstWorker.sessionId, 'Review the changes', cutoff, true]],
   ]);

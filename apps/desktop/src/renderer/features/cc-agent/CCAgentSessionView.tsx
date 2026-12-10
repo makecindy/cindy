@@ -5643,13 +5643,13 @@ function CCAgentSessionContent({
     pendingConsumedRef.current = true;
     if (creationPreview) remoteProjectsStore.setCreationPreview({ ...creationPreview, dispatching: true });
     const handoffOwner = getDataOwnerGeneration();
-    const hasNewTaskTeam = Boolean(pending.newTaskTeam || pending.remoteCollab?.team);
+    const newTaskTeam = pending.newTaskTeam ?? pending.remoteCollab?.team;
     const firstMessageIdentity = pending.firstMessageIdentity ?? (creationPreview
       ? { clientId: creationPreview.message.clientId, createdAt: creationPreview.row.createdAt } : undefined);
     void (async () => {
       let sentFirstMessage = false;
       let deferredUiAssignment = pending.deferredUiAssignment;
-      const holdComposer = !!pending.remoteCollab;
+      const holdComposer = !!(pending.remoteCollab || newTaskTeam);
       if (holdComposer) setRemoteHandoffPreparing(true);
       const restoreBuiltInHandoff = async () => {
         if (!pending.builtInSkillIntent || !isDataOwnerGenerationCurrent(handoffOwner)) return;
@@ -5663,14 +5663,14 @@ function CCAgentSessionContent({
         await deliverRecoverableHandoff(sessionId, () => true);
       };
       try {
-        if (pending.remoteCollab?.team) {
-          const team = await startNewTaskTeam(sessionId, pending.remoteCollab.team, pending.text, {
-            deviceId: pending.remoteCollab.deviceId, firstMessageIdentity,
+        if (newTaskTeam) {
+          const team = await startNewTaskTeam(sessionId, newTaskTeam, pending.text, {
+            deviceId: pending.remoteCollab?.deviceId, firstMessageIdentity,
           });
           if (team && isDataOwnerGenerationCurrent(handoffOwner)) {
             void revealOrcaWorkersTab(sessionId).catch(err => log.warn('Could not reveal the new team', err));
           }
-        } else if (pending.remoteCollab) {
+        } else if (pending.remoteCollab?.options) {
           const remoteCollab = await consumePendingRemoteCollab(pending.remoteCollab, {
             leadSessionId: sessionId,
             logTag: 'pending first message',
@@ -5711,7 +5711,7 @@ function CCAgentSessionContent({
             });
           }
           await deliverRecoverableHandoff(sessionId, () => true);
-          if (slashDispatch.accepted && !hasNewTaskTeam) {
+          if (slashDispatch.accepted && !newTaskTeam) {
             void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment, {
               waitForLeadHistory: false,
             }).catch((err) => {
@@ -5747,7 +5747,7 @@ function CCAgentSessionContent({
             : undefined;
         const followStartGeneration = readSendFollowCancelGeneration(sessionId);
         requestFollowLatest(sessionId, followStartGeneration);
-        const acceptTeamLeadInput = hasNewTaskTeam ? orcaTeamEnableRuns.captureLeadInputAcceptance(sessionId) : undefined;
+        const acceptTeamLeadInput = newTaskTeam ? orcaTeamEnableRuns.captureLeadInputAcceptance(sessionId) : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, () =>
           sendMessage(
             pendingText,
@@ -5785,7 +5785,7 @@ function CCAgentSessionContent({
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
         sentFirstMessage = delivered;
         if (delivered) {
-          if (hasNewTaskTeam) {
+          if (newTaskTeam) {
             if (!remoteDeviceId) acceptTeamLeadInput?.();
           } else void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
             log.error('deferred Worker assignment after first message failed', err);

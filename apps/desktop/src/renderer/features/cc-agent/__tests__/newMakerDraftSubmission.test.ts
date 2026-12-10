@@ -304,6 +304,7 @@ async function submit(options: {
   directoryFails?: boolean;
   selectedSlashCommand?: UnifiedCommand;
   createFailure?: boolean;
+  goalRejected?: boolean;
   sourceBranch?: string;
   defaultSourceBranch?: string;
   returnFromExistingWorktree?: boolean;
@@ -364,6 +365,7 @@ async function submit(options: {
   teamFirstUnconfirmed?: boolean;
   revealTeamSidebarFails?: boolean;
   currentRoutePath?: string;
+  waitForFirstTeamReceipt?: () => Promise<void>;
   slashCommandRanges?: Array<{ start: number; end: number }>;
   worktree?: {
     enabled: boolean;
@@ -444,6 +446,7 @@ async function submit(options: {
     return { ...body, ...admit(body), id: 'created', workingDir: '/isolated/dialogue' };
   });
   const setGoal = vi.fn(async () => {
+    if (options.goalRejected) throw new Error('Goal rejected');
     admit(await ipcCreate.mock.results[0].value);
   });
   const baseRepo = '/fixture/repo';
@@ -547,7 +550,10 @@ async function submit(options: {
     if (options.leaveDuringPreflight) activeDraftPage.current = null;
     return { proceed: options.authCatalogKey === undefined || params.deviceId === options.authCatalogKey };
   });
-  const startNewTaskTeam = vi.fn(async () => options.teamFirstUnconfirmed ? undefined : { workerSessionId: 'worker-first' });
+  const startNewTaskTeam = vi.fn(async () => {
+    await options.waitForFirstTeamReceipt?.();
+    return options.teamFirstUnconfirmed ? undefined : { workerSessionId: 'worker-first' };
+  });
   const target = options.deviceId ?? null;
   const team = options.collab?.team;
   const teamNeedsReview = team ? getNewTaskTeamMembersToRecheck(team, target).length > 0 : false;
@@ -886,8 +892,56 @@ describe('new-task team submission', () => {
       });
     }
     expect(delivery).toHaveBeenCalledOnce();
+    expect(vi.mocked(result.environment.navigate).mock.invocationCallOrder[0]).toBeLessThan(result.environment.startNewTaskTeam.mock.invocationCallOrder[0]);
     expect(result.environment.startNewTaskTeam.mock.invocationCallOrder[0]).toBeLessThan(delivery.mock.invocationCallOrder[0]);
     expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).toHaveBeenCalledWith('created');
+  });
+
+  it.each(['send', 'goal'] as const)('enters the new task and sends a local %s once even if the user leaves while the first reply is pending', async entry => {
+    const started = Promise.withResolvers<void>();
+    const firstReceipt = Promise.withResolvers<void>();
+    const navigate = vi.fn();
+    const pending = submit({
+      entry, collab, workingDir: '/fixture/repo', navigate, currentRoutePath: '/cc-agent/other',
+      teamFirstUnconfirmed: true,
+      waitForFirstTeamReceipt: () => {
+        started.resolve();
+        return firstReceipt.promise;
+      },
+    });
+
+    await started.promise;
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/created', expect.objectContaining({ replace: true }));
+    firstReceipt.resolve();
+    const result = await pending;
+
+    expect(result.errors).toEqual([]);
+    expect(entry === 'goal' ? result.setGoal : result.sendMessage).toHaveBeenCalledOnce();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(result.environment.revealOrcaWorkersTab).not.toHaveBeenCalled();
+  });
+
+  it.each(['send', 'goal'] as const)('preserves the draft if the local %s task cannot be created', async entry => {
+    const result = await submit({ entry, collab, workingDir: '/fixture/repo', createFailure: true });
+
+    expect(result.ipcCreate).toHaveBeenCalledOnce();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.environment.startNewTaskTeam).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+  });
+
+  it('recovers the local Goal text after entering the new task if the Host rejects the Goal', async () => {
+    const result = await submit({ entry: 'goal', collab, workingDir: '/fixture/repo', goalRejected: true });
+
+    expect(result.setGoal).toHaveBeenCalledOnce();
+    expect(result.environment.navigate).toHaveBeenCalledOnce();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).not.toHaveBeenCalled();
+    expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
+      text: plainTextToTiptapDoc('hello goal'),
+    }));
   });
 
   it.each(['send', 'goal'] as const)('preserves every row for the remote %s handoff', async entry => {
@@ -958,13 +1012,18 @@ describe('new-task team submission', () => {
     ]]);
   });
 
-  it('does not mark a successfully dispatched desktop review as a Lead message', async () => {
+  it.each([undefined, 'host-b'])('does not mark a successfully dispatched desktop review as a Lead message (device: %s)', async deviceId => {
     const message = '/review inspect';
-    const remoteTeam = { ...team, hostDeviceId: 'host-b' };
+    const targetTeam = deviceId ? { ...team, hostDeviceId: deviceId } : team;
     const result = await submit({
-      entry: 'send', message, deviceId: 'host-b', workingDir: '/host-b/project', collab: { ...collab, team: remoteTeam },
+      entry: 'send', message, deviceId, workingDir: '/fixture/repo', collab: { ...collab, team: targetTeam },
     });
     const [sessionId, pending] = result.setPending.mock.calls[0];
+    if (!deviceId) {
+      expect(result.environment.startNewTaskTeam).not.toHaveBeenCalled();
+      expect(result.environment.navigate).toHaveBeenCalledExactlyOnceWith(`/cc-agent/${sessionId}`, expect.objectContaining({ replace: true }));
+      expect(pending.newTaskTeam).toEqual(team);
+    }
     const finished = Promise.withResolvers<void>();
     const send = vi.fn(async () => true);
     const startReview = vi.fn(async () => {});
@@ -972,8 +1031,8 @@ describe('new-task team submission', () => {
     const startTeam = vi.fn(async () => ({ workerSessionId: 'worker-first' }));
     const errors = vi.fn();
     const env = {
-      sessionId, session: { id: sessionId, agentKind: 'codex', workingDir: '/host-b/project' },
-      agentDeviceId: null, rightSidebarDeviceLinkDeviceId: 'host-b',
+      sessionId, session: { id: sessionId, agentKind: 'codex', workingDir: '/fixture/repo' },
+      agentDeviceId: null, rightSidebarDeviceLinkDeviceId: deviceId,
       awaitingCreation: false, creationPreview: null, historyLoaded: true,
       pendingConsumedRef: { current: false }, consumePending: () => pending,
       getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
@@ -982,7 +1041,7 @@ describe('new-task team submission', () => {
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
       sendMessage: send, dispatchDeferredUiAssignment: vi.fn(), startReviewOnDevice: startReview,
-      PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [], dbToMakerAgentKind, remoteDeviceId: 'host-b',
+      PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [], dbToMakerAgentKind, remoteDeviceId: deviceId,
       window: { electronAPI: {} }, CINDY_MAKE_ENABLED: true,
       allCommandsRef: { current: [{ kind: 'desktop', name: 'review' }] }, getHelpCommandsSnapshot: async () => [],
       reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch,
@@ -994,10 +1053,10 @@ describe('new-task team submission', () => {
     await finished.promise;
 
     expect(errors).not.toHaveBeenCalled();
-    expect(startTeam).toHaveBeenCalledExactlyOnceWith(sessionId, remoteTeam, message, {
-      deviceId: 'host-b', firstMessageIdentity: pending.firstMessageIdentity,
+    expect(startTeam).toHaveBeenCalledExactlyOnceWith(sessionId, targetTeam, message, {
+      deviceId, firstMessageIdentity: pending.firstMessageIdentity,
     });
-    expect(startReview).toHaveBeenCalledExactlyOnceWith({ sourceSessionId: sessionId, focus: 'inspect' }, 'host-b');
+    expect(startReview).toHaveBeenCalledExactlyOnceWith({ sourceSessionId: sessionId, focus: 'inspect' }, deviceId);
     expect(send).not.toHaveBeenCalled();
     expect(noteLeadInputSent).not.toHaveBeenCalled();
     expect(env.dispatchDeferredUiAssignment).not.toHaveBeenCalled();
