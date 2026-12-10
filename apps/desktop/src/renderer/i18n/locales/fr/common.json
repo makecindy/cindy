@@ -10519,8 +10519,6 @@
         "identityUseTitle": "Utilise l'identité Cindy",
         "identityUseHosts": "Domaines destinataires : {{hosts}}",
         "identityUsePersonal": "Fournie automatiquement avec votre identité personnelle : un identifiant propre au plugin, sans coordonnées comme l'adresse e-mail ou le numéro de téléphone",
-        "identityUseOrganizationAdopted": "Ajouté par {{name}} ; votre organisation l'a autorisé",
-        "identityUseOrganizationNotAdopted": "Votre organisation n'a pas ajouté ce plugin : aucune identité n'est fournie avec l'identité d'organisation",
         "networkSecretOauth": "Autoriser {{name}} ou utiliser un compte connecté sur {{host}}",
         "networkSecretOauthDetail": "Cindy gère la connexion et les jetons. Vous pouvez autoriser un nouveau compte ou choisir un compte connecté compatible. Vérifiez les portées ci-dessous ; les comptes connectés conservent leurs autorisations existantes.",
         "networkConnections": "Peut se connecter aux adresses {{label}} que vous ajoutez",

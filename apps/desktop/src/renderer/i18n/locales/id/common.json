@@ -10404,8 +10404,6 @@
         "identityUseTitle": "Menggunakan identitas Cindy",
         "identityUseHosts": "Domain penerima: {{hosts}}",
         "identityUsePersonal": "Diberikan otomatis dengan identitas pribadi: ID khusus plugin tanpa info kontak seperti email atau nomor telepon",
-        "identityUseOrganizationAdopted": "Ditambahkan oleh {{name}}; organisasimu telah mengizinkannya",
-        "identityUseOrganizationNotAdopted": "Organisasimu belum menambahkan plugin ini, sehingga tidak ada identitas yang diberikan dengan identitas organisasi",
         "networkSecretOauth": "Memakai {{name}} ({{host}}) lewat OAuth atau akun yang sudah terhubung",
         "networkSecretOauthDetail": "Login dan token dikelola Cindy. Kamu bisa memberi otorisasi baru atau memilih akun layanan yang sama yang sudah terhubung. Periksa cakupan di bawah; akun yang dipakai ulang tetap memakai izin yang sudah ada.",
         "networkConnections": "Dapat terhubung ke {{label}} yang kamu tambahkan",

@@ -10418,8 +10418,6 @@
         "identityUseTitle": "Uses Cindy identity",
         "identityUseHosts": "Receiving domains: {{hosts}}",
         "identityUsePersonal": "Provided automatically under your personal identity: a plugin-specific ID that does not include contact details such as your email or phone number",
-        "identityUseOrganizationAdopted": "Added by {{name}}; your organization has authorized it",
-        "identityUseOrganizationNotAdopted": "Your organization has not added this plugin, so no identity is provided under your organization identity",
         "networkSecretOauth": "Authorize {{name}} or use a connected account at {{host}}",
         "networkSecretOauthDetail": "Cindy manages sign-in and tokens. You can authorize a new account or choose a compatible connected account. Review the scopes below; reused accounts retain their existing permissions.",
         "networkConnections": "Can connect to {{label}} addresses you add",

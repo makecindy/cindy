@@ -10419,8 +10419,6 @@
         "identityUseTitle": "Verwendet die Cindy-Identität",
         "identityUseHosts": "Empfangende Domains: {{hosts}}",
         "identityUsePersonal": "Bei persönlicher Identität automatisch bereitgestellt: eine Plugin-spezifische ID ohne Kontaktdaten wie E-Mail-Adresse oder Telefonnummer",
-        "identityUseOrganizationAdopted": "Von {{name}} hinzugefügt; deine Organisation hat es genehmigt",
-        "identityUseOrganizationNotAdopted": "Deine Organisation hat dieses Plugin nicht hinzugefügt, daher wird unter der Organisationsidentität keine Identität bereitgestellt",
         "networkSecretOauth": "{{name}} bei {{host}} autorisieren oder ein verbundenes Konto verwenden",
         "networkSecretOauthDetail": "Cindy verwaltet Anmeldung und Tokens. Du kannst ein neues Konto autorisieren oder ein kompatibles verbundenes Konto wählen. Prüfe die Bereiche unten; verbundene Konten behalten ihre bestehenden Berechtigungen.",
         "networkConnections": "Kann Verbindungen zu {{label}}-Adressen herstellen, die du hinzufügst",

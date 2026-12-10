@@ -279,7 +279,7 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         </div>
         </>}
       </PluginDetailPermissionRow>
-      {!remote ? <PluginIdentityUseRow manifest={manifest} origin={pluginPresentationOrigin(detail)} organizationAdopted={isOrganizationAdoptedPlugin(detail)} /> : null}
+      {!remote ? <PluginIdentityUseRow manifest={manifest} origin={pluginPresentationOrigin(detail)} /> : null}
       <PluginDetailFactsSection facts={[
         { key: 'version', label: t('settings.ghosts.detail.infoVersion'), value: `v${detail.version}` },
         ...pluginPackageSizeFacts(t, detail),

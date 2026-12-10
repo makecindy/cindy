@@ -36,71 +36,60 @@ describe('pluginIdentityUse', () => {
   const manifest = manifestWith(['b.x.test', 'a.x.test']);
 
   it('returns null when the plugin does not declare a Cindy identity', () => {
-    expect(pluginIdentityUse(manifestWith(null), 'public', false, 'personal')).toBeNull();
-    expect(pluginIdentityUse(undefined, 'public', false, 'personal')).toBeNull();
+    expect(pluginIdentityUse(manifestWith(null), 'public', 'personal')).toBeNull();
+    expect(pluginIdentityUse(undefined, 'public', 'personal')).toBeNull();
   });
 
   it('lists sorted receiving hosts', () => {
-    expect(pluginIdentityUse(manifest, 'public', false, 'personal')?.hosts).toEqual(['a.x.test', 'b.x.test']);
+    expect(pluginIdentityUse(manifest, 'public', 'personal')?.hosts).toEqual(['a.x.test', 'b.x.test']);
   });
 
   it('is provided automatically under a personal identity for public plugins', () => {
-    expect(pluginIdentityUse(manifest, 'public', false, 'personal')?.authorization).toBe('personal');
+    expect(pluginIdentityUse(manifest, 'public', 'personal')?.authorization).toBe('personal');
   });
 
-  it('follows the organization adoption of a public plugin under an enterprise identity', () => {
-    expect(pluginIdentityUse(manifest, 'public', true, 'org')?.authorization).toBe('organization-adopted');
-    expect(pluginIdentityUse(manifest, 'public', false, 'org')?.authorization).toBe('organization-not-adopted');
-  });
+  it.each(['public', 'organization', 'local', 'custom', undefined] as const)(
+    'shows nothing under an enterprise identity, as on main (%s)',
+    (origin) => {
+      expect(pluginIdentityUse(manifest, origin, 'org')).toBeNull();
+    },
+  );
 
-  it.each(['personal', 'org', null] as const)('leaves organization plugins as they were before public identity (%s)', (membershipKind) => {
-    expect(pluginIdentityUse(manifest, 'organization', false, membershipKind)).toBeNull();
-    expect(pluginIdentityUse(manifest, 'organization', true, membershipKind)).toBeNull();
-  });
-
-  it('shows nothing for non-public plugins under an enterprise identity', () => {
-    expect(pluginIdentityUse(manifest, 'local', false, 'org')).toBeNull();
-    expect(pluginIdentityUse(manifest, 'custom', false, 'org')).toBeNull();
-    expect(pluginIdentityUse(manifest, undefined, false, 'org')).toBeNull();
+  it.each(['personal', null] as const)('leaves organization plugins as they were before public identity (%s)', (membershipKind) => {
+    expect(pluginIdentityUse(manifest, 'organization', membershipKind)).toBeNull();
   });
 
   it('states no authorization for local or custom plugins and signed-out users', () => {
-    expect(pluginIdentityUse(manifest, 'local', false, 'personal')?.authorization).toBeNull();
-    expect(pluginIdentityUse(manifest, 'custom', false, 'personal')?.authorization).toBeNull();
-    expect(pluginIdentityUse(manifest, 'public', false, null)?.authorization).toBeNull();
+    expect(pluginIdentityUse(manifest, 'local', 'personal')?.authorization).toBeNull();
+    expect(pluginIdentityUse(manifest, 'custom', 'personal')?.authorization).toBeNull();
+    expect(pluginIdentityUse(manifest, 'public', null)?.authorization).toBeNull();
   });
 });
 
 describe('PluginIdentityUseRow', () => {
   it('renders nothing without a Cindy identity declaration', () => {
     auth.user = { membershipKind: 'personal' };
-    const view = render(<PluginIdentityUseRow manifest={manifestWith(null)} origin="public" organizationAdopted={false} />);
+    const view = render(<PluginIdentityUseRow manifest={manifestWith(null)} origin="public" />);
     expect(view.container.textContent).toBe('');
   });
 
   it('shows the hosts and the personal authorization text', () => {
     auth.user = { membershipKind: 'personal' };
-    render(<PluginIdentityUseRow manifest={manifestWith(['b.x.test', 'a.x.test'])} origin="public" organizationAdopted={false} />);
+    render(<PluginIdentityUseRow manifest={manifestWith(['b.x.test', 'a.x.test'])} origin="public" />);
     expect(screen.getByText('settings.ghosts.perm.identityUseHosts|a.x.test, b.x.test')).toBeTruthy();
     expect(screen.getByText('settings.ghosts.perm.identityUsePersonal')).toBeTruthy();
   });
 
-  it('names the current organization when it added the plugin', () => {
+  it.each(['public', 'organization'] as const)('renders nothing under an enterprise identity (%s plugin)', (origin) => {
     auth.user = { membershipKind: 'org', orgName: 'Acme', orgSlug: 'acme' };
-    render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin="public" organizationAdopted />);
-    expect(screen.getByText('settings.ghosts.perm.identityUseOrganizationAdopted|Acme')).toBeTruthy();
-  });
-
-  it.each(['personal', 'org'] as const)('renders nothing for an organization plugin (%s identity)', (membershipKind) => {
-    auth.user = { membershipKind, orgName: 'Acme', orgSlug: 'acme' };
-    const view = render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin="organization" organizationAdopted={false} />);
+    const view = render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin={origin} />);
     expect(view.container.textContent).toBe('');
   });
 
-  it('says identity is not provided when the organization did not add the plugin', () => {
-    auth.user = { membershipKind: 'org', orgName: 'Acme', orgSlug: 'acme' };
-    render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin="public" organizationAdopted={false} />);
-    expect(screen.getByText('settings.ghosts.perm.identityUseOrganizationNotAdopted')).toBeTruthy();
+  it('renders nothing for an organization plugin under a personal identity', () => {
+    auth.user = { membershipKind: 'personal' };
+    const view = render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin="organization" />);
+    expect(view.container.textContent).toBe('');
   });
 });
 
@@ -122,7 +111,7 @@ describe('zh-TW Cindy identity wording', () => {
     const perm = zhTWCommon.settings.ghosts.perm;
     const forge = zhTWCommon.settings.ghosts.forgeOidcInstallConfirm;
     const lines = [perm.networkSecretPublicIdentity, perm.networkSecretOrganizationIdentityHosts, perm.networkSecretIdentityHosts,
-      perm.identityUseTitle, perm.identityUsePersonal, perm.identityUseOrganizationNotAdopted,
+      perm.identityUseTitle, perm.identityUsePersonal,
       forge.debugTitle, forge.debugDescription, forge.debugHostsLabel, forge.debugConfirm, forge.debugCancel];
     for (const line of lines) {
       expect(line).not.toMatch(/身份|令牌|自測|信箱/);

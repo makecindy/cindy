@@ -10357,8 +10357,6 @@
         "identityUseTitle": "使用 Cindy 身分",
         "identityUseHosts": "接收網域：{{hosts}}",
         "identityUsePersonal": "個人身分下自動提供：插件專屬 ID，不含電子郵件、手機號碼等聯絡方式",
-        "identityUseOrganizationAdopted": "由{{name}}新增，企業已授權",
-        "identityUseOrganizationNotAdopted": "企業未新增此插件，企業身分下不提供",
         "networkSecretOauth": "透過 OAuth 或已連線的帳號使用 {{name}}（{{host}}）",
         "networkSecretOauthDetail": "登入和令牌由 Cindy 管理，可新增授權或選擇已連線的同服務帳號。請核對下方權限；使用已連線帳號時以其既有權限為準。",
         "networkConnections": "可連線你新增的 {{label}}",
