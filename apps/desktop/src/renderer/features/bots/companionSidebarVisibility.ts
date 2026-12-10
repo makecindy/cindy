@@ -89,11 +89,7 @@ function isElementVisibleInSidebar(el: HTMLElement): boolean {
     if (cur.hidden || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) < 0.05) {
       return false;
     }
-    const isClip =
-      cur === sidebarEl ||
-      CLIPPING_OVERFLOW.has(style.overflowY) ||
-      CLIPPING_OVERFLOW.has(style.overflowX);
-    if (isClip) {
+    if (CLIPPING_OVERFLOW.has(style.overflowY) || CLIPPING_OVERFLOW.has(style.overflowX)) {
       const cr = cur.getBoundingClientRect();
       if (cr.width < 8 || cr.height < 8) return false;
       const visLeft = Math.max(rect.left, cr.left);

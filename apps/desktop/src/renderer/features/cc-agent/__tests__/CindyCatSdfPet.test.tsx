@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { StrictMode } from 'react';
+import { StrictMode, useRef } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +10,7 @@ import {
   resetSidebarCompanionVisibilityForTest,
   setSidebarCompanionVisibleForTest,
   useIsCompanionVisibleInSidebar,
+  useReportSidebarCompanionVisibility,
 } from '@/features/bots/companionSidebarVisibility';
 import { companionDragProps } from '@/features/bots/companionDragProps';
 import { resolveCompanionCatState } from '@/features/bots/companionCatState';
@@ -50,6 +51,7 @@ function mockWebGL() {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetSidebarCompanionVisibilityForTest();
 });
 
@@ -204,6 +206,50 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
 
     rerender(<CindyCatSdfPet size={44} companionState="error" testId="companion-cat" />);
     expect(getByTestId('companion-cat').querySelector('svg')).not.toBeNull();
+  });
+
+  it.each([false, true])('pauses WebGL offscreen and resumes with still mode %s', (still) => {
+    const { context, getContext } = mockWebGL();
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      const id = ++nextFrame;
+      frames.set(id, callback);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    let setVisible: (visible: boolean) => void = () => { throw new Error('Expected an intersection observer'); };
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) {
+        setVisible = (visible) => {
+          callback([{ isIntersecting: visible } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+        };
+      }
+      observe() {}
+      disconnect() {}
+    });
+    const runFrame = () => {
+      const scheduled = [...frames.values()];
+      frames.clear();
+      scheduled.forEach(callback => callback(performance.now() + 16));
+    };
+
+    const { rerender } = render(<CindyCatSdfPet still={still} />);
+    act(runFrame);
+    expect(context.drawArrays).toHaveBeenCalled();
+    context.drawArrays.mockClear();
+
+    act(() => setVisible(false));
+    rerender(<CindyCatSdfPet still={still} companionState="working" />);
+    expect(frames.size).toBe(0);
+    act(runFrame);
+    expect(context.drawArrays).not.toHaveBeenCalled();
+
+    act(() => setVisible(true));
+    act(runFrame);
+    expect(context.drawArrays).toHaveBeenCalledTimes(1);
+    expect(getContext).toHaveBeenCalledTimes(1);
+    expect(frames.size).toBe(still ? 0 : 1);
   });
 
   it('loses the context once on ordinary unmount, ignoring its own context-loss event', () => {
@@ -382,6 +428,50 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     });
     fireEvent(catWrap, dragEvent);
     expect(dragEvent.defaultPrevented).toBe(true);
+  });
+
+  it('hands off the live avatar to a fixed peek drawer inside the zero-width sidebar wrapper', () => {
+    const key = companionPresenceKey('peek-cat');
+    let avatarTop = 35;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.pluginUiElement === 'sidebar') return new DOMRect(0, 0, 0, 400);
+      if (this.tagName === 'ASIDE') return new DOMRect(0, 0, 260, 400);
+      if (this.dataset.testid === 'scroll-area') return new DOMRect(0, 25, 260, 300);
+      return new DOMRect(20, avatarTop, 40, 40);
+    });
+    function SidebarAvatar() {
+      const ref = useRef<HTMLSpanElement>(null);
+      const visible = useReportSidebarCompanionVisibility(key, ref);
+      return <span ref={ref} style={{ opacity: 1 }} data-testid={visible ? 'sidebar-live-cat' : 'sidebar-static-cat'} />;
+    }
+    function HeaderAvatar() {
+      const inSidebar = useIsCompanionVisibleInSidebar(key);
+      return inSidebar ? null : <span data-testid="header-live-cat" />;
+    }
+    function Avatars({ peek }: { peek: boolean }) {
+      return <>
+        <div data-plugin-ui-element="sidebar" style={{ overflow: 'visible', opacity: 1 }}>
+          <aside style={{ position: 'fixed', overflowX: 'hidden', overflowY: 'hidden', opacity: 1 }} hidden={!peek}>
+            <div data-testid="scroll-area" style={{ overflowY: 'auto', opacity: 1 }}>
+              <SidebarAvatar />
+            </div>
+          </aside>
+        </div>
+        <HeaderAvatar />
+      </>;
+    }
+    const { getByTestId, queryByTestId, rerender } = render(<Avatars peek={false} />);
+    expect(getByTestId('header-live-cat')).toBeTruthy();
+
+    rerender(<Avatars peek />);
+    fireEvent.transitionEnd(getByTestId('scroll-area'));
+    expect(getByTestId('sidebar-live-cat')).toBeTruthy();
+    expect(queryByTestId('header-live-cat')).toBeNull();
+
+    avatarTop = 330;
+    fireEvent.scroll(getByTestId('scroll-area'));
+    expect(getByTestId('header-live-cat')).toBeTruthy();
+    expect(queryByTestId('sidebar-live-cat')).toBeNull();
   });
 
   it('tracks sidebar companion visibility reactively so header only mounts one live cat when sidebar hides or scrolls past it', () => {

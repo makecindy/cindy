@@ -925,6 +925,7 @@ export function CindyCatSdfPet({
   const [leaseId] = useState(() => nextLeaseId++);
   useEffect(() => () => { waitingLeases.delete(leaseId); }, [leaseId]);
   const [inViewport, setInViewport] = useState(true);
+  const inViewportRef = useRef(inViewport);
   const [webglFallback, setWebglFallback] = useState(false);
   const [slotEpoch, setSlotEpoch] = useState(0);
 
@@ -950,20 +951,21 @@ export function CindyCatSdfPet({
   useEffect(() => {
     const el = hostRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries.some((entry) => entry.isIntersecting);
+    const observer = new IntersectionObserver((entries) => {
+      const visible = entries.some((entry) => entry.isIntersecting);
+      if (inViewportRef.current !== visible) {
+        inViewportRef.current = visible;
         setInViewport(visible);
-        const lease = activeLeases.get(leaseId);
-        if (lease) lease.visible = visible;
-        const waiter = waitingLeases.get(leaseId);
-        if (waiter) {
-          waiter.visible = visible;
-          if (visible) notifyNextWaitingLease();
-        }
-      },
-      { rootMargin: '120px' },
-    );
+        syncRunStateRef.current?.();
+      }
+      const lease = activeLeases.get(leaseId);
+      if (lease) lease.visible = visible;
+      const waiter = waitingLeases.get(leaseId);
+      if (waiter) {
+        waiter.visible = visible;
+        if (visible) notifyNextWaitingLease();
+      }
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -1241,7 +1243,7 @@ export function CindyCatSdfPet({
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (stillRef.current) return;
+      if (!inViewportRef.current || stillRef.current) return;
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const cx = rect.left + rect.width * 0.5;
@@ -1273,7 +1275,7 @@ export function CindyCatSdfPet({
       if (!interactive || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      if (stillRef.current) return;
+      if (!inViewportRef.current || stillRef.current) return;
       try {
         canvas.setPointerCapture?.(e.pointerId);
       } catch {
@@ -1885,9 +1887,11 @@ export function CindyCatSdfPet({
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
+    const canDraw = () => inViewportRef.current && !document.hidden;
     const tick = (nowMs: number) => {
+      rafId = 0;
+      if (!canDraw() || stillRef.current) return;
       rafId = requestAnimationFrame(tick);
-      if (document.hidden || stillRef.current) return;
       const minGap = isSoftwareGPU ? 32 : 0;
       if (minGap > 0 && nowMs - lastDrawMs < minGap) return;
       lastDrawMs = nowMs;
@@ -1896,7 +1900,8 @@ export function CindyCatSdfPet({
 
     const syncRunState = () => {
       if (disposed) return;
-      if (stillRef.current) {
+      const visible = canDraw();
+      if (!visible || stillRef.current) {
         if (rafId) {
           cancelAnimationFrame(rafId);
           rafId = 0;
@@ -1908,7 +1913,7 @@ export function CindyCatSdfPet({
         petRubEnergy = 0;
         activeTrick = null;
         hopStartMs = -9999;
-        drawFrame(performance.now(), true);
+        if (visible) drawFrame(performance.now(), true);
         return;
       }
       if (!rafId) {
@@ -1919,9 +1924,11 @@ export function CindyCatSdfPet({
     };
 
     syncRunStateRef.current = syncRunState;
+    document.addEventListener('visibilitychange', syncRunState);
     syncRunState();
 
     return () => {
+      document.removeEventListener('visibilitychange', syncRunState);
       syncRunStateRef.current = null;
       resetDrag();
       window.removeEventListener('pointermove', onPointerMove);
