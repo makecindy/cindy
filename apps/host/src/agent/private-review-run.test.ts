@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { getCleanBackupPath, tryRestoreWithFallback } from '../../../desktop/src/main/localDb/backup.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { tx } from '../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
+import type { ReviewRunStep } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewRunTransition.js';
+import type { ReviewStartReceipt } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
 
 const worker = fileURLToPath(new URL('../test-support/private-review-process.ts', import.meta.url));
 function actor(t: TestContext, profile: string, kind: string, run = kind, pause = '') {
@@ -119,6 +123,60 @@ async function recover(t: TestContext, dir: string, run: string) {
   await actorProcess.exit;
   return observed;
 }
+
+test('rewound cards reject forward transitions and settle only the original lease', async t => {
+  const { dir, file } = await source(t);
+  const db = new Database(file);
+  t.after(() => db.close());
+  const lease = () => rows(db, "SELECT content FROM messages WHERE client_id='review:source-lease:v1'");
+  db.loadExtension(hostRuntimeLayout().sqliteVecPath);
+  for (const ending of ['finish', 'interrupt', 'recover', 'failed-empty'] as const) {
+    const live = actor(t, dir, 'host', ending, 'inserted');
+    assert.deepEqual(await live.next(), { paused: 'inserted' });
+    const key = { sourceSessionId: 'source', operationId: ending, ownerScope: 'review-test' };
+    const read = () => tx(db, { name: 'reviewStart.receipt', args: { ...key, action: 'read' } }) as ReviewStartReceipt;
+    const step = (command: ReviewRunStep) => {
+      const { revision, originalToken } = read();
+      return tx(db, { name: 'reviewStart.receipt', args: { ...key, action: 'transition', revision, token: originalToken, command } });
+    };
+    const { cardId, originalToken } = read();
+    const rewind = db.prepare('UPDATE messages SET rewind_at=? WHERE client_id=?');
+    assert.deepEqual(lease(), [originalToken]);
+    for (const command of [{ step: 'link' }, { step: 'accept', prompt: 'fixture', basis: { version: 1 } }, { step: 'dispatch' }] as const) {
+      const before = read();
+      rewind.run(123, cardId);
+      assert.equal(step(command), null);
+      assert.deepEqual(read(), before);
+      rewind.run(null, cardId);
+      assert.ok(step(command));
+    }
+    rewind.run(123, cardId);
+    if (ending === 'recover') {
+      live.child.kill('SIGKILL');
+      await live.exit;
+      assert.deepEqual(await recover(t, dir, ending), { phase: 'interrupted', token: null });
+    } else {
+      const completedAt = Date.now();
+      if (ending === 'interrupt') assert.ok(step({ step: 'interrupt', completedAt }));
+      else if (ending === 'finish') assert.ok(step({ step: 'finish', status: 'completed', result: 'hidden finding', completedAt }));
+      else {
+        assert.ok(step({ step: 'finish', status: 'failed', result: '', completedAt }));
+        assert.deepEqual(lease(), [originalToken]);
+        assert.ok(step({ step: 'release' }));
+      }
+      assert.equal(read().phase, 'failed');
+      live.child.kill('SIGKILL');
+      await live.exit;
+    }
+    assert.equal(read().holderToken, null);
+    assert.deepEqual(lease(), []);
+    assert.deepEqual(db.prepare(`SELECT rewind_at, content, json_extract(agent_meta,'$.reviewRun.status') AS status
+      FROM messages WHERE client_id=?`).get(cardId), { rewind_at: 123, content: '', status: 'failed' });
+    const following = actor(t, dir, 'host', 'following-' + ending);
+    assert.deepEqual(await following.next(), { done: 'following-' + ending });
+    await following.exit;
+  }
+});
 
 test('crashed private runs settle only their original card at each durable boundary', async t => {
   const { dir, file } = await source(t);

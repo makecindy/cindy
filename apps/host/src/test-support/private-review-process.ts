@@ -195,7 +195,6 @@ async function main() {
     await start(undefined, { sourceSessionId: source });
   }
   if (pause === 'replaced-at-commit' || pause.startsWith('busy-')) {
-    // Keep the synthetic participant alive while the terminal-card retry is pending.
     process.channel!.ref();
     await released.promise;
     process.channel!.unref();

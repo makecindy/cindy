@@ -23,15 +23,16 @@ export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt
   if (terminal) return false;
   if (cmd.step !== 'recover' && !db.prepare('SELECT 1 FROM messages WHERE session_id=? AND client_id=? AND content=?')
     .get(key[0], leaseKey, r.originalToken)) return false;
-  const card = db.prepare('SELECT id,agent_meta FROM messages WHERE session_id=? AND client_id=? AND role=\'assistant\' AND rewind_at IS NULL')
-    .get(key[0], r.cardId) as { id: string; agent_meta: string } | undefined;
+  const card = db.prepare('SELECT id,agent_meta,rewind_at FROM messages WHERE session_id=? AND client_id=? AND role=\'assistant\'')
+    .get(key[0], r.cardId) as { id: string; agent_meta: string; rewind_at: number | null } | undefined;
+  const cardVisible = Boolean(card && card.rewind_at == null);
   const meta = card && readReviewRunMeta(JSON.parse(card.agent_meta ?? 'null')?.reviewRun);
   if (r.phase !== 'reserved' && (!meta || meta.runId !== key[1] || meta.sourceSessionId !== key[0] ||
       meta.startedAt !== r.createdAt || meta.status !== 'running')) return false;
   const childExists = () => db.prepare("SELECT 1 FROM sessions WHERE id=? AND source='review' AND parent_session_id=? AND status='active'").get(r.childId, key[0]);
   let phase: string;
   if (cmd.step === 'link' || cmd.step === 'accept' || cmd.step === 'dispatch') {
-    if (!card || !meta || !childExists()) return false;
+    if (!cardVisible || !meta || !childExists()) return false;
     if (cmd.step !== 'link' && meta.reviewerSessionId !== r.childId) return false;
     if (cmd.step === 'link') {
       if (r.phase !== 'card-created') return false;
@@ -52,7 +53,7 @@ export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt
   } else {
     if (cmd.step === 'finish') {
       if (cmd.status === 'completed' && (r.phase !== 'dispatch-intent' || meta?.reviewerSessionId !== r.childId)) return false;
-      if ((cmd.status === 'completed' || cmd.result) && !childExists()) cmd = { step: 'interrupt', completedAt: cmd.completedAt };
+      if ((cmd.status === 'completed' || cmd.result) && (!cardVisible || !childExists())) cmd = { step: 'interrupt', completedAt: cmd.completedAt };
     }
     if (cmd.step === 'interrupt') {
       if (r.holderToken !== r.originalToken || (cmd.inactiveChildOnly && childExists())) return false;

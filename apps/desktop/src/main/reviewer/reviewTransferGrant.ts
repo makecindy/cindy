@@ -7,7 +7,6 @@ interface ReviewBinding extends HostIpcOwnerStamp {
   operationId: string;
 }
 
-/** The original Desktop main owns this object for exactly one account lifetime. */
 export function createReviewTransferGrants(current: () => HostIpcOwnerStamp) {
   const owner = { ...current() };
   const entries = new Map<string, { binding: ReviewBinding; childId?: string }>();
