@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { stripWinNamespace } from './filePathPolicy.js';
 
+import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCore.js';
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop.js';
 import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { stripWindowsDriveUriSlash } from '../shared/pathText';
@@ -69,11 +70,6 @@ export async function resolveLocalOriginalForPluginOpen(
     return null;
   }
 }
-
-export type CindyPackageOpenResolution =
-  | { kind: 'package'; targetPath: string }
-  | { kind: 'not-package' }
-  | { kind: 'blocked' };
 
 export async function resolveLocalCindyPackageForOpen(
   filePath: string,

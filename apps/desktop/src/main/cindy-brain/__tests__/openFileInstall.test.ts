@@ -8,8 +8,9 @@ import {
   queueOsCindyInstall,
   queuePendingCindyInstall,
 } from '../openFileInstall.js';
+import type { CindyPackageOpenResolution } from '../openFileInstallCore.js';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
-import { resolveLocalCindyPackageForOpen, type CindyPackageOpenResolution } from '../../shellOpenPath.js';
+import { resolveLocalCindyPackageForOpen } from '../../shellOpenPath.js';
 
 const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };

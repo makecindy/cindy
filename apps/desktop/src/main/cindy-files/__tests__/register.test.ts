@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -36,7 +37,6 @@ vi.mock('../../appSessionState', () => ({
   isAppSessionBoundaryPending: () => state.pending,
 }));
 
-import * as reader from '../reader';
 import { registerCindyFileIpc } from '../register';
 import { peekPendingCindyInstall, queuePendingCindyInstall } from '../../cindy-brain/openFileInstall';
 import { loadLocalThemesSync } from '../../local-themes/loader';
@@ -136,6 +136,8 @@ describe('Cindy file IPC', () => {
     queuePendingCindyInstall(source, targetWindow as never, owner, () => state.pending ? null : owner);
     const request = { pendingInstallId: peekPendingCindyInstall(event.sender.id)!.id };
     const open = state.handlers.get('cindy-files:open')!;
+    state.guard.mockImplementationOnce(() => { throw new Error('Untrusted sender'); });
+    await expect(invoke(request)).rejects.toThrow('Untrusted sender');
     expect(await open({ sender: { id: 2 } }, request)).toEqual({ type: 'cancelled' });
     state.pending = true;
     expect(await invoke(request)).toEqual({ type: 'cancelled' });
@@ -155,12 +157,11 @@ describe('Cindy file IPC', () => {
 
   it('drops a pending import when its application session changes', async () => {
     const source = await file(themePackage);
-    const inspected = await reader.inspectCindyFile(source);
-    let finish!: (result: typeof inspected) => void;
-    vi.spyOn(reader, 'inspectCindyFile').mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { promise, resolve } = Promise.withResolvers<string>();
+    vi.spyOn(fsPromises, 'realpath').mockReturnValueOnce(promise);
     const pending = invoke(source);
     state.generation++;
-    finish(inspected);
+    resolve(source);
     expect(await pending).toEqual({ type: 'failed' });
     expect(fs.existsSync(state.home)).toBe(false);
     expect(state.otherSend).not.toHaveBeenCalled();
