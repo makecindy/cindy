@@ -637,6 +637,7 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted,
     });
     const starting = engine.start();
+    const startingRejection = expect(starting).rejects.toThrow(/disposed/i);
     await vi.advanceTimersByTimeAsync(0);
 
     powerCallback?.({ reason: 'screen_locked' });
@@ -657,7 +658,7 @@ describe('keep-alive microphone idle window', () => {
       workletReady: Promise.resolve(),
       workletUrl: WORKLET_URL,
     });
-    await expect(starting).rejects.toThrow(/disposed/i);
+    await startingRejection;
   });
 
   it('can release a stream acquired before context warmup settles', async () => {
@@ -675,6 +676,7 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
     const starting = engine.start();
+    const settled = starting.catch(() => undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(powerCallback).toBeDefined();
 
@@ -695,7 +697,7 @@ describe('keep-alive microphone idle window', () => {
       workletReady: Promise.resolve(),
       workletUrl: WORKLET_URL,
     });
-    await starting.catch(() => undefined);
+    await settled;
   });
 
   it('reports cancellation when direct getUserMedia rejects after a release', async () => {
@@ -710,6 +712,7 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
     const starting = engine.start();
+    const startingRejection = expect(starting).rejects.toThrow(/disposed/i);
     await vi.advanceTimersByTimeAsync(0);
     expect(powerCallback).toBeDefined();
 
@@ -717,7 +720,7 @@ describe('keep-alive microphone idle window', () => {
     await vi.advanceTimersByTimeAsync(0);
     rejectStream(Object.assign(new Error('The request is not allowed'), { name: 'AbortError' }));
 
-    await expect(starting).rejects.toThrow(/disposed/i);
+    await startingRejection;
   });
 
   it('stops the direct stream when a later startup step fails', async () => {
@@ -759,14 +762,16 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
     const starting = engine.start();
+    const startingRejection = expect(starting).rejects.toThrow(/disposed/i);
     await vi.advanceTimersByTimeAsync(0);
     expect(powerCallback).toBeDefined();
 
     powerCallback?.({ reason: 'screen_locked' });
     await vi.advanceTimersByTimeAsync(0);
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
+    await vi.advanceTimersByTimeAsync(0);
 
-    await expect(starting).rejects.toThrow(/disposed/i);
+    await startingRejection;
     expect(track.stopped).toBe(true);
   });
 
@@ -782,12 +787,14 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
     const starting = engine.start();
+    const startingRejection = expect(starting).rejects.toThrow(/disposed/i);
     await vi.advanceTimersByTimeAsync(0);
 
     await mod.disposeVoiceInputAudioModuleForHmr();
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
+    await vi.advanceTimersByTimeAsync(0);
 
-    await expect(starting).rejects.toThrow(/disposed/i);
+    await startingRejection;
     expect(track.stopped).toBe(true);
   });
 
