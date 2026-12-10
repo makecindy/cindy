@@ -36,6 +36,37 @@ function connect(file: string, initialize = false) {
   return { sqlite, close() { clearCurrentDbClient(db); sqlite.close(); } };
 }
 
+it('upgrades existing queue snapshots without breaking the deleted-task cleanup trigger', () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, title TEXT, summary TEXT,
+        list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER, codex_plan_json TEXT, sdk_session_id TEXT);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE messages (id TEXT, session_id TEXT);
+      CREATE TABLE embedding_jobs (source TEXT, source_id TEXT);
+      CREATE TABLE deleted_chat_vector_rows (rowid INTEGER);
+      CREATE TABLE auto_review_projections (session_id TEXT, lead_id TEXT);
+      CREATE TABLE mcp_app_view_states (session_id TEXT);
+      CREATE TABLE subagent_runs (session_id TEXT);
+      CREATE TABLE session_goals (session_id TEXT);
+      CREATE TRIGGER sessions_purge_deleted_history AFTER UPDATE OF status ON sessions WHEN NEW.status = 'deleted'
+      BEGIN DELETE FROM agent_input_queue_snapshots WHERE session_id = NEW.id; END;
+      INSERT INTO sessions(id, status, title) VALUES ('task', 'active', 'original');
+      INSERT INTO agent_input_queue_snapshots(session_id, payload, updated_at) VALUES ('task', '[]', 1);
+    `);
+    db.exec(migration);
+    expect(db.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE session_id = 'task'").pluck().get()).toBe('[]');
+    db.exec(`
+      INSERT INTO agent_input_queue_snapshots(source, message_id, authority, phase, payload, updated_at, target_session_id, target_client_id)
+      VALUES ('im:telegram', 'received', 'grant', 'claimed', '[{"type":"task-inbox-ingress","value":"secret"}]', 2, 'task', 'input');
+      UPDATE sessions SET status = 'deleted' WHERE id = 'task';
+    `);
+    expect(db.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE session_id = 'task'").get()).toBeUndefined();
+    expect(db.prepare("SELECT phase, payload FROM agent_input_queue_snapshots WHERE source = 'im:telegram'").get()).toEqual({ phase: 'settled', payload: '[]' });
+  } finally { db.close(); }
+});
+
 describe('persistent task inbox ingress', () => {
   it('restores unbound messages without changing the legacy session snapshot', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-test-'));

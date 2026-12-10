@@ -19,12 +19,34 @@ CREATE TABLE `__new_agent_input_queue_snapshots` (
 );
 --> statement-breakpoint
 INSERT INTO `__new_agent_input_queue_snapshots`("session_id", "payload", "updated_at") SELECT "session_id", "payload", "updated_at" FROM `agent_input_queue_snapshots`;--> statement-breakpoint
+DROP TRIGGER IF EXISTS sessions_purge_deleted_history;--> statement-breakpoint
 DROP TABLE `agent_input_queue_snapshots`;--> statement-breakpoint
 ALTER TABLE `__new_agent_input_queue_snapshots` RENAME TO `agent_input_queue_snapshots`;--> statement-breakpoint
 CREATE UNIQUE INDEX `agent_input_queue_snapshots_session_idx` ON `agent_input_queue_snapshots` (`session_id`);--> statement-breakpoint
 CREATE UNIQUE INDEX `task_inbox_ingress_key_idx` ON `agent_input_queue_snapshots` (`source`,`message_id`);--> statement-breakpoint
 CREATE INDEX `task_inbox_ingress_pending_idx` ON `agent_input_queue_snapshots` (`source`,`phase`,`updated_at`);--> statement-breakpoint
 CREATE UNIQUE INDEX `task_inbox_receipt_idx` ON `agent_input_queue_snapshots` (`target_session_id`,`target_client_id`);
+--> statement-breakpoint
+CREATE TRIGGER IF NOT EXISTS sessions_purge_deleted_history
+AFTER UPDATE OF status ON sessions WHEN NEW.status = 'deleted'
+BEGIN
+  INSERT INTO deleted_chat_vector_rows (rowid)
+    SELECT j.rowid FROM messages m JOIN embedding_jobs j ON j.source_id = m.id
+    WHERE m.session_id = NEW.id AND j.source = 'chat';
+  DELETE FROM embedding_jobs WHERE source = 'chat' AND source_id IN (
+    SELECT id FROM messages WHERE session_id = NEW.id
+  );
+  DELETE FROM auto_review_projections WHERE session_id = NEW.id OR lead_id = NEW.id;
+  DELETE FROM mcp_app_view_states WHERE session_id = NEW.id;
+  DELETE FROM messages WHERE session_id = NEW.id;
+  DELETE FROM subagent_runs WHERE session_id = NEW.id;
+  DELETE FROM session_goals WHERE session_id = NEW.id;
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+    WHERE target_session_id = NEW.id AND phase = 'claimed';
+  DELETE FROM agent_input_queue_snapshots WHERE session_id = NEW.id;
+  UPDATE sessions SET title = '', summary = NULL, list_preview = NULL, list_preview_role = NULL,
+    list_message_count = 0, codex_plan_json = NULL, sdk_session_id = NULL WHERE id = NEW.id;
+END;
 --> statement-breakpoint
 CREATE TRIGGER `task_inbox_snapshot_admit_insert` AFTER INSERT ON `agent_input_queue_snapshots`
 WHEN NEW.session_id IS NOT NULL AND EXISTS (
