@@ -1086,7 +1086,6 @@ function isAutomaticOriginItem(item: AgentInputQueuedMessage | null | undefined)
 }
 
 const manualSchedulerContinuation = Symbol('manual-scheduler-continuation');
-export const restoredInputAdmission = Symbol('restored-input-admission');
 const startupInterruptedContinuation = Symbol('startup-interrupted-continuation');
 export function markManualSchedulerContinuation(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
   return Object.assign(item, { [manualSchedulerContinuation]: true as const });
@@ -2115,7 +2114,6 @@ export class AgentInputCoordinator {
       manualUiSend?: boolean;
       onDuplicate?: () => void;
       beforeNewInput?: () => void;
-      [restoredInputAdmission]?: () => void;
       [startupInterruptedContinuation]?: true;
     },
     sharedReconnectTarget?: Session,
@@ -2133,7 +2131,7 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     }
     opts?.beforeNewInput?.();
-    (opts?.[restoredInputAdmission] ?? this.deps.assertNewInputAccepted)?.();
+    this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);

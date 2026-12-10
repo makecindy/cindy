@@ -90,6 +90,7 @@ import { acceptSessionRuntimeMutation, getSessionRuntimeControlSnapshot } from '
 import { readHostSession } from '../session-reads.ts';
 import { createHostSessionUpdate } from './session-update.ts';
 import { createHostTaskRestore } from './task-restore.ts';
+import { setSessionRestoreObserver } from '../../../desktop/src/main/localDb/sessionRestoreRetention.ts';
 import { createHostRuntimePluginSettings, createHostTaskRuntimePlugins } from './task-runtime-plugins.ts';
 import { createRuntimePluginHost } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.ts';
 import { writeRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.ts';
@@ -10577,6 +10578,100 @@ test('maintenance refusal leaves the archived task, notifications and dispatch u
   await assert.rejects(request, /MAINTENANCE_RETRY/);
   assert.deepEqual([status, published, h.maker.sessions.get('archived')?.sent ?? []], ['archived', 0, []]);
   attempt.cancel();
+});
+
+function trackDatabaseTx(t, after = () => {}) {
+  const original = unitDatabase.tx;
+  const labels = [];
+  unitDatabase.tx = async (label, ...args) => {
+    const result = await original(label, ...args);
+    labels.push(label);
+    await after(label);
+    return result;
+  };
+  t.after(() => { unitDatabase.tx = original; });
+  return labels;
+}
+
+async function archivedRestoreTask(t, id) {
+  await unitDatabase.exec("INSERT OR REPLACE INTO sessions(id,title,source,status,agent_kind,working_dir,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+    [id, 'Archived restore fixture', 'desktop', 'archived', 'claude-code', os.tmpdir(), 1, 1]);
+  t.after(() => unitDatabase.exec('DELETE FROM sessions WHERE id = ?', [id]));
+}
+
+function archivedRestoreReadSession() {
+  return async sessionId => {
+    const row = await unitDatabase.queryOne('SELECT status FROM sessions WHERE id = ?', [sessionId]);
+    return { id: sessionId, status: row?.status ?? 'archived', source: 'desktop', agentKind: 'claude-code',
+      model: 'stored-model', workingDir: os.tmpdir(), providerId: 'xd', permissionMode: 'ask', planModeEnabled: false };
+  };
+}
+
+test('maintenance during noteSessionsRestoring keeps the archived task and dispatches nothing', { timeout: 10_000 }, async t => {
+  ensureUnitOwner();
+  const id = 'maintenance-restore-note';
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  setSessionRestoreObserver(async () => { entered.resolve(); await release.promise; });
+  t.after(() => setSessionRestoreObserver(null));
+  await archivedRestoreTask(t, id);
+  const published = [];
+  const taskRestore = createHostTaskRestore({ getOwner: () => getCurrentDbClientSnapshot()?.client,
+    publish: event => published.push(event) });
+  const labels = trackDatabaseTx(t);
+  const h = createHarness({ maintenance: gate, readSession: archivedRestoreReadSession(),
+    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend });
+  t.after(() => h.queue.dispose());
+  const scope = new AbortController();
+  const request = h.queue.enqueue(id, { clientId: 'restore-note', text: 'continue' }, undefined, {});
+  request.catch(() => {});
+  await entered.promise;
+  const attempt = gate.prepare(scope.signal);
+  release.resolve();
+  await assert.rejects(request, /MAINTENANCE_RETRY/);
+  const row = await unitDatabase.queryOne('SELECT status FROM sessions WHERE id = ?', [id]);
+  assert.equal(labels.filter(label => label === 'sessions.setStatus').length, 0);
+  assert.deepEqual([row.status, published.length, h.queue.hasQueuedItems(id), h.maker.getSession(id)?.sent.length ?? 0],
+    ['archived', 0, false, 0]);
+  attempt.cancel();
+});
+
+test('maintenance after the session status write rejects before enqueue', { timeout: 10_000 }, async t => {
+  ensureUnitOwner();
+  const id = 'maintenance-restore-after-write';
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  await archivedRestoreTask(t, id);
+  const taskRestore = createHostTaskRestore({ getOwner: () => getCurrentDbClientSnapshot()?.client, publish: () => {} });
+  let attempt;
+  const labels = trackDatabaseTx(t, label => {
+    if (label === 'sessions.setStatus') attempt = gate.prepare(new AbortController().signal);
+  });
+  const h = createHarness({ maintenance: gate, readSession: archivedRestoreReadSession(),
+    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend });
+  t.after(() => h.queue.dispose());
+  await assert.rejects(h.queue.enqueue(id, { clientId: 'restore-after-write', text: 'continue' }, undefined, {}),
+    /MAINTENANCE_RETRY/);
+  const row = await unitDatabase.queryOne('SELECT status FROM sessions WHERE id = ?', [id]);
+  assert.deepEqual([labels.filter(label => label === 'sessions.setStatus').length, row.status,
+    h.queue.hasQueuedItems(id), h.maker.getSession(id)?.sent.length ?? 0], [1, 'active', false, 0]);
+  attempt.cancel();
+});
+
+test('an archived task restores, enqueues and dispatches without maintenance', { timeout: 10_000 }, async t => {
+  ensureUnitOwner();
+  const id = 'maintenance-restore-open';
+  await archivedRestoreTask(t, id);
+  const published = [];
+  const taskRestore = createHostTaskRestore({ getOwner: () => getCurrentDbClientSnapshot()?.client,
+    publish: event => published.push(event) });
+  const h = createHarness({ readSession: archivedRestoreReadSession(),
+    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'restore-open', text: 'continue' }, undefined, {});
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const row = await unitDatabase.queryOne('SELECT status FROM sessions WHERE id = ?', [id]);
+  assert.deepEqual([row.status, published.length, h.maker.getSession(id).sent], ['active', 1, ['continue']]);
 });
 
 test('maintenance holds the next claim until the admitted snapshot is durable and dispatches the original work once after reopening SQLite', { timeout: 10000 }, async t => {
