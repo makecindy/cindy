@@ -24383,7 +24383,7 @@
       "notStarted": "Non démarré : {{reason}}",
       "branchUnavailable": "Branche indisponible",
       "companionModel": "Modèle du compagnon",
-      "leadNextTurn": "Le responsable recevra la liste des membres au prochain tour",
+      "leadMemberUpdates": "Le responsable sera informé des changements dans l’équipe et pourra consulter la liste complète des membres",
       "viewProgress": "Voir la progression",
       "retryFailed": "Réessayer pour les membres en échec"
     },

@@ -23969,7 +23969,7 @@
       "notStarted": "未開始：{{reason}}",
       "branchUnavailable": "ブランチを利用できません",
       "companionModel": "パートナーのモデル",
-      "leadNextTurn": "次のターンでリードにメンバー一覧が届きます",
+      "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
       "viewProgress": "進捗を表示",
       "retryFailed": "作成できなかったメンバーを再試行"
     },

@@ -24105,7 +24105,7 @@
       "notStarted": "Not started: {{reason}}",
       "branchUnavailable": "Branch unavailable",
       "companionModel": "Companion’s own model",
-      "leadNextTurn": "Lead will receive the member list on the next turn",
+      "leadMemberUpdates": "Lead will receive member updates and can view the full list",
       "viewProgress": "View progress",
       "retryFailed": "Retry failed members"
     },

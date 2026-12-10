@@ -24069,7 +24069,7 @@
       "notStarted": "Belum dimulai: {{reason}}",
       "branchUnavailable": "Cabang tidak tersedia",
       "companionModel": "Model bawaan rekan",
-      "leadNextTurn": "Lead akan menerima daftar anggota pada giliran berikutnya",
+      "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
       "viewProgress": "Lihat progres",
       "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
     },

@@ -24107,7 +24107,7 @@
       "notStarted": "Nicht gestartet: {{reason}}",
       "branchUnavailable": "Branch nicht verfügbar",
       "companionModel": "Eigenes Modell des Begleiters",
-      "leadNextTurn": "Der Lead erhält die Mitgliederliste im nächsten Zug",
+      "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
       "viewProgress": "Fortschritt ansehen",
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
     },

@@ -23969,7 +23969,7 @@
       "notStarted": "未始：{{reason}}",
       "branchUnavailable": "分支不可用",
       "companionModel": "夥伴自備模型",
-      "leadNextTurn": "Lead 下輪得員冊",
+      "leadMemberUpdates": "Lead 此後得悉成員之變，亦可閱全冊",
       "viewProgress": "觀進度",
       "retryFailed": "再試未置之員"
     },

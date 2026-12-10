@@ -23969,7 +23969,7 @@
       "notStarted": "시작 안 함: {{reason}}",
       "branchUnavailable": "브랜치를 사용할 수 없음",
       "companionModel": "파트너의 자체 모델",
-      "leadNextTurn": "다음 턴에 리드가 멤버 목록을 받습니다",
+      "leadMemberUpdates": "리드는 이후 멤버 변경 사항을 전달받고 전체 목록도 확인할 수 있습니다",
       "viewProgress": "진행 상황 보기",
       "retryFailed": "생성에 실패한 멤버 다시 시도"
     },

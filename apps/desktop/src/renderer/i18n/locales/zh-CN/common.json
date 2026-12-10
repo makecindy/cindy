@@ -23969,7 +23969,7 @@
       "notStarted": "未开始：{{reason}}",
       "branchUnavailable": "分支不可用",
       "companionModel": "伙伴自带模型",
-      "leadNextTurn": "Lead 下一轮会收到成员名单",
+      "leadMemberUpdates": "Lead 后续会收到成员变化，也能查看完整名单",
       "viewProgress": "查看进度",
       "retryFailed": "重试没建成的"
     },

@@ -116,7 +116,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
       </ul>
       <footer className="flex flex-wrap items-center justify-end gap-2 pt-3">
         {ready > 0 && <span className="mr-auto inline-flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-          <Clock3 size={13} className="shrink-0" aria-hidden />{t('orca.teamChatCard.leadNextTurn')}
+          <Clock3 size={13} className="shrink-0" aria-hidden />{t('orca.teamChatCard.leadMemberUpdates')}
         </span>}
         {viewId !== null && <Button size="sm" variant="secondary" compact onClick={() => orcaTeamEnableRuns.view(run, viewId)}>
           {t('orca.teamChatCard.viewProgress')}
