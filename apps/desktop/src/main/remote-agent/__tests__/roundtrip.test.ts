@@ -9,6 +9,8 @@ import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE, PluginEngineAccountModelUnavai
 import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { QUEUED_TURN_BATCH } from '../../maker-ipc/queuedTurnBatch.js';
 import * as availability from '../../device-link/providerShareAvailability.js';
+import { createServerApiClient } from '../../serverApiClient.js';
+import * as desktopApi from '../../serverApiClient.desktop.js';
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -43,7 +45,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteConnectionPool } from '../controller/connectionPool';
 import { RemoteAgentPoller } from '../controller/poller';
-import { RemoteAgentRunClient } from '../controller/runClient';
+import { RemoteAgentRunClient, remoteAgentInvoker } from '../controller/runClient';
+import { forkRemoteAgentSession } from '../controller/fork';
+import { allocateShareAvailability } from '../../device-link/providerShareAvailability';
 import { RemoteExecutor, executorCcToolDefinitions } from '../executor/executor';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { createDeviceAgentStarter, liveDirectGuestSession } from '../controller/service';
@@ -82,7 +86,7 @@ import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits } from '../../../sh
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, hasActiveSharedTaskTarget, liveSharedTaskTarget,
-  forgetSharedTaskAuthorization } from '../controller/providerShareTaskLocation';
+  forgetSharedTaskAuthorization, rememberSharedTaskAuthorization, releaseSharedTaskAuthorization } from '../controller/providerShareTaskLocation';
 import { isPeerRestarting as mockIsPeerRestarting, onPeerRestartRecovered as mockOnPeerRestartRecovered } from '../../device-link/index.js';
 import { commitVolatileAppSession, getActiveAppSession } from '../../appSessionState.js';
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://continuity.test.invalid' }));
@@ -125,6 +129,7 @@ vi.mock('../../device-link/index.js', () => ({
 }));
 vi.mock('../../device-link/providerShareCrossRegion.js', () => ({
   isCrossRegionProviderShareTarget: () => historyCrossRegion(),
+  isCrossRegionShare: () => false,
   renewCrossRegionProviderShareLink: (...args: unknown[]) => historyOpenLink(...args),
 }));
 const guestPermission = vi.hoisted(() => ({ epoch: 0, status: 'active', unavailable: false, left: false,
@@ -2513,6 +2518,74 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
+  it.each([
+    ['ordinary', undefined, true],
+    ['project-context', teammateProfile(true), true],
+    ['isolated', teammateProfile(false), false],
+  ] as const)('carries the %s ACP Skill grant to the executing host', async (_name, botRuntimeProfile, allowed) => {
+    const { host, started } = createPluginEngineHost();
+    try {
+      const handle = await startRemoteAgentSession('acp', {
+        sessionId: 'acp-grant', workingDir: project, model: 'default', providerId: ENGINE, botRuntimeProfile,
+      }, makeDeps(host));
+      try {
+        expect(hostedStartOptions(started[0]).deviceHosted?.acpSkillsAllowed === true).toBe(allowed);
+        expect(started[0].options).not.toHaveProperty('botRuntimeProfile');
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it('requires a policy-aware host before opening isolated ACP with hosted Skills', async () => {
+    const { host, started } = createPluginEngineHost();
+    const deps = makeDeps(host);
+    try {
+      await expect(startRemoteAgentSession('acp', {
+        sessionId: 'acp-legacy', workingDir: project, model: 'default', providerId: ENGINE, botRuntimeProfile: teammateProfile(false),
+      }, { ...deps, invoke: async args => {
+        const result = await deps.invoke(args);
+        return (args[0] as { op: string }).op === 'caps' ? { ...result as object, pluginEngineSkillPolicy: undefined } : result;
+      } })).rejects.toThrow(/REMOTE_AGENT_PEER_TOO_OLD/);
+      expect(started).toHaveLength(0);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('returns overlapping plugin Bash searches to their callers in completion order', async () => {
+    fs.writeFileSync(path.join(project, 'match.txt'), 'CINDY_RG_PROBE');
+    const { host, started } = createPluginEngineHost();
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: 'search-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'bypassPermissions',
+    }, makeDeps(host));
+    const { url, token } = started[0].tunnel;
+    const search = async (id: number, command: string) => {
+      const response = await fetch(`${url}/mcp/cindy_exec`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'Bash', arguments: { command, timeout: 5000 } } }),
+      });
+      return response.json();
+    };
+    const release = path.join(project, 'release');
+    const first = search(31, 'touch waiting; while [ ! -f release ]; do sleep 0.02; done; grep -rlF CINDY_RG_PROBE .');
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(path.join(project, 'waiting'))).toBe(true));
+      const second = await search(32, 'cindy_absent_search_tool .');
+      expect(second).toMatchObject({ id: 32, result: { isError: true, content: [{ text: expect.stringContaining('Exit code 127') }] } });
+      fs.writeFileSync(release, '');
+      expect(await first).toMatchObject({ id: 31, result: { content: [{ text: './match.txt' }] } });
+    } finally {
+      fs.writeFileSync(release, '');
+      await Promise.allSettled([first]);
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
   it('declares pluginEngineHostedSkills on new hosts and falls back to controller-side /skill expansion only on older hosts', async () => {
     const skillDir = path.join(project, '.agents', 'skills', 'poteto-mode');
     await fs.promises.mkdir(skillDir, { recursive: true });
@@ -2963,9 +3036,11 @@ describe('a plugin engine of another computer', () => {
 
     const handle = await startRemoteAgentSession('acp', {
       sessionId: 'guest-plugin-task', workingDir: project, model: 'deepseek-v4', providerId: ENGINE, permissionMode: 'default',
+      botRuntimeProfile: teammateProfile(false),
     }, makeDeps(host));
     expect(started).toHaveLength(2);
     expect(started[1].guest).toBe(true);
+    expect(hostedStartOptions(started[1]).deviceHosted?.acpSkillsAllowed).toBeUndefined();
     expect(hostInputs).toHaveLength(0);
 
     handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
@@ -5937,6 +6012,132 @@ describe('shared startup lease budget', () => {
     await expect(authorizeSharedTaskExecutor(f.owner, 'legacy', 'codex', 'm', 'executor-m')).resolves.toMatchObject({ target: f.target, direct: true });
     historyInvoke.mockResolvedValueOnce({ ok: true, result: { deviceId: 'different-m', generation: f.generation, leaseDurationMs: 2000 } });
     await expect(authorizeSharedTaskExecutor(f.owner, 'history', 'codex', 'm', 'executor-m')).rejects.toThrow('[SHARED_TASK_RECOVERY_history]');
+  });
+
+  it('checks fork write admission before releasing an executor grant after a failed link', async () => {
+    const f = fixture();
+    let current = true;
+    historyOpenLink.mockImplementationOnce(async () => {
+      current = false;
+      throw Object.assign(new Error('failed link'), { code: 'ACCESS_REVOKED' });
+    });
+    const checkRelease = () => { if (!current) throw new Error('fork writer retired'); };
+    await expect(authorizeSharedTaskExecutor(f.owner, 'child', 'codex', 'm', 'executor-m', checkRelease))
+      .rejects.toThrow('fork writer retired');
+    expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+    expect(f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+  });
+
+  it.each(['source', 'child', 'native'] as const)('rechecks %s fork write admission after a cold link opens', async operation => {
+    for (const retired of [true, false]) {
+      const f = fixture();
+      const preparing = deferred(), ready = deferred();
+      const writer = new AbortController();
+      const sent = vi.fn();
+      const checkWrite = () => writer.signal.throwIfAborted();
+      const invoke = historyInvoke.getMockImplementation()!;
+      historyInvoke.mockImplementation(async (device, channel, [request], options) => {
+        if (request.op === 'caps' && operation === 'native') {
+          return { ok: true, result: { version: 1, maxRuns: 1, uploadChunkBytes: 65536, maxPayloadBytes: 1000000, agents: [], nativeFork: true } };
+        }
+        if (request.op !== (operation === 'native' ? 'fork' : 'allocate')) return invoke(device, channel, [request], options);
+        preparing.resolve();
+        await ready.promise;
+        options?.preSend?.();
+        sent();
+        return operation === 'native' ? { ok: true, result: { newSdkSessionId: 'native-child', uuidMap: [] } }
+          : invoke(device, channel, [request], options);
+      });
+      const pending = operation === 'source'
+        ? authorizeSharedTaskHistory(f.owner, 'history', 'codex', 'm', undefined, null, undefined, checkWrite)
+        : operation === 'child'
+          ? authorizeSharedTaskExecutor(f.owner, 'child', 'codex', 'm', 'executor-m', checkWrite)
+          : forkRemoteAgentSession(remoteAgentInvoker(f.target, historyInvoke), {
+            sourceSessionId: 'history', newSessionId: 'child', agentKind: 'codex', sourceSdkSessionId: 'native-source', model: 'm',
+          }, undefined, checkWrite);
+      await Promise.race([preparing.promise, pending]);
+      if (retired) writer.abort(new Error('fork writer retired'));
+      ready.resolve();
+      if (retired) await expect(pending).rejects.toThrow();
+      else await pending;
+      expect(sent).toHaveBeenCalledTimes(Number(!retired));
+    }
+  });
+
+  it.each([false, true])('rechecks fork release admission after a cold link opens (retired=%s)', async retired => {
+    const f = fixture();
+    const opening = deferred(), ready = deferred();
+    const writer = new AbortController();
+    const sent = vi.fn();
+    historyOpenLink.mockRejectedValueOnce(Object.assign(new Error('failed link'), { code: 'ACCESS_REVOKED' }));
+    const invoke = historyInvoke.getMockImplementation()!;
+    historyInvoke.mockImplementation(async (device, channel, [request], options) => {
+      if (request.op !== 'direct-release') return invoke(device, channel, [request], options);
+      opening.resolve();
+      await ready.promise;
+      options?.preSend?.();
+      sent(device, request);
+      return { ok: true, result: {} };
+    });
+
+    const pending = authorizeSharedTaskExecutor(f.owner, 'child', 'codex', 'm', 'executor-m', () => writer.signal.throwIfAborted());
+    const failure = expect(pending).rejects.toThrow();
+    await opening.promise;
+    if (retired) writer.abort(new Error('fork writer retired'));
+    ready.resolve();
+    await failure;
+    expect(sent.mock.calls).toEqual(retired ? [] : [[f.owner, {
+      op: 'direct-release', sessionId: 'child', generation: f.generation,
+    }]]);
+  });
+
+  it.each([
+    { retry: false, retired: true }, { retry: false, retired: false },
+    { retry: true, retired: true }, { retry: true, retired: false },
+  ].flatMap(entry => ['release', 'allocate'].map(operation => ({ ...entry, operation }))))('rechecks fork $operation admission on availability dispatch (retry=$retry, retired=$retired)', async ({ retry, retired, operation }) => {
+    const f = fixture();
+    rememberSharedTaskAuthorization(f.owner, 'child', 'codex', 'm', {
+      target: f.target, direct: true, availability: true, generation: f.generation,
+      leaseDeadline: performance.now() + 30_000, wallDeadline: Date.now() + 30_000, authorizedUntil: Date.now() + 30_000,
+    });
+    const preparing = deferred(), ready = deferred();
+    const writer = new AbortController();
+    let attempts = 0;
+    const writes = vi.fn();
+    const http = createServerApiClient({
+      auth: { getAccessToken: () => 'fixture', refresh: async () => true, invalidateSession: vi.fn() },
+      log: historyLogger, locale: () => 'zh-CN',
+      fetch: async (url, init) => {
+        attempts++;
+        if (retry && attempts === 1) return Response.json({ error: { code: 'TOKEN_EXPIRED' } }, { status: 401 });
+        writes(new URL(String(url)).pathname, JSON.parse(String(init?.body)));
+        return Response.json(operation === 'release' ? {} : {
+          shareId: 'startup-budget', sessionId: 'child', kind: 'codex', model: 'm', executorDeviceId: 'executor-m',
+          generation: f.generation, expiresAt: Date.now() + 30_000,
+        });
+      },
+    });
+    vi.spyOn(desktopApi, 'serverApiFetch').mockImplementation((path, options) => http(path, {
+      ...options, prepareHop: async () => {
+        if (retry && attempts === 0) return;
+        preparing.resolve();
+        await ready.promise;
+      },
+    }));
+
+    const checkWrite = () => writer.signal.throwIfAborted();
+    const pending = operation === 'release'
+      ? releaseSharedTaskAuthorization(f.owner, 'child', f.generation, checkWrite)
+      : allocateShareAvailability('startup-budget', 'child', 'codex', 'm', checkWrite);
+    await preparing.promise;
+    if (retired) writer.abort(new Error('fork writer retired'));
+    ready.resolve();
+    await (retired ? pending.catch(() => undefined) : pending);
+    expect(attempts).toBe(Number(retry) + Number(!retired));
+    expect(writes.mock.calls).toEqual(retired ? [] : [[
+      '/api/device-link/provider-shares/availability/startup-budget/' + (operation === 'release' ? 'status' : 'allocate'),
+      operation === 'release' ? { sessionId: 'child', generation: f.generation, running: false } : { sessionId: 'child', kind: 'codex', model: 'm' },
+    ]]);
   });
 
   it.each(['TIMEOUT', 'ACCESS_REVOKED'] as const)('bounds pinned history handshake recovery for %s', async code => {

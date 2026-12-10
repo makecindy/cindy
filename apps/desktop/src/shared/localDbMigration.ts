@@ -16,3 +16,13 @@ export interface DbMigrationStartupProgress {
   startedAt: number;
   updatedAt: number;
 }
+
+export interface MigrationFrame {
+  seq: number;
+  done: boolean;
+  unavailable?: boolean;
+  waiting?: boolean;
+  progress: DbMigrationStartupProgress | null;
+}
+
+export type ObserveHostMigration = (receive: (frame: MigrationFrame) => void) => () => void;

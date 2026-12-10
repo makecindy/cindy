@@ -7,6 +7,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { okPayload, errorPayload, type ToolPayloadResult } from './_payload.js';
 import {
   createWorkerSpecSchema,
+  createdWorkerRosterMember,
   validateCreateWorkerModelGroup,
   workerCreationRoutePayload,
   workerHandoffPayload,
@@ -336,9 +337,13 @@ export function registerCreateWorkersTool(
       }
 
       const lead = ctx.sessionId;
+      const receipt = await deps.captureRosterReceipt?.(lead);
+
       const slowBatches = deps.getWorkerBatchStore?.();
       const holdCall = deps.requiresActiveBatchTurn?.();
       const results: BatchWorkerResult[] = [];
+      const createdMembers = () => results.flatMap(result => result.status === 'created'
+        ? [createdWorkerRosterMember(result.worker_id, result.label, result.role)] : []);
       const batchId = randomUUID();
       const progress = (interrupted = false): BatchReceipt => ({
         batch_id: batchId,
@@ -358,26 +363,27 @@ export function registerCreateWorkersTool(
       let timer: ReturnType<typeof setTimeout>;
       let receipts: Map<string, StoredReceipt> | undefined;
       const settled = new AbortController();
-      const slow = new Promise<ToolPayloadResult>(resolve => {
+      const slow = new Promise<{ result: ToolPayloadResult; members: ReturnType<typeof createdMembers> }>(resolve => {
         timer = setTimeout(() => {
           if (!slowBatches) return;
           receipts = slowBatches.get(lead) ?? new Map();
           slowBatches.set(lead, receipts);
           const snapshot = progress();
           receipts.set(batchId, { snapshot: progress, settled: settled.signal });
-          if (!holdCall) resolve(okPayload({ ...snapshot }));
+          if (!holdCall) resolve({ result: okPayload({ ...snapshot }), members: createdMembers() });
         }, 15_000);
       });
       const completion = runBatch(deps, lead, workers, results).then(payload => {
         const final = { ...payload, batch_id: batchId, status: 'completed' };
         receipts?.set(batchId, final);
+        const members = createdMembers();
         return payload.stop_reason === 'HOST_NOT_READY'
-          ? errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`, payload)
-          : okPayload(payload);
+          ? { result: errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`, payload), members }
+          : { result: okPayload(payload), members };
       }, () => {
         const snapshot = progress(true);
         receipts?.set(batchId, snapshot);
-        return errorPayload('INTERNAL', snapshot.user_report, { ...snapshot });
+        return { result: errorPayload('INTERNAL', snapshot.user_report, { ...snapshot }), members: createdMembers() };
       }).finally(() => {
         settled.abort();
         clearTimeout(timer);
@@ -389,7 +395,9 @@ export function registerCreateWorkersTool(
           }, 60 * 60_000).unref();
         }
       });
-      return Promise.race([slow, completion]);
+      const { result, members } = await Promise.race([slow, completion]);
+      if (members.length) receipt?.confirmMembers(members);
+      return result;
     },
   });
 }

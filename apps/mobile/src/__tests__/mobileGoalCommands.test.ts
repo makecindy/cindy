@@ -22,6 +22,7 @@ import {
   applyHostModelGroupResult, applyHostModelGroupRoute, buildHostModelGroupRouteNote, hostModelGroupUnavailableText, resolveHostModelGroup,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
+import { replaceCreatedSessionRoute } from '@/session/sessionDrawerNavigation';
 
 function callback(path: string, name: string) {
   const source = ts.createSourceFile(path, readFileSync(resolve(process.cwd(), path), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -81,6 +82,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     isDefaultDraftSessionTitle: () => false, waitForPendingUploads: noop,
     setAttachments: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop, composerAnnotationsRef: { current: null },
     patchDraft: vi.fn(), router: { replace: vi.fn() }, humanizeRemoteError,
+    navigation: { isFocused: () => true }, replaceCreatedSessionRoute,
     modelGroupDraftEffort: null,
     effectiveModelGroupId: null as string | null,
     effectiveModelGroupName: null as string | null,
@@ -169,6 +171,30 @@ describe('new task /goal page callback', () => {
     expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'new-goal-task', objective: 'target' });
     expect(h.bindings.router.replace).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: 'new-goal-task' }) }));
     expect(h.bindings.createMessageSession).not.toHaveBeenCalled();
+  });
+  it('preserves the diagnostic source when handing off a Goal task', async () => {
+    const dispatch = vi.fn();
+    const h = newHarness('/goal target', (bindings) => {
+      bindings.navigation = {
+        isFocused: () => true,
+        dispatch,
+        getState: () => ({
+          type: 'stack',
+          index: 2,
+          routes: [
+            { key: 'home', name: 'index' },
+            { key: 'source', name: 'sessions/[sessionId]' },
+            { key: 'editor', name: 'sessions/new', params: { sessionEntry: 'drillDown' } },
+          ],
+        }),
+      };
+    });
+    await h.run();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(h.bindings.router.replace).toHaveBeenCalledExactlyOnceWith({
+      pathname: '/sessions/[sessionId]',
+      params: { sessionId: 'new-goal-task', deviceId: 'host', deviceName: 'Host', sessionEntry: 'drillDown' },
+    });
   });
   it('lets a selected mode create the goal on its own source when the draft\'s agent is signed out', async () => {
     const h = newHarness('/goal target', (bindings) => {

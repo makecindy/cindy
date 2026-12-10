@@ -8,7 +8,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { withBotPermissionChange } from './botPermissionDispatch.js';
-import { withSessionPermissionChange } from './sessionPermissionChange.js';
+import { invalidateSessionPermissionRecoveries, withSessionPermissionChange } from './sessionPermissionChange.js';
 import { isSessionPermissionMode } from './sessionPermissionModes.js';
 
 type BroadcastSessionPatched = (sessionId: string, patch: Record<string, unknown>) => void;
@@ -56,7 +56,10 @@ export async function commitSessionPermissionModeWith(
     const crossPluginTemp = !!savedBaseline && !savedBaseline.pendingBotProfileVersion
       && (row.agentKind === 'acp') !== (savedBaseline.agentKind === 'acp');
     await beforeMutation?.();
+    assertOwnerCurrent();
+    const changed = (crossPluginTemp ? savedBaseline.permissionMode : row.permissionMode) !== mode;
     const sess = maker.getSession(sessionId);
+    if (changed) invalidateSessionPermissionRecoveries(sessionId);
     let runtimeChanged = false;
     try {
       if (sess && !crossPluginTemp) {
@@ -76,7 +79,7 @@ export async function commitSessionPermissionModeWith(
       }
       throw error;
     }
-    if ((crossPluginTemp ? savedBaseline.permissionMode : row.permissionMode) !== mode) forgetCredentialGrants(sessionId);
+    if (changed) forgetCredentialGrants(sessionId);
     broadcastSessionPatched(sessionId, { permissionMode: mode });
     await syncBotLinkedLanePermissions(sessionId);
     if (remote) {
@@ -129,7 +132,9 @@ export function createSetSessionPlanMode(ports: {
         .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
       assertOwnerCurrent();
       if (!row) throwIpcError('NOT_FOUND', 'session not found');
+      const changed = !!row.planModeEnabled !== enabled;
       const sess = maker.getSession(sessionId);
+      if (changed) invalidateSessionPermissionRecoveries(sessionId);
       try {
         if (sess) await sess.setPlanMode(enabled);
         assertOwnerCurrent();
@@ -144,7 +149,7 @@ export function createSetSessionPlanMode(ports: {
         }
         throw error;
       }
-      if (!!row.planModeEnabled !== enabled) forgetCredentialGrants(sessionId);
+      if (changed) forgetCredentialGrants(sessionId);
       if (remote) {
         const result = {};
         markRemoteSettingPersistedInsideHandler(result);

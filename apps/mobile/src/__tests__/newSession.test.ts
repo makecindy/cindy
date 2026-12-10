@@ -2693,7 +2693,7 @@ describe('submit guard catalog wiring (source locks)', () => {
     const goalStart = newSessionPageSource.indexOf('const createGoalSession = useCallback');
     const goalSlice = newSessionPageSource.slice(goalStart, newSessionPageSource.indexOf('const create = useCallback', goalStart));
     const settleStart = goalSlice.indexOf('goalSetError = humanizeRemoteError(goalErr);');
-    const settleEnd = goalSlice.indexOf('router.replace({', settleStart);
+    const settleEnd = goalSlice.indexOf('replaceCreatedSessionRoute(navigation, router, goalDestinationParams)', settleStart);
     expect(settleStart).toBeGreaterThan(0);
     expect(settleEnd).toBeGreaterThan(settleStart);
     const settleSlice = goalSlice.slice(settleStart, settleEnd);
@@ -2709,7 +2709,7 @@ describe('submit guard catalog wiring (source locks)', () => {
     const goalStart = newSessionPageSource.indexOf('const createGoalSession = useCallback');
     const goalSlice = newSessionPageSource.slice(goalStart, newSessionPageSource.indexOf('const create = useCallback', goalStart));
     const settleStart = goalSlice.indexOf('goalSetError = humanizeRemoteError(goalErr);');
-    const settleEnd = goalSlice.indexOf('router.replace({', settleStart);
+    const settleEnd = goalSlice.indexOf('replaceCreatedSessionRoute(navigation, router, goalDestinationParams)', settleStart);
     expect(settleStart).toBeGreaterThan(0);
     expect(settleEnd).toBeGreaterThan(settleStart);
     const settleSlice = goalSlice.slice(settleStart, settleEnd);

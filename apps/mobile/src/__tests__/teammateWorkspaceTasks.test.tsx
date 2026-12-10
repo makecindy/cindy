@@ -566,4 +566,45 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
       () => false,
     )).toBe(true);
   });
+
+  it('splits mobile nested partner tasks into inbox and working sections with independent 4-row folds', async () => {
+    const oldInbox = Array.from({ length: 5 }, (_, index) =>
+      makeSession({
+        id: `m-inbox-${index + 1}`,
+        title: `Mobile inbox ${index + 1}`,
+        lastActivityAt: `2026-12-0${index + 1}T09:00:00Z`,
+      }),
+    );
+    const liveWorking = makeSession({
+      id: 'm-working-1',
+      title: 'Mobile running task',
+      lastActivityAt: '2026-12-06T11:55:00Z',
+    });
+    const summary = classifyMobileTeammateTasks(
+      [...oldInbox, liveWorking],
+      {
+        runningSessionIds: new Set([liveWorking.id]),
+        getLiveActivity: () => null,
+      },
+      Date.parse('2026-12-06T12:00:00Z'),
+    );
+
+    await act(async () => {
+      root.render(
+        el(HomeTeammateNestedTasks, {
+          teammateKey: 'mac-1:bot-1',
+          summary,
+          expanded: true,
+          lastPartner: true,
+          onOpenTask: vi.fn(),
+        }),
+      );
+    });
+    const inboxSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.inbox"]');
+    const workingSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.working"]');
+    expect(inboxSection).not.toBeNull();
+    expect(workingSection).not.toBeNull();
+    expect(inboxSection?.querySelectorAll('[data-testid^="home.teammateTask."]')).toHaveLength(4);
+    expect(workingSection?.querySelector('[data-testid="home.teammateTask.m-working-1"]')).not.toBeNull();
+  });
 });

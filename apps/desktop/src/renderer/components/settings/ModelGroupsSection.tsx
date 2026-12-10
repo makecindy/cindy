@@ -55,6 +55,7 @@ import {
   type ModelGroupSource,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
@@ -197,19 +198,22 @@ export function ModelGroupsSection(props: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
+  focusBuddyDevice?: { deviceId: string } | null;
   providerOpener?: ProviderOpener | null;
 }) {
   return (
     <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
-      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute} />
+      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
+        focusBuddyDevice={props.focusBuddyDevice} />
     </ProviderOpenerContext.Provider>
   );
 }
 
-function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
+function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBuddyDevice }: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
+  focusBuddyDevice?: { deviceId: string } | null;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -345,11 +349,17 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     }
     setView({ kind: 'list' });
   }, [focusRouteAt, loaded, focusRoute, userRoutes, sourceRoutes, config.routes]);
+  const handledBuddyFocus = useRef<typeof focusBuddyDevice>(null);
+  useEffect(() => {
+    if (!focusBuddyDevice || handledBuddyFocus.current === focusBuddyDevice) return;
+    handledBuddyFocus.current = focusBuddyDevice;
+    setView({ kind: 'buddies', id: focusBuddyDevice.deviceId });
+  }, [focusBuddyDevice]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
-  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit) => {
     try {
-      await saveModelGroups(change);
+      await saveModelGroups(change, rowEdit);
       return true;
     } catch (error) {
       log.warn('save failed', error);
