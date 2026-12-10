@@ -1439,5 +1439,15 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await fs.writeFile(reorderedRulesPath, reorderedRules);
     expect(await runHibernate(reorderedRulesMeta)).toMatchObject({ ok: false, reason: 'uncaptured-git-state' });
     expect(await fs.readFile(path.join(reorderedRulesMeta.path, 'docs', 'sub', 'deep', 'doc.txt'), 'utf8')).toBe('doc\n');
-  });
+
+    for (const [name, metadata] of [['config', 'config.worktree'], ['rules', 'info/sparse-checkout']]) {
+      const meta = await mkSparse('sparse-missing-' + name);
+      const gitDir = git(meta.path, 'rev-parse', '--absolute-git-dir');
+      await fs.unlink(path.join(gitDir, metadata));
+      const failure = { ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state', message: expect.stringContaining(metadata) };
+      expect(await preflightHibernateManagedWorktree(meta, OWNER_ID, fs)).toMatchObject(failure);
+      expect(await runHibernate(meta)).toMatchObject(failure);
+      expect(await fs.readFile(path.join(meta.path, 'docs', 'sub', 'deep', 'doc.txt'), 'utf8')).toBe('doc\n');
+    }
+  }, 20_000);
 });
