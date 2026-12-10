@@ -17,7 +17,11 @@ import { isCindyApp } from '@cindy/maker-shared/device-list';
 import { historyTurnEnded } from '@cindy/maker-shared/message-window';
 import { PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { useAuth } from '@/contexts/AuthContext';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { readDeviceLinkRecentWorkdirs } from './remoteRecentWorkdirs';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { createLogger } from '@/lib/logger';
@@ -390,11 +394,14 @@ export function useDeviceLinkRemoteProjects(
     let directoryRetryDeadlineMs = 0;
     let directoryInvalidated = false;
     const TERMINAL_DIRECTORY_IPC_CODES: ReadonlySet<string> = new Set([
-      'NOT_FOUND', 'ALREADY_EXISTS', 'INVALID_PARAMS',
+      'NOT_FOUND', 'ALREADY_EXISTS', 'INVALID_PARAMS', 'PERMISSION_DENIED',
     ]);
     const isTerminalDirectoryFailure = (err: unknown): boolean =>
       TERMINAL_DIRECTORY_IPC_CODES.has(extractIpcError(err)?.code ?? '');
     let linkOnline: boolean | null = null;
+    let linkStopped = false;
+    let initialStateSettled = false;
+    let statusRevision = 0;
     let directDataDevices = new Set<string>();
     const peerReadable = (deviceId: string) => linkOnline !== false || directDataDevices.has(deviceId);
     let linkStatusPushSeen = false;
@@ -750,7 +757,7 @@ export function useDeviceLinkRemoteProjects(
     };
     const scheduleDirectoryRetry = (): void => {
       if (disposed || directoryRetryTimer) return;
-      if (linkOnline !== true) return;
+      if (linkOnline !== true || linkStopped || directoryInvalidated) return;
       const delay = directoryRetryDelayMs;
       directoryRetryDelayMs = Math.min(DIRECTORY_RETRY_MAX_MS, directoryRetryDelayMs * 2);
       const deadline = Math.max(0, directoryRetryDeadlineMs - Date.now());
@@ -759,7 +766,7 @@ export function useDeviceLinkRemoteProjects(
         const chunk = Math.min(Math.max(0, remainingMs), MAX_TIMER_DELAY_MS);
         directoryRetryTimer = setTimeout(() => {
           directoryRetryTimer = null;
-          if (disposed || linkOnline !== true) return;
+          if (disposed || linkOnline !== true || linkStopped || directoryInvalidated) return;
           const left = Math.max(0, directoryRetryDeadlineMs - Date.now());
           if (left > 0 && chunk >= MAX_TIMER_DELAY_MS) {
             armDirectoryRetry(left);
@@ -773,6 +780,7 @@ export function useDeviceLinkRemoteProjects(
     };
 
     const reseed = (): Promise<void> => {
+      if (disposed || linkStopped || directoryInvalidated) return Promise.resolve();
       const request = readDirectory();
       directoryReadInFlight = request;
       void request.finally(() => {
@@ -782,10 +790,15 @@ export function useDeviceLinkRemoteProjects(
     };
     const readDirectory = (): Promise<void> => {
       const generation = directoryGeneration;
+      const ownerAtStart = getDataOwnerGeneration();
+      const isCurrentRead = () =>
+        !disposed &&
+        generation === directoryGeneration &&
+        isDataOwnerGenerationCurrent(ownerAtStart);
       return window.electronAPI.deviceLink
         .listDevices()
         .then(({ devices, stale, partial, retryAtMs }) => {
-          if (disposed || generation !== directoryGeneration) return;
+          if (!isCurrentRead() || linkStopped) return;
           if (typeof retryAtMs === 'number' && Number.isFinite(retryAtMs)) {
             directoryRetryDeadlineMs = Math.max(directoryRetryDeadlineMs, retryAtMs);
           }
@@ -839,7 +852,7 @@ export function useDeviceLinkRemoteProjects(
         })
         .catch((err) => {
           log.debug(`listDevices reseed failed code=${extractIpcError(err)?.code ?? 'unknown'}`);
-          if (directoryInvalidated) return;
+          if (!isCurrentRead() || directoryInvalidated || linkStopped) return;
           if (isTerminalDirectoryFailure(err)) {
             directoryInvalidated = true;
             stopDirectoryRetry();
@@ -859,7 +872,14 @@ export function useDeviceLinkRemoteProjects(
         void subscribeAndBootstrap(deviceId, name);
         return;
       }
-      if (!remoteProjectsStore.hasDevice(deviceId) || directoryRetryTimer || directoryReadInFlight) return;
+      if (
+        !remoteProjectsStore.hasDevice(deviceId) ||
+        linkStopped ||
+        directoryInvalidated ||
+        directoryRetryTimer ||
+        directoryReadInFlight
+      )
+        return;
       const now = Date.now();
       const last = directoryRecoverAt.get(deviceId);
       if (last !== undefined && now >= last && now - last < DIRECTORY_RECOVER_MIN_INTERVAL_MS) return;
@@ -883,7 +903,9 @@ export function useDeviceLinkRemoteProjects(
           markAllConnecting();
         }
       }
-      return reseed();
+      if (initialStateSettled && !linkStopped && !directoryInvalidated) {
+        return reseed();
+      }
     }).catch((err) => log.debug('initial remote cache read failed', err));
 
     setRemoteSessionBootstrapRetryImpl((deviceId) => {
@@ -1031,14 +1053,28 @@ export function useDeviceLinkRemoteProjects(
     });
 
     const offConnectionState = retainDeviceLinkConnectionState({ hydrate: false });
+    const offOwnerGeneration = subscribeDataOwnerGeneration(() => {
+      directoryGeneration += 1;
+      statusRevision += 1;
+      directoryInvalidated = false;
+      stopDirectoryRetry();
+      directoryRetryDeadlineMs = 0;
+    });
+    const initialStatusRevision = statusRevision;
+    const initialOwner = getDataOwnerGeneration();
     const initialDirectoryRead = window.electronAPI.deviceLink
       .getState()
       .then((state) => {
-        if (disposed) return;
+        if (disposed || !isDataOwnerGenerationCurrent(initialOwner)) return;
+        initialStateSettled = true;
         applyDeviceLinkStateSnapshot(state);
-        if (!linkStatusPushSeen) linkOnline = state.linkStatus === 'online';
-        if (!linkStatusPushSeen) directDataDevices = new Set(state.directDataDeviceIds ?? []);
-        if (!linkStatusPushSeen && !linkOnline) {
+        const statusFresh = initialStatusRevision === statusRevision && !linkStatusPushSeen;
+        if (statusFresh) {
+          linkOnline = state.linkStatus === 'online';
+          linkStopped = state.linkStatus === 'stopped';
+        }
+        if (statusFresh) directDataDevices = new Set(state.directDataDeviceIds ?? []);
+        if (statusFresh && !linkOnline) {
           linkExpectedToConnect = state.remoteControlEnabled && !state.standby;
           if (linkExpectedToConnect) markAllConnecting();
           else remoteProjectsStore.markAllDisconnected((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
@@ -1055,11 +1091,21 @@ export function useDeviceLinkRemoteProjects(
             untrustedTransportDevicesStore.apply(deviceId, true);
           }
         }
+        if (linkStopped || directoryInvalidated || (!statusFresh && linkOnline === true)) return;
         return reseed();
       })
       .catch((err) => {
         log.debug('getState before device-link reseed failed', err);
-        if (!disposed) return reseed();
+        if (disposed || initialStatusRevision !== statusRevision || !isDataOwnerGenerationCurrent(initialOwner)) return;
+        initialStateSettled = true;
+        if (linkStopped || directoryInvalidated) return;
+        if (isTerminalDirectoryFailure(err)) {
+          directoryInvalidated = true;
+          stopDirectoryRetry();
+          directoryRetryDeadlineMs = 0;
+          return;
+        }
+        return reseed();
       });
 
     void Promise.allSettled([initialCacheRead, initialDirectoryRead]).then(() => {
@@ -1213,8 +1259,17 @@ export function useDeviceLinkRemoteProjects(
 
     const offStatus = window.electronAPI.deviceLink.onStatusChanged((p) => {
       const wasOnline = linkOnline;
+      const peerOnlyNoStatusChange =
+        Boolean(p.dataPathChangedDeviceId) &&
+        !(p.status === 'online' && !wasOnline) &&
+        ((p.status === 'online' && wasOnline === true) ||
+          (p.status === 'stopped' && linkStopped) ||
+          (p.status === 'connecting' && wasOnline === false && !linkStopped));
+      if (!peerOnlyNoStatusChange) statusRevision += 1;
+      initialStateSettled = true;
       linkStatusPushSeen = true;
       linkOnline = p.status === 'online';
+      linkStopped = p.status === 'stopped';
       directDataDevices = new Set(p.directDataDeviceIds ?? []);
       if (p.dataPathChangedDeviceId) {
         const deviceId = p.dataPathChangedDeviceId;
@@ -1227,6 +1282,7 @@ export function useDeviceLinkRemoteProjects(
         if (!(linkOnline && !wasOnline)) return;
       }
       if (p.status !== 'online') {
+        directoryGeneration += 1;
         clearAllArchivedSessionRetries();
         stopDirectoryRetry();
         for (const deviceId of eligible.keys()) if (!directDataDevices.has(deviceId)) remoteProjectAliases.suspend(deviceId);
@@ -1255,12 +1311,14 @@ export function useDeviceLinkRemoteProjects(
       }
       if (wasOnline) {
         if (directoryInvalidated) {
+          directoryGeneration += 1;
           directoryInvalidated = false;
           reseed();
         }
         for (const deviceId of eligible.keys()) recoverDevice(deviceId, 'online');
         return;
       }
+      directoryGeneration += 1;
       clearConnectingGrace();
       directoryInvalidated = false;
       for (const [deviceId, name] of eligible) void subscribeAndBootstrap(deviceId, name);
@@ -1393,6 +1451,7 @@ export function useDeviceLinkRemoteProjects(
       offRemotePush();
       offControlledCatalogWatcher();
       offConnectionState();
+      offOwnerGeneration();
       offStatus();
       offDirectoryInvalidated?.();
       offAccessRevoked();

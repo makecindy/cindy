@@ -157,6 +157,69 @@ describe('remote pending worktrees', () => {
     });
     expect(toast.success).toHaveBeenCalledWith('settings.worktreeRecycle.remote.keepSuccess');
   });
+
+  it('skips listDevices on mount and window focus when stopped or PERMISSION_DENIED and recovers on online', async () => {
+    let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+    const records: PendingRemotePrecreatedWorktree[] = [{
+      dataOwnerId: 'owner-1',
+      deviceId: 'dev-mbp-16',
+      sessionId: 'abcdef1234567890',
+      recoveryKey: 'recovery-key-123456',
+      createdAt: Date.now(),
+      phase: 'reserved',
+      lastFailureKind: 'preserved',
+      lastFailureReason: 'dirty',
+      lastFailureAt: Date.now(),
+    }];
+    const ledgerList = vi.fn(async () => ({ records, storageReadable: true }));
+    const getState = vi
+      .fn()
+      .mockResolvedValueOnce({ linkStatus: 'stopped' })
+      .mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+      .mockResolvedValue({ devices: [{ deviceId: 'dev-mbp-16', name: 'MacBook Pro 16' }] });
+
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]), control: vi.fn() },
+        remotePrecreatedWorktreeLedger: { list: ledgerList, register: vi.fn(), forget: vi.fn() },
+        deviceLink: {
+          getState,
+          listDevices,
+          onStatusChanged: (cb: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+            statusChanged = cb;
+            return () => { statusChanged = undefined; };
+          },
+          invoke: vi.fn(),
+        },
+      },
+      configurable: true,
+    });
+
+    render(<WorktreeRecycleCard />);
+    await screen.findByText('settings.worktreeRecycle.attentionTitle');
+    expect(listDevices).not.toHaveBeenCalled();
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(ledgerList).toHaveBeenCalledTimes(2));
+    expect(listDevices).not.toHaveBeenCalled();
+
+    statusChanged?.({ status: 'online' });
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(1));
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(ledgerList).toHaveBeenCalledTimes(4));
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    statusChanged?.({ status: 'online' });
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+    await screen.findByText('MacBook Pro 16');
+  });
 });
 
 describe('worktree storage governance (P2)', () => {

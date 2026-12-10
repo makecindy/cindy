@@ -1339,5 +1339,85 @@ describe('late cold-start cache hydrate', () => {
     expect(status()).toBe(afterGrace);
   });
 
+  it('skips initial and control-target listDevices when getState reports stopped and recovers on online', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    getState.mockResolvedValue({
+      linkStatus: 'stopped',
+      remoteControlEnabled: false,
+      standby: false,
+      disabledControlDeviceIds: [],
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).not.toHaveBeenCalled();
+
+    act(() => control(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listDevices).not.toHaveBeenCalled();
+
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats PERMISSION_DENIED as terminal without retrying and ignores stale rejections after online recovery', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    const stale = deferred<{ devices: typeof peers }>();
+    listDevices
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ devices: peers });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    act(() => listeners.onStatusChanged({ status: 'stopped', directDataDeviceIds: [] }));
+    act(() => listeners.onStatusChanged({ status: 'online', directDataDeviceIds: [] }));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(3);
+
+    stale.reject(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+    await settle();
+
+    act(() => control(true));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(4);
+  });
+
+  it('completes an in-flight directory discovery across peer-only data-path and duplicate online status pushes', async () => {
+    const listDevices = window.electronAPI.deviceLink.listDevices as unknown as ReturnType<typeof vi.fn>;
+    const pending = deferred<{ devices: typeof peers }>();
+    listDevices.mockReturnValueOnce(pending.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      listeners.onStatusChanged({
+        status: 'online',
+        directDataDeviceIds: ['slow'],
+        dataPathChangedDeviceId: 'slow',
+      });
+      listeners.onStatusChanged({ status: 'online', directDataDeviceIds: ['slow'] });
+    });
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    pending.resolve({ devices: peers });
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+  });
+
 });
 
