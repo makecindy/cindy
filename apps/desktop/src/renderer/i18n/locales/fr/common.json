@@ -6367,6 +6367,9 @@
     },
     "personalization": {
       "legacyConflictKeep": "Conserver les instructions actuelles",
+      "conflictCurrent": "Instructions actuelles",
+      "conflictUseLatest": "Dernière version",
+      "conflictKeepMine": "Conserver les miennes",
       "legacyConflictTitle": "Instructions précédentes trouvées",
       "legacyConflictDescription": "Cet appareil contient d’autres instructions. Les instructions actuelles restent inchangées. Copiez le texte ci-dessous pour l’utiliser.",
       "title": "Personnalisation",

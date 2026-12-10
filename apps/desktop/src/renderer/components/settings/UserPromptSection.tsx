@@ -128,7 +128,7 @@ export function UserPromptEditor({
   }, [dirty, onDirtyChange]);
   const conflicted = dirty && draft.revision !== revision;
   const busy = saving || stoppingVoice;
-  const canSave = ready && dirty && !overLimit && !busy && !conflicted;
+  const canSave = ready && draft.ownerKey === ownerKey && dirty && !overLimit && !busy && !conflicted;
 
   const handleSave = useCallback(async () => {
     if (!canSave || !draft.revision || savingRef.current) return;
@@ -230,6 +230,22 @@ export function UserPromptEditor({
         {unavailable && retryValue && <Button variant="secondary" size="sm" onClick={() => { void retryValue().catch(() => {}); }}>
           {t('commonUi.retry')}
         </Button>}
+        {conflicted && ready && revision && (
+          <div className="flex flex-col gap-2">
+            <p className="text-13 text-[var(--settings-section-desc)]">{t('settings.personalization.conflictCurrent')}</p>
+            <div className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-13 text-[var(--settings-input-text)]">{value || '—'}</div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" size="sm" disabled={busy || voice.isBusy}
+                onClick={() => setDraft(current => current.ownerKey === ownerKey ? { value, revision, ownerKey } : current)}>
+                {t('settings.personalization.conflictUseLatest')}
+              </Button>
+              <Button variant="secondary" size="sm" disabled={busy || voice.isBusy}
+                onClick={() => setDraft(current => current.ownerKey === ownerKey ? { ...current, revision } : current)}>
+                {t('settings.personalization.conflictKeepMine')}
+              </Button>
+            </div>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3">
           <p
             className={cn(

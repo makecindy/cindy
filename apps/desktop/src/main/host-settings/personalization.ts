@@ -69,9 +69,11 @@ export async function readPersonalization(): Promise<HostSettingState<Personaliz
 }
 
 export async function windowUserPrompt(attempts = 3, pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms))): Promise<string> {
+  const stamp = currentSettingsOwner();
+  if (!stamp) throw new HostSettingsError('OWNER_CHANGED');
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const stamp = currentSettingsOwner();
+      assertSettingsOwner(stamp);
       if (isManagedCloudInstance() && stamp?.dataOwnerId) {
         const owner = { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
         const check = () => assertSettingsOwner(stamp);
@@ -93,10 +95,12 @@ export async function windowUserPrompt(attempts = 3, pause = (ms: number) => new
         }
       }
       const snapshot = await readPersonalization();
+      assertSettingsOwner(stamp);
       if (snapshot.status === 'ready') return snapshot.value.userPrompt;
-    } catch { }
+    } catch { assertSettingsOwner(stamp); }
     if (attempt >= attempts) throw new HostSettingsError('UNREADABLE');
     await pause(1000);
+    assertSettingsOwner(stamp);
   }
 }
 

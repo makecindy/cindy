@@ -6346,6 +6346,9 @@
     },
     "personalization": {
       "legacyConflictKeep": "保留当前提示词",
+      "conflictCurrent": "今之提示词",
+      "conflictUseLatest": "用最新内容",
+      "conflictKeepMine": "存我所改",
       "legacyConflictTitle": "发现旧提示词",
       "legacyConflictDescription": "此设备存有不同的旧提示词，当前提示词未改变。如需使用，请复制下方内容。",
       "title": "个性",

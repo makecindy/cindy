@@ -47,7 +47,7 @@ import {
 import { projectSettingsSnapshot } from '../snapshotProjection.js';
 import { inspectPreferenceSettingsForSnapshot } from '../readers/preferences.js';
 import { captureHostPersonalization } from '../startup.js';
-import { configureDelegatedPersonalization, readPersonalization } from '../personalization.js';
+import { configureDelegatedPersonalization, readPersonalization, windowUserPrompt } from '../personalization.js';
 import { personalizationService } from '../personalization-ipc.js';
 import { ownerScopedPath } from '../../dataOwnerPath.js';
 import { writeDatabaseSizeWarningSettings } from '../../database-size-warning-settings.js';
@@ -92,6 +92,41 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     expect(result).toMatchObject({ saved: false, code: 'UNSUPPORTED_CAPABILITY' });
     expect(migrate).not.toHaveBeenCalled();
     expect(fs.existsSync(ownerScopedPath(isolated.root, isolated.owner, 'personalization.json'))).toBe(false);
+  });
+  it('任务启动读取权威提示词期间切换账号时拒绝跨账号重试', async () => {
+    const inspect = vi.fn(async () => ({ initialized: true, userPrompt: '新账号提示词', revision: 'new-rev', acceptsLegacy: false }));
+    inspect.mockImplementationOnce(async () => {
+      isolated.owner = 'replacement-owner'; isolated.generation += 1;
+      return { initialized: true, userPrompt: '旧账号提示词', revision: 'old-rev', acceptsLegacy: false };
+    });
+    configureDelegatedPersonalization({ inspect, migrate: vi.fn(), save: vi.fn() });
+    const opts: Parameters<typeof captureHostPersonalization>[0] = { userPrompt: '旧任务输入' };
+    await expect(captureHostPersonalization(opts)).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(opts.userPrompt).toBe('旧任务输入');
+    expect(opts.hostStartupPreferences).toBeUndefined();
+  });
+  it('任务启动迁移旧提示词期间切换账号时不继续读取新账号', async () => {
+    const inspect = vi.fn(async () => ({ initialized: false, userPrompt: '', revision: 'initial-rev', acceptsLegacy: true }));
+    const migrate = vi.fn(async () => {
+      isolated.owner = 'replacement-owner'; isolated.generation += 1;
+      return { initialized: true, userPrompt: '旧账号提示词', revision: 'old-rev', acceptsLegacy: false };
+    });
+    appWindow.userPrompt = '旧账号提示词';
+    configureDelegatedPersonalization({ inspect, migrate, save: vi.fn() });
+    const ownerAtStart = { dataOwnerId: isolated.owner, ownerGeneration: isolated.generation };
+    await expect(windowUserPrompt(3, vi.fn())).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    expect(migrate).toHaveBeenCalledWith(ownerAtStart, '旧账号提示词');
+    expect(inspect).toHaveBeenCalledTimes(1);
+  });
+  it('任务启动等待重试期间切换账号时不重新读取新账号', async () => {
+    const inspect = vi.fn(async () => ({ initialized: true, userPrompt: '新账号提示词', revision: 'new-rev', acceptsLegacy: false }));
+    inspect.mockRejectedValueOnce(new Error('transient unavailable'));
+    configureDelegatedPersonalization({ inspect, migrate: vi.fn(), save: vi.fn() });
+    const pause = vi.fn(async () => { isolated.owner = 'replacement-owner'; isolated.generation += 1; });
+    await expect(windowUserPrompt(3, pause)).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(inspect).toHaveBeenCalledTimes(1);
   });
   it('新任务默认值留在窗口草稿：Host 不读写文件', async () => {
     const dir = path.join(isolated.root, 'owners', `test-${isolated.owner}`);

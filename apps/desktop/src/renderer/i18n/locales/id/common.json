@@ -6273,6 +6273,9 @@
     },
     "personalization": {
       "legacyConflictKeep": "Pertahankan instruksi saat ini",
+      "conflictCurrent": "Instruksi saat ini",
+      "conflictUseLatest": "Pakai yang terbaru",
+      "conflictKeepMine": "Pertahankan perubahanku",
       "legacyConflictTitle": "Instruksi lama ditemukan",
       "legacyConflictDescription": "Perangkat ini memiliki instruksi lama yang berbeda. Instruksi saat ini tidak berubah. Salin teks di bawah jika ingin menggunakannya.",
       "title": "Personalisasi",

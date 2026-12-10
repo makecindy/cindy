@@ -6226,6 +6226,9 @@
     },
     "personalization": {
       "legacyConflictKeep": "現在の指示を保持",
+      "conflictCurrent": "現在のカスタム指示",
+      "conflictUseLatest": "最新の内容を使う",
+      "conflictKeepMine": "自分の変更を残す",
       "legacyConflictTitle": "以前の指示が見つかりました",
       "legacyConflictDescription": "この端末には異なる以前の指示があります。現在の指示は変更されていません。使う場合は以下をコピーしてください。",
       "title": "パーソナライズ",

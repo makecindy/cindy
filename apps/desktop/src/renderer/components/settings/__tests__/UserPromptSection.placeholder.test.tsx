@@ -60,6 +60,38 @@ describe('云设置页的个性化编辑与保存回执', () => {
     expect((editor() as HTMLTextAreaElement).value).toBe('my draft');
     expect(saveButton().disabled).toBe(true); expect(screen.getByRole('status').textContent).toBe('hostSettings.changed');
   });
+  it('冲突时显示最新值，保留草稿后仍由用户主动保存', async () => {
+    const ui = render(<HostEditor />);
+    fireEvent.change(editor(), { target: { value: 'my draft' } });
+    fixture.state = { ...fixture.state, value: 'external', revision: 'r2' }; ui.rerender(<HostEditor />);
+    expect(screen.getByText('external')).toBeTruthy();
+    expect((editor() as HTMLTextAreaElement).value).toBe('my draft');
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.personalization.conflictKeepMine' }));
+    expect((editor() as HTMLTextAreaElement).value).toBe('my draft');
+    expect(saveButton().disabled).toBe(false);
+    expect(fixture.save).not.toHaveBeenCalled();
+    fixture.state = { ...fixture.state, value: 'another update', revision: 'r3' }; ui.rerender(<HostEditor />);
+    expect(screen.getByText('another update')).toBeTruthy();
+    expect((editor() as HTMLTextAreaElement).value).toBe('my draft');
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.personalization.conflictKeepMine' }));
+    expect(fixture.save).not.toHaveBeenCalled();
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(fixture.success).toHaveBeenCalledOnce());
+    expect(fixture.save).toHaveBeenCalledExactlyOnceWith('my draft', 'r3');
+  });
+  it('选择最新内容会同步草稿，无需再次保存', () => {
+    const ui = render(<HostEditor />);
+    fireEvent.change(editor(), { target: { value: 'my draft' } });
+    fixture.state = { ...fixture.state, value: 'external', revision: 'r2' }; ui.rerender(<HostEditor />);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.personalization.conflictUseLatest' }));
+    expect((editor() as HTMLTextAreaElement).value).toBe('external');
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(fixture.save).not.toHaveBeenCalled();
+    expect(fixture.reset).not.toHaveBeenCalled();
+  });
   it('切换账号立即清除旧草稿', () => {
     const ui = render(<HostEditor />);
     fireEvent.change(editor(), { target: { value: 'old owner draft' } });
