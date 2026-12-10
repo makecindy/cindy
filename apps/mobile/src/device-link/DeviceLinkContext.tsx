@@ -187,6 +187,7 @@ import {
 } from '@/device-link/linkClose';
 import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
 import {
+  assertMobilePrReadAllowed,
   forgetMobilePrReadSupportForDevice,
   observeMobilePrReadLinkAccept,
   observeMobilePrReadPresence,
@@ -2752,12 +2753,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           assertCurrent,
         }) as T;
       }
-      const execute = () => (isLowPriorityRead(channel, args)
-        ? lowPriorityReadGateFor(client).run(
-          opts?.preSend || opts?.onRequestWritten || opts?.onNotSent ? null : JSON.stringify([deviceId, channel, args, opts?.background ?? null]), send,
+      assertMobilePrReadAllowed(deviceId, channel);
+      const execute = () => runMobilePrReadWithSupportCache(deviceId, channel, send);
+      const result = isLowPriorityRead(channel, args)
+        ? await lowPriorityReadGateFor(client).run(
+          opts?.preSend || opts?.onRequestWritten || opts?.onNotSent ? null : JSON.stringify([deviceId, channel, args, opts?.background ?? null]), execute,
         )
-        : send());
-      const result = await runMobilePrReadWithSupportCache(deviceId, channel, execute);
+        : await execute();
       if (channel === 'local-db:sessions:list') {
         refreshProjectAliasesForClient(client, deviceId, false, undefined, REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS);
       }

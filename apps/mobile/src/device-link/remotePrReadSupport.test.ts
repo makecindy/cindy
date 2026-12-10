@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { createLowPriorityReadGate } from '@/device-link/lowPriorityReadGate';
 import {
+  assertRemotePrReadAllowed,
   createRemotePrReadSupportCache,
   extractRemotePrChannelRefusal,
   runWithRemotePrReadSupport,
@@ -12,33 +14,30 @@ describe('remotePrReadSupport', () => {
     [
       'git-context:pr-refs:list',
       new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:pr-refs:list' not allowed remotely"),
-      { kind: 'device-link', code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-refs:list' not allowed remotely" },
+      { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-refs:list' not allowed remotely" },
     ],
     [
       'git-context:pr-status',
       new Error("[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-status' not allowed remotely"),
-      { kind: 'device-link', code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-status' not allowed remotely" },
+      { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-status' not allowed remotely" },
     ],
     [
       'git-context:mr-status',
       new DeviceLinkError('CHANNEL_NOT_ALLOWED', "[CHANNEL_NOT_ALLOWED] channel 'git-context:mr-status' not allowed remotely"),
-      { kind: 'device-link', code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:mr-status' not allowed remotely" },
+      { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:mr-status' not allowed remotely" },
     ],
     [
       'git-context:github-read',
-      new Error('[GITHUB_READ_UNSUPPORTED] GITHUB_READ_UNSUPPORTED'),
-      { kind: 'ipc', code: 'GITHUB_READ_UNSUPPORTED', message: 'GITHUB_READ_UNSUPPORTED' },
-    ],
-    [
-      'git-context:github-read',
-      new Error('GITHUB_READ_UNSUPPORTED: host has no GitHub reader'),
-      { kind: 'ipc', code: 'GITHUB_READ_UNSUPPORTED', message: 'GITHUB_READ_UNSUPPORTED: host has no GitHub reader' },
+      new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:github-read' not allowed remotely"),
+      { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:github-read' not allowed remotely" },
     ],
   ])('recognizes definitive peer refusal for %s', (channel, error, expected) => {
     expect(extractRemotePrChannelRefusal(error, channel)).toEqual(expected);
   });
 
   it.each([
+    ['local github-read fallback', 'git-context:github-read', new Error('GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries')],
+    ['local github-read prefixed', 'git-context:github-read', new Error('[GITHUB_READ_UNSUPPORTED] GITHUB_READ_UNSUPPORTED')],
     ['policy disabled', 'git-context:pr-refs:list', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy')],
     ['policy encrypted', 'git-context:pr-refs:list', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Encrypted transport required')],
     ['policy owner', 'git-context:pr-refs:list', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'An account-owned link is required')],
@@ -222,5 +221,81 @@ describe('remotePrReadSupport', () => {
 
     expect(rawInvoke.mock.calls.filter(([, channel]) => channel === 'git-context:mr-status')).toHaveLength(1);
     expect(rawInvoke.mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list')).toHaveLength(3);
+  });
+
+  it('allows github-read and clears pre-handshake refusals once first link-accept arrives on the same appVersion', async () => {
+    const cache = createRemotePrReadSupportCache();
+    cache.observePresence('desktop-1', { available: true, appVersion: '2.0.0' });
+
+    let handshakeAccepted = false;
+    const sendGithubRead = vi.fn(async () => {
+      if (!handshakeAccepted) {
+        throw new Error('GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries');
+      }
+      return { ok: true, pr: 17445 };
+    });
+
+    await expect(
+      runWithRemotePrReadSupport(cache, 'desktop-1', 'git-context:github-read', sendGithubRead),
+    ).rejects.toThrow('GITHUB_READ_UNSUPPORTED');
+    expect(cache.getRefusal('desktop-1', 'git-context:github-read')).toBeNull();
+
+    const sendPrRefs = vi.fn(async () => {
+      if (!handshakeAccepted) {
+        throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:pr-refs:list' not allowed remotely");
+      }
+      return [{ prNumber: 17445 }];
+    });
+
+    await expect(
+      runWithRemotePrReadSupport(cache, 'desktop-1', 'git-context:pr-refs:list', sendPrRefs),
+    ).rejects.toThrow("channel 'git-context:pr-refs:list' not allowed remotely");
+    expect(cache.getRefusal('desktop-1', 'git-context:pr-refs:list')).not.toBeNull();
+
+    handshakeAccepted = true;
+    cache.observeLinkAccept('desktop-1', {
+      appVersion: '2.0.0',
+      allowlistHash: 'hash-v2',
+      capabilities: ['github-read'],
+    });
+
+    await expect(
+      runWithRemotePrReadSupport(cache, 'desktop-1', 'git-context:github-read', sendGithubRead),
+    ).resolves.toEqual({ ok: true, pr: 17445 });
+    await expect(
+      runWithRemotePrReadSupport(cache, 'desktop-1', 'git-context:pr-refs:list', sendPrRefs),
+    ).resolves.toEqual([{ prNumber: 17445 }]);
+    expect(sendGithubRead).toHaveBeenCalledTimes(2);
+    expect(sendPrRefs).toHaveBeenCalledTimes(2);
+  });
+
+  it('short-circuits queued low-priority reads on dequeue after the first concurrent refusal lands', async () => {
+    const cache = createRemotePrReadSupportCache();
+    const gate = createLowPriorityReadGate(2);
+    const pendingRejects: Array<(error: unknown) => void> = [];
+    const send = vi.fn((sessionId: string) => new Promise<unknown>((_resolve, reject) => {
+      void sessionId;
+      pendingRejects.push(reject);
+    }));
+
+    const invoke = (sessionId: string) => {
+      assertRemotePrReadAllowed(cache, 'headless-host', 'git-context:pr-refs:list');
+      return gate.run(
+        JSON.stringify(['headless-host', 'git-context:pr-refs:list', [sessionId]]),
+        () => runWithRemotePrReadSupport(cache, 'headless-host', 'git-context:pr-refs:list', () => send(sessionId)),
+      );
+    };
+
+    const requests = ['s1', 's2', 's3', 's4', 's5', 's6'].map((id) => invoke(id));
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledTimes(2);
+
+    const refusal = new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:pr-refs:list' not allowed remotely");
+    pendingRejects.shift()!(refusal);
+    pendingRejects.shift()!(refusal);
+
+    const results = await Promise.allSettled(requests);
+    expect(results.every((entry) => entry.status === 'rejected')).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });

@@ -10,9 +10,10 @@ const REMOTE_PR_READ_CHANNELS = new Set([
 const IPC_ERROR_PREFIX_RE = /^(?:Error invoking remote method '[^']+':\s*)?(?:Error:\s*)?\[([A-Z0-9_]+)\]\s*([\s\S]*)$/;
 const MAX_TRACKED_PEERS = 256;
 
-export type RemotePrChannelRefusal =
-  | { kind: 'device-link'; code: 'CHANNEL_NOT_ALLOWED'; message: string }
-  | { kind: 'ipc'; code: 'GITHUB_READ_UNSUPPORTED'; message: string };
+export interface RemotePrChannelRefusal {
+  code: 'CHANNEL_NOT_ALLOWED';
+  message: string;
+}
 
 interface PeerRecord {
   missing: Map<string, RemotePrChannelRefusal>;
@@ -85,15 +86,7 @@ export function extractRemotePrChannelRefusal(
     (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED')
     && message === `channel '${channel}' not allowed remotely`
   ) {
-    return { kind: 'device-link', code: 'CHANNEL_NOT_ALLOWED', message };
-  }
-  if (
-    channel === 'git-context:github-read'
-    && (code === 'GITHUB_READ_UNSUPPORTED'
-      || message === 'GITHUB_READ_UNSUPPORTED'
-      || message.startsWith('GITHUB_READ_UNSUPPORTED:'))
-  ) {
-    return { kind: 'ipc', code: 'GITHUB_READ_UNSUPPORTED', message: message || 'GITHUB_READ_UNSUPPORTED' };
+    return { code: 'CHANNEL_NOT_ALLOWED', message };
   }
   return null;
 }
@@ -217,10 +210,14 @@ export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
         : undefined;
       const offer = linkAcceptOfferKey(accepted);
       const existing = peers.get(deviceId);
+      const offerChanged = existing !== undefined && existing.offer !== offer;
+      const versionChanged = existing !== undefined
+        && version !== undefined
+        && existing.version !== undefined
+        && existing.version !== version;
       if (
         existing
-        && ((version !== undefined && existing.version !== undefined && existing.version !== version)
-          || (existing.offer !== undefined && existing.offer !== offer))
+        && (versionChanged || (offerChanged && (existing.offer !== undefined || existing.missing.size > 0)))
       ) {
         forgetDevice(deviceId);
       }
@@ -234,6 +231,18 @@ export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
   };
 }
 
+export function assertRemotePrReadAllowed(
+  cache: RemotePrReadSupportCache,
+  deviceId: string,
+  channel: string,
+): void {
+  if (!cache.isTrackedChannel(channel)) return;
+  const refused = cache.getRefusal(deviceId, channel);
+  if (refused) {
+    throw new DeviceLinkError(refused.code, refused.message);
+  }
+}
+
 export async function runWithRemotePrReadSupport<T>(
   cache: RemotePrReadSupportCache,
   deviceId: string,
@@ -241,13 +250,7 @@ export async function runWithRemotePrReadSupport<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   if (!cache.isTrackedChannel(channel)) return run();
-  const refused = cache.getRefusal(deviceId, channel);
-  if (refused) {
-    if (refused.kind === 'device-link') {
-      throw new DeviceLinkError(refused.code, refused.message);
-    }
-    throw new Error(refused.message);
-  }
+  assertRemotePrReadAllowed(cache, deviceId, channel);
   const epoch = cache.captureEpoch(deviceId);
   try {
     const result = await run();
@@ -260,6 +263,10 @@ export async function runWithRemotePrReadSupport<T>(
 }
 
 const defaultCache = createRemotePrReadSupportCache();
+
+export function assertMobilePrReadAllowed(deviceId: string, channel: string): void {
+  assertRemotePrReadAllowed(defaultCache, deviceId, channel);
+}
 
 export function runMobilePrReadWithSupportCache<T>(
   deviceId: string,
