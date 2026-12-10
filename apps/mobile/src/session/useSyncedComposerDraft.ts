@@ -489,10 +489,12 @@ export function useSyncedComposerDraft(
     const hasPendingText = Boolean(scope?.textEdit || readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.dirtyText);
     if (receipt.revision >= revisionRef.current && (receipt.applied || record || !hasPendingText)) {
       revisionRef.current = receipt.revision;
-      if (!record && !hasPendingText) noteClearedAt(receipt.clearedAt);
+      if (receipt.draft || !hasPendingText) {
+        noteDraftPresence(receipt.draft?.text ?? '', receipt.draft?.attachments ?? [], receipt.clearedAt);
+      }
     }
     return record;
-  }, [noteClearedAt]);
+  }, [noteDraftPresence]);
 
   const settleAttachmentRemoval = useCallback((
     targetDeviceId: string,
@@ -1694,7 +1696,6 @@ export function useSyncedComposerDraft(
       if (unsupportedDraftSyncDevices.has(deviceId)) return;
       const clearEpochAtGet = clearEpochRef.current;
       const scopeKey = localDraftScopeKey(deviceId, sessionKey);
-      const editAtGet = localDraftScopes.get(scopeKey)?.textEdit;
       try {
         const raw = await optionsRef.current.invoke(
           deviceId,
@@ -1712,9 +1713,10 @@ export function useSyncedComposerDraft(
         const parsed = parseComposerDraftGetResult(raw);
         if (!parsed) return;
         if (parsed.draft) {
-          const currentEdit = localDraftScopes.get(scopeKey)?.textEdit;
-          const crossedEdit = currentEdit && currentEdit !== editAtGet;
-          applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate', crossedEdit ? { textOrigin: null } : undefined);
+          const scope = localDraftScopes.get(scopeKey);
+          const queuedBehindWrite = scope?.textEdit && scope.submittedEdit && scope.textEdit !== scope.submittedEdit;
+          const unconfirmedSource = queuedBehindWrite || isLocalDraftEcho(optionsRef.current.localDeviceId, parsed.draft.sourceDeviceId);
+          applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate', unconfirmedSource ? { textOrigin: null } : undefined);
         } else {
           if (parsed.revision < revisionRef.current || localDraftScopes.get(scopeKey)?.textEdit) return;
           if (

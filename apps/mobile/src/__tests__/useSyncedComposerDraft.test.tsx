@@ -357,6 +357,7 @@ describe('useSyncedComposerDraft', () => {
     ['retained writer', 'accepted before same-text hydration'], ['unmounted editor', 'accepted before same-text hydration'],
     ['unmounted editor', 'accepted before same-text attachment snapshot'],
     ['retained writer', 'accepted before local attachment hydration'], ['unmounted editor', 'accepted before local attachment hydration'],
+    ['unmounted editor', 'accepted before post-edit local attachment hydration'],
     ['unmounted writer', 'accepted before tombstone hydration'],
     ['retained writer', 'tombstoned'], ['unmounted writer', 'tombstoned'],
     ['retained writer', 'conflict'], ['unmounted writer', 'conflict'],
@@ -374,7 +375,8 @@ describe('useSyncedComposerDraft', () => {
       const sameTextAttachment = receipt === 'accepted before same-text attachment snapshot';
       const attachmentSnapshot = receipt === 'accepted before attachment snapshot' || sameTextAttachment || emptyAttachmentText !== undefined;
       const tombstoneHydration = receipt === 'accepted before tombstone hydration';
-      const localAttachmentHydration = receipt === 'accepted before local attachment hydration';
+      const postEditHydration = receipt === 'accepted before post-edit local attachment hydration';
+      const localAttachmentHydration = postEditHydration || receipt === 'accepted before local attachment hydration';
       const sameTextHydration = receipt === 'accepted before same-text hydration';
       const hydrationSnapshot = receipt === 'accepted before crossed hydration' || localAttachmentHydration || sameTextHydration;
       const interveningPeer = reconnectRemoval || rejectedAdd || attachmentSnapshot || hydrationSnapshot || receipt === 'accepted before peer edit' || receipt === 'accepted before host-local edit';
@@ -442,7 +444,7 @@ describe('useSyncedComposerDraft', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }]);
       if (mode === 'unmounted writer') render(false);
-      if (hydrationSnapshot) {
+      if (hydrationSnapshot && !postEditHydration) {
         render(true, true, false);
         render(true);
         await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -456,6 +458,12 @@ describe('useSyncedComposerDraft', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       expect(writes).toHaveLength(1);
       if (mode === 'unmounted editor') render(true, false);
+      if (postEditHydration) {
+        render(true, false, false);
+        render(true, false);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(resolveWriterGet).toBeDefined();
+      }
 
       if (tombstoneHydration) {
         render(false, true, true, false);
@@ -4737,6 +4745,41 @@ describe('useSyncedComposerDraft', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     }
     expect(text).toBe('');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
+  });
+
+  it('applies a repeat-timestamp clear after an attachment receipt restores the draft', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'clear-after-confirmed-attachment';
+    const path = buildAttachmentOssRef({
+      ossKey: 'uploads/test.png', mimeType: 'image/png', originalName: 'test.png', size: 100, sha256: 'c'.repeat(64),
+    });
+    const attachment = { id: 'only', name: 'test.png', ext: '.png', mimeType: 'image/png', size: 100, category: 'image' as const, path, url: path, addedAt: 100_000 };
+    let attachments: RemoteSerializedAttachment[] = [];
+    const tombstone = { sessionKey, draft: null, clearedAt: 110_000 };
+    let clearRevision = 1;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { ...tombstone, revision: clearRevision };
+      const record = { sessionKey, text: '', attachments: [attachment], revision: 2, updatedAt: 100_000 };
+      return { applied: true, revision: 2, draft: record };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => attachments,
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: next => { attachments = next; },
+      onRemoteCleared: () => { attachments = []; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    attachments = [attachment];
+    await act(async () => { hook.current.syncUploadedAttachment(attachment); });
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
+      text: '', revision: 2, attachments: [expect.objectContaining({ id: attachment.id })],
+    });
+    clearRevision = 3;
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(attachments).toEqual([]);
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
   });
 
