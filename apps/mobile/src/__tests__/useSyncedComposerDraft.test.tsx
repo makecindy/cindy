@@ -686,6 +686,102 @@ describe('useSyncedComposerDraft', () => {
     expect(writes).toEqual(['stale offline edit']);
   });
 
+  it.each(['', '  '])('does not broadcast a clear for an unmounted empty no-op (%j)', async (emptyText) => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'unmounted-empty-noop';
+    const retainedClear = vi.fn();
+    const writes: string[] = [];
+    let writer!: UseSyncedComposerDraftResult;
+    function Composer({ retained }: { retained?: boolean }) {
+      const result = useSyncedComposerDraft({
+        deviceId, sessionKey, connected: true,
+        invoke: (async (_deviceId: string, channel: string, args: unknown[]) => {
+          if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, draft: null, revision: 2, clearedAt: 2000 };
+          writes.push((args[0] as { text: string }).text);
+          return { applied: false, draft: null, revision: 2, clearedAt: 2000 };
+        }) as RemoteInvoke,
+        getCurrentText: () => '', getCurrentAttachments: () => [],
+        onApplyRemoteText: () => {}, onApplyRemoteAttachments: () => {},
+        onRemoteCleared: retained ? retainedClear : () => {},
+      });
+      if (!retained) writer = result;
+      return null;
+    }
+    const render = (showWriter: boolean) => act(() => root.render(<>
+      {showWriter && <Composer key="writer" />}
+      <Composer key="retained" retained />
+    </>));
+    render(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    act(() => { writer.syncText('typed'); writer.syncText(emptyText); });
+    render(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect(writes).toEqual([emptyText]);
+    expect(retainedClear).not.toHaveBeenCalled();
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
+  });
+
+  it.each(['queued at unmount', 'text receipt first', 'clear receipt first'] as const)(
+    'preserves an unmounted edit until the final local clear settles (%s)', async (order) => {
+      const deviceId = 'mac-mini';
+      const sessionKey = 'unmount-behind-local-clear';
+      const clears: Array<(result: unknown) => void> = [];
+      const writes: Array<{ text: string; baseRevision?: number }> = [];
+      const draft = (revision: number) => ({ sessionKey, text: 'NEXT', revision, updatedAt: revision * 1000, attachments: [] });
+      let resolveText!: (result: unknown) => void;
+      let writer!: UseSyncedComposerDraftResult;
+      let retainedText = '';
+      function Composer({ retained }: { retained?: boolean }) {
+        const result = useSyncedComposerDraft({
+          deviceId, sessionKey, connected: true, localDeviceId: 'mobile',
+          invoke: (async (_deviceId: string, channel: string, args: unknown[]) => {
+            if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, draft: null, revision: 0 };
+            const { op, text, baseRevision } = args[0] as { op: string; text: string; baseRevision?: number };
+            if (op === 'clear') return new Promise<unknown>(resolve => { clears.push(resolve); });
+            writes.push({ text, baseRevision });
+            if (baseRevision === 1) return new Promise<unknown>(resolve => { resolveText = resolve; });
+            return { applied: true, revision: 4, draft: draft(4) };
+          }) as RemoteInvoke,
+          getCurrentText: () => retained ? retainedText : '', getCurrentAttachments: () => [],
+          onApplyRemoteText: text => { if (retained) retainedText = text; }, onApplyRemoteAttachments: () => {},
+          onRemoteCleared: () => { if (retained) retainedText = ''; },
+        });
+        if (!retained) writer = result;
+        return null;
+      }
+      const render = (showWriter: boolean) => act(() => root.render(<>
+        {showWriter && <Composer key="writer" />}
+        <Composer key="retained" retained />
+      </>));
+      render(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => { writer.clearSyncedDraft('sent'); writer.clearSyncedDraft('sent'); });
+      expect(clears).toHaveLength(2);
+      await act(async () => { clears[1]({ applied: true, revision: 1, draft: null, clearedAt: 1000 }); });
+      act(() => { writer.syncText('NEXT'); });
+      const queued = order === 'queued at unmount';
+      if (!queued) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      render(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      expect.soft(writes).toEqual(queued ? [] : [{ text: 'NEXT', baseRevision: 1 }]);
+      if (order === 'text receipt first') await act(async () => { resolveText({ applied: true, revision: 2, draft: draft(2) }); });
+      expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'NEXT', dirtyText: true });
+
+      await act(async () => { clears[0]({ applied: true, revision: 3, draft: null, clearedAt: 3000 }); });
+      if (order === 'clear receipt first') await act(async () => { resolveText({ applied: true, revision: 2, draft: draft(2) }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+      expect(writes).toEqual([
+        ...(queued ? [] : [{ text: 'NEXT', baseRevision: 1 }]),
+        { text: 'NEXT', baseRevision: 3 },
+      ]);
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'NEXT', revision: 4 });
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+    },
+  );
+
   it('retries a capped shared edit after the connection recovers', async () => {
     const deviceId = 'mac-mini';
     const sessionKey = 'retry-after-reconnect';

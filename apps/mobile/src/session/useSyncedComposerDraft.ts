@@ -142,6 +142,19 @@ function isLocalDraftEcho(localDeviceId: string | undefined, sourceDeviceId: str
   return Boolean(localDeviceId && sourceDeviceId === localDeviceId);
 }
 
+function isEmptyDraftTextNoop(receipt: ComposerDraftMutateResult, text: string): boolean {
+  return !receipt.applied && receipt.draft === null && text.trim().length === 0;
+}
+
+function isDraftTextReceiptBehindClear(receipt: ComposerDraftMutateResult, baseRevision: number, clearRevision: number): boolean {
+  return clearRevision > baseRevision && (receipt.revision < clearRevision ||
+    (!receipt.applied && receipt.draft === null && receipt.clearedAt !== undefined && receipt.revision === clearRevision));
+}
+
+function hasUnsettledLocalDraftClear(scope: LocalDraftScope): boolean {
+  return Boolean(scope.pending || scope.outstanding);
+}
+
 function localDraftScopeKey(deviceId: string, sessionKey: string): string {
   return JSON.stringify([deviceId, sessionKey]);
 }
@@ -439,10 +452,27 @@ export function useSyncedComposerDraft(
     const scope = localDraftScopes.get(key);
     if (!scope || scope.submittedEdit !== submitted) return false;
     delete scope.submittedEdit;
-    const tombstone = Boolean(res && !res.applied && res.draft === null && res.clearedAt !== undefined);
+    const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
+    const observedRevision = scope.latestRemote?.revision ?? 0;
+    const cachedClearRevision = current?.dirtyText && current.revision > observedRevision ? current.revision : 0;
+    const unsettledClear = hasUnsettledLocalDraftClear(scope);
+    if (res && scope.textEdit === submitted && (unsettledClear ||
+      isDraftTextReceiptBehindClear(res, baseRevision, cachedClearRevision))) {
+      scope.handoffEdit = submitted;
+      if (!unsettledClear) {
+        notifyLocalComposerScope({
+          type: 'text-write-finished', owner: authOwnerGeneration.getMobileAuthOwner(),
+          deviceId: targetDeviceId, sessionKey: targetSessionKey, revision: cachedClearRevision,
+          forceTextFlush: true,
+        });
+      }
+      return true;
+    }
+    if (res && scope.handoffEdit === submitted) delete scope.handoffEdit;
+    const tombstone = Boolean(res && !res.applied && res.draft === null && res.clearedAt !== undefined &&
+      !isEmptyDraftTextNoop(res, submitted.text));
     if (scope.textEdit !== submitted || !res || tombstone) {
       if (tombstone && res && scope.textEdit === submitted) {
-        const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
         const newerRemote = scope.latestRemote && scope.latestRemote.revision > res.revision
           ? scope.latestRemote
           : current && current.revision > res.revision && current.text.trim().length > 0
@@ -517,7 +547,6 @@ export function useSyncedComposerDraft(
       ? scope.latestRemote
       : undefined;
     delete scope.latestRemote;
-    const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
     const confirmed = res.draft?.text ?? (res.applied ? submitted.text : current?.text ?? submitted.text);
     writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
       ...(current ?? {
@@ -548,7 +577,7 @@ export function useSyncedComposerDraft(
     const scope = localDraftScopes.get(scopeKey);
     const pending = getPendingText(targetDeviceId, targetSessionKey);
     if (!scope || !pending) return;
-    if (scope.pending) {
+    if (hasUnsettledLocalDraftClear(scope)) {
       scope.handoffEdit = pending;
       return;
     }
@@ -945,11 +974,7 @@ export function useSyncedComposerDraft(
         ) {
           return;
         }
-        if (
-          localClearRevisionRef.current > baseRevision &&
-          (res.revision < localClearRevisionRef.current ||
-            (!res.applied && res.draft === null && res.clearedAt !== undefined && res.revision === localClearRevisionRef.current))
-        ) {
+        if (isDraftTextReceiptBehindClear(res, baseRevision, localClearRevisionRef.current)) {
           retryAfterLocalClear = true;
           return;
         }
@@ -959,7 +984,7 @@ export function useSyncedComposerDraft(
         if (rejected && localPending === submittedPending) {
           const pendingClear = getPendingClearFlight(targetDeviceId, targetSessionKey);
           const outstandingLocalClear = (localDraftScopes.get(scopeKey)?.outstanding ?? 0) > 0;
-          const emptyNoop = text.trim().length === 0;
+          const emptyNoop = isEmptyDraftTextNoop(res, text);
           if (!emptyNoop && (pendingClear || outstandingLocalClear ||
             res.revision <= Math.max(baseRevision, localClearRevisionRef.current))) {
             return;
@@ -1084,6 +1109,7 @@ export function useSyncedComposerDraft(
   resumePendingTextRef.current = (targetDeviceId, targetSessionKey, epoch, forceFlush = false) => {
     const scope = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey));
     if (scope?.handoffEdit && !scope.submittedEdit && scope.textEdit) {
+      if (hasUnsettledLocalDraftClear(scope)) return;
       pendingTextRef.current = scope.textEdit;
       delete scope.handoffEdit;
     }
