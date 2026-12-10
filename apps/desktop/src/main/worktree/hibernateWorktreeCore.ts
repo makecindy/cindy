@@ -49,6 +49,7 @@ import { parseManagedWorktreePath } from './restorePlanCore';
 import {
   expectedConeSparseCheckoutLines,
   foldGitPathCase,
+  createConeSparsePathMatcher, isPathCoveredByConeSparsePathMatcher,
   isPathCoveredByConeSparsePaths,
   readSparseCheckoutIgnoreCase,
   resolveWorktreeSparseProfile,
@@ -386,7 +387,8 @@ async function verifySparseCheckoutRulesFile(
   const expected = expectedConeSparseCheckoutLines(sparseProfile.sparsePaths, ignoreCase);
   const canonicalLines = ignoreCase ? lines.map(foldGitPathCase) : lines;
   const actual = new Set(canonicalLines);
-  if (actual.size !== canonicalLines.length) {
+  const expectedLines = [...expected];
+  if (actual.size !== canonicalLines.length || canonicalLines.some((line, index) => line !== expectedLines[index])) {
     return fail(
       "WORKTREE_UNSUPPORTED_STATE",
       "uncaptured-git-state",
@@ -863,10 +865,11 @@ async function verifyLosslessWorktreeCoverageInternal(
     ? await readChangedPathsAgainstBaselines(baseRepo, options.sparseBaselines, snapshotTree)
     : null;
   const skipWorktreePaths = sparseProfile && !isRestore ? await readSkipWorktreePaths(worktreePath) : null;
+  const sparseMatcher = sparseProfile ? createConeSparsePathMatcher(sparseProfile.sparsePaths, ignoreCase) : null;
   for (const relPath of treeEntries.keys()) {
     if (isRestore && options.allowMissing && !diskEntries.has(relPath)) continue;
     const present = diskEntries.has(relPath);
-    const outsideCone = sparseProfile && !isPathCoveredByConeSparsePaths(relPath, sparseProfile.sparsePaths, ignoreCase);
+    const outsideCone = sparseMatcher && !isPathCoveredByConeSparsePathMatcher(relPath, sparseMatcher);
     const omittedOnRestore = outsideCone && changedFromBaselines !== null && !changedFromBaselines.has(relPath);
     if (present && omittedOnRestore && (!isRestore || sparseProfile?.ignoreCase !== undefined)) {
       return fail(

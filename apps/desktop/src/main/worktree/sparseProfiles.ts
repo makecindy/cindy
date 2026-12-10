@@ -449,6 +449,27 @@ export async function readSparseCheckoutIgnoreCase(cwd: string, fromGitDir = fal
   }
 }
 
+export interface ConeSparsePathMatcher { selected: ReadonlySet<string>; selectedPrefixes: ReadonlySet<string>; ignoreCase: boolean; }
+export function createConeSparsePathMatcher(sparsePaths: readonly string[], ignoreCase: boolean): ConeSparsePathMatcher {
+  const selected = new Set<string>();
+  const selectedPrefixes = new Set<string>();
+  for (const dir of sparsePaths) {
+    const cleanDir = (ignoreCase ? foldGitPathCase(dir) : dir).replace(/^\/+|\/+$/g, '');
+    if (!cleanDir) continue;
+    selected.add(cleanDir);
+    for (let slash = cleanDir.indexOf('/'); slash >= 0; slash = cleanDir.indexOf('/', slash + 1)) selectedPrefixes.add(cleanDir.slice(0, slash));
+  }
+  return { selected, selectedPrefixes, ignoreCase };
+}
+export function isPathCoveredByConeSparsePathMatcher(relPath: string, matcher: ConeSparsePathMatcher): boolean {
+  const normalized = (matcher.ignoreCase ? foldGitPathCase(relPath) : relPath).replace(/^\/+/, '');
+  const lastSlash = normalized.lastIndexOf('/');
+  if (lastSlash < 0) return true;
+  const parent = normalized.slice(0, lastSlash);
+  return matcher.selected.has(normalized) || matcher.selectedPrefixes.has(normalized)
+    || matcher.selected.has(parent) || matcher.selectedPrefixes.has(parent);
+}
+
 export function isPathCoveredByConeSparsePaths(relPath: string, sparsePaths: readonly string[], ignoreCase: boolean): boolean {
   const normalized = (ignoreCase ? foldGitPathCase(relPath) : relPath).replace(/^\/+/, '');
   const lastSlash = normalized.lastIndexOf('/');
