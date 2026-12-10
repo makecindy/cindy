@@ -27,13 +27,13 @@ import { Companions, resolveCompanion } from './companions';
 import { HomeDevices } from './homeDevices';
 import { readHomeDisplay, homeTask, cachedHomeTitle } from './homeList';
 import { modelBrand, providerBrand } from './modelBrand';
-import { missingPickerChannel, modelControls, modelParameters, selectedModel } from './modelPicker';
+import { mergeRetainedCatalog, missingPickerChannel, modelControls, modelParameters, needsRetainedModel, orderProviderCatalog, retainedRoute, selectedModel } from './modelPicker';
 import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
@@ -952,7 +952,7 @@ export class Workspace {
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
-      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT)\]/.exec(response.error.message || '');
+      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT|MODEL_VISIBILITY_NOT_READY)\]/.exec(response.error.message || '');
       const code = response.error.code === 'IPC_ERROR' && inner ? inner[1] : response.error.code;
       const error = new Error('电脑请求失败（' + code + '）');
       error.code = code;
@@ -1816,9 +1816,7 @@ export class Workspace {
     if (!current()) return;
     let directory, legacyPicker = false;
     try {
-      directory = await this.invoke('maker:provider:list', providerPickerListArgs({
-        agent, providerId: selected.providerId || null, modelId: selected.model
-      }), version);
+      directory = await this.readProviderCatalog((ch, args) => this.invoke(ch, args, version), null, current);
     } catch (error) {
       if (!missingPickerChannel(error)) throw error;
       legacyPicker = true;
@@ -1977,14 +1975,35 @@ export class Workspace {
     });
   }
 
+  async readProviderList(read, args, isCurrent) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await read('maker:provider:list', args); }
+      catch (error) {
+        if (error?.code !== 'MODEL_VISIBILITY_NOT_READY' || attempt >= 2 || !isCurrent()) throw error;
+        await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt));
+        if (!isCurrent()) throw error;
+      }
+    }
+  }
+
+  async readProviderCatalog(read, retained, isCurrent) {
+    const raw = await this.readProviderList(read, providerPickerListArgs(), isCurrent);
+    if (!Array.isArray(raw?.providers)) return raw;
+    const base = orderProviderCatalog(raw);
+    if (!retained || !isCurrent() || !needsRetainedModel(base, retained, actualSourceIdForModel, nativeDefaultSourceId)) return base;
+    const extra = await this.readProviderList(read, providerPickerListArgs(retained), isCurrent);
+    return Array.isArray(extra?.providers) ? mergeRetainedCatalog(base, extra, retained) : base;
+  }
+
   async readOptions(kind, v, agent, forWorker = false, read = (ch,args) => this.invoke(ch,args,v)) {
     let options;
     if (kind === 'model') {
       let directory;
       try {
-        if (!this.newDraft || !this.state.legacyPicker) directory = await read('maker:provider:list', providerPickerListArgs({
-          agent, providerId: this.state.provider || null, modelId: this.state.model
-        }));
+        if (!this.newDraft || !this.state.legacyPicker) {
+          const retained = !this.newDraft && !forWorker ? retainedRoute(agent, this.state.provider, this.state.model) : null;
+          directory = await this.readProviderCatalog(read, retained, () => this.version === v);
+        }
       } catch (e) {
         if (!missingPickerChannel(e)) throw e;
         directory = null;
@@ -2188,7 +2207,7 @@ export class Workspace {
     if (this.state.legacyPicker) return isHostDefault;
     let catalog;
     try {
-      catalog = await this.invoke('maker:provider:list', providerPickerListArgs({ agent, providerId, modelId }), version);
+      catalog = await this.readProviderCatalog((ch, args) => this.invoke(ch, args, version), null, () => this.version === version);
     } catch (error) {
       if (missingPickerChannel(error)) return isHostDefault;
       throw error;

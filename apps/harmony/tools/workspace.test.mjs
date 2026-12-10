@@ -4972,3 +4972,112 @@ test('home connection notice and avatar delay align with Mobile across offline, 
   assert.deepEqual(app.state.manualUnsyncedHosts, ['mac-manual']);
   assert.deepEqual(recoveryRequested, ['mac-transient']);
 });
+
+test('provider-picker-v1 fetches available catalog without retainedModel and loads suspended retained models on demand', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('provider-picker-v1-parity', async () => assert.fail());
+  const availableProviders = [
+    { id: 'cindy-ai', name: 'Cindy AI', connected: true, agents: ['codex'], routing: { codex: {} },
+      models: { codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['medium', 'high'], defaultEffort: 'medium' }] } },
+    { id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], routing: { codex: {} },
+      models: { codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['medium'], defaultEffort: 'medium' }] } },
+  ];
+  const suspendedProvider = {
+    id: 'legacy-corp', name: 'Legacy Corp', connected: true, suspended: true, agents: ['codex'], routing: { codex: {} },
+    models: { codex: [
+      { id: 'legacy-m1', name: 'Legacy M1', efforts: ['low'], defaultEffort: 'low' },
+      { id: 'legacy-m2', name: 'Legacy M2', efforts: ['low'], defaultEffort: 'low' },
+    ] },
+  };
+  const providerListCalls = [];
+  let session;
+  let visibilityRetries = 1;
+  app.show({ task: '', device: 'test-host', linked: true });
+  app.invoke = async (channel, args, version) => {
+    app.guard(version);
+    switch (channel) {
+      case 'maker:get-new-maker-defaults':
+        return { selectedAgentKind: 'codex', model: '', providerId: '', permissionMode: 'ask' };
+      case 'maker:list-available-agents':
+        return ['codex'];
+      case 'maker:provider:list': {
+        providerListCalls.push(args);
+        if (visibilityRetries > 0) {
+          visibilityRetries--;
+          throw Object.assign(new Error('Model preferences are still synchronizing.'), { code: 'MODEL_VISIBILITY_NOT_READY' });
+        }
+        const meta = args[0] || {};
+        if (meta.retainedModel !== undefined) {
+          const { agent, providerId, modelId } = meta.retainedModel || {};
+          if (!['claude-code', 'codex', 'pi'].includes(agent) || typeof modelId !== 'string' || !modelId ||
+              (providerId !== null && (typeof providerId !== 'string' || !providerId))) {
+            throw Object.assign(new Error('[INVALID_PARAMS] Invalid retained model'), { code: 'IPC_ERROR' });
+          }
+          const matched = providerId === null || providerId === suspendedProvider.id ? [suspendedProvider] : [];
+          return {
+            providers: matched,
+            providerOrder: ['openai', 'cindy-ai', 'legacy-corp'],
+            modelVisibilityOverrides: { [`${agent}:${suspendedProvider.id}:${modelId}`]: true },
+          };
+        }
+        return {
+          providers: availableProviders,
+          deferredProviderIds: [suspendedProvider.id],
+          providerOrder: ['openai', 'cindy-ai', 'legacy-corp'],
+          modelVisibilityOverrides: {},
+        };
+      }
+      case 'local-db:sessions:get-many':
+        return [];
+      case 'local-db:sessions:get':
+        return { ...session };
+      case 'maker:create-session':
+        session = { ...args[0] };
+        return { sessionId: session.id };
+      case 'maker:set-model':
+        Object.assign(session, { model: args[1], providerId: args[2] });
+        return {};
+      default:
+        assert.fail(channel);
+    }
+  };
+  app.openTask = async () => {
+    app.resetTask();
+    app.ready = true;
+    app.show({ task: session.id, agent: 'codex', model: session.model, provider: session.providerId,
+      effort: session.effort || '', fastMode: !!session.fastMode, running: false });
+  };
+
+  app.beginNew();
+  const newOptions = await app.preferences('model');
+  assert.deepEqual(newOptions.map(o => [o.provider, o.model]), [['openai', 'gpt-5.4'], ['cindy-ai', 'gpt-5.4']]);
+  assert.equal(providerListCalls.every(a => a[0]?.retainedModel === undefined), true);
+
+  await app.applyPreference('model', newOptions[1].id);
+  await app.create('', '', '', '', true);
+  assert.deepEqual([session.providerId, session.model], ['cindy-ai', 'gpt-5.4']);
+
+  providerListCalls.length = 0;
+  const activeOptions = await app.preferences('model');
+  assert.deepEqual(activeOptions.map(o => [o.provider, o.model]), [['openai', 'gpt-5.4'], ['cindy-ai', 'gpt-5.4']]);
+  assert.equal(providerListCalls.length, 1);
+  assert.equal(providerListCalls[0][0]?.retainedModel, undefined);
+
+  await app.applyPreference('model', activeOptions[0].id);
+  assert.deepEqual([app.state.provider, app.state.model], ['openai', 'gpt-5.4']);
+
+  session = { id: 'suspended-task', agentKind: 'codex', providerId: 'legacy-corp', model: 'legacy-m1' };
+  await app.openTask();
+  providerListCalls.length = 0;
+  const suspendedOptions = await app.preferences('model');
+  assert.deepEqual(
+    suspendedOptions.map(o => [o.provider, o.model]),
+    [['openai', 'gpt-5.4'], ['cindy-ai', 'gpt-5.4'], ['legacy-corp', 'legacy-m1']],
+  );
+  assert.equal(providerListCalls.length, 2);
+  assert.equal(providerListCalls[0][0]?.retainedModel, undefined);
+  assert.deepEqual(providerListCalls[1][0]?.retainedModel, { agent: 'codex', providerId: 'legacy-corp', modelId: 'legacy-m1' });
+
+  await app.applyPreference('model', suspendedOptions[0].id);
+  assert.deepEqual([app.state.provider, app.state.model], ['openai', 'gpt-5.4']);
+});

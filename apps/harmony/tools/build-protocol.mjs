@@ -205,6 +205,7 @@ const bundle = await build({
       export { readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from './packages/maker-shared/src/remoteTextStream.ts';
       export { isTurnContinuationBoundaryEvent } from './packages/maker-shared/src/turnContinuation.ts';
       export { providerMonogram, buildMobileModelSections, flattenProviderSections } from './apps/mobile/src/session/providerModelSections.ts';
+      export { actualSourceIdForModel, nativeDefaultSourceId } from './packages/model-providers/src/registry.ts';
       export { resolveModelIconKind } from './packages/model-providers/src/sections.ts';
       export { resolveProviderLogoKind, isProviderLogoKind, PROVIDER_LOGO_PATHS, MODEL_SPECTRUM_COLORS,
         CINDY_MARK_TRANSFORM, CINDY_MARK_PATH, CINDY_MARK_EARRING_PATH, CINDY_MARK_EARRING_COLOR } from './packages/model-providers/src/providerBranding.ts';
