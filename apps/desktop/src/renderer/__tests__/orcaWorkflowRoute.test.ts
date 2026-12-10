@@ -249,7 +249,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('starts manual collaboration through the detailed worker form', () => {
-    expect(sessionViewSource).toContain('<CreateWorkerPopover');
+    expect(sessionViewSource).toContain('<OrcaTeamEnableDialog');
     expect(sessionViewSource).toContain('onOpenDetails');
     expect(sessionViewSource).toContain('label: createWorkerLabel(form.role, [])');
     expect(chatInputSource).toContain('if (collaboration) {');
@@ -441,13 +441,13 @@ describe('OrcaWorkflowRoute source invariants', () => {
   it('reveals or closes the collaboration tab only on mounted non-compact state edges', () => {
     const edgeEffect = sessionViewSource.slice(
       sessionViewSource.indexOf('const prevCollabEnabledRef'),
-      sessionViewSource.indexOf('// F-COLLAB: 关闭协同复用'),
+      sessionViewSource.indexOf('const { requestStop: requestStopCollab }'),
     );
     const knownGuard = edgeEffect.indexOf(
       'const knownCollabEnabled = session?.id === collabSessionId ? collabEnabled : null;',
     );
     const edgeCall = edgeEffect.indexOf('nextCollabEnabledEdge(');
-    const mountGuard = edgeEffect.indexOf('if (!edge) return;');
+    const mountGuard = edgeEffect.indexOf('if (!edge || !collabSessionId) return;');
     const compactGuard = edgeEffect.indexOf('if (isCompactRail) return;');
     const revealEdge = edgeEffect.indexOf("if (edge === 'enabled') {");
     const revealCall = edgeEffect.indexOf('revealOrcaWorkersTab(collabSessionId)');
