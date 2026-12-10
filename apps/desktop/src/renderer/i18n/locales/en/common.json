@@ -26890,6 +26890,8 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Reading remaining quota…",
+    "usageTimedOut": "Quota read timed out",
     "refreshUsage": "Refresh remaining quota",
     "managementUnavailable": "Subscription accounts can’t be managed in this window.",
     "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",

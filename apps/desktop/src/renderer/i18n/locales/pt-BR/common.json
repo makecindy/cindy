@@ -27211,6 +27211,8 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Consultando a cota restante…",
+    "usageTimedOut": "O tempo para consultar a cota se esgotou",
     "refreshUsage": "Atualizar cota restante",
     "managementUnavailable": "Não é possível gerenciar contas de assinatura nesta janela.",
     "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",

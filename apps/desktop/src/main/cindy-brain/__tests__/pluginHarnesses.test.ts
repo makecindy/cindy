@@ -8,6 +8,7 @@ import {
   configurePluginHarnessRegistry,
   createPluginHarnessRegistry,
   PLUGIN_HARNESS_REFRESH_COOLDOWN_MS,
+  PLUGIN_USAGE_TIMEOUT,
   PLUGIN_USAGE_WORKER_FAILURE,
   requestPluginHarnessRefresh,
   resetPluginHarnessRefreshForTests,
@@ -79,7 +80,7 @@ describe('plugin harness registry', () => {
     publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
     expect(await registry.readUsage('dsh-plugin:other')).toBeNull();
     expect(await registry.readUsage(key)).toEqual({ updatedAt: 1234, balances: [row] });
-    expect(read).toHaveBeenCalledExactlyOnceWith('dsh-plugin', 'dsh');
+    expect(read).toHaveBeenCalledExactlyOnceWith('dsh-plugin', 'dsh', undefined, expect.objectContaining({ retryTimedOutUsage: false }));
     deps.readUsage = async () => ({ updatedAt: 1234, windows: [{ label: 'Week', remainingPercent: -1 }] });
     expect(await registry.readUsage(key)).toBeNull();
     deps.readUsage = async () => {
@@ -104,6 +105,47 @@ describe('plugin harness registry', () => {
       return PLUGIN_USAGE_WORKER_FAILURE;
     };
     expect(await registry.readUsage(key, undefined, remote)).toBeNull();
+  });
+
+  it('shares the first quota reading with a settings reader that joins another probe', async () => {
+    const { registry, deps, publish } = setup([ghost()]);
+    publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
+    const key = 'dsh-plugin:dsh';
+    const initial = { updatedAt: 1234, windows: [{ label: 'Weekly', remainingPercent: 75 }] };
+    const result = Promise.withResolvers<typeof initial>();
+    let sendPreview!: (raw: unknown) => void;
+    deps.readUsage = async (_id, _harness, _dir, feedback) => {
+      sendPreview = feedback!.onPreview;
+      return result.promise;
+    };
+    const background = registry.readUsage(key);
+    const onPreview = vi.fn();
+    const settings = registry.readUsage(key, undefined, { force: true, onPreview });
+    sendPreview(initial);
+    await Promise.resolve();
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith(initial);
+    result.resolve(initial);
+    await Promise.all([background, settings]);
+  });
+
+  it('keeps the last reading and allows a manual retry immediately after a timeout', async () => {
+    const { registry, deps, publish } = setup([ghost()]);
+    publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
+    const key = 'dsh-plugin:dsh';
+    const previous = { updatedAt: 1000, windows: [{ label: 'Weekly', remainingPercent: 80 }] };
+    let now = Date.now();
+    deps.now = () => now;
+    const next = { ...previous, updatedAt: 2000 };
+    const read = vi.fn().mockResolvedValueOnce(previous).mockResolvedValueOnce(PLUGIN_USAGE_TIMEOUT).mockResolvedValueOnce(next);
+    deps.readUsage = read;
+    expect(await registry.readUsage(key)).toEqual(previous);
+    now += 60_000;
+    const onTimeout = vi.fn();
+    expect(await registry.readUsage(key, undefined, { force: true, onTimeout })).toEqual(previous);
+    expect(onTimeout).toHaveBeenCalledOnce();
+    expect(await registry.readUsage(key, undefined, { force: true, onTimeout })).toEqual(next);
+    expect(read.mock.lastCall?.[3]).toMatchObject({ retryTimedOutUsage: true });
+    expect(onTimeout).toHaveBeenCalledOnce();
   });
 
   it('caches and adaptively throttles plugin usage across idle, active, reset, force, and login transitions', async () => {

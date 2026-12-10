@@ -26892,6 +26892,8 @@
     "refresh": "Kontingent aktualisieren"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Verbleibendes Kontingent wird abgerufen…",
+    "usageTimedOut": "Zeitüberschreitung beim Abrufen des Kontingents",
     "refreshUsage": "Verbleibendes Kontingent aktualisieren",
     "managementUnavailable": "Abonnementkonten können in diesem Fenster nicht verwaltet werden.",
     "pluginLoginTimeout": "Die Anmeldung hat zu lange gedauert. Melde dich erneut an.",

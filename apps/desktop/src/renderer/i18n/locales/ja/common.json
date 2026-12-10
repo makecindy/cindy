@@ -26737,6 +26737,8 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "readingUsage": "残りの割り当てを取得中…",
+    "usageTimedOut": "残りの割り当ての取得がタイムアウトしました",
     "refreshUsage": "残りの利用枠を更新",
     "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
