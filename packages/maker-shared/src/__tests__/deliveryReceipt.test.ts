@@ -388,6 +388,24 @@ describe('buildDeliveryReceipt', () => {
     expect(decoded.verification.items).toEqual([
       { command: 'print-json', outcome: '', failed: false },
     ]);
+    const printedDiagnostics = buildDeliveryReceipt({
+      title: 'Report',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 't4',
+          content: { toolName: 'exec', toolUseId: 't4', input: { command: 'print-json' } },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 't4',
+          content: { diagnostics: { isError: true } },
+        },
+      ],
+    });
+    expect(printedDiagnostics.verification.items).toEqual([
+      { command: 'print-json', outcome: '', failed: false },
+    ]);
     expect(receiptMessagesMayBeTruncated(100)).toBe(true);
     expect(receiptMessagesMayBeTruncated(99)).toBe(false);
     const unreadHistory = buildDeliveryReceipt({

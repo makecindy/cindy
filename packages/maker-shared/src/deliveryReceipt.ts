@@ -329,10 +329,7 @@ function commandOutcomeOf(content: unknown): string | undefined {
       text: content,
     });
   }
-  const record = asRecord(content);
-  const diagnostics = asRecord(record?.diagnostics);
-  if (!diagnostics) return undefined;
-  return judgeCommandOutcome({ isError: diagnostics.isError });
+  return undefined;
 }
 
 function commandField(raw: unknown): string {
