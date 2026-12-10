@@ -205,6 +205,73 @@ describe('model source second line', () => {
     }
   });
 
+  it('pauses official balance reads while the picker window is hidden and resumes once shown', async () => {
+    const connection: ProviderView = {
+      ...provider('deepseek'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' } },
+    };
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    let setNativeHidden: ((hidden: boolean) => void) | undefined;
+    let providerChanged: (() => void) | undefined;
+    const unsubscribe = vi.fn();
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+        balances: [{ currency: 'USD', totalBalance: '7.00', grantedBalance: '0', toppedUpBalance: '7.00' }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
+        setNativeHidden = callback;
+        return unsubscribe;
+      },
+      maker: {
+        fetchProviderAccountUsage,
+        onProvidersChanged: (callback: () => void) => {
+          providerChanged = callback;
+          return () => { providerChanged = undefined; };
+        },
+      },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[connection]} scope={local}>
+          <ModelSourceDetails providerId={connection.id} label="DeepSeek" modelId="deepseek" agent="pi" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      await act(async () => {
+        visibility.mockReturnValue('visible');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'deepseek', agent: 'pi', forceRefresh: false,
+      });
+      await act(async () => { setNativeHidden?.(true); });
+      expect(document.visibilityState).toBe('visible');
+      await act(async () => { providerChanged?.(); await vi.advanceTimersByTimeAsync(120_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toBe('DeepSeek');
+      await act(async () => { setNativeHidden?.(false); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      expect(view.container.textContent).toBe('DeepSeek · Balance $7.00');
+      await act(async () => {
+        visibility.mockReturnValue('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => { setNativeHidden?.(false); await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(providerChanged).toBeUndefined();
+    } finally {
+      cleanup();
+      visibility.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([true, false])('never shows another runtime’s Step Plan quota on the DeepSeek source (balance ready: %s)', async ready => {
     const mixed: ProviderView = {
       ...provider('mixed-deepseek-step'), auth: { method: 'apiKey' }, access: { kind: 'api' },

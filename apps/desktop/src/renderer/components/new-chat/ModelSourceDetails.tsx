@@ -3,6 +3,7 @@ import { buildCopilotUsageCard, buildDeepSeekUsageCard, formatDeepSeekBalanceAmo
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS, type DeepSeekAccountUsageSnapshot } from '../../../shared/providerAccountUsage';
@@ -66,9 +67,9 @@ function isLocalDeepSeekProvider(provider: ProviderView, agent?: AgentKind) {
       : PROVIDER_ACCOUNT_USAGE_AGENTS.some(runtime => !provider.routing[runtime]?.disabled && hasDeepSeekOfficialRouteView(provider, runtime)));
 }
 
-function useDeepSeekRuntimeBalance(provider: ProviderView, agent: AgentKind) {
+function useDeepSeekRuntimeBalance(provider: ProviderView, agent: AgentKind, active: boolean) {
   const enabled = isLocalDeepSeekProvider(provider, agent);
-  const { result } = useProviderAccountUsage(enabled ? provider : undefined, agent);
+  const { result } = useProviderAccountUsage(enabled ? provider : undefined, agent, null, { active });
   if (!enabled) return undefined;
   return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'deepseek-balance' ? result.snapshot : null;
 }
@@ -79,9 +80,10 @@ function DeepSeekBalanceProvider({ provider, usageKey, children }: {
   children: ReactNode;
 }) {
   const parent = useContext(DeepSeekBalanceContext);
-  const claude = useDeepSeekRuntimeBalance(provider, 'claude-code');
-  const codex = useDeepSeekRuntimeBalance(provider, 'codex');
-  const pi = useDeepSeekRuntimeBalance(provider, 'pi');
+  const shown = useWindowShown();
+  const claude = useDeepSeekRuntimeBalance(provider, 'claude-code', shown);
+  const codex = useDeepSeekRuntimeBalance(provider, 'codex', shown);
+  const pi = useDeepSeekRuntimeBalance(provider, 'pi', shown);
   const value = useMemo(() => {
     const next = new Map(parent);
     const byRuntime = new Map<AgentKind, DeepSeekAccountUsageSnapshot | null>();
