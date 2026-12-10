@@ -20594,7 +20594,15 @@
       "deepLink": {
         "copied": "連結已錄",
         "copyFailed": "錄之未成，請親手錄之",
-        "projectNotFound": "尋所對之案不得，或已封存，或不在此機"
+        "projectNotFound": "尋所對之案不得，或已封存，或不在此機",
+        "pluginNotFound": "未裝法器「{{plugin}}」，請先往法器頁裝之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有數具，請往法器頁擇其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，請先往法器頁察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未設妥，請先往法器頁設之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事輸入框尚有未發之辭，欲以外部連結之問易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新訊待答",
       "railNav": {
