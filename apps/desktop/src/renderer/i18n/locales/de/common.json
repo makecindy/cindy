@@ -17557,6 +17557,7 @@
         "openSettings": "Einstellungen öffnen"
       },
       "permissionSwitchFailed": "Berechtigungsmodus konnte nicht geändert werden; die bisherige Einstellung wurde beibehalten",
+      "permissionSwitched": "Berechtigungsmodus auf {{mode}} umgestellt",
       "retryPluginWriteAccess": "Schreibberechtigung für Plugin erneut bestätigen",
       "fullAccessConfirmation": {
         "title": "Vollzugriff aktivieren?",

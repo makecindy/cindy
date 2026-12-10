@@ -13,6 +13,7 @@ export interface NetworkRecoverySnapshot {
   item: AgentInputQueuedMessage;
   error: string;
   errorReason?: string;
+  sleepHeld?: boolean;
   batch?: { source: string; followers: AgentInputQueuedMessage[] };
 }
 
@@ -106,6 +107,7 @@ export function createNetworkRecoveryStore(options: {
               v.agentDeviceId !== null &&
               typeof v.agentDeviceId !== 'string') ||
             !isRestorableQueuedMessage(v.item) ||
+            (v.sleepHeld !== undefined && typeof v.sleepHeld !== 'boolean') ||
             v.item.sharedTaskAuthor
           ) {
             continue;

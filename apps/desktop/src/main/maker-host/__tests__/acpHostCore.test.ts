@@ -528,4 +528,33 @@ describe('plugin engine turn tracking', () => {
     expect(getPluginEngineResumeSupport('acp-plugin:_root__engine-plugin:agy')).toBe(false);
     resetPluginHarnessModelCacheForTests();
   });
+
+  it('skips standalone account activity tracking for host-routed hybrid plugin harness sessions', async () => {
+    const onActivity = vi.fn();
+    const agent = buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      onActivity,
+    });
+
+    const hostRouted = await agent.startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy@google-gemini-api',
+    });
+    await hostRouted.send({ type: 'user', content: 'hi' });
+    await hostRouted.close();
+    expect(onActivity).not.toHaveBeenCalled();
+
+    const standalone = await agent.startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    await standalone.send({ type: 'user', content: 'hi' });
+    await standalone.close();
+    expect(onActivity).toHaveBeenCalledWith('_root__cindy-antigravity-acp:agy', undefined);
+  });
 });

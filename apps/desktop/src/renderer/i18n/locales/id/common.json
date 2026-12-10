@@ -17539,6 +17539,7 @@
         "openSettings": "Buka Pengaturan"
       },
       "permissionSwitchFailed": "Perubahan mode izin gagal; pengaturan sebelumnya dipertahankan",
+      "permissionSwitched": "Mode izin dialihkan ke {{mode}}",
       "retryPluginWriteAccess": "Konfirmasi ulang izin tulis Plugin",
       "fullAccessConfirmation": {
         "title": "Aktifkan Akses penuh?",
