@@ -164,7 +164,7 @@ async function qualify() {
         rows=ownerRows(path.join(profile,'cindy-'+owner+'.db'),marker,marker+'-other');
         const res=await fetch(ep.baseUrl+'/api/sessions/create',{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
           headers:{authorization:'Bearer '+fs.readFileSync(path.join(profile,'host-api-token'),'utf8').trim(),'x-cindy-host-instance':i.instanceId,'content-type':'application/json'},
-          body:JSON.stringify({id:marker,title:'Fixture',agentKind:'codex',provisional:true})});
+          body:JSON.stringify({id:marker,title:'Fixture',agentKind:'codex',workspaceKind:'dialogue',provisional:true})});
         assert(res.ok);rows(1,0);
         const rival=spawnSync(path.join(bundle,'cindy-host'),['serve'],{encoding:'utf8',timeout:15_000});
         assert(!rival.error && rival.status!==0 && rival.stderr.includes('held-by-other-process'));
