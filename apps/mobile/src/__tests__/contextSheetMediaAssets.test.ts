@@ -14,6 +14,16 @@ const fileSystem = vi.hoisted(() => ({
   getInfoAsync: vi.fn(),
   deleteAsync: vi.fn(),
 }));
+const asyncStorage = vi.hoisted(() => ({
+  getItem: vi.fn<() => Promise<string | null>>(async () => null),
+}));
+
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: () => asyncStorage.getItem(),
+    setItem: vi.fn(async () => undefined),
+  },
+}));
 
 vi.mock('react-native', () => ({
   Linking: { openSettings: vi.fn() },
@@ -44,6 +54,7 @@ import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
   MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE,
 } from '@/session/mobileImagePreprocess';
+import { resetSendOriginalImagesPreferenceForTests } from '@/session/originalImagePreference';
 import {
   prefetchContextSheetMediaAssets,
   resolveContextSheetMediaAssetForUpload,
@@ -72,6 +83,8 @@ beforeEach(() => {
   fileSystem.getInfoAsync.mockResolvedValue({ exists: true, size: 1_000_000 });
   fileSystem.deleteAsync.mockReset();
   fileSystem.deleteAsync.mockResolvedValue(undefined);
+  resetSendOriginalImagesPreferenceForTests();
+  asyncStorage.getItem.mockReset().mockResolvedValue(null);
 });
 
 describe('prefetchContextSheetMediaAssets', () => {
@@ -274,6 +287,40 @@ describe('contextSheetMediaUploadCandidates', () => {
       mimeType: 'image/png',
       width: 1179,
       height: 2556,
+      skipPreprocess: true,
+    });
+  });
+
+  it('偏好尚未从存储加载完成时选最近照片,resolve 等待加载完成并遵循已保存的原图设置', async () => {
+    let resolvePref!: (value: string | null) => void;
+    asyncStorage.getItem.mockReturnValueOnce(new Promise((resolve) => { resolvePref = resolve; }));
+    mediaLibrary.getAssetInfoAsync
+      .mockResolvedValueOnce({ localUri: 'file:///photos/IMG_COLD.HEIC', width: 4032, height: 3024 })
+      .mockResolvedValueOnce({ localUri: 'file:///photos/ShotCold.png', width: 1179, height: 2556 });
+    const mock = mockManipulatorResult('file:///cache/heic-cold.jpg', { width: 4032, height: 3024 });
+
+    const [heicCandidate, pngCandidate] = contextSheetMediaUploadCandidates([
+      asset({ id: 'heic-cold', filename: 'IMG_COLD.HEIC', uri: 'ph://heic-cold', width: 4032, height: 3024 }),
+      asset({ id: 'png-cold', filename: 'ShotCold.png', uri: 'ph://png-cold', width: 1179, height: 2556 }),
+    ]);
+
+    const heicPromise = heicCandidate.resolve!();
+    const pngPromise = pngCandidate.resolve!();
+    expect(mediaLibrary.getAssetInfoAsync).not.toHaveBeenCalled();
+
+    resolvePref('1');
+    await expect(heicPromise).resolves.toMatchObject({
+      uri: 'file:///cache/heic-cold.jpg',
+      name: 'IMG_COLD.jpg',
+      skipPreprocess: true,
+      alreadySnapshotted: true,
+    });
+    expect(mock.resize).not.toHaveBeenCalled();
+    expect(mock.saveAsync).toHaveBeenCalledWith({ compress: 0.95, format: 'jpeg' });
+
+    await expect(pngPromise).resolves.toMatchObject({
+      uri: 'file:///photos/ShotCold.png',
+      name: 'ShotCold.png',
       skipPreprocess: true,
     });
   });

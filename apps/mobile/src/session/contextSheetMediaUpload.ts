@@ -1,7 +1,11 @@
 import { buildMobileImageAttachmentCandidate } from './mobileImageAttachment';
 import { MOBILE_IMAGE_PREPROCESS_MAX_BYTES } from './mobileImagePreprocess';
 import type { MobileLocalAttachmentUploadCandidate } from './mobileLocalAttachmentUpload';
-import { getSendOriginalImagesPreference } from './originalImagePreference';
+import {
+  getSendOriginalImagesPreference,
+  isSendOriginalImagesPreferenceReady,
+  loadSendOriginalImagesPreference,
+} from './originalImagePreference';
 import { resolveContextSheetMediaAssetForUpload, type ContextSheetMediaAsset } from './useContextSheetMediaAssets';
 
 let batchSequence = 0;
@@ -31,7 +35,11 @@ export function contextSheetMediaUploadCandidates(
 ): MobileLocalAttachmentUploadCandidate[] {
   batchSequence += 1;
   const batchId = `recent-photos-${batchSequence}`;
-  const original = options?.original ?? getSendOriginalImagesPreference();
+  const initialOriginal = options?.original !== undefined
+    ? options.original
+    : isSendOriginalImagesPreferenceReady()
+      ? getSendOriginalImagesPreference()
+      : undefined;
   return assets.map((asset, index) => {
     const ownedConvertedUris = new Set<string>();
     return {
@@ -48,6 +56,7 @@ export function contextSheetMediaUploadCandidates(
         await deleteLocalFileUris(owned);
       },
       resolve: async () => {
+        const original = initialOriginal ?? await loadSendOriginalImagesPreference();
         const resolved = await resolveContextSheetMediaAssetForUpload(asset, { original });
         const generatedDuringAssetResolve = resolved.optimized === true && resolved.uri !== asset.uri;
         if (generatedDuringAssetResolve) {
