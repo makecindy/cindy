@@ -204,6 +204,25 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   assert.equal(protectedPluginsSource.kept.find(e => path.basename(e.directory) === 'p0')?.reason, 'plugins source');
   assert.equal(fs.existsSync(cleanExtra.pluginsDir), true);
 
+  const deepNestedRepo = path.join(cleanExtra.dir, 'notes', 'nested-repo');
+  fs.mkdirSync(deepNestedRepo, { recursive: true });
+  initRepo(deepNestedRepo);
+  fs.writeFileSync(path.join(deepNestedRepo, 'README.md'), 'unsaved nested edit\n');
+  const nestedBlocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(nestedBlocked.removed.length, 0);
+  assert.equal(nestedBlocked.skipped.find(s => path.basename(s.directory) === 'p0')?.reason.includes('notes/nested-repo'), true);
+  assert.equal(fs.existsSync(deepNestedRepo), true);
+  fs.rmSync(path.join(cleanExtra.dir, 'notes'), { recursive: true, force: true });
+
+  const insideAppRepo = path.join(cleanExtra.appDir, 'scratch', 'inner-repo');
+  fs.mkdirSync(insideAppRepo, { recursive: true });
+  initRepo(insideAppRepo);
+  const insideAppBlocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(insideAppBlocked.removed.length, 0);
+  assert.equal(insideAppBlocked.skipped.find(s => path.basename(s.directory) === 'p0')?.reason.includes('app/scratch'), true);
+  assert.equal(fs.existsSync(insideAppRepo), true);
+  fs.rmSync(path.join(cleanExtra.appDir, 'scratch'), { recursive: true, force: true });
+
   fs.symlinkSync(path.join(f.dir, 'does-not-exist.zsh'), path.join(state, 'broken.command'));
   const blocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
   assert.equal(blocked.removed.length, 0);
