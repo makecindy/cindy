@@ -20,14 +20,14 @@ import * as providerMemory from '@/state/providerModelMemory';
 import * as draftMemory from '@/state/newMakerDraft';
 import { getEffortChangeCoordinator } from '../effortChangeQueue';
 import {
-  clearDraft, getDraft as getComposerDraft, plainTextToTiptapDoc, resetComposerDraftSyncForTest,
-  saveDraft as saveComposerDraft, setComposerDraftOwner,
+  clearDraft, clearDraftAndNotify, getDraft as getComposerDraft, plainTextToTiptapDoc,
+  resetComposerDraftSyncForTest, saveDraft as saveComposerDraft, setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
 import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
-import { toast } from '@/lib/toast';
+import { getToastSnapshot, toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   COMPOSER_FOLLOW_UP_STORAGE_KEY,
@@ -46,7 +46,7 @@ import {
 
 type ModelSelectorProps = ComponentProps<typeof import('../ModelSelector').ModelSelector>;
 
-const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, voiceDraftText: '', stop: vi.fn().mockResolvedValue(undefined),
+const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown>) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, voiceDraftText: '', stop: vi.fn().mockResolvedValue(undefined),
   cancel: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
@@ -127,14 +127,24 @@ vi.mock('../PermissionSelector', () => ({
   PermissionSelector: ({
     disabled,
     shortcut,
+    highlightSignal,
     onPermissionModeChange,
   }: {
     disabled?: boolean;
     shortcut?: string;
+    highlightSignal?: number;
     onPermissionModeChange?: typeof h.selectPermissionMode;
   }) => {
     h.selectPermissionMode = onPermissionModeChange;
-    return <button type="button" data-testid="permission-selector" disabled={disabled} data-shortcut={shortcut ?? ''} />;
+    return (
+      <button
+        type="button"
+        data-testid="permission-selector"
+        disabled={disabled}
+        data-shortcut={shortcut ?? ''}
+        data-highlight-signal={String(highlightSignal ?? 0)}
+      />
+    );
   },
 }));
 vi.mock('../NewGoalDialog', () => ({ NewGoalDialog: () => null }));
@@ -309,6 +319,64 @@ it.each(['new', 'existing'] as const)('keeps the model picker open when the %s r
     h.renderRealModelSelector = false;
     h.deviceProviders = [];
     h.deviceCapabilities = null;
+  }
+});
+
+it('does not steal focus from outside content on clearDraftAndNotify or cross-window storage sync', () => {
+  const sessionId = 'clear-focus-session';
+  const owner = 'clear-focus-owner';
+  const storageKey = `cindy.composerDraft.v1:owner:${owner}:${sessionId}`;
+  const originalOwner = getDataOwnerGeneration();
+  const advanceFocusFrame = () => act(() => vi.advanceTimersToNextFrame());
+  const outside = document.createElement('button');
+  outside.textContent = 'outside';
+  document.body.appendChild(outside);
+  vi.useFakeTimers();
+  window.electronAPI = new Proxy(api, {
+    get: (target, name) => (name === 'composerDraft' ? undefined : Reflect.get(target, name)),
+  });
+  setDataOwnerGeneration(owner);
+  setComposerDraftOwner(owner);
+  try {
+    render(<ChatInput {...props} sessionId={sessionId} draftKey={sessionId} deviceLinkDeviceId={null} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    act(() => outside.focus());
+    expect(document.activeElement).toBe(outside);
+
+    act(() => clearDraftAndNotify(sessionId));
+    advanceFocusFrame();
+    expect(document.activeElement).toBe(outside);
+
+    const syncedPayload = JSON.stringify({
+      v: 1,
+      text: plainTextToTiptapDoc('Synced from other window'),
+      updatedAt: Date.now(),
+    });
+    localStorage.setItem(storageKey, syncedPayload);
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: storageKey, newValue: syncedPayload, oldValue: null }));
+    });
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('Synced from other window');
+    expect(document.activeElement).toBe(outside);
+
+    act(() => clearDraftAndNotify(sessionId));
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('');
+    expect(document.activeElement).toBe(outside);
+
+    act(() => saveComposerDraft(sessionId, { text: plainTextToTiptapDoc('Quoted locally'), attachments: [] }));
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('Quoted locally');
+    expect(document.activeElement).toBe(h.editor!.view.dom);
+  } finally {
+    outside.remove();
+    localStorage.removeItem(storageKey);
+    cleanup();
+    clearDraft(sessionId);
+    resetComposerDraftSyncForTest();
+    setComposerDraftOwner(originalOwner.dataOwnerId);
+    setDataOwnerGeneration(originalOwner.dataOwnerId, originalOwner.generation);
   }
 });
 
@@ -2008,4 +2076,260 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });
   await waitFor(() => expect(onSendEmpty).toHaveBeenCalledTimes(1));
   expect(modeOf(onSendEmpty)).toBe('queue');
+});
+
+describe('permission mode shortcut feedback', () => {
+  const permissionCaps: AgentCapabilities = {
+    availableModels: [],
+    hasFastMode: false,
+    effortLevels: [],
+    permissionModes: [
+      { id: 'ask', displayName: 'Ask' },
+      { id: 'auto', displayName: 'Auto' },
+      { id: 'bypassPermissions', displayName: 'Full access' },
+    ],
+  };
+
+  function flushAllToasts() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    toast.dismissAll();
+    vi.advanceTimersByTime(400);
+    vi.useRealTimers();
+  }
+
+  function setupPermissionFeedbackHarness() {
+    flushAllToasts();
+    h.deviceCapabilities = permissionCaps;
+    h.t = (key: string, options?: Record<string, unknown>) => {
+      if (key === 'newChat.chatInput.permissionSwitched') {
+        return `Permission: ${String(options?.mode ?? '')}`;
+      }
+      if (key === 'newChat.permissionSelector.modes.codex.auto.label') {
+        return 'Codex Auto';
+      }
+      if (typeof options?.defaultValue === 'string') return options.defaultValue;
+      return key;
+    };
+  }
+
+  it('shows an in-place updating toast and increments pill highlight on Shift+Tab, but not on dropdown click', async () => {
+    setupPermissionFeedbackHarness();
+    const infoSpy = vi.spyOn(toast, 'info');
+    const updateSpy = vi.spyOn(toast, 'update');
+    const onModeChange = vi.fn();
+
+    function ControlledDraftComposer() {
+      const [mode, setMode] = useState<'ask' | 'auto' | 'bypassPermissions'>('ask');
+      return (
+        <ChatInput
+          {...props}
+          sessionId={undefined}
+          draftKey="permission-shortcut-draft"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          vendorKey="cc"
+          runtimeAgentKind="claude-code"
+          initialPermissionMode={mode}
+          onPermissionModeDidChange={(next) => {
+            onModeChange(next);
+            setMode(next as 'ask' | 'auto' | 'bypassPermissions');
+          }}
+          onSend={vi.fn()}
+        />
+      );
+    }
+
+    try {
+      render(<ControlledDraftComposer />);
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      const pill = () => screen.getByTestId('permission-selector');
+      expect(pill().getAttribute('data-highlight-signal')).toBe('0');
+
+      await act(async () => {
+        await h.selectPermissionMode?.('auto');
+      });
+      expect(onModeChange).toHaveBeenLastCalledWith('auto');
+      expect(infoSpy).not.toHaveBeenCalled();
+      expect(updateSpy).not.toHaveBeenCalled();
+      expect(pill().getAttribute('data-highlight-signal')).toBe('0');
+
+      h.confirm.mockResolvedValueOnce(true);
+      await act(async () => {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true });
+      });
+      await waitFor(() => expect(onModeChange).toHaveBeenLastCalledWith('bypassPermissions'));
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Permission: Full access',
+        expect.objectContaining({ duration: 2000 }),
+      );
+      const toastId = infoSpy.mock.results[0]?.value as string;
+      expect(getToastSnapshot().some((item) => item.id === toastId && !item.exiting)).toBe(true);
+      expect(pill().getAttribute('data-highlight-signal')).toBe('1');
+
+      await act(async () => {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true });
+      });
+      await waitFor(() => expect(onModeChange).toHaveBeenLastCalledWith('ask'));
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(updateSpy).toHaveBeenCalledWith(toastId, 'Permission: Ask', { duration: 2000 });
+      expect(pill().getAttribute('data-highlight-signal')).toBe('2');
+
+      toast.dismiss(toastId);
+      await act(async () => {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true });
+      });
+      await waitFor(() => expect(onModeChange).toHaveBeenLastCalledWith('auto'));
+      expect(infoSpy).toHaveBeenCalledTimes(2);
+      expect(infoSpy).toHaveBeenLastCalledWith(
+        'Permission: Auto',
+        expect.objectContaining({ duration: 2000 }),
+      );
+      expect(pill().getAttribute('data-highlight-signal')).toBe('3');
+    } finally {
+      flushAllToasts();
+      h.deviceCapabilities = null;
+    }
+  });
+
+  it('suppresses stale shortcut feedback when manual selection supersedes an in-flight IPC and resolves vendor label namespaces', async () => {
+    setupPermissionFeedbackHarness();
+    const infoSpy = vi.spyOn(toast, 'info');
+    const onModeChange = vi.fn();
+    let resolveFirst!: () => void;
+    const setPermissionMode = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+    window.electronAPI = new Proxy(api, {
+      get: (target, key) =>
+        key === 'maker'
+          ? new Proxy(api.maker, {
+              get: (makerTarget, makerKey) =>
+                makerKey === 'setPermissionMode'
+                  ? setPermissionMode
+                  : Reflect.get(makerTarget, makerKey),
+            })
+          : Reflect.get(target, key),
+    });
+
+    try {
+      render(
+        <ChatInput
+          {...props}
+          sessionId="permission-race-session"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          vendorKey="codex"
+          runtimeAgentKind="codex"
+          initialPermissionMode="ask"
+          onPermissionModeDidChange={onModeChange}
+          onSend={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(h.editor).not.toBeNull());
+
+      await act(async () => {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true });
+      });
+      expect(setPermissionMode).toHaveBeenCalledWith('permission-race-session', 'auto');
+
+      await act(async () => {
+        await h.selectPermissionMode?.('ask');
+      });
+      await act(async () => {
+        resolveFirst();
+        await Promise.resolve();
+      });
+      expect(infoSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('0');
+
+      await act(async () => {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true });
+      });
+      await waitFor(() => expect(infoSpy).toHaveBeenCalledTimes(1));
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Permission: Codex Auto',
+        expect.objectContaining({ duration: 2000 }),
+      );
+      expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('1');
+    } finally {
+      flushAllToasts();
+      h.deviceCapabilities = null;
+    }
+  });
+
+  it('omits shortcut feedback when full-access confirmation is cancelled or IPC fails', async () => {
+    setupPermissionFeedbackHarness();
+    const infoSpy = vi.spyOn(toast, 'info');
+    const errorSpy = vi.spyOn(toast, 'error');
+    const onModeChange = vi.fn();
+
+    try {
+      const view = render(
+        <ChatInput
+          {...props}
+          sessionId={undefined}
+          draftKey="permission-shortcut-cancel"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          vendorKey="cc"
+          runtimeAgentKind="claude-code"
+          initialPermissionMode="auto"
+          onPermissionModeDidChange={onModeChange}
+          onSend={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      h.confirm.mockResolvedValueOnce(false);
+      await act(async () => {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true });
+      });
+      expect(h.confirm).toHaveBeenCalledTimes(1);
+      expect(onModeChange).not.toHaveBeenCalled();
+      expect(infoSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('0');
+
+      view.unmount();
+      const failingSetPermissionMode = vi.fn().mockRejectedValueOnce(new Error('ipc denied'));
+      window.electronAPI = new Proxy(api, {
+        get: (target, key) =>
+          key === 'maker'
+            ? new Proxy(api.maker, {
+                get: (makerTarget, makerKey) =>
+                  makerKey === 'setPermissionMode'
+                    ? failingSetPermissionMode
+                    : Reflect.get(makerTarget, makerKey),
+              })
+            : Reflect.get(target, key),
+      });
+      render(
+        <ChatInput
+          {...props}
+          sessionId="permission-ipc-fail"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          vendorKey="cc"
+          runtimeAgentKind="claude-code"
+          initialPermissionMode="ask"
+          onPermissionModeDidChange={onModeChange}
+          onSend={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      await act(async () => {
+        fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab', shiftKey: true });
+      });
+      await waitFor(() => expect(failingSetPermissionMode).toHaveBeenCalledWith('permission-ipc-fail', 'auto'));
+      expect(errorSpy).toHaveBeenCalledWith('newChat.chatInput.permissionSwitchFailed');
+      expect(infoSpy).not.toHaveBeenCalled();
+      expect(onModeChange).not.toHaveBeenCalled();
+      expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('0');
+    } finally {
+      flushAllToasts();
+      h.deviceCapabilities = null;
+    }
+  });
 });

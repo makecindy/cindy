@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { createHash } from 'node:crypto';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -175,7 +176,7 @@ function harness(
     readApprovedInstallReceipt: vi.fn((id: string, revision: string) =>
       receipts.get(id)?.revision === revision ? receipts.get(id) : null,
     ),
-    update: vi.fn(async (_path: string, updateOptions: { onPackagePlaced?: () => void }) => {
+    update: vi.fn(async (_path: string, updateOptions: { onPackagePlaced?: () => void }): Promise<{ ghost: InstalledGhost }> => {
       updateOptions.onPackagePlaced?.();
       return { ghost: { ...ghost, approval: { state: 'approved', revision: 'new-receipt' } } };
     }),
@@ -217,7 +218,15 @@ function harness(
     },
   );
   const pluginPageActivityCleaner = vi.fn(async () => {});
+  const gate = new PluginRetirement({
+    identity: id => { const current = installed.get(id); return current?.enabled && current.approval.state === 'approved'
+      ? { owner: session.dataOwnerId, revision: current.approval.revision } : null; },
+    scopeOwner: () => session.dataOwnerId, invalidate() {}, revoke: async () => {},
+  });
+  const stopPluginAppInstance = vi.fn(async () => {});
+  const spawnIfResident = vi.fn();
   const callbacks = productionCallbacks({
+    pluginRetirement: gate,
     manager,
     assertTrustedAppRendererEvent: vi.fn(),
     captureGhostMutationOwner: () => ({ ...session }),
@@ -283,7 +292,7 @@ function harness(
     fsSlotSingleton: { hasInFlightRequests: () => options.fsBusy === true },
     networkSlotSingleton: { hasInFlightRequests: () => options.networkBusy === true },
     isGhostHandoffBusy: () => false,
-    stopPluginAppInstance: vi.fn(async () => {}),
+    stopPluginAppInstance,
     getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn(), whenProcessesExited: vi.fn() }),
     getGhostAgentSlot: () => ({ clearGhost: vi.fn() }),
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
@@ -296,7 +305,7 @@ function harness(
     pluginPageActivityCleaner,
     getLayoutStore: () => ({ getLayout: () => ({}), setLayout: vi.fn() }),
     layoutWithGhostPanel: () => null,
-    spawnIfResident: vi.fn(),
+    spawnIfResident,
     bindPluginUsage: vi.fn(async () => {}),
     exportGhostPackage: exportPackage,
     BrowserWindow: { fromWebContents: () => null },
@@ -313,7 +322,7 @@ function harness(
     expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval),
   };
   return {
-    callbacks,
+    callbacks, gate, stopPluginAppInstance, spawnIfResident,
     ghost,
     manager,
     receipts,
@@ -337,6 +346,43 @@ function harness(
 }
 
 describe('local file recovery and source gates through production IPC callbacks', () => {
+  it.each(['commit', 'rollback', 'stop-error', 'post-commit-error'] as const)(
+    'keeps local update admission closed through %s and resumes only a settled receipt', async outcome => {
+      const f = harness(), id = f.target.expectedInstalledInstanceId;
+      const old = f.gate.begin(id); old.release();
+      const blocked = () => {
+        expect(f.gate.admit(id)).not.toBeNull();
+        expect(() => f.gate.begin(id)).toThrow(PluginLifecycleInvalidated);
+        expect(old.generationCurrent()).toBe(false);
+      };
+      f.stopPluginAppInstance.mockImplementation(async () => {
+        await Promise.resolve(); blocked();
+        if (outcome === 'stop-error') throw new Error('stop rejected');
+      });
+      const replacement: InstalledGhost = { ...f.ghost, approval: { state: 'approved', revision: replacementRevision } };
+      f.manager.update.mockImplementation(async (_path, options) => {
+        blocked(); await Promise.resolve(); blocked();
+        if (outcome === 'rollback') throw new Error('rolled back');
+        f.installed.set(id, replacement);
+        options.onPackagePlaced?.();
+        blocked();
+        if (outcome === 'post-commit-error') throw new Error('notification failed');
+        return { ghost: replacement };
+      });
+      f.pluginPageActivityCleaner.mockImplementation(async () => { blocked(); });
+      f.spawnIfResident.mockImplementation((ghost: InstalledGhost) => {
+        expect(f.gate.admit(id)).toBeNull();
+        expect(ghost).toBe(f.installed.get(id));
+      });
+      const updating = f.callbacks['ghosts:update']({}, '/local.cindy', f.updateOptions);
+      if (outcome === 'rollback' || outcome === 'stop-error') await expect(updating).rejects.toThrow(outcome === 'rollback' ? 'rolled back' : 'stop rejected');
+      else await updating;
+      expect(f.spawnIfResident).toHaveBeenCalledOnce();
+      const next = f.gate.begin(id);
+      expect(next.current()).toBe(true); next.release();
+      expect(old.generationCurrent()).toBe(false);
+    });
+
   it('blocks a file update while the selected instance is awaiting startup cleanup', async () => {
     const target = harness({ approval: 'invalid' });
     target.manager.startupUninstallRejection.mockReturnValue({
