@@ -1586,7 +1586,19 @@
     "description": "渲染这个界面时遇到了问题。你可以重新加载试试；如果反复出现，请把错误详情反馈给开发团队。",
     "reload": "重新加载",
     "backHome": "回到主界面",
-    "details": "错误详情"
+    "details": "错误详情",
+    "diagnostics": {
+      "autoSending": "正在自动发送错误诊断…",
+      "autoSent": "已自动发送错误诊断 #{{batchId}}",
+      "autoQueued": "错误诊断已记录，联网后自动发送",
+      "summarySending": "正在发送错误摘要…",
+      "summarySent": "错误摘要已发送，上传编号 {{code}}",
+      "summaryConsentRequired": "需要先在设置中同意《隐私政策》才能发送",
+      "summaryUnavailable": "当前无法发送错误摘要，请稍后重试",
+      "summaryFailed": "错误摘要发送失败",
+      "sendSummaryHint": "可以把脱敏后的错误摘要发给我们，帮助尽快修复",
+      "sendSummary": "发送错误摘要"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3146,10 +3158,11 @@
       "openLogsDir": "打开",
       "openLogsDirTooltip": "在系统文件管理器中打开日志目录",
       "logUpload": {
-        "crashAutoLabel": "崩溃时自动上传日志",
-        "crashAutoDescription": "开启后，Cindy 崩溃时会自动把崩溃前后的运行记录送到我们的后台，你不用再手动上传。默认关闭，随时可关；关闭后已经排队等待上传的崩溃记录会被立即清除。",
-        "crashAutoEnabledToast": "已开启崩溃时自动上传日志",
-        "crashAutoDisabledToast": "已关闭崩溃时自动上传日志",
+        "crashAutoLabel": "自动发送崩溃与异常诊断",
+        "crashAutoDescription": "开启后，Cindy 崩溃或出现异常时，会自动把崩溃前后的运行记录和脱敏后的错误摘要（错误码、错误类型、出错的界面位置）发送到我们的后台，你不用再手动上传。不包含对话、文件内容、提示词和路径。正式版默认关闭，随时可关；关闭或退出登录后，排队中的诊断会被立即清除。",
+        "crashAutoPrereleaseDefault": "你正在使用测试版，因此默认开启：Cindy 崩溃或出现异常时，会自动把崩溃前后的运行记录和脱敏后的错误摘要发送到我们的后台，帮助我们尽快修复。不包含对话、文件内容、提示词和路径。随时可关；关闭或退出登录后，排队中的诊断会被立即清除。",
+        "crashAutoEnabledToast": "已开启自动发送崩溃与异常诊断",
+        "crashAutoDisabledToast": "已关闭自动发送崩溃与异常诊断，排队中的诊断已清除",
         "saveFailed": "保存日志上传设置失败",
         "uploadLabel": "上传日志",
         "uploadButton": "上传",
@@ -3196,7 +3209,31 @@
           "filterWarn": "警告 ({{count}})",
           "filterError": "错误 ({{count}})",
           "noMatches": "没有匹配的记录。",
-          "showMore": "显示更多（剩余 {{count}} 条）"
+          "showMore": "显示更多（剩余 {{count}} 条）",
+          "tabLogs": "运行日志",
+          "tabEvents": "结构化事件",
+          "tabsAria": "选择预览内容",
+          "eventsDescription": "自动诊断会发送的脱敏结构化事件（主题 {{topic}}），包括待发送和最近已发送的事件。本地预览不会发送任何网络请求。",
+          "eventsContextNote": "每批上传还会附带应用版本、系统版本和设备标识；登录后还会附带账号标识。",
+          "eventsEmpty": "目前没有结构化诊断事件。",
+          "eventsDisabledNotice": "自动发送崩溃与异常诊断已关闭，不会记录新的结构化事件。",
+          "eventsLoadFailed": "加载结构化事件失败",
+          "eventSent": "已发送",
+          "eventPending": "待发送",
+          "eventRepeat": "重复 {{count}} 次"
+        },
+        "status": {
+          "pending": "待发送 {{count}} 条",
+          "uploading": "发送中…",
+          "awaitingNetwork": "等待网络恢复后重试",
+          "lastUploaded": "上次发送 {{time}} #{{batchId}}",
+          "noUploads": "尚未发送",
+          "snapshotButton": "发送当前状态快照",
+          "snapshotTooltip": "只发送计数类状态（待发送数量、窗口数、运行时长、网络状态、系统平台），不含任何内容",
+          "snapshotSent": "状态快照已发送 #{{batchId}}",
+          "snapshotQueued": "暂时无法连接，快照已排队，联网后自动发送",
+          "snapshotUnavailable": "暂时无法发送状态快照",
+          "aria": "自动诊断发送状态"
         }
       },
       "openLogsDirError": "打开日志目录失败",

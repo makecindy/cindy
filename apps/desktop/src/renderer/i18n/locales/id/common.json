@@ -1599,7 +1599,19 @@
     "description": "Tampilan ini gagal dirender. Coba muat ulang; jika terus terjadi, kirimkan detail kesalahannya ke tim pengembang.",
     "reload": "Muat ulang",
     "backHome": "Kembali ke halaman utama",
-    "details": "Detail error"
+    "details": "Detail error",
+    "diagnostics": {
+      "autoSending": "Mengirim diagnostik error secara otomatis…",
+      "autoSent": "Diagnostik error terkirim otomatis #{{batchId}}",
+      "autoQueued": "Diagnostik error tersimpan dan akan dikirim saat online",
+      "summarySending": "Mengirim ringkasan error…",
+      "summarySent": "Ringkasan error terkirim. Kode unggahan {{code}}",
+      "summaryConsentRequired": "Setujui Kebijakan Privasi di Pengaturan sebelum mengirim",
+      "summaryUnavailable": "Ringkasan error belum bisa dikirim sekarang. Coba lagi nanti",
+      "summaryFailed": "Gagal mengirim ringkasan error",
+      "sendSummaryHint": "Kirim ringkasan error yang disamarkan agar kami bisa memperbaikinya lebih cepat",
+      "sendSummary": "Kirim ringkasan error"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3181,10 +3193,11 @@
       "openLogsDir": "Buka",
       "openLogsDirTooltip": "Buka direktori log di pengelola berkas sistem",
       "logUpload": {
-        "crashAutoLabel": "Unggah log otomatis ketika crash",
-        "crashAutoDescription": "Jika diaktifkan, Cindy otomatis mengirim catatan operasi sebelum dan sesudah crash ke backend kami, jadi tidak perlu mengunggah manual. Nonaktif secara default dan bisa dimatikan kapan saja; setelah dimatikan, catatan crash yang masih menunggu unggah langsung dihapus.",
-        "crashAutoEnabledToast": "Unggah log otomatis saat terjadi crash telah diaktifkan",
-        "crashAutoDisabledToast": "Unggah log otomatis saat terjadi crash telah dinonaktifkan",
+        "crashAutoLabel": "Kirim diagnostik crash dan error otomatis",
+        "crashAutoDescription": "Jika diaktifkan, Cindy otomatis mengirim catatan operasi sebelum dan sesudah crash serta ringkasan error yang disamarkan (kode error, jenis error, dan bagian aplikasi tempat terjadinya) ke backend kami, jadi kamu tidak perlu mengunggah apa pun secara manual. Percakapan, isi file, prompt, dan path tidak pernah disertakan. Nonaktif secara default di versi stabil dan bisa dimatikan kapan saja; diagnostik yang masih antre langsung dihapus saat dimatikan atau saat kamu keluar.",
+        "crashAutoPrereleaseDefault": "Aktif secara default karena kamu memakai versi pra-rilis: saat Cindy crash atau mengalami error, catatan operasi di sekitarnya dan ringkasan error yang disamarkan otomatis dikirim ke backend kami agar bisa diperbaiki lebih cepat. Percakapan, isi file, prompt, dan path tidak pernah disertakan. Bisa dimatikan kapan saja; diagnostik yang masih antre langsung dihapus saat dimatikan atau saat kamu keluar.",
+        "crashAutoEnabledToast": "Pengiriman otomatis diagnostik crash dan error diaktifkan",
+        "crashAutoDisabledToast": "Pengiriman otomatis diagnostik crash dan error dinonaktifkan. Diagnostik yang antre sudah dihapus",
         "saveFailed": "Gagal menyimpan pengaturan unggah log",
         "uploadLabel": "Unggah log",
         "uploadButton": "Unggah",
@@ -3231,7 +3244,31 @@
           "filterWarn": "Peringatan ({{count}})",
           "filterError": "Error ({{count}})",
           "noMatches": "Tidak ada catatan yang cocok.",
-          "showMore": "Tampilkan lebih banyak ({{count}} tersisa)"
+          "showMore": "Tampilkan lebih banyak ({{count}} tersisa)",
+          "tabLogs": "Log operasi",
+          "tabEvents": "Event terstruktur",
+          "tabsAria": "Pilih yang ingin dipratinjau",
+          "eventsDescription": "Event terstruktur yang disamarkan dan dikirim oleh diagnostik otomatis (topik {{topic}}), termasuk yang masih menunggu dan yang baru dikirim. Pratinjau hanya berjalan lokal dan tidak mengirim apa pun.",
+          "eventsContextNote": "Setiap batch unggahan juga menyertakan versi aplikasi, versi sistem, dan ID perangkat, serta ID akun Anda saat masuk.",
+          "eventsEmpty": "Belum ada event diagnostik terstruktur.",
+          "eventsDisabledNotice": "Pengiriman otomatis diagnostik crash dan error nonaktif, jadi event terstruktur baru tidak dicatat.",
+          "eventsLoadFailed": "Gagal memuat event terstruktur",
+          "eventSent": "Terkirim",
+          "eventPending": "Menunggu",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "{{count}} menunggu",
+          "uploading": "Mengirim…",
+          "awaitingNetwork": "Akan dicoba lagi saat koneksi kembali",
+          "lastUploaded": "Terakhir dikirim {{time}} #{{batchId}}",
+          "noUploads": "Belum ada yang dikirim",
+          "snapshotButton": "Kirim ringkasan status",
+          "snapshotTooltip": "Hanya mengirim angka (jumlah antrean, jendela, lama berjalan, status jaringan, platform). Tidak ada konten yang disertakan.",
+          "snapshotSent": "Ringkasan status terkirim #{{batchId}}",
+          "snapshotQueued": "Belum bisa terhubung. Ringkasan masuk antrean dan akan dikirim saat online",
+          "snapshotUnavailable": "Ringkasan status belum bisa dikirim sekarang",
+          "aria": "Status diagnostik otomatis"
         }
       },
       "openLogsDirError": "Gagal membuka direktori log",

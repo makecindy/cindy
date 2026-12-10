@@ -1618,7 +1618,19 @@
     "description": "Impossible d'afficher cette vue. Essayez de recharger ; si le problème persiste, partagez le détail de l'erreur ci-dessous avec l'équipe.",
     "reload": "Recharger",
     "backHome": "Retour à l'accueil",
-    "details": "Détails de l'erreur"
+    "details": "Détails de l'erreur",
+    "diagnostics": {
+      "autoSending": "Envoi automatique du diagnostic d'erreur…",
+      "autoSent": "Diagnostic d'erreur envoyé automatiquement #{{batchId}}",
+      "autoQueued": "Diagnostic d'erreur enregistré. Il sera envoyé dès que vous serez en ligne",
+      "summarySending": "Envoi du résumé d'erreur…",
+      "summarySent": "Résumé d'erreur envoyé. Code d'envoi {{code}}",
+      "summaryConsentRequired": "Acceptez d'abord la Politique de confidentialité dans les Réglages",
+      "summaryUnavailable": "Impossible d'envoyer le résumé d'erreur pour le moment. Réessayez plus tard",
+      "summaryFailed": "Échec de l'envoi du résumé d'erreur",
+      "sendSummaryHint": "Envoyez-nous un résumé d'erreur expurgé pour nous aider à corriger plus vite",
+      "sendSummary": "Envoyer le résumé d'erreur"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3232,10 +3244,11 @@
       "openLogsDir": "Ouvrir",
       "openLogsDirTooltip": "Ouvrir le répertoire des journaux dans le gestionnaire de fichiers du système",
       "logUpload": {
-        "crashAutoLabel": "Envoyer automatiquement les journaux en cas de plantage",
-        "crashAutoDescription": "Si activé, Cindy envoie automatiquement à nos serveurs les enregistrements d'exécution entourant un plantage, pour que vous n'ayez pas à les envoyer vous-même. Désactivé par défaut et désactivable à tout moment ; les enregistrements de plantage encore en attente d'envoi sont alors immédiatement effacés.",
-        "crashAutoEnabledToast": "Envoi automatique des journaux en cas de plantage activé",
-        "crashAutoDisabledToast": "Envoi automatique des journaux en cas de plantage désactivé",
+        "crashAutoLabel": "Envoyer automatiquement les diagnostics de plantage et d'erreur",
+        "crashAutoDescription": "Si activé, Cindy envoie automatiquement à nos serveurs les enregistrements d'exécution entourant un plantage, ainsi qu'un résumé d'erreur expurgé (code, type d'erreur et endroit de l'app concerné), pour que vous n'ayez rien à envoyer vous-même. Les conversations, le contenu des fichiers, les prompts et les chemins ne sont jamais inclus. Désactivé par défaut dans les versions stables et désactivable à tout moment ; les diagnostics en attente sont effacés immédiatement si vous le désactivez ou vous déconnectez.",
+        "crashAutoPrereleaseDefault": "Activé par défaut car vous utilisez une version préliminaire : en cas de plantage ou d'erreur, Cindy envoie automatiquement à nos serveurs les enregistrements d'exécution associés et un résumé d'erreur expurgé, pour que nous puissions corriger plus vite. Les conversations, le contenu des fichiers, les prompts et les chemins ne sont jamais inclus. Désactivable à tout moment ; les diagnostics en attente sont effacés immédiatement si vous le désactivez ou vous déconnectez.",
+        "crashAutoEnabledToast": "Envoi automatique des diagnostics de plantage et d'erreur activé",
+        "crashAutoDisabledToast": "Envoi automatique des diagnostics de plantage et d'erreur désactivé. Les diagnostics en attente ont été effacés",
         "saveFailed": "Impossible d'enregistrer les paramètres d'envoi des journaux",
         "uploadLabel": "Envoyer les journaux",
         "uploadButton": "Envoyer",
@@ -3282,7 +3295,31 @@
           "filterWarn": "Avert. ({{count}})",
           "filterError": "Erreurs ({{count}})",
           "noMatches": "Aucune entrée correspondante.",
-          "showMore": "Afficher plus ({{count}} restantes)"
+          "showMore": "Afficher plus ({{count}} restantes)",
+          "tabLogs": "Journaux d'exécution",
+          "tabEvents": "Événements structurés",
+          "tabsAria": "Choisir le contenu à prévisualiser",
+          "eventsDescription": "Événements structurés expurgés envoyés par les diagnostics automatiques (sujet {{topic}}), y compris ceux en attente et ceux envoyés récemment. L'aperçu reste local et n'envoie rien.",
+          "eventsContextNote": "Chaque envoi inclut aussi la version de l'app, la version du système et l'identifiant de l'appareil, ainsi que votre identifiant de compte si vous êtes connecté.",
+          "eventsEmpty": "Aucun événement de diagnostic structuré pour le moment.",
+          "eventsDisabledNotice": "L'envoi automatique des diagnostics de plantage et d'erreur est désactivé : aucun nouvel événement structuré n'est enregistré.",
+          "eventsLoadFailed": "Impossible de charger les événements structurés",
+          "eventSent": "Envoyé",
+          "eventPending": "En attente",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "{{count}} en attente",
+          "uploading": "Envoi…",
+          "awaitingNetwork": "Nouvel essai au retour de la connexion",
+          "lastUploaded": "Dernier envoi {{time}} #{{batchId}}",
+          "noUploads": "Rien envoyé pour le moment",
+          "snapshotButton": "Envoyer un instantané d'état",
+          "snapshotTooltip": "N'envoie que des compteurs (éléments en attente, fenêtres, durée d'exécution, état du réseau, plateforme). Aucun contenu n'est inclus.",
+          "snapshotSent": "Instantané d'état envoyé #{{batchId}}",
+          "snapshotQueued": "Connexion impossible pour le moment. L'instantané est en file d'attente et sera envoyé dès que vous serez en ligne",
+          "snapshotUnavailable": "Impossible d'envoyer l'instantané d'état pour le moment",
+          "aria": "État des diagnostics automatiques"
         }
       },
       "openLogsDirError": "Impossible d'ouvrir le répertoire des journaux",

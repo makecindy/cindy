@@ -1586,7 +1586,19 @@
     "description": "이 화면을 렌더링하는 중 문제가 발생했습니다. 다시 로드해 보세요. 문제가 계속되면 아래 오류 정보를 개발팀에 알려주세요.",
     "reload": "다시 로드",
     "backHome": "홈으로 돌아가기",
-    "details": "오류 정보"
+    "details": "오류 정보",
+    "diagnostics": {
+      "autoSending": "오류 진단을 자동으로 전송하는 중…",
+      "autoSent": "오류 진단을 자동으로 전송했습니다 #{{batchId}}",
+      "autoQueued": "오류 진단을 기록했습니다. 온라인이 되면 전송합니다",
+      "summarySending": "오류 요약을 전송하는 중…",
+      "summarySent": "오류 요약을 전송했습니다. 업로드 번호 {{code}}",
+      "summaryConsentRequired": "전송하려면 먼저 설정에서 「개인정보 처리방침」에 동의하세요",
+      "summaryUnavailable": "지금은 오류 요약을 전송할 수 없습니다. 잠시 후 다시 시도하세요",
+      "summaryFailed": "오류 요약을 전송하지 못했습니다",
+      "sendSummaryHint": "마스킹된 오류 요약을 보내 주시면 더 빨리 수정하는 데 도움이 됩니다",
+      "sendSummary": "오류 요약 전송"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3146,10 +3158,11 @@
       "openLogsDir": "열기",
       "openLogsDirTooltip": "시스템 파일 관리자에서 로그 디렉터리 열기",
       "logUpload": {
-        "crashAutoLabel": "크래시 시 로그 자동 업로드",
-        "crashAutoDescription": "켜면 Cindy가 크래시할 때 그 전후의 실행 기록을 자동으로 백엔드에 전송하므로 직접 업로드할 필요가 없습니다. 기본값은 꺼짐이며 언제든지 끌 수 있습니다. 끄면 업로드 대기 중인 크래시 기록이 즉시 삭제됩니다.",
-        "crashAutoEnabledToast": "크래시 시 로그 자동 업로드를 켰습니다",
-        "crashAutoDisabledToast": "크래시 시 로그 자동 업로드를 껐습니다",
+        "crashAutoLabel": "크래시 및 오류 진단 자동 전송",
+        "crashAutoDescription": "켜면 Cindy가 크래시하거나 오류가 발생했을 때 그 전후의 실행 기록과 마스킹된 오류 요약(오류 코드, 오류 유형, 발생한 화면 위치)을 자동으로 백엔드에 전송하므로 직접 업로드할 필요가 없습니다. 대화, 파일 내용, 프롬프트, 경로는 포함되지 않습니다. 정식 버전에서는 기본값이 꺼짐이며 언제든지 끌 수 있습니다. 끄거나 로그아웃하면 대기 중인 진단이 즉시 삭제됩니다.",
+        "crashAutoPrereleaseDefault": "프리릴리스 버전을 사용 중이므로 기본값이 켜짐입니다. Cindy가 크래시하거나 오류가 발생하면 그 전후의 실행 기록과 마스킹된 오류 요약을 자동으로 백엔드에 전송해 더 빨리 수정할 수 있도록 돕습니다. 대화, 파일 내용, 프롬프트, 경로는 포함되지 않습니다. 언제든지 끌 수 있으며, 끄거나 로그아웃하면 대기 중인 진단이 즉시 삭제됩니다.",
+        "crashAutoEnabledToast": "크래시 및 오류 진단 자동 전송을 켰습니다",
+        "crashAutoDisabledToast": "크래시 및 오류 진단 자동 전송을 껐습니다. 대기 중인 진단을 삭제했습니다",
         "saveFailed": "로그 업로드 설정을 저장하지 못했습니다",
         "uploadLabel": "로그 업로드",
         "uploadButton": "업로드",
@@ -3196,7 +3209,31 @@
           "filterWarn": "경고 ({{count}})",
           "filterError": "오류 ({{count}})",
           "noMatches": "일치하는 기록이 없습니다.",
-          "showMore": "더 보기 ({{count}}개 남음)"
+          "showMore": "더 보기 ({{count}}개 남음)",
+          "tabLogs": "실행 로그",
+          "tabEvents": "구조화된 이벤트",
+          "tabsAria": "미리 볼 내용 선택",
+          "eventsDescription": "자동 진단이 전송하는 마스킹된 구조화 이벤트(토픽 {{topic}})로, 전송 대기 중인 이벤트와 최근 전송한 이벤트를 포함합니다. 로컬 미리 보기는 네트워크 요청을 보내지 않습니다.",
+          "eventsContextNote": "업로드할 때마다 앱 버전, OS 버전, 기기 ID가 함께 포함되며 로그인한 경우 계정 ID도 포함됩니다.",
+          "eventsEmpty": "현재 구조화된 진단 이벤트가 없습니다.",
+          "eventsDisabledNotice": "크래시 및 오류 진단 자동 전송이 꺼져 있어 새 구조화 이벤트를 기록하지 않습니다.",
+          "eventsLoadFailed": "구조화된 이벤트를 불러오지 못했습니다",
+          "eventSent": "전송됨",
+          "eventPending": "대기 중",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "전송 대기 {{count}}건",
+          "uploading": "전송 중…",
+          "awaitingNetwork": "네트워크가 복구되면 다시 시도합니다",
+          "lastUploaded": "마지막 전송 {{time}} #{{batchId}}",
+          "noUploads": "아직 전송한 항목이 없습니다",
+          "snapshotButton": "현재 상태 스냅샷 전송",
+          "snapshotTooltip": "개수 정보만 전송합니다(대기 중인 항목, 창 수, 실행 시간, 네트워크 상태, 플랫폼). 내용은 포함되지 않습니다.",
+          "snapshotSent": "상태 스냅샷을 전송했습니다 #{{batchId}}",
+          "snapshotQueued": "지금은 연결할 수 없습니다. 스냅샷을 대기열에 넣었으며 온라인이 되면 전송합니다",
+          "snapshotUnavailable": "지금은 상태 스냅샷을 전송할 수 없습니다",
+          "aria": "자동 진단 전송 상태"
         }
       },
       "openLogsDirError": "로그 디렉터리를 열지 못했습니다",
