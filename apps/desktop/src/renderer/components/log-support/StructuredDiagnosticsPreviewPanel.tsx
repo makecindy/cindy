@@ -31,19 +31,28 @@ export function StructuredDiagnosticsPreviewPanel({ active }: { active: boolean 
   const [loadError, setLoadError] = useState(false);
   const [preview, setPreview] = useState<StructuredDiagnosticsPreviewPayload | null>(null);
   const requestIdRef = useRef(0);
+  const previewRef = useRef<StructuredDiagnosticsPreviewPayload | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (options: { quiet?: boolean } = {}) => {
     const requestId = ++requestIdRef.current;
-    setLoading(true);
-    setLoadError(false);
+    const quiet = options.quiet === true && previewRef.current !== null;
+    if (!quiet) {
+      setLoading(true);
+      setLoadError(false);
+    }
     try {
       const result = await window.electronAPI.previewStructuredDiagnostics();
       if (requestIdRef.current !== requestId) return;
+      previewRef.current = result;
       setPreview(result);
+      setLoadError(false);
     } catch {
       if (requestIdRef.current !== requestId) return;
-      setPreview(null);
-      setLoadError(true);
+      if (!quiet) {
+        previewRef.current = null;
+        setPreview(null);
+        setLoadError(true);
+      }
     } finally {
       if (requestIdRef.current === requestId) setLoading(false);
     }
@@ -57,7 +66,23 @@ export function StructuredDiagnosticsPreviewPanel({ active }: { active: boolean 
     void load();
   }, [active, load]);
 
-  if (loading && !preview) {
+  useEffect(() => {
+    if (!active || typeof window.electronAPI.onStructuredDiagnosticsStatusChange !== 'function') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = window.electronAPI.onStructuredDiagnosticsStatusChange(() => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void load({ quiet: true });
+      }, 300);
+    });
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [active, load]);
+
+  if (loading && preview === null) {
     return (
       <div
         role="status"
@@ -92,17 +117,6 @@ export function StructuredDiagnosticsPreviewPanel({ active }: { active: boolean 
           <p>{t('settings.about.logUpload.preview.eventsDescription', { topic: preview.topic })}</p>
           <p className="text-[var(--text-tertiary)]">{t('settings.about.logUpload.preview.eventsContextNote')}</p>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={loading}
-          onClick={() => void load()}
-          className="shrink-0 px-2.5"
-        >
-          <RefreshCw size={12} />
-          {t('settings.about.logUpload.preview.refresh')}
-        </Button>
       </div>
 
       {!preview.enabled && (

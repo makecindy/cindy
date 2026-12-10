@@ -1193,6 +1193,7 @@ function StructuredDiagnosticsStatusBar({ refreshKey }: { refreshKey: unknown })
       <StructuredDiagnosticsStatusSummary status={status} locale={i18n.language} />
       <Button
         type="button"
+        data-settings-search-action="Send a current diagnostics status snapshot"
         variant="secondary"
         size="sm"
         compact

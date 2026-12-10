@@ -219,6 +219,26 @@ describe('createStructuredDiagnosticsService', () => {
     service.dispose();
   });
 
+  it('stops collecting when an enabled policy becomes unknown and keeps the queue', async () => {
+    const h = harness();
+    h.online.value = false;
+    const service = createStructuredDiagnosticsService(h.deps);
+    await service.start();
+    expect(service.recordRenderer(RENDERER_ERROR)).toBe(true);
+    await service.whenPersisted();
+
+    h.policy.value = 'unknown';
+    h.nowRef.value += POLICY_RECHECK_INTERVAL_MS;
+
+    expect(service.recordRenderer({ ...RENDERER_ERROR, code: 'RENDERER_LATE_ERROR' })).toBe(false);
+    expect(service.reporter.peekQueue()).toHaveLength(1);
+    expect(service.status().enabled).toBe(false);
+    expect(h.storage.items.size).toBe(1);
+    expect(service.refreshPolicy()).toBe('unknown');
+    expect(service.reporter.peekQueue()).toHaveLength(1);
+    service.dispose();
+  });
+
   it('starts recording after consent or the switch turns on without a restart', async () => {
     const h = harness();
     h.policy.value = 'off';
@@ -265,6 +285,26 @@ describe('createStructuredDiagnosticsService', () => {
     await service.whenPersisted();
     expect(service.reporter.peekQueue()).toHaveLength(0);
     expect(h.storage.items.size).toBe(0);
+    service.dispose();
+  });
+
+  it('ignores an upload that completes after the account was cleared', async () => {
+    let release!: (value: DiagnosticHttpResponse) => void;
+    const fetch = vi.fn(() => new Promise<DiagnosticHttpResponse>((resolve) => {
+      release = resolve;
+    }));
+    const h = harness({ fetch });
+    const service = createStructuredDiagnosticsService(h.deps);
+    await service.start();
+    service.recordRenderer(RENDERER_ERROR);
+    const flush = service.reporter.flush({ force: true, reason: 'manual' });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+
+    service.clearOnSignOut();
+    release(response(200));
+
+    expect((await flush).kind).toBe('cancelled');
+    expect(service.preview().events).toHaveLength(0);
     service.dispose();
   });
 
@@ -452,6 +492,36 @@ describe('createStructuredDiagnosticsService', () => {
     const logs = postedBody(h.fetch).__logs__ as Array<{ msg: string }>;
     const event = JSON.parse(logs[0]!.msg) as { meta: Record<string, unknown> };
     expect(event.meta).toMatchObject({ windowCount: 2, online: true, pendingCount: 0 });
+    service.dispose();
+  });
+
+  it('reports the snapshot batch instead of an earlier restored batch', async () => {
+    const storage = new MemoryStorage();
+    const writer = harness({}, storage);
+    writer.online.value = false;
+    const first = createStructuredDiagnosticsService(writer.deps);
+    await first.start();
+    first.recordRenderer({ ...RENDERER_ERROR, code: 'RENDERER_OLD_SESSION' });
+    await first.whenPersisted();
+    first.dispose();
+    for (const [key, value] of storage.items) {
+      storage.items.set(key, value.replace(/"clientSessionId":"[^"]+"/, '"clientSessionId":"previous-session"'));
+    }
+
+    const h = harness({
+      randomBytes: (size) => Uint8Array.from({ length: size }, (_, index) => (index * 13 + 7) % 200),
+    }, storage);
+    const service = createStructuredDiagnosticsService(h.deps);
+    await service.start();
+    const receipt = await service.sendSnapshot({ windowCount: 1 });
+    expect(receipt.state).toBe('sent');
+    const batchIds = h.fetch.mock.calls.map((call) => {
+      const body = JSON.parse((call[1] as { body: string }).body) as { __tags__: Record<string, string>; __logs__: Array<{ msg: string }> };
+      return { batchId: body.__tags__.batchId, logs: body.__logs__.map((entry) => entry.msg) };
+    });
+    const snapshotBatch = batchIds.find((batch) => batch.logs.some((msg) => msg.includes('manual snapshot')));
+    expect(snapshotBatch).toBeDefined();
+    expect(receipt).toEqual({ state: 'sent', batchId: snapshotBatch?.batchId });
     service.dispose();
   });
 

@@ -159,6 +159,7 @@ export function createStructuredDiagnosticsService(deps: StructuredDiagnosticsSe
   let lastSnapshotAt: number | null = null;
   let lastCrashSummaryAt: number | null = null;
   let lastOnlineNudgeAt: number | null = null;
+  let previewGeneration = 0;
   const statusListeners = new Set<(status: StructuredDiagnosticsStatusPayload) => void>();
 
   function safePolicy(): AutoDiagnosticsPolicy {
@@ -222,20 +223,29 @@ export function createStructuredDiagnosticsService(deps: StructuredDiagnosticsSe
     recentSent = [...recentSent, ...events].slice(-RECENT_SENT_PREVIEW_LIMIT);
   }
 
+  function clearSentPreview(): void {
+    previewGeneration += 1;
+    recentSent = [];
+  }
+
   function canUpload(): DiagnosticUploadPermission {
     const next = safePolicy();
     if (next === 'unknown') return 'unknown';
     policy = next;
-    if (next === 'off') recentSent = [];
+    if (next === 'off') clearSentPreview();
     return next === 'on' ? 'allowed' : 'denied';
   }
 
   const reporter = new StructuredDiagnosticsReporter({
     storage: deps.storage,
     async sendBatch(batch) {
+      const generation = previewGeneration;
       const { result } = await postBatch(batch);
-      if (result.ok) rememberSent(batch.events);
-      else if (result.status !== undefined) deps.warn(`structured diagnostics batch rejected status=${result.status}`);
+      if (result.ok) {
+        if (generation === previewGeneration) rememberSent(batch.events);
+      } else if (result.status !== undefined) {
+        deps.warn(`structured diagnostics batch rejected status=${result.status}`);
+      }
       return result;
     },
     getAuthScope: () => deps.getAuthScope(),
@@ -278,10 +288,13 @@ export function createStructuredDiagnosticsService(deps: StructuredDiagnosticsSe
 
   function refreshPolicy(): AutoDiagnosticsPolicy {
     const next = safePolicy();
-    if (next === 'unknown') return policy === 'off' ? 'off' : 'unknown';
+    if (next === 'unknown') {
+      policy = 'unknown';
+      return policy;
+    }
     policy = next;
     const enable = next === 'on' && targetConfigured();
-    if (!enable) recentSent = [];
+    if (!enable) clearSentPreview();
     reporter.setEnabled(enable);
     return next;
   }
@@ -363,7 +376,9 @@ export function createStructuredDiagnosticsService(deps: StructuredDiagnosticsSe
     if (!reporter.recordManualSnapshot({ ...counters, pendingCount: reporter.getStatus().pendingCount })) {
       return { state: 'unavailable' };
     }
-    return receiptFromFlush(await reporter.flush({ force: true, reason: 'manual' }));
+    const entryId = reporter.peekQueue().at(-1)?.id;
+    if (!entryId) return { state: 'unavailable' };
+    return flushUntilSent(entryId);
   }
 
   async function sendCrashSummaryOnce(raw: unknown): Promise<CrashSummaryUploadResult> {
@@ -449,7 +464,7 @@ export function createStructuredDiagnosticsService(deps: StructuredDiagnosticsSe
       reporter.notifyOnline();
     },
     clearOnSignOut(): void {
-      recentSent = [];
+      clearSentPreview();
       reporter.clearOnSignOut();
     },
     whenPersisted(): Promise<void> {

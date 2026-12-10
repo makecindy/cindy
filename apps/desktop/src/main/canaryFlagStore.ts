@@ -31,7 +31,7 @@ export function readState(): boolean | null {
   }
   try {
     const parsed = JSON.parse(raw) as { canary?: unknown } | null;
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.canary !== 'boolean') return null;
     return parsed.canary === true;
   } catch {
     return null;
@@ -50,6 +50,7 @@ export function clear(): void {
   try {
     fs.unlinkSync(getFlagPath());
   } catch {
+    return;
   }
 }
 

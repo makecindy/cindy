@@ -108,6 +108,7 @@ describe('production credential recovery wiring', () => {
         isCindyVersionLaunchPending: vi.fn(() => versionLaunchPending),
         recordDesktopDevAuthStartupResult: recordStartupResult,
         noteAuthColdStartState: vi.fn(),
+        noteStructuredDiagnosticsAuthSettled: vi.fn(),
       };
       new Function(...Object.keys(deps), compiled)(...Object.values(deps));
       if (rejects) await expect(handler()).rejects.toBe(outcome);
@@ -128,6 +129,7 @@ describe('production credential recovery wiring', () => {
         expect(recordStartupResult).not.toHaveBeenCalled();
         expect(getAuthState).not.toHaveBeenCalled();
       }
+      expect(deps.noteStructuredDiagnosticsAuthSettled).toHaveBeenCalledTimes(rejects ? 0 : 1);
     },
   );
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { StructuredDiagnosticsPreviewPayload } from '../../../../shared/logUpload';
@@ -93,5 +93,47 @@ describe('StructuredDiagnosticsPreviewPanel', () => {
     const preview = installPreview(async () => ({ enabled: true, topic: 'cindy-diag-event', events: [] }));
     render(<StructuredDiagnosticsPreviewPanel active={false} />);
     await waitFor(() => expect(preview).not.toHaveBeenCalled());
+  });
+
+  it('refreshes silently when diagnostics status changes', async () => {
+    let notify: (() => void) | null = null;
+    const preview = vi.fn()
+      .mockResolvedValueOnce({
+        enabled: true,
+        topic: 'cindy-diag-event',
+        events: [{
+          ts: Date.UTC(2026, 11, 1, 8, 0, 0),
+          level: 'error',
+          category: 'runtime-error',
+          code: 'RENDERER_UNCAUGHT_ERROR',
+          message: 'boom',
+          route: null,
+          repeatCount: 1,
+          delivery: 'pending',
+          meta: {},
+        }],
+      })
+      .mockResolvedValueOnce({ enabled: true, topic: 'cindy-diag-event', events: [] });
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        previewStructuredDiagnostics: preview,
+        onStructuredDiagnosticsStatusChange: (callback: () => void) => {
+          notify = callback;
+          return () => {
+            notify = null;
+          };
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    render(<StructuredDiagnosticsPreviewPanel active />);
+    expect(await screen.findByText('RENDERER_UNCAUGHT_ERROR · boom')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /settings\.about\.logUpload\.preview\.refresh/ })).toBeNull();
+
+    act(() => notify?.());
+    expect(await screen.findByText('settings.about.logUpload.preview.eventsEmpty')).toBeTruthy();
+    expect(preview).toHaveBeenCalledTimes(2);
   });
 });
