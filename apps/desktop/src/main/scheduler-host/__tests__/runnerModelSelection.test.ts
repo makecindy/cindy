@@ -3233,7 +3233,7 @@ describe('Bot project schedule model inheritance', () => {
     let model = 'model-a';
     const primaryModel = vi.fn(async () => ({ harness: 'codex' as const, model, providerId: 'openai', effort: '', fastMode: false }));
     const resolve = (schedule: Schedule) => resolveTeammateScheduleModel(schedule, {
-      isOwnProject: async () => true, follows: async () => true, primaryModel,
+      isOwnProject: async () => true, readRoute: async () => ({ kind: 'follow' }), primaryModel,
     });
     const h = createSessionHarness();
     const harness = createRunnerHarness(h, null, { resolveInheritedModel: resolve, resolveModelSelection: async choice => choice });
@@ -3257,7 +3257,7 @@ describe('Bot project schedule model inheritance', () => {
       acquirePendingAgentSwitch: acquire,
       resolveModelSelection: async choice => choice,
       resolveInheritedModel: schedule => resolveTeammateScheduleModel(schedule, {
-        isOwnProject: async () => true, follows: async () => true,
+        isOwnProject: async () => true, readRoute: async () => ({ kind: 'follow' }),
         primaryModel: async () => ({ harness: 'codex', model: 'new-model', providerId: 'openai', effort: 'high', fastMode: false, agentDeviceId: 'remote' }),
       }),
     });
@@ -3268,19 +3268,19 @@ describe('Bot project schedule model inheritance', () => {
   });
 
   it('does not read buddy model metadata for an ordinary project with the same config ID', async () => {
-    const follows = vi.fn(async () => { throw new Error('project config was removed'); });
+    const readRoute = vi.fn(async () => { throw new Error('project config was removed'); });
     const primaryModel = vi.fn(async () => { throw new Error('not a buddy'); });
     await expect(resolveTeammateScheduleModel(review(), {
-      isOwnProject: async () => false, follows, primaryModel,
+      isOwnProject: async () => false, readRoute, primaryModel,
     })).resolves.toBeNull();
-    expect(follows).not.toHaveBeenCalled();
+    expect(readRoute).not.toHaveBeenCalled();
     expect(primaryModel).not.toHaveBeenCalled();
   });
 
   it('keeps an unmarked Bot project task on its existing model defaults', async () => {
     const primaryModel = vi.fn(async () => { throw new Error('must not read the Bot model'); });
     await expect(resolveTeammateScheduleModel(review({ projectConfigId: 'custom-task' }), {
-      isOwnProject: async () => true, follows: async () => false, primaryModel,
+      isOwnProject: async () => true, readRoute: async () => ({ kind: 'default' }), primaryModel,
     })).resolves.toBeNull();
     expect(primaryModel).not.toHaveBeenCalled();
   });

@@ -20,6 +20,7 @@ import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../.
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
+import type { ProjectRunModelRoute } from '../../../desktop/src/main/scheduler-host/project-automation-loader.js';
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
@@ -347,7 +348,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...(projects ? {
             async resolveInheritedModel(schedule: Schedule) {
               const inherited = await resolveTeammateScheduleModel(schedule, {
-                follows: (dir, id): Promise<boolean> => host.getProjectAutomationLoader().followsTeammateModel(dir, id),
+                readRoute: (): Promise<ProjectRunModelRoute> => host.getProjectAutomationLoader().readModelRouteForRun(schedule),
                 isOwnProject: async dir => (await ownTeammateProjectState(dir)) === 'active',
                 primaryModel: dir => ownTeammateProjectPrimaryModel(dir, projects.readModelChain),
               });
@@ -549,7 +550,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         assertActive();
         assertSupportedSchedule(schedule);
         const inherited = await resolveTeammateScheduleModel(schedule, {
-          follows: async () => config.followTeammateModel === true,
+          readRoute: async () => ({ kind: config.followTeammateModel === true ? 'follow' : 'default' }),
           isOwnProject: async () => true,
           primaryModel: dir => ownTeammateProjectPrimaryModel(dir, projects.readModelChain),
         });

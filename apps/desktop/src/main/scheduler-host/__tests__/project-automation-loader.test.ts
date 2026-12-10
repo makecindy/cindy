@@ -14,6 +14,7 @@ import {
   schedulesDiffer,
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
+import { resolveTeammateScheduleModel } from '../teammateScheduleModel';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
 import { schedules, sessions } from '../../localDb/schema';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
@@ -260,6 +261,7 @@ async function withConcurrentProject(
     sessionProjectDirs: Array<string | null>;
     sessionRemoteHostIds: Array<string | null>;
     validate: ReturnType<typeof vi.fn<(schedule: Schedule) => Promise<void>>>;
+    beforeScheduleUpdate: ReturnType<typeof vi.fn<() => Promise<void>>>;
     setDeleted: () => void;
     files: Map<string, string>;
     fileKey: (file: string) => string;
@@ -275,11 +277,13 @@ async function withConcurrentProject(
   const sessionProjectDirs: Array<string | null> = [];
   const sessionRemoteHostIds: Array<string | null> = [];
   const validate = vi.fn<(schedule: Schedule) => Promise<void>>().mockResolvedValue();
+  const beforeScheduleUpdate = vi.fn<() => Promise<void>>().mockResolvedValue();
   const storage = {
     list: async () => [...stored.values()].map((s) => ({ ...s })),
     get: async (id: string) => stored.has(id) ? { ...stored.get(id)! } : null,
     insert: async (schedule: Schedule) => { stored.set(schedule.id, { ...schedule }); return schedule; },
     update: async (id: string, patch: Partial<Schedule>) => {
+      await beforeScheduleUpdate();
       const current = stored.get(id);
       if (!current) return null;
       const updated = { ...current, ...patch };
@@ -335,7 +339,7 @@ async function withConcurrentProject(
       files.delete(fileKey(String(from)));
     });
     vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
-    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
+    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate, beforeScheduleUpdate,
       setDeleted: () => { deleted = true; }, files, fileKey });
   } finally {
     vi.restoreAllMocks();
@@ -531,6 +535,73 @@ function deferredValidation() {
   const pending = new Promise<void>((resolve) => { release = resolve; });
   return { started, release, validate: async () => { entered(); await pending; } };
 }
+
+describe('project automation model resolution during saves', () => {
+  it.each(['commit', 'rollback'] as const)('reads one consistent route after %s', async outcome => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, beforeScheduleUpdate, files, fileKey }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [before] = await scheduler.list();
+      const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      const oldFile = files.get(filename);
+      const pinned = { agentKind: 'pi', modelAgentKind: 'pi', model: 'pinned-model', providerId: 'pinned-provider',
+        effort: 'high', modelAgentDeviceId: '', fastMode: true } as const;
+      const gate = deferredValidation();
+      beforeScheduleUpdate.mockImplementationOnce(async () => {
+        await gate.validate();
+        if (outcome === 'rollback') throw new Error('storage refused model update');
+      });
+      const write = loader.updateScheduleModelRoute(before.id, async () => pinned, undefined, () => {});
+      const writeError = write.then(() => null, (error: unknown) => error);
+      await gate.started;
+      const fileDuringWrite = files.get(filename);
+      const rowDuringWrite = await scheduler.get(before.id);
+      const resolveRoute = () => resolveTeammateScheduleModel(before, {
+        isOwnProject: async () => true,
+        readRoute: () => loader.readModelRouteForRun(before),
+        primaryModel: async () => ({ harness: 'codex', model: 'buddy-model', providerId: 'buddy-provider',
+          effort: '', fastMode: false }),
+      });
+      let readFinished = false;
+      const reading = resolveRoute().then(route => { readFinished = true; return route; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const finishedBeforeStorage = readFinished;
+      gate.release();
+      const error = await writeError;
+      const resolved = await reading;
+
+      expect(fileDuringWrite).toContain('pinned-model');
+      expect(rowDuringWrite?.model).toBeUndefined();
+      expect(finishedBeforeStorage).toBe(false);
+      if (outcome === 'commit') {
+        expect(error).toBeNull();
+        expect(resolved).toMatchObject(pinned);
+        expect(await resolveRoute()).toMatchObject(pinned);
+      } else {
+        expect(error).toMatchObject({ message: 'storage refused model update' });
+        expect(resolved).toMatchObject({ model: 'buddy-model', providerId: 'buddy-provider' });
+        expect(files.get(filename)).toBe(oldFile);
+      }
+    });
+  });
+
+  it.each(['different target', 'unsynced project file'] as const)('rejects stale input from a %s', async scenario => {
+    await withConcurrentProject(async ({ dir, loader, scheduler, files, fileKey }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      if (scenario === 'different target') {
+        await scheduler.update(snapshot.id, { targetSessionId: 'changed-task' });
+      } else {
+        const filename = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+        files.set(filename, JSON.stringify({ version: 1, schedules: [{ ...config, model: 'file-only' }] }));
+      }
+      await expect(loader.readModelRouteForRun(snapshot)).rejects.toThrow(
+        scenario === 'different target' ? 'changed before model resolution' : 'has not been synchronized',
+      );
+    });
+  });
+});
 
 describe('project automation concurrent mutations', () => {
   it.each(['upsert', 'reconcile'].flatMap((first) =>

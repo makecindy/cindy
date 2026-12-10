@@ -60,6 +60,10 @@ export interface ProjectScheduleConfig {
   notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean };
 }
 
+export type ProjectRunModelRoute =
+  | { kind: 'explicit'; route: ReturnType<typeof scheduleModelFields> }
+  | { kind: 'follow' | 'default' };
+
 export interface ReconcileResult {
   workingDir: string;
   inserted: number;
@@ -125,11 +129,35 @@ export class ProjectAutomationLoader {
   }
 
   async followsTeammateModel(workingDir: string, id: string): Promise<boolean> {
+    const config = await this.readProjectScheduleConfig(workingDir, id);
+    return config.followTeammateModel === true && !config.model?.trim();
+  }
+
+  async readModelRouteForRun(schedule: Schedule): Promise<ProjectRunModelRoute> {
+    const { workingDir, projectConfigId } = schedule;
+    if (schedule.source !== 'project' || !workingDir || !projectConfigId) return { kind: 'default' };
+    return this.serializeProjectMutation(workingDir, async () => {
+      const current = await this.deps.scheduler.get(schedule.id);
+      if (current?.source !== 'project' || current.workingDir !== workingDir ||
+          current.projectConfigId !== projectConfigId || current.targetSessionId !== schedule.targetSessionId ||
+          current.persistentSession !== schedule.persistentSession || current.executionMode !== schedule.executionMode) {
+        throw new Error('schedule route unavailable: project automation changed before model resolution');
+      }
+      if (current.model?.trim()) return { kind: 'explicit', route: scheduleModelFields(current) };
+      const config = await this.readProjectScheduleConfig(workingDir, projectConfigId);
+      if (config.model?.trim()) {
+        throw new Error('schedule route unavailable: project model has not been synchronized');
+      }
+      return { kind: config.followTeammateModel === true ? 'follow' : 'default' };
+    });
+  }
+
+  private async readProjectScheduleConfig(workingDir: string, id: string): Promise<ProjectScheduleConfig> {
     const read = await this.readProjectAutomationsFromDisk(workingDir);
     if (read.kind !== 'loaded') throw new Error('schedule route unavailable: project automation config unreadable');
     const config = read.schedules.find(item => item.id === id);
     if (!config) throw new Error('schedule route unavailable: project automation was removed');
-    return config.followTeammateModel === true && !config.model?.trim();
+    return config;
   }
 
   computeHash(content: string): string {
@@ -376,16 +404,9 @@ export class ProjectAutomationLoader {
           : candidate.agentKind;
         const config: ProjectScheduleConfig = {
           ...previous,
+          ...scheduleModelFields(candidate),
           followTeammateModel: undefined,
           agentKind: projectAgentKind,
-          modelAgentKind: candidate.modelAgentKind,
-          modelAgentDeviceId: candidate.modelAgentDeviceId,
-          model: candidate.model,
-          providerId: candidate.providerId,
-          agentDeviceId: candidate.agentDeviceId,
-          effort: candidate.effort,
-          fastMode: candidate.fastMode,
-          modelGroup: candidate.modelGroup,
         };
         if (!isProjectScheduleConfig(config)) {
           throwInvalidParams('model route cannot be saved in project automation config');
@@ -678,6 +699,11 @@ type ProjectUpdateScheduleInput = UpdateScheduleInput & {
   source: 'project';
   projectConfigId: string;
 };
+
+function scheduleModelFields(schedule: Schedule) {
+  const { agentKind, modelAgentKind, modelAgentDeviceId, model, providerId, agentDeviceId, effort, fastMode, modelGroup } = schedule;
+  return { agentKind, modelAgentKind, modelAgentDeviceId, model, providerId, agentDeviceId, effort, fastMode, modelGroup };
+}
 
 function scheduleConfigToCreateInput(
   config: ProjectScheduleConfig,
