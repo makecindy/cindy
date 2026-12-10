@@ -635,7 +635,7 @@ import {
 } from '@/session/pendingSendItems';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import {
-  beginOutboxBackgroundSend, getOutboxLeftInBackgroundVersion, isPendingDeliveryAfterLeaving, isPendingPlainText,
+  beginOutboxBackgroundSend, getOutboxLeftInBackgroundVersion, hasOutboxBackgroundSend, isPendingDeliveryAfterLeaving, isPendingPlainText,
   subscribeOutboxLeftInBackground,
 } from '@/session/outboxBackgroundSend';
 import { noteLocalSend } from '@/session/localSendMotion';
@@ -7168,8 +7168,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           noteLocalSend(record.item.clientId);
+          const activeEarlyBackgroundSend = releaseEarlyBackgroundSend && hasOutboxBackgroundSend(record)
+            ? releaseEarlyBackgroundSend : undefined;
           const finishBackgroundSend = status === 'online' && holdBackgroundConnection && isPendingPlainText(record)
-            ? releaseEarlyBackgroundSend ?? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
+            ? activeEarlyBackgroundSend ?? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
           try {

@@ -8,10 +8,10 @@ import { executeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/d
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, type RetainedProviderCatalog } from '@/device-link/deviceProvidersCache';
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
-import { isPendingPlainText } from '@/session/outboxBackgroundSend';
+import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '@/session/outboxBackgroundSend';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
-import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff } from '@/session/durableOutbox';
+import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
@@ -148,7 +148,7 @@ function existingHarness(args = 'target') {
     beginOutboxAttachmentHandoff: async () => ({ prepare: async () => [], release: noop }),
     attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, createOutboxClientId: () => 'ordinary-message',
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
-    isPendingPlainText, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
+    isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
     mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}) }, rememberSentAttachmentPreviews: noop,
     releaseUploadedSources: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop,
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
@@ -435,6 +435,61 @@ describe('existing task /goal send boundary', () => {
     await expect(sending).resolves.toBe(true);
     expect(replayBack).toHaveBeenCalledOnce();
     expect(end).not.toHaveBeenCalled();
+  });
+
+  it('renews a short companion background hold that expires while reading the visible draft', async () => {
+    vi.useFakeTimers();
+    const h = existingHarness();
+    const draft = textComposerDocument('latest companion message after input read');
+    const endInitialWork = vi.fn();
+    const endRenewedWork = vi.fn();
+    const releaseInitialConnection = vi.fn();
+    const releaseRenewedConnection = vi.fn();
+    const requestWork = vi.fn()
+      .mockResolvedValueOnce({ budgetMs: 100, end: endInitialWork })
+      .mockResolvedValueOnce({ budgetMs: 8_000, end: endRenewedWork });
+    const holdConnection = vi.fn()
+      .mockReturnValueOnce(releaseInitialConnection)
+      .mockReturnValueOnce(releaseRenewedConnection);
+    const beginSend = vi.fn(beginOutboxBackgroundSend);
+    let savedRecord: DurableOutboxRecord | undefined;
+    let leaseWasActiveAtWrite = false;
+    const flushDocument = vi.fn(async () => {
+      await vi.advanceTimersByTimeAsync(101);
+      expect(releaseInitialConnection).toHaveBeenCalledOnce();
+      expect(endInitialWork).toHaveBeenCalledOnce();
+      h.bindings.composerDocumentRef.current = draft;
+      return draft;
+    });
+    Object.assign(h.bindings, {
+      params: { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' },
+      getMobileAuthOwner: () => ({ accountKey: 'test-user' }),
+      offerMobileSessionRebalance: () => undefined,
+      beginOutboxBackgroundSend: beginSend, hasOutboxBackgroundSend,
+      holdBackgroundConnection: holdConnection, beginBackgroundWork: requestWork,
+    });
+    Object.assign(h.bindings.composerInputRef.current, { flushDocument });
+    h.bindings.mobileDurableOutbox.add.mockImplementationOnce(async record => {
+      savedRecord = record as DurableOutboxRecord;
+      leaseWasActiveAtWrite = hasOutboxBackgroundSend(savedRecord);
+    });
+
+    try {
+      await expect(h.run()).resolves.toBe(true);
+      expect(flushDocument).toHaveBeenCalledOnce();
+      expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        item: expect.objectContaining({ clientId: 'ordinary-message', text: 'latest companion message after input read' }),
+      }));
+      expect(beginSend).toHaveBeenCalledTimes(2);
+      expect(beginSend.mock.calls.map(([identity]) => identity.item.clientId)).toEqual(['ordinary-message', 'ordinary-message']);
+      expect(requestWork).toHaveBeenCalledTimes(2);
+      expect(leaseWasActiveAtWrite).toBe(true);
+      expect(releaseRenewedConnection).not.toHaveBeenCalled();
+      expect(endRenewedWork).not.toHaveBeenCalled();
+    } finally {
+      if (savedRecord) endOutboxBackgroundSend(savedRecord);
+      vi.useRealTimers();
+    }
   });
 
   it('releases the companion background hold and keeps the draft when the outbox write fails', async () => {
