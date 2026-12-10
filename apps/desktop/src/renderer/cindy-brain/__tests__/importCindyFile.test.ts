@@ -181,4 +181,22 @@ describe('Cindy file import routing', () => {
     expect(inspect).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
+
+  it.each(['resolve', 'reject'] as const)('ignores stale plugin inspection when it settles by %s', async (outcome) => {
+    setDataOwnerGeneration('owner-a', 1);
+    const { inspect, install } = setup({ type: 'plugin' });
+    const inspected = await inspect();
+    inspect.mockClear();
+    const inspection = Promise.withResolvers<typeof inspected>();
+    inspect.mockReturnValueOnce(inspection.promise);
+    const task = importCindyFile('/tmp/legacy.cindy', { t });
+    await vi.waitFor(() => expect(inspect).toHaveBeenCalledOnce());
+    setDataOwnerGeneration('owner-b', 2);
+    if (outcome === 'resolve') inspection.resolve(inspected);
+    else inspection.reject(new Error('Inspection cancelled'));
+    await task;
+    expect(install).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
 });

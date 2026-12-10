@@ -58,7 +58,7 @@ export async function importCindyFile(filePath: string, deps: CindyFileImportDep
   }
   if (!isDataOwnerGenerationCurrent(owner)) return;
   if (result.type === 'plugin') {
-    await installGhostFromFile(filePath, deps);
+    await installGhostFromFile(filePath, deps, owner);
   } else if (result.type === 'theme') {
     try {
       const refreshed = await refreshLocalThemes();

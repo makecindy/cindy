@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { isSessionLinkDropTarget } from '@/lib/sessionLinkDrop';
 import { importCindyFile } from '@/cindy-brain/importCindyFile';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import {
   classifyGlobalDropPath,
   markGlobalDropIntercepted,
@@ -39,8 +40,9 @@ export function GlobalDropImportListener({
   useEffect(() => {
     if (isSecondaryWindow()) return;
     const consumePending = async () => {
+      const owner = getDataOwnerGeneration();
       const { filePath } = await window.electronAPI.ghosts.takePendingInstall();
-      if (filePath) {
+      if (filePath && isDataOwnerGenerationCurrent(owner)) {
         await importCindyFile(filePath, {
           t,
           openPluginPanel,

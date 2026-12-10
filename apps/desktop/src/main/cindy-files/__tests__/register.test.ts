@@ -112,7 +112,9 @@ describe('Cindy file IPC', () => {
     state.guard.mockImplementationOnce(() => { throw new Error('Untrusted sender'); });
     await expect(invoke('/tmp/a.cindy')).rejects.toThrow('Untrusted sender');
     expect(state.guard).toHaveBeenCalledWith(event);
-    for (const value of [null, {}, 'relative.cindy', '/tmp/not-a-package.txt', '/tmp/a\0.cindy', '/tmp/.cindy', '/etc/blocked.cindy']) {
+    const systemDir = process.platform === 'win32' ? (process.env.SystemRoot ?? 'C:\\Windows') : '/etc';
+    const blockedPackage = path.join(systemDir, 'blocked.cindy');
+    for (const value of [null, {}, 'relative.cindy', '/tmp/not-a-package.txt', '/tmp/a\0.cindy', '/tmp/.cindy', blockedPackage]) {
       expect(await invoke(value)).toEqual({ type: 'invalid' });
     }
     expect(fs.existsSync(state.home)).toBe(false);

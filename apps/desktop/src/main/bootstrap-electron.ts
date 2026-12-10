@@ -4232,6 +4232,7 @@ let mainWindowRef: BrowserWindow | null = null;
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;
+let startupCindyFile: { filePath: string; source: string } | null = null;
 let appFocusSyncTimer: ReturnType<typeof setTimeout> | null = null;
 const providerModelFocusRefreshTracker = createAppFocusAutoRefreshTracker({
   now: Date.now,
@@ -4903,6 +4904,7 @@ async function openLocalCindyPackageInMainWindow(
   filePath: string,
   requestIsCurrent: () => boolean,
   source: string,
+  reveal = true,
 ): Promise<'not-package' | { success: boolean; error?: string }> {
   const resolved = await resolveLocalCindyPackageForOpen(filePath, isPathAllowed);
   if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
@@ -4917,12 +4919,24 @@ async function openLocalCindyPackageInMainWindow(
   const handled = await handleIncomingCindyFile(resolved.targetPath, source, {
     targetWindow,
     isCurrent: requestIsCurrent,
-    requireTargetWindow: true,
   });
   if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
   if (!handled) return { success: false, error: 'Failed to open path' };
-  focusMainWindow();
+  if (reveal) focusMainWindow();
   return { success: true };
+}
+
+function openCindyFileFromOs(filePath: string, source: string, reveal = true): void {
+  if (!startupWindowCreationAllowed) {
+    startupCindyFile = { filePath, source };
+    return;
+  }
+  const owner = activeOwnerScopeKey();
+  const isCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+  if (!isCurrent()) return;
+  void openLocalCindyPackageInMainWindow(filePath, isCurrent, source, reveal).catch(() => {
+    createLogger('ghosts:open-file').warn('Failed to open Cindy package', { source });
+  });
 }
 
 function roundPageZoomFactor(factor: number): number {
@@ -4952,7 +4966,7 @@ app.on('open-url', (event, url) => {
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
   if (isCindyPackageFilePath(filePath)) {
-    void handleIncomingCindyFile(filePath, 'open-file');
+    openCindyFileFromOs(filePath, 'open-file');
     return;
   }
   try {
@@ -5047,7 +5061,7 @@ if (
       } else if (launchAction?.type === 'share-file') {
         handleIncomingShareFile(launchAction.filePath, 'second-instance');
       } else if (launchAction?.type === 'cindy-file') {
-        void handleIncomingCindyFile(launchAction.filePath, 'second-instance');
+        openCindyFileFromOs(launchAction.filePath, 'second-instance');
       }
       if (startupWindowCreationAllowed && !focusMainWindow()) {
         createWindow();
@@ -5077,7 +5091,7 @@ if (!singleInstanceRejected && process.platform !== 'darwin') {
   } else if (coldStartAction?.type === 'share-file') {
     handleIncomingShareFile(coldStartAction.filePath, 'cold-start-argv');
   } else if (coldStartAction?.type === 'cindy-file') {
-    void handleIncomingCindyFile(coldStartAction.filePath, 'cold-start-argv');
+    openCindyFileFromOs(coldStartAction.filePath, 'cold-start-argv');
   }
 }
 
@@ -10795,6 +10809,11 @@ app.on('ready', async () => {
   }
   startupWindowCreationAllowed = true;
   createWindow();
+  if (startupCindyFile) {
+    const { filePath, source } = startupCindyFile;
+    startupCindyFile = null;
+    openCindyFileFromOs(filePath, source, false);
+  }
   markStartupMilestone('main-window-created');
   prewarmSessionDragReleaseHelper();
   setTimeout(() => {
