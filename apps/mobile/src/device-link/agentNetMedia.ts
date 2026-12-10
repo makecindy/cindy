@@ -56,15 +56,50 @@ function isBrokenCryptoEngineError(error: unknown): boolean {
     || message === 'AGENT_NET_OWNER_CHANGED'
     || message === 'MEDIA_SESSION_LIMIT';
 }
-async function acquireMediaCryptoEngine(
-  identity: Pick<PreparedMobileAgentNetIdentity, 'newCryptoEngine'> & Partial<Pick<PreparedMobileAgentNetIdentity, 'acquireCryptoEngine'>>,
-  guard: () => void,
-): Promise<MobileAgentNetCryptoLease> {
-  if (typeof identity.acquireCryptoEngine === 'function') {
-    return identity.acquireCryptoEngine(guard);
+function matchingCurrentIdentity(
+  initial: PreparedMobileAgentNetIdentity,
+  expectedNetworkId = initial.api.certificate.networkId,
+): PreparedMobileAgentNetIdentity {
+  const current = currentMobileAgentNetIdentity();
+  if (
+    current
+    && current !== initial
+    && current.scope === initial.scope
+    && current.api.rootPublicKey === initial.api.rootPublicKey
+    && current.api.certificate.networkId === expectedNetworkId
+  ) {
+    return current;
   }
-  const engine = await identity.newCryptoEngine(guard);
-  return { engine, release: () => engine.destroy() };
+  return initial;
+}
+async function acquireMediaCryptoEngine<
+  T extends Pick<PreparedMobileAgentNetIdentity, 'api' | 'newCryptoEngine'>
+    & Partial<Pick<PreparedMobileAgentNetIdentity, 'acquireCryptoEngine'>>,
+>(
+  identity: T,
+  guard: () => void,
+  refresh?: () => T,
+): Promise<{ identity: T; lease: MobileAgentNetCryptoLease }> {
+  const acquireOnce = async (target: T): Promise<MobileAgentNetCryptoLease> => {
+    if (typeof target.acquireCryptoEngine === 'function') {
+      return target.acquireCryptoEngine(guard);
+    }
+    const engine = await target.newCryptoEngine(guard);
+    return { engine, release: () => engine.destroy() };
+  };
+  const primary = refresh ? refresh() : identity;
+  try {
+    return { identity: primary, lease: await acquireOnce(primary) };
+  } catch (error) {
+    if (refresh && error instanceof Error && error.message === 'AGENT_NET_OWNER_CHANGED') {
+      guard();
+      const next = refresh();
+      if (next !== primary) {
+        return { identity: next, lease: await acquireOnce(next) };
+      }
+    }
+    throw error;
+  }
 }
 export { canUploadMobileAgentNetMedia } from './agentNetRuntime';
 export async function uploadMobileAgentNetMedia(deviceId: string | undefined, size: number, contentType: string,
@@ -90,12 +125,16 @@ export async function uploadMobileAgentNetMedia(deviceId: string | undefined, si
   }
   const guard = scopeGuard(options.signal, options.assertCurrent); guard();
   const identity = await identityFor(); guard();
-  const lease = await acquireMediaCryptoEngine(identity, guard);
+  const { identity: activeIdentity, lease } = await acquireMediaCryptoEngine(
+    identity,
+    guard,
+    () => matchingCurrentIdentity(identity),
+  );
   let broken = false;
   try {
-    const result = await uploadNativeMedia(identity.api, lease.engine, deviceId!, peer.certificate.transportKey, size, read, { ...options, assertCurrent: guard });
+    const result = await uploadNativeMedia(activeIdentity.api, lease.engine, deviceId!, peer.certificate.transportKey, size, read, { ...options, assertCurrent: guard });
     guard();
-    return { key: buildAgentNetMediaKey({ slot: slot(), networkId: identity.api.certificate.networkId,
+    return { key: buildAgentNetMediaKey({ slot: slot(), networkId: activeIdentity.api.certificate.networkId,
       id: result.id, headerSha256: result.headerSha256, contentType }), sha256: result.sha256 };
   } catch (error) {
     broken = isBrokenCryptoEngineError(error);
@@ -171,12 +210,16 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
     }
   }
   const file = new File(directory, randomUUID());
-  const lease = await acquireMediaCryptoEngine(identity, guard);
+  const { identity: activeIdentity, lease } = await acquireMediaCryptoEngine(
+    identity,
+    guard,
+    scoped ? undefined : () => matchingCurrentIdentity(identity as PreparedMobileAgentNetIdentity, reference.networkId),
+  );
   let handle: ReturnType<File['open']> | undefined;
   let broken = false;
   try {
     stagingFiles.add(file.uri); file.create(); handle = file.open();
-    const result = await readNativeMedia(identity.api, lease.engine, reference.id, reference.headerSha256, async (bytes, offset) => {
+    const result = await readNativeMedia(activeIdentity.api, lease.engine, reference.id, reference.headerSha256, async (bytes, offset) => {
       guard();
       if (Paths.availableDiskSpace < bytes.length + PEER_FILE_DISK_RESERVE_BYTES) throw new Error('INSUFFICIENT_STORAGE');
       handle!.offset = offset; handle!.writeBytes(bytes);
