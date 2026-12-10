@@ -73,9 +73,9 @@ export function personalMentionQaVisualFixture(channel: string, raw: unknown): u
   if (channel === 'maker:remote-resources:get') {
     if (id === 'qa-mention-room' && !mentionQaRunning) {
       mentionQaRunning = true;
-      setTimeout(() => publishMentionQaStage(1), 10000);
-      setTimeout(() => publishMentionQaStage(2), 11100);
-      setTimeout(() => publishMentionQaStage(3), 65000);
+      setTimeout(() => publishMentionQaStage(1), 25000);
+      setTimeout(() => publishMentionQaStage(2), 26100);
+      setTimeout(() => publishMentionQaStage(3), 95000);
     }
     const { group } = groupMentionQaFixture(id as GroupMentionQaId, mentionQaStage);
     return {

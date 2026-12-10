@@ -92,7 +92,10 @@ function withPersonalMentionUiMock(service: BotGroupChatService, deps: BotGroupC
   if (watched !== undefined) {
     const directory = path.join(app.getPath('userData'), 'ui-mock');
     const watcher = fs.watch(directory, { persistent: false }, (_event, file) => {
-      if (file !== 'group-mentions.json' || readMentionStage() === undefined) return;
+      if (file !== 'group-mentions.json') return;
+      const stage = readMentionStage();
+      if (stage === undefined) return;
+      if (stage === 0) readIds.clear();
       for (const id of GROUP_MENTION_QA_IDS) deps.onChanged?.({ groupId: id, change: 'messages' }, deps.captureOwnerScope?.());
     });
     watcher.on('error', () => watcher.close());
