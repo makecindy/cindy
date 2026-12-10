@@ -346,12 +346,14 @@ describe('useSyncedComposerDraft', () => {
   it.each([
     ['retained writer', 'accepted'], ['unmounted writer', 'accepted'],
     ['retained writer', 'tombstoned'], ['unmounted writer', 'tombstoned'],
+    ['retained writer', 'conflict'], ['unmounted writer', 'conflict'],
   ] as const)(
     'keeps an edit queued across another same-session writer and a matching stale GET (%s, %s)', async (mode, receipt) => {
       const deviceId = 'mac-mini';
       const sessionKey = 'shared-text-write';
       const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
       const initial = draft('queued edit', 1);
+      const peer = draft('peer edit', 2);
       let resolveGet!: (value: unknown) => void;
       let resolveWrite!: (value: unknown) => void;
       const writes: Array<{ text: string; baseRevision?: number }> = [];
@@ -367,6 +369,7 @@ describe('useSyncedComposerDraft', () => {
           const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
           writes.push({ text, baseRevision });
           if (index === 0) return new Promise(resolve => { resolveWrite = resolve; });
+          if (receipt === 'conflict' && baseRevision !== peer.revision) return { applied: false, revision: peer.revision, draft: peer };
           return { applied: true, revision: 3, draft: draft(text, 3) };
         };
         state.result = useSyncedComposerDraft({
@@ -405,11 +408,13 @@ describe('useSyncedComposerDraft', () => {
       await act(async () => {
         resolveWrite(receipt === 'accepted'
           ? { applied: true, revision: 2, draft: older }
-          : { applied: false, revision: 2, draft: null, clearedAt: 2000 });
+          : receipt === 'conflict' ? { applied: false, revision: peer.revision, draft: peer }
+            : { applied: false, revision: 2, draft: null, clearedAt: 2000 });
       });
-      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: 2 }]);
-      expect(composers[1].text).toBe('queued edit');
-      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'queued edit', revision: 3 });
+      const conflict = receipt === 'conflict';
+      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: conflict ? 1 : 2 }]);
+      expect(composers[1].text).toBe(conflict ? peer.text : 'queued edit');
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject(conflict ? peer : { text: 'queued edit', revision: 3 });
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
     },
   );
@@ -734,7 +739,10 @@ describe('useSyncedComposerDraft', () => {
     expect(writes).toHaveLength(2);
   });
 
-  it.each(['mounted', 'unmounted'] as const)('settles a tombstone rejection for all retained composers (%s writer)', async (lifecycle) => {
+  it.each([
+    ['mounted', 'original cache'], ['unmounted', 'original cache'],
+    ['mounted', 'newer dirty cache'], ['unmounted', 'newer dirty cache'],
+  ] as const)('settles a tombstone rejection for retained composers (%s writer, %s)', async (lifecycle, cacheState) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'unmounted-tombstone';
     const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
@@ -748,7 +756,8 @@ describe('useSyncedComposerDraft', () => {
       const state = composers[index];
       const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
         if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
-          return tombstoned ? { sessionKey, revision: 2, draft: null, clearedAt: 2000 } : { sessionKey, revision: hostDraft.revision, draft: hostDraft };
+          return tombstoned ? { sessionKey, revision: cacheState === 'newer dirty cache' ? 3 : 2, draft: null, clearedAt: 2000 }
+            : { sessionKey, revision: hostDraft.revision, draft: hostDraft };
         }
         const { text } = args[0] as { text: string };
         writes.push(text);
@@ -778,6 +787,10 @@ describe('useSyncedComposerDraft', () => {
     if (!showWriter) render(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(writes).toEqual(['stale offline edit']);
+    if (cacheState === 'newer dirty cache') {
+      act(() => composers[1].result!.syncRemovedAttachment('local-only'));
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'stale offline edit', revision: 3, dirtyText: true });
+    }
 
     await act(async () => { resolveWrite({ applied: false, draft: null, revision: 2, clearedAt: 2000 }); });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
