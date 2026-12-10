@@ -92,10 +92,13 @@ export async function serveDriver(options: ServeOptions) {
     get: () => liveWindow() ?? fail('usage', 'No attached Desktop'),
     close: () => serialized(async () => {
       await pending.reap();
-      if (!attached) return { exited: true };
-      const result = await attached.close();
-      attached = undefined;
-      return result;
+      const current = attached;
+      if (!current) return { exited: true };
+      try {
+        return await current.close();
+      } finally {
+        if (!current.alive()) attached = undefined;
+      }
     }),
   };
   const ops: Record<string, (input: Op) => Promise<unknown>> = {

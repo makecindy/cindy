@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { createServer, type AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
-import type { PendingDesktop } from './pending-desktop.ts';
+import { closeAttachedWindow, closeBrowser, type PendingDesktop } from './pending-desktop.ts';
 import { chromium } from 'playwright-core';
 import { verifyDesktopPackage } from '../../apps/desktop/scripts/desktop-package-ci.mts';
 import { readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
@@ -76,7 +76,9 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
 
   async function connect(child: ReturnType<typeof spawn>) {
     child.once('close', () => watcher.close());
+    const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
     const exit = new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+    exit.catch(() => {});
     const running = async <T,>(work: Promise<T>) => Promise.race([work, exit.then(() => fail('assertion', 'A1 Desktop exited during attachment'))]);
     const url = await running(until('loopback window debugging endpoint', deadline, async () => {
       if (child.exitCode !== null || child.signalCode !== null) fail('assertion', 'Desktop exited before CDP was ready');
@@ -89,46 +91,52 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
       return endpoint.href;
     }));
     const browser = await chromium.connectOverCDP(url, { timeout: Math.max(1, deadline - Date.now()) });
-    const session = await browser.newBrowserCDPSession();
-    const system = await session.send('SystemInfo.getProcessInfo');
-    const pid = system.processInfo.find(p => p.type === 'browser')?.id;
-    assert.ok(pid && pid === child.pid, 'A1 CDP belongs to the launched Desktop');
-    const identity = readProcessIdentity(pid);
-    assert.ok(identity && realpathSync(identity.executable) === realpathSync(pkg.executable), 'A1 verified Desktop executable');
-    const page = await running(until('packaged main renderer', deadline, () => browser.contexts().flatMap(c => c.pages()).find(page => {
-      if (!page.url().startsWith('file:')) return false;
-      const file = fileURLToPath(page.url());
-      return file.startsWith(pkg.root + path.sep) && file.endsWith(path.join('main_window', 'index.html')) && !new URL(page.url()).search;
-    })));
-    await page.waitForFunction(() => !!window.electronAPI?.hostClientMode, undefined, { timeout: Math.max(1, deadline - Date.now()) });
-    await page.evaluate(() => {
-      window.attachEvents = [];
-      window.electronAPI.terminal.onExit(event => { window.attachTerminalExit = event.id; });
-      window.electronAPI.hostConnection.onStateChanged(state => { window.attachConnection = state; });
-      window.electronAPI.localDb.messages.onCreated(e => window.attachEvents.push({ type: 'message_created', sessionId: e.sessionId }));
-    });
-    await page.waitForFunction(() => window.attachConnection?.status === 'connected' && window.attachConnection.connection > 0 && window.attachConnection.reason !== 'legacy', undefined, { timeout: Math.max(1, deadline - Date.now()) });
-    const receipt = { desktopPid: pid, started: identity.started, version: pkg.index.version, exe: pkg.index.entry.executable, cdpPort: port };
-    await appendTimeline(runDir, { event: 'attached', ...receipt });
-    return { receipt, page, alive: () => child.exitCode === null && child.signalCode === null, async writers(dbPrefix: string) {
-      checkWriterFiles([...observed, ...await readdir(profile)], dbPrefix);
-      const writers = writerDescendants(pid, processes());
-      await appendTimeline(runDir, { event: 'desktop-writer-check', desktopPid: pid, writerPids: writers });
-      assert.deepEqual(writers, [], 'A9 Desktop started another writer');
-    }, async close() {
-      if (child.exitCode === null && child.signalCode === null) {
-        const request = page.evaluate(mac => window.electronAPI.windowClose(mac ? undefined : 'quit'), process.platform === 'darwin')
-          .catch(error => { if (!/target.*closed|context was destroyed/i.test(String(error))) throw error; });
-        const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
-        await Promise.race([exit, request.then(() => exit), once(timeout, 'abort').then(() =>
-          fail('cleanup', `Desktop PID ${pid} did not exit after the quit request`))]);
-      }
-      assert.equal(await exit, 0, 'Desktop exited cleanly');
-      await browser.close();
-      checkWriterFiles([...observed, ...await readdir(profile)], BRAND_IDENTITY.dbFilePrefix);
-      await appendTimeline(runDir, { event: 'desktop-exited', desktopPid: pid });
-      return { desktopPid: pid, exited: true };
-    } };
+    try {
+      const session = await browser.newBrowserCDPSession();
+      const system = await session.send('SystemInfo.getProcessInfo');
+      const pid = system.processInfo.find(p => p.type === 'browser')?.id;
+      assert.ok(pid && pid === child.pid, 'A1 CDP belongs to the launched Desktop');
+      const identity = readProcessIdentity(pid);
+      assert.ok(identity && realpathSync(identity.executable) === realpathSync(pkg.executable), 'A1 verified Desktop executable');
+      const page = await running(until('packaged main renderer', deadline, () => browser.contexts().flatMap(c => c.pages()).find(page => {
+        if (!page.url().startsWith('file:')) return false;
+        const file = fileURLToPath(page.url());
+        return file.startsWith(pkg.root + path.sep) && file.endsWith(path.join('main_window', 'index.html')) && !new URL(page.url()).search;
+      })));
+      await page.waitForFunction(() => !!window.electronAPI?.hostClientMode, undefined, { timeout: Math.max(1, deadline - Date.now()) });
+      await page.evaluate(() => {
+        window.attachEvents = [];
+        window.electronAPI.terminal.onExit(event => { window.attachTerminalExit = event.id; });
+        window.electronAPI.hostConnection.onStateChanged(state => { window.attachConnection = state; });
+        window.electronAPI.localDb.messages.onCreated(e => window.attachEvents.push({ type: 'message_created', sessionId: e.sessionId }));
+      });
+      await page.waitForFunction(() => window.attachConnection?.status === 'connected' && window.attachConnection.connection > 0 && window.attachConnection.reason !== 'legacy', undefined, { timeout: Math.max(1, deadline - Date.now()) });
+      const receipt = { desktopPid: pid, started: identity.started, version: pkg.index.version, exe: pkg.index.entry.executable, cdpPort: port };
+      await appendTimeline(runDir, { event: 'attached', ...receipt });
+      return { receipt, page, alive: () => child.exitCode === null && child.signalCode === null, async writers(dbPrefix: string) {
+        checkWriterFiles([...observed, ...await readdir(profile)], dbPrefix);
+        const writers = writerDescendants(pid, processes());
+        await appendTimeline(runDir, { event: 'desktop-writer-check', desktopPid: pid, writerPids: writers });
+        assert.deepEqual(writers, [], 'A9 Desktop started another writer');
+      }, close() {
+        return closeAttachedWindow({
+          pid,
+          child,
+          exit,
+          closed,
+          requestQuit: () => page.evaluate(mac => window.electronAPI.windowClose(mac ? undefined : 'quit'), process.platform === 'darwin'),
+          browser,
+          quitTimeoutMs: Math.max(1, deadline - Date.now()),
+          onCleanExit: async () => {
+            checkWriterFiles([...observed, ...await readdir(profile)], BRAND_IDENTITY.dbFilePrefix);
+            await appendTimeline(runDir, { event: 'desktop-exited', desktopPid: pid });
+          },
+        }).finally(() => watcher.close());
+      } };
+    } catch (error) {
+      await closeBrowser(browser, 2000).catch(() => {});
+      throw error;
+    }
   }
 }
 

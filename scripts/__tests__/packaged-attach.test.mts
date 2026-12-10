@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { PendingDesktop } from '../packaged-attach/pending-desktop.ts';
+import { closeAttachedWindow, PendingDesktop } from '../packaged-attach/pending-desktop.ts';
 import { request } from 'node:https';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -304,6 +304,212 @@ test('stop reaps the pending child even while attachment is waiting', { timeout:
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await closed;
+  }
+});
+
+function isPidAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+test('closing an attached window reaps the child and releases CDP when quit IPC rejects', { timeout: 10000 }, async () => {
+  const pending = new PendingDesktop();
+  const child = spawn(process.execPath, ['-e', "process.send('ready');process.on('message', () => {})"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  let closed = false;
+  const exit = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => { closed = true; resolve(code); });
+  });
+  let cdpClosed = 0;
+  let cleanExitCalled = 0;
+  try {
+    const attached = await pending.attach(() => child, async proc => {
+      const [ready] = await once(proc, 'message');
+      assert.equal(ready, 'ready');
+      return {
+        close: () => closeAttachedWindow({
+          pid: proc.pid!,
+          child: proc,
+          exit,
+          requestQuit: () => Promise.reject(new Error('windowClose IPC rejected')),
+          browser: { close: async () => { cdpClosed++; } },
+          quitTimeoutMs: 5000,
+          reapTimeouts: { termMs: 1000, killMs: 2000 },
+          browserCloseMs: 500,
+          onCleanExit: async () => { cleanExitCalled++; },
+        }),
+      };
+    });
+    await assert.rejects(attached.close(), /windowClose IPC rejected/);
+    assert.equal(closed, true);
+    assert.ok(child.exitCode !== null || child.signalCode !== null);
+    assert.equal(isPidAlive(child.pid!), false);
+    assert.equal(cdpClosed, 1);
+    assert.equal(cleanExitCalled, 0);
+    await pending.stop();
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exit.catch(() => {});
+  }
+});
+
+test('closing an attached window escalates SIGTERM to SIGKILL and bounds CDP close on quit timeout', { timeout: 10000 }, async () => {
+  const pending = new PendingDesktop();
+  const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {});process.send('ready');process.on('message', () => {})"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  let closed = false;
+  const exit = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => { closed = true; resolve(code); });
+  });
+  let cdpClosed = 0;
+  let cleanExitCalled = 0;
+  try {
+    const attached = await pending.attach(() => child, async proc => {
+      const [ready] = await once(proc, 'message');
+      assert.equal(ready, 'ready');
+      return {
+        close: () => closeAttachedWindow({
+          pid: proc.pid!,
+          child: proc,
+          exit,
+          requestQuit: () => new Promise(() => {}),
+          browser: { close: () => { cdpClosed++; return new Promise(() => {}); } },
+          quitTimeoutMs: 60,
+          reapTimeouts: { termMs: 80, killMs: 2000 },
+          browserCloseMs: 60,
+          onCleanExit: async () => { cleanExitCalled++; },
+        }),
+      };
+    });
+    await assert.rejects(attached.close(), (error: unknown) =>
+      exitCodeOf(error) === EXIT.cleanup && /did not exit after the quit request/.test(String(error)));
+    assert.equal(closed, true);
+    assert.ok(child.exitCode !== null || child.signalCode !== null);
+    if (process.platform !== 'win32') assert.equal(child.signalCode, 'SIGKILL');
+    assert.equal(isPidAlive(child.pid!), false);
+    assert.equal(cdpClosed, 1);
+    assert.equal(cleanExitCalled, 0);
+    await pending.stop();
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exit.catch(() => {});
+  }
+});
+
+test('closing an attached window escalates to SIGKILL when a live child emits ERR_IPC_CHANNEL_CLOSED', { timeout: 10000 }, async () => {
+  const pending = new PendingDesktop();
+  const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {});process.send('ready');process.disconnect();setInterval(() => {}, 60000)"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  let closedFlag = false;
+  const closed = new Promise<void>(resolve => { child.once('close', () => { closedFlag = true; resolve(); }); });
+  const exit = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  exit.catch(() => {});
+  let cdpClosed = 0;
+  let cleanExitCalled = 0;
+  try {
+    const attached = await pending.attach(() => child, async proc => {
+      const [ready] = await once(proc, 'message');
+      assert.equal(ready, 'ready');
+      if (proc.connected) await once(proc, 'disconnect');
+      return {
+        close: () => closeAttachedWindow({
+          pid: proc.pid!,
+          child: proc,
+          exit,
+          closed,
+          requestQuit: () => new Promise(() => {}),
+          browser: { close: async () => { cdpClosed++; } },
+          quitTimeoutMs: 500,
+          reapTimeouts: { termMs: 80, killMs: 2000 },
+          browserCloseMs: 200,
+          onCleanExit: async () => { cleanExitCalled++; },
+        }),
+      };
+    });
+    child.send('ping');
+    await assert.rejects(attached.close(), (error: unknown) =>
+      (error as NodeJS.ErrnoException)?.code === 'ERR_IPC_CHANNEL_CLOSED');
+    assert.equal(closedFlag, true);
+    assert.ok(child.exitCode !== null || child.signalCode !== null);
+    if (process.platform !== 'win32') assert.equal(child.signalCode, 'SIGKILL');
+    assert.equal(isPidAlive(child.pid!), false);
+    assert.equal(cdpClosed, 1);
+    assert.equal(cleanExitCalled, 0);
+    await pending.stop();
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+});
+
+test('closing an attached window waits for quit result after exit code 0 before emitting a receipt', { timeout: 10000 }, async () => {
+  const runCase = async (quitError: Error) => {
+    const pending = new PendingDesktop();
+    const child = spawn(process.execPath, ['-e', "process.send('ready');process.on('message', () => process.exit(0))"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const exit = new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    const closed = new Promise<void>(resolve => { child.once('close', () => resolve()); });
+    exit.catch(() => {});
+    let cdpClosed = 0;
+    let cleanExitCalled = 0;
+    try {
+      const attached = await pending.attach(() => child, async proc => {
+        const [ready] = await once(proc, 'message');
+        assert.equal(ready, 'ready');
+        return {
+          close: () => closeAttachedWindow({
+            pid: proc.pid!,
+            child: proc,
+            exit,
+            closed,
+            requestQuit: () => {
+              proc.send('exit');
+              return closed.then(() => Promise.reject(quitError));
+            },
+            browser: { close: async () => { cdpClosed++; } },
+            quitTimeoutMs: 2000,
+            browserCloseMs: 500,
+            onCleanExit: async () => { cleanExitCalled++; },
+          }),
+        };
+      });
+      const closePromise = attached.close();
+      return { closePromise, getCounts: () => ({ cdpClosed, cleanExitCalled, pid: child.pid! }), stop: () => pending.stop(), cleanup: async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await closed;
+      } };
+    } catch (error) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await closed;
+      throw error;
+    }
+  };
+
+  const lateOrdinary = await runCase(new Error('late windowClose IPC rejected'));
+  try {
+    await assert.rejects(lateOrdinary.closePromise, /late windowClose IPC rejected/);
+    assert.deepEqual(lateOrdinary.getCounts(), { cdpClosed: 1, cleanExitCalled: 0, pid: lateOrdinary.getCounts().pid });
+    await lateOrdinary.stop();
+  } finally {
+    await lateOrdinary.cleanup();
+  }
+
+  const expectedClosed = await runCase(new Error('Target page, context or browser has been closed'));
+  try {
+    const receipt = await expectedClosed.closePromise;
+    assert.deepEqual(receipt, { desktopPid: expectedClosed.getCounts().pid, exited: true });
+    assert.deepEqual(expectedClosed.getCounts(), { cdpClosed: 1, cleanExitCalled: 1, pid: expectedClosed.getCounts().pid });
+    await expectedClosed.stop();
+  } finally {
+    await expectedClosed.cleanup();
   }
 });
 

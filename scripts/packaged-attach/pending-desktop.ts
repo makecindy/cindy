@@ -1,10 +1,125 @@
+import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
-import { fail } from './run-dir.mts';
+import { DriverError, fail } from './run-dir.mts';
 
-function waitForClose(closed: Promise<void>, ms: number) {
+export type ReapTimeouts = { termMs?: number; killMs?: number };
+export type ReapableChild = Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode' | 'kill'> & Partial<Pick<ChildProcess, 'once' | 'off'>>;
+
+function isChildAlive(child: Pick<ChildProcess, 'exitCode' | 'signalCode'>) {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+function waitForChildClose(child: ReapableChild, closed: Promise<unknown>, ms: number) {
+  if (!isChildAlive(child)) return Promise.resolve(true);
   let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), ms); });
-  return Promise.race([closed.then(() => true), timeout]).finally(() => clearTimeout(timer));
+  let settled = false;
+  return new Promise<boolean>(resolve => {
+    const finish = (done: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off?.('close', onClose);
+      resolve(done);
+    };
+    const onClose = () => {
+      if (!isChildAlive(child)) finish(true);
+    };
+    child.once?.('close', onClose);
+    void closed.then(
+      () => { if (!isChildAlive(child)) finish(true); },
+      () => { if (!isChildAlive(child)) finish(true); },
+    );
+    timer = setTimeout(() => finish(!isChildAlive(child)), Math.max(1, ms));
+  });
+}
+
+export async function reapChild(child: ReapableChild, closed: Promise<unknown>, timeouts: ReapTimeouts = {}) {
+  if (!isChildAlive(child)) return;
+  if (child.pid) child.kill('SIGTERM');
+  if (!await waitForChildClose(child, closed, timeouts.termMs ?? 2000)) {
+    if (child.pid && isChildAlive(child)) child.kill('SIGKILL');
+    if (!await waitForChildClose(child, closed, timeouts.killMs ?? 3000)) fail('cleanup', `Failed to reap spawned Desktop PID ${child.pid}`);
+  }
+}
+
+export async function closeBrowser(browser: { close(): Promise<unknown> }, ms = 2000) {
+  let timer: ReturnType<typeof setTimeout>;
+  const close = Promise.resolve().then(() => browser.close());
+  close.catch(() => {});
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DriverError('cleanup', 'Timed out closing Desktop CDP connection')), Math.max(1, ms));
+  });
+  try {
+    await Promise.race([close, timeout]);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
+export interface AttachedWindowClose {
+  pid: number;
+  child: ReapableChild;
+  exit: Promise<number | null>;
+  closed?: Promise<unknown>;
+  requestQuit: () => Promise<unknown>;
+  browser: { close(): Promise<unknown> };
+  quitTimeoutMs: number;
+  reapTimeouts?: ReapTimeouts;
+  browserCloseMs?: number;
+  onCleanExit?: () => Promise<void>;
+}
+
+export async function closeAttachedWindow(input: AttachedWindowClose) {
+  const { pid, child, exit, requestQuit, browser, quitTimeoutMs, reapTimeouts, browserCloseMs = 2000, onCleanExit } = input;
+  const closed = input.closed ?? new Promise<void>(() => {});
+  const cleanExit = exit.then(code => {
+    assert.equal(code, 0, 'Desktop exited cleanly');
+    return code;
+  });
+  cleanExit.catch(() => {});
+  let failed = false;
+  let failure: unknown;
+  try {
+    if (isChildAlive(child)) {
+      const quit = Promise.resolve().then(requestQuit).catch(error => {
+        if (/target.*closed|context was destroyed/i.test(String(error))) return;
+        throw error;
+      });
+      quit.catch(() => {});
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new DriverError('cleanup', `Desktop PID ${pid} did not exit after the quit request`)), Math.max(1, quitTimeoutMs));
+      });
+      try {
+        await Promise.race([Promise.all([cleanExit, quit]), timeout]);
+      } finally {
+        clearTimeout(timer!);
+      }
+    } else {
+      await cleanExit;
+    }
+  } catch (error) {
+    failed = true;
+    failure = error;
+  }
+  let browserFailed = false;
+  let browserError: unknown;
+  try {
+    if (failed) {
+      await reapChild(child, closed, reapTimeouts).catch(reapError => {
+        if (failure instanceof Error && failure.cause === undefined) failure.cause = reapError;
+      });
+    }
+  } finally {
+    await closeBrowser(browser, browserCloseMs).catch(error => {
+      browserFailed = true;
+      browserError = error;
+    });
+  }
+  if (failed) throw failure;
+  if (browserFailed) throw browserError;
+  if (onCleanExit) await onCleanExit();
+  return { desktopPid: pid, exited: true };
 }
 
 export class PendingDesktop {
@@ -22,7 +137,9 @@ export class PendingDesktop {
       this.pending = undefined;
       return attached;
     } catch (error) {
-      await this.reap();
+      await this.reap().catch(reapError => {
+        if (error instanceof Error && error.cause === undefined) error.cause = reapError;
+      });
       throw error;
     }
   }
@@ -35,12 +152,7 @@ export class PendingDesktop {
   async reap() {
     const pending = this.pending;
     if (!pending) return;
-    const { child, closed } = pending;
-    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    if (!await waitForClose(closed, 2000)) {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      if (!await waitForClose(closed, 3000)) fail('cleanup', `Failed to reap spawned Desktop PID ${child.pid}`);
-    }
+    await reapChild(pending.child, pending.closed);
     this.pending = undefined;
   }
 }
