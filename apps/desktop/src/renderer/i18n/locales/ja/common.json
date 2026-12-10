@@ -17912,6 +17912,7 @@
       "byokManaged": "BYOK プロバイダー {{name}} による管理",
       "byokPermissionsBlocked": "利用できません。このプラグインは追加の権限を要求しています。",
       "byokEnterpriseManaged": "企業が管理",
+      "byokBindingRequired": "この BYOK ACP エンジンプラグインは、企業の管理者が BYOK プロバイダーに紐付けると使えるようになります。",
       "byokInstalling": "インストール中",
       "byokInstallFailed": "インストールに失敗しました",
       "byokUnsupported": "この端末では非対応",

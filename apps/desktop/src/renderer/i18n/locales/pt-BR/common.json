@@ -18179,6 +18179,7 @@
       "byokManaged": "Gerenciado pelo provedor BYOK {{name}}",
       "byokPermissionsBlocked": "Indisponível: este plugin solicita permissões adicionais.",
       "byokEnterpriseManaged": "Gerenciado pela empresa",
+      "byokBindingRequired": "Você poderá usar este plugin de mecanismo ACP para BYOK depois que um administrador da empresa o vincular a um provedor BYOK.",
       "byokInstalling": "Instalando",
       "byokInstallFailed": "Falha na instalação",
       "byokUnsupported": "Não compatível com este dispositivo",

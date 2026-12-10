@@ -2,7 +2,7 @@ import { createRealtimeVoiceGuides } from './realtimeVoiceGuides.js';
 import { cloudQuotaOwnerKey, noteQuotaCredentialStatus, setQuotaCredentialStatusReader } from './quotaCredentialState.js';
 import { createByokCache } from './byokCache.js';
 import { byokSnapshotSecretIo } from '../secrets/providerSecretStore.js';
-import { createWindowGhostInstallConsentPrompt } from '../cindy-brain/index.js';
+import { createWindowGhostInstallConsentPrompt, republishGhostRoster } from '../cindy-brain/index.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { registerByokIpc } from './byokIpc.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -562,6 +562,11 @@ export function initModelAccess(): void {
     () => {
       if (!authManager.isPassiveSharedUserDataInstance()) {
         void getPluginMarketService().reconcileByokBindings().catch(() => log.warn('BYOK Plugin reconciliation failed'));
+      }
+    },
+    () => {
+      if (!isAppSessionBoundaryPending() && !authManager.isPassiveSharedUserDataInstance()) {
+        republishGhostRoster({ projectionOnly: true });
       }
     },
   );

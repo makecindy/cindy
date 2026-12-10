@@ -1076,6 +1076,7 @@ export interface InstalledGhost {
   navIconStaticDataUrl?: string;
   navIconPlaybackDurationMs?: number;
   byokManagedBy?: string[];
+  byokBindingRequired?: true;
   defaultSidebarPlacement?: 'top';
   organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;

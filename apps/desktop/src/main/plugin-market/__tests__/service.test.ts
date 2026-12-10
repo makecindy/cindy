@@ -5,7 +5,7 @@ import { pluginMarketIpcError } from '../ipcError.js';
 import { isByokRelayOnlyPluginEngine, matchingHostRoutedPluginHarnesses, pluginEngineHostRoutedProviderId, supportsPluginEngineHostModel } from '../../../shared/pluginEngines.js';
 import type { ByokProvider } from '@cindy/model-providers';
 import { byokProviderPresentation } from '../../model-access/byokProvider.js';
-import { boundByokModelsForRecord, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
+import { boundByokModelsForRecord, readByokPluginDirectory, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
 import { MarketSourceStore } from '../sources/store';
 import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
 import crypto from 'node:crypto';
@@ -1273,10 +1273,23 @@ describe('PluginMarketService migration and defaultInstall', () => {
       models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
     };
     let providers: ByokProvider[] = [];
-    const directory = () => ({ organizationId: 'org-1', live: true, authoritative: true, providers });
+    let authoritative = true;
+    const directory = () => ({ organizationId: 'org-1', live: true, authoritative, providers });
     setByokPluginDirectoryReader(directory);
     let nativePublication: { models?: unknown; accounts?: unknown } = {};
     try {
+      const { projectGhostForRenderer } = createGhostProductionCallbacks<{
+        projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost;
+      }>({ functions: ['projectGhostForRenderer'] })({
+        boundByokModelsForRecord, isByokAcpBridgeManifest, readByokPluginDirectory,
+        getPluginMarketLedger: () => h.ledger,
+        getGhostOauthAccountManager: () => ({}), getGhostOauthReauthSuggest: () => undefined,
+        log: { warn: vi.fn() },
+      });
+      expect(projectGhostForRenderer(installed).byokBindingRequired).toBe(scenario === 'old receipt' ? undefined : true);
+      authoritative = false;
+      expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
+      authoritative = true;
       configurePluginHarnessRegistry({
         listGhosts: () => manager.list(), isAvailable: () => true, uiLocale: () => 'en',
         readAvailability: () => ({ harnesses: [{ id: 'droid', available: true,
@@ -1319,6 +1332,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
         return;
       }
       providers = [supplier];
+      expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
       await h.service.reconcileByokBindings();
       reconcilePluginHarnesses();
       const bound = getPluginHarnessRegistry().list();

@@ -17912,6 +17912,7 @@
       "byokManaged": "BYOK 공급자 {{name}}에서 관리",
       "byokPermissionsBlocked": "사용할 수 없음: 이 플러그인이 추가 권한을 요청합니다.",
       "byokEnterpriseManaged": "기업에서 관리",
+      "byokBindingRequired": "이 BYOK ACP 엔진 플러그인은 기업 관리자가 BYOK 공급자에 연결한 후에 사용할 수 있습니다.",
       "byokInstalling": "설치 중",
       "byokInstallFailed": "설치 실패",
       "byokUnsupported": "이 기기에서 지원하지 않음",

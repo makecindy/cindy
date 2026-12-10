@@ -76,15 +76,16 @@ const teamFixture: InstalledGhost = {
     tools: [{ name: 'lookup', description: 'Look up a record.' }] },
 };
 
-function ByokManagedFixture() {
+function ByokManagedFixture({ unbound = false }: { unbound?: boolean }) {
   const { t } = useTranslation();
-  const [detailOpen, setDetailOpen] = useState(false);
-  if (detailOpen) return <GhostPluginDetailView ghost={null} detail={toGhostPluginDetail(byokFixture)}
+  const [detailOpen, setDetailOpen] = useState(unbound);
+  const ghost = unbound ? { ...byokFixture, byokManagedBy: undefined, byokBindingRequired: true as const } : byokFixture;
+  if (detailOpen) return <GhostPluginDetailView ghost={null} detail={toGhostPluginDetail(ghost)}
     panelStatus={null} onBack={() => setDetailOpen(false)} onToggle={noop} onUse={noop} onUpdate={noop}
     onUpdateFromFile={noop} onUninstall={noop} toggleDisabled={false} />;
   return <main className="mx-auto min-w-0 max-w-[944px] p-6">
     <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.installedSection')}</h2>
-    <GhostPluginCard item={toGhostPluginListItem(byokFixture)} onManage={() => setDetailOpen(true)} onPrimary={noop} />
+    <GhostPluginCard item={toGhostPluginListItem(ghost)} onManage={() => setDetailOpen(true)} onPrimary={noop} />
     <GhostPluginCard item={toGhostPluginListItem(teamFixture)} onManage={noop} onPrimary={noop} />
   </main>;
 }
@@ -94,7 +95,7 @@ function PluginIdentityFixture({ mode }: { mode: string }) {
   const recommended = mode === 'preview' ? previewRecommendations : recommendations;
   const detailPending = mode.startsWith('detail-loading');
   const pending = mode === 'install-loading';
-  if (mode === 'byok-managed') return <ByokManagedFixture />;
+  if (mode === 'byok-managed' || mode === 'byok-unbound') return <ByokManagedFixture unbound={mode === 'byok-unbound'} />;
   if (mode === 'team-added-detail') return <MarketPluginDetailView detail={{ ...teamAddedOfficial, installState: 'not-installed', enabled: null, manifest: {
     schemaVersion: 3, id: 'feishu', name: '飞书', version: '1.0.0', kind: 'chip', entry: 'main.js',
   } }} busy={false} onBack={noop} onInstall={noop} onIconLoadError={noop} />;

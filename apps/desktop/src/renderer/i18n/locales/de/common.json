@@ -18007,6 +18007,7 @@
       "byokManaged": "Verwaltet vom BYOK-Anbieter {{name}}",
       "byokPermissionsBlocked": "Nicht verfügbar: Dieses Plugin fordert zusätzliche Berechtigungen an.",
       "byokEnterpriseManaged": "Vom Unternehmen verwaltet",
+      "byokBindingRequired": "Dieses BYOK-ACP-Engine-Plugin ist nutzbar, sobald ein Unternehmensadministrator es einem BYOK-Anbieter zuordnet.",
       "byokInstalling": "Wird installiert",
       "byokInstallFailed": "Installation fehlgeschlagen",
       "byokUnsupported": "Auf diesem Gerät nicht unterstützt",

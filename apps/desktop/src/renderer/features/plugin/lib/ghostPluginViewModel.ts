@@ -52,6 +52,7 @@ export function ghostPrimaryAction(
 }
 export interface GhostPluginDetail extends GhostPluginListItem {
   releaseNotes?: string;
+  byokBindingRequired?: true;
   trust: GhostTrustInfo;
   author: string | null;
   contents: readonly string[];
@@ -284,6 +285,7 @@ export function toGhostPluginDetail(
     ...listItem,
     trust: listItem.trust!,
     releaseNotes: manifest.releaseNotes,
+    ...(ghost.byokBindingRequired ? { byokBindingRequired: true as const } : {}),
     author: listItem.origin === 'public' && listItem.publisherKind !== 'official'
       ? null : presentation ? presentation.author : ghostFallbackDisplayAuthor(ghost),
     contents: ghostContentKeys(manifest),

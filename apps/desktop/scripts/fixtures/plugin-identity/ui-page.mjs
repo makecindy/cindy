@@ -17,12 +17,18 @@ export default {
     'market-detail': { about: 'Community detail explains its identity without publishing an author.' },
     'local-detail': { about: 'Installed local detail keeps a distinct source mark.' },
     'team-added': { about: 'Marketplace plugins the organization added keep their publisher and gain the team shared mark, in market and installed cards.' },
+    'byok-unbound': { about: 'An installed bridge explains that it needs an enterprise BYOK binding before use.' },
     'byok-managed': { about: 'An enterprise-managed BYOK engine and a team tool in the installed list, then the managed engine detail.' },
     'team-added-detail': { about: 'The detail header of an organization-added marketplace plugin keeps its publisher next to the team shared mark.' },
   },
   async check(page, ui) {
     assert.equal(await page.getByText('PRIVATE_AUTHOR', { exact: true }).count(), 0);
-    if (ui.case === 'byok-managed') {
+    if (ui.case === 'byok-unbound') {
+      await page.getByRole('heading', { name: 'BYOK 联调插件', exact: true }).waitFor();
+      if (ui.role !== 'before') {
+        assert.equal(await page.getByText(await ui.t('newChat.pluginEngines.byokBindingRequired'), { exact: true }).isVisible(), true);
+      }
+    } else if (ui.case === 'byok-managed') {
       const row = page.getByRole('button', { name: 'BYOK 联调插件', exact: true });
       const teamRow = page.getByRole('button', { name: '团队查询工具', exact: true });
       const managed = await ui.t('newChat.pluginEngines.byokEnterpriseManaged');

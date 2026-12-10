@@ -17912,6 +17912,7 @@
       "byokManaged": "由 BYOK 供應商 {{name}} 管理",
       "byokPermissionsBlocked": "此插件要求額外權限，無法使用。",
       "byokEnterpriseManaged": "企業管理",
+      "byokBindingRequired": "這是 BYOK ACP 引擎外掛。企業管理員將它綁定到 BYOK 供應商後，你就可以使用。",
       "byokInstalling": "正在安裝",
       "byokInstallFailed": "安裝失敗",
       "byokUnsupported": "本機平台不支援",

@@ -366,6 +366,10 @@ export function GhostPluginDetailView({
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               {t('newChat.pluginEngines.byokManaged', { name: byokProviderNames })}
             </p>
+          ) : !remote && !detail.byokManagedBy && detail.byokBindingRequired ? (
+            <p className="mt-3 text-13 leading-5 text-[var(--text-secondary)]">
+              {t('newChat.pluginEngines.byokBindingRequired')}
+            </p>
           ) : !detail.byokManagedBy && marketItem && marketItem.sourceType !== 'server' ? (
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               {t('settings.ghosts.installConsent.customMarketSourceNotice')}

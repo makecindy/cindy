@@ -25,7 +25,7 @@ import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
-import { ghostPermissionItems } from '../../shared/ghost.js';
+import { ghostPermissionItems, isByokAcpBridgeManifest } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
@@ -1515,12 +1515,21 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
     const suggest = getGhostOauthReauthSuggest(runtimeManifest, storeId);
     const record = typeof ghost.namespace === 'string' && ghost.namespace !== 'local'
       ? getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace }) : null;
+    const directory = readByokPluginDirectory();
     const managedBy = record?.byokManaged && record.installed && record.sha256 === ghost.installedPackageSha256
-      ? readByokPluginDirectory().providers.filter(p => p.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
+      ? directory.providers.filter(p => p.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
         && p.pluginEngine.ghostId === record.ghostId).map(p => p.name) : undefined;
+    // A pending identity check, an invalid binding or an unconfirmed catalog
+    // cannot establish that the organization has not bound this installation.
+    const byokBindingRequired = ghost.approval.state === 'approved' && !ghost.approvedByokModelRelay?.length
+      && isByokAcpBridgeManifest(runtimeManifest)
+      && record?.source === 'market' && record.scope === 'organization' && record.installed && !record.byokManaged
+      && record.sha256 === ghost.installedPackageSha256 && directory.live && directory.authoritative
+      && directory.organizationId === record.organizationId && boundByokModelsForRecord(record, directory) === undefined;
     return {
       ...ghost,
       ...(managedBy ? { byokManagedBy: managedBy } : {}),
+      ...(byokBindingRequired ? { byokBindingRequired: true as const } : {}),
       ...(expiredAccountCount > 0 ? { oauthAuthorizationExpired: { expiredAccountCount } } : {}),
       ...(suggest
         ? {
@@ -12282,6 +12291,7 @@ function broadcastGhostProvisioning(active: boolean): void {
 }
 
 export function republishGhostRoster(opts?: { projectionOnly?: boolean }): void {
+  if (opts?.projectionOnly && !managerSingleton) return;
   broadcastGhostsChanged(getGhostManager().list(), false, opts);
 }
 

@@ -216,6 +216,23 @@ it('shows enterprise management instead of team sharing in the installed detail 
   expect(screen.getByText('Managed by BYOK provider Acme AI')).toBeTruthy();
 });
 
+// Unit: the installed detail uses the host's binding display hint, not a
+// missing route or a generic unavailable state.
+it('explains what the administrator must do only for a bridge awaiting a binding', () => {
+  const heading = 'This BYOK ACP engine plugin can be used after an enterprise administrator binds it to a BYOK provider.';
+  const element = (patch: Partial<GhostPluginDetail>) => <GhostPluginDetailView ghost={null}
+    detail={{ ...detail, ...patch }} panelStatus={null}
+    onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+    onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />;
+  const view = render(element({ byokBindingRequired: true }));
+  expect(screen.getByText(heading)).toBeTruthy();
+  view.rerender(element({}));
+  expect(screen.queryByText(heading)).toBeNull();
+  view.rerender(element({ byokManagedBy: ['Acme AI'], byokBindingRequired: true }));
+  expect(screen.queryByText(heading)).toBeNull();
+  expect(screen.getByText('Managed by BYOK provider Acme AI')).toBeTruthy();
+});
+
 describe('detail content defaults', () => {
   const summary = 'Full description for the plugin with useful context.';
   const update = { version: '1.2.3', publishedAt: '2026-11-25T12:00:00Z', releaseNotes: 'Release notes' };

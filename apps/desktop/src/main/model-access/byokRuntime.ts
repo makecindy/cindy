@@ -104,6 +104,7 @@ export function createByokRuntime(
   onCodexRoutesChanged?: () => void,
   onCindyAutoModelsChanged?: () => void,
   onDirectoryAccepted?: () => void,
+  onBindingProjectionChanged?: () => void,
 ) {
   let installed: readonly ByokConnection[] = [];
   const relayAuthorities = new Map<string, object>();
@@ -174,12 +175,19 @@ export function createByokRuntime(
             models: {},
           };
     });
+  const notifyBindingProjectionChanged = () => {
+    try { onBindingProjectionChanged?.(); }
+    catch { log.warn('BYOK Plugin detail refresh failed'); }
+  };
   setByokPluginInstallChanged(identityChanged => {
     if (!liveDirectory || !installedDirectory.some(p => p.pluginEngine)) return;
     try {
       setManagedProviders(project(installedDirectory, installed));
     } finally {
-      if (identityChanged) reconcilePluginHarnesses();
+      if (identityChanged) {
+        reconcilePluginHarnesses();
+        notifyBindingProjectionChanged();
+      }
     }
   });
   const codexHostState = (entries: readonly ByokProvider[], ready: readonly ByokConnection[]) =>
@@ -299,6 +307,7 @@ export function createByokRuntime(
           }
         }
       }
+      if (bindingStateChanged) notifyBindingProjectionChanged();
       try {
         onPricingChanged?.();
       } catch {
