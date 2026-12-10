@@ -1284,7 +1284,7 @@ SECTION 2: npm packages (603 packages)
 - balanced-match@4.0.4 — MIT — https://github.com/juliangruber/balanced-match
 - barcode-detector@3.2.5 — MIT — https://github.com/Sec-ant/barcode-detector
 - base64-js@1.5.1 — MIT — https://github.com/beatgammit/base64-js
-- baseline-browser-mapping@2.10.43 — Apache-2.0 — https://github.com/web-platform-dx/baseline-browser-mapping
+- baseline-browser-mapping@2.11.43 — Apache-2.0 — https://github.com/web-platform-dx/baseline-browser-mapping
 - big-integer@1.6.52 — Unlicense — https://github.com/peterolson/BigInteger.js
 - bonjour-service@1.4.4 — MIT — https://github.com/onlxltd/bonjour-service
 - boolbase@1.0.0 — ISC — https://github.com/fb55/boolbase
@@ -3135,7 +3135,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[50] Applies to: npm:baseline-browser-mapping@2.10.43, npm:xcode@4.0.0
+[50] Applies to: npm:baseline-browser-mapping@2.11.43, npm:xcode@4.0.0
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
