@@ -4045,9 +4045,10 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     vi.stubEnv('CINDY_HOST_MODEL_CONTEXT_WINDOW', '99999');
     vi.stubEnv('CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS', '7777');
     vi.stubEnv('CINDY_HOST_MODEL_PROXY_TOKEN', 'invalid-parent-token');
+    vi.stubEnv('CINDY_HOST_MODEL_PROFILE_DIR', '/fixture/other-owner');
     const r = setupHarness(harnessGhost(ghost => { ghost.manifest.node!.inheritEnv = true; }));
     const route = { url: 'http://127.0.0.1:40000/v1', token: 'invalid-session-token',
-      modelId: 'model', protocol: 'openai-responses' as const };
+      modelId: 'model', protocol: 'google-generative-ai' as const, profileDir: '/fixture/current-owner' };
     try {
       await r.broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: route });
       await r.broker.spawnHarness('node-ghost', 'dsh');
@@ -4061,6 +4062,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
           expect.soft(env.CINDY_HOST_MODEL_CONTEXT_WINDOW).toBeUndefined();
           expect.soft(env.CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS).toBeUndefined();
           expect.soft(env.CINDY_HOST_MODEL_PROXY_TOKEN).toBe(index === 0 ? route.token : undefined);
+          expect.soft(env.CINDY_HOST_MODEL_PROFILE_DIR).toBe(index === 0 ? route.profileDir : undefined);
         } finally { child.pid = undefined; worker.kill(); }
       }
     } finally {

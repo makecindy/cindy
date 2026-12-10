@@ -62,6 +62,7 @@ vi.mock('../../agent-island/service.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'load-test-owner' }));
 vi.mock('../../device-link/index.js', () => ({
+  getSelfDeviceId: () => null,
   remoteBackgroundInvoke: vi.fn().mockResolvedValue({ ok: true, result: { binaryReady: true } }),
 }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
@@ -106,7 +107,13 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({}));
 vi.mock('../../provider-group/localOpenAiAccounts.js', () => ({
   isOpenAiGroupAccountUnavailable: () => false,
 }));
-vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupRouter: () => ({ pick: host.providerGroupPick }) }));
+vi.mock('../../provider-group/bindings.desktop.js', () => ({
+  readProviderGroupBinding: () => null,
+}));
+vi.mock('../../provider-group/runtime.js', () => ({
+  getProviderGroupRouter: () => ({ pick: host.providerGroupPick }),
+  getProviderGroupRemoteGroups: () => ({ readGroup: async () => null }),
+}));
 vi.mock('../../provider-group/store.js', () => ({
   readProviderGroup: (providerId: string) => providerId === 'openai'
     ? host.openAiGroup

@@ -238,11 +238,19 @@ async function readText(file: string): Promise<string | null> {
   });
 }
 
-async function write(file: string, content: string): Promise<void> {
+async function write(file: string, content: string, assertWritable?: () => void): Promise<void> {
+  assertWritable?.();
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${randomUUID()}.tmp`;
+  assertWritable?.();
   await fs.writeFile(tmp, content, { encoding: 'utf8', flag: 'wx' });
-  await fs.rename(tmp, file);
+  try {
+    assertWritable?.();
+    await fs.rename(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -285,7 +293,7 @@ export async function removeProjectPersonalSkill(workspace: string, slug: string
   return true;
 }
 
-async function standardSkillLocation(workspace: string, relative: string, standard: string, baseline?: string) {
+async function standardSkillLocation(workspace: string, relative: string, standard: string, baseline?: string, assertWritable?: () => void) {
   const profile = path.dirname(workspace);
   const slug = path.basename(path.dirname(relative));
   const shelf = path.join('disabled-skills', slug);
@@ -302,7 +310,9 @@ async function standardSkillLocation(workspace: string, relative: string, standa
   if (recovered) {
     const backup = path.join('disabled-skill-backups', `${slug}-${randomUUID()}`);
     if (await throughLink(profile, backup)) return null;
+    assertWritable?.();
     await fs.mkdir(path.dirname(path.join(profile, backup)), { recursive: true });
+    assertWritable?.();
     await fs.rename(path.dirname(active), path.join(profile, backup));
   }
   return { target, disabled: true, recovered };
@@ -319,12 +329,14 @@ async function previousStandard(workspace: string, relative: string, current: st
 
 export async function applyTeammateTemplate(workspace: string, displayName: string,
   version = TEAMMATE_TEMPLATE_VERSION, files = teammateTemplateFiles(displayName),
-  readPrevious?: ReadPreviousTemplate): Promise<boolean> {
-  return withBotSkillWrite(path.dirname(workspace), () => applyTemplateFiles(workspace, version, files, readPrevious));
+  readPrevious?: ReadPreviousTemplate, assertWritable?: () => void): Promise<boolean> {
+  return withBotSkillWrite(path.dirname(workspace), () => applyTemplateFiles(workspace, version, files, readPrevious, assertWritable));
 }
 
 async function applyTemplateFiles(workspace: string, version: number, files: Record<string, string>,
-  readPrevious?: ReadPreviousTemplate): Promise<boolean> {
+  readPrevious?: ReadPreviousTemplate, assertWritable?: () => void): Promise<boolean> {
+  assertWritable?.();
+  const writeTemplate = (file: string, content: string) => write(file, content, assertWritable);
   if (await throughLink(workspace, TEAMMATE_TEMPLATE_RECORD)) return false;
   const recordPath = path.join(workspace, TEAMMATE_TEMPLATE_RECORD);
   const recordText = await readText(recordPath);
@@ -345,7 +357,7 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
     ].filter(Boolean);
     if (!missing.length) continue;
     const updated = `${current}${current.endsWith('\n') ? '\n' : '\n\n'}${missing.join('\n\n')}\n`;
-    await write(path.join(workspace, relative), updated);
+    await writeTemplate(path.join(workspace, relative), updated);
     if (record?.files[relative] === hash(current)) record.files[relative] = hash(updated);
     projectChanged = true;
   }
@@ -357,7 +369,7 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
     if (currentVersion && !standardSkill && relative !== PROJECT_SETTINGS_PATH) continue;
     if (await throughLink(workspace, relative) || await throughLink(workspace, path.join(PENDING_DIR, relative))) continue;
     const base = record?.files[relative];
-    const location = standardSkill ? await standardSkillLocation(workspace, relative, content, base) : null;
+    const location = standardSkill ? await standardSkillLocation(workspace, relative, content, base, assertWritable) : null;
     if (standardSkill && !location) continue;
     if (location) target = location.target;
     if (location?.recovered) projectChanged = true;
@@ -377,22 +389,23 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
       const slug = path.basename(path.dirname(relative));
       if (Buffer.byteLength(parseBotSkillFile(written).body, 'utf8') > BOT_SKILL_MAX_BODY_BYTES
         || Buffer.byteLength(canonicalJson({ slug, content: written, enabled: false })) > COMPANION_VALUE_MAX_BYTES) {
-        await write(path.join(workspace, PENDING_DIR, relative), content);
+        await writeTemplate(path.join(workspace, PENDING_DIR, relative), content);
         if (base !== undefined) next.files[relative] = base;
         next.pending!.push(relative);
         continue;
       }
-      if (written !== current) await write(target, written);
-      await write(path.join(workspace, STANDARD_DIR, relative), content);
+      if (written !== current) await writeTemplate(target, written);
+      await writeTemplate(path.join(workspace, STANDARD_DIR, relative), content);
+      assertWritable?.();
       await fs.rm(path.join(workspace, PENDING_DIR, relative), { force: true });
       next.files[relative] = hash(content);
       continue;
     }
     if (current === null || current === content || (base !== undefined && hash(current) === base)) {
-      if (current !== content) await write(target, content);
+      if (current !== content) await writeTemplate(target, content);
       next.files[relative] = hash(content);
     } else if (base !== undefined) {
-      await write(path.join(workspace, PENDING_DIR, relative), content);
+      await writeTemplate(path.join(workspace, PENDING_DIR, relative), content);
       next.files[relative] = base;
       next.pending!.push(relative);
     }
@@ -400,10 +413,10 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
   if (currentVersion && record) {
     Object.assign(record.files, next.files);
     if (!projectChanged && !Object.keys(next.files).length) return false;
-    await write(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+    await writeTemplate(recordPath, `${JSON.stringify(record, null, 2)}\n`);
     return true;
   }
   if (!next.pending!.length) delete next.pending;
-  await write(recordPath, `${JSON.stringify(next, null, 2)}\n`);
+  await writeTemplate(recordPath, `${JSON.stringify(next, null, 2)}\n`);
   return true;
 }

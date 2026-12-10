@@ -28,6 +28,9 @@ overrides:
   sharp: ^0.35.0
   "@esbuild-kit/core-utils>esbuild": ^0.25.0
   builder-util-runtime: ^9.7.0
+  tinypool: ^2.2.0
+  proxy-addr@^2.0.0: ^2.0.8
+  axios@^1.0.0: ^1.20.0
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch

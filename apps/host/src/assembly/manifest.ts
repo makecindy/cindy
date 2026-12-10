@@ -16,6 +16,7 @@ import { learnAssembly } from './learn.js';
 import { localDbRecordsAssembly } from './local-db-records.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
+import { makerAtContextAssembly } from './maker-at-context.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
 import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
@@ -28,6 +29,7 @@ import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSessionLifecycleFamily } from './maker-session-lifecycle.js';
 import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { makerTitlePromptAssembly } from './maker-title-prompt.js';
 import { mediaPlanAssembly } from './media-plan.js';
 import { modelAccessByokFamily } from './model-access-byok.js';
 import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
@@ -55,6 +57,7 @@ const families = [
   localDbRecordsAssembly,
   makerAgentBinariesFamily,
   makerAgentResourceSettingsFamily,
+  makerAtContextAssembly,
   makerAuxiliaryModelsFamily,
   makerBackgroundTaskControlAssembly,
   makerChatEmbeddingAssembly,
@@ -67,6 +70,7 @@ const families = [
   makerSessionLifecycleFamily,
   makerSessionStopAssembly,
   makerSubscriptionPoolFamily,
+  makerTitlePromptAssembly,
   mediaPlanAssembly,
   modelAccessByokFamily,
   orcaWorkerIndexAssembly,

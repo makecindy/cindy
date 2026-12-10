@@ -2,13 +2,14 @@ import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
 import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
+import { providerGroupBindingMatchesLocation, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
-import { remoteBackgroundInvoke } from '../device-link/index.js';
+import { getSelfDeviceId, remoteBackgroundInvoke } from '../device-link/index.js';
 import { onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
@@ -21,10 +22,12 @@ import * as pluginEnginesIpc from '../maker-ipc/pluginEnginesIpc.js';
 import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
 import { pluginEngineUsageWindows, subscriptionAccountUsageWindows } from '../menubar/collect.js';
 import { isDisplayOnlyQuota, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolAccount } from '../menubar/snapshot.js';
+import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { coolingScope } from '../provider-group/cooling.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
-import { getProviderGroupRouter } from '../provider-group/runtime.js';
+import { getProviderGroupRemoteGroups, getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
+import { PROVIDER_GROUP_ADOPT_TIMEOUT_MS, withTimeout } from '../provider-group/sessionGroupCore.js';
 import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
 import { quotaWindowsScheduleState } from '../provider-group/usage.js';
 import { registerMenubarRouteCatalogRefresh } from '../menubar/routeConfig.js';
@@ -676,6 +679,42 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   hasGoal: async (sessionId: string) => {
     const goals = getGoalController();
     return !!goals && (await goals.getStatus(sessionId).catch(() => null)) !== null;
+  },
+  readProviderGroupBinding: (sessionId) => readProviderGroupBinding(sessionId),
+  localDeviceId: () => getSelfDeviceId() ?? null,
+  readExhaustedProviderGroup: async (sessionId, current) => {
+    const selfDeviceId = getSelfDeviceId() ?? null;
+    const rawBinding = readProviderGroupBinding(sessionId);
+    const binding = rawBinding && providerGroupBindingMatchesLocation(
+      rawBinding,
+      { agentDeviceId: current.agentDeviceId || null, providerId: current.providerId },
+      selfDeviceId,
+    ) ? rawBinding : null;
+    const ownerDeviceId = binding ? (binding.groupDeviceId ?? null) : (current.agentDeviceId || null);
+    const providerId = binding ? binding.providerId : current.providerId;
+    const rawConfig = ownerDeviceId === null
+      ? readProviderGroup(providerId)
+      : await withTimeout(
+          getProviderGroupRemoteGroups().readGroup(ownerDeviceId, providerId, { allowSnapshot: true }),
+          PROVIDER_GROUP_ADOPT_TIMEOUT_MS,
+        ).catch(() => undefined);
+    if (rawConfig === null) return null;
+    const config = rawConfig && ownerDeviceId === null
+      ? withLocalProviderGroupAccounts(rawConfig, providerId)
+      : rawConfig;
+    const activeMemberKeys = config
+      ? new Set(
+          config.members
+            .filter((member) => !member.paused || (ownerDeviceId === null && member.key === 'local'))
+            .map((member) => member.key),
+        )
+      : null;
+    return {
+      ownerDeviceId,
+      providerId,
+      activeMemberKeys,
+      localDeviceId: selfDeviceId,
+    };
   },
   now: () => Date.now(),
 });
