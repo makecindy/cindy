@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,7 @@ function seed(dir: string) {
         chatMessage: { clientId: 'head', role: 'user', content: 'A' } };
       db.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)').run(id, JSON.stringify([item]), Date.now());
     }
+    db.exec(readFileSync(new URL('../../../desktop/drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8'));
   } finally { db.close(); }
 }
 
