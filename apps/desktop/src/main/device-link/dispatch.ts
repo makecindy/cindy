@@ -196,6 +196,7 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
+import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
@@ -6455,7 +6456,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
 
   if (payload.channel === DL_MEDIA_FETCH_CHANNEL) {
     try {
-      const result = await fetchLocalMediaToOss((payload.args ?? [])[0]);
+      const result = await withAgentNetMediaTarget(src, () => fetchLocalMediaToOss(payload.args?.[0]));
       return { ok: true, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
