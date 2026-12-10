@@ -1917,6 +1917,10 @@ export class AgentInputCoordinator {
   }
 
   shouldQueueNewTurn(sessionId: string, orcaReport = false): boolean {
+    return this.hasExternalInputBlock(sessionId, orcaReport) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
+  }
+
+  hasExternalInputBlock(sessionId: string, orcaReport = false): boolean {
     if (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId)) return true;
     const state = this.getState(sessionId);
     return (
@@ -1927,8 +1931,7 @@ export class AgentInputCoordinator {
       state.queueInteractionLocks.length > 0 ||
       (state.queueEditLocks.length > 0 || state.pendingEdits.size > 0) ||
       state.recovery !== null ||
-      this.deps.hasPendingCredentialSwitch?.(sessionId) === true ||
-      this.isDispatchBoundaryBusy(sessionId, state)
+      this.deps.hasPendingCredentialSwitch?.(sessionId) === true
     );
   }
 
