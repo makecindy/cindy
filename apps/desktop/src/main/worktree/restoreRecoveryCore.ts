@@ -295,9 +295,9 @@ export async function restoreRecordedWorktreeWith(
     }
     const beforeRestore = await checkRestoreReferences(record.meta, sessionId);
     if (beforeRestore !== true) return beforeRestore;
-    const sparseProfile = record.meta.sparseProfile === undefined
+    const sparseProfile = record.losslessSparseProfile ?? (record.meta.sparseProfile === undefined
       ? undefined
-      : await requireWorktreeSparseProfile(record.meta.baseRepo, record.meta.sparseProfile);
+      : await requireWorktreeSparseProfile(record.meta.baseRepo, record.meta.sparseProfile));
     if (record.archive) await verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {

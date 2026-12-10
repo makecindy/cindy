@@ -12,6 +12,7 @@ import type { WorktreeRecoveryArchive } from './recoveryArchive';
 import { createLogger } from '../logger';
 import { notifyWorktreeRecycleRecordChanged } from './recycleEvents';
 import { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
+import { isValidSparseWorktreeCheckoutProfile, type SparseWorktreeCheckoutProfile } from './sparseProfiles';
 
 export { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
 
@@ -57,6 +58,7 @@ export interface WorktreeRecycleRecord {
   removingSince?: number;
   removalDiscardable?: string[];
   standardPosixCheckoutPermissions?: true;
+  losslessSparseProfile?: SparseWorktreeCheckoutProfile;
   losslessVerify?: {
     preserveBranch?: true;
   };
@@ -102,6 +104,12 @@ function isValidLosslessVerify(value: unknown): boolean {
   return record.preserveBranch === undefined || record.preserveBranch === true;
 }
 
+function hasValidLosslessSparseProfile(record: WorktreeRecycleRecord): boolean {
+  const profile = record.losslessSparseProfile;
+  return profile === undefined || (record.losslessVerify?.preserveBranch === true
+    && isValidSparseWorktreeCheckoutProfile(profile) && profile.id === record.meta.sparseProfile);
+}
+
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
   let record: WorktreeRecycleRecord;
   try {
@@ -142,6 +150,7 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.standardPosixCheckoutPermissions !== undefined
       && (record.standardPosixCheckoutPermissions !== true || record.losslessVerify?.preserveBranch !== true || record.archive !== undefined))
     || !isValidLosslessVerify(record.losslessVerify)
+    || !hasValidLosslessSparseProfile(record)
     || typeof record.requestedAt !== 'string' || !Number.isFinite(Date.parse(record.requestedAt))
     || !Number.isInteger(record.attempts) || record.attempts < 0
     || (record.retryPolicy !== undefined && (!record.retryPolicy
@@ -202,6 +211,7 @@ export async function readRecycleRecordFrom(
 export async function writeRecycleRecord(record: WorktreeRecycleRecord, root = recycleJournalRoot()): Promise<void> {
   if (!/^[a-f0-9]{64}$/.test(record.id)) throw new Error('invalid worktree resource id');
   if (!isValidLosslessVerify(record.losslessVerify)) throw new Error('invalid worktree lossless verification manifest');
+  if (!hasValidLosslessSparseProfile(record)) throw new Error('invalid worktree lossless sparse profile');
   await fs.mkdir(root, { recursive: true });
   await publishJournalLocation(root);
   const removedSnapshot = record.snapshot ?? record.discardedSnapshot;

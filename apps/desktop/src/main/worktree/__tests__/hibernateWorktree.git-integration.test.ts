@@ -1205,7 +1205,8 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await fs.mkdir(path.join(repoDir, 'docs'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'scripts', 'nested'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'assets', 'heavy'), { recursive: true });
-    await fs.writeFile(path.join(repoDir, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+    const profileConfigPath = path.join(repoDir, '.cindy', 'worktree-profiles.json');
+    const profileConfig = {
       schema_version: 1,
       default_profile: 'docs-only',
       profiles: {
@@ -1213,9 +1214,11 @@ describe('hibernateWorktreeCore real-Git integration', () => {
           summary: 'Docs and scripts',
           sparse_mode: 'cone',
           sparse_paths: ['DOCS', 'SCRIPTS/nested'],
+          lfs_exclude: ['assets/**'],
         },
       },
-    }, null, 2));
+    };
+    await fs.writeFile(profileConfigPath, JSON.stringify(profileConfig, null, 2));
     await fs.writeFile(path.join(repoDir, 'README.md'), '# Repo\n');
     await fs.writeFile(path.join(repoDir, 'docs', 'guide.md'), 'initial guide\n');
     await fs.writeFile(path.join(repoDir, 'scripts', 'check.txt'), 'ok\n');
@@ -1299,11 +1302,15 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     });
     expect(await fs.access(sparsePath).then(() => true, () => false)).toBe(false);
 
+    profileConfig.profiles['docs-only'].sparse_paths = ['assets'];
+    profileConfig.profiles['docs-only'].lfs_exclude = ['docs/**'];
+    await fs.writeFile(profileConfigPath, JSON.stringify(profileConfig, null, 2));
     const restored = await runRestore(sparseSessionId, sparsePath);
     expect(restored).toBe(true);
     expect(git(sparsePath, 'branch', '--show-current')).toBe('cindy/sparse-task');
     expect(await fs.readFile(path.join(sparsePath, 'docs', 'guide.md'), 'utf8')).toBe('initial guide\nuncommitted sparse edit\n');
     expect(await fs.readFile(path.join(sparsePath, 'scripts', 'check.txt'), 'utf8')).toBe('ok\n');
+    expect(git(sparsePath, 'config', '--worktree', '--get', 'lfs.fetchexclude')).toBe('assets/**');
     expect(await fs.access(path.join(sparsePath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(false);
     expect(await fs.access(path.join(fullPath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(true);
     expect(() => git(repoDir, 'config', '--local', '--get', 'core.sparseCheckout')).toThrow();

@@ -785,7 +785,7 @@ async function verifyLosslessWorktreeCoverageInternal(
     allowExtraFile?: (relPath: string) => Promise<boolean>;
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
-    sparseProfile?: ResolvedWorktreeSparseProfile;
+    sparseProfile?: Pick<ResolvedWorktreeSparseProfile, 'sparsePaths'>;
     sparseBaselines?: readonly string[];
   },
 ): Promise<{ ok: true; diskEntries: Map<string, DiskEntry> } | HibernateFailureResult> {
@@ -984,7 +984,7 @@ export async function verifyLosslessWorktreeCoverage(
     allowExtraFile?: (relPath: string) => Promise<boolean>;
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
-    sparseProfile?: ResolvedWorktreeSparseProfile;
+    sparseProfile?: Pick<ResolvedWorktreeSparseProfile, 'sparsePaths'>;
     sparseBaselines?: readonly string[];
   },
 ): Promise<LosslessCoverageCheckResult> {
@@ -1516,6 +1516,10 @@ export async function hibernateManagedWorktreeWith(
             const record = await newRecycleRecord(meta);
             record.directoryIdentity = identity;
             record.losslessVerify = { preserveBranch: true };
+            if (expectedSparseProfile) {
+              const { id, sparsePaths, lfsInclude, lfsExclude } = expectedSparseProfile;
+              record.losslessSparseProfile = { id, sparsePaths, lfsInclude, lfsExclude };
+            }
             const checkPermissions = process.platform !== 'win32';
             if (checkPermissions) record.standardPosixCheckoutPermissions = true;
 
