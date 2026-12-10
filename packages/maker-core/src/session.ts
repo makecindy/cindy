@@ -893,6 +893,7 @@ export class Session {
     this.sendReservation = reservation;
     this.unacceptedSendGeneration = reservedTurnGeneration;
     this.terminalObservedDuringReservation = null;
+    this.handle.cancelPendingIdleWake?.();
     let releaseReservation: ((dispatched: boolean) => void) | void = undefined;
     const cleanupExternalAbort = this.attachExternalCancellation(reservation, handleOpts.signal);
     let originInstalled = false;
@@ -2786,6 +2787,8 @@ export class Session {
     }
     if (this.isProviderInitiatedTurnStart(event, isBackgroundEvent, isCurrentGeneration)) {
       this.providerInitiatedTurnRevision++;
+      const holdable = fromEventLoop && isCurrentGeneration && !isBackgroundEvent && !isTerminalTurnEvent(event);
+      if (holdable) this.holdableFanOutEvent = event;
       try {
         this.turnLifecycleObserver?.onProviderInitiatedTurn?.(resolvedGeneration);
       } catch (error) {
@@ -2793,6 +2796,8 @@ export class Session {
           turnGeneration: resolvedGeneration,
           error: String(error),
         });
+      } finally {
+        if (holdable) this.holdableFanOutEvent = null;
       }
     }
     const listenerEvent = redactEventForListeners(event);

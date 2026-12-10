@@ -13888,6 +13888,10 @@ assertRouteCurrent();
         setAutoReviewIntent(appendAutoReviewUserIntent(priorAutoReviewIntent(), message.content, sendOpts), undefined, isAutoReviewNewUserInput(sendOpts));
       },
 
+      cancelPendingIdleWake() {
+        cancelPendingSubagentWake('session-send-reserved', { disableCurrentSend: true });
+      },
+
       async requestGracefulStop(stopOpts) {
         cancelPendingSubagentWake('graceful stop', { disableCurrentSend: true });
         if (!currentTurnId && interactionContinuation) {

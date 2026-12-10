@@ -2035,6 +2035,79 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     )).toBe(true);
   });
 
+  it('cancels pending idle wakes at the Session.send reservation boundary before beforeProviderStart resolves', async () => {
+    const h = createControllableHandle({ agentKind: 'codex' });
+    const cancelPendingIdleWake = vi.fn();
+    (h.handle as AgentSessionHandle).cancelPendingIdleWake = cancelPendingIdleWake;
+    const session = makeSession(h.handle, 'codex');
+
+    let releaseBeforeStart!: () => void;
+    const beforeStartBlocked = new Promise<void>((resolve) => {
+      releaseBeforeStart = resolve;
+    });
+    session.setTurnLifecycleObserver({
+      beforeProviderStart: async () => {
+        await beforeStartBlocked;
+      },
+      onUndispatched: () => {},
+      onTerminal: () => {},
+    });
+
+    const pendingSend = session.send('user takes ownership');
+    expect(cancelPendingIdleWake).toHaveBeenCalledTimes(1);
+
+    releaseBeforeStart();
+    await expect(pendingSend).resolves.toEqual({ accepted: true });
+    await h.emit({ type: 'done', data: {} });
+    await session.close();
+  });
+
+  it('allows onProviderInitiatedTurn observer to hold the event stream before subsequent wake events fan out', async () => {
+    const h = createControllableHandle({ agentKind: 'codex' });
+    const session = makeSession(h.handle, 'codex');
+    const seen: string[] = [];
+    session.onEvent((event) => seen.push(event.type));
+
+    let releaseHold!: () => void;
+    const holdPromise = new Promise<void>((resolve) => {
+      releaseHold = resolve;
+    });
+    let holdAccepted = false;
+    session.setTurnLifecycleObserver({
+      beforeProviderStart: () => {},
+      onUndispatched: () => {},
+      onTerminal: () => {},
+      onProviderInitiatedTurn: () => {
+        holdAccepted = session.holdEventStream(holdPromise.then(() => [] as const));
+      },
+    });
+
+    await session.send('spawn child then wake');
+    await h.emit({ type: 'done', data: {} });
+    seen.length = 0;
+
+    h.setTurnRunning(true);
+    h.queue({
+      type: 'status',
+      source: 'codex',
+      data: { status: 'Thinking', isRunning: true, providerInitiatedTurn: true },
+    });
+    h.queue({
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'wake-turn-1', cwd: '/repo', diff: 'diff --git a/a.txt b/a.txt\n', isComplete: true },
+    });
+    h.queue({ type: 'done', source: 'codex', data: {} });
+
+    await vi.waitFor(() => expect(holdAccepted).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seen).toEqual(['status']);
+
+    releaseHold();
+    await vi.waitFor(() => expect(seen).toEqual(['status', 'turn_diff', 'done']));
+    await session.close();
+  });
+
   it('adds a wire-only steer note, keeping attachments and raw review intent intact', async () => {
     const h = createControllableHandle({ agentKind: 'claude-code' });
     const session = makeSteerableSession(h.handle);
