@@ -67,6 +67,8 @@ function sameOptions(a: GroupSessionsOptions, b: GroupSessionsOptions): boolean 
     a.includeDraftsInProjects === b.includeDraftsInProjects &&
     a.provisionalDraftTaskId === b.provisionalDraftTaskId &&
     a.localPlatform === b.localPlatform &&
+    a.persistentRemoteProjects === b.persistentRemoteProjects &&
+    a.includeEmptyRemoteProjects === b.includeEmptyRemoteProjects &&
     samePersistentProjects(a.persistentLocalProjects, b.persistentLocalProjects)
   );
 }

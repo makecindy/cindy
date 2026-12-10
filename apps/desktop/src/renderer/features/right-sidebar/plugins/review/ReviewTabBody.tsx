@@ -31,6 +31,7 @@ import {
   FoldVertical,
   Folder,
   FolderOpen,
+  FolderTree,
   GitBranch,
   Image,
   ImageOff,
@@ -99,6 +100,9 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
+import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { openFileInSidebarFileBrowser } from '../../lib/openInSidebarFileBrowser';
+import { toWorkdirRel } from '../../../../../shared/workdirPath';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
 import { capabilitiesFor, type ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
 import type { TabKindHostContext } from '../../types';
@@ -132,6 +136,7 @@ import { getGitApplyCopyAvailability } from './gitApplyCommand';
 import { getRichMarkdownPreviewEligibility } from './markdownPreview';
 import { REVIEW_TURN_LOCAL_ONLY_ERROR, useReviewSource } from './useReviewSource';
 import { useReviewCommits, useReviewFileDiff } from './useReviewGitState';
+import { reviewGitErrorText } from './reviewGitErrorCopy';
 
 interface ReviewTabBodyProps {
   state: ReviewState;
@@ -147,6 +152,19 @@ type BatchActionLayout = 'full' | 'icon-only';
 interface ReviewFileJumpRequest {
   id: string;
   nonce: number;
+}
+
+type GetLocateFileAction = (diff: FileDiff) => (() => void) | undefined;
+
+async function canonicalReviewDirectory(workdir: string): Promise<string | null> {
+  try {
+    const stat = await window.electronAPI.fileBrowser.stat({
+      workdir, relPath: '', canonicalDirectory: true,
+    });
+    return stat.type === 'directory' ? stat.resolvedPath ?? null : null;
+  } catch {
+    return null;
+  }
 }
 
 type LoadImagePreview = (diff: FileDiff) => Promise<ReviewImagePreviewData>;
@@ -730,6 +748,64 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     !svn && capabilities.canOpenFile && shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)
       ? openReviewFile
       : undefined;
+  const locateRoots = useMemo(() => {
+    const roots = new Set<string>(sourceState.turnFileRoots?.values());
+    if (data?.scope.repoRoot) roots.add(data.scope.repoRoot);
+    roots.delete(ctx.workdir);
+    return ctx.workdir && roots.size > 0 ? [ctx.workdir, ...roots] : [];
+  }, [ctx.workdir, data?.scope.repoRoot, sourceState.turnFileRoots]);
+  const [resolvedLocateRoots, setResolvedLocateRoots] = useState<{
+    roots: string[];
+    paths: ReadonlyMap<string, string | null>;
+  } | null>(null);
+  useEffect(() => {
+    if (!reviewVisible || !sessionId || !shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId) || locateRoots.length === 0)
+      return;
+    let cancelled = false;
+    void Promise.all(locateRoots.map(async (root) => [root, await canonicalReviewDirectory(root)] as const))
+      .then((paths) => {
+        if (!cancelled) setResolvedLocateRoots({ roots: locateRoots, paths: new Map(paths) });
+      });
+    return () => { cancelled = true; };
+  }, [ctx.remoteHostId, deviceLinkDeviceId, locateRoots, reviewVisible, sessionId]);
+  const canonicalLocateRoots = resolvedLocateRoots?.roots === locateRoots
+    ? resolvedLocateRoots.paths
+    : undefined;
+  const getLocateFileAction = useCallback<GetLocateFileAction>(
+    (diff) => {
+      if (!sessionId || !shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)) return;
+      if (diff.status === 'deleted' || diff.isSubmodule) return;
+      const root = diff.source === 'turn'
+        ? sourceState.turnFileRoots?.get(diff.id)
+        : data?.scope.repoRoot;
+      if (!root) return;
+      const sameRoot = root === ctx.workdir;
+      const browserRoot = sameRoot ? ctx.workdir : canonicalLocateRoots?.get(ctx.workdir);
+      const sourceRoot = sameRoot ? root : canonicalLocateRoots?.get(root);
+      if (!browserRoot || !sourceRoot) return;
+      const relPath = toWorkdirRel(browserRoot, toOsAbsolutePath(sourceRoot, diff.path));
+      if (!relPath) return;
+      return () => {
+        void (async () => {
+          try {
+            if (!sameRoot) {
+              const [currentBrowserRoot, currentSourceRoot] = await Promise.all([
+                canonicalReviewDirectory(ctx.workdir), canonicalReviewDirectory(root),
+              ]);
+              if (currentBrowserRoot !== browserRoot || currentSourceRoot !== sourceRoot)
+                throw new Error('Workspace directory changed');
+            }
+            const stat = await window.electronAPI.fileBrowser.stat({ workdir: ctx.workdir, relPath });
+            if (stat.type !== 'file') throw new Error('Path is not a file');
+            await openFileInSidebarFileBrowser(sessionId, relPath);
+          } catch {
+            toast.error(t('chat.markdownRenderer.openInSidebarFileBrowserFailed'));
+          }
+        })();
+      };
+    },
+    [canonicalLocateRoots, ctx.remoteHostId, ctx.workdir, data?.scope.repoRoot, deviceLinkDeviceId, sessionId, sourceState.turnFileRoots, t],
+  );
   const localizeReviewError = useCallback(
     <T extends string | null>(message: T): T | string => {
       if (message && isReviewRemoteOversizeError(message))
@@ -1333,7 +1409,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       <CenteredState
         icon={<AlertTriangle size={24} />}
         title={t('rightSidebar.review.errorTitle')}
-        desc={sourceState.gitError}
+        desc={reviewGitErrorText(t, errorCode, sourceState.gitError)}
         actionLabel={t('rightSidebar.review.refresh')}
         onAction={refresh}
       />
@@ -1584,6 +1660,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
             loadMarkdownPreview={unavailableHistoricalPreview}
             richMarkdownPreview={false}
             richMarkdownPreviewDisabledReason={t('rightSidebar.review.turn.previewUnavailable')}
+            getLocateFileAction={getLocateFileAction}
           />
         )
       ) : currentCapped ? (
@@ -1624,6 +1701,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={!svn && capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
           writeAction={
             !svn && source === 'unstaged'
               ? {
@@ -1684,6 +1762,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
         />
       ) : source === 'branch' ? (
         <BranchSourceView
@@ -1711,6 +1790,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
         />
       ) : source === 'staged' ? (
         <StagedSourceView
@@ -1741,6 +1821,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
           hunkActionsEnabled={canUsePatchBasedReviewActions(hideWhitespace)}
         />
       ) : source === 'last-turn' && lastTurnHydrating ? (
@@ -1797,6 +1878,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={!svn && capabilities.canRichPreview && richMarkdownPreview}
           onOpenFile={openFileHandler}
+          getLocateFileAction={getLocateFileAction}
           writeAction={
             svn || source === 'last-turn'
               ? undefined
@@ -3062,6 +3144,7 @@ export function DiffList({
   richMarkdownPreview,
   richMarkdownPreviewDisabledReason,
   onOpenFile,
+  getLocateFileAction,
   writeAction,
 }: {
   diffs: FileDiff[];
@@ -3083,6 +3166,7 @@ export function DiffList({
   richMarkdownPreview: boolean;
   richMarkdownPreviewDisabledReason?: string;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
   writeAction?: WriteActionProps;
 }) {
   const parentRef = useRef<HTMLDivElement | null>(null);
@@ -3301,6 +3385,7 @@ export function DiffList({
       richMarkdownPreview={richMarkdownPreview}
       onImagePreviewLoad={handleImagePreviewLoad}
       onOpenFile={onOpenFile}
+      getLocateFileAction={getLocateFileAction}
     />
   );
   return (
@@ -3864,6 +3949,7 @@ export function CappedSourceView({
   loadMarkdownPreview,
   richMarkdownPreview,
   onOpenFile,
+  getLocateFileAction,
   writeAction,
 }: {
   capped: ReviewCappedDiffData;
@@ -3890,6 +3976,7 @@ export function CappedSourceView({
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
   writeAction?: WriteActionProps;
 }) {
   const { t } = useTranslation();
@@ -3986,6 +4073,7 @@ export function CappedSourceView({
                 richMarkdownPreview={richMarkdownPreview}
                 onImagePreviewLoad={handleImagePreviewLoad}
                 onOpenFile={onOpenFile}
+                getLocateFileAction={getLocateFileAction}
               />
             ) : (
               <CappedFileState
@@ -4042,6 +4130,7 @@ function CommitSourceView({
   loadMarkdownPreview,
   richMarkdownPreview,
   onOpenFile,
+  getLocateFileAction,
 }: {
   selectedCommitOid: string | null;
   diffs: FileDiff[];
@@ -4064,6 +4153,7 @@ function CommitSourceView({
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
 }) {
   const { t } = useTranslation();
 
@@ -4123,6 +4213,7 @@ function CommitSourceView({
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={richMarkdownPreview}
           onOpenFile={onOpenFile}
+          getLocateFileAction={getLocateFileAction}
         />
       )}
     </div>
@@ -4154,6 +4245,7 @@ function BranchSourceView({
   loadMarkdownPreview,
   richMarkdownPreview,
   onOpenFile,
+  getLocateFileAction,
 }: {
   candidates: ReviewBranchBaseCandidate[];
   selectedBaseRef: string | null;
@@ -4179,6 +4271,7 @@ function BranchSourceView({
   loadMarkdownPreview: LoadMarkdownPreview;
   richMarkdownPreview: boolean;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
 }) {
   const { t } = useTranslation();
   const blockingWarning = warning && warning.code !== 'base-missing' ? warning : null;
@@ -4258,6 +4351,7 @@ function BranchSourceView({
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={richMarkdownPreview}
           onOpenFile={onOpenFile}
+          getLocateFileAction={getLocateFileAction}
         />
       )}
     </div>
@@ -4587,6 +4681,7 @@ function StagedSourceView({
   richMarkdownPreview,
   hunkActionsEnabled,
   onOpenFile,
+  getLocateFileAction,
 }: {
   diffs: FileDiff[];
   stagedCount: number;
@@ -4612,6 +4707,7 @@ function StagedSourceView({
   richMarkdownPreview: boolean;
   hunkActionsEnabled: boolean;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
 }) {
   const { t } = useTranslation();
   const filteredEmpty = diffs.length === 0 && stagedCount > 0;
@@ -4647,6 +4743,7 @@ function StagedSourceView({
           loadMarkdownPreview={loadMarkdownPreview}
           richMarkdownPreview={richMarkdownPreview}
           onOpenFile={onOpenFile}
+          getLocateFileAction={getLocateFileAction}
           writeAction={{
             canWrite,
             pendingKey,
@@ -4678,6 +4775,7 @@ function FileRow({
   richMarkdownPreview,
   onImagePreviewLoad,
   onOpenFile,
+  getLocateFileAction,
 }: {
   diff: FileDiff;
   expanded: boolean;
@@ -4691,9 +4789,11 @@ function FileRow({
   richMarkdownPreview: boolean;
   onImagePreviewLoad: () => void;
   onOpenFile?: (diff: FileDiff) => void;
+  getLocateFileAction?: GetLocateFileAction;
 }) {
   const { t } = useTranslation();
   const fileName = basename(diff.path);
+  const locateFile = getLocateFileAction?.(diff);
   const action = writeAction?.actionForDiff(diff) ?? null;
   const canDiscard = writeAction?.discardForDiff?.(diff) ?? false;
   const filePending = action ? writeAction?.pendingKey === `${action}:file:${diff.id}` : false;
@@ -4814,6 +4914,16 @@ function FileRow({
           <span className="text-[var(--diff-add-fg)]">+{diff.additions}</span>{' '}
           <span className="text-[var(--diff-del-fg)]">-{diff.deletions}</span>
         </span>
+        {locateFile && (
+          <ActionButton
+            label={t('chat.markdownRenderer.openInSidebarFileBrowser')}
+            icon={<FolderTree size={12} />}
+            pending={false}
+            disabled={false}
+            onClick={locateFile}
+            iconOnly
+          />
+        )}
         {hasFileActions && (
           <span
             data-review-action-reveal="file"

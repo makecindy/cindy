@@ -271,12 +271,14 @@ export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
   workerPermissionMode?: OrcaWorkerPermissionMode;
 }
 
+type WorkerLimits = { workerSoftLimit: number; workerHardLimit: number };
+
 export interface OrcaWorkerCreationDeps {
   getActiveTeamByLead(leadSessionId: string): Promise<OrcaTeamSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerListSnapshot[]>;
   isActiveWorkerStatus(status: OrcaWorkerStatus): boolean;
   withLeadSendLock?<T>(leadSessionId: string, operation: () => Promise<T>): Promise<T>;
-  readCollaborationSettings(): { workerSoftLimit: number; workerHardLimit: number };
+  readCollaborationSettings(): WorkerLimits | Promise<WorkerLimits>;
   getLeadSessionRow(leadSessionId: string): Promise<OrcaLeadSessionSnapshot | null>;
   getWorkerDefaults(agent: AgentKind): OrcaWorkerDefaultsSnapshot;
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
@@ -819,8 +821,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       | { ok: false; errorCode: 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'WORKER_LIMIT_HARD_EXCEEDED' };
     try {
       const admit = async () => {
+        const limits = await deps.readCollaborationSettings();
         await assertCurrent?.();
-        settings.workerHardLimit = deps.readCollaborationSettings().workerHardLimit;
+        settings.workerHardLimit = limits.workerHardLimit;
+        settings.workerSoftLimit = limits.workerSoftLimit;
         return deps.reserveWorkerCreation({
           reservationId: workerId,
           teamId: params.teamId,
@@ -973,7 +977,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
 
   async function checkWorkerCreationAdmission(leadSessionId: string, label: string,
     assertCurrent?: () => Promise<void>): Promise<
-      | { ok: true; settings: ReturnType<OrcaWorkerCreationDeps['readCollaborationSettings']> }
+      | { ok: true; settings: WorkerLimits }
       | Extract<OrcaWorkerCreationResult, { ok: false }>
     > {
     const existing = await deps.listWorkersByLead(leadSessionId);
@@ -981,8 +985,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${label}" already used in this team` };
     }
 
+    const settings = { ...(await deps.readCollaborationSettings()) };
     await assertCurrent?.();
-    const settings = {...deps.readCollaborationSettings()};
     const activeCount = existing.filter((worker) => deps.isActiveWorkerStatus(worker.status)).length;
     if (activeCount >= settings.workerHardLimit) {
       return {
@@ -1624,8 +1628,10 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         | { ok: false; errorCode: 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'WORKER_LIMIT_HARD_EXCEEDED' };
       try {
         const admit = async () => {
+          const limits = await deps.readCollaborationSettings();
           await assertCurrent?.();
-          settings.workerHardLimit = deps.readCollaborationSettings().workerHardLimit;
+          settings.workerHardLimit = limits.workerHardLimit;
+          settings.workerSoftLimit = limits.workerSoftLimit;
           return deps.reserveWorkerCreation({
             reservationId: workerId,
             teamId: params.teamId,

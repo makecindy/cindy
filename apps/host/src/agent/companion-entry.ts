@@ -349,6 +349,11 @@ export function createHostCompanionEntry(ports: {
       signal?.throwIfAborted();
       const scope = readScope();
       if (!scope.self || scope.held || isBlocked(scope)) return null;
+      if (maxAgeMs === 0 && liveRead) {
+        await raceWithAbort(liveRead.result.catch(() => undefined), signal);
+        signal?.throwIfAborted();
+        if (!sameScope(scope, readScope()) || isBlocked(scope)) return null;
+      }
       const entry = readHomes({ ...scope, self: scope.self }, maxAgeMs);
       const snapshot = await raceWithAbort(entry.result, signal);
       signal?.throwIfAborted();

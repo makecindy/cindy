@@ -92,6 +92,7 @@ export interface ProviderShareGuestSession {
   readonly pending: Map<string, ProviderShareGuestPendingRequest>;
   current(): boolean;
   active(): boolean;
+  refreshMembership(): Promise<void>;
   settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
   shareOfMember(memberId: string): string | null;
   noteLeft(shareId: string | null, memberId: string): void;
@@ -103,6 +104,7 @@ interface Runtime {
   continuity: ProviderShareListContinuity;
   stopAuthority?: () => void;
   shareAuthorities: Map<string, string>;
+  removalReceipts: Map<string, { sourceKey: string; confirmation: object; isCurrent(): boolean }>;
   retained: ReadonlySet<string>;
   blockedShareIds: Set<string>;
   retryAfterMs?: number;
@@ -248,6 +250,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   function emitChanged(rt: Runtime): Promise<void> | void {
     if (!current(rt)) return;
     const received = allReceived(rt);
+    if (rt.removalReceipts.size) for (const share of cross.received()) rt.removalReceipts.delete(share.shareId);
     for (const share of received) rt.leftShareIds.delete(share.shareId);
     const permissionFingerprint = JSON.stringify(received.map(share => [share.shareId, share.memberId,
       share.providerId, share.hostDeviceId, share.status]));
@@ -329,6 +332,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   function resolveRemoteAgentTarget(agentDeviceId: string): string {
     const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
     if (!shareId) return agentDeviceId;
+    assertReceivedShareNotRemoved(shareId);
     const share = findReceivedShare(shareId);
     if (!share) {
       const removed = () => new Error('[REMOTE_AGENT_SHARE_REMOVED] this shared provider is no longer available');
@@ -344,6 +348,13 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     }
     if (share.status !== 'active') throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
     return providerShareHostPeer(share.shareId, share.hostDeviceId);
+  }
+
+  function assertReceivedShareNotRemoved(shareId: string): void {
+    const rt = runtime;
+    if (rt && current(rt) && rt.removalReceipts.get(shareId)?.isCurrent()) {
+      throwIpcError('REMOTE_AGENT_SHARE_REMOVED', 'This shared provider is no longer available');
+    }
   }
 
   function schedule(rt: Runtime): void {
@@ -391,6 +402,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
             const receivedIds = received.map(share => share.shareId);
             const unavailable = new Set(received.unavailableShareIds);
             for (const share of received) {
+              rt.removalReceipts.delete(share.shareId);
               const source = received.authoritySource?.(share.shareId), previous = rt.shareAuthorities.get(share.shareId);
               if (source && previous && source !== previous) {
                 rt.authorityIncomplete = true;
@@ -530,6 +542,10 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       pending: rt.pending,
       current: () => current(rt),
       active: () => runtime === rt && !rt.stopped,
+      async refreshMembership() {
+        if (rt.refreshing) await rt.refreshing;
+        if (current(rt)) await refreshReceivedShares('already-member');
+      },
       settled: (state, preview) => rt.events.settled(state, preview),
       shareOfMember: memberId => [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
       noteLeft(shareId, memberId) {
@@ -594,6 +610,8 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       return new Set(allReceived(rt).map(share => share.shareId));
     },
 
+    assertReceivedShareNotRemoved,
+
     isReceivedShareExplicitlyLeft(shareId: string): boolean {
       const rt = runtime;
       return Boolean(rt && current(rt) && rt.leftShareIds.has(shareId));
@@ -645,6 +663,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (!shareId) return agentDeviceId;
       const rt = runtime;
       if (!rt || !current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing is not ready');
+      assertReceivedShareNotRemoved(shareId);
       const localUnavailable = () => isShareLocallyUnavailable(rt, shareId)
         || (rt.listUnavailable && rt.received.some(share => share.shareId === shareId));
       if (options?.retryDirectory) {
@@ -662,6 +681,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
           await cross.retryReceivedForShare(shareId);
         }
         if (!current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing account changed');
+        assertReceivedShareNotRemoved(shareId);
         if (!localUnavailable() && !cross.isShareListUnavailable(shareId)) {
           return resolveRemoteAgentTarget(agentDeviceId);
         }
@@ -678,6 +698,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
       const crossReady = await cross.waitForReceived();
       if (!current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing account changed');
+      assertReceivedShareNotRemoved(shareId);
       if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
       if (rt.fetchedAt === 0 || !crossReady) throw new Error('[DEVICE_LINK_NOT_CONNECTED] shared providers are not loaded yet');
       return resolveRemoteAgentTarget(agentDeviceId);
@@ -715,6 +736,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         retained: new Set(),
         blockedShareIds: new Set(),
         shareAuthorities: new Map(),
+        removalReceipts: new Map(),
         events,
         scope,
         received: [],
@@ -742,8 +764,23 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
             .filter(([, source]) => event.unavailableSources?.has(source)).map(([id]) => id)]);
           let availabilityChanged = false;
           let renewed: string[] = [];
-          if (event.receivedList) {
-            const snapshot = event.receivedList, next = new Map(snapshot.shares.map(share => [share.shareId, share]));
+          const snapshot = event.receivedList;
+          const next = snapshot && new Map(snapshot.shares.map(share => [share.shareId, share]));
+          const omission = snapshot?.confirmedAt && !event.incomplete
+            ? { sourceKey: snapshot.sourceKey, confirmation: snapshot.confirmedAt, isCurrent: event.isCurrent } : null;
+          for (const [id, receipt] of rt.removalReceipts) {
+            if (next?.has(id) || event.unavailableAll || unavailable.has(id) || event.unavailableSources?.has(receipt.sourceKey)) {
+              rt.removalReceipts.delete(id);
+            } else if (omission?.sourceKey === receipt.sourceKey && snapshot?.previousConfirmation === receipt.confirmation) {
+              rt.removalReceipts.set(id, omission);
+            } else if (snapshot?.sourceKey === receipt.sourceKey) {
+              rt.removalReceipts.delete(id);
+            }
+          }
+          if (snapshot && next) {
+            if (omission && snapshot.previouslyListedShareIds) for (const id of snapshot.previouslyListedShareIds) {
+              if (!next.has(id) && rt.shareAuthorities.get(id) === snapshot.sourceKey) rt.removalReceipts.set(id, omission);
+            }
             renewed = rt.received.filter(share => {
               const after = next.get(share.shareId);
               return rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey && after?.status === 'active'

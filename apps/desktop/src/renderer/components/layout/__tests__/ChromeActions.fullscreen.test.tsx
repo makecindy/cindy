@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
-import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const fullscreenState = vi.hoisted(() => ({ isMac: true, isFullscreen: true }));
@@ -143,7 +143,8 @@ import {
   getEffectiveAppShortcuts,
   type AppShortcutId,
 } from '../../../../shared/appShortcuts';
-import { createSessionBrowseHistory } from '@/features/cc-agent/sessionBrowseHistory';
+import { useDeletedSessionExit } from '@/features/cc-agent/lib/sessionRemovalNavigation';
+import { createSessionBrowseHistory, sessionBrowseHistory } from '@/features/cc-agent/sessionBrowseHistory';
 import type { SessionBrowseHistory } from '@/features/cc-agent/sessionBrowseHistory';
 import { useSessionBrowseHistory } from '@/features/cc-agent/useSessionBrowseHistory';
 import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
@@ -274,6 +275,11 @@ function renderAt(pathname: string): SessionBrowseHistory {
     </MemoryRouter>,
   );
   return history;
+}
+
+function DeletedTask() {
+  const exitDeletedSession = useDeletedSessionExit();
+  return <button onClick={() => exitDeletedSession({ sessionId: 'b', ownsWindowRoute: true })}>Exit deleted task</button>;
 }
 
 function defaultCombo(id: AppShortcutId) {
@@ -430,6 +436,29 @@ describe('session browse history buttons', () => {
 
     press(defaultCombo('session-history-back').combo);
     await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a'));
+  });
+
+  it('goes back to the prior live task after the deleted task exits', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/a']}>
+        <Harness history={sessionBrowseHistory} ownerKey="deleted-task-regression" />
+        <Routes>
+          <Route path="/cc-agent/b" element={<DeletedTask />} />
+          <Route path="/cc-agent" element={<Navigate to="/cc-agent/c" replace />} />
+          <Route path="/cc-agent/:sessionId" element={null} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'open b' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/b');
+
+    await user.click(screen.getByRole('button', { name: 'Exit deleted task' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/c');
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a');
   });
 
   it('walks back from a companion to an ordinary task and forward into the companion again', async () => {

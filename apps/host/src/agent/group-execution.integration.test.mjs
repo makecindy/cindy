@@ -31,6 +31,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
+import { inspectWaitingGroupSession } from './group-handoff-inspection.ts';
 import { createHostGroupEntry } from './group-entry.ts';
 import { createHostCompanionStart } from './companion-start.ts';
 import { botGroupAttachmentsPath } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.ts';
@@ -93,7 +94,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const database = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => db.db.close() });
   setCurrentDbClient(database, ownerId);
   setSessionOpeningModelAdmission(async body => ({ model: 'stored-model', agentKind: 'cc', providerId: 'xd', ...body }));
-  const scope = { id: randomUUID(), kind: roomKind, name: 'Design review', state: 'joined', response_mode: 'mentioned',
+  const scope = { id: randomUUID(), kind: roomKind, archived: false, name: 'Design review', state: 'joined', response_mode: 'mentioned',
     revision: 1, created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() };
   const rooms = [scope, ...Array.from({ length: extraRooms }, (_, index) => ({ ...scope, id: randomUUID(), name: `Review ${index + 1}` }))];
   const [humanId, botActor, assistantId, guestId, peerActor] = Array.from({ length: 5 }, () => randomUUID());
@@ -548,6 +549,30 @@ for (const legacy of [false, true]) {
     assert.notEqual(detail.supportsGroupAssistant, true);
   });
 }
+
+test('Host group lists keep the last spoken message behind the snapshot and the first main page', async t => {
+  const f = await fixture(t);
+  const createdAt = new Date().toISOString();
+  const spoken = f.say(f.human, 'Earlier main chat', { createdAt });
+  for (let i = 0; i < 21; i++) f.say(f.human, 'Member joined', { origin: 'system', createdAt });
+  for (let i = 0; i < 100; i++) f.say(f.human, 'Topic reply', { threadRootId: spoken.id, createdAt });
+  const entry = createHostGroupEntry({
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    captureAccess: () => () => {},
+    request: async (route, ...args) => {
+      const result = await f.chat(route, ...args);
+      if (route.endsWith('/snapshot')) return { ...result, messages: result.messages.slice(0, 100) };
+      if (route.includes('/messages?limit=20')) return result.filter(message => !message.threadRootId).slice(0, 20);
+      return result;
+    },
+  });
+  t.after(() => entry.dispose());
+  const desktop = await entry.listDesktopGroups();
+  assert.equal(desktop.ok, true);
+  assert.equal(desktop.groups[0].lastMessage?.messageId, spoken.id);
+  assert.equal((await entry.listScheduleGroupRooms())[0].lastMessage?.messageId, spoken.id);
+});
 
 async function outboxFixture(t, afterService, options = {}) {
   const f = await fixture(t, { ...options, loopback: true });
@@ -1193,10 +1218,11 @@ async function startDetachedReview(t, f) {
   assert.match(target?.sent[0], /Review the proposal from the group/);
   assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [target.id])).count, 1);
   done(source, 'Created the review task');
-  const card = await until(() => f.requests.find(request => request.body?.operationId === `task-card:${row.id}:${target.id}`), 'task card in the group');
-  assert.equal(card.actorId, f.botActor);
-  assert.deepEqual(card.body.mentions, []);
   await until(() => row.status === 'succeeded', 'the initiating group reply');
+  const cardMessage = await until(() => f.messages.find(message => message.content.some(block => readBotGroupLiveTaskCard(block)?.taskId === target.id)), 'task entry attached to the reply');
+  assert.equal(cardMessage.authorId, f.botActor);
+  assert.equal(cardMessage.content.some(block => block.type === 'text' && block.text === 'Created the review task'), true);
+  assert.equal(f.requests.some(request => request.method === 'POST' && request.body?.operationId?.startsWith('task-card:')), false);
   assert.equal(f.queue().activeGroupInput(target.id), undefined);
   const hidden = await f.sendToSession(target.id, { target_session_id: source.id, message: 'Return directly to the group lane' });
   assert.equal(hidden.ok, false);
@@ -1228,7 +1254,8 @@ test('runs an authorized group handoff and retries task card updates after the l
   }
   await f.advance(15_000);
   const waiting = await until(() => edits()[0], 'the detached task waiting for input');
-  assert.equal(readBotGroupLiveTaskCard(waiting.body.content[0])?.state, 'waiting');
+  assert.equal(waiting.body.content.map(readBotGroupLiveTaskCard).find(Boolean)?.state, 'waiting');
+  assert.equal(waiting.body.content.some(block => block.type === 'text' && block.text === 'Created the review task'), true);
   assert.deepEqual(cardWarnings(), ['REQUEST_TIMEOUT', 'REQUEST_TIMEOUT', 'REQUEST_TIMEOUT']);
   f.waiting.delete(target.id);
   f.loss('task-reply');
@@ -1244,7 +1271,8 @@ test('runs an authorized group handoff and retries task card updates after the l
   const messageId = posts()[1].body.threadRootId;
   const cardMessage = f.messages.find(message => message.id === messageId);
   assert.deepEqual(cardMessage.content, edits()[2].body.content);
-  assert.equal(readBotGroupLiveTaskCard(cardMessage.content[0])?.state, 'idle');
+  assert.equal(cardMessage.content.map(readBotGroupLiveTaskCard).find(Boolean)?.state, 'idle');
+  assert.equal(cardMessage.content.some(block => block.type === 'text' && block.text === 'Created the review task'), true);
 
   f.invalidateProfileGeneration();
   await f.advance(15_000);
@@ -1275,7 +1303,7 @@ test('recovers the queued task card refresh after a terminal overlaps the Host t
 
   await f.advance(15_000);
   await until(() => replies().some(req => req.body.operationId === operation), 'the saved task reply on the next tick');
-  await until(() => f.messages.some(message => readBotGroupLiveTaskCard(message.content[0])?.state === 'idle'), 'the idle task card');
+  await until(() => f.messages.some(message => message.content.map(readBotGroupLiveTaskCard).find(Boolean)?.state === 'idle'), 'the idle task card');
 
   const disposedRead = f.pauseCardActivity(target.id);
   f.waiting.add(target.id);
@@ -1345,7 +1373,7 @@ test('reports the recorded first group input when the provider refuses dispatch'
     });
     return child;
   });
-  f.loss('task-card');
+  f.loss('complete');
   let receipt;
   const pending = f.sendToSession(opener.id, { title: 'Review', message: 'Check the change' })
     .then(value => { receipt = value; return value; });
@@ -1355,60 +1383,67 @@ test('reports the recorded first group input when the provider refuses dispatch'
   assert.equal(result.errorCode, 'CREATED_NOT_DELIVERED');
   assert.match(result.data.hint, /input was recorded.*model did not receive/i);
   assert.equal(result.data.target_session_id, child.id);
-  const writes = () => f.requests.filter(req => req.method === 'POST' &&
-    req.body?.operationId === 'task-card:' + row.id + ':' + child.id);
-  await until(() => writes().length === 1, 'the first card request with a lost receipt');
+  const completions = () => f.requests.filter(req => req.method === 'POST' && req.body?.action === 'complete');
   done(opener, 'The review input was recorded');
+  await until(() => completions().length === 1, 'the first completion with a lost receipt');
   await until(() => row.status === 'succeeded', 'the opener settling');
   await f.advance(15_000);
-  await until(() => writes().length === 2, 'the replay with the original card operation');
-  assert.deepEqual(writes()[1].body, writes()[0].body);
-  assert.equal(f.messages.filter(message => readBotGroupLiveTaskCard(message.content[0])?.taskId === child.id).length, 1);
+  await until(() => completions().length === 2, 'the replay with the original completion operation');
+  assert.deepEqual(completions()[1].body, completions()[0].body);
+  assert.equal(f.messages.filter(message => message.content.some(block => readBotGroupLiveTaskCard(block)?.taskId === child.id)).length, 1);
   assert.deepEqual(childIds, [child.id]);
   assert.equal(attempts, 1);
   assert.equal(child.sent.length, 0);
   assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [child.id])).count, 1);
 });
 
-test('returns a child task result to group Cindy after the group lease ends', async t => {
-  const f = await fixture(t);
-  await f.send('Cindy, ask a task to check the proposal', [f.assistantId]);
-  const row = [...f.executions.values()][0];
-  await f.advance();
-  const opener = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy opener');
-  f.loss('task-card');
-  const result = await f.sendToSession(opener.id, { title: 'Check the proposal', message: 'Check the proposal and send the result back to me' });
-  assert.equal(result.ok, true, JSON.stringify(result));
-  const child = await until(() => {
-    const live = f.maker().getSession(result.target_session_id);
-    return live?.sent.length && live;
-  }, 'the child task');
-  const cards = () => f.requests.filter(req => req.method === 'POST' && req.body?.operationId === `task-card:${row.id}:${child.id}`);
-  await until(() => cards().length === 1, 'the card write without a receipt');
-  done(opener, 'I opened a review task');
-  await until(() => row.status === 'succeeded', 'the opener settling its original group execution');
-  assert.equal(f.queue().activeGroupInput(opener.id), undefined);
-  assert.equal(f.queue().activeGroupInput(child.id), undefined);
-  const refused = await f.sendToSession(child.id, { target_session_id: randomUUID(), message: 'Redirect the result' });
-  assert.equal(refused.errorCode, 'UNSUPPORTED_CAPABILITY');
-  const returned = await f.sendToSession(child.id, { target_session_id: opener.id, message: 'The proposal is ready' });
-  assert.equal(returned.ok, true, JSON.stringify(returned));
-  await until(() => opener.sent.length === 2, 'the opener accepting the child reply');
-  assert.match(opener.sent[1], /The proposal is ready/);
-  assert.equal(f.queue().acceptedInputProvenance(opener.id)?.delegatedRequest?.delegatedText, undefined);
-  done(opener, 'The review passed');
-  done(child, 'Sent to the opener');
-  await until(() => f.queue().acceptedInputProvenance(opener.id) === null, 'the opener recording the answer');
-  await f.advance(15_000);
-  const answer = await until(() => f.requests.find(req => req.body?.operationId?.startsWith('task-result:')), 'the quoted answer to the group');
-  assert.equal(cards().length, 2);
-  assert.deepEqual(cards()[1].body, cards()[0].body);
-  assert.equal(answer.actorId, f.assistantId);
-  assert.deepEqual(answer.body.mentions, [f.human.id]);
-  assert.equal(answer.body.content[0].namespace, 'cindy.quote');
-  assert.equal(answer.body.content.at(-1).text, '@Owner The review passed');
-  assert.equal(f.messages.filter(message => message.content.some(block => block.text === '@Owner The review passed')).length, 1);
-});
+for (const silent of [false, true]) {
+  test(`returns a child task result after the group lease ends (silent=${silent})`, async t => {
+    const f = await fixture(t);
+    await f.send('Cindy, ask a task to check the proposal', [f.assistantId]);
+    const row = [...f.executions.values()][0];
+    await f.advance();
+    const opener = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy opener');
+    f.loss('complete');
+    const result = await f.sendToSession(opener.id, { title: 'Check the proposal', message: 'Check the proposal and send the result back to me', silent });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const child = await until(() => {
+      const live = f.maker().getSession(result.target_session_id);
+      return live?.sent.length && live;
+    }, 'the child task');
+    const completions = () => f.requests.filter(req => req.method === 'POST' && req.body?.action === 'complete');
+    done(opener, 'I opened a review task');
+    await until(() => completions().length === 1, 'the completion write without a receipt');
+    await until(() => row.status === 'succeeded', 'the opener settling its original group execution');
+    await f.advance(15_000);
+    await until(() => completions().length === 2, 'the replayed completion receipt');
+    assert.equal(f.queue().activeGroupInput(opener.id), undefined);
+    assert.equal(f.queue().activeGroupInput(child.id), undefined);
+    const refused = await f.sendToSession(child.id, { target_session_id: randomUUID(), message: 'Redirect the result' });
+    assert.equal(refused.errorCode, 'UNSUPPORTED_CAPABILITY');
+    const returned = await f.sendToSession(child.id, { target_session_id: opener.id, message: 'The proposal is ready' });
+    assert.equal(returned.ok, true, JSON.stringify(returned));
+    await until(() => opener.sent.length === 2, 'the opener accepting the child reply');
+    assert.match(opener.sent[1], /The proposal is ready/);
+    assert.equal(f.queue().acceptedInputProvenance(opener.id)?.delegatedRequest?.delegatedText, undefined);
+    done(opener, 'The review passed');
+    done(child, 'Sent to the opener');
+    await until(() => f.queue().acceptedInputProvenance(opener.id) === null, 'the opener recording the answer');
+    await f.advance(15_000);
+    assert.deepEqual(completions()[1].body, completions()[0].body);
+    if (silent) {
+      assert.equal(f.requests.some(req => req.body?.operationId?.startsWith('task-result:')), false);
+      assert.equal(completions()[0].body.content.some(block => readBotGroupLiveTaskCard(block)), false);
+      return;
+    }
+    const answer = await until(() => f.requests.find(req => req.body?.operationId?.startsWith('task-result:')), 'the quoted answer to the group');
+    assert.equal(answer.actorId, f.assistantId);
+    assert.deepEqual(answer.body.mentions, [f.human.id]);
+    assert.equal(answer.body.content[0].namespace, 'cindy.quote');
+    assert.equal(answer.body.content.at(-1).text, '@Owner The review passed');
+    assert.equal(f.messages.filter(message => message.content.some(block => block.text === '@Owner The review passed')).length, 1);
+  });
+}
 
 test('Host companion startup confines read-only guest attachments to the current group', async t => {
   const f = await fixture(t);
@@ -1632,6 +1667,54 @@ test('automatically hands off Host → Desktop → Host after failed plan reads 
   assert.deepEqual(continuations()[2].body, continuations()[1].body);
   assert.equal([...f.executions.values()].filter(row => row.plan_id === plan.id && row.plan_step === 2).length, 1);
   assert.ok(f.sockets[1].sent.some(message => message.type === 'unsubscribe' && message.scope === scope));
+});
+
+test('proves a waiting successor uses the same active lane across a Host restart', async t => {
+  const f = await fixture(t, { crossDevicePlan: true, loopback: true });
+  await f.send('Prepare, review, then revise the proposal', [], true);
+  const plan = await until(() => f.plans[0], 'the division card');
+  await f.act('plan-auto-continue', { planId: plan.id, autoContinue: true, expectedPlanRevision: plan.revision });
+  await f.act('plan-start', { planId: plan.id });
+  await f.advance();
+  const first = await until(() => f.maker().listActiveSessions().find(routeActor), 'the original bot session');
+  const firstRun = [...f.executions.values()].find(row => row.plan_id === plan.id && row.plan_step === 0);
+  const original = { deviceId: hostId, botId: f.actor.externalId, sessionId: first.id,
+    access: { mode: firstRun.access_mode, revision: firstRun.access_revision } };
+  const laneRows = () => f.sqlite.prepare('SELECT bot_id, route_key, session_id, archived_at FROM bot_session_links ORDER BY id').all();
+  done(first);
+  await until(() => plan.current_step === 1, 'the peer step');
+  const peer = await f.chat('/executions/claim', null, 'POST', { operationId: randomUUID(), executorId: 'desktop-fixture' }, f.peerActor);
+  await f.chat(`/conversations/${f.scope.id}/executions/${peer.execution.id}`, null, 'POST', {
+    operationId: randomUUID(), executorId: 'desktop-fixture', action: 'complete', epoch: peer.execution.epoch,
+  }, f.peerActor);
+  assert.equal(plan.status, 'waiting');
+  const rows = laneRows();
+  const ctx = { db: f.database.drizzle, endpoint: f.chatEndpoint, selfId: f.human.id, current: () => true,
+    get: route => f.chat(route, null, 'GET'), actorId: local => f.actors.find(actor => actor.externalId === local)?.id };
+  const inspect = expected => inspectWaitingGroupSession(ctx, f.scope.id, plan.id, expected);
+  assert.equal(await inspect(original), first.id);
+  const originalRoom = { ...f.scope };
+  for (const patch of [{ dissolved_at: new Date().toISOString(), archived: false }, { kind: 'direct' }]) {
+    Object.assign(f.scope, patch);
+    assert.equal(await inspect(original), null, JSON.stringify(patch));
+    for (const key of Object.keys(patch)) delete f.scope[key];
+    Object.assign(f.scope, originalRoom);
+  }
+  assert.equal(await inspect({ ...original, sessionId: randomUUID() }), null);
+  assert.equal(await inspect({ ...original, deviceId: deskId }), null);
+  assert.equal(await inspect({ ...original, access: { ...original.access, revision: original.access.revision + 1 } }), null);
+  assert.deepEqual(laneRows(), rows);
+  const at = f.requests.length;
+  await f.restart();
+  await f.advance(1000);
+  const successor = await until(() => f.maker().listActiveSessions().find(routeActor), 'the successor after restart');
+  assert.equal(successor.id, first.id);
+  assert.equal(successor.sent.length, 1);
+  done(successor);
+  await until(() => plan.status === 'done', 'successor settlement');
+  assert.equal(f.requests.slice(at).filter(req => req.body?.action === 'continue').length, 1);
+  assert.equal(f.requests.slice(at).filter(req => req.body?.action === 'complete').length, 1);
+  assert.deepEqual(laneRows(), rows);
 });
 
 test('keeps old Chat Server capabilities at G1 without idle probes', async t => {

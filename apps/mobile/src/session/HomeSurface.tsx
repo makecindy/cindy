@@ -94,7 +94,6 @@ import {
   Menu,
   MessageCircle,
   Monitor,
-  MonitorOff,
   MessagesSquare,
   Lock,
   Pin,
@@ -118,6 +117,7 @@ import {
   createMobileTeammateKeyResolver,
   collectMobileOrcaLeadFollowingKeys,
   groupHomeTeammateTasks,
+  mobileSessionIdentityKey,
   omitClaimedTeammateTasks,
 } from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
@@ -151,6 +151,7 @@ import { sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
 import { useBalancedTitle } from '@/platform/chrome/balancedTitle';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
 import { HomeProjectMachineLabel, isHomeProjectMachineLabelVisible } from '@/session/HomeProjectMachineLabel';
+import { HomeRemoteDeviceIcon } from '@/session/HomeRemoteDeviceIcon';
 import { buildHomeProjectMachineIdentities, type HomeProjectMachineIdentity } from '@/session/homeProjectMachineIdentity';
 import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
 import {
@@ -214,10 +215,12 @@ import {
 } from './pluginEngines';
 import {
   discoverRemoteHomeCollections,
+  planRemoteHomeCollectionDiscovery,
   remoteResourceDiscoveryKey,
   remoteResourceDiscoveryTargets,
   type RemoteHomeCollection,
 } from '@/device-link/remoteResources';
+import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
 import {
   createEmptyDeviceIdentityCache,
   loadDeviceIdentityCache,
@@ -388,6 +391,7 @@ import {
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
   isCurrentSessionScheduleIndex,
+  archivedPageNeedsScheduleHistory,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
   scheduleIndexSessionIdsForDevice,
@@ -1327,6 +1331,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (!homeSyncTargetDeviceIdsRef.current.has(deviceId)) return;
     const pendingSeq = markHomeScheduleIndexDirty(deviceId);
     if (!screenFocusedRef.current || AppState.currentState !== 'active') return;
+    const includeHistory = requestedListFilter === 'archived'
+      && archivedPageNeedsScheduleHistory(deviceId, sessionIds, remoteSessionStore.getHomeSessions());
     const expectedHomeSyncGeneration = options?.homeSyncGeneration
       ?? homeSyncGenerationByDeviceRef.current.get(deviceId);
     if (
@@ -1342,13 +1348,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       return loadDeviceSessionScheduleIndex(deviceId, invoke,
         () => screenFocusedRef.current && AppState.currentState === 'active'
           && homeAccountGenerationRef.current === expectedAccountGeneration
-          && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration));
+          && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration), includeHistory);
     })
       .then((nextIndex) => {
         if (!nextIndex) return;
         if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
         if (!isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)) return;
-        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex)) return;
+        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeHistory)) return;
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
         reconcileMobileScheduleUnreadRuns(deviceId, nextIndex);
         setScheduleIndex((current) => replaceSessionScheduleIndexEntries(
@@ -1362,7 +1368,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       })
       .catch(() => {
       });
-  }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty]);
+  }, [accountGeneration, invoke, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, requestedListFilter]);
 
   const hydrateDeviceSessionsOnce = useCallback((
     device: DeviceView,
@@ -1486,7 +1492,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         device.deviceId,
         freshnessToken,
         nextSessions.length >= LIST_LIMIT
-          ? remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId)
+          ? remoteSessionStore.captureDeviceSessionListMembershipEpoch(device.deviceId)
           : null,
       );
       updateDeviceConnectionState(device.deviceId, 'idle');
@@ -1840,10 +1846,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, armDirectoryBudget, clearDirectoryBudget, readDeviceList, deviceIdentityCacheReady,
     homeCacheUserId, hydrateDeviceSessions, reconcileDeviceViews, reconcileHomeDeviceSyncScope,
     revokedDevices, softInvalidateDeviceMirror]);
+  const [homeCollectionsRefreshNonce, setHomeCollectionsRefreshNonce] = useState(0);
+  const validatedHomeCollectionsRef = useRef<{ key: string; at: Map<string, number> }>({
+    key: '',
+    at: new Map(),
+  });
   const homeRoster = teammatesSectionContext.shared;
   const refreshHome = useCallback(() => {
     const owner = accountGeneration;
     const scope = displayOrderScopeRef.current;
+    validatedHomeCollectionsRef.current = { key: '', at: new Map() };
+    setHomeCollectionsRefreshNonce((nonce) => nonce + 1);
     const completion = loadHome({ visible: true }).then(async () => {
       while (syncInFlightRef.current) await syncInFlightRef.current;
       if (homeAccountGenerationRef.current !== owner || displayOrderScopeRef.current !== scope) return;
@@ -2156,7 +2169,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         now: Date.now(),
         deviceIds: homeSyncRowsRef.current.map((item) => item.device.deviceId),
         freshness: homeListFreshnessRef.current,
-        listMutationEpoch: (deviceId) => remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId),
+        listMutationEpoch: (deviceId) => remoteSessionStore.captureDeviceSessionListMembershipEpoch(deviceId),
       });
       const scheduleDirty = new Set(homeScheduleIndexDirtyRef.current.keys());
       if (plan.kind === 'refill') {
@@ -2204,6 +2217,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       setHomeAppActive(nextState === 'active');
       setHomeAppBackgrounded(nextState === 'background');
       if (nextState === 'background') homeListFreshnessRef.current.invalidateAll();
+      if (nextState === 'background') validatedHomeCollectionsRef.current = { key: '', at: new Map() };
       if (nextState === 'active') startSilentHomeSync();
     });
     return () => subscription.remove();
@@ -2443,20 +2457,42 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const discoveryDevices = discoveryDevicesRef.current;
     if (resourceCacheAccount !== accountGeneration || !homeListCacheHydrated || (discoveryDevices.length === 0 && !hasSyncedOnce)) return;
     if (!screenFocused || !active) return;
-    const targets = remoteResourceDiscoveryTargets(discoveryDevices, remoteHomeCollectionsRef.current);
-    if (targets.length === 0) {
-      remoteHomeCollectionsRef.current = [];
-      setRemoteHomeCollections([]);
-      return;
+    const discoveryScopeKey = JSON.stringify([
+      accountGeneration,
+      connectionEpoch,
+      discoveryDevicesKey,
+      i18nInstance.language,
+      homeCollectionsRefreshNonce,
+    ]);
+    if (validatedHomeCollectionsRef.current.key !== discoveryScopeKey) {
+      validatedHomeCollectionsRef.current = { key: discoveryScopeKey, at: new Map() };
     }
     let controller: AbortController | undefined;
     const discover = () => {
       if (AppState.currentState !== 'active' || (controller && !controller.signal.aborted)) return;
+      if (validatedHomeCollectionsRef.current.key !== discoveryScopeKey) {
+        validatedHomeCollectionsRef.current = { key: discoveryScopeKey, at: new Map() };
+      }
+      const previous = remoteHomeCollectionsRef.current;
+      const targets = planRemoteHomeCollectionDiscovery(
+        remoteResourceDiscoveryTargets(discoveryDevices, previous),
+        previous,
+        validatedHomeCollectionsRef.current.at,
+        Date.now(),
+        REMOTE_DISPLAY_REUSE_MS,
+      );
+      if (targets === null) return;
       const current = new AbortController();
       controller = current;
       const isCurrent = () => !current.signal.aborted && homeAccountGenerationRef.current === accountGeneration;
-      const publish = (collections: RemoteHomeCollection[]) => {
+      const publish = (
+        collections: RemoteHomeCollection[],
+        reply: { target: { deviceId: string } } | null,
+      ) => {
         if (!isCurrent()) return;
+        if (reply && validatedHomeCollectionsRef.current.key === discoveryScopeKey) {
+          validatedHomeCollectionsRef.current.at.set(reply.target.deviceId, Date.now());
+        }
         remoteHomeCollectionsRef.current = collections;
         setRemoteHomeCollections(collections);
         void cacheRemoteResourceHome(homeCacheUserId, collections);
@@ -2472,7 +2508,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }),
         targets,
         i18nInstance.language,
-        remoteHomeCollectionsRef.current,
+        previous,
         publish,
         current.signal,
       ).catch(() => {
@@ -2481,7 +2517,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     discover();
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') discover();
-      else controller?.abort();
+      else {
+        validatedHomeCollectionsRef.current = { key: '', at: new Map() };
+        controller?.abort();
+      }
     });
     return () => {
       controller?.abort();
@@ -2496,6 +2535,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     hasSyncedOnce,
     homeListCacheHydrated,
     homeCacheUserId,
+    homeCollectionsRefreshNonce,
     discoveryDevicesKey,
     i18nInstance.language,
     invoke,
@@ -3005,8 +3045,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const ownerDeviceId = session.createdBySession?.deviceId ?? session.deviceLinkDeviceId ?? '';
       return taskTeammateKey(id, ownerDeviceId, cloudTeammateIds, cindyTeammateIds);
     },
+    isGroupAssistantSession: item =>
+      teammateTaskGrouping.groupAssistantSessionKeys.has(
+        mobileSessionIdentityKey(item.session as RemoteSession),
+      ),
     vendor: vendorFilter,
-  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, teammateKeyResolver, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
+  }), [hideAutomations, hideIm, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, teammateKeyResolver, teammateTaskGrouping.groupAssistantSessionKeys, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
   const filterTick = useHomeFilterClock(lastActivityFilter !== 'all' && screenFocused);
   const filteredSharedRows = useMemo(
     () => filterSharedHomeRows(sharedGroup.rows, contentFilters, filterTick || Date.now()),
@@ -6603,23 +6647,14 @@ function HomeSessionRowInner({
             ) : null}
             {groupChevronVisible ? <View style={styles.sessionTitleSpacer} /> : null}
             {rowIdentity.showRemoteIcon && projectDeviceId ? (
-              <View
+              <HomeRemoteDeviceIcon
                 accessibilityLabel={rowIdentity.isRemoteUnavailable
                   ? t('devices.presentation.deviceList.status.offline')
                   : undefined}
-                accessibilityRole="image"
+                deviceId={projectDeviceId}
+                offline={rowIdentity.isRemoteUnavailable}
                 testID={`home.sessionRemoteDeviceIcon.${item.session.id}`}
-              >
-                {rowIdentity.isRemoteUnavailable ? (
-                  <MonitorOff color={colors.warningFg} size={iconSize.md} strokeWidth={iconStroke.thin} />
-                ) : (
-                  <LinkedMobileDeviceIcon
-                    deviceId={projectDeviceId}
-                    size={iconSize.md}
-                    color={colors.textTertiary}
-                  />
-                )}
-              </View>
+              />
             ) : null}
             {rowIdentity.showInlineProjectIcon && rowIdentity.projectDir && projectDeviceId ? (
               <ProjectPickerIcon deviceId={projectDeviceId} workingDir={rowIdentity.projectDir} title={projectLabel}

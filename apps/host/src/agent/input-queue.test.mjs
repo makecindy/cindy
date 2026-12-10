@@ -1,3 +1,4 @@
+import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
@@ -12,6 +13,7 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-projections.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
+import { requiresNativeOwnerEvent } from '../assembly/native-owner-events.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,6 +31,8 @@ import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInpu
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
+import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.ts';
+import { startupResumeQueuePorts } from './startupResumeDispatcher.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.ts';
 import { logoutHostSession } from '../auth/logout.mjs';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
@@ -67,7 +71,7 @@ import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../de
 import { buildGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
 import { createSessionStderrOptions } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
+import { commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -200,6 +204,41 @@ function createHarness(overrides = {}) {
   const onHubEvent = listener => { hubListeners.add(listener); return () => hubListeners.delete(listener); };
   return { maker, events, persisted, queue, onHubEvent };
 }
+
+test('a terminal stream error can be queried only after its own writer commits', { timeout: 30_000 }, async t => {
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const published = Promise.withResolvers();
+  const h = createHarness({ async persistMessage(_id, row) {
+    if (row.role === 'error') { writing.resolve(); await release.promise; }
+  } });
+  t.after(() => h.queue.dispose());
+  const id = 'observed-failure';
+  const off = h.onHubEvent(e => { if (e.type === 'error_persisted') published.resolve(e); });
+  t.after(off);
+  await enqueue(h, id, { clientId: 'input', text: 'hello' });
+  const runtime = h.maker.getSession(id);
+  runtime.emit({ type: 'error', data: { message: 'provider failed', isTerminal: true },
+    sessionTurnGeneration: runtime.generation, sessionInstanceId: runtime.instanceId });
+  try {
+    await writing.promise;
+    const data = h.events.find(e => e.type === 'error' && e.sessionId === id)?.event.data;
+    const instance = data?.errorInstanceId;
+    const projectionVersion = h.queue.projection(id).hostProjectionVersion;
+    assert.ok(data?.hostProjectionVersion);
+    assert.equal(projectionVersion.host, data.hostProjectionVersion.host);
+    assert.ok(projectionVersion.sequence > data.hostProjectionVersion.sequence);
+    assert.equal(typeof instance, 'string');
+    assert.equal(h.queue.readErrorBinding(id, instance), undefined);
+    release.resolve();
+    const committed = await published.promise;
+    assert.equal(committed.errorInstanceId, instance);
+    assert.equal(h.queue.readErrorBinding(id, instance), committed.persistId);
+    assert.equal(h.queue.projection(id).errorInstanceId, instance);
+    assert.equal(h.queue.projection(id).errorPersistId, committed.persistId);
+    assert.equal(h.queue.readErrorBinding(id, 'another-error'), undefined);
+  } finally { release.resolve(); }
+});
 
 test('companion resource refresh retires the old runtime on the next send', { timeout: 30_000 }, async t => {
   const h = createHarness();
@@ -551,6 +590,24 @@ test('an undispatched Goal turn settles its start marker after the caller discon
   await executor.close('goal');
 });
 
+test('Host turn status pushes carry an opaque host runtime and the turn sequence', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const session = await h.maker.createSession({ id: 'turn-id', agentKind: 'codex', workingDir: '/tmp' });
+  session.generation = 1;
+  h.queue.wireHostSession(session);
+  await h.queue.beginHostTurn(session.id);
+  const identity = { sessionInstanceId: 'fixture-instance', sessionTurnGeneration: session.generation };
+  session.emit({ type: 'status', data: { isRunning: true, outputTokens: 4 }, ...identity });
+  session.emit({ type: 'status', data: { isRunning: true }, ...identity, turnScope: 'background' });
+  const [foreground, background] = h.events.filter(item => item.type === 'status');
+  assert.match(foreground.event.hostTurn.runtime, /^[A-Za-z0-9_-]{1,64}$/);
+  assert.equal(foreground.event.hostTurn.seq, session.generation);
+  assert.deepEqual(foreground.event.hostTurn, redactEventForRenderer({ type: 'done', data: {}, ...identity }).hostTurn);
+  assert.equal(background?.event.hostTurn, undefined);
+  assert.equal(JSON.stringify(h.events).includes('fixture-instance'), false);
+});
+
 for (const terminal of ['done', 'error', 'stop']) {
   test(`a direct Host turn ending with ${terminal} does not settle an unstarted Git baseline`, async t => {
     const calls = [];
@@ -665,6 +722,75 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   assert.equal(accepted, 1);
   assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[1].origin, request.origin);
   assert.deepEqual(h.persisted.find(row => row.clientId === result.clientId)?.agentMeta?.origin, request.origin);
+});
+
+const startupRow = { agentKind: 'claude-code', model: 'stored-model', providerId: 'xd', permissionMode: 'ask', workingDir: '/tmp' };
+
+test('a startup continuation is queued only while its batch is current and is sent once', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'startup-task';
+  await h.queue.ensureQueueRestored(id);
+  const ports = startupResumeQueuePorts(h.queue);
+  assert.equal(await ports.enqueue(id, startupContinueQueuedItem(startupRow, 'stale'), () => false), false);
+  assert.equal(h.queue.projection(id)?.pendingQueue?.length ?? 0, 0);
+  let checks = 0;
+  assert.equal(await ports.enqueue(id, startupContinueQueuedItem(startupRow, 'current'), () => { checks += 1; return true; }), true);
+  assert.ok(checks >= 1);
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  assert.equal(h.maker.getSession(id).sent.length, 1);
+});
+
+test('a startup continuation superseded behind another command never enters the queue', { timeout: 10_000 }, async t => {
+  t = lifoCleanup(t);
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'startup-task';
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const busy = h.queue.enqueueDurableWrite(id, 'hold task command', async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  let current = true;
+  const pending = startupResumeQueuePorts(h.queue).enqueue(id, startupContinueQueuedItem(startupRow, 'superseded'), () => current);
+  current = false;
+  release.resolve();
+  await busy;
+  assert.equal(await pending, false);
+  assert.equal(h.queue.projection(id)?.pendingQueue?.length ?? 0, 0);
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+});
+
+test('a startup scheduled continuation keeps its run origin, accepts once and releases the run when superseded', async t => {
+  t = lifoCleanup(t);
+  const requests = [];
+  const h = createHarness({
+    resumeInterruptedScheduleRun: async (id, enqueuePrompt) => {
+      const accepted = [];
+      const request = scheduledInput({ sessionId: id, onAccepted: modes => accepted.push(modes) });
+      requests.push({ request, accepted });
+      return { completion: enqueuePrompt(request) };
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const bridge = h.queue.schedulerQueue();
+  await h.queue.ensureQueueRestored('scheduled-task');
+  const sent = await h.queue.resumeStartupScheduledContinuation('scheduled-task', startupContinueQueuedItem(startupRow, 'scheduled-continue'), () => true,
+    async item => { if (!(await h.queue.enqueueStartupContinuation('scheduled-task', item, () => true))) throw new Error('refused'); });
+  await sent.completion;
+  await waitFor(() => h.maker.getSession('scheduled-task')?.sent.length === 1);
+  assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[0].origin, requests[0].request.origin);
+  await waitFor(() => requests[0].accepted.length === 1);
+  assert.deepEqual(requests[0].accepted, [{ permissionMode: 'ask', planMode: false }]);
+
+  await h.queue.ensureQueueRestored('superseded-task');
+  const refused = await h.queue.resumeStartupScheduledContinuation('superseded-task', startupContinueQueuedItem(startupRow, 'superseded-continue'), () => false,
+    async () => { throw new Error('must not enqueue'); });
+  await assert.rejects(refused.completion, /superseded/);
+  assert.equal(bridge.isPromptTracked('superseded-task', 'superseded-continue'), false);
+  assert.equal(h.maker.getSession('superseded-task')?.sent.length ?? 0, 0);
 });
 
 test('removing a scheduled queue row notifies the runner once and never starts that input', async t => {
@@ -2031,6 +2157,9 @@ test('failed reply persistence pauses the queue and resume saves without rerunni
   await waitFor(() => !h.queue.projection('task-save').turnInProgress);
   assert.equal(h.queue.projection('task-save').error, 'disk full');
   assert.equal(h.queue.projection('task-save').queuePaused, true);
+  assert.equal(h.queue.projection('task-save').tailRecovery, undefined);
+  await h.queue.clearError('task-save', { expectedTailRecoveryId: 'any' });
+  assert.equal(h.queue.projection('task-save').error, 'disk full');
   assert.deepEqual(session.sent, ['first']);
   assert.equal(saved.some(row => row.role === 'user' && row.clientId === 'b'), false);
   failWrite = false;
@@ -2576,6 +2705,27 @@ test('a model startup failure keeps the accepted queue head for explicit retry',
   await h.queue.dispose();
 });
 
+test('retry and clear-error act only on the tail recovery they name', async () => {
+  const h = createHarness();
+  const create = h.maker.createSession;
+  h.maker.createSession = async () => { throw new Error('binary unavailable'); };
+  await h.queue.enqueue('s', { clientId: 'retry-head', text: 'keep this input' });
+  await waitFor(() => Boolean(h.queue.projection('s').error));
+  const tail = h.queue.projection('s').tailRecovery;
+  assert.equal(tail.action, 'retry');
+  assert.equal(tail.targetClientId, 'retry-head');
+  await assert.rejects(h.queue.clearError('s', { expectedTailRecoveryId: 7 }), { code: 'INVALID_PARAMS' });
+  await assert.rejects(h.queue.retryLastError('s', { expectedTailRecoveryId: '' }), { code: 'INVALID_PARAMS' });
+  await h.queue.clearError('s', { expectedTailRecoveryId: 'stale' });
+  await h.queue.retryLastError('s', { expectedTailRecoveryId: 'stale' });
+  assert.deepEqual(h.queue.projection('s').tailRecovery, tail);
+  h.maker.createSession = create;
+  await h.queue.retryLastError('s', { expectedTailRecoveryId: tail.id });
+  await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
+  assert.equal(h.queue.projection('s').tailRecovery, undefined);
+  await h.queue.dispose();
+});
+
 test('stop after acceptance cancels asynchronous model creation before sending', async () => {
   const h = createHarness();
   const create = h.maker.createSession;
@@ -2655,6 +2805,202 @@ test('a steer sends the authored text as its auto-review source', async () => {
   await h.queue.steer('steer-auth', { clientId: 'steer-auth-1', text: 'go on' });
   await waitFor(() => seen !== undefined);
   assert.equal(seen[AUTO_REVIEW_SOURCE_CONTENT], 'go on');
+  await h.queue.dispose();
+});
+
+test('steering a queued row takes it out of the queue, as the desktop does', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-row', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-row');
+  const steered = [];
+  session.steer = async (text, options) => { steered.push({ text, options }); return { accepted: true }; };
+  await h.queue.enqueue('steer-row', { clientId: 'queued', text: 'queued follow-up' });
+  assert.deepEqual(h.queue.projection('steer-row').pendingQueue.map(item => item.clientId), ['queued']);
+
+  assert.equal(await h.queue.steer('steer-row', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true, touchUserSend: true }), true);
+  await waitFor(() => steered.length === 1);
+  assert.equal(steered[0].text.content, 'queued follow-up');
+  assert.equal(steered[0].options[AUTO_REVIEW_DELEGATED_CONTINUATION], undefined);
+  assert.equal(steered[0].options[AUTO_REVIEW_SOURCE_CONTENT], 'queued follow-up');
+  assert.deepEqual(h.queue.projection('steer-row').pendingQueue, []);
+  await h.queue.dispose();
+});
+
+test('a queued-row steer that loses a race with Stop does not steer the stopped task', async () => {
+  let gate = null;
+  let entered = null;
+  const h = createHarness({ readSession: async id => {
+    if (gate) { entered.resolve(); await gate; }
+    return { id, status: 'active', agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp',
+      providerId: 'xd', permissionMode: 'ask', planModeEnabled: false };
+  } });
+  await enqueue(h, 'steer-race', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-race');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  await h.queue.enqueue('steer-race', { clientId: 'queued', text: 'queued follow-up' });
+  const release = Promise.withResolvers();
+  entered = Promise.withResolvers();
+  gate = release.promise;
+  const steering = h.queue.steer('steer-race', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true });
+  await entered.promise;
+  gate = null;
+  const stopping = h.queue.stop('steer-race');
+  release.resolve();
+  const [steered, stopped] = await Promise.allSettled([steering, stopping]);
+  assert.equal(steered.status, 'rejected');
+  assert.equal(stopped.status, 'fulfilled');
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-race').pendingQueue.map(item => item.clientId), ['queued']);
+  await h.queue.dispose();
+});
+
+test('a queued-row steer for a row another controller withdrew delivers nothing', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-withdrawn', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-withdrawn');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  await h.queue.enqueue('steer-withdrawn', { clientId: 'queued', text: 'queued follow-up' });
+  await h.queue.enqueue('steer-withdrawn', { clientId: 'later', text: 'later follow-up' });
+  await h.queue.remove('steer-withdrawn', 'queued');
+
+  assert.equal(await h.queue.steer('steer-withdrawn', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true }), false);
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-withdrawn').pendingQueue.map(item => item.clientId), ['later']);
+  assert.equal(h.persisted.some(row => row.clientId === 'queued'), false);
+  await h.queue.dispose();
+});
+
+test('a queued-row steer retried after its row was delivered reports the delivered steer', async () => {
+  const h = createHarness({ getPersistedClientIds: async (_id, ids) => new Set(ids.filter(clientId => clientId === 'delivered')) });
+  await enqueue(h, 'steer-retried', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-retried');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+
+  assert.equal(await h.queue.steer('steer-retried', { clientId: 'delivered', text: 'delivered follow-up' }, undefined,
+    { removeFromQueue: true }), true);
+  assert.equal(await h.queue.steer('steer-retried', { clientId: 'unknown', text: 'unknown follow-up' }, undefined,
+    { removeFromQueue: true }), false);
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-retried').pendingQueue, []);
+  await h.queue.dispose();
+});
+
+test('a queued row another controller is editing cannot be steered', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-editing', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-editing');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  await h.queue.enqueue('steer-editing', { clientId: 'queued', text: 'queued follow-up' });
+  await h.queue.setEditLock('steer-editing', 'queued', true);
+
+  assert.equal(await h.queue.steer('steer-editing', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true }), false);
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-editing').pendingQueue.map(item => item.clientId), ['queued']);
+  assert.deepEqual(h.queue.projection('steer-editing').queueEditLocks, ['queued']);
+  await h.queue.dispose();
+});
+
+const trustedHandoff = fields => ({ validateTarget: async () => ({ ok: true }), taskActionDeliveryGuard: async () => {}, ...fields });
+
+for (const [kind, handoff] of [
+  ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
+  ['plugin', trustedHandoff({ sourcePlugin: { pluginId: 'plugin', name: 'Plugin' } })],
+  ['silent', trustedHandoff({ origin: { kind: 'orca', senderSessionId: 'lead', senderLabel: 'Lead' }, silent: true })],
+  ['Feishu card', trustedHandoff({ feishuCardReply: { cardId: 'card', inputDigest: 'digest' }, feishuGuestScope: 'mutating' })],
+]) {
+  test(`a ${kind} row cannot be steered and stays queued`, async () => {
+    const id = `steer-${kind}`;
+    const h = createHarness();
+    await enqueue(h, id, { clientId: 'running', text: 'running' });
+    const session = h.maker.getSession(id);
+    let steers = 0;
+    session.steer = async () => { steers += 1; return { accepted: true }; };
+    await h.queue.enqueue(id, { clientId: 'queued', text: 'queued follow-up' }, handoff);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['queued']);
+
+    assert.equal(await h.queue.steer(id, { clientId: 'queued', text: 'queued follow-up' }, undefined,
+      { removeFromQueue: true }), false);
+    assert.equal(steers, 0);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['queued']);
+    await h.queue.dispose();
+  });
+}
+
+test('a queued Orca row is steered only while its collaboration authority holds', async () => {
+  let allowedChecks = Infinity;
+  const authorityChecks = [];
+  const h = createHarness({ getOrca: () => ({
+    assertLocalExecution: async () => {},
+    isHydrated: () => true,
+    synthesize: async () => false,
+    discardQueued() {},
+    canRestoreReport: async () => false,
+    noteUserMessageQueryable() {},
+    dispatcher: {
+      settleQueuedOrcaInterAgentAcceptedCallback: async () => {},
+      rollbackQueuedOrcaInterAgentAcceptedCallback: async () => {},
+      runQueuedOrcaInterAgentAcceptedCallback: async () => {},
+      discardQueuedOrcaInterAgentAcceptedCallback() {},
+    },
+    async assertQueuedExecution(id, origin, item) {
+      authorityChecks.push([id, origin.senderSessionId]);
+      if (item.clientId === 'withdrawing') h.queue.orcaCoordinator().remove(id, item.clientId);
+      if (authorityChecks.length > allowedChecks) throw new Error('Collaboration assignment is no longer active');
+    },
+  }) });
+  const id = 'steer-orca';
+  await enqueue(h, id, { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession(id);
+  const steered = [];
+  session.steer = async text => { steered.push(text); return { accepted: true }; };
+  const orca = trustedHandoff({ origin: { kind: 'orca', senderSessionId: 'lead', senderLabel: 'Lead' } });
+  for (const clientId of ['revoked', 'released', 'withdrawing', 'current']) {
+    await h.queue.enqueue(id, { clientId, text: `${clientId} report` }, orca);
+  }
+  const steerRow = clientId => h.queue.steer(id, { clientId, text: `${clientId} report` }, undefined, { removeFromQueue: true });
+
+  allowedChecks = 0;
+  await assert.rejects(steerRow('revoked'), /no longer active/);
+  allowedChecks = authorityChecks.length + 1;
+  const releasedFrom = authorityChecks.length;
+  await assert.rejects(steerRow('released'), /no longer active/);
+  assert.equal(authorityChecks.length - releasedFrom, 2);
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['revoked', 'released', 'withdrawing', 'current']);
+
+  allowedChecks = Infinity;
+  assert.equal(await steerRow('withdrawing'), false);
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['revoked', 'released', 'current']);
+
+  assert.equal(await steerRow('current'), true);
+  await waitFor(() => steered.length === 1);
+  assert.equal(steered[0].content, 'current report');
+  assert.ok(authorityChecks.every(check => check[0] === id && check[1] === 'lead'));
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['revoked', 'released']);
+  await h.queue.dispose();
+});
+
+test('a queued-row steer from a stale clear boundary is refused and leaves the row queued', async () => {
+  const h = createHarness();
+  await enqueue(h, 'steer-stale', { clientId: 'running', text: 'running' });
+  const session = h.maker.getSession('steer-stale');
+  let steers = 0;
+  session.steer = async () => { steers += 1; return { accepted: true }; };
+  await h.queue.enqueue('steer-stale', { clientId: 'queued', text: 'queued follow-up' });
+
+  await assert.rejects(h.queue.steer('steer-stale', { clientId: 'queued', text: 'queued follow-up' }, undefined,
+    { removeFromQueue: true, expectedClearBoundaryMs: 12345 }));
+  assert.equal(steers, 0);
+  assert.deepEqual(h.queue.projection('steer-stale').pendingQueue.map(item => item.clientId), ['queued']);
   await h.queue.dispose();
 });
 
@@ -3843,23 +4189,35 @@ test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and 
   }
 });
 
-test('remote Pi skill preparation refuses an owner route with an unverified window', async t => {
-  const r = await modelChangeRuntime(t, { agent: 'pi' });
-  const id = 'owner-prewarm-window';
-  await r.createTask(id);
-  const runtime = await r.runTurn(id, 'pi-prewarm-native', { contextTokens: 95_000, contextWindow: 200_000 });
-  runtime.getUsageSnapshot = () => ({ contextTokens: 95_000, contextWindow: 200_000 });
-  runtime.previewModelSwitch = async () => ({ action: 'hot', windowVerified: false });
-  r.views.current[0].models.pi.push(switchModel('display-only'));
-  assert.equal((await r.selectFromPhone(id, 'display-only')).body.pendingUntilSend, true);
-  await assert.rejects(r.h.queue.preparePiSkillRuntime(id, r.db.root, {
-    applyPendingOwnerSelection: true, expectedPiModel: 'display-only',
-  }), { code: 'PRECONDITION_FAILED' });
-  assert.equal(r.row(id).model, 'big');
-  assert.equal(r.row(id).sdk_session_id, 'native-pi-prewarm-native');
-  assert.equal(runtime.model, 'big');
-  assert.equal(runtime.sent.length, 1);
-  assert.deepEqual(r.rebuilds(id), []);
+test('remote Pi skill preparation verifies an owner route without a catalog window against the final runtime window', async t => {
+  for (const finalWindow of [200_000, 0]) {
+    await t.test(`final runtime window ${finalWindow}`, async t => {
+      const r = await modelChangeRuntime(t, { agent: 'pi' });
+      const id = 'owner-prewarm-window';
+      await r.createTask(id);
+      const runtime = await r.runTurn(id, 'pi-prewarm-native', { contextTokens: 95_000, contextWindow: 200_000 });
+      runtime.getUsageSnapshot = () => ({ contextTokens: 95_000, contextWindow: runtime.model === 'big' ? 200_000 : finalWindow });
+      runtime.previewModelSwitch = async () => ({ action: 'hot', windowVerified: false });
+      r.views.current[0].models.pi.push(switchModel('display-only'));
+      assert.equal((await r.selectFromPhone(id, 'display-only')).body.pendingUntilSend, true);
+      const preparation = r.h.queue.preparePiSkillRuntime(id, r.db.root, {
+        applyPendingOwnerSelection: true, expectedPiModel: 'display-only',
+      });
+      if (finalWindow > 0) {
+        await preparation;
+        assert.equal(r.row(id).model, 'display-only');
+        assert.equal(r.h.maker.getSession(id), runtime);
+        assert.equal(runtime.model, 'display-only');
+      } else {
+        await assert.rejects(preparation, { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+        assert.equal(r.row(id).model, 'big');
+        assert.ok(!r.h.maker.getSession(id), 'retire the runtime whose final window could not be verified');
+      }
+      assert.equal(r.row(id).sdk_session_id, 'native-pi-prewarm-native');
+      assert.equal(runtime.sent.length, 1);
+      assert.deepEqual(r.rebuilds(id), []);
+    });
+  }
 });
 
 test('remote Pi skill preparation refuses ineligible tasks before applying the pick', async t => {
@@ -4462,6 +4820,19 @@ test('route admission: a plugin page restore is refused on a disabled copy, or s
   const restored = await r.h.queue.restoreSession('restore-reroute', async () => {});
   assert.equal(restored.options.providerId, 'prov-a');
   assert.equal(r.row('restore-reroute').provider_id, 'prov-a');
+});
+
+test('cold restore supplies the persisted read and write directories to session creation', async t => {
+  const r = await modelChangeRuntime(t, { queue: {
+    readSessionExtraDirs: readSessionExtraDirsFromDb,
+    readSessionWritableDirs: readSessionWritableDirsFromDb,
+  } });
+  await r.createTask('context');
+  r.db.db.prepare('UPDATE sessions SET extra_dirs = ?, writable_dirs = ? WHERE id = ?')
+    .run(JSON.stringify(['/read', 'cindy-library:/library']), JSON.stringify(['/write']), 'context');
+  const restored = await r.h.queue.restoreSession('context', async () => {});
+  assert.deepEqual(restored.options.extraDirs, ['/read', '/library']);
+  assert.deepEqual(restored.options.writableDirs, ['/write']);
 });
 
 test('route admission: a restore revoked while its runtime starts saves no provider', { timeout: 30_000 }, async t => {
@@ -5818,13 +6189,17 @@ test('a dispatched user turn records its model, and a changed model adds one mod
   assert.equal(db.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = 'model-task' AND client_id LIKE 'model-change:%'").get().n, 1);
 });
 
-async function undispatchedFixture(t, failure) {
+async function undispatchedFixture(t, failure, beforeErrorWrite, readOwnerStamp = getActiveDataOwnerPushStamp) {
   t = lifoCleanup(t);
   const db = await recoveryDatabase(t);
-  const h = createHarness({ persistMessage: db.persistMessage, getOwner: getCurrentDbClientSnapshot,
+  const h = createHarness({ async persistMessage(id, row, options) {
+    if (row.role === 'error') await beforeErrorWrite?.();
+    return db.persistMessage(id, row, options);
+  }, getOwner: getCurrentDbClientSnapshot, readOwnerStamp,
     readSession: async id => ({ id, status: 'active', agentKind: 'claude-code', model: 'm', workingDir: db.root,
       providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }) });
   t.after(() => h.queue.dispose());
+  if (!failure) return { db, h };
   const create = h.maker.createSession.bind(h.maker);
   h.maker.createSession = async opts => {
     const session = await create(opts);
@@ -5839,16 +6214,304 @@ async function undispatchedFixture(t, failure) {
   return { db, h };
 }
 
-test('a stored user turn that fails to dispatch leaves a retryable error row', { timeout: 30_000 }, async t => {
-  const { db, h } = await undispatchedFixture(t, 'vendor failed');
-  await db.createTask('undispatched');
-  await h.queue.enqueue('undispatched', { clientId: 'lost', text: 'hello' });
-  await waitFor(() => db.errorRows('undispatched').length > 0);
-  const rows = db.db.prepare("SELECT role, content FROM messages WHERE session_id = 'undispatched' ORDER BY rowid").all();
+for (const { source, change } of [
+  { source: 'native', change: 'none' },
+  { source: 'coordinator', change: 'none' },
+  { source: 'coordinator', change: 'owner generation' },
+  { source: 'coordinator', change: 'profile hold' },
+]) {
+  test('accepted tail recovery settles the committed ' + source + ' error with boundary ' + change, { timeout: 30_000 }, async t => {
+    const writing = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const cleared = Promise.withResolvers();
+    let generationBump = 0;
+    const readStamp = () => {
+      const stamp = getActiveDataOwnerPushStamp();
+      return { ...stamp, ownerGeneration: stamp.ownerGeneration + generationBump };
+    };
+    const { db, h } = await undispatchedFixture(t, source === 'coordinator' && 'vendor failed', async () => {
+      writing.resolve();
+      await release.promise;
+    }, readStamp);
+    const id = 'dismiss-before-commit';
+    await db.createTask(id);
+    try {
+      if (source === 'native') {
+        await enqueue(h, id, { clientId: 'first', text: 'hello' });
+        const session = h.maker.getSession(id);
+        session.emit({ type: 'error', data: { isTerminal: true, message: 'vendor failed' },
+          sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
+      } else await h.queue.enqueue(id, { clientId: 'first', text: 'hello' });
+      await writing.promise;
+      const before = h.queue.projection(id);
+      assert.equal(before.errorPersistId, null);
+      if (source === 'coordinator') assert.equal(before.errorInstanceId, undefined);
+      assert.deepEqual(db.errorRows(id), []);
+      const invoke = createHostService({ input: h.queue });
+      const stale = await invoke('/api/input/clear-error', { sessionId: id, expectedTailRecoveryId: 'stale' });
+      assert.equal(stale.body.tailRecovery.id, before.tailRecovery.id);
+      t.after(h.onHubEvent(event => {
+        if (event.type === 'input_projection' && event.sessionId === id && event.projection.error === null) cleared.resolve();
+      }));
+      const response = invoke('/api/input/clear-error', { sessionId: id, expectedTailRecoveryId: before.tailRecovery.id });
+      await cleared.promise;
+      assert.equal(h.queue.projection(id).error, null);
+      if (change === 'owner generation') generationBump++;
+      if (change === 'profile hold') h.queue.holdForDesktop('fixture hold');
+      release.resolve();
+      assert.equal((await response).status, 200);
+      const row = db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'error'").get(id);
+      assert.equal(Boolean(JSON.parse(row.content).dismissed), change === 'none');
+      const updates = h.events.filter(event => event.type === 'message_created' && event.message?.role === 'error');
+      assert.equal(updates.length, change === 'none' ? 1 : 0);
+      if (change === 'none') assert.deepEqual(updates[0].ownerStamp, readStamp());
+    } finally {
+      release.resolve();
+    }
+  });
+}
+
+test('a repeated terminal error cannot replace the receipt before or after it commits', { timeout: 30_000 }, async t => {
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const committed = Promise.withResolvers();
+  const { db, h } = await undispatchedFixture(t, false, async () => {
+    writing.resolve();
+    await release.promise;
+  });
+  const id = 'duplicate-terminal-receipt';
+  t.after(h.onHubEvent(event => {
+    if (event.type === 'error_persisted' && event.sessionId === id) committed.resolve(event);
+  }));
+  await db.createTask(id);
+  await enqueue(h, id, { clientId: 'first', text: 'hello' });
+  const session = h.maker.getSession(id);
+  const emitError = message => session.emit({ type: 'error', data: { isTerminal: true, message },
+    sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
+  emitError('first error');
+  let instance;
+  try {
+    await writing.promise;
+    instance = h.queue.projection(id).errorInstanceId;
+    assert.equal(typeof instance, 'string');
+    assert.deepEqual(db.errorRows(id), []);
+    emitError('duplicate before commit');
+    assert.equal(h.queue.projection(id).errorInstanceId, instance);
+  } finally {
+    release.resolve();
+  }
+  const receipt = await committed.promise;
+  assert.equal(receipt.errorInstanceId, instance);
+  emitError('duplicate after commit');
+  assert.equal(h.queue.projection(id).errorInstanceId, instance);
+  assert.equal(h.queue.readErrorBinding(id, instance), receipt.persistId);
+  assert.equal(db.errorRows(id).length, 1);
+  const { tailRecovery } = h.queue.projection(id);
+  assert.ok(tailRecovery?.id);
+  await h.queue.clearError(id, { expectedTailRecoveryId: tailRecovery.id });
+  const row = db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'error'").get(id);
+  assert.equal(JSON.parse(row.content).dismissed, true);
+
+  await enqueueUntilSent(h, id, { clientId: 'second', text: 'new turn' }, 2);
+  emitError('a new turn failed');
+  const nextInstance = h.queue.projection(id).errorInstanceId;
+  assert.equal(typeof nextInstance, 'string');
+  assert.notEqual(nextInstance, instance);
+  await waitFor(() => Boolean(h.queue.readErrorBinding(id, nextInstance)));
+  assert.notEqual(h.queue.readErrorBinding(id, nextInstance), receipt.persistId);
+  assert.equal(db.errorRows(id).length, 2);
+});
+
+for (const first of ['done', 'error']) {
+  test('a provider-initiated failure is delivered after a same-generation ' + first, async t => {
+    const h = createHarness();
+    t.after(() => h.queue.dispose());
+    const id = 'provider-initiated-receipt';
+    await enqueue(h, id, { clientId: 'first', text: 'start work' });
+    const session = h.maker.getSession(id);
+    const meta = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
+    let providerTurnRevision = 0;
+    session.getProviderInitiatedTurnRevision = () => providerTurnRevision;
+    session.emit({ type: first, data: first === 'error' ? { message: 'first error', isTerminal: true } : {}, ...meta });
+    await waitFor(() => !h.queue.isTurnRunning(id));
+    const prior = h.queue.projection(id).errorInstanceId;
+    providerTurnRevision++;
+    session.emit({ type: 'text', data: { text: 'new work' }, ...meta });
+    session.emit({ type: 'error', data: { message: 'new work failed', isTerminal: true }, ...meta });
+    const failure = h.queue.projection(id);
+    assert.equal(failure.error, 'new work failed');
+    assert.equal(typeof failure.errorInstanceId, 'string');
+    assert.notEqual(failure.errorInstanceId, prior);
+    session.emit({ type: 'error', data: { message: 'duplicate failure', isTerminal: true }, ...meta });
+    assert.equal(h.queue.projection(id).errorInstanceId, failure.errorInstanceId);
+  });
+}
+
+test('a duplicate terminal during retry preparation preserves the previous committed receipt', { timeout: 30_000 }, async t => {
+  const { db, h } = await undispatchedFixture(t, false);
+  const id = 'receipt-before-retry-reservation';
+  await db.createTask(id);
+  await enqueue(h, id, { clientId: 'first', text: 'start work' });
+  const session = h.maker.getSession(id);
+  const generation = session.generation;
+  const error = { type: 'error', data: { message: 'provider failed', isTerminal: true },
+    sessionTurnGeneration: generation, sessionInstanceId: session.instanceId };
+  session.emit(error);
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  const { errorInstanceId, errorPersistId } = h.queue.projection(id);
+  assert.ok(errorInstanceId && errorPersistId);
+  const preparing = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const send = session.send.bind(session);
+  session.send = async (...args) => {
+    preparing.resolve();
+    await resume.promise;
+    return send(...args);
+  };
+  const retry = h.queue.retryLastError(id);
+  try {
+    await preparing.promise;
+    assert.equal(session.generation, generation);
+    assert.equal(h.queue.readErrorBinding(id, errorInstanceId), errorPersistId);
+    session.emit(error);
+    assert.equal(h.queue.readErrorBinding(id, errorInstanceId), errorPersistId);
+    session.emit({ ...error, sessionTurnGeneration: undefined });
+    assert.equal(h.queue.readErrorBinding(id, errorInstanceId), errorPersistId);
+    assert.equal(db.errorRows(id).length, 1);
+  } finally {
+    resume.resolve();
+    await retry;
+  }
+});
+
+test('a stored user turn that fails to dispatch exposes only a committed error receipt in Host projections', { timeout: 30_000 }, async t => {
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const committed = Promise.withResolvers();
+  const { db, h } = await undispatchedFixture(t, 'vendor failed', async () => {
+    writing.resolve();
+    await release.promise;
+  });
+  const id = 'undispatched';
+  t.after(h.onHubEvent(event => {
+    if (event.type === 'error_persisted' && event.sessionId === id) committed.resolve(event);
+  }));
+  await db.createTask(id);
+  const invoke = createHostService({ input: { ...h.queue, projection: h.queue.getProjection } });
+  const routes = [
+    ['set-expanded', { expanded: true }],
+    ['set-interaction-lock', { lockId: 'fixture', locked: true }],
+    ['set-edit-lock', { clientId: 'queued', locked: true }],
+    ['projection', {}],
+  ];
+  const readProjections = async () => {
+    const responses = [];
+    for (const [route, body] of routes) {
+      const response = await invoke('/api/input/' + route, { sessionId: id, ...body });
+      assert.equal(response.status, 200, route);
+      responses.push([route, response.body]);
+    }
+    return responses;
+  };
+  const pushed = () => h.events.filter(event => event.type === 'input_projection' && event.sessionId === id).at(-1)?.projection;
+  await h.queue.enqueue(id, { clientId: 'lost', text: 'hello' });
+  try {
+    await writing.promise;
+    assert.deepEqual(db.errorRows(id), []);
+    for (const [route, projection] of [...await readProjections(), ['push', pushed()]]) {
+      assert.match(projection.error, /vendor failed/, route);
+      assert.equal(projection.errorPersistId, null, route);
+      assert.equal(projection.errorInstanceId, undefined, route);
+    }
+    assert.equal(h.events.some(event => event.type === 'error_persisted' && event.sessionId === id), false);
+  } finally { release.resolve(); }
+  const event = await committed.promise;
+  const instance = event.errorInstanceId;
+  assert.equal(typeof instance, 'string');
+  for (const [route, projection] of [['push', pushed()], ...await readProjections()]) {
+    assert.equal(projection.errorInstanceId, instance, route);
+    assert.equal(projection.errorPersistId, event.persistId, route);
+  }
+  assert.equal(h.queue.readErrorBinding(id, instance), event.persistId);
+  assert.equal(h.queue.readErrorBinding('other-task', instance), undefined);
+  const rows = db.db.prepare("SELECT role, content, client_id FROM messages WHERE session_id = 'undispatched' ORDER BY rowid").all();
   assert.deepEqual(rows.map(row => row.role), ['user', 'error']);
   assert.match(rows[1].content, /vendor failed/);
-  assert.match(h.queue.projection('undispatched').error, /vendor failed/);
-  assert.ok(h.maker.getSession('undispatched'), 'an ordinary failure keeps the runtime');
+  assert.equal(rows[1].client_id, event.persistId);
+  assert.match(h.queue.projection(id).error, /vendor failed/);
+  assert.ok(h.maker.getSession(id), 'an ordinary failure keeps the runtime');
+  await h.queue.clearError(id);
+  assert.equal(h.queue.readErrorBinding(id, instance), undefined);
+});
+
+test('a committed send error projection reaches only the current owner subscription', { timeout: 30_000 }, async t => {
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const settled = Promise.withResolvers();
+  const id = 'owner-scoped-send-error';
+  const { db, h } = await undispatchedFixture(t, 'vendor failed', async () => {
+    writing.resolve();
+    await release.promise;
+  });
+  await db.createTask(id);
+  const events = createEventHub();
+  t.after(h.onHubEvent(event => {
+    events.publish(event);
+    if (event.sessionId === id && event.type === 'error_persisted') settled.resolve(event.persistId);
+  }));
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const previousStamp = { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration - 1 };
+  let activeStamp = previousStamp;
+  const instanceId = 'fixture-owner-stream';
+  const token = 'fixture-only';
+  const server = createHostServer({ events, instanceId, token, requiresNativeOwnerEvent,
+    readSessionOwnerStamp: () => activeStamp });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+
+  async function subscribe(owner) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?protocol=2', {
+      headers: { authorization: 'Bearer ' + token, ...(owner && {
+        'x-cindy-host-instance': instanceId, 'x-cindy-host-owner': owner.dataOwnerId,
+        'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+      }) }, signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.status, 200);
+    return response.body.getReader();
+  }
+  async function readProjections(reader, persistId) {
+    let stream = '';
+    const decoder = new TextDecoder();
+    try {
+      while (!stream.includes('fixture_fence')) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        stream += decoder.decode(value, { stream: true });
+      }
+      return stream.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)))
+        .filter(event => event.type === 'input_projection' && event.projection.errorPersistId === persistId);
+    } finally { await reader.cancel(); }
+  }
+
+  await h.queue.enqueue(id, { clientId: 'input', text: 'hello' });
+  try {
+    await writing.promise;
+    const staleBrowser = await subscribe();
+    activeStamp = ownerStamp;
+    const staleOwner = await subscribe({ ...ownerStamp, dataOwnerId: 'another-owner' });
+    const staleGeneration = await subscribe(previousStamp);
+    const current = await subscribe(ownerStamp);
+    const browser = await subscribe();
+    release.resolve();
+    const persistId = await settled.promise;
+    events.publish({ type: 'fixture_fence' });
+    const results = await Promise.all([staleOwner, staleGeneration, staleBrowser, current, browser]
+      .map(reader => readProjections(reader, persistId)));
+    assert.deepEqual(results.map(projections => projections.length), [0, 0, 0, 1, 1]);
+    assert.deepEqual(results[3][0].ownerStamp, ownerStamp);
+    assert.equal(requiresNativeOwnerEvent(results[3][0]), true);
+    assert.equal(results[4][0].ownerStamp, undefined);
+  } finally { release.resolve(); }
 });
 
 test('a Pi prompt timeout after the user turn is stored also closes the stuck runtime', { timeout: 30_000 }, async t => {
@@ -7484,6 +8147,7 @@ const taskListUpdate = r => {
     restoreTaskToActive: taskRestore.restoreTaskToActive,
     persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
     publish: event => r.h.events.push(event),
+    onPinned: () => {},
     setModel: (...args) => r.selection.setModel(...args),
     move: async () => { throw new Error('Unexpected move'); },
   }));
@@ -9402,8 +10066,86 @@ test('silent stop: once the continuations are spent the turn pauses with the 继
   assert.deepEqual(r.turnEnds(), [doneAt], 'written once, at the stopped turn\'s end');
 });
 
+for (const outcome of ['committed', 'write rejected', 'owner changed']) {
+  test('silent stop: the banner receipt matches only its SQLite row (' + outcome + ')', { timeout: 30_000 }, async original => {
+    const t = lifoCleanup(original);
+    const db = await recoveryDatabase(t);
+    await db.createTask('s');
+    const bumpOwner = () => commitVolatileAppSession('cloud', getActiveDataOwnerPushStamp().dataOwnerId, true);
+    const r = await silentStopHarness(t, { queue: {
+      getOwner: getCurrentDbClientSnapshot, readOwnerStamp: getActiveDataOwnerPushStamp,
+      async persistMessage(id, row, options) {
+        if (row.content?.reason !== 'silent-stop-exhausted') return db.persistMessage(id, row, options);
+        assert.deepEqual(db.errorRows(id), []);
+        if (outcome === 'write rejected') throw new Error('fixture write failed');
+        const persisted = await db.persistMessage(id, row, options);
+        if (outcome === 'owner changed') bumpOwner();
+        return persisted;
+      },
+    } });
+    const sequence = [];
+    const events = createEventHub();
+    const cursor = events.replay({});
+    t.after(r.h.onHubEvent(event => events.publish(event)));
+    t.after(r.h.onHubEvent(event => {
+      if (event.type === 'input_projection' || (event.type === 'error' && event.data?.reason === 'silent-stop-exhausted')) sequence.push(event);
+    }));
+    for (const [segment, value] of ['one', 'two', 'three'].entries()) {
+      if (segment) t.mock.timers.tick(6_000);
+      await r.turn(value);
+      await r.decide();
+      if (segment < 2) await r.sent(segment + 2);
+    }
+    await settleUntil(() => !r.h.queue.projection('s').turnInProgress, 'the turn ends');
+    const error = r.streamed().find(event => event.type === 'error' && event.data?.reason === 'silent-stop-exhausted');
+    if (outcome === 'owner changed') {
+      assert.equal(error, undefined);
+      assert.equal(db.errorRows('s').length, 1);
+      const token = 'fixture-only';
+      const instanceId = 'fixture-silent-stop';
+      const server = createHostServer({ events, instanceId, token, readSessionOwnerStamp: getActiveDataOwnerPushStamp });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => { server.closeAllConnections(); server.close(); });
+      const owner = getActiveDataOwnerPushStamp();
+      const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?protocol=2&since=0&runtime=' + cursor.runtime, {
+        headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId,
+          'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) },
+        signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(response.status, 200);
+      let stream = '';
+      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+        stream += chunk;
+        if (stream.includes('"phase":"ready"')) break;
+      }
+      const frames = stream.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+      assert.equal(frames[0].reason, null);
+      assert.equal(frames.filter(event => event.type === 'input_receipt' && event.inputClientId === 'a' && event.status === 'recorded').length, 0);
+      assert.equal(r.response.writableEnded, false);
+      return;
+    }
+    assert.ok(error);
+    const instance = error.data.errorInstanceId;
+    if (outcome === 'write rejected') {
+      assert.equal(instance, undefined);
+      assert.deepEqual(db.errorRows('s'), []);
+      return;
+    }
+    assert.equal(typeof instance, 'string');
+    const banner = sequence.findIndex(event => event.type === 'error');
+    assert.ok(banner >= 0);
+    assert.deepEqual(sequence.slice(banner + 1).filter(event => event.type === 'input_projection' && !event.projection.error)
+      .map(event => event.projection.hostProjectionVersion?.sequence), []);
+    const [row] = db.errorRows('s');
+    assert.equal(r.h.queue.readErrorBinding('s', instance), row.client_id);
+    assert.equal(r.h.queue.readErrorBinding('s', error.data.message), undefined);
+    bumpOwner();
+    assert.equal(r.h.queue.readErrorBinding('s', instance), undefined);
+  });
+}
+
 test('silent stop: a decision that fails before its settle still ends the turn, and the next input runs', async t => {
-  const r = await silentStopHarness(t, { failBanner: true });
+  const r = await silentStopHarness(t, { failBanner: true, queue: { readOwnerStamp: getActiveDataOwnerPushStamp } });
   await r.turn('one');
   await r.decide();
   await r.sent(2);

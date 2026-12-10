@@ -1771,6 +1771,10 @@ export class VoiceConversationService {
     return call.speech!.read(requestId);
   }
 
+  realtimeOutputSequence(sender: VoiceCallSender, id: string, itemId: string): number | undefined {
+    return this.requireCall(sender, id).realtime?.outputSequence(itemId);
+  }
+
   interrupt(sender: VoiceCallSender, id: string, position?: RealtimePlaybackPosition, throughResponse?: number): void {
     const call = this.requireCall(sender, id);
     if (call.selection.mode === 'realtime') call.realtime?.interrupt(position, throughResponse);

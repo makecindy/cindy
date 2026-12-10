@@ -34,6 +34,22 @@ export interface SchedulerInflightRun {
   lastProgressAt: number;
 }
 
+export interface SchedulerInflightRunAttribution {
+  runId: string;
+  scheduleId: string;
+  phase: ScheduleRunPhase;
+  scheduleAttributed: boolean;
+  targetSessionId?: string;
+  workingDir?: string;
+}
+
+export interface WorktreeWorkingDirFence {
+  targetSessionId: string;
+  matchesWorkingDir(dir: string): boolean;
+}
+
+export const WORKTREE_HIBERNATING_DEFER_REASON = 'worktree-hibernating';
+
 export interface SchedulerWaitingSchedule {
   scheduleId: string;
   scheduleName: string;
@@ -214,6 +230,7 @@ export interface PreRunHookRunResult {
   automationHost?: PluginAutomationHostCheck;
   checkSucceeded?: true;
   nextCheckAt?: number;
+  persistentBackoffUntil?: number;
   transientQuiet?: true;
   prCheckDiagnosis?: unknown;
   status: PreRunHookRunStatus;
@@ -262,6 +279,7 @@ export interface Schedule {
   effort?: string;
   modelGroup?: string;
   fastMode?: boolean | 'ultrafast';
+  modelSelectionWarning?: string;
   workspaceKind: ScheduleWorkspaceKind;
   workingDir?: string;
   inheritedProjectDir?: string;

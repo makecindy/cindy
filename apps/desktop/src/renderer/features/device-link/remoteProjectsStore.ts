@@ -16,6 +16,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
+import type { RecentWorkdirRow } from './remoteRecentWorkdirs';
 import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
@@ -53,6 +54,8 @@ export type CreationPreview = {
 };
 const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
+let recentWorkdirsByDevice: ReadonlyMap<string, readonly RecentWorkdirRow[]> = new Map();
+let initialRecentWorkdirsLoads: ReadonlyMap<string, symbol> = new Map();
 const pendingScheduleIndexTimings = new Map<string, Map<string, number>>();
 const remoteScheduleReadQueue = createPendingRemoteReadQueue({
   current: () => getDataOwnerGeneration(),
@@ -140,6 +143,7 @@ function applyScheduleTimings(
   return next ?? index;
 }
 const subs = new Set<() => void>();
+let recentWorkdirsOwnerSubscribed = false;
 let initialDiscoverySettled = false;
 let initialDiscoveryGeneration = 0;
 let bootstrapLoadingDeviceIds: ReadonlySet<string> = new Set();
@@ -207,7 +211,7 @@ function knownDeviceIds(): Set<string> {
     ...shards.keys(), ...detailDeviceEpoch.keys(),
     ...scheduleSnapshotEpoch.keys(),
     ...[...snapshotEpoch.keys()].map((key) => key.slice(0, key.indexOf('\u0000'))),
-    ...bootstrapLoadingDeviceIds, ...bootstrapFailedDeviceIds,
+    ...bootstrapLoadingDeviceIds, ...bootstrapFailedDeviceIds, ...initialRecentWorkdirsLoads.keys(),
     ...archivedLoadingDeviceIds, ...archivedFailedDeviceIds,
     ...explicitlyRemovedDevices,
     ...sessionDeviceIndex.values(), ...[...pendingStatuses.values()].map((entry) => entry.token.deviceId),
@@ -532,8 +536,18 @@ function skipUnreachableTransition(current: DeviceLinkConnectionStatus, target: 
   return current === target || (target === 'connecting' && current === 'disconnected');
 }
 
+function clearInitialRecentWorkdirsLoad(deviceId: string, expected?: symbol): boolean {
+  const active = initialRecentWorkdirsLoads.get(deviceId);
+  if (active === undefined || (expected !== undefined && active !== expected)) return false;
+  const next = new Map(initialRecentWorkdirsLoads);
+  next.delete(deviceId);
+  initialRecentWorkdirsLoads = next;
+  return true;
+}
+
 function markDeviceUnreachable(deviceId: string, target: UnreachableStatus): void {
   invalidateDeviceSnapshotEpochs(deviceId);
+  const recentWorkdirsLoadingCleared = clearInitialRecentWorkdirsLoad(deviceId);
   const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
   const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
   const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
@@ -543,6 +557,7 @@ function markDeviceUnreachable(deviceId: string, target: UnreachableStatus): voi
     if (archivedLoadedCleared) recomputeArchivedLoadedDeviceIds();
     if (
       bootstrapStateCleared ||
+      recentWorkdirsLoadingCleared ||
       archivedLoadingCleared ||
       archivedFailureCleared ||
       archivedLoadedCleared
@@ -625,12 +640,19 @@ function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean):
     if (entry.token.deviceId === deviceId) pendingStatuses.delete(sessionId);
   }
   const shardDeleted = shards.delete(deviceId);
+  const recentWorkdirsLoadingCleared = clearInitialRecentWorkdirsLoad(deviceId);
+  if (recentWorkdirsByDevice.has(deviceId)) {
+    const next = new Map(recentWorkdirsByDevice);
+    next.delete(deviceId);
+    recentWorkdirsByDevice = next;
+  }
   const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
   const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
   const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
   if (shardDeleted || removedPreview) recompute();
   else if (
     explicitRemovalChanged ||
+    recentWorkdirsLoadingCleared ||
     bootstrapStateCleared ||
     archivedLoadingCleared ||
     archivedFailureCleared
@@ -1083,6 +1105,9 @@ const actions = {
       return;
     }
     pendingScheduleIndexTimings.clear();
+    if (recentWorkdirsByDevice.size > 0) recentWorkdirsByDevice = new Map();
+    const initialRecentWorkdirsLoadingCleared = initialRecentWorkdirsLoads.size > 0;
+    if (initialRecentWorkdirsLoadingCleared) initialRecentWorkdirsLoads = new Map();
     remoteScheduleReadQueue.reset();
     const explicitRemovalCleared = explicitlyRemovedDevices.size > 0;
     explicitlyRemovedDevices.clear();
@@ -1107,7 +1132,7 @@ const actions = {
     if (archivedFailedDeviceIds.size > 0) archivedFailedDeviceIds = new Set();
     if (shards.size === 0) {
       if (previewsChanged) recompute();
-      else if (explicitRemovalCleared || bootstrapStateChanged || initialDiscoveryChanged) subs.forEach(fn => fn());
+      else if (explicitRemovalCleared || bootstrapStateChanged || initialDiscoveryChanged || initialRecentWorkdirsLoadingCleared) subs.forEach(fn => fn());
       return;
     }
     shards.clear();
@@ -1379,6 +1404,40 @@ const actions = {
     return deviceListSnapshot;
   },
 
+  beginInitialRecentWorkdirsLoad(deviceId: string): () => void {
+    if (recentWorkdirsByDevice.has(deviceId) || explicitlyRemovedDevices.has(deviceId)) return () => {};
+    const token = Symbol();
+    initialRecentWorkdirsLoads = new Map(initialRecentWorkdirsLoads).set(deviceId, token);
+    subs.forEach(fn => fn());
+    return () => {
+      if (clearInitialRecentWorkdirsLoad(deviceId, token)) subs.forEach(fn => fn());
+    };
+  },
+
+  getInitialRecentWorkdirsLoading(): ReadonlyMap<string, symbol> {
+    return initialRecentWorkdirsLoads;
+  },
+
+  getRecentWorkdirs(): ReadonlyMap<string, readonly RecentWorkdirRow[]> {
+    return recentWorkdirsByDevice;
+  },
+
+  setRecentWorkdirs(deviceId: string, rows: readonly RecentWorkdirRow[]): void {
+    if (!shards.has(deviceId) || explicitlyRemovedDevices.has(deviceId)) return;
+    if (!recentWorkdirsOwnerSubscribed) {
+      subscribeDataOwnerGeneration(() => {
+        if (recentWorkdirsByDevice.size === 0) return;
+        recentWorkdirsByDevice = new Map();
+        subs.forEach(fn => fn());
+      });
+      recentWorkdirsOwnerSubscribed = true;
+    }
+    const previous = recentWorkdirsByDevice.get(deviceId);
+    if (JSON.stringify(previous) === JSON.stringify(rows)) return;
+    recentWorkdirsByDevice = new Map(recentWorkdirsByDevice).set(deviceId, rows);
+    subs.forEach(fn => fn());
+  },
+
   getBootstrapLoadingDeviceIds(): ReadonlySet<string> {
     return bootstrapLoadingDeviceIds;
   },
@@ -1498,6 +1557,14 @@ export function useRemoteProjectSessions(): Session[] {
   return useSyncExternalStore(subscribe, actions.getVisibleMergedRemoteSessions);
 }
 
+export function useInitialRemoteRecentWorkdirsLoading(): ReadonlyMap<string, symbol> {
+  return useSyncExternalStore(subscribe, actions.getInitialRecentWorkdirsLoading);
+}
+
+export function useRemoteRecentWorkdirs(): ReadonlyMap<string, readonly RecentWorkdirRow[]> {
+  return useSyncExternalStore(subscribe, actions.getRecentWorkdirs);
+}
+
 export function useRemoteProjectSessionById(sessionId: string | undefined): Session | null {
   const getSnapshot = useCallback((): Session | null => {
     if (!sessionId) return null;
@@ -1589,8 +1656,23 @@ export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, () => unreadScheduleRows, () => unreadScheduleRows);
 }
 
-export function useRemoteFailedScheduleRows(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribe, () => failedScheduleRows, () => failedScheduleRows);
+const EMPTY_REMOTE_FAILED_SCHEDULE_ROWS: ReadonlySet<string> = new Set();
+const subscribeNeverRemoteSchedules = () => () => {};
+
+function getRemoteFailedScheduleRowsSnapshot(): ReadonlySet<string> {
+  return failedScheduleRows;
+}
+
+function getEmptyRemoteFailedScheduleRows(): ReadonlySet<string> {
+  return EMPTY_REMOTE_FAILED_SCHEDULE_ROWS;
+}
+
+export function useRemoteFailedScheduleRows(enabled = true): ReadonlySet<string> {
+  return useSyncExternalStore(
+    enabled ? subscribe : subscribeNeverRemoteSchedules,
+    enabled ? getRemoteFailedScheduleRowsSnapshot : getEmptyRemoteFailedScheduleRows,
+    enabled ? getRemoteFailedScheduleRowsSnapshot : getEmptyRemoteFailedScheduleRows,
+  );
 }
 
 export function useRemoteSessionScheduleBindings(

@@ -2852,6 +2852,46 @@ it('requires declared model API and shares the existing inflight limit', async (
   expect(evaluate).toHaveBeenCalledTimes(1);
 });
 
+it('passes the decision model source and the own-model provider to plugins in camelCase', async () => {
+  const ghost = fakeGhost({ model: { models: ['decisions'] } });
+  ghost.approvedCindyModelActions = ['decisions'];
+  const getGhost = () => ghost;
+  const listed = makeSlot({ getGhost, readEvaluationImage: async () => Buffer.alloc(0), evaluate: vi.fn(async () => ({ ok: true, models: [
+    { id: 'example-decision', provider_id: 'xd', name: 'Example Decision', source: 'cindy' },
+    { id: 'example-chat', provider_id: 'example-subscription', name: 'Example Chat · Plan', source: 'own', subscription: true },
+  ] })) });
+  expect(await listed.slot.handleModelRequest('art', { kind: 'list_models', api: 'decisions' })).toEqual({ ok: true, models: [
+    { model: 'example-decision', providerId: 'xd', name: 'Example Decision', source: 'cindy' },
+    { model: 'example-chat', providerId: 'example-subscription', name: 'Example Chat · Plan', source: 'own', subscription: true },
+  ] });
+  const evaluate = vi.fn(async () => ({ ok: true, model: 'example-chat', provider_id: 'example-subscription', source: 'own', answers: { q: { type: 'noul', noul: 0.4 } }, usage: null, estimated_cost: null }));
+  const answered = makeSlot({ getGhost, evaluate, readEvaluationImage: async () => Buffer.alloc(0) });
+  expect(await answered.slot.handleModelRequest('art', { kind: 'decisions', model: 'example-chat', providerId: 'example-subscription', questions: { q: { type: 'noul', instructions: 'Check' } }, state: 's' }))
+    .toEqual({ ok: true, model: 'example-chat', providerId: 'example-subscription', source: 'own', answers: { q: { type: 'noul', noul: 0.4 } }, usage: null, estimatedCost: null });
+  expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({ action: 'decisions', model_id: 'example-chat', provider_id: 'example-subscription' }), expect.anything());
+});
+
+it('forwards includeRemote and agentDeviceId for remote decision models', async () => {
+  const ghost = fakeGhost({ model: { models: ['decisions'] } });
+  ghost.approvedCindyModelActions = ['decisions'];
+  const getGhost = () => ghost;
+  const listEvaluate = vi.fn(async () => ({ ok: true, models: [
+    { id: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', device_name: 'XDMacS', name: 'Remote Chat · OpenAI', source: 'remote', subscription: true, shared: false },
+  ] }));
+  const listed = makeSlot({ getGhost, readEvaluationImage: async () => Buffer.alloc(0), evaluate: listEvaluate });
+  expect(await listed.slot.handleModelRequest('art', { kind: 'list_models', api: 'decisions', includeRemote: true })).toEqual({ ok: true, models: [
+    { model: 'remote-chat', providerId: 'openai', agentDeviceId: 'dev-mac', deviceName: 'XDMacS', name: 'Remote Chat · OpenAI', source: 'remote', subscription: true, shared: false },
+  ] });
+  expect(listEvaluate).toHaveBeenCalledWith(expect.objectContaining({ action: 'list_models', api: 'decisions', include_remote: true }), expect.anything());
+  const runEvaluate = vi.fn(async () => ({ ok: true, model: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', source: 'remote', answers: { q: { type: 'noul', noul: 0.7 } }, usage: null, estimated_cost: null }));
+  const answered = makeSlot({ getGhost, evaluate: runEvaluate, readEvaluationImage: async () => Buffer.alloc(0) });
+  expect(await answered.slot.handleModelRequest('art', { kind: 'decisions', model: 'remote-chat', providerId: 'openai', agentDeviceId: 'dev-mac', questions: { q: { type: 'noul', instructions: 'Check' } }, state: 's' }))
+    .toEqual({ ok: true, model: 'remote-chat', providerId: 'openai', agentDeviceId: 'dev-mac', source: 'remote', answers: { q: { type: 'noul', noul: 0.7 } }, usage: null, estimatedCost: null });
+  expect(runEvaluate).toHaveBeenCalledWith(expect.objectContaining({ action: 'decisions', model_id: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac' }), expect.anything());
+  expect(await answered.slot.handleModelRequest('art', { kind: 'decisions', model: 'remote-chat', providerId: 'openai', agentDeviceId: 123, questions: { q: { type: 'noul', instructions: 'Check' } }, state: 's' }))
+    .toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+});
+
 describe('plugin direct media request', () => {
   const request = {
     kind: 'media_request',

@@ -23,6 +23,7 @@ import { withWorktreeResourceLocks } from '../../worktree/resourceLock.js';
 import { createLogger } from '../../logger.js';
 import { withSessionRouteLock } from '../sessionRouteLock.js';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
+import { isValidWorktreeSparseProfileId } from '../../../shared/worktreeSparseProfile.js';
 
 const log = createLogger('local-db-sessions');
 const inflightLocalPluginWorktreeCreates = new WeakMap<object, Set<string>>();
@@ -37,8 +38,10 @@ function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
 }
 
 export interface UserSessionCreatePorts {
+  expectedWorkspaceKind?: 'dialogue' | 'project';
   assertCurrent?: () => void;
   assertBeforeInsert?: () => void;
+  didInsert?: () => void;
   ignoreLocalDraftDefaults?: boolean;
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
   senderId: number;
@@ -149,10 +152,22 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       const request = requireObject(localPluginWorktree, 'localPluginWorktree');
       const name = requireString(request.name, 'worktree.name');
       const sourceBranch = requireString(request.sourceBranch, 'worktree.sourceBranch');
+      const sparseProfile = request.sparseProfile === undefined
+        ? undefined
+        : requireString(request.sparseProfile, 'worktree.sparseProfile');
       if (name.length > 20 || sourceBranch.length > 1024 || sourceBranch.startsWith('-') || sourceBranch.includes('\0')) {
         throwIpcError('INVALID_PARAMS', 'Invalid worktree name or source branch');
       }
-      worktreeRequest = { sessionId: id, baseRepo: explicitWorkingDir, name, sourceBranch };
+      if (sparseProfile !== undefined && !isValidWorktreeSparseProfileId(sparseProfile)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid worktree sparse profile');
+      }
+      worktreeRequest = {
+        sessionId: id,
+        baseRepo: explicitWorkingDir,
+        name,
+        sourceBranch,
+        ...(sparseProfile ? { sparseProfile } : {}),
+      };
     }
     assertRendererSessionSourceAllowed({
       source: bodyObj.source,
@@ -165,6 +180,8 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
     assertOwner();
     const workspaceKind = membership?.workspaceKind ?? requestedKind;
+    if (ports.expectedWorkspaceKind && ports.expectedWorkspaceKind !== workspaceKind)
+      throwIpcError('PRECONDITION_FAILED', 'Project membership changed before task creation');
     const workingDir =
       workspaceKind === 'dialogue' && !explicitWorkingDir
         ? ensureDialogueWorkspaceDir(id, now)
@@ -210,7 +227,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     let insertRow: Awaited<ReturnType<typeof openSession>>['row'];
     let row: typeof sessions.$inferSelect | undefined;
     try {
-      ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
+      ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner, assertWritable: ports.assertBeforeInsert ? assertOwner : undefined,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
         ...(ports.ignoreLocalDraftDefaults ? { ignoreLocalDraftDefaults: true } : {}),
         ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
@@ -276,6 +293,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
           assertCurrent();
           ports.assertBeforeInsert?.();
           await db.insert(sessions).values(prepared).run();
+          ports.didInsert?.();
         };
         if (resource) await withWorktreeMutation([resource], insert);
         else await insert();

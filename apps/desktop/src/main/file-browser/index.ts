@@ -138,6 +138,7 @@ interface RenameEntryArgs extends RemoteRoutedArgs {
 interface StatArgs extends RemoteRoutedArgs {
   workdir: string;
   relPath: string;
+  canonicalDirectory?: boolean;
 }
 
 interface WatchArgs extends RemoteRoutedArgs {
@@ -1015,6 +1016,12 @@ export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = 
       } catch (err) {
         throwRemoteFsIpcError(err);
       }
+    }
+    if (args.canonicalDirectory === true && args.relPath === '' && path.isAbsolute(args.workdir)) {
+      const resolvedPath = await fsPromises.realpath(args.workdir);
+      const stat = await fsPromises.stat(resolvedPath);
+      if (!stat.isDirectory()) throwIpcError('PRECONDITION_FAILED', 'Workdir is not a directory');
+      return { relPath: '', type: 'directory' as const, size: 0, mtimeMs: stat.mtimeMs, resolvedPath };
     }
     return statEntry(args.workdir, args.relPath);
   }));
