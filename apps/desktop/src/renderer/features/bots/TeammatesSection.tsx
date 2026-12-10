@@ -2,7 +2,12 @@ import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
 import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
-import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
+import {
+  localTeammateStatus,
+  mergeTeammateNestedStatus,
+  remoteTeammateStatus,
+  groupTeammateStatus,
+} from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
@@ -18,7 +23,6 @@ import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 import {
   useBotNestedTasksMap,
   useGroupNestedTasksMap,
-  type BotWorkspaceTasksSummary,
   type SidebarPartnerDescriptor,
 } from './useBotWorkspaceData';
 import { openBotGlanceTab, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
@@ -615,19 +619,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
   }, [onNestedTaskKeys, visibleNestedTaskKeys]);
-  const mergeWithNestedStatus = (
-    base: TeammateStatus,
-    summary?: BotWorkspaceTasksSummary,
-  ): TeammateStatus => {
-    if (!summary || summary.sidebarTasks.length === 0) return base;
-    const taskStatuses: TeammateStatus[] = [];
-    if (summary.errorCount > 0) taskStatuses.push('error');
-    if (summary.awaitingCount > 0) taskStatuses.push('awaiting');
-    if (summary.workingCount > 0) taskStatuses.push('running');
-    if (summary.unreadDoneCount > 0) taskStatuses.push('done');
-    if (taskStatuses.length === 0) return base;
-    return aggregateTeammateStatus([base, ...taskStatuses]);
-  };
+  const mergeWithNestedStatus = mergeTeammateNestedStatus;
   const selectedPartnerSessionId = useMemo(() => {
     if (!selectedChat || selectedChat.kind === 'group') return null;
     if (selectedChat.kind === 'cindy') {

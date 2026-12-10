@@ -6,7 +6,6 @@ import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
-import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { CountBadge } from '@/components/ui/badge';
 import { Spinner } from '@/components/ui/spinner';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
@@ -60,8 +59,14 @@ import { isRemoteBotUnread, remoteBotKey, type RemoteBot } from '@/features/bots
 import {
   groupTeammateStatus,
   localTeammateStatus,
+  mergeTeammateNestedStatus,
   remoteTeammateStatus,
 } from '@/features/bots/teammateRosterStatus';
+import {
+  useBotNestedTasksMap,
+  useGroupNestedTasksMap,
+  type SidebarPartnerDescriptor,
+} from '@/features/bots/useBotWorkspaceData';
 import {
   isHiddenRemoteBotsStorageEvent,
   isPinnedBotGroupsStorageEvent,
@@ -158,9 +163,7 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const { navigateToView } = useActiveMainView();
   const { dataOwnerId } = useAuth();
-  const onBotsRoute = pathname === '/bots' || pathname.startsWith('/bots/');
 
   const remoteRoute = [
     '/bots/remote/:deviceId/:botId',
@@ -244,7 +247,7 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
   const profilesLoaded = hasLoadedBotProfiles();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const { groups } = useBotGroupList();
-  useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
+  const botReadRevision = useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
   const unreadByBotId = useBotUnreadCounts();
   const islandActivity = useAgentIslandActivityMap();
 
@@ -258,17 +261,16 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
     () => partitionRemoteBotRoster(remoteBots, hiddenRemoteKeySet).visible,
     [remoteBots, hiddenRemoteKeySet],
   );
-  const cindyOptions = useMemo(
-    () =>
-      cindyDeviceOptions(
-        withoutCloudCompanions(bots, cloud),
-        withoutCloudCompanions(visibleRemoteBots, cloud),
-        devices ?? [],
-        unreadByBotId,
-        t('bots.devicePicker.local'),
-      ),
-    [bots, cloud, visibleRemoteBots, devices, unreadByBotId, t],
-  );
+  const cindyOptions = useMemo(() => {
+    void botReadRevision;
+    return cindyDeviceOptions(
+      withoutCloudCompanions(bots, cloud),
+      withoutCloudCompanions(visibleRemoteBots, cloud),
+      devices ?? [],
+      unreadByBotId,
+      t('bots.devicePicker.local'),
+    );
+  }, [bots, cloud, visibleRemoteBots, devices, unreadByBotId, t, botReadRevision]);
   const hasMultipleCindys = cindyOptions.length > 1;
   const visibleBots = useMemo(
     () => [
@@ -283,22 +285,76 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
   );
   const visibleGroups = useMemo(() => groups.filter((group) => !group.archived), [groups]);
 
+  const visibleChats = useMemo(
+    () =>
+      buildVisibleTeammateChats({
+        visibleBots,
+        visibleGroups,
+        pinnedGroups,
+        cindyOptions,
+        showCindy: hasMultipleCindys,
+      }),
+    [visibleBots, visibleGroups, pinnedGroups, cindyOptions, hasMultipleCindys],
+  );
+
+  const visibleActiveGroups = useMemo(
+    () =>
+      visibleChats
+        .filter(
+          (entry): entry is Extract<(typeof visibleChats)[number], { kind: 'group' }> =>
+            entry.kind === 'group' && !entry.group.archived && !entry.group.dissolvedAt,
+        )
+        .map((entry) => entry.group),
+    [visibleChats],
+  );
+  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups);
+  const groupOwnedSessionKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const summary of nestedTasksByGroup.values()) {
+      for (const { session } of summary.allTasks) {
+        keys.add(`${session.deviceLinkDeviceId ?? ''}:${session.id}`);
+      }
+    }
+    return keys;
+  }, [nestedTasksByGroup]);
+
+  const nestedPartners = useMemo<SidebarPartnerDescriptor[]>(() => {
+    const list: SidebarPartnerDescriptor[] = [];
+    const pushPartner = (bot: BotProfile | RemoteBot) => {
+      const rowKey = 'deviceId' in bot ? remoteBotKey(bot) : `local:${bot.id}`;
+      list.push({
+        rowKey,
+        bot: {
+          id: bot.id,
+          templateId: bot.templateId,
+          deviceId: 'deviceId' in bot ? bot.deviceId : undefined,
+          sessionId: 'deviceId' in bot ? bot.sessionId : canonicalBotSessionId(bot) ?? null,
+        },
+      });
+    };
+    for (const entry of visibleChats) {
+      if (entry.kind === 'group') continue;
+      if (entry.kind === 'cindy') {
+        for (const option of cindyOptions) pushPartner(option.bot);
+        continue;
+      }
+      pushPartner(entry.bot);
+    }
+    return list;
+  }, [visibleChats, cindyOptions]);
+  const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners, groupOwnedSessionKeys);
+
   const rows = useMemo<RailBotRow[]>(() => {
-    const visibleChats = buildVisibleTeammateChats({
-      visibleBots,
-      visibleGroups,
-      pinnedGroups,
-      cindyOptions,
-      showCindy: hasMultipleCindys,
-    });
+    void botReadRevision;
     const result: RailBotRow[] = [];
 
     const pushBotRow = (bot: BotProfile | RemoteBot, deviceLabelOverride?: string) => {
       if ('deviceId' in bot) {
+        const key = remoteBotKey(bot);
         const quietOffline = isCloudCompanionRemote(cloud, bot);
         result.push({
           kind: 'remote',
-          key: remoteBotKey(bot),
+          key,
           bot,
           name: bot.name,
           deviceLabel:
@@ -307,20 +363,27 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
           quietOffline,
           pinned: false,
           selected: bot.id === botId && bot.deviceId === deviceId,
-          status: remoteTeammateStatus(bot, isRemoteBotUnread(bot), quietOffline),
+          status: mergeTeammateNestedStatus(
+            remoteTeammateStatus(bot, isRemoteBotUnread(bot), quietOffline),
+            nestedTasksByPartner.get(key),
+          ),
         });
         return;
       }
+      const key = `local:${bot.id}`;
       const unreadCount = unreadByBotId[bot.id] ?? 0;
       result.push({
         kind: 'local',
-        key: `local:${bot.id}`,
+        key,
         bot,
         name: botRosterLabel(bot, bots),
         deviceLabel: deviceLabelOverride,
         pinned: Boolean(bot.pinnedAt),
         selected: !deviceId && bot.id === botId,
-        status: localTeammateStatus(bot, islandActivity, unreadCount > 0),
+        status: mergeTeammateNestedStatus(
+          localTeammateStatus(bot, islandActivity, unreadCount > 0),
+          nestedTasksByPartner.get(key),
+        ),
         unreadCount,
       });
     };
@@ -337,7 +400,10 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
           name: entry.group.name,
           pinned: Boolean(pinnedGroups[entry.group.id]),
           selected: entry.group.id === selectedGroupId,
-          status: groupTeammateStatus(entry.group, bots, islandActivity, unread),
+          status: mergeTeammateNestedStatus(
+            groupTeammateStatus(entry.group, bots, islandActivity, unread),
+            nestedTasksByGroup.get(entry.group.id),
+          ),
           unreadCount,
           mentioned,
           isExternal: entry.group.conversationKind !== 'direct' && entry.group.external === true,
@@ -355,11 +421,9 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
 
     return result;
   }, [
-    visibleBots,
-    visibleGroups,
+    visibleChats,
     pinnedGroups,
     cindyOptions,
-    hasMultipleCindys,
     cloud,
     rosterDevices,
     botId,
@@ -368,6 +432,9 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
     unreadByBotId,
     bots,
     islandActivity,
+    botReadRevision,
+    nestedTasksByPartner,
+    nestedTasksByGroup,
   ]);
 
   const isPlainPrimaryPointerDown = (event: PointerEvent) =>
@@ -443,11 +510,7 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
 
   const handleOpenBotsHome = () => {
     onClose();
-    if (onBotsRoute) {
-      navigate('/bots');
-    } else {
-      navigateToView('bots');
-    }
+    navigate('/bots');
   };
 
   const isLoading = !profilesLoaded && profileLoadState === 'pending' && rows.length === 0;

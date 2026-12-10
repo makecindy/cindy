@@ -143,6 +143,9 @@ export default {
     'src/renderer/state/agentIslandActivity': {
       partial: `export const useAgentIslandActivityMap = () => new Map(${data}.activities || []);`,
     },
+    'src/renderer/features/bots/useBotWorkspaceData': {
+      partial: 'export const useBotNestedTasksMap = () => new Map(); export const useGroupNestedTasksMap = () => new Map();',
+    },
   },
   cases: {
     default: {

@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   dataOwnerId: 'owner-1' as string | null,
   pathname: '/bots/bot-a/session/sess-a',
   navigate: vi.fn(),
-  navigateToView: vi.fn(),
   openTargetInNewWindow: vi.fn(async (_route?: string) => undefined),
   ensureInitialMessages: vi.fn((_sessionId?: string) => undefined),
   preloadBotGroupDetail: vi.fn(async (_groupId?: string, _direct?: boolean) => undefined),
@@ -22,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   groups: [] as import('../../../../../shared/botGroupChat').BotGroupSummary[],
   unread: {} as Record<string, number>,
   islandActivity: new Map<string, import('../../../../../shared/agentIsland').AgentIslandSessionActivity>(),
+  nestedTasksByPartner: new Map<string, import('@/features/bots/useBotWorkspaceData').BotWorkspaceTasksSummary>(),
+  nestedTasksByGroup: new Map<string, import('@/features/bots/useBotWorkspaceData').BotWorkspaceTasksSummary>(),
   cloud: {
     enabled: false,
     selfDeviceId: null,
@@ -48,8 +49,9 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ dataOwnerId: mocks.dataOwnerId }),
 }));
 
-vi.mock('@/hooks/useActiveMainView', () => ({
-  useActiveMainView: () => ({ activeKey: 'bots', navigateToView: mocks.navigateToView }),
+vi.mock('@/features/bots/useBotWorkspaceData', () => ({
+  useBotNestedTasksMap: () => mocks.nestedTasksByPartner,
+  useGroupNestedTasksMap: () => mocks.nestedTasksByGroup,
 }));
 
 vi.mock('@/lib/makerChatStore', () => ({
@@ -112,8 +114,14 @@ vi.mock('@/features/bots/botStore', async (importOriginal) => {
 import type { BotProfile } from '@/features/bots/botStore';
 import type { RemoteBot } from '@/features/bots/remoteBotRoster';
 import type { BotGroupSummary } from '../../../../../shared/botGroupChat';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { BOT_DIRECT_ENTRY_STATE } from '@/features/bots/botNavigation';
-import { resetBotReadStateForTests } from '@/features/bots/botReadState';
+import {
+  botGroupReadKey,
+  markBotRead,
+  resetBotReadStateForTests,
+  setBotReadStateOwner,
+} from '@/features/bots/botReadState';
 import { writePinnedBotGroups } from '@/features/bots/teammatesSectionPrefs';
 import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import { RailBotsPanel } from '../RailBotsPanel';
@@ -252,13 +260,14 @@ function PanelMountProbe({ onMount }: { onMount?: () => void }) {
 beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
+  setDataOwnerGeneration('owner-1', 1);
   resetBotReadStateForTests();
+  setBotReadStateOwner('owner-1');
   railPanelStore.closeAll();
   railPanelStore.setLampScope(null);
   mocks.dataOwnerId = 'owner-1';
   mocks.pathname = '/bots/bot-a/session/sess-bot-a';
   mocks.navigate.mockReset();
-  mocks.navigateToView.mockReset();
   mocks.openTargetInNewWindow.mockReset();
   mocks.ensureInitialMessages.mockReset();
   mocks.preloadBotGroupDetail.mockReset();
@@ -271,6 +280,8 @@ beforeEach(() => {
   mocks.groups = [];
   mocks.unread = {};
   mocks.islandActivity = new Map();
+  mocks.nestedTasksByPartner = new Map();
+  mocks.nestedTasksByGroup = new Map();
   mocks.cloud = {
     enabled: false,
     selfDeviceId: null,
@@ -431,7 +442,7 @@ describe('RailBotsPanel', () => {
     });
   });
 
-  it('shows empty state and preserves the bots home entry both inside and outside /bots', () => {
+  it('shows empty state and navigates directly to /bots from both inside and outside /bots', () => {
     mocks.profiles = [];
     mocks.pathname = '/cc-agent/sess-1';
     const onClose = vi.fn();
@@ -441,13 +452,99 @@ describe('RailBotsPanel', () => {
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.railNav.allBots' }));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(mocks.navigateToView).toHaveBeenCalledWith('bots');
+    expect(mocks.navigate).toHaveBeenNthCalledWith(1, '/bots');
 
-    mocks.pathname = '/bots/bot-a/session/sess-bot-a';
+    mocks.pathname = '/bots/groups/grp-1';
     rerender(<RailBotsPanel onClose={onClose} />);
     fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.railNav.allBots' }));
     expect(onClose).toHaveBeenCalledTimes(2);
-    expect(mocks.navigate).toHaveBeenCalledWith('/bots');
+    expect(mocks.navigate).toHaveBeenNthCalledWith(2, '/bots');
+  });
+
+  it('refreshes local group unread badges immediately when bot read state updates while panel is open', () => {
+    const unreadAt = 5_000;
+    markBotRead(botGroupReadKey('grp-local'), 1_000);
+    mocks.groups = [
+      makeGroup({
+        id: 'grp-local',
+        name: 'Local Room',
+        createdAt: 1_000,
+        lastReplyAt: unreadAt,
+        lastMessage: {
+          authorKind: 'bot',
+          authorName: 'Alpha',
+          preview: 'New reply',
+          createdAt: unreadAt,
+        },
+      }),
+    ];
+
+    render(<RailBotsPanel onClose={vi.fn()} />);
+
+    const groupItem = screen.getByRole('menuitem', { name: /Local Room/ });
+    expect(groupItem.textContent).toContain('1');
+
+    act(() => {
+      markBotRead(botGroupReadKey('grp-local'), unreadAt + 100);
+    });
+
+    expect(screen.getByRole('menuitem', { name: /Local Room/ }).textContent).not.toContain('1');
+  });
+
+  it('merges nested workspace task attention into idle local bots, remote bots, and groups', () => {
+    mocks.profiles = [makeLocalBot({ id: 'bot-a', name: 'Alpha', lastMessageAt: 3_000 })];
+    mocks.remoteBots = [
+      makeRemoteBot({
+        id: 'bot-r1',
+        deviceId: 'dev-mini',
+        deviceName: 'Mac mini',
+        name: 'Remote Helper',
+        activityAt: 2_500,
+      }),
+    ];
+    mocks.groups = [makeGroup({ id: 'grp-1', name: 'Design Room', createdAt: 2_000 })];
+
+    const makeSummary = (overrides: Partial<import('@/features/bots/useBotWorkspaceData').BotWorkspaceTasksSummary>) =>
+      ({
+        allTasks: [],
+        sidebarTasks: [{} as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTaskItem],
+        inbox: [],
+        working: [],
+        snoozed: [],
+        archived: [],
+        inboxCount: 0,
+        workingCount: 0,
+        snoozedCount: 0,
+        archivedCount: 0,
+        awaitingCount: 0,
+        errorCount: 0,
+        unreadDoneCount: 0,
+        ...overrides,
+      }) as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTasksSummary;
+
+    mocks.nestedTasksByPartner = new Map([
+      ['local:bot-a', makeSummary({ workingCount: 1 })],
+      ['dev-mini:bot-r1', makeSummary({ awaitingCount: 1 })],
+    ]);
+    mocks.nestedTasksByGroup = new Map([
+      ['grp-1', makeSummary({ errorCount: 1 })],
+    ]);
+
+    render(<RailBotsPanel onClose={vi.fn()} />);
+
+    expect(
+      screen.getByRole('menuitem', { name: /Alpha/ }).querySelector('[data-teammate-status="running"]'),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByRole('menuitem', { name: /Remote Helper/ })
+        .querySelector('[data-teammate-status="awaiting"]'),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByRole('menuitem', { name: /Design Room/ })
+        .querySelector('[data-teammate-status="error"]'),
+    ).not.toBeNull();
   });
 
   it('opens on hover or click, only mounts when open, avoids hover flicker, and stays mutually exclusive with projects/dialogues', () => {
