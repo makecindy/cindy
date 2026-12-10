@@ -564,20 +564,22 @@ Grant(飞书、GitHub、微软等,常见于「扫码 / 命令行登录」)时,�
 - **谁能用**:从官方 Cindy 插件市场以公共范围安装、且仍在架上的插件。个人身份下自动提供,不需要单独授权,
   安装确认里会列出接收域名。企业身份下,只有企业管理员把该插件添加给成员(成员在添加范围内)时才提供:
   企业添加即授权,企业没添加的插件在企业身份下不签发。个人私有插件、手动导入、本地分享和自定义市场的插件不签发。
-- **试点期发布规则**(仅针对声明了 oidc-token 的公共插件,首期只对试点名单开放):
+- **试点期发布规则**(仅针对声明了 oidc-token 的公共插件,首期只对官方插件开放):
   - 不得同时声明 `source:"login-email"`。
   - `inject.hosts` 不得是共享托管子域,即任何人都能注册子域的域名,例如 `*.vercel.app`、`*.github.io`,
     以及国内的 `*.aliyuncs.com`、`*.myqcloud.com`、`*.gitee.io`。
   - 必须设置 `minCindyVersion`,且不低于 `0.1.172-beta`(服务端发布时强制),旧版 Cindy 看不到也不会安装这类版本。
-- **首期不含个人信息**:令牌只含插件专属的固定 ID,不含邮箱、手机号、姓名,也不含企业或组织信息。
-  企业身份下的令牌与个人身份下的结构相同,只是 `sub` 不同。需要个人信息的申请流程是后续能力,首期没有对应字段。
+- **首期不含个人信息**:令牌只含插件专属的固定 ID,不含邮箱、手机号、姓名,也不含是哪家企业、组织、角色等信息。
+  `ctx` 标明当前是个人身份(`personal`)还是企业身份(`org`),与 Cindy 其它令牌同名同值;企业身份下的令牌与
+  个人身份下的字段相同,只是 `ctx` 为 `org`、`sub` 不同。需要个人信息的申请流程是后续能力,首期没有对应字段。
 - **签发方(issuer)**:国际区 `https://auth.cindy.app/api/auth/plugin-identity`,国内区
   `https://auth.cindy.com.cn/api/auth/plugin-identity`。发现文档在 `<issuer>/.well-known/openid-configuration`,
   公钥集在 `<issuer>/.well-known/jwks.json`。这套签名密钥与 Cindy 其它令牌的密钥相互独立,不要用其它 JWKS 验它。
 - **令牌内容**:
   - header:`{ "alg": "RS256", "kid": "...", "typ": "plugin-identity+jwt" }`。
   - payload:`iss`(上面的签发方)、`aud`(`cindy:public:<插件id>`)、`typ`(`plugin-identity`)、
-    `sub`(`pid1_` 开头的插件专属用户 ID)、`rel`(规范化的版本 release id)、`iat`、`exp`(签发后 10 分钟)、`jti`。
+    `ctx`(`personal` 或 `org`)、`sub`(`pid1_` 开头的插件专属用户 ID)、`rel`(规范化的版本 release id)、
+    `iat`、`exp`(签发后 10 分钟)、`jti`。
   - 同一个用户在不同插件下的 `sub` 不同;个人身份和每个企业身份各有各的 `sub`。成员离开企业后,企业身份下的 `sub` 随之失效。
 - **后端验签要求**(插件作者自己的服务必须全部做到):
   1. 按(签发方, aud)**成对**配置。只配你确实拥有的插件 id 在对应区域的组合,不要接受任意 aud,也不要跳过 aud 校验。
@@ -587,11 +589,12 @@ Grant(飞书、GitHub、微软等,常见于「扫码 / 命令行登录」)时,�
   5. 用户主键用(`iss`, `sub`),不要只用 `sub`。国际区与国内区是两个签发方,同一用户的 `sub` 不同。
   6. 默认拒收 `aud` 以 `cindy:dev:` 开头的调试令牌,只在你自己的开发环境里单独配置放行。
   7. 可以用 `rel` 只放行你认可的版本;不需要时不要依赖它。
-  8. 令牌只证明"这是哪位 Cindy 用户",**不能**证明请求来自你的插件代码。任何拿到令牌的人在 10 分钟内都能向你的后端出示它,
+  8. 想在企业身份下提供不同功能时看 `ctx`。它不说明是哪家企业;宿主上下文里的组织 ID 未签名,不能用来授权。
+  9. 令牌只证明"这是哪位 Cindy 用户",**不能**证明请求来自你的插件代码。任何拿到令牌的人在 10 分钟内都能向你的后端出示它,
      不要用它授权高风险写操作,需要更强保证时加你自己的请求签名或二次确认。
-  9. 不要把令牌写入日志,也不要转发给第三方。
+  10. 不要把令牌写入日志,也不要转发给第三方。
 - **Forge 调试令牌**:用 Forge 安装 `local` 开发副本并手输插件 id 确认后,个人身份会签发调试令牌:
-  `aud` 为 `cindy:dev:<插件id>`,`sub` 以 `pdev1_` 开头,不带 `rel`,同样不含任何个人或企业信息。
+  `aud` 为 `cindy:dev:<插件id>`,`sub` 以 `pdev1_` 开头,`ctx` 恒为 `personal`,不带 `rel`,同样不含任何个人或企业信息。
   确认只对这一次安装的包、清单和接收域名有效:重新安装、更新或改了接收域名都要再次确认。
   已存在的插件 id 只签给其个人身份作者或贡献授权持有人。生产后端默认拒收这种令牌。
 
@@ -610,12 +613,13 @@ export async function verifyCindyIdentity(token) {
     audience: AUDIENCE,
     algorithms: ["RS256"],
     clockTolerance: 30,
-    requiredClaims: ["sub", "iat", "exp", "jti", "rel"],
+    requiredClaims: ["sub", "iat", "exp", "jti", "rel", "ctx"],
   });
   if (protectedHeader.typ !== "plugin-identity+jwt") throw new Error("bad header typ");
   if (payload.typ !== "plugin-identity") throw new Error("bad payload typ");
   if (typeof payload.sub !== "string" || !payload.sub.startsWith("pid1_")) throw new Error("bad sub");
-  return { userKey: `${payload.iss}|${payload.sub}`, release: payload.rel };
+  if (payload.ctx !== "personal" && payload.ctx !== "org") throw new Error("bad ctx");
+  return { userKey: `${payload.iss}|${payload.sub}`, release: payload.rel, ctx: payload.ctx };
 }
 ```
 
@@ -636,13 +640,15 @@ def verify_cindy_identity(token: str) -> dict:
     key = jwks.get_signing_key_from_jwt(token).key
     payload = jwt.decode(
         token, key, algorithms=["RS256"], issuer=ISSUER, audience=AUDIENCE, leeway=30,
-        options={"require": ["sub", "iat", "exp", "jti", "rel"]},
+        options={"require": ["sub", "iat", "exp", "jti", "rel", "ctx"]},
     )
     if payload.get("typ") != "plugin-identity":
         raise ValueError("bad payload typ")
     if not str(payload.get("sub", "")).startswith("pid1_"):
         raise ValueError("bad sub")
-    return {"user_key": f'{payload["iss"]}|{payload["sub"]}', "release": payload["rel"]}
+    if payload.get("ctx") not in ("personal", "org"):
+        raise ValueError("bad ctx")
+    return {"user_key": f'{payload["iss"]}|{payload["sub"]}', "release": payload["rel"], "ctx": payload["ctx"]}
 ```
 
 Go(`github.com/golang-jwt/jwt/v5` + `github.com/MicahParks/keyfunc/v3`):
@@ -666,7 +672,7 @@ const (
 
 var jwks, _ = keyfunc.NewDefault([]string{issuer + "/.well-known/jwks.json"})
 
-func Verify(token string) (userKey string, release string, err error) {
+func Verify(token string) (userKey, release, kind string, err error) {
 	claims := jwt.MapClaims{}
 	parsed, err := jwt.ParseWithClaims(token, claims, jwks.Keyfunc,
 		jwt.WithValidMethods([]string{"RS256"}),
@@ -677,17 +683,21 @@ func Verify(token string) (userKey string, release string, err error) {
 		jwt.WithLeeway(30*time.Second),
 	)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if parsed.Header["typ"] != "plugin-identity+jwt" || claims["typ"] != "plugin-identity" {
-		return "", "", errors.New("bad typ")
+		return "", "", "", errors.New("bad typ")
 	}
 	sub, _ := claims["sub"].(string)
 	if !strings.HasPrefix(sub, "pid1_") {
-		return "", "", errors.New("bad sub")
+		return "", "", "", errors.New("bad sub")
+	}
+	kind, _ = claims["ctx"].(string)
+	if kind != "personal" && kind != "org" {
+		return "", "", "", errors.New("bad ctx")
 	}
 	release, _ = claims["rel"].(string)
-	return issuer + "|" + sub, release, nil
+	return issuer + "|" + sub, release, kind, nil
 }
 ```
 
