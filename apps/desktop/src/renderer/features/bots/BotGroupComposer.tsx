@@ -190,6 +190,7 @@ export function BotGroupComposer({
   onSendSettled,
   onSent,
   onSending,
+  onDraftEditing,
   footerStart,
   aboveCard,
 }: {
@@ -220,6 +221,7 @@ export function BotGroupComposer({
   onSendSettled?: (clientId: string, outcome: BotGroupSendOutcome) => void;
   onSent?: () => void;
   onSending?: () => void;
+  onDraftEditing?: () => void;
   footerStart?: (sending: boolean) => ReactNode;
   aboveCard?: ReactNode;
 }) {
@@ -286,6 +288,7 @@ export function BotGroupComposer({
     onTextChange: (value) => {
       if (thread && threadAttempt && threadAttempt.text !== value.trim()) setBotGroupThreadReplyAttempt(draftKey, null);
       setText(value);
+      onDraftEditing?.();
     },
     members,
     assistantEnabled,
@@ -890,6 +893,7 @@ export function BotGroupComposer({
                   const next = event.currentTarget.value;
                   topicTitleRef.current = next;
                   setTopicTitle(next);
+                  onDraftEditing?.();
                 }}
                 className="min-w-0 flex-1 bg-transparent text-15 font-medium text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
               />

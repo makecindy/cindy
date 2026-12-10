@@ -164,11 +164,13 @@ export default {
     await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
     await mentionButton.click();
     await page.locator('[data-mention-message=reply-2]').click();
+    await page.locator('[data-bot-group-message-id=reply-2] [data-group-locate-highlight]:not([hidden])').waitFor();
     const reply = page.getByRole('textbox', { name: await ui.t('bots.groupChat.server.replyPlaceholder'), exact: true });
     await reply.click();
+    assert.equal(await reply.evaluate(input => input === document.activeElement), true, 'the topic composer keeps focus');
     await page.keyboard.insertText('话题回复仍然可以编辑。');
-    await page.waitForFunction(() => [...document.querySelectorAll('aside textarea')].some(input => input.value === '话题回复仍然可以编辑。'));
-    assert.equal(await reply.inputValue(), '话题回复仍然可以编辑。');
+    assert.equal(await reply.inputValue(), '话题回复仍然可以编辑。', 'the first input after locating an @ is not discarded');
+    await ui.capture('thread-draft-after-mention-locate');
     assert.equal(await page.getByTestId('group-mask-status').count(), 0);
     await inbox.waitFor({ state: 'hidden' });
   },

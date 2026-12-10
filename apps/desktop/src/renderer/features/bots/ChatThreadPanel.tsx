@@ -856,7 +856,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
   const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
-  return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={pauseMentionReading} onInputCapture={pauseMentionReading} panelRef={panelRef} resize={resize} onClose={onClose}
+  return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={pauseMentionReading} panelRef={panelRef} resize={resize} onClose={onClose}
     leading={onBack ? (
       <Tip text={t(key('thread.backToList'))}>
         <Button variant="secondary" tone="quiet" size="md"
@@ -1004,6 +1004,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               onSendStart={onSendStart}
               onSendSettled={onSendSettled}
               onSent={onSent}
+              onDraftEditing={() => setMentionReading(false)}
             />
           )}
         </>}

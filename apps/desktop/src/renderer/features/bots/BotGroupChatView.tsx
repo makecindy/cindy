@@ -2263,7 +2263,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         onFocusCapture={event => {
           if ((event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) pauseMentionReading();
         }}
-        onInputCapture={pauseMentionReading}
         onCopy={copyChatSelection}
         onClickCapture={event => {
           processScroll.onClickCapture(event);
@@ -2489,7 +2488,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               bottomOffset={indicatorBottomOffset} onClick={jumpToBottom} />
           </div>
         </div>}
-        <div data-chat-composer-stack onFocusCapture={pauseMentionReading} onInputCapture={pauseMentionReading} className={sharing ? 'flex justify-center pb-5' : undefined}>
+        <div data-chat-composer-stack onFocusCapture={pauseMentionReading} className={sharing ? 'flex justify-center pb-5' : undefined}>
           {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="var(--cindy-input-width)"
             getContentWidth={() => {
               const article = contentRef.current?.querySelector('article');
@@ -2520,6 +2519,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             onQuoteChange={setQuoteDraft}
             onQuoteAccepted={acceptQuote}
             onSending={onSending}
+            onDraftEditing={pauseMentionReading}
             aboveCard={group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} /> : null}
           />}
         </div>
