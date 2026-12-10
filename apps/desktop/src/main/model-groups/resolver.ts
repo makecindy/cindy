@@ -126,6 +126,7 @@ export interface ModelGroupResolverDeps {
     accountId: string | undefined,
     now: number,
     quota: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
+    model: string,
   ): ModelGroupLocalSubscriptionQuota | null | Promise<ModelGroupLocalSubscriptionQuota | null>;
   innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupCandidate['agentKind'] }): Promise<ModelGroupInnerQuota | null>;
   locations?(): Promise<{ locations: readonly { agentDeviceId: string }[] }>;
@@ -568,7 +569,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
       const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
-        ? await deps.localSubscriptionQuota?.(view, candidate.accountId, now, quota)
+        ? await deps.localSubscriptionQuota?.(view, candidate.accountId, now, quota, candidate.model)
         : null;
       const available = structurallyAvailable && subscriptionQuota?.available !== false;
       const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));

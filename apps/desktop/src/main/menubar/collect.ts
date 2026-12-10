@@ -525,6 +525,7 @@ export function codexSource(
   provider: ProviderView,
   payload: CodexAccountUsagePayload | RateLimitSnapshot | null,
   nowMs: number,
+  modelId?: string,
 ): MenubarSubscriptionInput {
   const full = payload as CodexAccountUsagePayload | null;
   const appBuckets =
@@ -533,7 +534,7 @@ export function codexSource(
       : full && (full.primary || full.secondary) && full.source !== 'openai-web'
         ? { [full.limitId ?? 'codex']: full }
         : null;
-  const own = matchCodexBucketForModel(appBuckets, undefined, nowMs);
+  const own = matchCodexBucketForModel(appBuckets, modelId, nowMs);
   const bucket = own ?? full?.webSnapshot ?? null;
   const windows = codexWindows(bucket, nowMs);
   const live = Object.entries(appBuckets ?? {}).filter(([, item]) => !isCodexBucketStale(item, nowMs));
@@ -588,6 +589,7 @@ export function subscriptionAccountUsageWindows(
   kind: 'anthropic' | 'openai',
   usage: SubscriptionAccountUsage | null | undefined,
   nowMs: number,
+  modelId?: string,
 ): MenubarWindowInput[] {
   if (!usage) return [];
   if (kind === 'openai') {
@@ -595,7 +597,7 @@ export function subscriptionAccountUsageWindows(
     const appBuckets = payload?.appServerBuckets && Object.keys(payload.appServerBuckets).length > 0
       ? payload.appServerBuckets
       : null;
-    const bucket = matchCodexBucketForModel(appBuckets, undefined, nowMs) ?? null;
+    const bucket = matchCodexBucketForModel(appBuckets, modelId, nowMs) ?? null;
     return [bucket?.primary, bucket?.secondary]
       .map((window) => windowFromCodex(window, nowMs))
       .filter((window): window is MenubarWindowInput => window !== null)

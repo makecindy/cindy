@@ -459,15 +459,19 @@ test('claude-oauth:status answers from the cache while held, without the CLI or 
 });
 
 const ROUTE_ID = 'fixture-route';
-test('Host smart routing uses a local subscription with credits after sources with quota', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const providers = ([
+function subscriptionThenManaged(modelId: string, modelName: string): ProviderView[] {
+  return ([
     { id: 'openai', name: 'OpenAI', subscriptionAccountPool: 'openai', auth: { method: 'oauth' } },
     { id: 'xd', name: 'Cindy AI', auth: { method: 'managed' } },
   ] as const).map<ProviderView>(view => ({
     ...view, source: 'builtin', connected: true, agents: ['codex'],
     routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'none' } },
-    models: { codex: [{ id: 'fixture/first', name: 'Fixture First', mode: 'chat', contextWindow: 128_000, defaultEffort: null, efforts: [] }] },
+    models: { codex: [{ id: modelId, name: modelName, mode: 'chat', contextWindow: 128_000, defaultEffort: null, efforts: [] }] },
   }));
+}
+
+test('Host smart routing uses a local subscription with credits after sources with quota', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const providers = subscriptionThenManaged('fixture/first', 'Fixture First');
   const h = await createHarness(t, { realRoutes: true, providers });
   assert.ok(h.groups);
   bindNativeProviderAuth('openai');
@@ -502,6 +506,35 @@ test('Host smart routing uses a local subscription with credits after sources wi
     assert.equal(fallback.route.providerId, 'openai');
     assert.equal(fallback.why, 'creditsFallback');
   }
+});
+
+test('Host smart routing reads the quota of the model it would run, not the general Codex quota', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const providers = subscriptionThenManaged('fixture/spark', 'Fixture Spark');
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const updatedAt = Date.now();
+  const resetsAt = Math.ceil(updatedAt / 1000) + 3600;
+  await writeStoredAccountUsage('openai', 'default', {
+    appServerBuckets: {
+      codex: { limitId: 'codex', primary: { usedPercent: 100, windowMinutes: 10080, resetsAt }, secondary: null, updatedAt },
+      codex_spark: {
+        limitId: 'codex_spark', limitName: 'Fixture Spark',
+        primary: { usedPercent: 10, windowMinutes: 10080, resetsAt }, secondary: null, updatedAt,
+      },
+    },
+    credits: { hasCredits: false, unlimited: false, balance: '0' },
+    updatedAt,
+  });
+  h.groups.handlers.set({ routes: [{
+    id: ROUTE_ID, name: 'Fixture route', strategy: 'order', candidates: providers.map(provider => ({
+      agentKind: 'codex', providerId: provider.id, model: 'fixture/spark', off: false,
+    })),
+  }] });
+  const picked = await h.groups.handlers.resolve({ selection: { type: 'route', id: ROUTE_ID }, dryRun: true });
+  assert.equal(picked.outcome, 'routed');
+  if (picked.outcome === 'routed') assert.equal(picked.route.providerId, 'openai', JSON.stringify(picked.trace));
 });
 
 function saveSmartRoute(h: Awaited<ReturnType<typeof createHarness>>) {

@@ -288,7 +288,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     poolQuota: ports.poolQuota ? (source, nowMs, quota) => ports.poolQuota!(source, nowMs, quota) : undefined,
     localCandidateAvailable: ports.localCandidateAvailable ? (view, agent, model) => ports.localCandidateAvailable!(view, agent, model) : undefined,
     localAccount: ports.localAccount ? (providerId, accountId, model, agent) => ports.localAccount!(providerId, accountId, model, agent) : undefined,
-    localSubscriptionQuota: (view, accountId, now, quota) => ports.localSubscriptionQuota(view, accountId, now, quota),
+    localSubscriptionQuota: (view, accountId, now, quota, model) => ports.localSubscriptionQuota(view, accountId, now, quota, model),
     localPluginEngineAvailable: ports.localPluginEngineAvailable
       ? (providerId, model, accountId, options) => ports.localPluginEngineAvailable!(providerId, model, accountId, options)
       : undefined,

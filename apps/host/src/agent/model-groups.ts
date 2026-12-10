@@ -76,6 +76,7 @@ async function readLocalSubscriptionQuota(
   view: ProviderView,
   accountId: string | undefined,
   now: number,
+  model: string,
 ): Promise<ModelGroupLocalSubscriptionQuota | null> {
   const ref = resolveSubscriptionPoolProvider(view.id);
   if (ref?.kind !== 'openai' || ref.apiKey) return null;
@@ -87,13 +88,13 @@ async function readLocalSubscriptionQuota(
   const readStandalone = async (): Promise<ModelGroupLocalSubscriptionQuota | null> => {
     const snapshot = await readCodexAccountUsageSnapshot(view.id);
     if (!snapshot) return null;
-    const usage = codexSource(view, snapshot, now);
+    const usage = codexSource(view, snapshot, now, model);
     return { credits: usage.creditsUnlimited || (usage.credits ?? 0) > 0, windows: modelGroupWindows(usage.windows) };
   };
   if (eligible.length === 0) return readStandalone();
 
   const choices = await Promise.all(eligible.map(async account => {
-    const windows = modelGroupWindows(subscriptionAccountUsageWindows('openai', account.usage, now));
+    const windows = modelGroupWindows(subscriptionAccountUsageWindows('openai', account.usage, now, model));
     const credits = account.usage?.codex?.credits;
     const balance = credits?.balance == null ? Number.NaN : Number(credits.balance);
     const fact = !account.apiKey && !account.usage && account.id === ref.ownAccount ? await readStandalone() : null;
@@ -215,7 +216,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       return ports.listLocalAgents().includes(makerAgent);
     },
     quotaWindows: async () => new Map(),
-    localSubscriptionQuota: (view, accountId, now) => readLocalSubscriptionQuota(view, accountId, now).catch(() => null),
+    localSubscriptionQuota: (view, accountId, now, _quota, model) => readLocalSubscriptionQuota(view, accountId, now, model).catch(() => null),
     usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
     runningSessions: () => ports.runningSessions(),
     onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
