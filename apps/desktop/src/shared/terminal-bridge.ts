@@ -70,6 +70,7 @@ export interface TerminalCreateResult {
   shellId: Exclude<ShellId, 'auto'>;
   shellDisplayName: string;
   pid: number;
+  generation?: string;
 }
 
 export interface TerminalExitInfo {
@@ -87,6 +88,7 @@ export interface TerminalDataEvent {
 export interface TerminalExitEvent {
   id: string;
   exit: TerminalExitInfo;
+  generation?: string;
 }
 
 /** preload 暴露给 renderer 的 terminal API 形状。 */

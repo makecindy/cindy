@@ -43,7 +43,7 @@ const log = createLogger('terminal');
 const serializers = new WeakMap<Terminal, SerializeAddon>();
 const pendingSuspensions = new Map<string, { cancel(): void }>();
 const detachedStreams = new Map<string, () => void>();
-const exits = new Map<string, TerminalExitInfo>();
+const exits = new Map<string, Pick<TerminalExitEvent, 'exit' | 'generation'>>();
 const exitListeners = new Map<string, Set<(exit: TerminalExitInfo) => void>>();
 
 const DEFAULT_OPTIONS: ITerminalOptions = {
@@ -112,6 +112,7 @@ export function getOrCreateXterm(tabId: string): XtermEntry {
     entry.pendingSubmittedHandoff = snapshot.pendingSubmittedHandoff;
     entry.lastSize = snapshot.lastSize;
     entry.ptyAttached = snapshot.ptyAttached;
+    entry.ptyGeneration = snapshot.ptyGeneration;
     terminal.resize(snapshot.lastSize.cols, snapshot.lastSize.rows);
     const restoredEntry = entry;
     entry.restored = new Promise(resolve => terminal.write(snapshot.data, () => {
@@ -140,14 +141,20 @@ export function retainXtermEntry(tabId: string, entry: XtermEntry): () => void {
 
 /** Exit state belongs to this renderer lifetime, not hydrated/persisted tab state. */
 export function getXtermExit(tabId: string): TerminalExitInfo | null {
-  return exits.get(tabId) ?? null;
+  return exits.get(tabId)?.exit ?? null;
 }
 
-export function setXtermExit(tabId: string, exit: TerminalExitInfo | null): void {
+export function setXtermExit(tabId: string, exit: TerminalExitInfo | null, generation?: string): void {
   if (exit) {
-    exits.set(tabId, exit);
+    exits.set(tabId, { exit, generation });
     for (const listener of exitListeners.get(tabId) ?? []) listener(exit);
   } else exits.delete(tabId);
+}
+
+export function receiveXtermExit(entry: XtermEntry, event: TerminalExitEvent): boolean {
+  if (event.generation && entry.ptyGeneration && event.generation !== entry.ptyGeneration && !entry.pendingTransitions) return false;
+  setXtermExit(event.id, event.exit, event.generation);
+  return true;
 }
 
 /** Observe native exits and failed-transition rollback, including after a remount. */
@@ -184,22 +191,25 @@ export function restartXterm(params: TerminalCreateParams, canRetry = () => true
       if (params.remote || !canRetry()) throw error;
       return window.electronAPI.terminal.create(params);
     }
-  }, completeXtermAttachment(entry, Boolean(params.remote), false));
+  }, completeXtermAttachment(params, entry, false));
 }
 
 export function attachXterm(params: TerminalCreateParams): Promise<TerminalCreateResult> {
   return transitionXterm(
     params.id,
     () => window.electronAPI.terminal.create(params),
-    completeXtermAttachment(pool.get(params.id), Boolean(params.remote), Boolean(params.remote?.ticket)),
+    completeXtermAttachment(params, pool.get(params.id), Boolean(params.remote?.ticket)),
   );
 }
 
-function completeXtermAttachment(entry: XtermEntry | undefined, remote: boolean, usedTicket: boolean) {
-  const draft = remote ? entry?.remoteDraft : undefined;
-  return (current: XtermEntry) => {
+function completeXtermAttachment(params: TerminalCreateParams, entry: XtermEntry | undefined, usedTicket: boolean) {
+  const draft = params.remote ? entry?.remoteDraft : undefined;
+  return (current: XtermEntry, result: TerminalCreateResult) => {
     if (current.closing) return;
     current.ptyAttached = true;
+    current.ptyGeneration = result.generation;
+    const exit = exits.get(params.id);
+    if (result.generation && exit?.generation && exit.generation !== result.generation) setXtermExit(params.id, null);
     if (draft?.submitted && current.remoteDraft === draft && (usedTicket || !current.pendingSubmittedHandoff)) {
       current.remoteDraft = undefined;
       current.pendingSubmittedHandoff = undefined;
@@ -218,24 +228,24 @@ export function releaseXtermConnection(tabId: string, onReleased: () => void): P
 async function transitionXterm<T>(
   tabId: string,
   invoke: () => Promise<T>,
-  onSuccess: (entry: XtermEntry) => void,
+  onSuccess: (entry: XtermEntry, result: T) => void,
 ): Promise<T> {
   const entry = pool.get(tabId);
   const attachmentRevision = entry?.ptyAttachmentRevision;
   const isCurrentAttachment = (candidate: XtermEntry | undefined): candidate is XtermEntry =>
     candidate !== undefined && pool.get(tabId) === candidate
     && candidate.ptyAttachmentRevision === attachmentRevision;
-  const previousExit = getXtermExit(tabId);
+  const previousExit = exits.get(tabId);
   const release = entry && retainXtermEntry(tabId, entry);
   setXtermExit(tabId, null);
   try {
     const result = await invoke();
-    if (isCurrentAttachment(entry)) onSuccess(entry);
+    if (isCurrentAttachment(entry)) onSuccess(entry, result);
     return result;
   } catch (error) {
     // Closing the tab or a newer native exit must win over this stale request.
     if (isCurrentAttachment(entry) && !getXtermExit(tabId)) {
-      setXtermExit(tabId, previousExit);
+      setXtermExit(tabId, previousExit?.exit ?? null, previousExit?.generation);
       if (previousExit && /terminal session already exists \(exited\)/.test(String(error))) entry.ptyAttached = true;
       if (previousExit && detachedStreams.has(tabId)) detachXterm(tabId);
     }
@@ -260,7 +270,7 @@ export function detachXterm(tabId: string): void {
   });
   const offExit = window.electronAPI.terminal.onExit((event: TerminalExitEvent) => {
     if (!subscribed || pool.get(tabId) !== entry || event.id !== tabId) return;
-    setXtermExit(tabId, event.exit);
+    if (!receiveXtermExit(entry, event)) return;
     if (pool.get(tabId)?.pendingTransitions) return;
     stop();
     void suspendExitedXterm(tabId);
@@ -296,6 +306,7 @@ export function suspendExitedXterm(tabId: string): Promise<boolean> {
           data: new TextEncoder().encode(serializers.get(entry.terminal)!.serialize()),
           lastSize: { cols: entry.terminal.cols, rows: entry.terminal.rows },
           ptyAttached: entry.ptyAttached,
+          ptyGeneration: entry.ptyGeneration,
           viewportY: entry.terminal.buffer.active.viewportY,
           remoteContext: entry.remoteContext,
           remoteDraft: entry.remoteDraft,

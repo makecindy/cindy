@@ -29,6 +29,7 @@ const entry = {
   lastSize: { cols: 80, rows: 24 },
   ptyAttached: true,
   ptyAttachmentRevision: undefined as XtermEntry['ptyAttachmentRevision'],
+  ptyGeneration: undefined as XtermEntry['ptyGeneration'],
   closing: false,
   pendingTransitions: 0,
   closeCancelledListeners: new Set<() => void>(),
@@ -144,6 +145,7 @@ beforeEach(() => {
   entry.ptyAttached = true;
   entry.closing = false;
   entry.ptyAttachmentRevision = undefined;
+  entry.ptyGeneration = undefined;
   entry.pendingTransitions = 0;
   entry.closeCancelledListeners.clear();
   entry.remoteDraft = undefined;
@@ -1500,19 +1502,26 @@ describe('TerminalTabBody remote ownership', () => {
     expect(entry.ptyAttached).toBe(false);
   });
 
-  it.each(['attached', 'attaching', 'old-exit'] as const)('applies a late submitted connection after receiving an SSH tab (%s)', async (previous) => {
+  it.each(['attached', 'attaching', 'old-exit', 'old-exit-during-create', 'new-exit-during-create'] as const)('applies a late submitted connection after receiving an SSH tab (%s)', async (previous) => {
     const api = window.electronAPI.terminal;
     const pending = previous === 'attaching';
     const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
     const state = { created: true, exited: null, title: '', shellId: 'sh', shellDisplayName: 'SSH · old-host' };
-    const oldResult = { shellId: 'sh' as const, shellDisplayName: 'SSH · old-host', pid: 42 };
-    const newResult = { ...oldResult, shellDisplayName: 'SSH · new-host', pid: 43 };
+    const oldResult = { shellId: 'sh' as const, shellDisplayName: 'SSH · old-host', pid: 42, generation: 'old-generation' };
+    const newResult = { ...oldResult, shellDisplayName: 'SSH · new-host', generation: 'new-generation' };
+    const pool = await vi.importActual<typeof import('../lib/xtermPool')>('../lib/xtermPool');
+    vi.mocked(getXtermExit).mockImplementation(pool.getXtermExit);
     let finishAttach!: (result: typeof oldResult) => void;
     let finishPreparation!: (result: Awaited<ReturnType<typeof api.describeRemote>>) => void;
     vi.mocked(api.describeRemote).mockImplementationOnce(() => new Promise(resolve => { finishPreparation = resolve; }));
     vi.mocked(api.create).mockReturnValueOnce(pending
       ? new Promise(resolve => { finishAttach = resolve; }) : Promise.resolve(oldResult))
-      .mockResolvedValueOnce(newResult);
+      .mockImplementationOnce(async () => {
+        if (previous === 'old-exit-during-create' || previous === 'new-exit-during-create') {
+          onExitHandler?.({ id: ctx.tabId, generation: previous === 'old-exit-during-create' ? oldResult.generation : newResult.generation, exit: { code: 255, signal: null } });
+        }
+        return newResult;
+      });
     render(<TerminalTabBody state={state} ctx={ctx} active />);
     await act(async () => {});
     expect(api.create).toHaveBeenCalledOnce();
@@ -1527,10 +1536,8 @@ describe('TerminalTabBody remote ownership', () => {
     }));
     await waitFor(() => expect(api.describeRemote).toHaveBeenCalledOnce());
     if (previous === 'old-exit') {
-      const pool = await vi.importActual<typeof import('../lib/xtermPool')>('../lib/xtermPool');
       const exit = { code: 255, signal: null };
-      act(() => pool.setXtermExit(ctx.tabId, exit));
-      vi.mocked(getXtermExit).mockReturnValue(exit);
+      act(() => pool.setXtermExit(ctx.tabId, exit, oldResult.generation));
     }
     await act(async () => finishPreparation({ context: { sessionId: ctx.sessionId }, target: { key: 'target', label: 'Host', cwd: '/remote' }, connection, candidates: [], ticket: 'prepared-ticket' }));
     await waitFor(() => expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: 'SSH · new-host' })));
@@ -1542,6 +1549,14 @@ describe('TerminalTabBody remote ownership', () => {
     expect(entry.remoteDraft).toBeUndefined();
     expect(entry.pendingSubmittedHandoff).toBeUndefined();
     expect(entry.ptyAttached).toBe(true);
+    act(() => onExitHandler?.({ id: ctx.tabId, generation: oldResult.generation, exit: { code: 5, signal: null } }));
+    if (previous === 'new-exit-during-create') {
+      expect(screen.getByText('rightSidebar.terminal.processExited {"code":255}')).toBeTruthy();
+      expect(pool.getXtermExit(ctx.tabId)).toEqual({ code: 255, signal: null });
+    } else {
+      expect(screen.queryByText('rightSidebar.terminal.restart')).toBeNull();
+      expect(pool.getXtermExit(ctx.tabId)).toBeNull();
+    }
   });
 
   it.each([80, 120])('syncs a hidden attached terminal on visibility even when the width is %i', async (cols) => {

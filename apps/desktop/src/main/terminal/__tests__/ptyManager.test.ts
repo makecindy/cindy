@@ -247,11 +247,11 @@ describe('PtyManager.create', () => {
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 'local', cwd: '/tmp', owner });
     lastSpawn!.__triggerExit({ exitCode: 0, signal: 0 });
-    mgr.create({ id: 'remote', cwd: '/tmp', owner, launch: { id: 'sh', command: 'ssh', args: ['example'], displayName: 'SSH' } });
+    const remote = mgr.create({ id: 'remote', cwd: '/tmp', owner, launch: { id: 'sh', command: 'ssh', args: ['example'], displayName: 'SSH' } });
     lastSpawn!.__triggerExit({ exitCode: 0, signal: 0 });
     expect(exitPayloads.map(({ payload }) => payload)).toEqual([
       { id: 'local', exit: { code: 0, signal: '0' } },
-      { id: 'remote', exit: { code: 0, signal: null } },
+      { id: 'remote', exit: { code: 0, signal: null }, generation: remote.generation },
     ]);
   });
 
@@ -275,7 +275,7 @@ describe('PtyManager.create', () => {
     exitPayloads = [];
     expect(mgr.create({ id: 't1', cwd: '/other', owner: next })).toEqual(first);
     expect(allSpawns).toHaveLength(1);
-    expect(exitPayloads).toEqual([{ target: next, payload: { id: 't1', exit: { code: 255, signal: '15' } } }]);
+    expect(exitPayloads).toEqual([{ target: next, payload: { id: 't1', exit: { code: 255, signal: '15' }, generation: first.generation } }]);
     mgr.write('t1', 'ignored');
     expect(lastSpawn!.__writes).toEqual([]);
   });

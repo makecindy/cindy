@@ -548,6 +548,28 @@ describe('openTerminalExternalLink', () => {
     expect(getOrCreateXterm('race')).toBe(entry);
   });
 
+  it.each(['previous', 'current'] as const)('retains only the attached SSH process exit while detached (%s)', async origin => {
+    const id = 'detached-ssh';
+    const entry = getOrCreateXterm(id);
+    entry.ptyGeneration = 'old-process';
+    let resolveCreate!: (result: { shellId: 'sh'; shellDisplayName: string; pid: number; generation: string }) => void;
+    let pushExit!: (event: { id: string; exit: { code: number; signal: null }; generation: string }) => void;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { terminal: {
+      create: () => new Promise(resolve => { resolveCreate = resolve; }),
+      onData: () => vi.fn(),
+      onExit: (listener: typeof pushExit) => { pushExit = listener; return vi.fn(); },
+    } } });
+    const attachment = attachXterm({ id, cwd: '/tmp', remote: { sessionId: 'ssh-task', ticket: 'prepared' } });
+    detachXterm(id);
+    const exit = { code: 255, signal: null };
+    pushExit({ id, exit, generation: origin === 'previous' ? 'old-process' : 'new-process' });
+    resolveCreate({ shellId: 'sh', shellDisplayName: 'SSH', pid: 42, generation: 'new-process' });
+    await attachment;
+    pushExit({ id, exit: { code: 7, signal: null }, generation: 'old-process' });
+    expect(getXtermExit(id)).toEqual(origin === 'current' ? exit : null);
+    expect(getOrCreateXterm(id).ptyGeneration).toBe('new-process');
+  });
+
   it.each([
     { operation: 'ticketed', outcome: 'success', pendingHandoff: false, cleared: true },
     { operation: 'ticketless', outcome: 'success', pendingHandoff: false, cleared: true },

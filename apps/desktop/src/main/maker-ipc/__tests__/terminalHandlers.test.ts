@@ -368,7 +368,7 @@ describe('remote ticket IPC', () => {
 
       expect(store.getBucket(context.sessionId).tabs.map(tab => tab.id)).toEqual([params.id]);
       if (attached) {
-        expect(popup.sender.send).toHaveBeenCalledExactlyOnceWith(TERMINAL_PUSH.EXIT, { id: params.id, exit: { code: null, signal: null } });
+        expect(popup.sender.send).toHaveBeenCalledExactlyOnceWith(TERMINAL_PUSH.EXIT, { id: params.id, exit: { code: null, signal: null }, generation: expect.any(String) });
         expect(() => invoke(TERMINAL_INVOKE.RESTART, popup, params.id)).toThrow(/TERMINAL_NOT_FOUND/);
       } else {
         expect(popup.sender.send).not.toHaveBeenCalled();
@@ -401,14 +401,14 @@ describe('remote ticket IPC', () => {
       await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
       expect(popup.sender.send).not.toHaveBeenCalled();
     } else {
-      expect(popup.sender.send).toHaveBeenCalledExactlyOnceWith(TERMINAL_PUSH.EXIT, { id: params.id, exit: { code: null, signal: null } });
+      expect(popup.sender.send).toHaveBeenCalledExactlyOnceWith(TERMINAL_PUSH.EXIT, { id: params.id, exit: { code: null, signal: null }, generation: expect.any(String) });
       expect((await prepare(popup)).ticket).toEqual(expect.any(String));
     }
     expect(mocks.spawn).toHaveBeenCalledOnce();
   });
 
   it('preserves SSH across same-owner repair while expiring tickets and rejecting boundary operations', async () => {
-    create(source, (await prepare()).ticket);
+    const initial = create(source, (await prepare()).ticket);
     const pending = (await prepare(source, { id: 'pending' })).ticket;
     invalidate(false);
     expect(manager.has(params.id)).toBe(true);
@@ -417,7 +417,7 @@ describe('remote ticket IPC', () => {
     expect(() => invoke(TERMINAL_INVOKE.WRITE, source, params.id, 'blocked')).toThrow(/PERMISSION_DENIED/);
     vi.mocked(remote.scope).mockReturnValue('account:1:repaired-generation');
     expect(() => create(source, pending, { id: 'pending' })).toThrow(/PERMISSION_DENIED/);
-    expect(create()).toEqual({ pid: 123, shellId: 'sh', shellDisplayName: 'SSH · my-alias' });
+    expect(create()).toEqual(initial);
     invoke(TERMINAL_INVOKE.WRITE, source, params.id, 'resumed');
     await Promise.resolve();
     expect(pty.write).toHaveBeenCalledWith('resumed');
@@ -441,7 +441,7 @@ describe('remote ticket IPC', () => {
       onInvalidated(callback) { unsubscribe = runtime.onInvalidated(callback) as unknown as () => void; },
     } });
     try {
-      create(source, (await prepare()).ticket);
+      const initial = create(source, (await prepare()).ticket);
       const live = pty;
       const scope = runtime.scope();
       release = beginAppSessionBoundary();
@@ -458,7 +458,7 @@ describe('remote ticket IPC', () => {
       expect(source.sender.send).toHaveBeenCalledWith('terminal:data', { id: params.id, chunk: 'still connected' });
       // A same-id issuing-realm change must not gain the repair exemption.
       commitActiveAppSession('cloud', 'terminal-owner-a', true);
-      expect(source.sender.send).toHaveBeenCalledWith('terminal:exit', { id: params.id, exit: { code: null, signal: null } });
+      expect(source.sender.send).toHaveBeenCalledWith('terminal:exit', { id: params.id, exit: { code: null, signal: null }, generation: initial.generation });
       expect(live.kill).toHaveBeenCalledOnce();
       expect(manager.has(params.id)).toBe(false);
       create(source, (await prepare()).ticket);
@@ -499,15 +499,17 @@ describe('remote ticket IPC', () => {
   // Standalone file wall time: 0.59s on Node 22.22.3 / macOS arm64.
   it('reattaches an exited remote PTY and preserves its launch on explicit restart from another window', async () => {
     const { ticket } = await prepare(source, { connection: { host: 'submitted', user: 'user', port: 2222 } });
-    create(source, ticket);
+    const initial = create(source, ticket);
     exit({ exitCode: 255 });
-    expect(source.sender.send).toHaveBeenCalledWith('terminal:exit', { id: params.id, exit: { code: 255, signal: null } });
+    const exited = { id: params.id, exit: { code: 255, signal: null }, generation: initial.generation };
+    expect(source.sender.send).toHaveBeenCalledWith('terminal:exit', exited);
     const next = event();
-    expect(create(next)).toEqual({ pid: 123, shellId: 'sh', shellDisplayName: 'SSH · submitted' });
-    expect(next.sender.send).toHaveBeenCalledWith('terminal:exit', { id: params.id, exit: { code: 255, signal: null } });
+    expect(create(next)).toEqual(initial);
+    expect(next.sender.send).toHaveBeenCalledWith('terminal:exit', exited);
     expect(mocks.spawn).toHaveBeenCalledOnce();
     const result = invoke(TERMINAL_INVOKE.RESTART, next, params.id);
-    expect(result).toEqual({ pid: 123, shellId: 'sh', shellDisplayName: 'SSH · submitted' });
+    expect(result).toEqual({ pid: 123, shellId: 'sh', shellDisplayName: 'SSH · submitted', generation: expect.any(String) });
+    expect(result.generation).not.toBe(initial.generation);
     expect(mocks.spawn.mock.calls[1]).toEqual(mocks.spawn.mock.calls[0]);
     output('restarted');
     expect(next.sender.send).toHaveBeenCalledWith('terminal:data', { id: params.id, chunk: 'restarted' });
@@ -558,7 +560,9 @@ describe('remote ticket IPC', () => {
     expect(create(receiver, (await prepare(receiver)).ticket)).toEqual(previous);
     expect(mocks.spawn).toHaveBeenCalledOnce();
 
-    expect(create(receiver, submission.ticket).shellDisplayName).toBe('SSH · submitted');
+    const replacement = create(receiver, submission.ticket);
+    expect(replacement.shellDisplayName).toBe('SSH · submitted');
+    expect(replacement.generation).not.toBe(previous.generation);
     expect(oldPty.kill).toHaveBeenCalledOnce();
     expect(mocks.spawn).toHaveBeenCalledTimes(2);
     expect(mocks.spawn.mock.lastCall?.[1]).toEqual(expect.arrayContaining(['other-user', '2222', 'submitted']));

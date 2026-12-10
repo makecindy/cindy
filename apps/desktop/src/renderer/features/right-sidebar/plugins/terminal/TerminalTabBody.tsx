@@ -27,13 +27,14 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { extractIpcError } from '@/utils/ipcError';
 import { RemoteTerminalSetup } from './RemoteTerminalSetup';
 import type { TabKindHostContext } from '../../types';
-import { getOrCreateXterm, getXterm, detachXterm, stopDetachedXtermStream, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, releaseXtermConnection, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, getXterm, detachXterm, stopDetachedXtermStream, getXtermExit, receiveXtermExit, onXtermExit, attachXterm, restartXterm, releaseXtermConnection, type XtermEntry } from './lib/xtermPool';
 import { TERMINAL_CANVAS } from './lib/terminalCanvasColors';
 import { createTerminalFontController } from './lib/terminalFont';
 import { useTerminalFontSettings } from './lib/useTerminalFontSettings';
 import type {
   TerminalDataEvent,
   TerminalExitEvent,
+  TerminalExitInfo,
   RemoteTerminalContext,
 } from '../../../../../shared/terminal-bridge';
 import { TERMINAL_RENDERER_INSTANCE_ID, type TerminalState } from './index';
@@ -104,7 +105,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
   // must attach once after subscribing: SSH replays missed exits, while local
   // create rejects an exited session so the error overlay offers restart.
   const attachedEntryRef = useRef<XtermEntry | null>(null);
-  const exitRevisionRef = useRef(0);
+  const legacyExitRef = useRef<TerminalExitInfo | null>(null);
   const attachWhenVisibleRef = useRef<(() => void) | null>(null);
   const fontControllerRef = useRef<ReturnType<typeof createTerminalFontController> | null>(null);
   const activeRef = useRef(active);
@@ -170,8 +171,8 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
     const offExit = window.electronAPI.terminal.onExit((evt: unknown) => {
       const ex = evt as TerminalExitEvent;
       if (!subscribed || !aliveRef.current || ex.id !== tabId) return;
-      exitRevisionRef.current += 1;
-      setXtermExit(tabId, ex.exit);
+      if (!receiveXtermExit(entry, ex)) return;
+      if (!ex.generation) legacyExitRef.current = ex.exit;
       setRuntimeExit(ex.exit);
       patchState({
         rendererInstanceId: TERMINAL_RENDERER_INSTANCE_ID,
@@ -250,11 +251,11 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       const isReattach = state.created;
       setAttachmentPending(true);
       const previousExit = getXtermExit(tabId);
+      const previousLegacyExit = legacyExitRef.current;
       attachedEntryRef.current = null;
       const { cols, rows } = entry.lastSize;
       if (isRemote) setCreating(true);
       const fallbackCwd = workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/';
-      const exitRevision = exitRevisionRef.current;
       if (isRemote && !previousExit && state.exited != null) patchState({ exited: null });
       if (remote) entry.remoteContext = { sessionId: remote.sessionId, deviceId: remote.deviceId ?? null };
       const finish = () => {
@@ -276,11 +277,9 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         if (!applied) return;
         entry.ptyAttached = true;
         attachedEntryRef.current = entry;
-        const clearStaleExit = exitRevisionRef.current === exitRevision;
-        if (clearStaleExit) {
-          setXtermExit(tabId, null);
-          setRuntimeExit(null);
-        }
+        const attachedExit = result.generation ? getXtermExit(tabId)
+          : legacyExitRef.current === previousLegacyExit ? null : legacyExitRef.current;
+        setRuntimeExit(attachedExit);
         const slot = slotRef.current;
         if (isRemote) {
           if (activeRef.current !== false && shellVisibleRef.current && slot) fitAndPushSize(entry, tabId, slot, true);
@@ -293,9 +292,9 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
             created: true,
             shellId: result.shellId,
             shellDisplayName: result.shellDisplayName,
-            ...(clearStaleExit ? { exited: null } : {}),
+            ...(attachedExit ? {} : { exited: null }),
           });
-        } else if (isRemote && clearStaleExit) {
+        } else if (isRemote && !attachedExit) {
           patchState({ exited: null });
         }
         setRuntimeError(null);
@@ -384,7 +383,8 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         ...(remote ? { remote } : {}),
       }, isCurrent);
       if (!isCurrent() || !entry || entry.closing) return;
-      setRuntimeExit(getXtermExit(tabId));
+      const restartedExit = getXtermExit(tabId);
+      setRuntimeExit(restartedExit);
       // The exited PTY ignored font-driven resizes. Restart uses its old grid,
       // so resend the latest usable size even when the renderer has not changed.
       // Do not measure a hidden or collapsed panel just to synchronize restart.
@@ -401,7 +401,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         created: true,
         shellId: result.shellId,
         shellDisplayName: result.shellDisplayName,
-        exited: null,
+        exited: result.generation ? restartedExit : null,
       });
       // xterm 自身的 scrollback 保留;新 PTY 输出会继续 append
     } catch (err) {

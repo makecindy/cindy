@@ -132,6 +132,7 @@ export interface CreateResult {
   shellId: Exclude<ShellId, 'auto'> | 'program';
   shellDisplayName: string;
   pid: number;
+  generation?: string;
 }
 
 export interface ExitInfo {
@@ -147,6 +148,7 @@ export interface DataPayload {
 export interface ExitPayload {
   id: string;
   exit: ExitInfo;
+  generation?: string;
 }
 
 /** 主进程对外暴露的事件接收器。生产代码 → 走 webContents.send；测试 → 自定义收集。 */
@@ -267,7 +269,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       // surviving tabs so an auth-realm change cannot leave a silent dead shell.
       this.dispose(id);
       if (!session.owner.isDestroyed()) {
-        try { this.sink.emitExit(session.owner, { id, exit: session.exit ?? { code: null, signal: null } }); }
+        try { this.sink.emitExit(session.owner, { id, exit: session.exit ?? { code: null, signal: null }, generation: session.generation }); }
         catch { log.warn('terminal invalidation notification failed', { id }); }
       }
     }
@@ -355,7 +357,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       existing.owner = opts.owner;
       this.trackOwner(opts.owner);
       if (existing.exit && !opts.owner.isDestroyed()) {
-        this.sink.emitExit(opts.owner, { id: existing.id, exit: existing.exit });
+        this.sink.emitExit(opts.owner, { id: existing.id, exit: existing.exit, generation: existing.generation });
       }
       log.info('pty attached (already exists)', {
         safe: {
@@ -369,6 +371,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
         shellId: existing.resolved.id,
         shellDisplayName: existing.resolved.displayName,
         pid: existing.pty.pid,
+        ...(existing.launch ? { generation: existing.generation } : {}),
       };
     }
     const session = this.spawnSession(opts);
@@ -389,6 +392,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       shellId: session.resolved.id,
       shellDisplayName: session.resolved.displayName,
       pid: session.pty.pid,
+      ...(session.launch ? { generation: session.generation } : {}),
     };
   }
 
@@ -565,7 +569,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       retainOutput: opts.retainOutput,
       active: true,
       stopping: false,
-      generation: opts.retainOutput ? randomUUID() : '',
+      generation: opts.retainOutput || opts.launch ? randomUUID() : '',
       startedAt: Date.now(),
       output: [],
       outputBytes: 0,
@@ -624,7 +628,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
         safe: { id: session.id, code: exitInfo.code, signal: exitInfo.signal },
       });
       if (!session.owner.isDestroyed()) {
-        this.sink.emitExit(session.owner, { id: session.id, exit: exitInfo });
+        this.sink.emitExit(session.owner, { id: session.id, exit: exitInfo, ...(session.launch ? { generation: session.generation } : {}) });
       }
     });
 

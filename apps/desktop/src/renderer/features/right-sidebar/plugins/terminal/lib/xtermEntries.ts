@@ -24,6 +24,7 @@ export interface XtermEntry {
    * 否则 PTY 输出仍推给旧窗口。见 TerminalTabBody effect #2。
    */
   ptyAttached: boolean;
+  ptyGeneration?: string;
   /** Closing entries reject late asynchronous work until disposal. */
   closing: boolean;
   /** Resume suspended preparation when a close is rolled back. */
@@ -57,7 +58,7 @@ export function onTerminalDraftHandoff(tabId: string, listener: (draft: RemoteTe
 }
 
 /** Compact output for an exited hidden tab; no xterm runtime import here. */
-export const xtermSnapshots = new Map<string, Pick<XtermEntry, 'remoteContext' | 'remoteDraft' | 'pendingSubmittedHandoff' | 'closing' | 'closeCancelledListeners'> & {
+export const xtermSnapshots = new Map<string, Pick<XtermEntry, 'remoteContext' | 'remoteDraft' | 'pendingSubmittedHandoff' | 'closing' | 'closeCancelledListeners' | 'ptyGeneration'> & {
   data: Uint8Array;
   lastSize: XtermEntry['lastSize'];
   ptyAttached: boolean;

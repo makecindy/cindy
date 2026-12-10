@@ -337,11 +337,12 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
       }
     }
     if (owner && owner !== event.sender && identity) {
-      const exit = manager.list(owner).find(session => session.id === id)?.exit ?? { code: null, signal: null };
+      const session = manager.list(owner).find(session => session.id === id);
+      const exit = session?.exit ?? { code: null, signal: null };
       settleFences.push(fenceOtherWindow(owner, closeKey(id, identity.context), () => {
         if (manager.has(id) || owner.isDestroyed() || !('send' in owner) || typeof owner.send !== 'function') return;
         try {
-          owner.send(TERMINAL_PUSH.EXIT, { id, exit });
+          owner.send(TERMINAL_PUSH.EXIT, { id, exit, generation: session?.generation });
         } catch {
           log.warn('terminal close rollback notification failed', { id });
         }
