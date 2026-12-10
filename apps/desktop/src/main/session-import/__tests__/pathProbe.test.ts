@@ -332,7 +332,7 @@ describe('session-import async path probing', () => {
     const winPromise = winProber.probeCwds(['Z:\\repo1', 'Z:\\repo2', 'Z:\\repo3', 'C:\\Users\\alice\\app'], makeWinEnv());
     await vi.advanceTimersByTimeAsync(1_000);
     const winResult = await winPromise;
-    expect(zCalls).toEqual(['Z:\\repo1', 'Z:\\repo2', 'C:\\Users\\alice\\app', 'C:\\Users\\alice\\app\\.git']);
+    expect([...zCalls].sort()).toEqual(['Z:\\repo1', 'Z:\\repo2', 'C:\\Users\\alice\\app', 'C:\\Users\\alice\\app\\.git'].sort());
     expect(winResult.stats).toEqual({ probed: 3, timedOut: 2, unreachable: 0, skipped: 1 });
     expect(winResult.existsByKey.get('c:/users/alice/app')).toBe(true);
     z1.resolve('missing');
@@ -360,13 +360,159 @@ describe('session-import async path probing', () => {
     );
     await vi.advanceTimersByTimeAsync(500);
     const macResult = await macPromise;
-    expect(macCalls).toEqual(['/Volumes/CorpNAS/a', '/Users/alice/app', '/Users/alice/app/.git']);
+    expect([...macCalls].sort()).toEqual(['/Volumes/CorpNAS/a', '/Users/alice/app', '/Users/alice/app/.git'].sort());
     expect(macResult.stats).toEqual({ probed: 2, timedOut: 1, unreachable: 0, skipped: 1 });
-    expect(macResult.existsByKey.get('/users/alice/app')).toBe(true);
+    expect(macResult.existsByKey.get('/Users/alice/app')).toBe(true);
     volGate.resolve('missing');
   });
 
-  it('skips filesystem probes for imported, dialogue, and Codex dated-chat sessions', async () => {
+  it('reserves risky probe slots before dispatch under default concurrency so offline drives and mounts never saturate libuv threads', async () => {
+    vi.useFakeTimers();
+    const zGates = [deferred<PathStatOutcome>(), deferred<PathStatOutcome>()];
+    let zStarted = 0;
+    let currentRiskyInFlight = 0;
+    let maxRiskyInFlight = 0;
+    const statCalls: string[] = [];
+
+    const winProber = createSessionPathProber({
+      io: {
+        statKind: async (p) => {
+          statCalls.push(p);
+          if (p.startsWith('Z:\\')) {
+            const idx = zStarted;
+            zStarted += 1;
+            currentRiskyInFlight += 1;
+            maxRiskyInFlight = Math.max(maxRiskyInFlight, currentRiskyInFlight);
+            try {
+              return await (zGates[idx]?.promise ?? Promise.resolve('missing'));
+            } finally {
+              currentRiskyInFlight -= 1;
+            }
+          }
+          if (p === 'F:\\fast-app' || p === 'F:\\fast-app\\.git') return 'directory';
+          if (p === 'C:\\Users\\alice\\app' || p === 'C:\\Users\\alice\\app\\.git') return 'directory';
+          return 'missing';
+        },
+        readFile: async () => null,
+      },
+      localTimeoutMs: 500,
+    });
+
+    const winPromise = winProber.probeCwds(
+      ['Z:\\r1', 'Z:\\r2', 'Z:\\r3', 'Z:\\r4', 'Z:\\r5', 'F:\\fast-app', 'C:\\Users\\alice\\app'],
+      makeWinEnv(),
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(zStarted).toBe(1);
+    expect(maxRiskyInFlight).toBe(1);
+    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, risky: 1 });
+    expect(statCalls).toContain('C:\\Users\\alice\\app\\.git');
+    expect(statCalls).toContain('F:\\fast-app\\.git');
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(zStarted).toBe(2);
+    expect(maxRiskyInFlight).toBe(2);
+    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, risky: 2 });
+
+    await vi.advanceTimersByTimeAsync(500);
+    const winResult = await winPromise;
+    expect(zStarted).toBe(2);
+    expect(maxRiskyInFlight).toBe(2);
+    expect(winResult.stats).toEqual({ probed: 4, timedOut: 2, unreachable: 0, skipped: 3 });
+    expect(winResult.existsByKey.get('c:/users/alice/app')).toBe(true);
+    expect(winResult.existsByKey.get('f:/fast-app')).toBe(true);
+    expect(winResult.existsByKey.get('z:/r3')).toBe(false);
+    expect(winProber.getStuckKernelProbeCounts()).toEqual({ unc: 0, total: 2 });
+
+    zGates[0]!.resolve('missing');
+    zGates[1]!.resolve('missing');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(winProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, risky: 0 });
+    expect(winProber.getStuckKernelProbeCounts()).toEqual({ unc: 0, total: 0 });
+
+    const mountGate = deferred<PathStatOutcome>();
+    let mountStarted = 0;
+    const macProber = createSessionPathProber({
+      io: {
+        statKind: async (p) => {
+          if (p.startsWith('/Volumes/OfflineNAS/')) {
+            mountStarted += 1;
+            return mountGate.promise;
+          }
+          if (p === '/Users/alice/app' || p === '/Users/alice/app/.git') return 'directory';
+          return 'missing';
+        },
+        readFile: async () => null,
+      },
+      localTimeoutMs: 500,
+    });
+    const macPromise = macProber.probeCwds(
+      [
+        '/Volumes/OfflineNAS/a',
+        '/Volumes/OfflineNAS/b',
+        '/Volumes/OfflineNAS/c',
+        '/Volumes/OfflineNAS/d',
+        '/Users/alice/app',
+      ],
+      { platform: 'darwin', homeDir: '/Users/alice' },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mountStarted).toBe(1);
+    await vi.advanceTimersByTimeAsync(500);
+    const macResult = await macPromise;
+    expect(mountStarted).toBe(1);
+    expect(macResult.stats).toEqual({ probed: 2, timedOut: 1, unreachable: 0, skipped: 3 });
+    expect(macResult.existsByKey.get('/Users/alice/app')).toBe(true);
+    mountGate.resolve('missing');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(macProber.getActiveKernelProbeCounts()).toEqual({ unc: 0, risky: 0 });
+  });
+
+  it('preserves path case on macOS so case-sensitive APFS volumes do not share existence results', async () => {
+    const statCalls: string[] = [];
+    const prober = createSessionPathProber({
+      io: {
+        statKind: async (p) => {
+          statCalls.push(p);
+          if (p === '/Volumes/Work/repo' || p === '/Volumes/Work/repo/.git') return 'directory';
+          return 'missing';
+        },
+        readFile: async () => null,
+      },
+    });
+    const darwinEnv: ClassifyEnv = {
+      homeDir: '/Users/alice',
+      appDataDir: '/Users/alice/Library/Application Support',
+      dialogueRoots: [],
+      tempRoots: ['/tmp'],
+      platform: 'darwin',
+      exists: () => false,
+      readFile: () => null,
+    };
+    const sessions: SourceSession[] = [
+      makeSession({ sourceSessionId: 'upper', cwd: '/Volumes/Work/Repo' }),
+      makeSession({ sourceSessionId: 'lower', cwd: '/Volumes/Work/repo' }),
+    ];
+    const settled = [{ adapter: { id: 'codex' as const, label: 'Codex' }, result: { sessions, internalCount: 0 }, error: null }];
+    const existing = { imported: new Set<string>(), nativeDeleted: new Set<string>() };
+
+    const resolved = await resolveScannedSessionPaths({ settled, existing, env: darwinEnv, prober });
+    const merged = mergeScannedSessions({
+      settled,
+      existing,
+      env: resolved.env,
+      resolveWorktree: resolved.resolveWorktree,
+    });
+    const byId = new Map(merged.result.candidates.map((c) => [c.id, c]));
+
+    expect(statCalls).toContain('/Volumes/Work/Repo');
+    expect(statCalls).toContain('/Volumes/Work/repo');
+    expect(byId.get('upper')?.missingDir).toBe(true);
+    expect(byId.get('lower')?.missingDir).toBe(false);
+  });
+
+  it('skips filesystem probes for imported, dialogue, Codex dated-chat, and discarded wrapper sessions', async () => {
     const statCalls: string[] = [];
     const prober = createSessionPathProber({
       io: {
@@ -382,6 +528,25 @@ describe('session-import async path probing', () => {
       makeSession({ sourceSessionId: 'already-imported', cwd: '\\\\192.0.2.10\\share\\imported' }),
       makeSession({ sourceSessionId: 'dialogue-only', cwd: '\\\\192.0.2.10\\share\\dialogue', dialogue: true }),
       makeSession({ sourceSessionId: 'dated-chat', cwd: 'C:\\Users\\alice\\Documents\\Codex\\2026-12-10' }),
+      makeSession({
+        source: 'paseo',
+        sourceSessionId: 'paseo-meta-only',
+        cwd: '\\\\192.0.2.10\\share\\meta-only',
+        underlyingNativeKey: 'claude:missing-native',
+        unsupportedVersion: 'metadata-only',
+      }),
+      makeSession({
+        source: 'claude',
+        sourceSessionId: 'native-dialogue',
+        cwd: null,
+        dialogue: true,
+      }),
+      makeSession({
+        source: 't3',
+        sourceSessionId: 'shadowed-wrapper',
+        cwd: '\\\\192.0.2.10\\share\\shadowed',
+        underlyingNativeKey: 'claude:native-dialogue',
+      }),
     ];
     const settled = [{ adapter: { id: 'codex' as const, label: 'Codex' }, result: { sessions, internalCount: 0 }, error: null }];
     const existing = { imported: new Set(['codex:already-imported']), nativeDeleted: new Set<string>() };

@@ -70,7 +70,7 @@ export function parseGitWorktreeRoot(gitFile: string, dir: string, platform: Nod
 export function probePathKey(p: string, platform: NodeJS.Platform): string {
   const prepared = platform === 'win32' ? stripExtendedPrefix(p) : p;
   const normalized = normalizeWorkingDirForStorage(prepared) ?? prepared;
-  return platform === 'win32' || platform === 'darwin' ? normalized.toLowerCase() : normalized;
+  return platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
 export interface ClassifyEnv {
