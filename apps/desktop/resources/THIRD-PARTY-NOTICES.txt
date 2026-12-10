@@ -6185,8 +6185,8 @@ SECTION 2: npm packages (965 packages)
 - react-markdown@10.1.0 — MIT — https://github.com/remarkjs/react-markdown
 - react-remove-scroll@2.7.2 — MIT — https://github.com/theKashey/react-remove-scroll
 - react-remove-scroll-bar@2.3.8 — MIT — https://github.com/theKashey/react-remove-scroll-bar
-- react-router@7.18.1 — MIT — https://github.com/remix-run/react-router
-- react-router-dom@7.18.1 — MIT — https://github.com/remix-run/react-router
+- react-router@7.18.7 — MIT — https://github.com/remix-run/react-router
+- react-router-dom@7.18.7 — MIT — https://github.com/remix-run/react-router
 - react-style-singleton@2.2.3 — MIT — https://github.com/theKashey/react-style-singleton
 - readable-stream@2.3.8 — MIT — https://github.com/nodejs/readable-stream
 - readable-stream@3.6.2 — MIT — https://github.com/nodejs/readable-stream
@@ -42353,7 +42353,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[483] Applies to: npm:react-router@7.18.1, npm:react-router-dom@7.18.1
+[483] Applies to: npm:react-router@7.18.7, npm:react-router-dom@7.18.7
 ------------------------------------------------------------------------------
 MIT License
 
