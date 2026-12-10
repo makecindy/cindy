@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.ts';
+import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -252,8 +254,10 @@ export function createTurnExecutor(deps) {
       turn.assertMarkerCurrent();
       if (turns.get(id) !== turn || pendingExclusiveTurns.get(id) !== turn) throw new Error(`${turn.exclusiveKind} turn marker was replaced`);
     };
-    check();
-    await deps.markEnded(id, turn.endedAt, check);
+    if (turn.exclusiveKind !== 'Review') {
+      check();
+      await deps.markEnded(id, turn.endedAt, check);
+    }
     turn.exclusiveEndDurable = true;
   }
 
@@ -962,12 +966,14 @@ export function createTurnExecutor(deps) {
     wireNotes.reset(id);
   }
 
-  async function closeRuntime(id, onlyIfCurrent = false) {
+  async function closeRuntime(id, onlyIfCurrent = false, reason = 'requested') {
     const maker = deps.getMaker();
     const session = maker.getSession(id);
     const turn = turns.get(id);
+    const archiveClose = reason === 'orca-archive' ? maker.closeSession(id, reason) : undefined;
     releaseRuntimeBinding(id);
-    if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
+    if (archiveClose) await archiveClose;
+    else if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
   }
@@ -1015,6 +1021,16 @@ export function createTurnExecutor(deps) {
     isCurrent: () => deps.isCurrent?.() !== false && !deps.isStoppingRuntime?.(),
     isProfileHeld: deps.isProfileHeld,
     restoreManagedWorktree: deps.restoreManagedWorktree,
+    ensureAttachedWorktreeReady: async (id, dir) => {
+      if (deps.ensureAttachedWorktreeReady) {
+        return deps.ensureAttachedWorktreeReady(id, dir);
+      }
+      const row = await readExecutionSession(id).catch(() => null);
+      if (!row?.worktreePath || !getManagedWorktreeBasePath(path.resolve(row.worktreePath).replace(/\\/g, '/'))) {
+        return { status: 'ready' };
+      }
+      return { status: 'retry', worktreePath: row.worktreePath };
+    },
     log,
   });
   const statDirectory = workingDirectory.statDirectory;
@@ -1441,6 +1457,13 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
     closeRuntime: id => closeRuntime(id),
+    async archiveWorkerRuntime(id, origin, assertAuthority) {
+      const turn = turns.get(id);
+      deps.interactions?.cancelHostWaits?.(id);
+      await turn?.preparing?.catch(() => {});
+      assertAuthority();
+      await closeRuntime(id, false, origin);
+    },
     refreshRuntimeIfIdle,
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,
@@ -1514,7 +1537,7 @@ export function createTurnExecutor(deps) {
       const previous = turns.get(id);
       const generation = session.getTurnGeneration?.();
       if (previous?.running) {
-        if (previous.session === session && previous.generation === generation) return;
+        if (exclusiveKind !== 'Review' && previous.session === session && previous.generation === generation) return;
         throw new Error('Host turn is already running');
       }
       const turn = { session, generation, direct: true, running: true, terminal: false,
@@ -1543,7 +1566,7 @@ export function createTurnExecutor(deps) {
       turn.preparing = (async () => {
         listen(id, session);
         historyFor(id).noteTurnStarted(id);
-        await deps.markStarted?.(id, assertAdmission);
+        if (exclusiveKind !== 'Review') await deps.markStarted?.(id, assertAdmission);
         if (turns.get(id) !== turn) throw new Error('Host turn was replaced');
         if (assertMarkerCurrent) pendingExclusiveTurns.set(id, turn);
         deps.assertCurrent();

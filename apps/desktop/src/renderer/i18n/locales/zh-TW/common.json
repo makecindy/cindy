@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主對話插件",
+    "companionDelegationPayloadTitle": "委派任務插件",
+    "companionDelegationPayloadDescription": "允許選取的插件讀取並最佳化此夥伴委派的任務所傳送的模型請求。",
     "companionPayloadDescription": "使用本機支援的模型連線時，允許所選插件讀取並改寫此夥伴主對話的模型請求正文。",
     "save": "儲存",
     "promptUnsupported": "目前 Pi 執行位置不支援系統提示詞片段。",
@@ -1584,7 +1586,19 @@
     "description": "渲染這個介面時遇到了問題。你可以重新載入試試；如果反覆出現，請把錯誤詳情回報給開發團隊。",
     "reload": "重新載入",
     "backHome": "回到主介面",
-    "details": "錯誤詳情"
+    "details": "錯誤詳情",
+    "diagnostics": {
+      "autoSending": "正在自動傳送錯誤診斷…",
+      "autoSent": "已自動傳送錯誤診斷 #{{batchId}}",
+      "autoQueued": "錯誤診斷已記錄，連網後自動傳送",
+      "summarySending": "正在傳送錯誤摘要…",
+      "summarySent": "錯誤摘要已傳送，上傳編號 {{code}}",
+      "summaryConsentRequired": "需要先在設定中同意《隱私政策》才能傳送",
+      "summaryUnavailable": "目前無法傳送錯誤摘要，請稍後重試",
+      "summaryFailed": "錯誤摘要傳送失敗",
+      "sendSummaryHint": "可以把脫敏後的錯誤摘要發給我們，幫助盡快修復",
+      "sendSummary": "傳送錯誤摘要"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3144,10 +3158,11 @@
       "openLogsDir": "開啟",
       "openLogsDirTooltip": "在系統檔案管理器中開啟日誌目錄",
       "logUpload": {
-        "crashAutoLabel": "崩潰時自動上傳日誌",
-        "crashAutoDescription": "開啟後，Cindy 崩潰時會自動把崩潰前後的執行記錄送到我們的後臺，你不用再手動上傳。預設關閉，隨時可關；關閉後已經排隊等待上傳的崩潰記錄會被立即清除。",
-        "crashAutoEnabledToast": "已開啟崩潰時自動上傳日誌",
-        "crashAutoDisabledToast": "已關閉崩潰時自動上傳日誌",
+        "crashAutoLabel": "自動傳送崩潰與異常診斷",
+        "crashAutoDescription": "開啟後，Cindy 崩潰或出現異常時，會自動把崩潰前後的執行記錄和脫敏後的錯誤摘要（錯誤碼、錯誤類型、出錯的介面位置）傳送到我們的後臺，你不用再手動上傳。不包含對話、檔案內容、提示詞和路徑。正式版預設關閉，隨時可關；關閉或登出後，排隊中的診斷會被立即清除。",
+        "crashAutoPrereleaseDefault": "你正在使用測試版，因此預設開啟：Cindy 崩潰或出現異常時，會自動把崩潰前後的執行記錄和脫敏後的錯誤摘要傳送到我們的後臺，幫助我們盡快修復。不包含對話、檔案內容、提示詞和路徑。隨時可關；關閉或登出後，排隊中的診斷會被立即清除。",
+        "crashAutoEnabledToast": "已開啟自動傳送崩潰與異常診斷",
+        "crashAutoDisabledToast": "已關閉自動傳送崩潰與異常診斷，排隊中的診斷已清除",
         "saveFailed": "儲存日誌上傳設定失敗",
         "uploadLabel": "上傳日誌",
         "uploadButton": "上傳",
@@ -3194,7 +3209,31 @@
           "filterWarn": "警告 ({{count}})",
           "filterError": "錯誤 ({{count}})",
           "noMatches": "沒有符合條件的記錄。",
-          "showMore": "顯示更多（剩餘 {{count}} 筆）"
+          "showMore": "顯示更多（剩餘 {{count}} 筆）",
+          "tabLogs": "執行日誌",
+          "tabEvents": "結構化事件",
+          "tabsAria": "選擇預覽內容",
+          "eventsDescription": "自動診斷會傳送的脫敏結構化事件（主題 {{topic}}），包括待傳送和最近已傳送的事件。本機預覽不會傳送任何網路請求。",
+          "eventsContextNote": "每批上傳還會附帶應用程式版本、系統版本和裝置識別碼；登入後還會附帶帳號識別碼。",
+          "eventsEmpty": "目前沒有結構化診斷事件。",
+          "eventsDisabledNotice": "自動傳送崩潰與異常診斷已關閉，不會記錄新的結構化事件。",
+          "eventsLoadFailed": "載入結構化事件失敗",
+          "eventSent": "已傳送",
+          "eventPending": "待傳送",
+          "eventRepeat": "重複 {{count}} 次"
+        },
+        "status": {
+          "pending": "待傳送 {{count}} 筆",
+          "uploading": "傳送中…",
+          "awaitingNetwork": "等待網路恢復後重試",
+          "lastUploaded": "上次傳送 {{time}} #{{batchId}}",
+          "noUploads": "尚未傳送",
+          "snapshotButton": "傳送目前狀態快照",
+          "snapshotTooltip": "只傳送計數類狀態（待傳送數量、視窗數、執行時長、網路狀態、系統平台），不含任何內容",
+          "snapshotSent": "狀態快照已傳送 #{{batchId}}",
+          "snapshotQueued": "暫時無法連線，快照已排隊，連網後自動傳送",
+          "snapshotUnavailable": "暫時無法傳送狀態快照",
+          "aria": "自動診斷傳送狀態"
         }
       },
       "openLogsDirError": "開啟日誌目錄失敗",
@@ -10704,7 +10743,10 @@
       "modelPicker": {
         "useConfiguration": "使用此設定",
         "title": "為插件「{{name}}」選擇模型",
-        "unavailable": "這個模型設定暫時無法使用，請重新選擇後確認。"
+        "unavailable": "這個模型設定暫時無法使用，請重新選擇後確認。",
+        "otherOptions": "其他選項",
+        "loadingRemote": "正在讀取遠端與分享供應商…",
+        "remoteSearchResults": "遠端與分享供應商"
       },
       "workspace": {
         "dialogTitle": "選擇專案資料夾",
@@ -17853,7 +17895,7 @@
       "guideLocalDesc": "想接著你電腦上還沒上傳的改動繼續往下做時選它。",
       "guideProHint": "熟悉 Git 的開發者可在同步狀態列點「技術詳情」隨時查看提交計數與執行命令。",
       "worktreeOneOffDesc": "僅本次任務新建副本，不改此專案的預設開關",
-      "worktreeExistingDesc": "本次將直接進入已有 worktree，不新建副本",
+      "worktreeExistingDesc": "開啟後改為新建副本，不再進入原目錄",
       "oneOffBadge": "僅本次",
       "oneOffDefaultUnchanged": "預設開關未變",
       "setAsDefault": "設為預設",
@@ -17862,11 +17904,10 @@
       "compareExistingNote": "進入原目錄接著改，保留未提交改動",
       "compareIsolatedNote": "另建獨立副本，多任務互不干擾",
       "pillExisting": "已有 worktree",
-      "pillNew": "新建 worktree",
+      "pillNew": "worktree",
       "pillOneOff": "本次 worktree",
-      "exitExistingAria": "退出 worktree，回到主目錄",
-      "exitNewAria": "關閉新建 worktree，回到主目錄",
-      "exitOneOffAria": "取消本次 worktree，回到主目錄",
+      "existingActiveTitle": "目前進入已有 worktree",
+      "returnToMainAction": "回到主目錄",
       "tooltipExisting": "將直接進入已有 worktree（{{path}}）",
       "tooltipOneOff": "僅本次任務新建 worktree，不影響此專案預設開關",
       "dirtySourceTitle": "該分支在已有 worktree 裡有 {{count}} 個未提交改動",
@@ -17885,7 +17926,16 @@
       "enterAnyway": "仍直接進入",
       "enteredExistingToast": "已選定進入 {{branch}} 的已有 worktree",
       "enteredExistingDirtyToast": "已選定進入 {{branch}} 的已有 worktree（含 {{count}} 個未提交改動）",
-      "returnedToMainToast": "已回到主目錄（{{branch}}）"
+      "returnedToMainToast": "已回到主目錄（{{branch}}）",
+      "sparseScopeLabel": "檢出範圍",
+      "sparseScopeFastBadge": "輕量",
+      "sparseScopeFullLabel": "完整工作區",
+      "sparseScopeFullDesc": "檢出全部檔案與本機快取",
+      "sparsePathCount": "{{count}} 個目錄",
+      "sparseScopeLoadFailed": "暫時無法讀取這個倉庫的檢出範圍。可以重試，或改用完整工作區。",
+      "sparseScopeRetry": "重試",
+      "tooltipNewSparse": "將新建輕量 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "僅本次任務新建輕量 worktree（{{profile}}），不影響本專案預設開關"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理閒置 worktree 與分支",
@@ -19605,6 +19655,8 @@
       "retryIn": "{{seconds}} 秒後自動重試"
     },
     "subscriptionAccountError": {
+      "poolCooling": "此模型的訂閱帳號正在冷卻。請在冷卻結束後重試。",
+      "poolVerification": "請在執行任務的電腦上開啟模型供應商設定，完成訂閱帳號驗證後重試。",
       "unreachable": "暫時無法連上 Codex 帳號服務。",
       "rechecking": "暫時無法連上 Codex 帳號服務，將於 {{resetAt}} 自動重試。",
       "poolModelLimited": "目前模型的訂閱額度已達上限。可以先切換模型。",
@@ -23659,6 +23711,7 @@
       "turnFailed": "任務執行失敗（模型未返回錯誤詳情），請重試。",
       "sessionInterrupted": "任務意外中斷，本輪未確認完成，請先核對已有結果。",
       "sessionClosedMidTurn": "任務已關閉，本輪未確認完成，請先核對已有結果。",
+      "orcaWorkerArchivedMidTurn": "Orca Lead 在本輪結束前要求歸檔此 Worker，請核對已完成的工作。",
       "sendFailed": "傳送失敗：{{message}}",
       "steerNoActiveTurn": "當前沒有正在執行的任務，無法插話",
       "steerRequiresRestart": "插話功能需要重啟桌面端後生效；這條訊息未被清空",
@@ -23771,6 +23824,35 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "通用範本",
+      "developmentReview": "開發 + 審查",
+      "developmentTest": "開發 + 測試",
+      "delivery": "完整交付",
+      "members": "團隊成員",
+      "memberCount_one": "{{count}} 位成員",
+      "memberCount_other": "{{count}} 位成員",
+      "computerCount_one": "{{count}} 台電腦",
+      "computerCount_other": "{{count}} 台電腦",
+      "addMember": "新增成員",
+      "addToComputer": "新增成員到 {{name}}",
+      "removeMember": "移除 {{name}}",
+      "removeComputer": "移除電腦 {{name}}",
+      "anotherComputer": "使用另一台電腦",
+      "memberSettings": "成員設定",
+      "selectMember": "點選成員以編輯設定",
+      "selectMemberHint": "你可以在這裡修改任務、模型、權限、專案和執行裝置。點選畫布空白處可取消選取。",
+      "startsImmediately": "立即開始",
+      "companionUnavailable": "夥伴暫時無法使用",
+      "invalidMember": "請檢查標示的成員設定。",
+      "limitsUnavailable": "暫時無法讀取團隊人數上限。",
+      "hardLimit": "已達 {{count}} 人上限。",
+      "lead": "Lead · {{name}}",
+      "changeRole": "變更 {{name}} 的角色",
+      "start_one": "開啟協同 · {{count}} 位成員",
+      "start_other": "開啟協同 · {{count}} 位成員",
+      "close": "關閉團隊編排"
+    },
     "createWorker": {
       "title": "建立新 Worker",
       "submit": "建立 Worker",

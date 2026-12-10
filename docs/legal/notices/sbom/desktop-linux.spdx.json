@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-linux",
-  "documentNamespace": "https://cindy.app/spdx/desktop-linux/57b434ecb4f8234517a55cbb8b9420fc43ba578950666a8dc03cf6b06c0fe4ca",
+  "documentNamespace": "https://cindy.app/spdx/desktop-linux/6c32024fe356fc02282ad28aa82278b64a86289ce0948d1ebb3b26603041b818",
   "creationInfo": {
-    "created": "2026-12-09T23:52:25Z",
+    "created": "2026-12-10T07:22:32Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -5135,8 +5135,8 @@
     },
     {
       "name": "axios",
-      "SPDXID": "SPDXRef-Package-09a8b09981cdf097",
-      "versionInfo": "1.18.1",
+      "SPDXID": "SPDXRef-Package-6ba3606f2f45bfab",
+      "versionInfo": "1.22.0",
       "downloadLocation": "https://github.com/axios/axios",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -5146,7 +5146,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/axios@1.18.1"
+          "referenceLocator": "pkg:npm/axios@1.22.0"
         }
       ]
     },
@@ -8144,8 +8144,8 @@
     },
     {
       "name": "fast-uri",
-      "SPDXID": "SPDXRef-Package-300f8b013996e2d6",
-      "versionInfo": "3.1.4",
+      "SPDXID": "SPDXRef-Package-3b253c4b62579aad",
+      "versionInfo": "3.1.9",
       "downloadLocation": "https://github.com/fastify/fast-uri",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -8155,7 +8155,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/fast-uri@3.1.4"
+          "referenceLocator": "pkg:npm/fast-uri@3.1.9"
         }
       ]
     },
@@ -8263,8 +8263,8 @@
     },
     {
       "name": "follow-redirects",
-      "SPDXID": "SPDXRef-Package-a21a75f590fb7cb3",
-      "versionInfo": "1.16.0",
+      "SPDXID": "SPDXRef-Package-74bcf83c20e5bea3",
+      "versionInfo": "1.16.3",
       "downloadLocation": "https://github.com/follow-redirects/follow-redirects",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -8274,7 +8274,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/follow-redirects@1.16.0"
+          "referenceLocator": "pkg:npm/follow-redirects@1.16.3"
         }
       ]
     },
@@ -9657,8 +9657,8 @@
     },
     {
       "name": "ip-address",
-      "SPDXID": "SPDXRef-Package-8a933b58eec212aa",
-      "versionInfo": "10.2.0",
+      "SPDXID": "SPDXRef-Package-482cb185cd0f6cc6",
+      "versionInfo": "10.7.7",
       "downloadLocation": "https://github.com/beaugunderson/ip-address",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9668,7 +9668,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ip-address@10.2.0"
+          "referenceLocator": "pkg:npm/ip-address@10.7.7"
         }
       ]
     },
@@ -13465,8 +13465,8 @@
     },
     {
       "name": "proxy-addr",
-      "SPDXID": "SPDXRef-Package-6292b3e29abb84e5",
-      "versionInfo": "2.0.7",
+      "SPDXID": "SPDXRef-Package-09eb22ac5d05a91d",
+      "versionInfo": "2.0.8",
       "downloadLocation": "https://github.com/jshttp/proxy-addr",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -13476,24 +13476,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/proxy-addr@2.0.7"
-        }
-      ]
-    },
-    {
-      "name": "proxy-from-env",
-      "SPDXID": "SPDXRef-Package-ca6ed9f8f96b1f7c",
-      "versionInfo": "2.1.0",
-      "downloadLocation": "https://github.com/Rob--W/proxy-from-env",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/proxy-from-env@2.1.0"
+          "referenceLocator": "pkg:npm/proxy-addr@2.0.8"
         }
       ]
     },
@@ -17969,7 +17952,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-09a8b09981cdf097"
+      "relatedSpdxElement": "SPDXRef-Package-6ba3606f2f45bfab"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18854,7 +18837,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-300f8b013996e2d6"
+      "relatedSpdxElement": "SPDXRef-Package-3b253c4b62579aad"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18889,7 +18872,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-a21a75f590fb7cb3"
+      "relatedSpdxElement": "SPDXRef-Package-74bcf83c20e5bea3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19299,7 +19282,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8a933b58eec212aa"
+      "relatedSpdxElement": "SPDXRef-Package-482cb185cd0f6cc6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20419,12 +20402,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-6292b3e29abb84e5"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ca6ed9f8f96b1f7c"
+      "relatedSpdxElement": "SPDXRef-Package-09eb22ac5d05a91d"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

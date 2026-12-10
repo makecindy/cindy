@@ -445,4 +445,127 @@ describe('useDeviceLinkSettings deletion', () => {
       ownerTesting.reset();
     }
   });
+
+  it('stops 30s polling and presence refreshes after stopped or PERMISSION_DENIED and recovers on online without stale poisoning', async () => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-a', 1);
+    try {
+      let presenceCb: (() => void) | undefined;
+      let statusCb: ((p: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+      const staleDenied = deferred<{ devices: DeviceLinkDeviceView[] }>();
+      let rejectStaleDenied!: (err: Error) => void;
+      const staleDeniedPromise = new Promise<{ devices: DeviceLinkDeviceView[] }>((_resolve, reject) => {
+        rejectStaleDenied = reject;
+      });
+      void staleDenied;
+      const peer: DeviceLinkDeviceView = {
+        deviceId: 'mac-peer',
+        name: 'Mac Peer',
+        platform: 'darwin',
+        appVersion: '0.1.171',
+        lastSeenAt: null,
+        online: true,
+        busy: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        isSelf: false,
+      };
+      const getState = vi.fn().mockResolvedValue({
+        remoteControlEnabled: true,
+        keepAwake: false,
+        linkStatus: 'online' as const,
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+      });
+      const listDevices = vi
+        .fn()
+        .mockResolvedValueOnce({ devices: [peer] })
+        .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+        .mockReturnValueOnce(staleDeniedPromise)
+        .mockResolvedValue({ devices: [peer] });
+      const api = {
+        getState,
+        listDevices,
+        onOwnershipChanged: () => () => {},
+        onControlEnabledChanged: () => () => {},
+        onControlledState: () => () => {},
+        onPresenceChanged: (cb: () => void) => {
+          presenceCb = cb;
+          return () => { presenceCb = undefined; };
+        },
+        onStatusChanged: (cb: (p: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+          statusCb = cb;
+          return () => { statusCb = undefined; };
+        },
+        onConnectionIssue: () => () => {},
+        onControlTargetChanged: () => () => {},
+      };
+      (window as unknown as { electronAPI: { deviceLink: typeof api } }).electronAPI = { deviceLink: api };
+
+      const { result, unmount } = renderHook(() => useDeviceLinkSettings(true));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(1);
+      expect(result.current.devices).toHaveLength(1);
+
+      act(() => statusCb?.({ status: 'stopped' }));
+      expect(result.current.devices).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+        presenceCb?.();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(1);
+
+      act(() => statusCb?.({ status: 'online' }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(2);
+      expect(result.current.devices).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+        presenceCb?.();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(2);
+
+      act(() => statusCb?.({ status: 'online' }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(3);
+
+      act(() => statusCb?.({ status: 'online' }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(4);
+      expect(result.current.devices).toHaveLength(1);
+
+      await act(async () => {
+        rejectStaleDenied(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(listDevices).toHaveBeenCalledTimes(5);
+      expect(result.current.devices).toHaveLength(1);
+      unmount();
+    } finally {
+      ownerTesting.reset();
+      vi.useRealTimers();
+    }
+  });
 });

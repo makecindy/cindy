@@ -16,12 +16,16 @@ const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
 const getManagedWorktreeReadinessForSession = vi.hoisted(() =>
   vi.fn<() => Promise<'ready' | 'gone' | 'retry'>>(async () => 'ready'),
 );
+const ensureAttachedWorktreeReadyForSession = vi.hoisted(() =>
+  vi.fn<() => Promise<{ status: 'ready' } | { status: 'retry'; worktreePath?: string }>>(async () => ({ status: 'ready' })),
+);
 vi.mock('../../localDb/ipc/sessions', () => ({
   restoreArchivedSessionForSend,
   getSessionRowSnapshotStrict,
 }));
 vi.mock('../../worktree/restore', () => ({
   getManagedWorktreeReadinessForSession,
+  ensureAttachedWorktreeReadyForSession,
 }));
 const readTaskMoveStateSafely = vi.hoisted(() => vi.fn<(id: string) => unknown>(() => null));
 vi.mock('../../task-migration/moveFence', async (importOriginal) => ({
@@ -48,7 +52,16 @@ vi.mock('../pre-run-hook', async (importOriginal) => ({
 }));
 
 vi.mock('../../localDb/schema', () => ({
-  sessions: { id: 'id' },
+  sessions: {
+    id: 'id',
+    status: 'status',
+    workingDir: 'workingDir',
+    worktreePath: 'worktreePath',
+    remoteHostId: 'remoteHostId',
+    source: 'source',
+    orcaRole: 'orcaRole',
+    orcaRemoteLead: 'orcaRemoteLead',
+  },
 }));
 
 
@@ -124,6 +137,8 @@ describe('ScriptScheduleRunner', () => {
     getSessionRowSnapshotStrict.mockReset();
     getManagedWorktreeReadinessForSession.mockReset();
     getManagedWorktreeReadinessForSession.mockResolvedValue('ready');
+    ensureAttachedWorktreeReadyForSession.mockReset();
+    ensureAttachedWorktreeReadyForSession.mockResolvedValue({ status: 'ready' });
     killProcessTreeMock.mockClear();
   });
 
@@ -1273,6 +1288,77 @@ describe('ScriptScheduleRunner', () => {
         );
       } else {
         await expect(call).rejects.toThrow(/worktree could not be restored/i);
+        expect(executePreRunHookMock).not.toHaveBeenCalled();
+      }
+      expect(spawnMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { status: 'ready' as const, expectsRun: true },
+      { status: 'retry' as const, expectsRun: false },
+    ])('restores an attached managed worktree before script pre-run hook (status=$status)', async ({ status, expectsRun }) => {
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-script-attached-'));
+      tempRoots.push(tempRoot);
+      const repoDir = path.join(tempRoot, 'repo');
+      await fs.mkdir(repoDir, { recursive: true });
+      const attachedWorktree = path.join(repoDir, '.cindy-worktrees', 'attached-task');
+      const fullOwnerRow: Record<string, unknown> = {
+        status: 'active',
+        workingDir: repoDir,
+        worktreePath: attachedWorktree,
+        remoteHostId: null,
+        source: null,
+        orcaRole: null,
+        orcaRemoteLead: null,
+      };
+      const db = {
+        select: (fields: Record<string, string>) => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => [
+                Object.fromEntries(Object.entries(fields).map(([key, col]) => [key, fullOwnerRow[col]])),
+              ],
+            }),
+          }),
+        }),
+      };
+      getSessionRowSnapshotStrict.mockResolvedValue(fullOwnerRow);
+      ensureAttachedWorktreeReadyForSession.mockResolvedValue(
+        status === 'ready' ? { status: 'ready' } : { status: 'retry', worktreePath: attachedWorktree },
+      );
+      executePreRunHookMock.mockResolvedValue({
+        decision: 'skip',
+        exitCode: 2,
+        durationMs: 1,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+      });
+
+      const runner = new ScriptScheduleRunner({
+        broker: { call: vi.fn() },
+        logger: {},
+        getDb: () => db as never,
+        scheduler: { pause: vi.fn() } as never,
+      });
+
+      const call = runner.fire(
+        {
+          ...schedule(),
+          targetSessionId: `script-attached-${status}`,
+          workingDir: repoDir,
+          preRunHook: { command: 'node check.mjs' },
+        },
+        { runId: `run-attached-${status}`, firedAt: 1, signal: new AbortController().signal },
+      );
+
+      if (expectsRun) {
+        await expect(call).resolves.toMatchObject({ skipped: true });
+        expect(ensureAttachedWorktreeReadyForSession).toHaveBeenCalledWith(`script-attached-${status}`, repoDir);
+        expect(executePreRunHookMock).toHaveBeenCalledWith(expect.objectContaining({ cwd: repoDir }));
+      } else {
+        await expect(call).rejects.toThrow(/worktree could not be restored/i);
+        expect(ensureAttachedWorktreeReadyForSession).toHaveBeenCalledWith(`script-attached-${status}`, repoDir);
         expect(executePreRunHookMock).not.toHaveBeenCalled();
       }
       expect(spawnMock).not.toHaveBeenCalled();

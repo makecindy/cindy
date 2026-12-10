@@ -511,7 +511,7 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   const view = (active: boolean) => <MemoryRouter initialEntries={['/plugins']}><GhostPluginPage active={active} /></MemoryRouter>;
   const warm = render(view(true));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.some(([input]) => input.counts)).toBe(true);
   expect(query.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.scope)).toEqual(['public']);
   const memory = pluginCatalogMemory(pluginCatalogOwnerKey('local', auth.dataOwnerId, auth.dataOwnerGeneration, 'en'), 'local');
@@ -520,15 +520,15 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   query.mockClear();
   clock.mockReturnValue(131_000);
   const mounted = render(view(false));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query).not.toHaveBeenCalled();
   memory.catalogRevision += 1;
   mounted.rerender(view(false));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query).not.toHaveBeenCalled();
   expect(memory.browser.current.pages).toBe(pages);
   mounted.rerender(view(true));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.filter(([input]) => !input.counts)).toHaveLength(1);
   expect(query.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
   const reads = query.mock.calls.length;

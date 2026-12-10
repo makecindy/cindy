@@ -971,6 +971,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     ...(initialPeerPathPreferences ? { initialPeerPathPreferences } : {}),
     observeUdpTraffic: read => currentLinkTraffic().track('agent-net', read), native: agentNetNative(),
     ...(members ? { peerRule: members.rule() } : {}),
+    verifyUpgradeRefusal: !relay,
     scoped: true, onDelegationRequests: requests => approver.update(requests),
     ...(identityConflict ? { onRelayReplaced() {
       if (attempt !== socketAttempt || scope !== activeOwnerScopeKey()
@@ -999,7 +1000,9 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   }); } catch (error) {
     approver.close();
     assertOwner();
-    if (!relay && isAgentNetIdentityRefusal(error) && !isAgentNetIdentityUnreadable(error)) await checkRemoval();
+    if (attempt !== socketAttempt) throw new Error('AGENT_NET_CONNECTION_SUPERSEDED');
+    if (!relay && (error as { code?: unknown } | null)?.code !== 'DEVICE_REVOKED'
+      && isAgentNetIdentityRefusal(error) && !isAgentNetIdentityUnreadable(error)) await checkRemoval();
     throw error;
   }
   socket.once('close', () => approver.close());
