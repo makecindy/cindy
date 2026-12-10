@@ -21,6 +21,7 @@ import {
   type BotWorkspaceTasksSummary,
   type SidebarPartnerDescriptor,
 } from './useBotWorkspaceData';
+import type { Session } from '@/lib/ccAgent.types';
 import { openBotGlanceTab, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import {
   Check,
@@ -620,18 +621,53 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     return keys;
   }, [nestedTasksByGroup]);
   const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners, groupOwnedSessionKeys);
-  const visibleNestedTaskKeys = JSON.stringify([...new Set([
-    ...[...nestedTasksByPartner.values()].flatMap((summary) =>
-      [...summary.allTasks, ...summary.sidebarTasks]
-        .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
-        .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
-    ),
-    ...[...nestedTasksByGroup.values()].flatMap((summary) =>
-      summary.sidebarTasks
-        .filter(({ session }) => !session.pinnedAt)
-        .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
-    ),
-  ])].sort());
+  // The task list hides sessions the teammate roster already renders nested. Deduplicate only what
+  // the roster actually draws: a collapsed section, a collapsed partner row, or a row left behind
+  // the overflow keeps those tasks off screen, so the task list has to keep them.
+  const renderedNestedTaskKeys = useMemo(() => {
+    const keys: string[] = [];
+    const pushKey = (session: Session) => {
+      if (session.status === 'archived' || session.status === 'deleted' || session.pinnedAt) return;
+      keys.push(`${session.deviceLinkDeviceId ?? ''}:${session.id}`);
+    };
+    const collectPartnerRow = (rowKey: string) => {
+      const summary = nestedTasksByPartner.get(rowKey);
+      if (!summary) return;
+      for (const { session } of [...summary.allTasks, ...summary.sidebarTasks]) pushKey(session);
+    };
+    const collectGroupRow = (groupId: string) => {
+      const summary = nestedTasksByGroup.get(groupId);
+      if (!summary) return;
+      for (const { session } of summary.sidebarTasks) pushKey(session);
+    };
+    if (showIconStrip) {
+      if (!(collapsed ? collapsedTasksExpanded : iconTasksExpanded)) return keys;
+      const rowKeys = new Set<string>();
+      for (const entry of iconChats) {
+        if (entry.kind === 'group') rowKeys.add(`group:${entry.group.id}`);
+        else if (entry.kind === 'cindy') rowKeys.add('cindy-devices');
+        else rowKeys.add('deviceId' in entry.bot ? remoteBotKey(entry.bot) : `local:${entry.bot.id}`);
+      }
+      for (const rowKey of rowKeys) collectPartnerRow(rowKey);
+      return keys;
+    }
+    if (collapsed) return keys;
+    for (const entry of displayedChats) {
+      if (entry.kind === 'group') {
+        const groupKey = `group:${entry.group.id}`;
+        if (!(nestedExpandOverrides[groupKey] ?? true)) continue;
+        collectGroupRow(entry.group.id);
+        continue;
+      }
+      const rowKey = entry.kind === 'cindy' ? 'cindy-devices'
+        : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : `local:${entry.bot.id}`;
+      if (!(nestedExpandOverrides[rowKey] ?? true)) continue;
+      collectPartnerRow(rowKey);
+    }
+    return keys;
+  }, [collapsed, collapsedTasksExpanded, displayedChats, iconChats, iconTasksExpanded,
+    nestedExpandOverrides, nestedTasksByGroup, nestedTasksByPartner, showIconStrip]);
+  const visibleNestedTaskKeys = JSON.stringify([...new Set(renderedNestedTaskKeys)].sort());
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
   }, [onNestedTaskKeys, visibleNestedTaskKeys]);
