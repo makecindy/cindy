@@ -3190,7 +3190,6 @@ describe('networkSlot · MCP Apps 手册头', () => {
   });
 });
 
-// Unit: a download-only declaration is not fetch, socket or credential authority.
 it('routes deferred download hosts to installation review instead of normal networking', async () => {
   const ghost = { ...fakeGhost({ network: null }), deferredDownloadHosts: ['downloads.factory.ai'] };
   const onDeferredNetworkAccess = vi.fn();

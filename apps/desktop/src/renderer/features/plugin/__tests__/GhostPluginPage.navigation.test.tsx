@@ -296,8 +296,6 @@ function page(entry: string, withRetirementNavigation = false) {
   );
 }
 
-// Unit regression: a remote selection used to win over the local settings
-// target. Use the real persisted catalog scope and the installed detail.
 it('switches a remembered remote catalog to the exact local plugin settings', async () => {
   catalog.useRealScope = true;
   auth.isAuthenticated = true;
@@ -322,7 +320,6 @@ it('switches a remembered remote catalog to the exact local plugin settings', as
       <output aria-label="plugin link query">{search}</output>
     </>;
   }
-  // Start outside the plugin page, like a click from the model picker.
   function WithPage() {
     const { pathname } = useLocation();
     return pathname === '/plugins' ? <GhostPluginPage /> : null;

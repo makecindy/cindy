@@ -17019,8 +17019,6 @@ describe('Bot subscription startup admission', () => {
     expect(h.networkRecovery).not.toHaveBeenCalled();
   });
 
-  // Unit regression: at real send-transaction startup, only the input whose route
-  // was removed loses retry. A different queued route can send the retained text.
   it('blocks retry only for the input whose BYOK plugin binding was removed', async () => {
     const bindingRemoved = new AgentStartupStoppedError(new AcpConnectionClosedError({
       reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked', byokBindingRemoved: true,

@@ -119,8 +119,6 @@ export function referencesByokBinding(providers: readonly ByokProvider[], record
   });
 }
 
-// Neither display nor cleanup can conclude binding absence when a malformed
-// directory row carries no identity. This must not broaden relay authorization.
 export function hasUnidentifiedByokPluginBinding(providers: readonly ByokProvider[]): boolean {
   return providers.some(p => p.invalidPluginEngine && !p.invalidPluginEngine.ghostId && !p.invalidPluginEngine.pluginId);
 }

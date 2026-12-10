@@ -183,8 +183,6 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
       const accounts = publishedHarnessAccounts(ghost, status);
-      // An ordinary harness approval still covers its own models and accounts, even
-      // when a bridge-shaped manifest has no enterprise BYOK grant.
       if (bridge && !publishesNativeRoute(ghost, status) && !ghost.approvedByokModelRelay?.includes(harness.id)
         && !Object.values(boundByokModels ?? {}).some(models => models.length > 0)) continue;
       const text = ghostHarnessText(harness, locale);

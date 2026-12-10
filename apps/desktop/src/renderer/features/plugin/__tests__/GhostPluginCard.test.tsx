@@ -145,7 +145,6 @@ const marketPlugin: PluginMarketItem = {
 describe('GhostPluginCard', () => {
   afterEach(() => __resetGhostUnreadForTest());
 
-  // Unit regression: the installed card receives only the projected manifest facts.
   it('distinguishes managed engine-only plugins from team plugins with model tools', () => {
     const manifest = {
       schemaVersion: 3 as const, id: 'fixture-engine', name: 'BYOK engine', version: '1.0.2', entry: 'main.js',

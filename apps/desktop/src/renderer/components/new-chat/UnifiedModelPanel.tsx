@@ -355,7 +355,6 @@ function BoundByokPluginSettingsButton({ instanceId }: { instanceId: string }) {
 function BoundByokPluginUnavailable({ engine }: { engine: PluginEngineChoice }) {
   const { t } = useTranslation();
   const ghost = useInstalledGhostByInstance(engine.ghostId);
-  // Match the protocol's display limit and render the plugin report as text only.
   const message = engine.availability.message?.trim().slice(0, 200);
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 text-12 text-[var(--text-secondary)]">
@@ -2111,16 +2110,21 @@ function UnifiedModelPanelContent({
   const boundPluginOnlyRows = !deviceId && pluginEngines ? providers.flatMap(provider => {
     if (!provider.byokPluginEngine || provider.suspended || provider.hidden ||
       (listRail.kind !== 'all' && (listRail.kind !== 'provider' || listRail.providerId !== provider.id))) return [];
-    return (provider.byokPluginModels ?? []).filter(model =>
-      isModelSelectableForNewRoute(model) &&
-      !entries.some(entry => entry.providerId === provider.id && entryModelIds(entry).includes(model.id)) &&
-      (!query.trim() || [model.name, model.id, provider.name, provider.byokPluginEngine!.name]
-        .some(value => value.toLowerCase().includes(query.trim().toLowerCase())))
-    ).map(model => ({ provider, model }));
+    return (provider.byokPluginModels ?? []).filter(model => {
+      const builtInRows = provider.agents.flatMap(agent =>
+        (provider.models[agent] ?? []).filter(candidate => candidate.id === model.id)
+          .map(candidate => ({ agent, candidate })),
+      );
+      const visible = builtInRows.length > 0
+        ? builtInRows.some(({ agent, candidate }) => isVisible(provider.id, candidate, agent))
+        : model.defaultEnabled !== false;
+      return visible && isModelSelectableForNewRoute(model) &&
+        !entries.some(entry => entry.providerId === provider.id && entryModelIds(entry).includes(model.id)) &&
+        (!query.trim() || [model.name, model.id, provider.name, provider.byokPluginEngine!.name]
+          .some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
+    }).map(model => ({ provider, model }));
   }) : [];
   const boundPluginUnavailable = (provider: ProviderView, modelId: string) => {
-    // The selectable route filter deliberately excludes these entries. Read only
-    // the registered instance for this exact binding to explain why it is unavailable.
     const unavailable = provider.byokPluginInstallState === 'installed' && provider.source === 'organization'
       && !provider.byokPluginBindingInvalid && pluginEngines?.engines.find(engine =>
       !engine.deviceId && !engine.accountProviderOf && !engine.key.includes('~') &&

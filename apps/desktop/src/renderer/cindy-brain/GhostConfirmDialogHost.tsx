@@ -13,8 +13,6 @@ function DownloadConfirmContent({ download, t, locale }: {
   const prefix = 'settings.ghosts.downloadConsent.';
   const filename = download.filename ?? t(prefix + 'unknown');
   const chars = Array.from(filename);
-  // Keep the end (including customary compound extensions) visible while CSS
-  // shortens the leading portion to the space actually available.
   const hasTail = chars.length > 16;
   const head = hasTail ? chars.slice(0, -12).join('') : filename;
   const tail = hasTail ? chars.slice(-12).join('') : '';

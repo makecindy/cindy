@@ -1520,8 +1520,6 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
     const managedBy = record?.byokManaged && record.installed && record.sha256 === ghost.installedPackageSha256
       ? directory.providers.filter(p => p.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
         && p.pluginEngine.ghostId === record.ghostId).map(p => p.name) : undefined;
-    // A pending identity check, an invalid binding or an unconfirmed catalog
-    // cannot establish that the organization has not bound this installation.
     const byokBindingRequired = ghost.approval.state === 'approved' && !ghost.approvedByokModelRelay?.length
       && isByokAcpBridgeManifest(runtimeManifest)
       && record?.source === 'market' && record.scope === 'organization' && record.installed && !record.byokManaged

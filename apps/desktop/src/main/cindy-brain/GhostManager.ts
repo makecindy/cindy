@@ -293,7 +293,6 @@ export interface ApprovedGhostInstallEvidence {
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
   packageSha256: string | null;
   approvedManifest: GhostManifest;
-  /** Package identity only; never an authorization source. */
   declaredDownloadHosts?: readonly string[];
   legacyMigrated: boolean;
 }

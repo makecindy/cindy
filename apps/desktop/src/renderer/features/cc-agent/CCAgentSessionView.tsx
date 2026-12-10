@@ -6127,7 +6127,6 @@ function CCAgentSessionContent({
       void makerChatStore.mutateUnsentInput(sessionId, { action, clientId: retained.item.clientId, generation: retained.generation })
         .catch(() => toast.error(t('newChat.remoteOutbox.other')));
     };
-    // The host confirmed removal for this row's old route, not for a staged model choice.
     const currentRetryRoute = pluginEngineSwitchIntent ?? agentSwitchIntent ?? session;
     const hideRetryDelivery = retained?.retryBlockedByByokBinding === true
       && (!currentRetryRoute || (currentRetryRoute.model === retained.item.createOpts.model

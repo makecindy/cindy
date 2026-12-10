@@ -268,7 +268,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
         const ended = (async () => { for await (const event of handle.events()) received.push(event); })();
         await handle.send({ type: 'user', content: [{ type: 'text', text: 'test' }] });
         await prompting;
-        // The member-visible catalog can omit the task's model while retaining the supplier.
         const otherModel = { ...selectedModel, id: 'byok-fixture/other' };
         const otherBoundModel = { ...otherModel, pluginEngine: { wireProtocol: 'anthropic-messages' as const } };
         if (scenario === 'unbound') await sync(initial);

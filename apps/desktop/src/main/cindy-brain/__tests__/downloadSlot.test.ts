@@ -576,8 +576,6 @@ async function downloadConfirmationFixture(options: {
     } };
 }
 
-// Unit: a real page bridge and download slot must not reserve disk or reach
-// transport on confirmation alone. Only the returned closure starts the file.
 it.each([true, false])('confirms before transfer without exposing a grant (deferred=%s)', async deferred => {
   const f = await downloadConfirmationFixture({ deferred });
   try {
@@ -603,8 +601,6 @@ it.each([true, false])('confirms before transfer without exposing a grant (defer
   } finally { await f.cleanup(); }
 });
 
-// Unit: permission is per action, and legacy start remains unchanged even
-// without the method. The explicit confirmation is not reachable by raw send.
 it.each(['deferred-declined', 'deferred-confirmed', 'manual', 'old-host'] as const)(
   'preserves direct start policy (%s)', async mode => {
     const deferred = mode.startsWith('deferred');
@@ -633,7 +629,6 @@ it.each(['deferred-declined', 'deferred-confirmed', 'manual', 'old-host'] as con
   },
 );
 
-// Unit: explicit decline must not create a usable start method or begin work.
 it('returns cancellation for a declined explicit confirmation', async () => {
   const f = await downloadConfirmationFixture({ deferred: true, outcome: 'declined' });
   try {
@@ -644,8 +639,6 @@ it('returns cancellation for a declined explicit confirmation', async () => {
   } finally { await f.cleanup(); }
 });
 
-// Unit: even the internal request must match the full immutable artifact and
-// be consumed before another call can share the active or cached transfer.
 it('rejects forged artifact fields and replay at the host boundary', async () => {
   const f = await downloadConfirmationFixture({ deferred: true, outcome: 'confirmed' });
   try {
@@ -665,8 +658,6 @@ it('rejects forged artifact fields and replay at the host boundary', async () =>
   } finally { await f.cleanup(); }
 });
 
-// Unit: a real grant never survives past its owner, installed version,
-// approval, or host-confirmation deadline. No invalid grant reaches download.
 it.each(['expired', 'disabled', 'disabled-then-enabled', 'replaced-page', 'updated', 'changed-approval', 'changed-owner', 'cancelled'] as const)(
   'rejects stale confirmation (%s)', async reason => {
     const f = await downloadConfirmationFixture({ deferred: true, outcome: 'confirmed' });
@@ -695,8 +686,6 @@ it.each(['expired', 'disabled', 'disabled-then-enabled', 'replaced-page', 'updat
   },
 );
 
-// Unit: a real host dialog expires for both entry points without transferring
-// anything; the existing boolean caller still sees a declined result.
 it.each(['confirm', 'start'] as const)('separates confirmation timeout from cancellation (%s)', async kind => {
   vi.useFakeTimers();
   const dismiss = vi.fn();

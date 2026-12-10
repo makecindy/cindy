@@ -216,8 +216,6 @@ it('shows enterprise management instead of team sharing in the installed detail 
   expect(screen.getByText('Managed by BYOK provider Acme AI')).toBeTruthy();
 });
 
-// Unit: the installed detail uses the host's binding display hint, not a
-// missing route or a generic unavailable state.
 it('explains the current account’s missing BYOK access without claiming the administrator has not bound the plugin', () => {
   const heading = 'This account has no available BYOK binding. Ask your enterprise administrator to check the provider binding and your model access.';
   const element = (patch: Partial<GhostPluginDetail>) => <GhostPluginDetailView ghost={null}

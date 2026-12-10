@@ -3,8 +3,6 @@ import { validateGhostManifest, validateInstalledGhostManifest, validateStoredGh
 import { byokAcpBridgeHasExtraPermissions } from '../ghostInstallConsent';
 import { validByokDownloadHosts } from '../byokBridgeDownloadHosts';
 
-// Unit: mirror the server's ICANN/public-suffix matrix at the binding permission
-// gate. Invalid declarations must not reach silent install.
 it('admits only 1–8 distinct concrete ICANN download hosts on BYOK bridges', () => {
   const denied = [
     [], Array.from({ length: 9 }, (_, i) => `sub${i}.example.com`),
@@ -31,8 +29,6 @@ it('admits only 1–8 distinct concrete ICANN download hosts on BYOK bridges', (
   }
 });
 
-// Unit: neither fresh author packages nor market archives may normalize a
-// non-ASCII hostname into an allowed name, but a prior receipt stays readable.
 it('checks raw bridge hosts before folding case without changing legacy or ordinary manifests', () => {
   const raw = {
     schemaVersion: 3, id: 'droid', name: 'Droid', version: '0.1.13', minCindyVersion: '0.1.170', entry: 'main.js',

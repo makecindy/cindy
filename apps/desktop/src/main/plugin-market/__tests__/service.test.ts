@@ -1193,8 +1193,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  // Unit regression: the same approved default install is invisible with only BYOK
-  // routing, then exposes its own model or account after a runtime publication.
   it.each(['new install', 'old receipt', 'default install', 'bound downloads'] as const)('projects only authorized routes for a bridge manifest (%s)', async scenario => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-market-bridge-'));
     roots.push(root);
@@ -1283,8 +1281,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
           { ...managed.manifest, network: { hosts: ['downloads.factory.ai', 'factory.ai'] } }, item.currentRelease.sha256);
         expect(approvedBeforeBinding.deferredDownloadHosts).toEqual(['factory.ai']);
 
-        // Mark the same review state the network slot reports for a deferred host.
-        // Declining the existing install review must leave the receipt unchanged.
         setByokPluginInstallState([supplier], 'confirmation-required');
         const decline = vi.fn(async () => false);
         await h.service.retryByokBinding(item.id, decline);
@@ -1353,7 +1349,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
       authoritative = true;
       if (scenario === 'new install') {
-        // No identity hints: this malformed row cannot prove the member's bridge is unbound.
         const caps = [BYOK_PLUGIN_ENGINES_CAPABILITY];
         const invalid = parseByokProvidersResponse({ schemaVersion: 3, organizationId: 'org-1', revision: 'invalid',
           capabilities: caps, providers: [{ ...supplier, pluginEngine: { market: 'other' },

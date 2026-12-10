@@ -377,7 +377,7 @@ export function GhostPluginDetailView({
               <span>{t('newChat.pluginEngines.byokManagedInstallation')}</span> · <span>{t('newChat.pluginEngines.byokManaged', { name: byokProviderNames })}</span>
             </p>
           ) : !remote && !detail.byokManagedBy && detail.byokBindingRequired ? (
-            <p className="mt-3 text-13 leading-5 text-[var(--text-secondary)]">
+            <p className="mt-3 text-13 leading-[1.54] text-[var(--text-secondary)]">
               {t('newChat.pluginEngines.byokBindingRequired')}
             </p>
           ) : !detail.byokManagedBy && marketItem && marketItem.sourceType !== 'server' ? (

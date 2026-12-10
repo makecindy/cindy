@@ -57,8 +57,6 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   type DownloadConfirmation = { ok: false; message: string; cancelled?: true }
     | { ok: true; start: () => Promise<unknown> };
   const confirmDownload = async (req: Record<string, unknown>): Promise<DownloadConfirmation> => {
-    // Snapshot inputs before crossing the bridge. Only this isolated closure
-    // receives the private grant; it is never part of the public start API.
     try {
       const { id, url, sha256, bytes, body, confirmText } = req;
       const artifact = { id, url, sha256, bytes };

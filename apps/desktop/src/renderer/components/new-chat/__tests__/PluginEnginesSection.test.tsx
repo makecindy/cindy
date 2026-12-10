@@ -81,13 +81,13 @@ vi.mock('@/hooks/useModelPricing', () => ({
   useGatewayModelPricing: () => null,
   useReferenceModelPricing: () => null,
 }));
-const catalog = vi.hoisted(() => [{
+const catalog = vi.hoisted((): ProviderView[] => [{
   id: 'anthropic',
   name: 'Anthropic',
   source: 'builtin',
   agents: ['claude-code'],
   auth: { method: 'oauth' },
-  routing: { 'claude-code': {} },
+  routing: { 'claude-code': { upstream: 'https://api.example.test', authStrategy: 'api-key-header' } },
   connected: true,
   models: {
     'claude-code': [{ id: 'claude-opus-5', name: 'Opus 5', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }],
@@ -101,8 +101,10 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   prefetchDeviceProviders: vi.fn(async () => {}),
   useDeviceProviders: () => ({ providers: [], loading: false, error: null, unsupported: false }),
 }));
+const visibility = vi.hoisted(() => ({ hiddenModels: new Set<string>() }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
-  isModelEnabled: () => true,
+  isModelEnabled: (_agent: AgentKind, _providerId: string, model: Pick<CatalogModel, 'id' | 'defaultEnabled'>) =>
+    !visibility.hiddenModels.has(model.id) && model.defaultEnabled !== false,
   useModelVisibilityVersion: () => 0,
 }));
 vi.mock('@/state/deviceLinkModelMirror', () => ({ useDeviceLinkModelMirrorVersion: () => 0 }));
@@ -1063,9 +1065,35 @@ describe('BYOK host-routed plugin engine trigger', () => {
     }));
   });
 
-  // Unit regression: use the installed manifest + runtime publication through
-  // the shared registry and IPC projection; the picker must not lose or leak
-  // a bound engine's reason/settings when the engine itself is not selectable.
+  it('does not restore hidden BYOK models as plugin-only rows', () => {
+    const memberHidden = row('member-hidden-sonnet', 'Member-hidden Sonnet');
+    const defaultHidden = { ...row('default-hidden-sonnet', 'Default-hidden Sonnet'), defaultEnabled: false };
+    const visible = row(sonnetId, 'Visible bound Sonnet');
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [memberHidden, defaultHidden] },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [memberHidden, defaultHidden, {
+        ...row('plugin-only-default-hidden', 'Default-hidden plugin-only Sonnet'), defaultEnabled: false,
+      }, visible].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    };
+    const view = { ...droid, boundByokModels: { [byok.id]: provider.byokPluginModels!.map(model => model.id) } };
+    catalog.push(provider);
+    visibility.hiddenModels.add(memberHidden.id);
+    try {
+      renderDraftPicker({ engines: [view], active: null, onSelect: vi.fn() });
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      expect(list.getByText('Visible bound Sonnet')).toBeTruthy();
+      expect(list.queryByText('Member-hidden Sonnet')).toBeNull();
+      expect(list.queryByText('Default-hidden Sonnet')).toBeNull();
+      expect(list.queryByText('Default-hidden plugin-only Sonnet')).toBeNull();
+    } finally {
+      visibility.hiddenModels.delete(memberHidden.id);
+      catalog.splice(catalog.indexOf(provider), 1);
+    }
+  });
+
   it.each([
     { reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。', settings: true },
     { reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。 <a href="https://example.invalid">Login</a>', settings: false },

@@ -288,7 +288,6 @@ export class PluginDownloadSlot {
             grant.expiresAt <= Date.now() || !grant.current()) {
           throw Error('下载确认已失效，请重新确认');
         }
-        // Consume synchronously, before any await or transfer, including cache hits.
         this.confirmations.delete(token);
       }
       const existing = this.active.get(key);
@@ -317,7 +316,6 @@ export class PluginDownloadSlot {
       };
       const promise = (async () => {
         if (requiresDialog) {
-          // No disk reservation, DNS or cache token is issued before the user's decision.
           const outcome = await this.deps.confirm!({
             ghost, hostname: target.hostname, filename: downloadFilename(target), bytes: declaredBytes, text,
           }, controller.signal);
