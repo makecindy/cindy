@@ -205,7 +205,10 @@ describe('portrait pixel signature', () => {
       version: 3,
       entries: [
         { ...entry(1, 'animated', portraitFingerprintSample(solid([1, 2, 3]), SIZE, SIZE)) },
-        { ...entry(4, 'gallery-26', portraitFingerprintSample(solid([4, 5, 6]), SIZE, SIZE)), signatures: ['aaaa'] },
+        {
+          ...entry(4, 'gallery-26', portraitFingerprintSample(solid([4, 5, 6]), SIZE, SIZE)),
+          signatures: [{ signature: 'aaaa', origin: 'picker' }],
+        },
       ],
     };
     expect(findByPortraitSignature(table, 'aaaa')).toMatchObject({ index: 4, source: 'gallery-26' });

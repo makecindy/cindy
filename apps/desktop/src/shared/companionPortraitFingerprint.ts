@@ -6,9 +6,17 @@ export const PORTRAIT_DETAIL_BYTES = PORTRAIT_DETAIL_GRID * PORTRAIT_DETAIL_GRID
 export const PORTRAIT_MATCH_MAX_DISTANCE = 10;
 export const PORTRAIT_MATCH_MIN_MARGIN = 6;
 export const PORTRAIT_MATCH_MAX_CELL_DEVIATION = 32;
-export const PORTRAIT_FINGERPRINT_TABLE_VERSION = 3;
+export const PORTRAIT_FINGERPRINT_TABLE_VERSION = 4;
 export const PORTRAIT_SIGNATURE_CHARS = 32;
-export const PORTRAIT_SIGNATURE_MAX_PIXELS = 4096 * 4096;
+export const PORTRAIT_SIGNATURE_SIZE = 256;
+export const PORTRAIT_SIGNATURE_MAX_PIXELS = PORTRAIT_SIGNATURE_SIZE * PORTRAIT_SIGNATURE_SIZE * 4;
+
+export type PortraitSignatureOrigin = 'picker' | 'host-default';
+
+export interface PortraitSignatureEntry {
+  signature: string;
+  origin: PortraitSignatureOrigin;
+}
 
 const TRANSPARENT_BACKDROP = 128;
 
@@ -17,7 +25,7 @@ export interface PortraitFingerprintEntry {
   source: string;
   fingerprint: string;
   detail: string;
-  signatures?: readonly string[];
+  signatures?: readonly PortraitSignatureEntry[];
 }
 
 export interface PortraitFingerprintTable {
@@ -152,7 +160,9 @@ export function findByPortraitSignature(
   signature: string,
 ): PortraitFingerprintEntry | null {
   for (const entry of table.entries) {
-    if (entry.signatures?.includes(signature)) return entry;
+    for (const signed of entry.signatures ?? []) {
+      if (signed.signature === signature) return entry;
+    }
   }
   return null;
 }

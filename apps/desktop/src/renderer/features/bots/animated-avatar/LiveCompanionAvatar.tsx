@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
 import {
-  getRemoteSessionActivity,
+  getRemoteSessionLifecycle,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { useAgentIslandActivitySelection } from '@/state/agentIslandActivity';
@@ -30,20 +30,22 @@ export function remoteCompanionSessionActivityKey(
   remoteDeviceId: string | null | undefined,
 ): string {
   if (!sessionId || !remoteDeviceId) return '';
-  const activity = getRemoteSessionActivity(sessionId, remoteDeviceId);
+  const activity = getRemoteSessionLifecycle(sessionId, remoteDeviceId);
   if (!activity) return '';
   const workingPhase = readWorkingPhase(activity.workingPhase) ?? '';
-  return `${activity.phase}${REMOTE_ACTIVITY_KEY_SEPARATOR}${workingPhase}`;
+  return `${activity.phase}${REMOTE_ACTIVITY_KEY_SEPARATOR}${workingPhase}${REMOTE_ACTIVITY_KEY_SEPARATOR}${activity.completionToken ?? ''}`;
 }
 
 export function remoteCompanionSessionActivity(key: string): CompanionAvatarActivity | null {
   if (!key) return null;
-  const [phase, workingPhase] = key.split(REMOTE_ACTIVITY_KEY_SEPARATOR);
+  const [phase, workingPhase, completionToken] = key.split(REMOTE_ACTIVITY_KEY_SEPARATOR);
   if (phase === 'running') {
     const known = readWorkingPhase(workingPhase);
     return known ? { phase, workingPhase: known } : { phase };
   }
-  if (phase === 'completed' || phase === 'error') return { phase };
+  if (phase === 'completed' || phase === 'error') {
+    return { phase, eventId: completionToken ? completionToken : null };
+  }
   return null;
 }
 
@@ -105,7 +107,7 @@ function RemoteLiveCompanionAvatar({
   const activity = useMemo(() => {
     const known = remoteCompanionSessionActivity(activityKey);
     return known
-      ? { ...known, deviceId: remoteDeviceId, sessionId, ownerId: companion.id }
+      ? { ...known, deviceId: remoteDeviceId, sessionId, ownerId: companion.id, stream: 'live' as const }
       : null;
   }, [activityKey, companion.id, remoteDeviceId, sessionId]);
   const ownerKey = useMemo(() => companionHubKey(companion, sessionId), [companion, sessionId]);

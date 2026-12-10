@@ -250,6 +250,102 @@ describe('commitArtifacts', () => {
     },
   );
 
+  it('replaces an existing target with one rename when nothing contends it', async () => {
+    const root = await createWorkspace();
+    await writeFile(path.join(root, 'out', 'gallery.png'), 'old gallery');
+    const real = nodeArtifactFileSystem();
+    const renames = [];
+    const fileSystem = fileSystemWith({
+      rename: async (from, to) => {
+        renames.push(to);
+        return real.rename(from, to);
+      },
+    });
+    await commitArtifacts(root, [{ path: 'out/gallery.png', contents: Buffer.from('new gallery') }], {
+      dryRun: false,
+      fileSystem,
+    });
+    expect(renames).toHaveLength(1);
+    expect(await readFile(path.join(root, 'out', 'gallery.png'), 'utf8')).toBe('new gallery');
+    expect(await readdir(path.join(root, 'out'))).toEqual(['gallery.png']);
+  });
+
+  it('retries a briefly contended rename until the target can be replaced', async () => {
+    const root = await createWorkspace();
+    await writeFile(path.join(root, 'out', 'gallery.png'), 'old gallery');
+    const real = nodeArtifactFileSystem();
+    let attempts = 0;
+    const fileSystem = fileSystemWith({
+      rename: async (from, to) => {
+        attempts += 1;
+        if (attempts < 3) throw Object.assign(new Error('EPERM: target is busy'), { code: 'EPERM' });
+        return real.rename(from, to);
+      },
+    });
+    await commitArtifacts(root, [{ path: 'out/gallery.png', contents: Buffer.from('new gallery') }], {
+      dryRun: false,
+      fileSystem,
+    });
+    expect(attempts).toBe(3);
+    expect(await readFile(path.join(root, 'out', 'gallery.png'), 'utf8')).toBe('new gallery');
+    expect(await readdir(path.join(root, 'out'))).toEqual(['gallery.png']);
+  });
+
+  it('rolls back when the contention never clears', async () => {
+    const root = await createWorkspace();
+    await writeFile(path.join(root, 'out', 'gallery.png'), 'old gallery');
+    const real = nodeArtifactFileSystem();
+    let attempts = 0;
+    const fileSystem = fileSystemWith({
+      rename: async (from, to) => {
+        attempts += 1;
+        if (to.endsWith('fingerprints.json')) throw Object.assign(new Error('EBUSY: rename blocked'), { code: 'EBUSY' });
+        return real.rename(from, to);
+      },
+    });
+    await expect(
+      commitArtifacts(
+        root,
+        [
+          { path: 'out/gallery.png', contents: Buffer.from('new gallery') },
+          { path: 'out/fingerprints.json', contents: Buffer.from('{}') },
+        ],
+        { dryRun: false, fileSystem },
+      ),
+    ).rejects.toThrow(/EBUSY/);
+    expect(attempts).toBe(5);
+    expect(await readFile(path.join(root, 'out', 'gallery.png'), 'utf8')).toBe('old gallery');
+    expect(await readdir(path.join(root, 'out'))).toEqual(['gallery.png']);
+  });
+
+  it('restores replaced artifacts even when staging cleanup fails', async () => {
+    const root = await createWorkspace();
+    const originalGallery = Buffer.from([7, 0, 255, 3, 12]);
+    await writeFile(path.join(root, 'out', 'gallery.png'), originalGallery);
+    const real = nodeArtifactFileSystem();
+    const fileSystem = fileSystemWith({
+      rename: async (from, to) => {
+        if (to.endsWith('fingerprints.json')) throw Object.assign(new Error('EPERM: rename blocked'), { code: 'EPERM' });
+        return real.rename(from, to);
+      },
+      remove: async () => {
+        throw Object.assign(new Error('EBUSY: staged file is locked'), { code: 'EBUSY' });
+      },
+    });
+    const failure = await commitArtifacts(
+      root,
+      [
+        { path: 'out/gallery.png', contents: Buffer.from('new gallery') },
+        { path: 'out/fingerprints.json', contents: Buffer.from('{}') },
+      ],
+      { dryRun: false, fileSystem },
+    ).catch((error) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure.message).toMatch(/EPERM/);
+    expect(failure.message).toMatch(/EBUSY/);
+    expect(await readFile(path.join(root, 'out', 'gallery.png'))).toEqual(originalGallery);
+  });
+
   it('treats ENOENT as the only absent snapshot', async () => {
     const root = await createWorkspace();
     await commitArtifacts(root, [{ path: 'out/gallery.png', contents: Buffer.from('new gallery') }], {

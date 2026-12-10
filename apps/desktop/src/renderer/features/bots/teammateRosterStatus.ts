@@ -17,13 +17,25 @@ export function localCompanionAvatarActivity(
 }
 
 export function remoteCompanionAvatarActivity(bot: RemoteBot): CompanionAvatarActivity | null {
-  const identity = { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id };
-  if (bot.generation) return { ...identity, phase: 'running', workingPhase: bot.generation.phase };
+  const identity = { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id, stream: 'snapshot' as const };
+  if (bot.generation) {
+    const startedAt = bot.generation.startedAt;
+    return {
+      ...identity,
+      phase: 'running',
+      workingPhase: bot.generation.phase,
+      turnId: typeof startedAt === 'number' && Number.isFinite(startedAt) ? `g${startedAt}` : null,
+    };
+  }
   const phase = bot.teammateActivity?.phase;
   if (phase === 'running') return { ...identity, phase: 'running' };
   if (phase !== 'completed' && phase !== 'error') return null;
   const lastActivityAtMs = remoteActivityAtMs(bot);
-  return lastActivityAtMs === null ? { ...identity, phase } : { ...identity, phase, lastActivityAtMs };
+  const lastReplyAt = typeof bot.lastReplyAt === 'number' && Number.isFinite(bot.lastReplyAt) && bot.lastReplyAt > 0
+    ? bot.lastReplyAt
+    : null;
+  const terminal = lastActivityAtMs === null ? { ...identity, phase } : { ...identity, phase, lastActivityAtMs };
+  return lastReplyAt === null ? terminal : { ...terminal, eventId: `r${lastReplyAt}` };
 }
 
 function remoteActivityAtMs(bot: RemoteBot): number | null {

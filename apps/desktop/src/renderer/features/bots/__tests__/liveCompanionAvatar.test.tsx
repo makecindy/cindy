@@ -85,6 +85,8 @@ import { __resetAgentIslandActivityForTests, ensureAgentIslandActivitySubscribed
 import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
+  getRemoteSessionActivity,
+  getRemoteSessionLifecycle,
 } from '@/features/device-link/remoteSessionActivityStore';
 import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
 
@@ -385,6 +387,39 @@ describe('live companion avatar remote terminal holds', () => {
     expect(portraitState()).toBe('done');
     act(() => {
       vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS / 2 + 2);
+    });
+    expect(portraitState()).toBeNull();
+  });
+
+  it('shows a silent completion for its window without touching the reminder read', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    applyRemoteSessionActivity('device-a', {
+      sessionId: SESSION,
+      phase: 'running',
+      workingPhase: 'thinking',
+      attention: false,
+    });
+    render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={SESSION} remoteDeviceId="device-a" />);
+    await flushPortraitSdk();
+    act(() => {
+      applyRemoteSessionActivity('device-a', {
+        sessionId: SESSION,
+        phase: 'completed',
+        completionToken: 'turn-silent-1',
+        attention: false,
+        turnInboxPolicy: 'silent',
+      });
+    });
+    expect(portraitState()).toBe('done');
+    expect(getRemoteSessionActivity(SESSION, 'device-a')).toBeUndefined();
+    expect(getRemoteSessionLifecycle(SESSION, 'device-a')?.phase).toBe('completed');
+    act(() => {
+      vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS - 1);
+    });
+    expect(portraitState()).toBe('done');
+    act(() => {
+      vi.advanceTimersByTime(2);
     });
     expect(portraitState()).toBeNull();
   });

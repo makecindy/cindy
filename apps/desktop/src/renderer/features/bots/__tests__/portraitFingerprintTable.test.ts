@@ -109,31 +109,57 @@ describe('portrait fingerprint table', () => {
     expect(fingerprints.entries).toHaveLength(BOT_PORTRAIT_COUNT * 2 + 17);
   });
 
-  it('signs only the legacy entries and keeps every signature unique', () => {
-    const signed = fingerprints.entries.filter((entry) => entry.signatures);
-    expect(signed.every((entry) => entry.source !== ANIMATED_PORTRAIT_SOURCE)).toBe(true);
-    const signatures = signed.flatMap((entry) => entry.signatures ?? []);
-    expect(signatures).toHaveLength(83);
-    for (const signature of signatures) expect(signature).toMatch(new RegExp(`^[0-9a-f]{${PORTRAIT_SIGNATURE_CHARS}}$`));
-    expect(new Set(signatures).size).toBe(signatures.length);
+  it('signs every legacy entry from the historical picker export', () => {
+    const signatures = fingerprints.entries.flatMap((entry) => (entry.signatures ?? []).map((signed) => ({ entry, ...signed })));
+    expect(signatures.every((signed) => signed.entry.source !== ANIMATED_PORTRAIT_SOURCE)).toBe(true);
+    for (const entry of fingerprints.entries) {
+      if (entry.source === ANIMATED_PORTRAIT_SOURCE) continue;
+      expect(entry.signatures?.some((signed) => signed.origin === 'picker')).toBe(true);
+    }
+    expect(signatures.filter((signed) => signed.entry.source === LEGACY_GALLERY_26 && signed.origin === 'picker')).toHaveLength(26);
+    expect(signatures.filter((signed) => signed.entry.source === LEGACY_GALLERY_26 && signed.origin === 'host-default')).toHaveLength(25);
+    expect(signatures.filter((signed) => signed.entry.source === LEGACY_GALLERY_17 && signed.origin === 'picker')).toHaveLength(17);
+    expect(signatures.filter((signed) => signed.entry.source === LEGACY_GALLERY_17 && signed.origin === 'host-default')).toHaveLength(16);
+    for (const signed of signatures) expect(signed.signature).toMatch(new RegExp(`^[0-9a-f]{${PORTRAIT_SIGNATURE_CHARS}}$`));
   });
 
-  it('pins the export variants each legacy art set must match exactly', () => {
+  it('shares the Cindy picker signature between the two art sets and keeps the rest unique', () => {
+    const signatures = fingerprints.entries.flatMap((entry) =>
+      (entry.signatures ?? []).map((signed) => ({ index: entry.index, source: entry.source, signature: signed.signature })),
+    );
+    expect(signatures).toHaveLength(84);
+    const cindy = signatures.filter((signed) => signed.signature === '0add7fce5ad9850b5795194f1735cb1a');
+    expect(cindy.map((signed) => `${signed.source}#${signed.index}`).sort()).toEqual(['gallery-17#0', 'gallery-26#0']);
+    const rest = signatures.filter((signed) => signed.signature !== '0add7fce5ad9850b5795194f1735cb1a');
+    expect(new Set(rest.map((signed) => signed.signature)).size).toBe(rest.length);
+  });
+
+  it('pins the reproduced historical export signatures so a drifting path fails here', () => {
     const gallery26 = legacyEntries(LEGACY_GALLERY_26);
-    expect(gallery26.every((entry) => (entry.signatures ?? []).length >= 1)).toBe(true);
-    expect(gallery26.filter((entry) => (entry.signatures ?? []).length === 1)).toHaveLength(1);
+    expect(gallery26[0].signatures).toEqual([{ signature: '0add7fce5ad9850b5795194f1735cb1a', origin: 'picker' }]);
+    expect(gallery26[1].signatures).toEqual([
+      { signature: '18fdce56e4eb5eac4cafa501f8f07af9', origin: 'picker' },
+      { signature: '6201b854f3d9ea435f7f7a9836b22ac5', origin: 'host-default' },
+    ]);
+    expect(gallery26[25].signatures).toEqual([
+      { signature: '2b7741a5aa83f7068beb82c75f9e0150', origin: 'picker' },
+      { signature: '52526d3431d6ab191e31fee97931e6c8', origin: 'host-default' },
+    ]);
     const gallery17 = legacyEntries(LEGACY_GALLERY_17);
-    expect(gallery17.filter((entry) => entry.signatures === undefined).map((entry) => entry.index)).toEqual([0]);
-    expect(gallery17.filter((entry) => (entry.signatures ?? []).length === 2)).toHaveLength(16);
+    expect(gallery17[0].signatures).toEqual([{ signature: '0add7fce5ad9850b5795194f1735cb1a', origin: 'picker' }]);
+    expect(gallery17[1].signatures).toEqual([
+      { signature: '190c638ff5168dc15f4746c874cc1dd4', origin: 'picker' },
+      { signature: '3a07cf838bc2e5afde12df6d823085eb', origin: 'host-default' },
+    ]);
+    expect(gallery17[16].signatures).toEqual([
+      { signature: '895470fe0c45429a636412572852aba0', origin: 'picker' },
+      { signature: '5b742754dc767fd981fa9ffb20d18c5e', origin: 'host-default' },
+    ]);
   });
 
-  it('pins the generated signatures so a drifting export path fails here', () => {
-    expect(legacyEntries(LEGACY_GALLERY_26)[0].signatures).toEqual(['0add7fce5ad9850b5795194f1735cb1a']);
-    expect(legacyEntries(LEGACY_GALLERY_26)[1].signatures).toEqual([
-      '61179674c3e3dbc6b6c12f1a7ecdacad',
-      '6201b854f3d9ea435f7f7a9836b22ac5',
-    ]);
-    const gallery17Signed = legacyEntries(LEGACY_GALLERY_17).find((entry) => entry.index === 1);
-    expect(gallery17Signed?.signatures).toEqual(['88bd5b217bad92d2d6c860e587440726', '3a07cf838bc2e5afde12df6d823085eb']);
+  it('keeps the double cut cell export out of the writable signatures', () => {
+    const signatures = fingerprints.entries.flatMap((entry) => (entry.signatures ?? []).map((signed) => signed.signature));
+    expect(signatures).not.toContain('61179674c3e3dbc6b6c12f1a7ecdacad');
+    expect(signatures).not.toContain('88bd5b217bad92d2d6c860e587440726');
   });
 });

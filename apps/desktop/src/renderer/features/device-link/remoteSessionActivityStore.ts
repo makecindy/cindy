@@ -126,6 +126,13 @@ export function getRemoteSessionActivity(
     : activity;
 }
 
+export function getRemoteSessionLifecycle(
+  sessionId: string,
+  deviceId: string | null | undefined,
+): RemoteSessionActivity | undefined {
+  return deviceId ? activityByDevice.get(deviceId)?.get(sessionId) : undefined;
+}
+
 export function getRemoteTurnInboxPolicy(sessionId: string, deviceId: string): RemoteSessionActivity['turnInboxPolicy'] {
   return activityByDevice.get(deviceId)?.get(sessionId)?.turnInboxPolicy;
 }

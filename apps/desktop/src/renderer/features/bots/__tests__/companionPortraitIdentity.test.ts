@@ -12,10 +12,15 @@ const PORTRAIT_CELL = PORTRAIT_INDEX - 1;
 const PORTRAIT_GRID_COLUMNS = 5;
 const STORED_SIZE = 256;
 
+function jsonFingerprintTable(): PortraitFingerprintTable {
+  return fingerprintTable as unknown as PortraitFingerprintTable;
+}
+
 const h = vi.hoisted(() => ({
   sources: new Map<string, Buffer>(),
   failures: new Map<string, number>(),
   reads: [] as string[],
+  getImageDataCalls: 0,
 }));
 
 vi.mock('@/lib/annotationBurnIn', () => ({
@@ -60,6 +65,7 @@ class CanvasContext {
   }
 
   getImageData(): { data: Uint8ClampedArray } {
+    h.getImageDataCalls += 1;
     return { data: this.pixels };
   }
 }
@@ -144,6 +150,7 @@ beforeEach(async () => {
   h.sources.clear();
   h.failures.clear();
   h.reads.length = 0;
+  h.getImageDataCalls = 0;
   vi.stubGlobal('createImageBitmap', async (blob: Blob, options?: { resizeWidth?: number; resizeHeight?: number }) => {
     const bytes = Buffer.from(await blob.arrayBuffer());
     const width = options?.resizeWidth ?? 0;
@@ -218,7 +225,7 @@ describe('companion portrait identity', () => {
   });
 
   it('does not load the fingerprint table before an artwork has to be matched', async () => {
-    const load = vi.fn(async () => fingerprintTable);
+    const load = vi.fn(async () => jsonFingerprintTable());
     setCompanionPortraitFingerprintTableLoaderForTests(load);
     await expect(identifyCompanionPortrait(new URL('/assets/portrait.png', window.location.href).href)).resolves.toBeNull();
     expect(load).not.toHaveBeenCalled();
@@ -238,7 +245,7 @@ describe('companion portrait identity', () => {
   it('retries a portrait when the fingerprint table itself failed to load', async () => {
     const load = vi.fn(async () => {
       if (load.mock.calls.length === 1) throw new Error('chunk load failed');
-      return fingerprintTable;
+      return jsonFingerprintTable();
     });
     setCompanionPortraitFingerprintTableLoaderForTests(load);
     const url = managedUrl(11);
@@ -306,7 +313,7 @@ describe('write-safe legacy portrait signature', () => {
           source: 'gallery-26',
           fingerprint: encodePortraitFingerprint(sample.coarse),
           detail: encodePortraitFingerprint(sample.detail),
-          ...(signature ? { signatures: [signature] } : {}),
+          ...(signature ? { signatures: [{ signature, origin: 'picker' }] } : {}),
         },
       ],
     };
@@ -350,6 +357,35 @@ describe('write-safe legacy portrait signature', () => {
       const url = await register(image, 30 + seed);
       await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
     }
+  });
+
+  it('shares one host read between the display match and the migration check', async () => {
+    const pristine = await storedPortrait();
+    const load = vi.fn(async () => signedTable(await signatureOf(pristine), await displaySample(pristine)));
+    setCompanionPortraitFingerprintTableLoaderForTests(load);
+    const url = await register(pristine, 50);
+    const [display, migration] = await Promise.all([
+      identifyCompanionPortrait(url),
+      identifyLegacyPortraitSignature(url),
+    ]);
+    expect(readsOf(url)).toBe(1);
+    expect(display).toMatchObject({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+    expect(migration).toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+    expect(load).toHaveBeenCalled();
+  });
+
+  it('skips pixel copying and signature work for artwork that is not a 256 export', async () => {
+    const large = await sharp({
+      create: { width: 4096, height: 4096, channels: 4, background: { r: 30, g: 60, b: 90, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    const load = vi.fn(async () => signedTable('0'.repeat(32), await displaySample(await storedPortrait())));
+    setCompanionPortraitFingerprintTableLoaderForTests(load);
+    const url = await register(large, 51);
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
+    expect(h.getImageDataCalls).toBe(0);
+    expect(load).not.toHaveBeenCalled();
   });
 
   it('refuses artwork the table does not sign', async () => {

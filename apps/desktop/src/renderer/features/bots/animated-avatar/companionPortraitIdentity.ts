@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { loadImageSourceBase64 } from '@/lib/annotationBurnIn';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
-  PORTRAIT_SIGNATURE_MAX_PIXELS,
+  PORTRAIT_SIGNATURE_SIZE,
   findByPortraitSignature,
   matchPortraitFingerprint,
   portraitFingerprintSample,
@@ -69,6 +69,7 @@ function identityKey(artwork: string): string {
 
 const pendingIdentities = new Map<string, Promise<PortraitMatch | null>>();
 const settledIdentities = new Map<string, PortraitMatch | null>();
+const pendingArtworkReads = new Map<string, Promise<Blob | null>>();
 
 function readSettledIdentity(key: string): PortraitMatch | null | undefined {
   if (!settledIdentities.has(key)) return undefined;
@@ -104,8 +105,21 @@ async function readArtworkBlob(artwork: string): Promise<Blob | null> {
   return new Blob([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], { type: mimeType });
 }
 
+function readArtworkBlobShared(artwork: string): Promise<Blob | null> {
+  const key = identityKey(artwork);
+  const known = pendingArtworkReads.get(key);
+  if (known) return known;
+  const pending = readArtworkBlob(artwork)
+    .catch(() => null)
+    .finally(() => {
+      pendingArtworkReads.delete(key);
+    });
+  pendingArtworkReads.set(key, pending);
+  return pending;
+}
+
 async function readPortraitSample(artwork: string): Promise<Uint8ClampedArray | null> {
-  const blob = await readArtworkBlob(artwork);
+  const blob = await readArtworkBlobShared(artwork);
   if (!blob) return null;
   const bitmap = await createImageBitmap(blob, {
     resizeWidth: PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
@@ -136,12 +150,12 @@ interface PortraitRead {
 async function readArtworkPixels(
   artwork: string,
 ): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> {
-  const blob = await readArtworkBlob(artwork);
+  const blob = await readArtworkBlobShared(artwork);
   if (!blob) return null;
   const bitmap = await createImageBitmap(blob);
   try {
     const { width, height } = bitmap;
-    if (width <= 0 || height <= 0 || width * height > PORTRAIT_SIGNATURE_MAX_PIXELS) return null;
+    if (width !== PORTRAIT_SIGNATURE_SIZE || height !== PORTRAIT_SIGNATURE_SIZE) return null;
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d');
     if (!context) return null;
@@ -248,6 +262,7 @@ export function setCompanionPortraitFingerprintTableLoaderForTests(loader: Portr
 export function resetCompanionPortraitIdentityForTests(): void {
   pendingIdentities.clear();
   settledIdentities.clear();
+  pendingArtworkReads.clear();
   tableLoader = defaultTableLoader;
   tablePromise = null;
 }
