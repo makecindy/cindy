@@ -108,7 +108,7 @@ import {
 } from './voiceSessionController.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
-import { persistEmbeddedMemberRole } from './orcaEmbeddedMemberRole.js';
+import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
 import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
 import { createMemberProjectReader } from './orcaMemberProjectsCore.js';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
@@ -10094,34 +10094,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): Promise<void> {
     if (orcaRole !== 'lead' && orcaRole !== 'worker') return;
     const owner = getCurrentDbClientSnapshot();
-    const memberAccess = memberAccessOverride ?? getDeviceLinkInvokeContext()?.assertOrcaMemberAccess;
-    const assertCurrent = () => {
-      memberAccess?.();
-      assertSessionCreationCurrent();
-      if (!owner || getCurrentDbClientSnapshot() !== owner) {
-        throw new Error('[REMOTE_AGENT_EXPIRED] The task owner has changed.');
-      }
-    };
+    const { assertCurrent, persistIfMember } = createEmbeddedMemberRoleWriter(
+      owner, assertSessionCreationCurrent,
+      { memberAccess: memberAccessOverride, memberFence: memberFenceOverride },
+    );
     assertCurrent();
     await assertReviewSettingsUnlocked(sessionId);
     assertCurrent();
-    if (memberAccess) {
-      const activeFence = memberFenceOverride ?? memberWriter.getStore();
-      if (!activeFence) {
-        throw new Error('[ACCESS_REVOKED] Member write fence unavailable');
-      }
-      await memberWriter.run(activeFence, () => persistEmbeddedMemberRole(owner!, sessionId, orcaRole, assertCurrent, result => {
-        if (orcaRole === 'worker') {
-          markKnownOrcaWorkerSession(sessionId);
-          getAgentIslandService()?.handleNotificationMuteChanged();
-        }
-        if (result.changed) {
-          broadcastSessionPatched(sessionId, { orcaRole });
-          broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: result.lead });
-        }
-      }));
-      return;
-    }
+    const memberPersist = persistIfMember(sessionId, orcaRole, {
+      onWorkerCommitted: id => {
+        markKnownOrcaWorkerSession(id);
+        getAgentIslandService()?.handleNotificationMuteChanged();
+      },
+      onRoleChanged: (id, role, leadSessionId) => {
+        broadcastSessionPatched(id, { orcaRole: role });
+        broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
+      },
+    });
+    if (memberPersist) return await memberPersist;
     if (orcaRole === 'worker') {
       markKnownOrcaWorkerSession(sessionId);
       try {

@@ -2,14 +2,18 @@ import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import {
+  getDeviceLinkInvokeContext,
+  runDeviceLinkInvokeContext,
+  runOutsideDeviceLinkInvokeContext,
+} from '../../device-link/invoke-context.js';
 import { memberWriter, type MemberFence } from '../../device-link/memberWriteFence.js';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../localDb/client/current.js';
 import { memberFenceVersion } from '../../localDb/orcaMemberFence.js';
 import type { OrcaWorkerRecord } from '../../localDb/orcaTeamStore.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
-import { persistEmbeddedMemberRole } from '../orcaEmbeddedMemberRole.js';
+import { createEmbeddedMemberRoleWriter } from '../orcaEmbeddedMemberRoleCore.js';
 import { registerOrcaTeamUiHandlers } from '../orcaTeamUiHandlers.js';
 import { createOrcaWorkerResumeScheduler } from '../orcaWorkerResumeScheduler.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
@@ -203,7 +207,7 @@ describe('embedded maker:worker:switch-focus member authority on idle worker res
       const detachedAls = scenario !== 'revoked-after-last-resume-check';
       const resumeErrors: unknown[] = [];
       const resumeSettled = Promise.withResolvers<void>();
-      let sawDetachedMemberWriter = false;
+      let sawDetachedAls = false;
       let resumeOrcaWorkerSessionIfMissing!: (
         target: OrcaWorkerRecord,
         assertCurrent?: () => Promise<void>,
@@ -215,7 +219,7 @@ describe('embedded maker:worker:switch-focus member authority on idle worker res
         resume: async (target, isCancelled, assertCurrent, assertStartup, memberFence) => {
           try {
             if (detachedAls) {
-              sawDetachedMemberWriter = memberWriter.getStore() === undefined;
+              sawDetachedAls = memberWriter.getStore() === undefined && getDeviceLinkInvokeContext() === null;
             }
             return await resumeOrcaWorkerSessionIfMissing(
               target,
@@ -228,15 +232,17 @@ describe('embedded maker:worker:switch-focus member authority on idle worker res
             resumeSettled.resolve();
           }
         },
-        withSessionLock: async (_sessionId, task) => (detachedAls ? memberWriter.exit(() => task()) : task()),
+        withSessionLock: async (_sessionId, task) => (detachedAls
+          ? runOutsideDeviceLinkInvokeContext(() => memberWriter.exit(() => task()))
+          : task()),
       });
       const bindings = {
         getCurrentDbClientSnapshot,
-        getDeviceLinkInvokeContext: () => (detachedAls ? undefined : getDeviceLinkInvokeContext()),
+        getDeviceLinkInvokeContext,
         assertSessionCreationCurrent: () => {},
         assertReviewSettingsUnlocked: async () => {},
         memberWriter,
-        persistEmbeddedMemberRole,
+        createEmbeddedMemberRoleWriter,
         markKnownOrcaWorkerSession,
         getAgentIslandService: () => undefined,
         broadcastSessionPatched,
@@ -337,7 +343,7 @@ describe('embedded maker:worker:switch-focus member authority on idle worker res
           }
         });
         expect(setSessionOrcaRole).not.toHaveBeenCalled();
-        if (detachedAls) expect(sawDetachedMemberWriter).toBe(true);
+        if (detachedAls) expect(sawDetachedAls).toBe(true);
         const storedRole = (db.prepare('SELECT orca_role FROM sessions WHERE id = ?').pluck().get('worker-session-1') as string | null);
         if (scenario === 'authorized-detached-als') {
           expect(resumeErrors).toEqual([]);
