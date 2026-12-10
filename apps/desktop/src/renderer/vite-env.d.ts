@@ -2649,6 +2649,20 @@ interface ElectronAPI {
   uploadLogsNow: (options?: ManualLogUploadOptions) => Promise<LogUploadResult>;
   acceptManualLogUploadConsent: (policyVersion: string) => Promise<LogUploadSettingsPayload>;
   onLogUploadSettingsChange: (callback: (payload: LogUploadSettingsPayload) => void) => () => void;
+  getStructuredDiagnosticsStatus: () => Promise<import('../shared/logUpload').StructuredDiagnosticsStatusPayload | null>;
+  recordStructuredDiagnostic: (input: import('../shared/logUpload').RendererStructuredDiagnosticInput) => Promise<boolean>;
+  reportStructuredDiagnosticCrash: (
+    input: import('../shared/logUpload').RendererStructuredDiagnosticInput,
+  ) => Promise<import('../shared/logUpload').StructuredDiagnosticsReceipt>;
+  sendStructuredDiagnosticsSnapshot: () => Promise<import('../shared/logUpload').StructuredDiagnosticsReceipt>;
+  previewStructuredDiagnostics: () => Promise<import('../shared/logUpload').StructuredDiagnosticsPreviewPayload | null>;
+  sendCrashSummaryOnce: (
+    input: import('../shared/logUpload').RendererStructuredDiagnosticInput,
+  ) => Promise<import('../shared/logUpload').CrashSummaryUploadResult>;
+  notifyDiagnosticsNetworkOnline: () => Promise<void>;
+  onStructuredDiagnosticsStatusChange: (
+    callback: (status: import('../shared/logUpload').StructuredDiagnosticsStatusPayload) => void,
+  ) => () => void;
 
   // ── Profile 编辑(设置 → 用户卡片编辑名字 / 头像;直写服务端,跨设备生效) ──
   profileGetState: () => Promise<{

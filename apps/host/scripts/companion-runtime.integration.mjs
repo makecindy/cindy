@@ -365,6 +365,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     restoreArchivedSessionForSend: async () => {},
     getManagedWorktreeReadinessForSession: async (_id, dir) =>
       lstat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     listProviders: async () => [],
     agents: () => ['pi'],
     quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },

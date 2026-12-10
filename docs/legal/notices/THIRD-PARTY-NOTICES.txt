@@ -7175,7 +7175,7 @@ SECTION 2: npm packages (1763 packages)
 - fast-equals@5.4.1 — MIT — https://github.com/planttheidea/fast-equals
 - fast-string-truncated-width@3.0.3 — MIT — https://github.com/fabiospampinato/fast-string-truncated-width
 - fast-string-width@3.0.2 — MIT — https://github.com/fabiospampinato/fast-string-width
-- fast-uri@3.1.4 — BSD-3-Clause — https://github.com/fastify/fast-uri
+- fast-uri@3.1.9 — BSD-3-Clause — https://github.com/fastify/fast-uri
 - fast-wrap-ansi@0.2.2 — MIT — https://github.com/43081j/fast-wrap-ansi
 - fb-dotslash@0.5.8 — (MIT OR Apache-2.0) — https://github.com/facebook/dotslash
 - fb-watchman@2.0.2 — Apache-2.0 — https://github.com/facebook/watchman
@@ -42510,7 +42510,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[428] Applies to: npm:fast-uri@3.1.4
+[428] Applies to: npm:fast-uri@3.1.9
 ------------------------------------------------------------------------------
 Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bba3f1097c9f52e7d9d3aba8cdcaae
 Copyright (c) 2021-present The Fastify team <https://github.com/fastify/fastify#team>
