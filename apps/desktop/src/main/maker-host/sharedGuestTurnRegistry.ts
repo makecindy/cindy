@@ -49,12 +49,17 @@ export function createSharedGuestTurnRegistry() {
   const turns = new Map<string, GuestTurn>();
   const endedTurns = new WeakMap<SharedGuestTurnSession, number>();
 
+  function settle(entry: GuestTurn) {
+    if (currentGeneration(entry.session) === entry.generation) endedTurns.set(entry.session, entry.generation);
+    entry.release();
+  }
+
   function isActive(sessionId: string | undefined): boolean {
     if (!sessionId) return false;
     const entry = turns.get(sessionId);
     if (!entry) return false;
     if (isTurnStale(entry)) {
-      entry.release();
+      settle(entry);
       return false;
     }
     return true;
@@ -76,7 +81,6 @@ export function createSharedGuestTurnRegistry() {
         unsubscribeStatus();
         unsubscribeStatus = () => {};
         if (turns.get(session.id) === entry) turns.delete(session.id);
-        if (currentGeneration(session) === generation) endedTurns.set(session, generation);
       },
     };
     turns.set(session.id, entry);
@@ -92,7 +96,7 @@ export function createSharedGuestTurnRegistry() {
           && !event.agentMeta?.parentUuid
           && (isProductTurnDoneEvent(event) || isTerminalAgentErrorEvent(event))
         ) {
-          entry.release();
+          settle(entry);
         }
       });
     }

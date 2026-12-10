@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@cindy/maker-core';
 import { isSharedGuestMemoryBlocked } from '../../maker-host/sharedGuestMemoryGuard.js';
-import { isSharedGuestTurnActive, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
+import { isSharedGuestTurnActive, markSharedGuestSteer, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { SilentStopAutoResumeGuard } from '../silentStopAutoResume.js';
 import { SilentStopTurnLeaseGate } from '../sessionTurnLease.js';
 import { handleSilentStopTurnEndWithPorts, type SilentStopTurnEndPorts } from '../silentStopTurnEnd.js';
@@ -69,6 +69,7 @@ function harness(mode: 'accepted' | 'rejected' | 'throw' = 'accepted') {
       };
       await withSharedGuestTurn(session, reserve)({});
     },
+    steerAsGuest: () => markSharedGuestSteer(session),
     startOwnerTurn() {
       generation += 1;
     },
@@ -167,6 +168,18 @@ describe('silent-stop termination diagnostics', () => {
     await h.sendAsGuest();
     h.finishTurn();
     h.startOwnerTurn();
+    h.finishTurn();
+    await h.run();
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(isSharedGuestTurnActive('s')).toBe(false);
+    expect(isSharedGuestMemoryBlocked('s')).toBe(false);
+  });
+
+  it('does not treat an owner turn with a withdrawn guest steer as a guest turn', async () => {
+    const h = harness();
+    h.guard.noteUserSend('s');
+    h.startOwnerTurn();
+    h.steerAsGuest()();
     h.finishTurn();
     await h.run();
     expect(h.send).toHaveBeenCalledOnce();
