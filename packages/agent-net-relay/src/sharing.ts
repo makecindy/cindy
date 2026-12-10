@@ -31,7 +31,7 @@ export function sameAccount(member: { subject: string; tenant?: boolean }, accou
 }
 export interface SharingHost {
   storage: SharingStorage;
-  synchronize?(req: IncomingMessage, networkId: string): Promise<void>;
+  synchronize?(req: IncomingMessage, networkIds: readonly string[]): Promise<void>;
   member(req: IncomingMessage, bytes: Buffer): Promise<{ networkId: string; deviceId: string; subject: string; tenant?: boolean }>;
   hostStatus(deviceId: string, networkId: string): { online: boolean; capabilities: readonly string[] } | Promise<{ online: boolean; capabilities: readonly string[] }>;
   changed(networkIds: readonly string[]): void;
@@ -172,16 +172,22 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     return !!share?.members.some(m => m.status === 'active' && m.memberId === d.scope!.memberId
       && m.guestKey === d.scope!.guestSubject && m.version === d.scope!.memberVersion && m.deviceIds.includes(d.guestDeviceId));
   }
-  async function memberships(actor: SharingAccountActor): Promise<{ memberships: ProviderShareMembership[] }> {
+  async function memberships(req: IncomingMessage, actor: SharingAccountActor): Promise<{ memberships: ProviderShareMembership[] }> {
     if (!actor || typeof actor.accountId !== 'string' || typeof actor.deviceId !== 'string' || !actor.accountId || !actor.deviceId)
       throw new AppError('UNAUTHORIZED', 401, 'Verified account/device identity required');
     host.admit?.(actor);
     const state = host.storage.read();
     const networks = new Map(state.bindings.filter(b => b.kind === 'provider-share').map(b => [b.resourceId, b.networkId]));
     const rootOf = (networkId: string) => { try { return host.rootPublicKey(networkId); } catch { return undefined; } };
-    const rows = (await createSharingRepositories(host.storage).providers.listReceived(actor.accountId)).flatMap(share => {
-      const networkId = networks.get(share.shareId), rootPublicKey = networkId === undefined ? undefined : rootOf(networkId);
-      return networkId !== undefined && rootPublicKey !== undefined ? [{ shareId: share.shareId, networkId, rootPublicKey }] : [];
+    const received = (await createSharingRepositories(host.storage).providers.listReceived(actor.accountId)).flatMap(share => {
+      const networkId = networks.get(share.shareId);
+      return networkId === undefined ? [] : [{ shareId: share.shareId, networkId }];
+    });
+    const unknown = [...new Set(received.map(row => row.networkId))].filter(networkId => rootOf(networkId) === undefined);
+    if (unknown.length) await host.synchronize?.(req, unknown);
+    const rows = received.flatMap(row => {
+      const rootPublicKey = rootOf(row.networkId);
+      return rootPublicKey === undefined ? [] : [{ ...row, rootPublicKey }];
     });
     return { memberships: rows.slice(0, MAX_PROVIDER_SHARE_MEMBERSHIPS) };
   }
@@ -191,14 +197,14 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     if (path === '/provider-shares/memberships' && options.authenticateAccount) {
       if (method !== 'GET') throw notFound();
       if (bytes.length) throw invalidParams('Unexpected body');
-      return memberships(await options.authenticateAccount(req, bytes, { remember: host.remember }));
+      return memberships(req, await options.authenticateAccount(req, bytes, { remember: host.remember }));
     }
     const actor = await options.authenticate(req, bytes, { rootPublicKey: host.rootPublicKey, remember: host.remember });
     if (!actor || typeof actor.accountId !== 'string' || typeof actor.deviceId !== 'string'
       || !actor.accountId || !actor.deviceId || typeof actor.networkId !== 'string' || !ID_PATTERN.test(actor.networkId))
       throw new AppError('UNAUTHORIZED', 401, 'Verified network/device identity required');
     host.admit?.(actor);
-    await host.synchronize?.(req, actor.networkId);
+    await host.synchronize?.(req, [actor.networkId]);
     let input: Record<string, unknown> = {};
     if (bytes.length) {
       try { input = JSON.parse(bytes.toString('utf8')); } catch { throw invalidParams('Invalid JSON'); }

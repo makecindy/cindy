@@ -589,7 +589,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       }
     },
     rootPublicKey: networkId => network(networkId).rootPublicKey,
-    synchronize: (req, networkId) => synchronize(req, [networkId]),
+    synchronize: (req, networkIds) => synchronize(req, networkIds),
     grants: networkId => { const n = network(networkId); return Object.values(n.grants).filter(g => g.revokedAt === null && usableDelegation(n, g.delegation)).map(g => g.delegation); },
     memberCertificate: (networkId, deviceId) => { const member = own(network(networkId).devices, deviceId);
       return member?.revokedAt === null && verifyCertificate(network(networkId).rootPublicKey, member.certificate, now()) ? member.certificate : undefined; },

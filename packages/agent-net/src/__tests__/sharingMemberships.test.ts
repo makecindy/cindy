@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { SignJWT, createLocalJWKSet } from 'jose';
 import { expect, it, vi } from 'vitest';
-import { PROVIDER_SHARE_MEMBERSHIPS_FEATURE, sharingAccountPayload } from '@cindy/agent-net-protocol';
+import { MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, sharingAccountPayload } from '@cindy/agent-net-protocol';
 import { generateIdentity, signature } from '@cindy/agent-net-relay';
 import { createAgentNetSharingAuth } from '@cindy/agent-net-relay/sharing-auth';
 import { createProviderShareMembershipReader, PROVIDER_SHARE_MEMBERSHIPS_PATH } from '../sharingMemberships.js';
@@ -101,6 +101,19 @@ it('stops waiting for a slow identity card when the caller gives up, then reuses
   release();
   await vi.waitFor(async () => expect(await server.reader.read(base)).toEqual([membership]));
   expect(server.issueCard).toHaveBeenCalledTimes(1);
+});
+
+it('stops reading an oversized chunked answer as soon as it passes the control limit', async () => {
+  const server = await officialServer();
+  const chunk = new Uint8Array(64 * 1024).fill(0x20);
+  let sent = 0, cancelled = false;
+  server.setResponse(() => new Response(new ReadableStream<Uint8Array>({
+    pull(controller) { sent += chunk.length; controller.enqueue(chunk); },
+    cancel() { cancelled = true; },
+  }), { status: 200 }));
+  await expect(server.reader.read(base)).rejects.toThrow('SHARING_RESPONSE_TOO_LARGE');
+  expect(cancelled).toBe(true);
+  expect(sent).toBeLessThanOrEqual(MAX_CONTROL_BYTES + 4 * chunk.length);
 });
 
 it('refuses insecure or credential-bearing servers before contacting them', async () => {

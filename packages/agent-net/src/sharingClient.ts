@@ -21,6 +21,26 @@ export class AgentNetSharingError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryAt?: number) { super(code); }
 }
 
+export async function readBoundedSharingText(response: Response, afterChunk: () => void = () => {}): Promise<string> {
+  const length = response.headers.get('content-length');
+  if (length && /^\d+$/.test(length) && Number(length) > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
+  let text: string;
+  if (response.body?.getReader) {
+    const reader = response.body.getReader(), parts: Uint8Array[] = []; let size = 0;
+    try {
+      for (;;) {
+        const next = await reader.read(); afterChunk();
+        if (next.done) break;
+        size += next.value.length;
+        if (size > MAX_CONTROL_BYTES) { await reader.cancel(); throw new Error('SHARING_RESPONSE_TOO_LARGE'); }
+        parts.push(next.value);
+      }
+      text = decodeUtf8(concatBytes(parts));
+    } finally { reader.releaseLock(); }
+  } else text = await response.text();
+  if (utf8(text).length > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
+  return text;
+}
 export function sharingCardLifetimeMs(card: string): number | undefined {
   const parts = card.split('.');
   if (parts.length !== 3) return;
@@ -116,23 +136,7 @@ export class AgentNetSharingClient {
           ...(applicant ? { 'x-agent-net-applicant': applicant } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal });
       if (!options.observeResponse) this.current(options.isCurrent);
-      const length = response.headers.get('content-length');
-      if (length && /^\d+$/.test(length) && Number(length) > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
-      let text: string;
-      if (response.body?.getReader) {
-        const reader = response.body.getReader(), parts: Uint8Array[] = []; let size = 0;
-        try {
-          for (;;) {
-            const next = await reader.read(); if (!options.observeResponse) this.current(options.isCurrent);
-            if (next.done) break;
-            size += next.value.length;
-            if (size > MAX_CONTROL_BYTES) { await reader.cancel(); throw new Error('SHARING_RESPONSE_TOO_LARGE'); }
-            parts.push(next.value);
-          }
-          text = decodeUtf8(concatBytes(parts));
-        } finally { reader.releaseLock(); }
-      } else text = await response.text();
-      if (utf8(text).length > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
+      const text = await readBoundedSharingText(response, () => { if (!options.observeResponse) this.current(options.isCurrent); });
       let value: any;
       try {
         value = JSON.parse(text);

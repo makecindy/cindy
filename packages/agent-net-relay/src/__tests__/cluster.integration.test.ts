@@ -461,7 +461,7 @@ describe('replicated official relay', () => {
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
 
-  it('answers a guest account membership lookup on every replica right after approval on another one', async () => {
+  it('answers a guest account membership lookup on every replica right after approval, even on one that missed the network change', async () => {
     const actors = { 'Bearer unit-owner': { accountId: 'owner-account', deviceId: 'owner' },
       'Bearer accepting-computer': { accountId: 'guest-account', deviceId: 'accepting-computer' } };
     const set = await replicaSet({ sharing: {
@@ -476,9 +476,19 @@ describe('replicated official relay', () => {
         async inspect() { throw new Error('No cross-region fixture'); },
       } },
     } });
-    const a = await set.start('replica-a'); await set.start('replica-b');
+    const a = await set.start('replica-a'), b = await set.start('replica-b');
+    const laggingId = Array.from({ length: 64 }, (_, i) => 'lagging-' + i)
+      .find(id => clusterOwner(NETWORK, [...set.backend.members(), { id, url: 'http://127.0.0.1:1' }])!.id !== id)!;
+    const subscribe = set.backend.onChange;
+    const hidden = vi.spyOn(set.backend, 'onChange').mockImplementation(listener => subscribe(entries => {
+      const visible = entries.filter(item => !item.key.startsWith('network:'));
+      if (visible.length) listener(visible);
+    }));
+    const lagging = await set.start(laggingId);
+    hidden.mockRestore();
     await set.enroll(a, 'owner');
-    const { home, entry } = set.roles(), host = set.client(home, 'owner');
+    const home = clusterOwner(NETWORK, set.backend.members())!.id === 'replica-a' ? a : b, entry = home === a ? b : a;
+    const host = set.client(home, 'owner');
     const call = async (relay: RelayHandle, target: string, method: string, input: unknown, authorization: string, proof = false) => {
       const resource = API + '/sharing' + target, body = input === undefined ? '' : JSON.stringify(input);
       const response = await fetch(relay.url + resource, { method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}),
@@ -489,7 +499,7 @@ describe('replicated official relay', () => {
       identityCard: 'unit-verified-card' }, 'Bearer unit-owner', true);
     const asked = await call(entry, '/provider-shares/requests', 'POST', { invitation: link.body.invitation, identityCard: 'unit-verified-card' }, 'Bearer accepting-computer');
     expect((await call(home, '/provider-shares/requests/' + asked.body.requestId + '/approve', 'POST', {}, 'Bearer unit-owner', true)).status).toBe(200);
-    for (const relay of [entry, home])
+    for (const relay of [lagging, entry, home])
       expect((await call(relay, '/provider-shares/memberships', 'GET', undefined, 'AgentNetAccount second-computer')).body)
         .toEqual({ memberships: [{ shareId: link.body.shareId, networkId: NETWORK, rootPublicKey: set.rootPublicKey }] });
   });

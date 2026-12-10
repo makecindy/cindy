@@ -1,8 +1,8 @@
-import { MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, SHARING_ACCOUNT_SCHEME, providerShareMembershipsValid, requestPayload,
+import { PROVIDER_SHARE_MEMBERSHIPS_FEATURE, SHARING_ACCOUNT_SCHEME, providerShareMembershipsValid, requestPayload,
   sharingAccountPayload, stripTrailingSlashes, type ProviderShareMembership } from '@cindy/agent-net-protocol';
 import { toBase64Url, utf8 } from './portableBytes.js';
 import type { AgentNetSigner } from './portableClient.js';
-import { AgentNetSharingError, sharingCardLifetimeMs, sharingRetryDeadline } from './sharingClient.js';
+import { AgentNetSharingError, readBoundedSharingText, sharingCardLifetimeMs, sharingRetryDeadline } from './sharingClient.js';
 
 export const PROVIDER_SHARE_MEMBERSHIPS_PATH = '/api/agent-net/sharing/provider-shares/memberships';
 export const PROVIDER_SHARE_MEMBERSHIPS_SUPPORTED_RECHECK_MS = 6 * 60 * 60_000;
@@ -26,10 +26,7 @@ function secureBase(server: string): string {
   return stripTrailingSlashes(server);
 }
 async function readBody(response: Response): Promise<unknown> {
-  const length = response.headers.get('content-length');
-  if (length && /^\d+$/.test(length) && Number(length) > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
-  const text = await response.text();
-  if (utf8(text).length > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
+  const text = await readBoundedSharingText(response);
   try { return JSON.parse(text); } catch {
     if (response.ok) throw new Error('INVALID_SHARING_RESPONSE');
     return undefined;
