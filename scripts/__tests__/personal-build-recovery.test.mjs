@@ -215,13 +215,29 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   fs.rmSync(path.join(cleanExtra.dir, 'notes'), { recursive: true, force: true });
 
   const insideAppRepo = path.join(cleanExtra.appDir, 'scratch', 'inner-repo');
+  fs.writeFileSync(path.join(cleanExtra.appDir, '.gitignore'), 'scratch/\n');
   fs.mkdirSync(insideAppRepo, { recursive: true });
   initRepo(insideAppRepo);
+  fs.writeFileSync(path.join(insideAppRepo, 'README.md'), 'unsaved ignored edit\n');
   const insideAppBlocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
   assert.equal(insideAppBlocked.removed.length, 0);
-  assert.equal(insideAppBlocked.skipped.find(s => path.basename(s.directory) === 'p0')?.reason.includes('app/scratch'), true);
+  assert.equal(insideAppBlocked.skipped.find(s => path.basename(s.directory) === 'p0')?.reason.includes('app/scratch/inner-repo'), true);
   assert.equal(fs.existsSync(insideAppRepo), true);
   fs.rmSync(path.join(cleanExtra.appDir, 'scratch'), { recursive: true, force: true });
+  fs.rmSync(path.join(cleanExtra.appDir, '.gitignore'), { force: true });
+
+  const swiftPmCheckout = path.join(cleanExtra.appDir, 'packages', 'native', '.build', 'personal', 'checkouts', 'dep');
+  fs.mkdirSync(swiftPmCheckout, { recursive: true });
+  const gitSwiftPm = initRepo(swiftPmCheckout);
+  assert.equal(gitSwiftPm(['checkout', '--detach', 'HEAD']).status, 0);
+  fs.writeFileSync(path.join(swiftPmCheckout, 'README.md'), 'dirty swiftpm checkout\n');
+  const dirtySwiftPm = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(dirtySwiftPm.removed.length, 0);
+  assert.equal(dirtySwiftPm.skipped.find(s => path.basename(s.directory) === 'p0')?.reason.includes('checkouts/dep'), true);
+  assert.equal(gitSwiftPm(['checkout', '--', 'README.md']).status, 0);
+  const cleanSwiftPmPreview = prunePersonalBuilds(cfg, { apply: false, listProcesses: () => [] });
+  assert.equal(cleanSwiftPmPreview.removed.some(r => path.basename(r.directory) === 'p0'), true);
+  fs.rmSync(path.join(cleanExtra.appDir, 'packages'), { recursive: true, force: true });
 
   fs.symlinkSync(path.join(f.dir, 'does-not-exist.zsh'), path.join(state, 'broken.command'));
   const blocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });

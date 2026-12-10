@@ -220,10 +220,35 @@ function isReferencedByProcess(processes, directory) {
   return false;
 }
 
-function scanTreeForNestedGitOrSymlink(rootDir, { skipTopLevel = new Set() } = {}) {
-  const stack = [{ current: rootDir, relPrefix: '', depth: 0 }];
+function isDisposableSwiftPmCheckout(repoDir, relPath, gitEntry, allowedSlotNames, exec) {
+  if (!gitEntry.isDirectory()) return false;
+  const parts = relPath.split('/');
+  if (!allowedSlotNames.has(parts[0])) return false;
+  const buildIdx = parts.indexOf('.build', 1);
+  if (buildIdx < 1) return false;
+  const checkoutsIdx = parts.indexOf('checkouts', buildIdx + 1);
+  if (checkoutsIdx < 0 || checkoutsIdx !== parts.length - 2) return false;
+  try {
+    const topLevel = exec('git', ['rev-parse', '--show-toplevel'], repoDir);
+    if (canonicalPath(topLevel) !== canonicalPath(repoDir)) return false;
+    if (exec('git', ['rev-parse', '--abbrev-ref', 'HEAD'], repoDir) !== 'HEAD') return false;
+    return exec('git', ['status', '--porcelain'], repoDir) === '';
+  } catch {
+    return false;
+  }
+}
+
+function findUnexpectedNestedCheckout(dir, validatedSlots, exec) {
+  const allowedSlotRoots = new Set();
+  const allowedSlotNames = new Set();
+  for (const slot of validatedSlots) {
+    if (!slot.registered) continue;
+    allowedSlotRoots.add(path.resolve(slot.path));
+    allowedSlotNames.add(slot.slot);
+  }
+  const stack = [{ current: path.resolve(dir), relPrefix: '' }];
   while (stack.length > 0) {
-    const { current, relPrefix, depth } = stack.pop();
+    const { current, relPrefix } = stack.pop();
     let entries;
     try {
       entries = fs.readdirSync(current, { withFileTypes: true });
@@ -231,72 +256,15 @@ function scanTreeForNestedGitOrSymlink(rootDir, { skipTopLevel = new Set() } = {
       return `unreadable directory (${relPrefix || '.'})`;
     }
     for (const item of entries) {
-      if (depth === 0 && skipTopLevel.has(item.name)) continue;
+      const full = path.join(current, item.name);
       const rel = relPrefix ? `${relPrefix}/${item.name}` : item.name;
-      if (item.name === '.git') return `unexpected nested git checkout (${relPrefix || '.'})`;
-      if (item.isSymbolicLink()) return `unexpected symlink (${rel})`;
+      if (item.name === '.git') {
+        if (allowedSlotRoots.has(current)) continue;
+        if (isDisposableSwiftPmCheckout(current, relPrefix, item, allowedSlotNames, exec)) continue;
+        return `unexpected nested git checkout (${relPrefix || '.'})`;
+      }
       if (item.isDirectory()) {
-        stack.push({ current: path.join(current, item.name), relPrefix: rel, depth: depth + 1 });
-      }
-    }
-  }
-  return null;
-}
-
-function findUnexpectedNestedCheckout(dir, validatedSlots, worktreeCache, exec) {
-  const outsideIssue = scanTreeForNestedGitOrSymlink(dir, { skipTopLevel: new Set(['app', 'plugins']) });
-  if (outsideIssue) return outsideIssue;
-
-  const allowedPaths = new Set();
-  for (const slot of validatedSlots) {
-    allowedPaths.add(path.resolve(slot.path));
-    allowedPaths.add(canonicalPath(slot.path));
-  }
-  const resolvedDir = path.resolve(dir);
-  const realDir = canonicalPath(dir);
-  for (const worktrees of worktreeCache.values()) {
-    for (const wt of worktrees.values()) {
-      const wtResolved = path.resolve(wt.worktree);
-      const wtReal = canonicalPath(wt.worktree);
-      if ((sameOrInside(resolvedDir, wtResolved) || sameOrInside(realDir, wtReal))
-        && !allowedPaths.has(wtResolved) && !allowedPaths.has(wtReal)) {
-        return `unexpected nested worktree (${path.relative(resolvedDir, wtResolved)})`;
-      }
-    }
-  }
-
-  for (const slot of validatedSlots) {
-    if (!entryExists(slot.path)) continue;
-    if (!slot.registered) {
-      const unregisteredIssue = scanTreeForNestedGitOrSymlink(slot.path);
-      if (unregisteredIssue) return `${unregisteredIssue} under ${slot.slot}`;
-      continue;
-    }
-    for (const managedDir of ['.cindy-worktrees', '.xdt-worktrees']) {
-      if (entryExists(path.join(slot.path, managedDir))) {
-        return `unexpected nested worktrees directory (${slot.slot}/${managedDir})`;
-      }
-    }
-    let statusOutput;
-    try {
-      statusOutput = exec('git', ['status', '--porcelain', '--untracked-files=normal'], slot.path);
-    } catch (error) {
-      return `${slot.slot} untracked scan failed: ${error?.message || 'unknown error'}`;
-    }
-    for (const line of statusOutput.split(/\r?\n/)) {
-      if (!line.startsWith('?? ')) continue;
-      let rel = line.slice(3).trim();
-      if (rel.startsWith('"') && rel.endsWith('"')) {
-        try { rel = JSON.parse(rel); } catch { return `unexpected quoted untracked path (${slot.slot}/${rel})`; }
-      }
-      const trimmed = rel.replace(/\/+$/, '');
-      if (!trimmed) continue;
-      const full = path.join(slot.path, trimmed);
-      let stat;
-      try { stat = fs.lstatSync(full); } catch { continue; }
-      if (stat.isDirectory() && !stat.isSymbolicLink()) {
-        const nestedIssue = scanTreeForNestedGitOrSymlink(full);
-        if (nestedIssue) return `${nestedIssue} under ${slot.slot}/${trimmed}`;
+        stack.push({ current: full, relPrefix: rel });
       }
     }
   }
@@ -464,7 +432,7 @@ export function prunePersonalBuilds(c, options = {}) {
       continue;
     }
 
-    const nestedIssue = findUnexpectedNestedCheckout(dir, validatedSlots, worktreeCache, exec);
+    const nestedIssue = findUnexpectedNestedCheckout(dir, validatedSlots, exec);
     if (nestedIssue) {
       skipped.push({ directory: dir, reason: nestedIssue });
       continue;
