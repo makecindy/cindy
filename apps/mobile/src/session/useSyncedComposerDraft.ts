@@ -180,7 +180,7 @@ function getDraftTextBaseRevision(
 ): number {
   const remote = scope.latestRemote;
   const origin = remote && getDraftTextOrigin(remote);
-  if (pending?.observedRevision && remote && origin?.sourceDeviceId && !isLocalDraftEcho(localDeviceId, origin.sourceDeviceId) &&
+  if (pending?.observedRevision && remote && origin && !isLocalDraftEcho(localDeviceId, origin.sourceDeviceId) &&
     origin.revision > pending.observedRevision && remote.record.text !== pending.text) {
     revision = Math.min(revision, pending.observedRevision);
   }
@@ -196,7 +196,12 @@ function recordProvisionalDraftText(scope: LocalDraftScope, edit: PendingDraftTe
 }
 
 function observeDraftTextWriteProgress(scope: LocalDraftScope, edit: PendingDraftText, receipt: ComposerDraftMutateResult): number | undefined {
-  if (receipt.applied) return receipt.revision;
+  if (receipt.applied) {
+    if (scope.textEdit && scope.textEdit !== edit) {
+      scope.textEdit.observedRevision = Math.max(scope.textEdit.observedRevision, receipt.revision);
+    }
+    return receipt.revision;
+  }
   if (!receipt.draft) return undefined;
   if (scope.textEdit && scope.textEdit !== edit && receipt.draft.text !== edit.text) {
     scope.latestRemote = mergeBufferedDraftRecord(scope.latestRemote, { record: receipt.draft, op: 'hydrate' });
@@ -378,7 +383,7 @@ export function useSyncedComposerDraft(
 
   const noteClearedAt = useCallback((clearedAt?: number) => {
     if (typeof clearedAt === 'number' && Number.isFinite(clearedAt)) {
-      lastClearedAtRef.current = Math.max(lastClearedAtRef.current ?? 0, clearedAt);
+      lastClearedAtRef.current = clearedAt;
     }
   }, []);
 
@@ -623,7 +628,7 @@ export function useSyncedComposerDraft(
         if (optionsRef.current.deviceId === targetDeviceId && optionsRef.current.sessionKey === targetSessionKey) {
           if (pendingTextRef.current === submitted) pendingTextRef.current = null;
           lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, res.revision);
-          noteClearedAt(res.clearedAt);
+          if (!newerRemote && res.revision >= revisionRef.current) noteClearedAt(res.clearedAt);
         }
         const settledRevision = Math.max(res.revision, newerRemote?.revision ?? 0);
         if (newerRemote) {
@@ -1319,13 +1324,12 @@ export function useSyncedComposerDraft(
 
   const applyCleared = useCallback(
     (targetDeviceId: string, targetSessionKey: string, revision: number, sourceDeviceId?: string, clearedAt?: number) => {
-      if (clearedAt !== undefined) {
-        if (lastClearedAtRef.current !== null && clearedAt <= lastClearedAtRef.current) return;
-        noteClearedAt(clearedAt);
-      }
       if (revision < revisionRef.current || revision <= lastAppliedClearRevisionRef.current) return;
       const isLocalEcho = isLocalDraftEcho(optionsRef.current.localDeviceId, sourceDeviceId);
       const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
+      if (revision > localClearRevisionRef.current && revision >= (pending?.latestClearRevision ?? 0)) {
+        noteClearedAt(clearedAt);
+      }
       if (pending) {
         locallyClearedRef.current = true;
         pending.latestClearRevision = Math.max(pending.latestClearRevision ?? 0, revision);
@@ -1642,13 +1646,11 @@ export function useSyncedComposerDraft(
             currentEdit && currentEdit !== editAtGet ? { textOrigin: null } : undefined);
         } else {
           if (parsed.revision < revisionRef.current) return;
-          const alreadyEmptyAtClear = parsed.clearedAt !== undefined &&
-            lastClearedAtRef.current !== null && parsed.clearedAt <= lastClearedAtRef.current;
           if (
             parsed.clearedAt !== undefined &&
             revisionRef.current > 0 &&
             getPendingText(deviceId, sessionKey) === null &&
-            !alreadyEmptyAtClear
+            parsed.clearedAt !== lastClearedAtRef.current
           ) {
             applyCleared(deviceId, sessionKey, parsed.revision, undefined, parsed.clearedAt);
           } else {
@@ -1677,7 +1679,9 @@ export function useSyncedComposerDraft(
           return;
         }
         if (event.op !== 'clear' && !event.draft) {
-          if (event.revision >= revisionRef.current) noteClearedAt(event.clearedAt);
+          if (event.revision >= revisionRef.current && event.revision > localClearRevisionRef.current) {
+            noteClearedAt(event.clearedAt);
+          }
           applyRecord(
             deviceId,
             sessionKey,

@@ -346,6 +346,7 @@ describe('useSyncedComposerDraft', () => {
   it.each([
     ['retained writer', 'accepted'], ['unmounted writer', 'accepted'],
     ['retained writer', 'accepted before peer edit'], ['unmounted writer', 'accepted before peer edit'],
+    ['retained writer', 'accepted before host-local edit'], ['unmounted writer', 'accepted before host-local edit'],
     ['retained writer', 'tombstoned'], ['unmounted writer', 'tombstoned'],
     ['retained writer', 'conflict'], ['unmounted writer', 'conflict'],
   ] as const)(
@@ -354,7 +355,7 @@ describe('useSyncedComposerDraft', () => {
       const sessionKey = 'shared-text-write';
       const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
       const initial = draft('queued edit', 1);
-      const interveningPeer = receipt === 'accepted before peer edit';
+      const interveningPeer = receipt === 'accepted before peer edit' || receipt === 'accepted before host-local edit';
       const peer = draft('peer edit', interveningPeer ? 3 : 2);
       let resolveGet!: (value: unknown) => void;
       let resolveWrite!: (value: unknown) => void;
@@ -404,11 +405,12 @@ describe('useSyncedComposerDraft', () => {
 
       const older = draft('older write', 2);
       if ((mode === 'retained writer' && receipt === 'accepted') || interveningPeer) {
-        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: older, revision: 2, updatedAt: 2000, sourceDeviceId: 'mobile' }));
+        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: older, revision: 2, updatedAt: 2000 }));
         expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'queued edit', dirtyText: true });
       }
       if (interveningPeer) {
-        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: peer, revision: 3, updatedAt: 3000, sourceDeviceId: 'peer' }));
+        const sourceDeviceId = receipt === 'accepted before peer edit' ? 'peer' : undefined;
+        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: peer, revision: 3, updatedAt: 3000, sourceDeviceId }));
       }
       expect.soft(composers[1].text).toBe('queued edit');
       await act(async () => {
@@ -418,7 +420,7 @@ describe('useSyncedComposerDraft', () => {
             : { applied: false, revision: 2, draft: null, clearedAt: 2000 });
       });
       const expected = receipt === 'conflict' || interveningPeer ? peer : draft('queued edit', 3);
-      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: expected === peer ? 1 : 2 }]);
+      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: receipt === 'conflict' ? 1 : 2 }]);
       expect(composers[1].text).toBe(expected.text);
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject(expected === peer ? peer : { text: expected.text, revision: expected.revision });
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
@@ -4397,7 +4399,11 @@ describe('useSyncedComposerDraft', () => {
     expect(readHostDraft()?.text).toBe('fresh after clear');
   });
 
-  it.each(['push', 'reconnect'] as const)('applies a later clear with an earlier timestamp after a confirmed write (%s)', async delivery => {
+  it.each([
+    ['push', 'ordered'], ['reconnect', 'ordered'],
+    ['push', 'stale clear replay'], ['reconnect', 'stale clear replay'],
+    ['push', 'stale clear with matching timestamp'], ['reconnect', 'stale clear with matching timestamp'],
+  ] as const)('applies a later clear after a confirmed write (%s, %s)', async (delivery, ordering) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'clear-after-confirmed-text';
     let text = '';
@@ -4422,7 +4428,11 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'NEXT', revision: 2 });
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
 
-    host = { sessionKey, draft: null, revision: 3, clearedAt: 100_500 };
+    if (ordering !== 'ordered') {
+      act(() => emitPush(deviceId, { ...host, op: 'clear', updatedAt: host.clearedAt, sourceDeviceId: 'peer' }));
+      expect(text).toBe('NEXT');
+    }
+    host = { sessionKey, draft: null, revision: 3, clearedAt: ordering === 'stale clear with matching timestamp' ? 110_000 : 100_500 };
     if (delivery === 'push') {
       act(() => emitPush(deviceId, { ...host, op: 'clear', updatedAt: host.clearedAt, sourceDeviceId: 'peer' }));
     } else {
