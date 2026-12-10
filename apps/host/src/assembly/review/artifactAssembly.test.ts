@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { promises as fs } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -243,3 +244,66 @@ test('sender rejects an assembled receipt when the Desktop operation expires wit
   await rejected;
   assert.equal(signal.aborted, false);
 });
+
+for (const scenario of ['document switch', 'abort before stat succeeds', 'abort before stat fails'] as const) {
+  test(`final directory check handles ${scenario} before material delivery`, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-delivery-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const attachments = [{ name: 'approved', base64: 'YQ' }];
+    const grant = await authorizeReviewExplicitArtifacts({ workingDir: root, attachments, resolvePath: async () => null, confirm: async () => true });
+    const directory = await reviewTransferDirectory(root);
+    const controller = new AbortController();
+    const statStarted = Promise.withResolvers<void>(), releaseStat = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<void>();
+    let documentId = scope.documentId, finished = false, statCompleted = false;
+    let lifetime!: AbortSignal;
+    const originalStat = fs.stat;
+    const mockStat = t.mock.method(fs, 'stat', async (...args: Parameters<typeof fs.stat>) => {
+      if (finished) {
+        statStarted.resolve();
+        await releaseStat.promise;
+        if (scenario === 'abort before stat fails') throw Object.assign(new Error('stat failed'), { code: 'EIO' });
+      }
+      const result = await originalStat(...args);
+      if (finished) statCompleted = true;
+      return result;
+    });
+    syncBuiltinESMExports();
+    t.after(() => { mockStat.mock.restore(); syncBuiltinESMExports(); });
+    const transfer = sendConfirmedReviewArtifacts({ scope, grant, directory, attachments, signal: controller.signal,
+      owner: { instanceId: 'delivery', processId: process.pid },
+      assertCurrent(peer) {
+        assert.equal(peer.documentId, documentId, 'Desktop document changed');
+        if (statCompleted) checked.resolve();
+      },
+      resolveGrantedPath: async () => assert.fail(),
+      open(peer, wire, digest, signal) {
+        lifetime = signal;
+        const assembly = openReviewArtifactAssembly(peer, () => {}, signal, wire, digest);
+        return { append: assembly.append, finish(caller) {
+          const result = assembly.finish(caller);
+          finished = true;
+          return result;
+        } };
+      } });
+    const rejected = assert.rejects(transfer, scenario === 'document switch' ? /Desktop document changed/ : { name: 'AbortError' });
+    try {
+      await Promise.race([statStarted.promise, rejected]);
+      if (scenario === 'document switch') {
+        releaseStat.resolve();
+        await checked.promise;
+        documentId = 'next-document';
+        assert.equal(controller.signal.aborted, false);
+        await rejected;
+      } else {
+        controller.abort();
+        await Promise.race([rejected, new Promise<void>((_, reject) => setImmediate(() => reject(new Error('Still waiting for stat'))))]);
+      }
+      assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+      assert.equal(getEventListeners(lifetime, 'abort').length, 0);
+    } finally {
+      releaseStat.resolve();
+      await Promise.allSettled([transfer, rejected]);
+    }
+  });
+}
