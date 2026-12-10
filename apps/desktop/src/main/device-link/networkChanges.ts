@@ -5,10 +5,15 @@ export interface WatchNetworkChangesOptions {
 }
 
 const IGNORED_INTERFACE = /^(?:awdl|llw|anpi|anri)\d+$/i;
+const EPHEMERAL_ULA_TUNNEL_INTERFACE = /^utun\d+$/i;
 
 function isLinkLocalAddress(address: string): boolean {
   const lower = address.toLowerCase();
   return lower.startsWith('169.254.') || /^fe[89ab][0-9a-f]:/.test(lower);
+}
+
+function isIpv6UniqueLocalAddress(address: string): boolean {
+  return /^f[cd][0-9a-f]{2}:/i.test(address);
 }
 
 export const NETWORK_POLL_ACTIVE_MS = 5_000;
@@ -39,7 +44,9 @@ function readInterfaceSnapshot(): string {
       .filter(([name]) => !IGNORED_INTERFACE.test(name))
       .flatMap(([name, addresses]) =>
         (addresses ?? [])
-          .filter((address) => !address.internal && !isLinkLocalAddress(address.address))
+          .filter((address) => !address.internal
+            && !isLinkLocalAddress(address.address)
+            && !(EPHEMERAL_ULA_TUNNEL_INTERFACE.test(name) && isIpv6UniqueLocalAddress(address.address)))
           .map((address) => `${name}:${address.family}:${address.address}`),
       )
       .sort(),

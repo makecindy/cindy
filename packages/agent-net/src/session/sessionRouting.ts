@@ -2,7 +2,7 @@ import {
   DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isScopedPeer,
-  type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope, type InvokePayload, type LinkClosePayload,
+  type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type DeviceLinkPeerTransportReset, type Envelope, type InvokePayload, type LinkClosePayload,
 } from '@cindy/device-link';
 import { isSessionUnlinkedPushChannel, type AgentNetSessionLinks } from './sessionLinks.js';
 import {
@@ -66,6 +66,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     return () => { for (const unsubscribe of off) unsubscribe(); };
   };
   const desktopLeases = new Map<string, { lease: string; session: string }>();
+  const targetOutboundPeers = new Set<string>();
   const targetReturnStalled = new Map<string, { generation: number; session: string; since: number }>();
   const pruneStalledPeers = () => {
     for (const [peer, entry] of targetReturnStalled) {
@@ -234,6 +235,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       if (useSession || handoff) {
         targetReturnStalled.delete(dst);
         const accepted = await links.openLink(dst, payload, timeoutMs, options);
+        if (links.ownsOutbound(dst)) targetOutboundPeers.delete(dst);
         if (handoff && links.ownsOutbound(dst)) {
           if (isScopedPeer(dst) && (target.isLinkReady(dst) || target.needsLinkRecovery(dst))) {
             pendingRetire.add(dst);
@@ -243,11 +245,13 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         }
         return accepted;
       }
+      targetOutboundPeers.add(dst);
       links.noteDeviceLinkLink(dst, 'outbound');
       return target.openLink(dst, payload, timeoutMs, options);
     },
     closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound') => {
       if (direction !== 'inbound') {
+        targetOutboundPeers.delete(dst);
         targetReturnStalled.delete(dst);
         pendingRetire.delete(dst);
       }
@@ -310,10 +314,32 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         : target.sendPush(dst, channel, payload, ownerStamp, sendGuard);
     },
   };
+  const targetHasOutbound = (dst: string): boolean =>
+    !links.ownsOutbound(dst)
+    && (targetOutboundPeers.has(dst) || Boolean(target.isLinkReady?.(dst)) || Boolean(target.needsLinkRecovery?.(dst)));
+  const shouldSuppressTargetLinkClose = (env: Envelope): boolean => {
+    if (env.kind !== 'link-close' || !env.src) return false;
+    const reason = (env.payload as LinkClosePayload | undefined)?.reason;
+    if (isScopedPeer(env.src)) {
+      return links.ownsInbound(env.src) || (reason === 'transport-timeout' && links.ownsOutbound(env.src));
+    }
+    const hasTargetOutbound = targetHasOutbound(env.src);
+    if (reason === 'transport-timeout') {
+      return links.ownsOutbound(env.src) || (links.ownsInbound(env.src) && !hasTargetOutbound);
+    }
+    if (reason === 'user') {
+      return links.ownsInbound(env.src) && !hasTargetOutbound;
+    }
+    return false;
+  };
   const merged: Pick<PeerLinks, PeerLinkMergedMethod> = {
     onFrame: (cb: (env: Envelope) => unknown) => both(
       () => target.onFrame((env) => {
-        if (env.kind === 'link-close' && env.src && isScopedPeer(env.src) && links.ownsInbound(env.src)) return;
+        if (shouldSuppressTargetLinkClose(env)) return;
+        if (env.kind === 'link-close' && env.src) {
+          const reason = (env.payload as LinkClosePayload | undefined)?.reason;
+          if (reason !== 'transport-timeout') targetOutboundPeers.delete(env.src);
+        }
         return cb(env);
       }),
       () => links.onFrame((env) => {
@@ -323,7 +349,13 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       }),
     ),
     onPeerRouteStateChanged: (cb: (change: DeviceLinkPeerRouteStateChanged) => void) =>
-      both(() => target.onPeerRouteStateChanged(cb), () => links.onPeerRouteStateChanged(cb)),
+      both(
+        () => target.onPeerRouteStateChanged((change) => {
+          if (links.ownsOutbound(change.deviceId)) return;
+          cb(change);
+        }),
+        () => links.onPeerRouteStateChanged(cb),
+      ),
     onPeerStreamAccepted: (cb: (peer: string, streamId: string) => void) =>
       both(() => target.onPeerStreamAccepted(cb), () => links.onPeerStreamAccepted(cb)),
     onInboundPeerReleased: (cb: (peer: string) => void) => both(() => target.onInboundPeerReleased(cb), () => links.onInboundPeerReleased(cb)),
@@ -341,7 +373,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return [...sessions, ...target.getPeerLinkSnapshots().filter((snapshot) => !seen.has(snapshot.deviceId))];
     },
     start: () => { links.start(); return target.start(); },
-    stop: (options) => { desktopLeases.clear(); targetReturnStalled.clear(); links.stop(options); return target.stop(options); },
+    stop: (options) => { desktopLeases.clear(); targetOutboundPeers.clear(); targetReturnStalled.clear(); links.stop(options); return target.stop(options); },
   };
   const peerLinkCounters = (dst: string) => {
     const connection = target.connectionFor(dst);
@@ -355,6 +387,11 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   const own = (connection: DeviceLinkClient): PeerLinks => ((connection as unknown) === target ? router : connection);
   const router: PeerLinks = {
     ...delegate(target, OWNED_BY_CONNECTION),
+    onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
+      target.onPeerTransportReset((change) => {
+        if (links.ownsOutbound(change.deviceId)) return;
+        cb(change);
+      }),
     ...perPeer,
     ...merged,
     connectionFor: (dst) => {
@@ -372,8 +409,16 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     if (!view) {
       view = {
         ...delegate(connection, OWNED_BY_CONNECTION),
+        onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
+          connection.onPeerTransportReset((change) => {
+            if (links.ownsOutbound(change.deviceId)) return;
+            cb(change);
+          }),
         onFrame: (cb) => connection.onFrame(cb),
-        onPeerRouteStateChanged: (cb) => connection.onPeerRouteStateChanged(cb),
+        onPeerRouteStateChanged: (cb) => connection.onPeerRouteStateChanged((change) => {
+          if (links.ownsOutbound(change.deviceId)) return;
+          cb(change);
+        }),
         onPeerStreamAccepted: (cb) => connection.onPeerStreamAccepted(cb),
         onInboundPeerReleased: (cb) => connection.onInboundPeerReleased(cb),
         onPeerSendProgress: (cb) => connection.onPeerSendProgress?.(cb) ?? (() => {}),
