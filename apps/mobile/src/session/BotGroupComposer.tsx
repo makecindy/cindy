@@ -94,13 +94,14 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, onParticipate,
+  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, onParticipate, onDraftEditing,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
   maskIndicator?: import('react').ReactNode;
   postingNotice?: import('react').ReactNode;
   onParticipate?(): void;
+  onDraftEditing?(): void;
   members: readonly BotGroupMemberView[];
   assistantEnabled?: boolean;
   conversationKind?: 'direct';
@@ -517,6 +518,7 @@ export function BotGroupComposer({
       selectionColor={colors.inputCaret}
       selection={forcedSelection}
       onChangeText={(value) => {
+        onDraftEditing?.();
         onParticipate?.();
         const { start: editStart, end: editEnd } = selectionRef.current;
         const previous = textRef.current;
@@ -534,7 +536,7 @@ export function BotGroupComposer({
         setForcedSelection(undefined);
         setCaret(event.nativeEvent.selection.end);
       }}
-      onFocus={() => setFocused(true)}
+      onFocus={() => { setFocused(true); onDraftEditing?.(); }}
       onBlur={() => setFocused(false)}
       onPasteImages={(uris) => {
         if (pasteAllowedRef.current) void tray.addPastedImages(uris);
@@ -547,7 +549,7 @@ export function BotGroupComposer({
         {showTopicTitleControls ? <View style={styles.titleRow} testID="botGroup.composer.titleRow">
           <TextInput
             value={title}
-            onChangeText={updateTitle}
+            onChangeText={value => { onDraftEditing?.(); updateTitle(value); }} onFocus={onDraftEditing}
             maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
             editable={online && hasMembers && !sending}
             placeholder={t('groupChat.composer.titlePlaceholder')}

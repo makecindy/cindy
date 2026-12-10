@@ -93,8 +93,7 @@ export function GroupMaskCatchupSheet({ visible, mask, history, hasOriginalOnScr
   onClose(): void; onClosed?(): void; onLocate(mention: ChatMaskMention): void;
 }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
-  return <CompanionSheet visible={visible} title={t(key('catchup.title'))} testID="botGroup.mask.catchup" onClose={onClose} onClosed={onClosed}
-    footer={!history && mask.mentions.length ? <MainWindowActionButton action={{ label: t(key('catchup.markAll')), disabled: mask.saving, onPress: () => mask.markRead(mask.mentions.map(m => m.messageId)) }} /> : undefined}>
+  return <CompanionSheet visible={visible} title={t(key('catchup.title'))} testID="botGroup.mask.catchup" onClose={onClose} onClosed={onClosed}>
     <View style={styles.content}>
       {history ? visible && <MentionHistory mask={mask} hasOriginalOnScreen={hasOriginalOnScreen} onLocate={onLocate} /> : <>
         {!mask.mentions.length && <Text style={styles.secondary}>{t(key('catchup.empty'))}</Text>}

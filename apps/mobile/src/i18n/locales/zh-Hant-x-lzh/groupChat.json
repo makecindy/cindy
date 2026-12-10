@@ -555,6 +555,7 @@
   "mask": {
     "toolAccess": "工具之權柄",
     "catchup": {
+      "mentionedYou": "提及君",
       "title": "@ 吾之訊",
       "me": "吾",
       "markAll": "盡標已讀",

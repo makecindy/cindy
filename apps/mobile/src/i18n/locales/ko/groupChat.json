@@ -555,6 +555,7 @@
   "mask": {
     "toolAccess": "도구 권한",
     "catchup": {
+      "mentionedYou": "나를 멘션함",
       "title": "나를 멘션한 메시지",
       "me": "나",
       "markAll": "모두 읽음으로 표시",

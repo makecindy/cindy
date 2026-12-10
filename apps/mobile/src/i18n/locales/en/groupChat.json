@@ -555,6 +555,7 @@
   "mask": {
     "toolAccess": "Tool access",
     "catchup": {
+      "mentionedYou": "Mentioned you",
       "title": "Mentions of me",
       "me": "Me",
       "markAll": "Mark all as read",

@@ -138,7 +138,14 @@ vi.mock('react-native', () => {
     el(tag, { 'data-testid': testID, 'aria-label': accessibilityLabel,
       'data-fill': Object.assign({}, ...[style].flat()).backgroundColor,
       onTouchStart, ref: (node: any) => {
-        if (node) { node.nativeLayout = onLayout ? (event: any) => { h.placeCell.get(testID)?.(event.nativeEvent.layout.y); onLayout(event); } : undefined; node.measureInWindow = (callback: any) => callback(0, 62, 402, 812); }
+        if (node) {
+          node.nativeLayout = onLayout ? (event: any) => { node.mockLayout = event.nativeEvent.layout; h.placeCell.get(testID)?.(event.nativeEvent.layout.y); onLayout(event); } : undefined;
+          node.measureInWindow = (callback: any) => callback(0, 62, 402, 812);
+          node.measureLayout = (_cell: unknown, callback: any) => {
+            const layout = node.mockLayout;
+            if (layout) callback(layout.x ?? 0, layout.y ?? 0, layout.width ?? 280, layout.height);
+          };
+        }
         if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
       },
       style: { paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
@@ -2648,7 +2655,7 @@ describe('group settings', () => {
 
   it.each([
     ['settings', 'botGroup.settingsButton', 'botGroup.settings', 'botGroup.settings.close'],
-    ['catchup', 'botGroup.mentions', 'botGroup.mention.mention', 'botGroup.mask.catchup.close'],
+    ['catchup', 'botGroup.mentionsButton', 'botGroup.mention.mention', 'botGroup.mask.catchup.close'],
     ['message-menu', 'botGroup.message.press.m2', 'botGroup.messageMenu', 'botGroup.messageMenu.backdrop'],
   ])('acknowledges a visible failure arriving under %s only after dismissal', async (sheet, trigger, panel, close) => {
     if (sheet === 'message-menu') h.platform.OS = 'android';
@@ -2670,6 +2677,112 @@ describe('group settings', () => {
     expect(markFailureRead).not.toHaveBeenCalled();
     await click(close);
     expect(markFailureRead).toHaveBeenCalledWith(id, failure.createdAt, undefined);
+  });
+
+  it.each(['ios', 'android'])('preserves two personal mentions during drafting and acknowledges only a readable original (%s)', async platform => {
+    vi.useFakeTimers();
+    h.platform.OS = platform;
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-draft-' + platform;
+    const first = message('qa-first-' + platform, 1, { authorName: 'Nana', authorBotId: 'nana', authorKind: 'user', isSelf: false, content: '@我 第一条' });
+    const second = message('qa-second-' + platform, 2, { ...first, id: 'qa-second-' + platform, sequence: 2, createdAt: 2000, content: '@我 第二条' });
+    let unread = [second, first].map(item => ({ messageId: item.id, sequence: String(item.sequence), authorName: 'Nana', text: item.content }));
+    const readBatches: string[][] = [];
+    h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+      if (input?.readIds) {
+        readBatches.push(input.readIds);
+        unread = unread.filter(mention => !input.readIds!.includes(mention.messageId));
+      }
+      return { result: { mentions: unread, hasMore: false } };
+    });
+    const data = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [first, second], hasMoreBefore: false, openPlan: null, plans: [] });
+    await render(data, 'ready', undefined, 'mac', room);
+    await act(async () => { h.row.onFocus(); h.row.onChangeText('还没有发送的草稿'); });
+    const layout = (id: string, y: number) => {
+      (byId('botGroup.row.' + id) as any).nativeLayout({ nativeEvent: { layout: { y, height: 100 } } });
+      (byId('botGroup.original.' + id) as any).nativeLayout({ nativeEvent: { layout: { y: 10, height: 60 } } });
+    };
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      layout(first.id, 150);
+      layout(second.id, 900);
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 } } });
+      await vi.advanceTimersByTimeAsync(900);
+    });
+    expect(readBatches).toEqual([]);
+    expect(h.row.value).toBe('还没有发送的草稿');
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+    expect(byId('botGroup.mentionHint')?.textContent).toContain('· 2');
+    await click('botGroup.mentionsButton');
+    expect(byId('botGroup.mention.' + first.id)).not.toBeNull();
+    expect(byId('botGroup.mention.' + second.id)).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(readBatches).toEqual([]);
+    await click('botGroup.mask.catchup.close');
+    await click('botGroup.mentionsDismiss');
+    expect(byId('botGroup.mentionHint')).toBeNull();
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+    await act(async () => { h.scroll.onTouchStart(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(799); });
+    expect(readBatches).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(readBatches).toEqual([[first.id]]);
+    expect(h.row.value).toBe('还没有发送的草稿');
+    await click('botGroup.mentionsButton');
+    expect(byId('botGroup.mention.' + first.id)).toBeNull();
+    expect(byId('botGroup.mention.' + second.id)).not.toBeNull();
+    await click('botGroup.mask.catchup.close');
+    await act(async () => { h.scroll.onTouchStart(); h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y: 750 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 },
+    } }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(readBatches).toEqual([[first.id], [second.id]]);
+    expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+  });
+
+  it('waits for the actual original geometry when locating from the unread list, including a short group', async () => {
+    vi.useFakeTimers();
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-short';
+    const item = message('qa-single-original', 1, { authorKind: 'user', isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@我 唯一一条' });
+    const mention = { messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content };
+    const receipts: string[][] = [];
+    h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+      if (input?.readIds) receipts.push(input.readIds);
+      return { result: { mentions: receipts.length ? [] : [mention], hasMore: false } };
+    });
+    const data = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [item], hasMoreBefore: false, plans: [], openPlan: null });
+    await render(data, 'ready', undefined, 'mac', room);
+    await act(async () => {
+      h.row.onFocus(); h.row.onChangeText('保留草稿');
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 400 } } });
+    });
+    const original = byId('botGroup.original.' + item.id) as any;
+    await act(async () => {
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 120, height: 80 } } });
+      original.nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+    });
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.' + item.id);
+    expect(receipts).toEqual([]);
+    expect(byId('botGroup.highlight.' + item.id)).toBeNull();
+    h.scrollTo.mockClear();
+    expect(h.scroll.alignItemsAtEnd).toBe(false);
+    await act(async () => h.scroll.onMetricsChange({ headerSize: 400, footerSize: 400 }));
+    await act(async () => {
+      h.scroll.onContentSizeChange(400, 1000);
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 120, height: 80 } } });
+      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+    });
+    expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
+    const offset = h.scrollTo.mock.lastCall?.[0]?.y;
+    expect(offset).toBeGreaterThan(100);
+    await act(async () => h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y: offset }, contentSize: { height: 1000 }, layoutMeasurement: { height: 400 },
+    } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(receipts).toEqual([[item.id]]);
+    expect(h.row.value).toBe('保留草稿');
   });
 
   it('reads the original of an old acknowledged mention by ID from group settings', async () => {
@@ -3341,7 +3454,7 @@ describe('direct server group presentation', () => {
         h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
         for (const strip of node.querySelectorAll('[data-testid="attachmentStrip"]')) {
           let row = strip as HTMLElement & { nativeLayout?: (event: unknown) => void };
-          while (!row.nativeLayout) row = row.parentElement as typeof row;
+          while (!row.getAttribute('data-testid')?.startsWith('botGroup.row.')) row = row.parentElement as typeof row;
           row.nativeLayout!({ nativeEvent: { layout: { y: 0, height: 100 } } });
         }
       });
@@ -3365,8 +3478,7 @@ describe('direct server group presentation', () => {
       media: vi.fn(async (_id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => options?.thumbnail ? thumbnail : attachment) };
     await render(group({ messages: [message('picture', 1, { threadRootId, authorKind: 'user', isSelf: false, attachments: [{ ...attachment, url: null, category: 'file' }] })], plans: [], openPlan: null }), 'ready', threadRootId, threadRootId ? '' : 'mac');
     expect(h.chat.media).not.toHaveBeenCalled();
-    let row = byId('attachmentStrip') as HTMLElement & { nativeLayout?: (event: unknown) => void };
-    while (!row.nativeLayout) row = row.parentElement as typeof row;
+    const row = byId('botGroup.row.picture') as HTMLElement & { nativeLayout?: (event: unknown) => void };
     await act(async () => {
       row.nativeLayout!({ nativeEvent: { layout: { y: 800, height: 200 } } });
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });

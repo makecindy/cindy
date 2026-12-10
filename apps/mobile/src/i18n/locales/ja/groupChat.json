@@ -555,6 +555,7 @@
   "mask": {
     "toolAccess": "ツールの権限",
     "catchup": {
+      "mentionedYou": "あなたへのメンション",
       "title": "自分へのメンション",
       "me": "自分",
       "markAll": "すべて既読にする",

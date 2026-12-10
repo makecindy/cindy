@@ -19,12 +19,13 @@ export const CHAT_HEADER_GLYPH_STROKE = iconStroke.medium;
 export const CHAT_HEADER_BLUR_FADE_INSIDE = 0;
 
 export function ChatIdentityHeader({
-  nativeHeader = false, routeOwnsBackdrop = false, showBack = true, accessory, mark, title, titleBadge, subtitle, identityLabel, identityHint, controlsReady = true, onBack, onOpenSettings, onOpenIdentity, settingsLabel, testIDPrefix, settingsTestID,
+  nativeHeader = false, routeOwnsBackdrop = false, showBack = true, accessory, additionalAccessory, mark, title, titleBadge, subtitle, identityLabel, identityHint, controlsReady = true, onBack, onOpenSettings, onOpenIdentity, settingsLabel, testIDPrefix, settingsTestID,
 }: {
   nativeHeader?: boolean;
   routeOwnsBackdrop?: boolean;
   showBack?: boolean;
   accessory?: ReactNode;
+  additionalAccessory?: ReactNode;
   mark: ReactNode;
   title: string;
   titleBadge?: ReactNode;
@@ -63,7 +64,7 @@ export function ChatIdentityHeader({
         {typeof subtitle === 'string' ? <Text numberOfLines={1} style={styles.subtitle}>{subtitle}</Text> : subtitle}
       </View>
     </Pressable>;
-  const actions = <>{accessory}{settings ? <HomeHeaderGlassButton testID={settingsTestID ?? `${testIDPrefix}.settings`} disabled={!controlsReady} accessibilityLabel={settingsLabel ?? ''} onPress={open}>
+  const actions = <>{additionalAccessory}{accessory}{settings ? <HomeHeaderGlassButton testID={settingsTestID ?? `${testIDPrefix}.settings`} disabled={!controlsReady} accessibilityLabel={settingsLabel ?? ''} onPress={open}>
       <Settings2 size={iconSize.lg} strokeWidth={CHAT_HEADER_GLYPH_STROKE} color={colors.textPrimary} />
     </HomeHeaderGlassButton> : null}</>;
   if (rail) return <>
@@ -72,9 +73,9 @@ export function ChatIdentityHeader({
       <Stack.Toolbar.Button icon="slider.horizontal.3" accessibilityLabel={settingsLabel ?? ''}
         disabled={!controlsReady} onPress={open} />
     </Stack.Toolbar> : null}
-    <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>{identity}{accessory}</View>
+    <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>{identity}{additionalAccessory}{accessory}</View>
   </>;
-  if (nativeHeader) return <NativeChatHeader readingSurface={routeOwnsBackdrop ? undefined : readingSurface} identity={identity} back={back} actions={actions} actionCount={Number(settings) + Number(!!accessory)} />;
+  if (nativeHeader) return <NativeChatHeader readingSurface={routeOwnsBackdrop ? undefined : readingSurface} identity={identity} back={back} actions={actions} actionCount={Number(settings) + Number(!!accessory) + Number(!!additionalAccessory)} />;
   return <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>
     {back}{identity}{actions}
   </View>;
