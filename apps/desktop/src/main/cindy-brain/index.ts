@@ -748,6 +748,7 @@ import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { GhostInstallConsentWindowBridge } from './ghostInstallConsentWindowBridge.js';
 import { GhostNetworkSlot } from './networkSlot.js';
 import {
+  type ConnectionAudienceRejection,
   type ConnectionAudienceResolution,
   declaredOidcTokenHosts,
   isConnectionSecretReady,
@@ -4506,6 +4507,18 @@ function resolveConnectionAudienceForGhost(ghostId: string): ConnectionAudienceR
   });
 }
 
+function explainConnectionAudienceForGhost(ghostId: string): ConnectionAudienceRejection | null {
+  const state = getAuthState();
+  const user = state.isAuthenticated ? state.user : null;
+  if (!user) return 'signed-out';
+  return getConnectionAudienceResolver().explain(ghostId, {
+    membershipId: user.id,
+    membershipKind: user.membershipKind,
+    orgId: user.orgId,
+    orgSlug: user.orgSlug,
+  });
+}
+
 function getGhostFirstPartyFactsLoader(): GhostFirstPartyFactsLoader {
   if (!ghostFirstPartyFactsLoaderSingleton) {
     ghostFirstPartyFactsLoaderSingleton = loadGhostFirstPartyFactsLoader({
@@ -7457,6 +7470,7 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
       },
       connectionTokens: {
         resolve: resolveConnectionAudienceForGhost,
+        explain: explainConnectionAudienceForGhost,
         getToken: (input) => getConnectionTokenProvider().getToken(input),
         invalidate: (input) => getConnectionTokenProvider().invalidate(input),
       },

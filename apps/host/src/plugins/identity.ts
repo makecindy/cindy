@@ -139,5 +139,11 @@ export function createHostPluginIdentity(options: {
       return user ? audience.resolve(id, { membershipId: user.id, membershipKind: user.membershipKind,
         orgId: user.orgId, orgSlug: user.orgSlug }) : null;
     },
+    connectionAudienceRejection(id: string) {
+      assertCurrent();
+      const user = options.getUser();
+      return user ? audience.explain(id, { membershipId: user.id, membershipKind: user.membershipKind,
+        orgId: user.orgId, orgSlug: user.orgSlug }) : 'signed-out' as const;
+    },
   };
 }

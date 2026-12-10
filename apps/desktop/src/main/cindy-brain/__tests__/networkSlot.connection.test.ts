@@ -116,6 +116,46 @@ describe('networkSlot Connection identity', () => {
     expect(JSON.stringify(result)).not.toContain('org-example');
   });
 
+  it.each([
+    ['organization', '当前 Cindy 企业身份不可用于此插件，请确认已登录正确的企业账号'],
+    ['signed-out', '请先登录 Cindy'],
+    ['not-from-market', '不是从 Cindy 插件市场安装的'],
+    ['package-mismatch', '与插件市场审核的版本不一致'],
+    ['reinstall-required', '请从插件市场更新或重新安装'],
+    ['declaration-invalid', 'Cindy 身份声明无效'],
+    ['debug-personal-only', '调试身份只在个人身份下提供'],
+    ['debug-not-confirmed', '没有确认使用调试身份'],
+    ['unavailable', '暂时无法确认此插件能否使用 Cindy 身份'],
+    [null, '当前 Cindy 身份不可用于此插件'],
+  ] as const)('explains a %s rejection by its own reason instead of a catch-all', async (rejection, text) => {
+    const explain = vi.fn(() => rejection);
+    const h = makeSlot({
+      connectionTokens: { resolve: () => null, explain, getToken: vi.fn(), invalidate: vi.fn() },
+    });
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(false);
+    expect(explain).toHaveBeenCalledWith('plugin-a');
+    expect(JSON.stringify(result)).toContain(text);
+    expect(JSON.stringify(result)).not.toContain('未被改动');
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('falls back to a neutral rejection when the explanation itself fails', async () => {
+    const h = makeSlot({
+      connectionTokens: { resolve: () => null, explain: () => { throw new Error('disk'); }, getToken: vi.fn(), invalidate: vi.fn() },
+    });
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(JSON.stringify(result)).toContain('当前 Cindy 身份不可用于此插件');
+  });
+
+  it('keeps the enterprise wording for a host outside the organization allowlist', async () => {
+    const h = makeSlot({
+      connectionTokens: { resolve: () => ({ ...INPUT, allowedHosts: ['other.x.test'] }), getToken: vi.fn(), invalidate: vi.fn() },
+    });
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(JSON.stringify(result)).toContain('当前 Cindy 企业身份不可用于此服务地址');
+  });
+
   it('fails closed before issuance when the target host is absent from the manifest', async () => {
     const h = makeSlot({
       connectionTokens: {
@@ -400,8 +440,8 @@ describe('networkSlot Cindy public and debug identity', () => {
     ['RELEASE_NOT_APPROVED', '插件版本未通过审核'],
     ['MEMBER_NOT_IN_AUDIENCE', '企业没有把此插件添加给你'],
     ['PLUGIN_IDENTITY_DEFAULT_INSTALL', '此插件被设为平台默认安装，不能使用 Cindy 身份'],
-    ['HOST_NOT_DECLARED', '没有声明向该服务地址提供 Cindy 身份'],
-    ['DEBUG_AUDIENCE_FORBIDDEN', '调试身份只提供给插件作者本人'],
+    ['HOST_NOT_DECLARED', '不在此插件审核通过版本声明的 Cindy 身份接收域名内'],
+    ['DEBUG_AUDIENCE_FORBIDDEN', '此插件 id 的调试身份不对当前账号开放'],
     ['PERMISSION_DENIED', '没有使用 Cindy 身份的权限'],
     ['MEMBERSHIP_DISABLED', '当前身份已停用'],
   ])('explains a %s denial to the user and never fetches', async (code, text) => {
@@ -422,6 +462,13 @@ describe('networkSlot Cindy public and debug identity', () => {
     expect(result.ok).toBe(false);
     expect(JSON.stringify(result)).toContain('稍后重试');
     expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('does not claim another author owns the plugin id when debug identity is refused', async () => {
+    const h = publicSlot();
+    h.getToken.mockRejectedValue(new ConnectionTokenError('denied', 'DEBUG_AUDIENCE_FORBIDDEN', 'debug'));
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(JSON.stringify(result)).not.toMatch(/占用|其他作者/);
   });
 
   it('does not tell the user to reinstall a plugin that is set as a platform default install', async () => {

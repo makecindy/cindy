@@ -7,7 +7,8 @@ import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.j
 
 import { sniffMediaMime, additionalMp3BytesNeeded } from '../cindy-media/sniffMediaMime.js';
 import { classifyFetchNetworkFailure, fetchTimeoutFailure } from './fetchFailure.js';
-import { connectionTokenFailureMessage } from './connectionIdentityMessages.js';
+import { connectionAudienceRejectionMessage, connectionTokenFailureMessage } from './connectionIdentityMessages.js';
+import type { ConnectionAudienceRejection } from './connectionAudienceResolver.js';
 import { ConnectionTokenError, type ConnectionTokenKind } from './connectionTokenProvider.js';
 import { canUseGithubHostCredentials, canUseGitlabHostCredentials } from './GhostManager.js';
 import {
@@ -165,6 +166,7 @@ export interface NetworkSlotDeps {
   };
   connectionTokens?: {
     resolve(instanceKey: string): ConnectionTokenResolution | null;
+    explain?(instanceKey: string): ConnectionAudienceRejection | null;
     getToken(input: ConnectionTokenInput): Promise<string>;
     invalidate(input: ConnectionTokenInput): void;
   };
@@ -1938,15 +1940,21 @@ export class GhostNetworkSlot {
         this.deps.log?.warn('ghost Connection audience resolution returned no result', { ghostId: instanceKey,
           host: hostname,
         });
-        return { error: '当前 Cindy 身份不可用于此插件：企业插件请确认已登录对应企业账号，公共插件需从官方市场安装且未被改动' };
+        let rejection: ConnectionAudienceRejection | null = null;
+        try {
+          rejection = manager.explain?.(instanceKey) ?? null;
+        } catch {
+          rejection = null;
+        }
+        return { error: connectionAudienceRejectionMessage(rejection) };
       }
+      const tokenKind = resolution.kind ?? 'organization';
       if (!resolution.allowedHosts.includes(hostname)) {
         this.deps.log?.warn('ghost Connection audience host rejected', { ghostId: instanceKey,
           host: hostname,
         });
-        return { error: '当前 Cindy 身份不可用于此服务地址' };
+        return { error: tokenKind === 'organization' ? '当前 Cindy 企业身份不可用于此服务地址' : '当前 Cindy 身份不可用于此服务地址' };
       }
-      const tokenKind = resolution.kind ?? 'organization';
       const tokenInput: ConnectionTokenInput = {
         membershipId: resolution.membershipId,
         audience: resolution.audience,

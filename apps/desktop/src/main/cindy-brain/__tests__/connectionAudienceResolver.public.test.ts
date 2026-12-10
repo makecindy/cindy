@@ -372,3 +372,65 @@ describe('debug branch of the Connection audience resolver', () => {
     expect(build(publisher, null, debugOptions).resolve('_ns__local__cindy-publisher', personal)).toBeNull();
   });
 });
+
+describe('explaining why the Connection audience resolver gave no identity', () => {
+  const manifest = manifestOf();
+  const approval: GhostInstallApproval = { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' };
+  const debugOptions = {
+    readInstallOrigin: () => 'agent-forge' as const,
+    readInstallNamespace: () => 'local' as string | null,
+    readInstallApproval: () => approval,
+    readDebugIdentityConfirmation: () => null,
+  };
+
+  it('explains nothing when the identity resolves', () => {
+    expect(build(manifest, publicRecord(manifest)).explain('plugin-a', personal)).toBeNull();
+  });
+
+  it('does not log a second rejection while explaining', () => {
+    const warn = vi.fn();
+    build(manifest, null, { log: { info: vi.fn(), warn } }).explain('plugin-a', personal);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a manually imported package', null, {}, 'not-from-market'],
+    ['a git market install', publicRecord(manifest, { source: 'git-market' }), {}, 'not-from-market'],
+    ['files that differ from the reviewed release', publicRecord(manifest), { rawSha: 'e'.repeat(64) }, 'package-mismatch'],
+    ['a package hash that differs from the approved one', publicRecord(manifest), { readApprovedPackageSha256: () => 'd'.repeat(64) }, 'package-mismatch'],
+    ['a record without a release id', publicRecord(manifest, { releaseId: undefined }), {}, 'reinstall-required'],
+    ['a declaration that also asks for the login email', publicRecord(manifestOf({ network: { hosts: ['service-a.x.test'], secrets: [
+      ...manifestOf().network!.secrets!, { key: 'email', label: 'Email', source: 'login-email' as const,
+        inject: { header: 'X-Email', format: '{value}', hosts: ['service-a.x.test'] } }] } })),
+    { installedManifest: manifestOf({ network: { hosts: ['service-a.x.test'], secrets: [
+      ...manifestOf().network!.secrets!, { key: 'email', label: 'Email', source: 'login-email' as const,
+        inject: { header: 'X-Email', format: '{value}', hosts: ['service-a.x.test'] } }] } }) }, 'declaration-invalid'],
+    ['an unreadable ledger', null, { readMarketInstallation: () => { throw new Error('locked'); } }, 'unavailable'],
+  ] as const)('explains %s under a personal identity', (_name, record, overrides, rejection) => {
+    expect(build(manifest, record as PluginMarketInstallationRecord | null, overrides as never).explain('plugin-a', personal)).toBe(rejection);
+  });
+
+  it('keeps the enterprise explanation for organization plugins under either identity', () => {
+    const record = publicRecord(manifest, { scope: 'organization', organizationId: 'org-id-2' });
+    expect(build(manifest, record).explain('plugin-a', personal)).toBe('organization');
+    expect(build(manifest, record).explain('plugin-a', enterprise)).toBe('organization');
+    expect(build(manifest, null, { readInstallNamespace: () => 'org-example' }).explain('_ns__org-example__plugin-a', personal))
+      .toBe('organization');
+  });
+
+  it('keeps the enterprise explanation for any non-public plugin under an enterprise identity', () => {
+    expect(build(manifest, null).explain('plugin-a', enterprise)).toBe('organization');
+    expect(build(manifest, null).explain('plugin-member-publisher', enterprise)).toBe('organization');
+  });
+
+  it('explains a public plugin under an enterprise identity by its own reason', () => {
+    expect(build(manifest, publicRecord(manifest), { rawSha: 'e'.repeat(64) }).explain('plugin-a', enterprise)).toBe('package-mismatch');
+  });
+
+  it('explains a Forge development copy by its debug reason', () => {
+    expect(build(manifest, null, debugOptions).explain('_ns__local__plugin-a', personal)).toBe('debug-not-confirmed');
+    expect(build(manifest, null, debugOptions).explain('_ns__local__plugin-a', enterprise)).toBe('debug-personal-only');
+    expect(build(manifest, null, { ...debugOptions, readInstallOrigin: () => 'manual' }).explain('_ns__local__plugin-a', personal))
+      .toBe('not-from-market');
+  });
+});
