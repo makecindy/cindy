@@ -6295,7 +6295,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     if (!handler) return { ok: false, error: { code: 'IPC_ERROR', message: '[CLOUD_SETTINGS_UNSUPPORTED] remote settings not ready yet' } };
     const assertAccessCurrent = () => {
       ingressAccess?.();
-      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+      if (!isSameAccountController(src) || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
         throw new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] remote control access revoked');
       }
     };

@@ -25,6 +25,7 @@ describe('device access transaction fence', () => {
     await held;
     let revoked = false;
     const revoke = store.writeDeviceLinkSetting('remoteControlEnabled', false).then(() => { revoked = true; });
+    // real-wait: Allow the competing file-lock attempt to reach the operating system.
     await new Promise(resolve => setTimeout(resolve, 80));
     expect(revoked).toBe(false);
     expect(readDeviceAccessEpoch(root)).toBe(initial);

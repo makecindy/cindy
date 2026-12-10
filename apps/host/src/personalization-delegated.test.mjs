@@ -63,19 +63,23 @@ test('delegated device save and another process revoking access share a commit f
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(fence)) {
     if (Date.now() > deadline) throw new Error('device access fence was not acquired');
+    // real-wait: Wait for the Host process to publish its cross-process lock.
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   const moduleUrl = pathToFileURL(path.resolve('..', 'desktop', 'src', 'main', 'device-link', 'settings-store.ts')).href;
   const script = `import { createDeviceLinkSettingsStore } from ${JSON.stringify(moduleUrl)};
     const store = createDeviceLinkSettingsStore({getUserDataDir: () => process.env.TEST_PROFILE,
       withAvailabilityPolicyMutation: async (_provider, work) => work(), preserveUnreadable: true});
+    process.stdout.write('ready\\n');
     await store.writeDeviceLinkSetting('remoteControlEnabled', false);`;
   const child = spawn(process.execPath, ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', '--input-type=module', '-e', script],
     { env: { ...process.env, TEST_PROFILE: root }, stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', data => { stderr += data; });
+  await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
   let exited = false;
   const childExit = new Promise(resolve => child.once('exit', code => { exited = true; resolve(code); }));
+  // real-wait: Verify that the other process cannot complete its write while the lock is held.
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal(exited, false);
   release();
