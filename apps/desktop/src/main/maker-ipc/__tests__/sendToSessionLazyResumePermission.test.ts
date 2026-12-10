@@ -137,7 +137,7 @@ function botTaskDispatchSlice(): string {
   const pluginSource = slice('function hostPluginInputSource()', '  const keepSessionTaskChoice = createKeepSessionTaskChoice(');
   const sendToSession = slice('sendToSession: async (params', ',\n    enableOrca: enableOrcaInternal,')
     .replace('sendToSession:', 'const sendToSession =');
-  const remoteExecWake = slice('send: ({ sessionId, clientId, message, assertDispatchCurrent }) =>', '\n      cancelQueued:',
+  const remoteExecWake = slice('send: (input) =>', '\n      cancelQueued:',
     registerSource.indexOf('const remoteExecBackgroundWakes = new BackgroundWakeDeferral({'))
     .slice('send: '.length).replace(/,\s*$/, '');
   return ts.transpileModule(
@@ -1967,22 +1967,39 @@ it('enqueues an input handoff continuation inside its route, and no other input'
   expect(enqueued).toEqual([['input-handoff-result:request', route], [expect.any(String), undefined]]);
 });
 
-it.each(['chat', 'app'] as const)('queues a remote executor wake inside the route of the last %s turn', async last => {
+it.each(['chat', 'app'] as const)('queues the latest remote executor wake inside the route of the last %s turn', async last => {
   const enqueued: Array<[string, unknown]> = [];
+  const items: AgentInputQueuedMessage[] = [];
+  let message = 'Background commands A and B exited';
+  let prepared!: () => void;
+  let release!: () => void;
+  const preparing = new Promise<void>(resolve => { prepared = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
   const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
     inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true,
       enqueue: (sessionId: string, item: AgentInputQueuedMessage) => {
         enqueued.push([item.clientId, hostWakeRouteFor(sessionId, item.clientId)]);
+        items.push(item);
       } },
-    buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    buildSessionControlInputItem: async (input: { message: string; persistedContent: string }) => {
+      prepared();
+      await blocked;
+      return { ...input, text: input.message, chatMessage: { content: input.persistedContent }, createOpts: {} };
+    },
     orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
     runTaskActionRequest: (run: () => Promise<unknown>) => run(),
   });
   h.scope.enqueueSendToSessionMessage = h.enqueueGroupMessage;
   const lastTurn = { id: 'child', getCurrentTurnOrigin: () => (last === 'chat' ? { kind: 'user', surface: 'im' } : undefined) };
   createChannelTurnObserver(lastTurn as unknown as Session).onDispatching();
-  expect(await h.remoteExecWake({ sessionId: 'child', clientId: 'remote-exec-wake:1',
-    message: 'Background command exited', assertDispatchCurrent: () => undefined })).toMatchObject({ ok: true });
+  const sending = h.remoteExecWake({ sessionId: 'child', clientId: 'remote-exec-wake:1',
+    get message() { return message; }, assertDispatchCurrent: () => undefined });
+  await preparing;
+  message = 'Background command B exited';
+  release();
+  expect(await sending).toMatchObject({ ok: true });
+  const content = `${UI_ACTION_TRIGGER_PREFIX}${message}`;
+  expect(items[0]).toMatchObject({ text: content, persistedContent: content, chatMessage: { content } });
   expect(enqueued).toEqual([['remote-exec-wake:1', last === 'chat' ? captureHostWakeRoute('child') : undefined]]);
 });
 

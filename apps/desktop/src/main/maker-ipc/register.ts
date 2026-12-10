@@ -13997,6 +13997,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
     authorizationGuard?: BotAuthorizationInputGuard;
     assertDispatchCurrent?: () => void;
+    readBackgroundWakeMessage?: () => string;
     createDefaults?: SendToSessionCreateDefaults;
     inheritSourcePermissionMode?: boolean;
     forceQueue?: boolean;
@@ -14999,6 +15000,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           botTaskCoordination: params.botTaskCoordination,
           authorizationGuard: params.authorizationGuard,
           assertDispatchCurrent: params.assertDispatchCurrent,
+          readBackgroundWakeMessage: params.readBackgroundWakeMessage,
           files: params.files,
           contextFiles: params.contextFiles,
           pastedTextRanges: params.pastedTextRanges,
@@ -15546,12 +15548,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         pendingNativeWakes: (id) => (maker.getSession(id) as WiredSession | undefined)?.countPendingWakeContinuations() ?? 0,
       }),
       prepare: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
-      send: ({ sessionId, clientId, message, assertDispatchCurrent }) =>
+      send: (input) =>
         runTaskActionRequest(async () => {
+          const { sessionId, clientId, assertDispatchCurrent } = input;
           await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+          const message = input.message;
           const result = await runHostWake(captureHostWakeRoute(sessionId), sessionId, clientId, () => sendToSessionInternal({
             targetSessionId: sessionId,
             message,
+            readBackgroundWakeMessage: () => input.message,
             persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
             clientId,
             forceQueue: true,
@@ -18396,6 +18401,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
     authorizationGuard?: BotAuthorizationInputGuard;
     assertDispatchCurrent?: () => void;
+    readBackgroundWakeMessage?: () => string;
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<void> {
@@ -18415,6 +18421,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           params.onAcceptedRollback,
           params.onAcceptedCommit,
         );
+      }
+      if (params.readBackgroundWakeMessage) {
+        const content = `${UI_ACTION_TRIGGER_PREFIX}${params.readBackgroundWakeMessage()}`;
+        queued.text = queued.persistedContent = queued.chatMessage.content = content;
       }
       inputCoordinator.enqueue(params.targetSessionId, queued,
         params.manualUiSend ? { manualUiSend: true } : undefined, params.sharedReconnectTarget);
