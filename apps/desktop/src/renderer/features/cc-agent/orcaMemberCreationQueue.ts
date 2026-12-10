@@ -23,7 +23,7 @@ export interface OrcaQueuedMember {
 }
 
 type StopReason = 'owner-changed' | 'team-changed' | 'device-unavailable' | 'stopped';
-type MemberBlockReason = StopReason | 'access-revoked';
+type MemberBlockReason = StopReason | 'access-revoked' | 'state-unavailable';
 type NotStartedReason = StopReason
   | 'state-unavailable'
   | 'capacity'
@@ -56,6 +56,7 @@ type RequestMember = (request: {
   form: CreateWorkerForm;
   label: string;
   shouldProceed: () => boolean;
+  confirmTeamAfterRemotePreflight?: () => Promise<boolean>;
 }) => Promise<OrcaMemberCreationResult>;
 
 export type OrcaMemberCreationQueueInput = {
@@ -188,14 +189,27 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     }
 
     let writeBlock: MemberBlockReason | null = null;
+    const expectedTeamId = teamId;
+    const shouldProceed = () => {
+      writeBlock = memberBlockReason(index);
+      return writeBlock === null;
+    };
     let result: OrcaMemberCreationResult;
     try {
       result = await request({
-        leadSessionId, form: members[index].form, label: member.label,
-        shouldProceed: () => {
-          writeBlock = memberBlockReason(index);
-          return writeBlock === null;
-        },
+        leadSessionId, form: members[index].form, label: member.label, shouldProceed,
+        ...(expectedTeamId !== null ? {
+          confirmTeamAfterRemotePreflight: async () => {
+            const roster = await readRoster(leadSessionId, true);
+            if (!shouldProceed()) return false;
+            if (!roster) {
+              writeBlock = 'state-unavailable';
+              return false;
+            }
+            if (roster.teamId !== expectedTeamId) stop('team-changed');
+            return shouldProceed();
+          },
+        } : {}),
       });
     } catch (cause) {
       result = { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause } };
@@ -264,7 +278,6 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
           const result = await send(i, leadSessionId, input.append);
           if (result?.status !== 'not-created' && result?.status !== 'uncertain') return;
           if (result.error.code === 'WORKER_LIMIT_HARD_EXCEEDED') skipPending('capacity');
-          if (result.error.code === 'NOT_FOUND') stop('team-changed');
           const { ipcCode, cause } = result.error;
           if (ipcCode !== 'DEVICE_LINK_CONTROL_DISABLED' && ipcCode !== 'DEVICE_LINK_REMOTE_DISABLED'
               && ipcCode !== 'DEVICE_LINK_ACCESS_REVOKED') return;
@@ -351,11 +364,11 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     await appendPending(snapshot.leadSessionId ?? leadSessionId, state);
   }
 
-  async function readRoster(leadSessionId: string) {
+  async function readRoster(leadSessionId: string, confirmEmptyTeam = false) {
     try {
       return input.readRoster
         ? await input.readRoster(leadSessionId)
-        : await readOrcaCreationRoster(leadSessionId, leadDeviceId ?? null);
+        : await readOrcaCreationRoster(leadSessionId, leadDeviceId ?? null, { confirmEmptyTeam });
     } catch {
       return null;
     }

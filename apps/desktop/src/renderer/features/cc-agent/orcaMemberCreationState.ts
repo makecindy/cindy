@@ -32,9 +32,25 @@ function rosterTeamId(leadSessionId: string, workers: readonly WorkerInfo[]): st
     : null;
 }
 
+async function readEmptyRosterTeam(
+  leadSessionId: string,
+  { deviceId, isCurrent }: NonNullable<ReturnType<typeof readRoute>>,
+): Promise<{ teamId: string | null } | null> {
+  const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : window.electronAPI.localDb.orcaWorkflows;
+  const team = await workflows.getByLeadSession(leadSessionId);
+  if (!isCurrent() || (team && team.leadSessionId !== leadSessionId)) return null;
+  if (team?.status === 'active') return team.id ? { teamId: team.id } : null;
+  if (team) {
+    const lead = await getSessionFor(leadSessionId);
+    if (!isCurrent() || lead.id !== leadSessionId || lead.status !== 'active' || lead.orcaRole === 'lead') return null;
+  }
+  return { teamId: null };
+}
+
 export async function readOrcaCreationRoster(
   leadSessionId: string,
   expectedDeviceId?: string | null,
+  { confirmEmptyTeam = false }: { confirmEmptyTeam?: boolean } = {},
 ): Promise<OrcaActiveTeamRoster | null> {
   const route = readRoute(leadSessionId, expectedDeviceId);
   if (!route) return null;
@@ -42,6 +58,10 @@ export async function readOrcaCreationRoster(
     const refresh = await revalidateWorkersProjection(leadSessionId);
     if (!route.isCurrent() || refresh.status !== 'applied') return null;
     const { workers } = refresh;
+    if (workers.length === 0 && confirmEmptyTeam) {
+      const team = await readEmptyRosterTeam(leadSessionId, route);
+      return team && route.isCurrent() ? { ...team, workers } : null;
+    }
     const teamId = rosterTeamId(leadSessionId, workers);
     if (workers.length > 0 && teamId === null) return null;
     return { teamId, workers };
@@ -56,10 +76,9 @@ export async function readOrcaActiveTeamCreationState(
 ): Promise<OrcaActiveTeamCreationState | null> {
   const route = readRoute(leadSessionId, expectedDeviceId);
   if (!route) return null;
-  const { deviceId, isCurrent } = route;
   try {
     const refresh = await refreshWorkerCreationState(leadSessionId);
-    if (!isCurrent() || refresh.status !== 'applied' || refresh.hardLimit === null) return null;
+    if (!route.isCurrent() || refresh.status !== 'applied' || refresh.hardLimit === null) return null;
 
     const { workers, hardLimit } = refresh;
     if (workers.length > 0) {
@@ -67,18 +86,8 @@ export async function readOrcaActiveTeamCreationState(
       return teamId === null ? null : { teamId, hardLimit, workers };
     }
 
-    const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : window.electronAPI.localDb.orcaWorkflows;
-    const team = await workflows.getByLeadSession(leadSessionId);
-    if (!isCurrent() || (team && team.leadSessionId !== leadSessionId)) return null;
-
-    if (team?.status === 'active') {
-      return team.id ? { teamId: team.id, hardLimit, workers } : null;
-    }
-    if (team) {
-      const lead = await getSessionFor(leadSessionId);
-      if (!isCurrent() || lead.id !== leadSessionId || lead.status !== 'active' || lead.orcaRole === 'lead') return null;
-    }
-    return { teamId: null, hardLimit, workers };
+    const team = await readEmptyRosterTeam(leadSessionId, route);
+    return team && route.isCurrent() ? { ...team, hardLimit, workers } : null;
   } catch {
     return null;
   }

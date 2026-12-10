@@ -510,6 +510,27 @@ describe('Orca member creation queue', () => {
     expect(finished.members[2].progress).toEqual({ status: 'not-started', reason: 'team-changed' });
   });
 
+  it('continues the same team after a member-level NOT_FOUND', async () => {
+    const cause = new Error('[NOT_FOUND] companion missing-buddy not found');
+    const createWorker = vi.fn(async ({ label }: { label: string }) => created(label)).mockRejectedValueOnce(cause);
+    vi.stubGlobal('window', { electronAPI: { localDb: { orcaWorkflows: { createWorker } } } });
+    const planned = members(undefined, undefined, undefined);
+    planned[0].form.botId = 'missing-buddy';
+    const queue = createOrcaMemberCreationQueue({
+      expectedTeamId: 'team-1', leadSessionId, members: planned,
+      readActiveTeamState: async () => state(),
+      append: requestCreateOrcaMember,
+    });
+
+    const finished = await queue.start();
+    expect(createWorker.mock.calls.map(([request]) => request.label)).toEqual(['tester', 'tester-2', 'tester-3']);
+    expect(finished.members.map(member => member.progress)).toEqual([
+      { status: 'not-created', leadSessionId, error: { code: 'NOT_FOUND', cause } },
+      created('tester-2'),
+      created('tester-3'),
+    ]);
+  });
+
   it('does not append to a replacement team that only matches the first member by name', async () => {
     const enableFirst = writes();
     const append = writes();
@@ -581,6 +602,44 @@ describe('Orca member creation queue', () => {
     expect(finished.members.map(member => member.progress)).toEqual([
       { status: 'not-started', reason: 'owner-changed' }, { status: 'not-started', reason: 'owner-changed' },
     ]);
+  });
+
+  it.each(['team-1', 'team-replacement', null, undefined])('checks the current team %s after remote append capabilities return', async (teamId) => {
+    const started = Promise.withResolvers<void>();
+    const capabilities = Promise.withResolvers<{ supportsOrcaWorkerProject: boolean }>();
+    const invoke = vi.fn((_deviceId: string, channel: string) => {
+      if (channel === 'maker:get-capabilities') {
+        started.resolve();
+        return capabilities.promise;
+      }
+      return Promise.resolve(created('tester'));
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    const planned = members(undefined);
+    planned[0].form.workingDir = '/project';
+    let current: OrcaActiveTeamCreationState | null = state();
+    const readRoster = vi.fn(async () => current);
+    const queue = createOrcaMemberCreationQueue({
+      expectedTeamId: 'team-1', leadSessionId, leadDeviceId: 'remote-lead', members: planned, readRoster,
+      readActiveTeamState: async () => state(),
+      append: request => requestCreateOrcaMember({ ...request, deviceId: 'remote-lead' }),
+    });
+
+    const running = queue.start();
+    await started.promise;
+    expect(readRoster).not.toHaveBeenCalled();
+    current = teamId === undefined ? null : state({ teamId });
+    capabilities.resolve({ supportsOrcaWorkerProject: true });
+
+    const finished = await running;
+    const sent = teamId === 'team-1';
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(sent
+      ? ['maker:get-capabilities', 'maker:worker:create']
+      : ['maker:get-capabilities']);
+    expect(readRoster).toHaveBeenCalledExactlyOnceWith(leadSessionId);
+    expect(finished.members[0].progress).toEqual(sent ? created('tester') : {
+      status: 'not-started', reason: current ? 'team-changed' : 'state-unavailable',
+    });
   });
 
   it('shares a single automatic roster refresh across the uncertain members and an overlapping manual check', async () => {

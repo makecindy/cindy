@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
 import { createOrcaMemberCreationQueue } from '../orcaMemberCreationQueue';
-import { readOrcaActiveTeamCreationState } from '../orcaMemberCreationState';
+import { readOrcaActiveTeamCreationState, readOrcaCreationRoster } from '../orcaMemberCreationState';
 
 const leadSessionId = 'lead-1';
 const active = { id: 'team-active', leadSessionId, status: 'active' };
@@ -128,5 +128,19 @@ describe('reading the current Lead state for Orca creation', () => {
     await expect(readState()).resolves.toBeNull();
     expect(ipc.getByLeadSession).toHaveBeenCalledTimes(2);
     expect(ipc.getByWorkerSession).not.toHaveBeenCalled();
+  });
+
+  it('can confirm an active team with an empty roster without loading settings', async () => {
+    const ipc = stubIpc();
+    ipc.listWorkersByLead.mockResolvedValue([]);
+    ipc.getByLeadSession.mockResolvedValue(active);
+
+    const roster = readOrcaCreationRoster(leadSessionId, null, { confirmEmptyTeam: true });
+    await vi.runAllTimersAsync();
+
+    await expect(roster).resolves.toEqual({ teamId: active.id, workers: [] });
+    expect(ipc.listWorkersByLead).toHaveBeenCalledExactlyOnceWith(leadSessionId);
+    expect(ipc.getByLeadSession).toHaveBeenCalledExactlyOnceWith(leadSessionId);
+    expect(ipc.getCollaborationSettings).not.toHaveBeenCalled();
   });
 });
