@@ -3,7 +3,6 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { BotCapabilitySettings } from '../../../src/renderer/features/bots/BotCapabilitySettings';
 import type { BotCapabilities, BotProfile } from '../../../src/renderer/features/bots/botStore';
 
-// The owner's real catalog on 2026-11-01 (descriptions shortened only where the source is long).
 const LEARNED = [
   { slug: 'diagnose-moviepilot-missing-episodes', name: 'diagnose-moviepilot-missing-episodes', description: '排查 MoviePilot 订阅漏集：核对订阅、站点搜索结果与下载器状态。', updatedAt: '2026-10-30T09:00:00.000Z', enabled: true },
   { slug: 'review-personal-memory', name: 'review-personal-memory', description: '定期回看关于用户的记忆，合并重复、删掉过时内容。', updatedAt: '2026-10-28T09:00:00.000Z', enabled: true },
@@ -41,6 +40,7 @@ mountPage({
   host: (ctx) => {
     const learned = ctx.case === 'empty' || ctx.case === 'official' ? [] : LEARNED;
     let payloadPluginEnabled = false;
+    let mcpUnavailable = ctx.case === 'mcp-retry' || ctx.case === 'mcp-unavailable';
     return {
       ghosts: {
         listControlPointCandidates: async () => [
@@ -53,7 +53,7 @@ mountPage({
         },
       },
       localDb: {
-        sessions: { get: async () => ({ id: 'session-1', agentKind: 'pi', workingDir: '/fixture' }) },
+        sessions: { get: async () => ({ id: 'session-1', agentKind: ctx.case === 'mcp-retry' ? 'acp' : 'pi', workingDir: '/fixture' }) },
         sessionsPush: { onPatched: subscription('sessions') },
         bots: {
           listSkills: async () => learned,
@@ -69,7 +69,14 @@ mountPage({
       },
       maker: {
         onMcpChanged: subscription('mcp'),
-        listCustomMcpServers: async () => ({ agentKind: 'pi', servers: [{ id: 'search-gateway', name: 'Search Gateway', available: true }] }),
+        listCustomMcpServers: async () => {
+          if (mcpUnavailable) {
+            mcpUnavailable = false;
+            throw new Error('[INVALID_PARAMS] Invalid MCP catalog context');
+          }
+          return { agentKind: 'pi', engineKind: ctx.case === 'mcp-retry' ? 'acp' : undefined,
+            servers: [{ id: 'search-gateway', name: 'Search Gateway', available: true }] };
+        },
         listAgentSkills: async () => ({ success: true, skills: ctx.case === 'official' ? [
           { name: 'pr', description: 'Follow a pull request through review and merge', enabled: true, cindyOfficial: true },
           { name: 'cindy-skill-creator', description: 'Create a Cindy Skill', enabled: false, cindyOfficial: true },
@@ -80,6 +87,7 @@ mountPage({
     };
   },
   render: ctx => <Page payload={ctx.case === 'payload'} initial={{
+    projectMode: ctx.case === 'mcp-retry' || ctx.case === 'mcp-unavailable',
     modelChain: [], modelChainOverride: null, skillMode: 'allowlist', skillsExcluded: [], mcpMode: 'inherit', mcpServers: [],
     toolsetMode: 'inherit', toolsets: [], memory: true, permissions: 'ask',
   } as unknown as BotCapabilities} />,

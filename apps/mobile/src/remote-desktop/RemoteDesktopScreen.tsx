@@ -193,13 +193,11 @@ import {
 } from "./LiveScreenControls";
 
 type Mode = "pointer" | "touch" | "pan";
-/** How a data-channel request ended; "relay" means it was never executed. */
 type ChannelOutcome =
   | { kind: "result"; value: unknown }
   | { kind: "relay" }
   | { kind: "error"; code: string };
 const KEY_BAR_HEIGHT = 44;
-/** The desktop viewer's posture glyphs, by the plugin's button id. */
 const POSTURE_ICONS: Record<string, LucideIcon> = {
   "posture-closed": PostureClosedIcon,
   "posture-open": PostureOpenIcon,
@@ -286,9 +284,7 @@ export function RemoteDesktopSession({
 }: {
   deviceId: string;
   deviceName: string;
-  /** 代输入 live view: only the window this waiting request is about (the host picks it). */
   handoff?: string;
-  /** A plugin live screen (`plugin|id`) from the host's list, such as a simulator. */
   screen?: string;
   focused: boolean;
   onBack(): void;
@@ -318,16 +314,9 @@ export function RemoteDesktopSession({
   );
   const securityRef = useRef(security);
   securityRef.current = security;
-  // Display changes stop host input, so they wait for the unlock attempt.
   const unlockAttempt = useRef<Promise<void>>(Promise.resolve());
-  // A remembered fitted size waiting for this lease's viewport measurement.
   const rememberedFit = useRef<{ lease: string; edge: number } | null>(null);
-  // Long edge of the size the phone last asked for. Rotation, folding and
-  // appearance changes only re-derive the ratio, so a smaller or larger
-  // choice from the resolution settings survives them.
   const fitEdge = useRef<number | null>(null);
-  // The computer's own system mode for a lease, read before this phone changes
-  // it. Choosing it again forgets the remembered resolution.
   const hostMode = useRef<{ lease: string; modeId?: string } | null>(null);
   const noteHostMode = (lease: string, modes: RemoteDesktopDisplayMode[]) => {
     if (hostMode.current?.lease !== lease)
@@ -336,7 +325,6 @@ export function RemoteDesktopSession({
         modeId: modes.find((mode) => mode.current)?.id,
       };
   };
-  // Assigned each render below; `connect` runs it before the first video offer.
   const applyRememberedDisplay = useRef(
     async (
       _lease: RemoteDesktopLease,
@@ -377,16 +365,12 @@ export function RemoteDesktopSession({
       (geometry.reservedRegionsSupported &&
         geometry.regularWidth &&
         windowSize.width > windowSize.height));
-  // Android adjustResize shrinks the window for the IME, not the display.
-  // Keep its device orientation stable; iOS/Duo still use the adaptive window.
   const orientationSize =
     Platform.OS === "android" ? Dimensions.get("screen") : windowSize;
   const landscape =
     systemSideRail ||
     (!tableRegion && orientationSize.width > orientationSize.height);
   const sideRailWidth = Math.max(60, geometry.insets.right + spacing.md);
-  // The native status/navigation center sits 6pt inward from the safe strip center.
-  // Use the reported status reservation for vertical clearance when available.
   const statusReservation = geometry.regions.filter(
     (r) =>
       r.kind === "occlusion" && r.y === 0 && r.x + r.width >= geometry.width,
@@ -406,8 +390,6 @@ export function RemoteDesktopSession({
         (interfaceAngle === null && insets.right > insets.left));
   const webview = useRef<ComponentRef<typeof WebView>>(null);
   const nativeViewer = useRef<NativeRemoteDesktopHandle>(null);
-  // Memo survives ordinary renders, but Fast Refresh invalidates it when the
-  // bundled viewer changes. A ref kept the old script alongside new RN layout.
   const html = useMemo(
     () =>
       remoteDesktopViewerHtml(
@@ -419,21 +401,13 @@ export function RemoteDesktopSession({
   );
   const [viewerReadyRevision, setViewerReadyRevision] = useState(0);
   const active = useRef<RemoteDesktopLease | null>(null);
-  // View only is a local guard against stray touches. The host keeps control
-  // and its input helper, so switching never waits for the computer.
   const [viewOnlySelected, setViewOnlySelected] = useState(false);
   const viewOnlyRef = useRef(false);
-  /** Input reaches the computer only with host control and outside view only. */
   const inputAllowed = (controlling: boolean) =>
     controlling && !viewOnlyRef.current;
-  // Last control bit we asked the host for but have not confirmed. Overflow and
-  // take-control can time out after the local bit already moved; heartbeats use
-  // this to retry a release or restore local control instead of ignoring host-true.
   const pendingHostControl = useRef<boolean | null>(null);
   const controlInFlight = useRef(false);
   const controlRestoration = useRef<Promise<void> | null>(null);
-  // A foreground event can arrive while control/settings are still settling.
-  // Finish that restore as soon as the existing operation settles.
   const foregroundRestorePending = useRef(false);
   const finishBackgroundTransition = useRef<(() => void) | null>(null);
   const recovery = useRef({
@@ -442,8 +416,6 @@ export function RemoteDesktopSession({
     delay: 1000,
     displayId: undefined as string | undefined,
     resuming: false,
-    // The user returned after this viewer released its lease (foreground or
-    // screen focus). Cleared once a lease starts; network retries never set it.
     returned: false,
   });
   const generation = useRef(0);
@@ -465,7 +437,6 @@ export function RemoteDesktopSession({
   const unlockFrame = useRef<((presented: boolean) => void) | null>(null);
   const inputBusy = useRef<{ lease: string } | null>(null);
   const [lease, setLease] = useState<RemoteDesktopLease | null>(null);
-  // What a device screen actually shows now, as its host last reported it.
   const [deviceShape, setDeviceShape] = useState<{
     lease: string;
     width: number;
@@ -485,8 +456,6 @@ export function RemoteDesktopSession({
   const windowSizeRef = useRef(windowSize);
   windowSizeRef.current = windowSize;
   const viewportGeneration = useRef(0);
-  // Last attempted viewport, independent of the host's (possibly HiDPI) size.
-  // A failed adjustment waits for a new viewport instead of retrying in a loop.
   const fittedViewport = useRef({ width: 0, height: 0 });
   const matchesViewer = (
     display: { width: number; height: number },
@@ -611,10 +580,6 @@ export function RemoteDesktopSession({
   const [nativeKeyboardHeight, setNativeKeyboardHeight] = useState(0);
   const [keyboardPanelHeight, setKeyboardPanelHeight] = useState(0);
   const [backControlHeight, setBackControlHeight] = useState(44);
-  // On a wide iOS window the status reservation can occupy only the trailing
-  // corner. Share that row, with the native toolbar's bottom spacing, when the
-  // complete back button fits in its unobstructed leading corner, including
-  // tabletop posture: the fold below does not obstruct this status row.
   const sharedBackTop = insets.top - backControlHeight - spacing.md;
   const portraitBackLeft = edgePadding.paddingLeft + spacing.lg;
   const sharedStatusRow =
@@ -631,23 +596,17 @@ export function RemoteDesktopSession({
         region.y < sharedBackTop + backControlHeight &&
         region.y + region.height > sharedBackTop,
     );
-  // Android's system keyboard already resizes the window. Keep its existing
-  // flow layout; only iOS needs an offset above the native keyboard.
   const landscapeKeyboardOverlay =
     landscape && (Platform.OS === "ios" || fullKeys);
-  // Going to the phone's keyboard, iOS keeps the keys until it has risen over
-  // them, so neither the bar nor the desktop moves during the swap.
   const [awaitingSystemKeyboard, setAwaitingSystemKeyboard] = useState(false);
   const panelKeys = fullKeys || awaitingSystemKeyboard;
   useEffect(() => {
     if (!awaitingSystemKeyboard) return;
-    // A hardware keyboard means the phone's never rises.
     const timer = setTimeout(() => setAwaitingSystemKeyboard(false), 800);
     return () => clearTimeout(timer);
   }, [awaitingSystemKeyboard]);
   const keyboardBottom =
     Platform.OS === "ios" && keyboard && !panelKeys ? nativeKeyboardHeight : 0;
-  // The keys take the phone keyboard's last height in this orientation, for the same reason.
   const systemKeyboardHeight = useRef({ portrait: 0, landscape: 0 });
   const foldLayout = foldDesktopLayout(
     geometry,
@@ -671,12 +630,8 @@ export function RemoteDesktopSession({
     focused &&
     !keyboard &&
     !operations;
-  // The deck replaces the toolbar and, like hardware skins, covers the lower
-  // half up to the seam; only its interactive content stays in the safe region.
   const physicalDeck = retroDesktop || keyboardDeck;
   const viewerColors = retroDesktop ? darkColors : colors;
-  // Artwork covers both physical halves, including the division and system
-  // reservations. Only interactive content is constrained to the safe regions.
   const { media: hardwareMedia, controls: hardwareControls } =
     foldDesktopHardware(geometry);
   const retroViewport =
@@ -685,15 +640,11 @@ export function RemoteDesktopSession({
           foldSkin === "macbook"
             ? {
                 ...hardwareMedia,
-                // Keep the display flush at the top; the physical fold band
-                // belongs to the silver case rather than the video surface.
                 height: foldLayout.media.y + foldLayout.media.height,
               }
             : hardwareMedia,
           foldSkin,
           foldLayout.media,
-          // While fitting, the glass opening determines the host resolution.
-          // Feeding the old host ratio back here would lock in its portrait shape.
           !fittedDisplay && lease && lease.display.height > 0
             ? lease.display.width / lease.display.height
             : undefined,
@@ -703,8 +654,6 @@ export function RemoteDesktopSession({
   const foldControls = foldLayout?.controls ?? controlRegion(geometry);
   const send = useCallback((message: object) => {
     const command = message as Record<string, unknown>;
-    // Every control handoff retires the parent batch together with the viewer
-    // queue. A late native fallback, failure or ACK cannot own the next batch.
     if (command.type === "control" || command.type === "stop")
       inputBusy.current = null;
     const owner = active.current;
@@ -725,9 +674,6 @@ export function RemoteDesktopSession({
                   owner?.display.id === "wayland-portal"
                     ? {
                         ...REMOTE_DESKTOP_NETWORK,
-                        // Shipped native receivers do not understand capturePending.
-                        // Their existing bounded retry timer must cover local consent
-                        // before using the normal network recovery attempts.
                         retryMs: [
                           ...Array<number>(15).fill(8000),
                           ...REMOTE_DESKTOP_NETWORK.retryMs,
@@ -746,7 +692,6 @@ export function RemoteDesktopSession({
             mediaAttempt.current !== attempt
           )
             return;
-          // Route a native bridge failure through the existing recovery path.
           nativeMessage.current({
             nativeEvent: {
               data: JSON.stringify({
@@ -769,15 +714,9 @@ export function RemoteDesktopSession({
       Keyboard.dismiss();
       return;
     }
-    // Focus synchronously in the native-to-WebView script call. Deferring DOM
-    // focus to a web animation frame loses WebKit's user-interaction context.
     webview.current?.requestFocus();
     send({ type: "keyboard", enabled: true });
   }, [keyboard, fullKeys, focused, canInput, keyboardFocusRequest, send]);
-  // Small control requests ride the media data channel when the host supports
-  // it: a direct peer avoids the relay round trip and keeps their order with
-  // input. Anything the channel did not take uses the relay; once sent, the
-  // outcome belongs to the channel and is never replayed over the relay.
   const channelRequests = useRef(
     new Map<
       string,
@@ -798,8 +737,6 @@ export function RemoteDesktopSession({
     ),
     [deviceId],
   );
-  // Requests ride the media peer. Once it is gone their outcome is unknown, so
-  // settle them now instead of waiting out the timeout or replaying on the relay.
   const abandonChannelRequests = useCallback(() => {
     for (const pending of [...channelRequests.current.values()])
       pending.settle({ kind: "error", code: "INVOKE_TIMEOUT" });
@@ -827,10 +764,8 @@ export function RemoteDesktopSession({
             settle({ kind: "error", code: "INVOKE_TIMEOUT" });
             return;
           }
-          // The viewer answers with channelRequestState / channelReply.
           send({ type: "channelRequest", id, request: message });
         };
-        // iOS media runs in the native receiver; it owns the channel there.
         const native = NativeRemoteDesktopView ? nativeViewer.current : null;
         if (!native?.sendRequest) {
           viaWebView();
@@ -889,7 +824,6 @@ export function RemoteDesktopSession({
       return;
     }
     let valid = true;
-    // Let the click take focus and coalesce a double tap before consulting AX.
     const timer = setTimeout(() => {
       void request<{ editable: boolean }>({ op: "editableClick", ...fieldTap })
         .then((result) => {
@@ -900,7 +834,7 @@ export function RemoteDesktopSession({
             setKeyboard(true);
           }
         })
-        .catch(() => {}) // Optional hint. A failed read must never interrupt control.
+        .catch(() => {})
         .finally(() => { if (valid) setFieldTap(null); });
     }, 90);
     return () => { valid = false; clearTimeout(timer); };
@@ -912,13 +846,11 @@ export function RemoteDesktopSession({
   );
   const updateLockOnExit = (enabled: boolean) => {
     setLockOnExit(enabled);
-    // Requests and exit can run before React commits the preference update.
     exitLockPolicy.current = enabled;
     exitLock.current = enabled && caps?.lockOnExit === true;
     const current = active.current;
     if (current)
       void request({ op: "heartbeat", lease: current.lease }).catch(() => {
-        // Local preference remains saved; the regular heartbeat retries sync.
       });
   };
   const updateIdleTimeout = (minutes: number) => {
@@ -945,8 +877,6 @@ export function RemoteDesktopSession({
           ...result,
         }),
     );
-  // An ICE lookup started alongside a display change or a connection, so the
-  // next media attempt does not wait for the server after it. One-shot.
   const icePrefetch = useRef<{
     at: number;
     owner: string;
@@ -1026,7 +956,6 @@ export function RemoteDesktopSession({
     lease,
     !connectionPending && !error,
     focused,
-    // A device screen leaves the computer alone: no privacy mask, mute or clipboard sync.
     screenPlugin ? null : caps,
     request,
     exitLock.current,
@@ -1047,7 +976,6 @@ export function RemoteDesktopSession({
     };
     check();
     send({ type: "events", events: [{ kind: "release" }] });
-    // The key surface still holds what the user's fingers hold; press it again.
     keyResync.current?.();
     if (
       caps?.clipboardContent &&
@@ -1093,11 +1021,8 @@ export function RemoteDesktopSession({
       if (visible) wasVisible = true;
       setNativeKeyboardHeight(height);
       setNativeKeyboard(visible);
-      // Android resizes the window for the keyboard, leaving only this field reliable.
       const measured = event.endCoordinates.height;
       if (measured > 0) {
-        // The stable orientation, as `landscape` uses: adjustResize can make
-        // an Android portrait window wider than tall while the IME is open.
         const { width: w, height: h } = Dimensions.get(
           Platform.OS === "android" ? "screen" : "window",
         );
@@ -1130,8 +1055,6 @@ export function RemoteDesktopSession({
     (
       preserveFrame = false,
       exiting = false,
-      // The connection ends for good though the screen stays (background without
-      // picture-in-picture): protect like leaving, as 「退出后保护电脑」 says.
       ended = false,
       preserveLease = false,
     ) => {
@@ -1204,7 +1127,6 @@ export function RemoteDesktopSession({
   );
   const stopRef = useRef(stop);
   stopRef.current = stop;
-  // This cleanup belongs to navigation lifetime, never to media-effect rebuilds.
   useEffect(
     () => () => {
       void stopRef.current(false, true);
@@ -1216,7 +1138,6 @@ export function RemoteDesktopSession({
       if (!alive.current) return;
       const message = cause instanceof Error ? cause.message : String(cause);
       const code = remoteDesktopErrorCode(cause);
-      // Keep diagnostics free of device names, input and signaling payloads.
       console.debug("[remote-desktop] connection failed", {
         code: code ?? "UNKNOWN",
       });
@@ -1272,13 +1193,6 @@ export function RemoteDesktopSession({
     },
     [deviceId, stop, t],
   );
-  /**
-   * The host owns the control bit. When it reports that this viewer no longer
-   * controls — input injection failed, the input helper went away, or control
-   * was retracted — drop to view only instead of rebuilding the session: the
-   * lease and picture survive. Known input failures restore control immediately;
-   * the existing heartbeat retries missed or failed foreground recovery.
-   */
   const releaseControl = useCallback(() => {
     const current = active.current;
     if (!current?.controlling) return;
@@ -1289,12 +1203,6 @@ export function RemoteDesktopSession({
       setLease({ ...current });
     }
   }, [send]);
-  /**
-   * Route a failed input or control request by its blast radius: a control-only
-   * fault drops to view only, an unknown outcome keeps everything as it is, and
-   * anything else rebuilds the session. Sitting next to the two actions it
-   * chooses between keeps the three call sites from drifting apart.
-   */
   const resolveControlFailure = (cause: unknown, restoreInput = false) => {
     switch (controlFailureAction(cause)) {
       case "release":
@@ -1320,8 +1228,6 @@ export function RemoteDesktopSession({
         }
       }
     }
-    // The shared session may already have mutated this lease before returning.
-    // Always publish the confirmation to React's separate snapshot as well.
     if (alive.current) setLease({ ...current });
     send({ type: "control", enabled: inputAllowed(controlling) });
   };
@@ -1352,8 +1258,6 @@ export function RemoteDesktopSession({
         if (foregroundRestorePending.current)
           restoreInlinePresentationRef.current();
       });
-    // PiP must wait for both recovery grants and overflow releases before it
-    // authorizes background viewing; an older operation cannot clear a new one.
     controlRestoration.current = operation;
     void operation.finally(() => {
       if (controlRestoration.current === operation)
@@ -1393,10 +1297,6 @@ export function RemoteDesktopSession({
       authorized: false,
     });
     if (!canControl) {
-      // View-only hosts still need to leave background video/lease policy.
-      // A new PiP entry must await this reply before authorizing background again.
-      // Until the host confirms, the existing heartbeat still owns recovery.
-      // Keep this lease's intent, but never clear a newer PiP transition's flags.
       foregroundRestorePending.current = true;
       const transition = presentationGeneration.current;
       const restoration = request({
@@ -1429,10 +1329,6 @@ export function RemoteDesktopSession({
     }
     pipPrepared.current = false;
     foregroundRestorePending.current = false;
-    // Capable hosts retain foreground control; view only guards input locally.
-    // A temporary release/refusal must not replace that intent. App/route/PiP
-    // events restore immediately; heartbeats retry when a transition was busy
-    // or its request failed, using the same lease and host permission checks.
     requestHostControlRef.current(current, true);
   };
   const restoreInlinePresentationRef = useRef(restoreInlinePresentation);
@@ -1456,7 +1352,7 @@ export function RemoteDesktopSession({
       )
         return;
       stop(!displayId || displayId === recovery.current.displayId);
-      if (displayId) recovery.current.resuming = false; // Explicit display selection.
+      if (displayId) recovery.current.resuming = false;
       connecting.current = true;
       const current = generation.current;
       const mark = connectionDiagnostics(current);
@@ -1478,7 +1374,6 @@ export function RemoteDesktopSession({
             ...(screenPlugin && screenId
               ? { screen: { plugin: screenPlugin, id: screenId } }
               : {}),
-            // Hosts with `autoControl` grant control with the lease.
             control: true,
             onStart: () => {
               recovery.current.resuming = true;
@@ -1488,11 +1383,6 @@ export function RemoteDesktopSession({
               mark("capabilities");
               capsRef.current = { deviceId, value: result };
               setHostCaps({ deviceId, value: result });
-              // A window view never unlocks the computer: it shows a window on an unlocked desktop.
-              // Automatic recovery must never unlock before the host can reject resume.
-              // A deliberate new connection may still use the saved password, and so
-              // may a return after release: macOS waits for the first frame, which
-              // follows the host accepting resume. Linux unlocks before start.
               if (
                 (!resuming ||
                   (recovery.current.returned && result.platform !== "linux")) &&
@@ -1500,7 +1390,6 @@ export function RemoteDesktopSession({
                 !screenPlugin &&
                 supportsAutoUnlock(result.platform)
               ) {
-                // Linux capture may be unavailable until its locker releases the session.
                 if (result.platform === "linux") {
                   return securityRef.current.maybeUnlock(async () => {
                     if (
@@ -1531,7 +1420,6 @@ export function RemoteDesktopSession({
         const display = next.display;
         recovery.current.displayId = display.id;
         mark("capture-started");
-        // Overlaps control and the remembered display; video needs it next.
         prefetchIce(next.lease, "connect");
         active.current = next;
         recovery.current.returned = false;
@@ -1545,8 +1433,6 @@ export function RemoteDesktopSession({
         setStatus("compatibility");
         audioUnavailable.current = false;
         setSettingNotice(null);
-        // Native video needs a playback session for AVKit PiP readiness even
-        // when its audio track is disabled. Release it when the viewer stops.
         if (
           NativeRemoteDesktopView ||
           (result.systemAudio && videoSettingsRef.current.audio)
@@ -1561,8 +1447,6 @@ export function RemoteDesktopSession({
           }
           if (current !== generation.current) return;
         }
-        // Switch to the remembered display before the viewer asks for video,
-        // so the first frame already has the chosen size.
         if (
           await applyRememberedDisplay.current(
             next,
@@ -1585,21 +1469,16 @@ export function RemoteDesktopSession({
             videoSettingsRef.current.audio &&
             !audioUnavailable.current,
         });
-        // Playback/display preparation can yield after React has already sent
-        // the controlling mode. Do not overwrite it with connect's old "pan".
         send({
           type: "mode",
           mode: inputAllowed(next.controlling) ? inputModeRef.current : "pan",
         });
-        // Entering remote desktop is the user's intent to control. The existing
-        // host permission and ownership gates still decide whether it is allowed.
         if (next.controlling)
           send({ type: "control", enabled: inputAllowed(true) });
         else if (result.canControl) {
           try {
             const control = await viewerSession.current!.control(true);
             if (current !== generation.current) return;
-            // Control changes keep the same session identity for in-flight replies.
             next.controlling = control.controlling;
             setLease({ ...next });
             send({
@@ -1647,8 +1526,6 @@ export function RemoteDesktopSession({
     caps?.displays.some((display) => display.id === "wayland-portal") === true;
   useEffect(() => {
     if (!focused || appState !== "active" || !showConnectionStatus) return;
-    // One deadline spans link setup, automatic retries and first presentation.
-    // Background/navigation pauses it; a manual retry starts a fresh budget.
     const timer = setTimeout(
       () => {
         if (
@@ -1664,8 +1541,6 @@ export function RemoteDesktopSession({
     return () => clearTimeout(timer);
   }, [focused, appState, showConnectionStatus, fail, portalAuthorization]);
   useEffect(() => {
-    // Authentication preparation is already running; only the native prompt
-    // waits for a frame from this lease. stop() releases cancelled waiters.
     if (
       frameReady &&
       focused &&
@@ -1799,8 +1674,6 @@ export function RemoteDesktopSession({
       if (state !== "active")
         setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
       if (state === "active") presentationReturnedToActive.current = true;
-      // iOS enters inactive during an interrupted Home gesture or a system
-      // overlay. Release held input, but keep this viewer's lease and stream.
       if (state === "inactive") {
         send({ type: "releaseInput" });
         if (
@@ -1871,9 +1744,6 @@ export function RemoteDesktopSession({
           const shape = liveScreenShape(result.shape);
           if (shape && active.current === current)
             setDeviceShape({ lease: current.lease, ...shape });
-          // The host owns the control bit. Follow it when it retracts control;
-          // when a local transition timed out, retry a release or restore the
-          // local bit so a held key cannot stay down behind a view-only phone.
           if (
             active.current !== current ||
             presentation.current ||
@@ -1883,8 +1753,6 @@ export function RemoteDesktopSession({
           )
             return;
           if (result.controlling === false) {
-            // Do not consume an intent while its request is settling. Once it
-            // settles, host-false is a reason to retry, not to remain stuck.
             if (controlInFlight.current) return;
             pendingHostControl.current = null;
             if (current.controlling) releaseControl();
@@ -1903,8 +1771,6 @@ export function RemoteDesktopSession({
         })
         .catch((cause) => {
           if (active.current !== current) return;
-          // A missing reply does not prove renewal failed; the next interval
-          // retries within the lease. Explicit host revocation still stops us.
           if (
             cause &&
             typeof cause === "object" &&
@@ -1962,9 +1828,6 @@ export function RemoteDesktopSession({
           }
         })
         .catch((cause) => {
-          // A relay screenshot may time out after video has already recovered.
-          // Its missing reply does not revoke that healthy media connection.
-          // Explicit host/permission errors still use the normal failure path.
           if (
             streaming.current &&
             cause &&
@@ -2014,7 +1877,6 @@ export function RemoteDesktopSession({
     };
   }, [request, fail, send, stop, pause, releaseControl, canRetainMedia]);
   useEffect(() => {
-    // Route blur means leaving this desktop (including a native back swipe).
     mobileDebugLog("info", "lifecycle", "remote desktop focus effect", {
       focused,
       pipActive: actualPresentation.current,
@@ -2022,7 +1884,6 @@ export function RemoteDesktopSession({
       restoring: restoringPresentation.current,
       backgroundRunning: pipEnabledRef.current,
     });
-    // App background/inactive events use pause() without the exit flag.
     if (!focused && actualPresentation.current) {
       navigation.current.onVisibility?.(false);
     } else if (
@@ -2077,13 +1938,7 @@ export function RemoteDesktopSession({
     send({
       type: "mouseButtons",
       native: Platform.OS === "ios",
-      // init clears the viewer's transient display-geometry flag. Keep the
-      // remembered fit active across reconnects and native viewer reloads too.
       fitToInsets: fullScreenFoldBackground || Boolean(fittedDisplay),
-      // Portrait fitting uses the space between Back and the bottom toolbar,
-      // with breathing room on both edges; measurement and rendering share it.
-      // Duo cover and unfolded landscape draw behind system chrome; its
-      // reservations still position controls but do not reduce picture space.
       topInset: retroDesktop || (systemSideRail && !screenPlugin)
         ? 0
         : fullScreenFoldBackground
@@ -2171,8 +2026,6 @@ export function RemoteDesktopSession({
   ]);
   useEffect(() => {
     if (link.status !== "online") {
-      // A compatible host retains independently live media with the same
-      // bounded lease. Keep renewing it over that channel while relay recovers.
       if (
         presentation.current ||
         (NativeRemoteDesktopView && pipPrepared.current) ||
@@ -2267,7 +2120,6 @@ export function RemoteDesktopSession({
         }
         break;
       case "channelRequestState":
-        // The WebView channel could not take it: nothing ran, use the relay.
         if (typeof message.id === "string" && message.sent !== true)
           channelRequests.current.get(message.id)?.settle({ kind: "relay" });
         break;
@@ -2281,7 +2133,6 @@ export function RemoteDesktopSession({
         if (reply.ok) pending.settle({ kind: "result", value: reply.result });
         else
           pending.settle(
-            // Refused before running, or a read-only result that did not fit.
             reply.error === "DESKTOP_CHANNEL_UNSUPPORTED" ||
               reply.error === "DESKTOP_CHANNEL_BUSY" ||
               (reply.error === "DESKTOP_REPLY_TOO_LARGE" &&
@@ -2300,7 +2151,6 @@ export function RemoteDesktopSession({
           const pending = rememberedFit.current;
           rememberedFit.current = null;
           const base = viewerDisplaySize(message.width, message.height);
-          // Reapply the remembered fitted size at this phone's current ratio.
           const remembered =
             pending?.lease === current.lease && pending.edge && base
               ? fittedDisplayModes(base, base).find(
@@ -2308,8 +2158,6 @@ export function RemoteDesktopSession({
                 )
               : undefined;
           if (remembered) {
-            // An exact size skips the viewport bookkeeping of a plain fit;
-            // record this measurement so restore still recognizes the fit.
             const viewport = { width: message.width, height: message.height };
             setViewerViewport(viewport);
             void fitViewerDisplay(
@@ -2385,7 +2233,6 @@ export function RemoteDesktopSession({
           void startPresentationRef.current(false);
         break;
       case "presentation":
-        // AVKit can start before the Home AppState event / host acknowledgement.
         if (
           NativeRemoteDesktopView &&
           message.active === true &&
@@ -2416,8 +2263,6 @@ export function RemoteDesktopSession({
           settingInFlight.current &&
           (AppState.currentState !== "active" || !focusedRef.current)
         ) {
-          // A window closed before its host handoff completed. Retire the lease
-          // so a late ACK cannot leave the host in background-viewing mode.
           pausePresentation(!focusedRef.current);
           if (!focusedRef.current) navigation.current.onEnded?.();
           break;
@@ -2563,7 +2408,6 @@ export function RemoteDesktopSession({
           pipActive: actualPresentation.current,
           appState: AppState.currentState,
           retry: message.retry !== false,
-          // Never log signaling, peer identifiers or arbitrary remote text.
           reason: [
             "background",
             "host",
@@ -2626,10 +2470,6 @@ export function RemoteDesktopSession({
         break;
       }
       case "inputOverflow": {
-        // The viewer replaced a stalled queue with a release, then this handler
-        // posts control:false, which clears that release without flushing it.
-        // Tell the host to drop control (stopInput still injects a native
-        // release) so a held key/button cannot stay down while we view only.
         if (!current.controlling) break;
         releaseControl();
         foregroundRestorePending.current = true;
@@ -2642,8 +2482,6 @@ export function RemoteDesktopSession({
           epoch: current.lease,
           sequence: message.sequence,
         };
-        // Entering view only sends one release batch: it must reach the host
-        // (which keeps control) even while an older batch is still in flight.
         const releaseOnly =
           Array.isArray(message.events) &&
           message.events.length > 0 &&
@@ -2674,7 +2512,6 @@ export function RemoteDesktopSession({
             (await nativeViewer.current?.sendInput(message).catch(() => false))
           )
             return;
-          // View only may have started while the native attempt was pending.
           if (
             !ownsBatch() ||
             !current.controlling ||
@@ -2720,8 +2557,6 @@ export function RemoteDesktopSession({
     viewOnlyRef.current = viewOnly;
     setViewOnlySelected(viewOnly);
     if (viewOnly) {
-      // Local only: stop forwarding and release held keys and buttons on the
-      // host, which keeps control and its input helper.
       setKeyboard(false);
       send({ type: "control", enabled: false, release: true });
       return;
@@ -2730,8 +2565,6 @@ export function RemoteDesktopSession({
       send({ type: "control", enabled: true });
       return;
     }
-    // The host dropped control meanwhile (input failure, overflow or
-    // background viewing): leaving view only asks for it again.
     setBusy(true);
     try {
       pipPrepared.current = false;
@@ -2742,8 +2575,6 @@ export function RemoteDesktopSession({
         send({ type: "presentation", enabled: false });
       }
       if (pendingHostControl.current === false) {
-        // Overflow timed out with an unconfirmed host release. Taking control
-        // first would skip stopInput while a key/button may still be held.
         const released = await request<{ controlling: boolean }>({
           op: "control",
           lease: current.lease,
@@ -2755,9 +2586,6 @@ export function RemoteDesktopSession({
       }
       await requestHostControl(current, true);
     } catch (cause) {
-      // Taking control can fail because this computer cannot inject input right
-      // now. Stay usable for viewing and let the user retry; a session rebuild
-      // would cost the picture and the lease for a control-only fault.
       if (active.current === current) resolveControlFailure(cause);
     } finally {
       if (alive.current) setBusy(false);
@@ -2772,7 +2600,6 @@ export function RemoteDesktopSession({
     const audioChanged = settings.audio !== videoSettingsRef.current.audio;
     if (!active.current || (!forceMediaRebuild && !caps?.videoSettings)) return;
     if (!applyPending && !audioChanged && !forceMediaRebuild) {
-      // Selection is immediate; negotiation consumes only the newest choice.
       pendingVideoSettings.current = active.current;
       videoSettingsRef.current = settings;
       setVideoSettings(settings);
@@ -2790,7 +2617,6 @@ export function RemoteDesktopSession({
     setSettingBusy(true);
     setSettingNotice(null);
     try {
-      // Preserve the pending fullscreen control restoration until AVKit stops.
       if (!presentation.current && !actualPresentation.current)
         pipPrepared.current = false;
       presentationGeneration.current++;
@@ -2887,9 +2713,6 @@ export function RemoteDesktopSession({
     ) {
       pendingPresentation.current?.(false);
       pendingPresentation.current = null;
-      // A saved preference alone cannot keep an invisible lease alive. Back
-      // already handles refusal via its waiter; route blur has no such waiter.
-      // Do not interrupt another transition that already owns presentation.
       if (
         !focusedRef.current &&
         !presentation.current &&
@@ -2910,8 +2733,6 @@ export function RemoteDesktopSession({
         !restoration &&
         !foregroundRestorePending.current,
     );
-    // The retained flag belongs to the PiP being restored. A new entry must
-    // obtain its own authorization after that request, within its own deadline.
     if (restoration || foregroundRestorePending.current)
       pipPrepared.current = false;
     const finishTransition = linkRef.current.beginBackgroundTransition?.();
@@ -2922,8 +2743,6 @@ export function RemoteDesktopSession({
     const currentTransition = () =>
       active.current === current &&
       presentationGeneration.current === transition;
-    // Reserve this bounded transition immediately, including native willStart
-    // arriving before JS sees inactive. System readiness is not host permission.
     presentation.current = true;
     send({
       type: "pipPolicy",
@@ -2953,8 +2772,6 @@ export function RemoteDesktopSession({
       if (!focusedRef.current) navigation.current.onEnded?.();
     }, BACKGROUND_TRANSITION_TIMEOUT_MS);
     try {
-      // Finish foreground restoration before asking the host to release input
-      // again; a late control grant must never overtake background authorization.
       if (restoration) await restoration;
       if (!currentTransition()) return;
       await remotePresentation.playback(true);
@@ -2979,8 +2796,6 @@ export function RemoteDesktopSession({
       );
       send({ type: "control", enabled: false });
       current.controlling = false;
-      // Background presentation temporarily releases input; it does not
-      // change the user's fullscreen control preference.
       setKeyboard(false);
       setLease({ ...current });
       pipPrepared.current = true;
@@ -3009,8 +2824,6 @@ export function RemoteDesktopSession({
       }
       presentation.current = true;
       setOperations(false);
-      // Automatic Home entry is already armed; never attempt a late manual
-      // start from background. Explicit in-app Back still requests AVKit here.
       if (enter && !actualPresentation.current)
         send({ type: "presentation", enabled: true });
     } catch {
@@ -3060,7 +2873,6 @@ export function RemoteDesktopSession({
     pipEnabledRef.current = enabled;
     setPipEnabled(enabled);
     if (enabled) {
-      // The native option is persistent intent, not an immediate PiP action.
       if (!NativeRemoteDesktopView) void startPresentationRef.current();
     } else {
       if (presentationTimer.current) {
@@ -3094,15 +2906,11 @@ export function RemoteDesktopSession({
       lease: current.lease,
     });
     noteHostMode(current.lease, modes);
-    // CoreGraphics modes keep their own orientation when Electron's display
-    // geometry is rotated. Compare modes in the enumeration's coordinate space.
     const reference = modes.find((mode) => mode.current) ?? { width, height };
     return modes.filter((mode) =>
       matchesViewer(mode, reference.width, reference.height),
     );
   };
-  // The settings list was just read from the host; reusing its entry saves a
-  // round trip. The host still rejects a mode that no longer exists.
   const changeResolution = async (mode: RemoteDesktopDisplayMode) => {
     const current = active.current;
     if (!current?.controlling || settingInFlight.current) return;
@@ -3164,8 +2972,6 @@ export function RemoteDesktopSession({
     setSettingNotice(null);
     const sourceDisplayId = recovery.current.displayId || current.display.id;
     send({ type: "control", enabled: false });
-    // A host that can follow display changes keeps the running stream; only a
-    // response without `videoKept` falls back to rebuilding it.
     const keepVideo = caps?.liveDisplaySwitch === true;
     try {
       if (!keepVideo) viewerMedia.retireAttempt();
@@ -3180,12 +2986,9 @@ export function RemoteDesktopSession({
         caps?.autoControl === true,
       );
       if (active.current !== current) return;
-      // Reconnect the physical source display after the temporary mirror ends.
       recovery.current.displayId = sourceDisplayId;
       fitEdge.current =
         modeId || restore ? null : Math.max(size.width, size.height);
-      // The next connection reapplies this choice; restoring or choosing the
-      // computer's own mode again forgets it.
       const fittedTo =
         viewport ??
         (exactResolution ? viewerViewportRef.current : { width, height });
@@ -3201,9 +3004,6 @@ export function RemoteDesktopSession({
             ? { kind: "mode", modeId, width, height }
             : fittedTo.width > 0 && fittedTo.height > 0
               ? {
-                  // The requested size, not the host's logical one: a HiDPI
-                  // host may answer with a smaller mode of the same ratio,
-                  // which must not shrink the request on every reconnect.
                   kind: "fit",
                   width: size.width,
                   height: size.height,
@@ -3217,7 +3017,6 @@ export function RemoteDesktopSession({
       );
       if (!exactResolution && viewportGeneration.current === requestGeneration)
         setViewerViewport({ width, height });
-      // Fitted sizes are offered around the plain fit of the viewport.
       const fittedBase = viewport
         ? viewerDisplaySize(viewport.width, viewport.height)
         : null;
@@ -3247,14 +3046,12 @@ export function RemoteDesktopSession({
           audio: Boolean(caps?.systemAudio && videoSettingsRef.current.audio),
         });
       }
-      // A host with `autoControl` already restarted input on the new geometry.
       const control = next.controlling
         ? { controlling: true }
         : await viewerSession.current.control(true);
       if (active.current === current)
         applyConfirmedControl(current, control.controlling);
     } catch (cause) {
-      // A reconnect must not retry a remembered choice that just failed.
       if (remembered) rememberedDisplayGaveUp.current = true;
       if (active.current === current) {
         setSettingNotice(t("remoteDesktop.settingFailed"));
@@ -3269,20 +3066,9 @@ export function RemoteDesktopSession({
         restoreInlinePresentationRef.current();
     }
   };
-  // The host restores its own mode when a viewer leaves. Reapply this phone's
-  // last choice once per lease: before the first video offer when possible,
-  // otherwise after control and the first frame are ready.
   const rememberedResolutionLease = useRef<string | null>(null);
-  // One early failure (for example a locked computer refusing the change)
-  // leaves later connections in this screen to the after-frame path.
   const earlyDisplayFailed = useRef(false);
-  // A remembered change that failed once and rebuilt the connection is not
-  // retried in this screen, so a persistent failure cannot loop reconnects.
   const rememberedDisplayGaveUp = useRef(false);
-  // The early change is optional: a failure keeps the connection going and the
-  // after-frame path retries. Once the display change was sent, the host ends
-  // the lease on any failure except a refusal before touching the display;
-  // a lost reply leaves the geometry unknown, as for a manual change.
   const earlyDisplayFailureEndsConnection = (
     cause: unknown,
     displayChangeSent: boolean,
@@ -3312,9 +3098,6 @@ export function RemoteDesktopSession({
     const fit = remembered.kind === "fit";
     if (fit ? !hostCaps.viewerDisplay : !hostCaps.resolutionRestore)
       return false;
-    // The viewer cannot measure its picture area before video, so reuse the
-    // fitted size only in the same app window. Rotation, folding, split view
-    // or a resize changes it; the after-frame path then measures this view.
     if (
       fit &&
       (remembered.window?.width !== Math.round(windowSize.width) ||
@@ -3355,7 +3138,6 @@ export function RemoteDesktopSession({
       if (fit) {
         fitEdge.current = Math.max(remembered.width, remembered.height);
         fittedViewport.current = remembered.viewport;
-        // Same bookkeeping as fitting by hand, so restore is offered.
         setFittedDisplay(
           viewerDisplaySize(
             remembered.viewport.width,
@@ -3367,7 +3149,6 @@ export function RemoteDesktopSession({
       return true;
     } catch (cause) {
       earlyDisplayFailed.current = true;
-      // Let the after-frame path reapply the choice for this lease.
       if (rememberedResolutionLease.current === current.lease)
         rememberedResolutionLease.current = null;
       if (
@@ -3395,7 +3176,6 @@ export function RemoteDesktopSession({
     rememberedResolutionLease.current = current.lease;
     const displayId = recovery.current.displayId || current.display.id;
     const { id, width, height } = current.display;
-    // A display change the user made meanwhile wins over the remembered one.
     const unchanged = () =>
       active.current === current &&
       current.display.id === id &&
@@ -3407,7 +3187,6 @@ export function RemoteDesktopSession({
       await unlockAttempt.current;
       if (!unchanged()) return;
       if (remembered.kind === "fit") {
-        // Same path as the button: measure this phone now, then fit.
         if (!caps?.viewerDisplay) return;
         rememberedFit.current = {
           lease: current.lease,
@@ -3437,9 +3216,6 @@ export function RemoteDesktopSession({
     caps?.viewerDisplay,
     fittedDisplay,
   ]);
-  // Rotation, split view, folding and retro skins all report the actual picture
-  // area through viewportChanged. If it changes during a request, the busy flag
-  // settling re-runs this effect with the latest size.
   useEffect(() => {
     if (
       !fittedDisplay ||
@@ -3452,18 +3228,12 @@ export function RemoteDesktopSession({
       settingBusy ||
       settingInFlight.current ||
       controlInFlight.current ||
-      // The keyboard only covers part of the picture area; the computer keeps
-      // its size, and closing it returns to the size that was fitted.
       keyboard ||
       !viewerDisplaySize(viewerViewport.width, viewerViewport.height) ||
       (fittedViewport.current.width === viewerViewport.width &&
         fittedViewport.current.height === viewerViewport.height)
     )
       return;
-    // Rotation delivers window bounds, safe areas and toolbar measurements in
-    // separate turns. Apply only the settled area; a new layout or leaving this
-    // screen cancels the pending request. In-flight changes are picked up when
-    // settingBusy clears, using the latest viewport rather than a queued size.
     const timer = setTimeout(() => {
       void fitViewerDisplay(viewerViewport.width, viewerViewport.height);
     }, 200);
@@ -3625,7 +3395,6 @@ export function RemoteDesktopSession({
         ? ["MetaLeft", "ShiftLeft", "KeyZ"]
         : ["ControlLeft", "KeyY"],
     );
-  // Desktop-level shortcuts cannot reach anything in a single-window handoff.
   const foldDesktopAction = {
     id: "desktop",
     label: t("remoteDesktop.showDesktop"),
@@ -3690,7 +3459,6 @@ export function RemoteDesktopSession({
                   : ["MetaLeft", "Tab"],
               ),
           },
-          // Cindy's own window list when the host offers it; otherwise App Exposé.
           ...(caps?.windowActions
             ? [
                 {
@@ -3718,11 +3486,6 @@ export function RemoteDesktopSession({
     left: foldControls.x,
     right: Math.max(0, geometry.width - foldControls.x - foldControls.width),
   };
-  // A device screen turns with the phone by default: hold the phone sideways
-  // and the device goes landscape; upright again, and it turns back. Turning
-  // it by hand (an iPad on an iPhone, a landscape game, upside down) stops
-  // following, and the device stays put whatever the phone does. `turn`
-  // counts quarter turns clockwise from portrait, as the plugin does.
   const [turn, setTurn] = useState<number | null>(null);
   const [picture, setPicture] = useState<LiveScreenPicture>("fit");
   const [zoomEditing, setZoomEditing] = useState(false);
@@ -3733,15 +3496,9 @@ export function RemoteDesktopSession({
     hasButton("orientation-portrait") && hasButton("orientation-landscape");
   const rotatable = hasButton("rotate-left") && hasButton("rotate-right");
   const following = turn === null;
-  // Following matches the window's own shape. Not `landscape`, which also
-  // means a system side rail: iPhone Duo's cover screen has one upright.
   const deviceLandscape = following
     ? orientationSize.width > orientationSize.height
     : turn % 2 === 1;
-  // Follow the device's shape as it turns: the host answers a screenShape
-  // request once the shape differs from the one we know (or after a few
-  // seconds), so one request is always waiting. Older hosts refuse it; then
-  // heartbeats, or the guess, carry the shape instead.
   const leaseId = lease?.lease;
   const watchesShape = Boolean(lease?.screen) && frameReady;
   useEffect(() => {
@@ -3766,7 +3523,6 @@ export function RemoteDesktopSession({
             known = shape;
             setDeviceShape({ lease: current.lease, ...shape });
           } else {
-            // Nothing new (a host that answers at once): never spin.
             await new Promise((resolve) => setTimeout(resolve, 1000));
           }
         } catch (cause) {
@@ -3802,10 +3558,6 @@ export function RemoteDesktopSession({
       }
     }
   }, [lease, turnable, following, frameReady, canInput, deviceLandscape, send]);
-  // Lay the picture out at the shape the device shows. The host reports it
-  // (a pose the device or app refuses, such as upside down, changes nothing;
-  // an app may also turn the device itself); older hosts do not, and then the
-  // pose asked for is the best guess.
   const reported = deviceShape?.lease === lease?.lease ? deviceShape : null;
   useEffect(() => {
     if (!lease?.screen || !frameReady) return;
@@ -3827,7 +3579,6 @@ export function RemoteDesktopSession({
   }, [lease, reported, following, turnable, frameReady, deviceLandscape, send]);
   const rotateDevice = (direction: "left" | "right") => {
     if (!canInput) return;
-    // Following, the device was last set upright or to landscape-left.
     const from = turn ?? (deviceLandscape ? 1 : 0);
     deviceTurn.current = null;
     send({
@@ -3836,8 +3587,6 @@ export function RemoteDesktopSession({
     });
     setTurn((from + (direction === "right" ? 1 : 3)) % 4);
   };
-  // Filling depends on both shapes: size it again whenever either one turns.
-  // A free zoom does not survive a new shape; the picture fits again.
   const pictureShape = `${lease?.display.width}x${lease?.display.height}:${landscape}`;
   useEffect(() => {
     if (!frameReady || !lease?.screen) return;
@@ -3857,10 +3606,6 @@ export function RemoteDesktopSession({
     if (next === "fit") send({ type: "fit" });
     if (next === "fill") send({ type: "fill" });
   };
-  // Fingers on a live screen are device touches, except while zooming the
-  // picture: then they pan and pinch it, and nothing reaches the device.
-  // A reloaded viewer and a new lease start without either setting (touches
-  // would become desktop pointers the host refuses), so send them again.
   const liveScreenTouches = lease?.screen ? lease.screen.maxTouches : null;
   useEffect(() => {
     if (!frameReady) return;
@@ -3880,8 +3625,6 @@ export function RemoteDesktopSession({
   const wasZooming = useRef(false);
   useEffect(() => {
     if (zoomEditing) send({ type: "mode", mode: "pan" });
-    // Done zooming: hand the fingers back. Otherwise the desktop mode effect
-    // and connect already own `mode`.
     else if (wasZooming.current && frameReady) send({ type: "mode", mode });
     wasZooming.current = zoomEditing;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3929,7 +3672,6 @@ export function RemoteDesktopSession({
       void feedback?.catch(() => {});
     },
     platform: caps?.platform,
-    // Inactive already released host input; latched modifiers must not outlive it.
     enabled: canInput && appState === "active",
     allowInput: foldKeyInputAllowed,
     resyncRef: keyResync,
@@ -3939,7 +3681,6 @@ export function RemoteDesktopSession({
     redo: foldRedo,
     keyLabel,
   };
-  // A plugin live screen: its own buttons, in the plugin's order of importance.
   const liveScreen = lease?.screen;
   const deviceButtons: RemoteDesktopDeviceButton[] = (
     liveScreen?.buttons ?? []
@@ -3963,7 +3704,6 @@ export function RemoteDesktopSession({
     }
     setKeyboard(!keyboard);
   };
-  // A device screen fills the phone: everything else is in one movable panel.
   const shownButton = (id: string) => !LIVE_SCREEN_NOT_IN_MENU.has(id);
   const liveScreenAction = (id: string): LiveScreenAction | undefined => {
     const button = deviceButtons.find((b) => b.key === `device-${id}`);
@@ -3987,8 +3727,6 @@ export function RemoteDesktopSession({
     )
     .map((b) => liveScreenAction(b.id)!)
     .filter(Boolean);
-  // A foldable's postures get a row of their own, in the plugin's order,
-  // with the desktop viewer's glyphs.
   const postureActions = LIVE_SCREEN_POSTURES.flatMap((id) => {
     const action = liveScreenAction(id);
     return action ? [{ ...action, icon: POSTURE_ICONS[id] }] : [];
@@ -4426,7 +4164,6 @@ export function RemoteDesktopSession({
                 caption={`${lease?.window ? t("remoteDesktop.handoffWindow", { app: lease.window.app }) : liveScreen ? liveScreen.name : deviceName} · ${showConnectionStatus ? connectionLabel : t(`remoteDesktop.${status}`)}`}
                 onClose={() => setOperations(false)}
                 footer={
-                  // A device screen leaves with Back in its own panel.
                   liveScreen ? undefined : (
                     <RemoteDesktopDisconnect onPress={() => void leave()} />
                   )
@@ -4462,7 +4199,6 @@ export function RemoteDesktopSession({
                     page={controlPage}
                     onPage={setControlPage}
                     device={
-                      // The device's buttons are all in the floating menu.
                       liveScreen ? { buttons: [] } : undefined
                     }
                     security={
@@ -4664,7 +4400,6 @@ export function RemoteDesktopSession({
                 left: toolbarOnLeft ? 0 : undefined,
                 right: toolbarOnLeft ? undefined : 0,
                 width: sideRailWidth,
-                // Leave room for the system clock/signal and the 44pt Back control.
                 top: sideRailTop + navigationChrome.target + spacing.lg,
                 bottom: insets.bottom,
                 paddingLeft: 0,
@@ -4730,11 +4465,6 @@ export function RemoteDesktopSession({
                 : sharedStatusRow
                   ? sharedBackTop
                   : edgePadding.paddingTop + spacing.xs,
-              // iOS landscape: Island/notch sits mid-edge, so the top-left
-              // corner stays clear even when insets.left is large. Skip that
-              // inset unless the top edge is also unsafe — a physical cutout
-              // occupying the corner, not a centered island. Android left
-              // insets are an unsafe strip (cutout/curve), not an island.
               left: landscape
                 ? (Platform.OS === "ios" &&
                   !geometry.reservedRegionsSupported &&
@@ -4807,7 +4537,6 @@ export function RemoteDesktopSession({
                 right: KEY_BAR_HEIGHT * 2,
               }}
             />
-            {/* The same bar in both modes: only the keys between these change. */}
             <View pointerEvents="box-none" style={styles.keyboardBar}>
               <Pressable
                 testID="remoteDesktop.keyboardMode"
@@ -5067,10 +4796,8 @@ const makeStyles = (colors: ThemeColors) =>
       alignItems: "center",
       justifyContent: "center",
     },
-    // 选中只换色,字重保持与未选一致。
   });
 
-/** A device screen's reported upright size, or null when absent or malformed. */
 function liveScreenShape(
   value: unknown,
 ): { width: number; height: number } | null {

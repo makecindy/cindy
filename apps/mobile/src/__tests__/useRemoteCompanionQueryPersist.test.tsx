@@ -112,7 +112,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     await vi.waitFor(() => expect(latest.value).toEqual(thread));
     expect(latest.error).toBe(false);
 
-    // Simulate cold reopen while offline: clear in-memory owner cache via account bounce & remount.
     act(() => root.unmount());
     setMobileAuthOwner('other');
     setMobileAuthOwner('account-a');
@@ -124,7 +123,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     expect(latest.error).toBe(false);
     expect(h.invoke).toHaveBeenCalledTimes(1);
 
-    // Device removal clears the persisted companion thread from disk.
     act(() => root.unmount());
     await clearHistoryDisk('pc-1');
     setMobileAuthOwner('other');
@@ -160,7 +158,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     await act(async () => root.render(createElement(Probe, { refreshKey: 1 })));
     await vi.waitFor(() => expect(latest.error).toBe(true));
 
-    // Reopening offline must not resurrect the revoked thread.
     act(() => root.unmount());
     setMobileAuthOwner('other');
     setMobileAuthOwner('account-a');
@@ -184,7 +181,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
       threadRootId: null,
     });
 
-    // Newest-first: 3 messages × 4 MiB = 12 MiB > 8 MiB -> trims oldest, keeps newest 1 with accurate `before`.
     const newest = makeMsg(300, 'n'.repeat(4 * 1024 * 1024));
     const middle = makeMsg(200, 'm'.repeat(4 * 1024 * 1024));
     const oldest = makeMsg(100, 'o'.repeat(4 * 1024 * 1024));
@@ -205,7 +201,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     });
     await flushChatMessageCache();
     expect(savedChat).toBe(true);
-    // Drop memory copy by bouncing owner and verify disk has the trimmed latest window.
     setMobileAuthOwner('other');
     setMobileAuthOwner('account-a');
     const restoredChat = await readChatMessages('room-big');
@@ -229,7 +224,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     const staleDisk: ThreadResult = { ok: true, thread: { id: 'thread-race', messages: ['old-disk'] } };
     const freshLive: ThreadResult = { ok: true, thread: { id: 'thread-race', messages: ['fresh-live'] } };
 
-    // Seed disk with staleDisk.
     h.invoke.mockResolvedValueOnce(staleDisk);
     let latest!: ReturnType<typeof useRemoteCompanionQuery<ThreadResult>>;
     function Probe() {
@@ -245,7 +239,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     await vi.waitFor(() => expect(latest.value).toEqual(staleDisk));
     await vi.waitFor(() => expect(files.size).toBeGreaterThan(0));
 
-    // Bounce owner to clear in-memory persisted cache, hold disk read, and let live invoke finish first.
     act(() => root.unmount());
     setMobileAuthOwner('other');
     setMobileAuthOwner('account-a');
@@ -256,7 +249,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     await act(async () => root.render(createElement(Probe)));
     await vi.waitFor(() => expect(latest.value).toEqual(freshLive));
     await vi.waitFor(() => expect(ioGate.releaseRead).not.toBeNull());
-    // Release the slow disk read: it must NOT clobber persistedMemory with staleDisk.
     await act(async () => {
       ioGate.releaseRead?.();
       ioGate.releaseRead = null;
@@ -264,7 +256,6 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     });
     expect(latest.value).toEqual(freshLive);
 
-    // Remounting offline reads persistedMemory directly and must still see freshLive.
     act(() => root.unmount());
     h.online = false;
     root = createRoot(document.createElement('div'));

@@ -1,11 +1,3 @@
-/**
- * @cindy/im
- *
- * Pure IM transport package. Provides the BaseIM abstraction and one or more
- * channel implementations (currently feishu). Hosts inject storage / IPC /
- * paths via IMHost; no electron / drizzle / maker imports here.
- */
-
 export const VERSION = '0.0.0';
 export { setTransportTextResolver } from './transportText.js';
 export type { TransportTextResolver, TransportTextVars } from './transportText.js';
@@ -121,8 +113,6 @@ export type {
 export type { DiscordGuildChannelInfo, DiscordGuildInfo } from './discord/guildDirectory.js';
 
 export { TelegramIM, createTelegramIM } from './telegram/index.js';
-// expressive 档变体池 —— 官方 bot 的 ack 表情复用同一份, 两个 bot 的表情语义
-// 不该各说各话(#1855)。
 export {
   PROCESSING_REACTION_POOL,
   EXPRESSIVE_DONE_POOL,
@@ -149,8 +139,6 @@ export { TELEGRAM_DEFAULT_BEHAVIOR } from './telegram/index.js';
 export type { TelegramBehaviorConfig } from './telegram/index.js';
 export { TELEGRAM_PERSONAL_CAPABILITIES } from './telegram/presentationCapabilities.js';
 export type { TelegramDriverCapabilities } from './telegram/presentationCapabilities.js';
-// 运行中过程消息: 生命周期、单帧上限、渲染与失败判据 —— 官方 bot 的 msg.op 进度
-// 消息与个人 driver 同源(官方只实现 TelegramProgressDeps 的 msg.op 版)。
 export { TELEGRAM_PROGRESS_FRAME_MAX_CHARS } from './telegram/progressFrame.js';
 export {
   startTelegramProgressCarrier,
@@ -249,3 +237,5 @@ export type { BlueBubblesState, BlueBubblesStateStorage } from './bluebubbles/st
 export { LocalWebhookReceiver } from './localWebhook.js';
 
 export { applyBlueBubblesReceiptUpdate, type BlueBubblesReceiptUpdate } from './bluebubbles/state.js';
+
+export type { FileDeliveryPayload } from './feishu/fileDeliveryLedger.js';

@@ -1,5 +1,3 @@
-/** Full Electron client acceptance. Uses only this checkout's protected launcher,
- * a private HOME/profile and its own CDP port. Never connects to a user's app. */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -101,7 +99,7 @@ async function run(config, extra) {
       try {
         const response = await fetch(`http://127.0.0.1:${port}/json/version`);
         if (response.ok) return;
-      } catch { /* wait for this private app */ }
+      } catch { }
       await delay(100);
     }
     throw Error('Packaged client did not expose its private inspection endpoint');
@@ -128,8 +126,6 @@ async function run(config, extra) {
     });
   }
   let output = "";
-  // --reuse-terminal deliberately keeps the runner alive after the verdict.
-  // Wait for readiness, not runner exit; its lifetime belongs to the test UI.
   const code = await new Promise((resolve, reject) => {
     const read = (b) => {
       output += b;
@@ -211,8 +207,6 @@ export async function attachDesktop(config) {
     await run(config, ["--wait-ready", "--reuse-terminal", "--isolated-auth"]);
     if (cleanup) cleanup.ready = true;
   } catch (error) {
-    // Synthetic profile only. Keep the actual failed surface, without changing
-    // the launcher's verdict or reloading it into a falsely passing state.
     let diagnostic;
     try {
       diagnostic = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
@@ -226,7 +220,7 @@ export async function attachDesktop(config) {
           await page.screenshot({ path: path.join(process.env.CINDY_TEST_ARTIFACT_DIR, 'desktop-failed.png'), timeout: 5000 });
         }
       }
-    } catch { /* Keep the original startup failure. */ }
+    } catch { }
     finally { await diagnostic?.close(); }
     throw error;
   }
@@ -259,8 +253,6 @@ export async function attachDesktop(config) {
     {},
     { timeout: 30000 },
   );
-  // Startup's main-process receipt precedes the renderer's minimum splash
-  // duration/fade. Text behind that cover is still Playwright-visible.
   await page.waitForFunction(() => !document.documentElement.hasAttribute('data-splash-active'), {}, { timeout: 30_000 });
   await page.getByTestId('splash-root').waitFor({ state: 'hidden', timeout: 30_000 });
   await page

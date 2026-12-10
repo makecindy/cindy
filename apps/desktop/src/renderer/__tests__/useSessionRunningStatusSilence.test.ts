@@ -93,7 +93,6 @@ async function emitSnapshot(snapshot: ReadonlyMap<string, SessionStatusInfo>): P
   });
 }
 
-// Review P1, unit: the sidebar's production passive-read effect on a cold address.
 it('preserves attention before the viewed address is confirmed to be an ordinary Session', () => {
   vi.mocked(clearSessionAttention).mockClear();
   const view = renderHook(({ source }: { source?: string | null }) => useSessionRunningStatus(
@@ -191,10 +190,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     expect(addSessionAttention).not.toHaveBeenCalled();
   });
 
-  // #9317 review / unit: the id is what main dedups on. A needs-reply joins every
-  // pending request key, and a long list used to exceed 256 — main then rejected
-  // the whole notification. The id has to stay bounded, and two different long
-  // lists of the same turn must not collapse into one id.
   it('keeps every alert id within 256 characters, even for a long request list', () => {
     const keys = Array.from({ length: 40 }, (_, index) => `permission:${'k'.repeat(40)}-${index}`);
     const first = sessionAlertEventId('needs-reply', 1_700_000_000_000, keys.join(','));
@@ -207,7 +202,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     expect(second!.length).toBeLessThanOrEqual(256);
     expect(failure).toBe('turn:1700000000000:error');
     expect(first).not.toBe(second);
-    // A short list is kept verbatim, so a repeat of the same request still matches.
     expect(sessionAlertEventId('needs-reply', 100, 'ask:1')).toBe('turn:100:ask:1');
   });
 
@@ -218,7 +212,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone, onSessionError }));
     await emitSnapshot(new Map([['retry', status(true)]]));
     storeMock.recoverySessions.add('retry');
-    // The store keeps recovery logically running even though the vendor stopped.
     await emitSnapshot(new Map([['retry', status(true)]]));
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     storeMock.recoverySessions.clear();
@@ -268,7 +261,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
 
     await emitSnapshot(new Map([['session-1', status(true)]]));
     await emitSnapshot(new Map([['session-1', status(false)]]));
-    // done 走 debounce,推进 500ms 让定时器 fire
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
@@ -284,7 +276,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone, onSessionError }));
 
     await emitSnapshot(new Map([['session-err', status(true)]]));
-    // error 是终态,立刻触发(不走 debounce)
     await emitSnapshot(new Map([['session-err', status(false, true)]]));
 
     expect(onSessionDone).not.toHaveBeenCalled();
@@ -325,13 +316,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
   });
 
   it('does not suppress a later ordinary turn once the scheduler run has completed', async () => {
-    // run 终态之后同 session 的 turn 属于用户手动对话,照常通知。
-    //
-    // `completed` 是这条断言的**必要前提**,不是可省略的布景:run 仍在飞行时,
-    // 「用户插话的 turn」和「后台 subagent 续 turn」在 renderer 侧是同一个信号
-    // (running=true → done),无从区分。标记因此在 run 飞行期间对每次 done 都有效
-    // (见文件末尾的 multi-turn 回归),run 终态后才交回普通通知路径 —— 判据就是
-    // scheduler 的 completed/failed 事件排下的 linger 定时器。
     vi.useFakeTimers();
     const onSessionDone = vi.fn();
     markNextSessionTerminalNotificationOwnedByScheduler('run-owned', 'session-reused');
@@ -345,7 +329,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     });
     expect(onSessionDone).not.toHaveBeenCalled();
 
-    // scheduler 发出 completed → 排 linger,标记进入「run 已终态」。
     scheduleClearSchedulerOwnedRun('run-owned', 2000);
 
     await emitSnapshot(new Map([['session-reused', status(true)]]));
@@ -386,10 +369,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     expect(onSessionError).toHaveBeenCalledWith('session-silenced-err');
   });
 
-  // 回归:过渡条目只存活一代 snapshot,可能被另一个 useSyncExternalStore 订阅者
-  // 抢先消费 —— 本 hook 观察到的 snapshot 里条目已消失(info=undefined)。此时
-  // hasError 不能兜底成 false(原 bug:失败被通知成"已完成"),必须回查 store 的
-  // 权威 error 状态。error 立刻触发,不走 debounce。
   it('resolves errors via the authoritative store when the transition entry was consumed by another subscriber', async () => {
     const onSessionDone = vi.fn();
     const onSessionError = vi.fn();
@@ -398,7 +377,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone, onSessionError }));
 
     await emitSnapshot(new Map([['session-raced', status(true)]]));
-    // 过渡代已被其它订阅者消费:条目直接消失,而不是出现 isRunning:false 的一代。
     await emitSnapshot(new Map());
 
     expect(onSessionDone).not.toHaveBeenCalled();
@@ -411,7 +389,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone, onSessionError }));
 
     await emitSnapshot(new Map([['s-side', status(true)]]));
-    // side-task 结束: transition 标记 sideTask → done/error 都不触发,也不进 debounce。
     await emitSnapshot(new Map([['s-side', status(false, true, true)]]));
 
     expect(onSessionDone).not.toHaveBeenCalled();
@@ -426,7 +403,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone, onSessionError }));
 
     await emitSnapshot(new Map([['s-side2', status(true)]]));
-    // entry 被其它订阅者消费(本代际拿不到) → 兜底查询 store 判 side-task。
     await emitSnapshot(new Map());
 
     expect(onSessionDone).not.toHaveBeenCalled();
@@ -442,7 +418,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
 
     await emitSnapshot(new Map([['session-vanish', status(true)]]));
     await emitSnapshot(new Map());
-    // done 走 debounce,推进 500ms 让定时器 fire
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
@@ -453,20 +428,16 @@ describe('useSessionRunningStatus silenced completion handling', () => {
   });
 
   it('suppresses onSessionDone when a new turn starts within the debounce window', async () => {
-    // 场景:用户排了多条队列;turn A 结束后 main 在 debounce 窗口内自动 spawn
-    // turn B。此时不应触发系统通知 —— 用户视角这是一条完整任务的中间态。
     vi.useFakeTimers();
     const onSessionDone = vi.fn();
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone }));
 
     await emitSnapshot(new Map([['session-1', status(true)]]));
     await emitSnapshot(new Map([['session-1', status(false)]]));
-    // 100ms 后 turn B 开始 —— 应取消刚刚 schedule 的通知
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     await emitSnapshot(new Map([['session-1', status(true)]]));
-    // 继续推进到超过 debounce 窗口
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
     });
@@ -476,8 +447,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
   });
 
   it('fires onSessionDone once the debounce window elapses without a follow-up turn', async () => {
-    // 队列排空、真正 idle 的最后一次 turn 结束,debounce 窗口过完仍是 not-running
-    // → 正常发系统通知。
     vi.useFakeTimers();
     const onSessionDone = vi.fn();
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone }));
@@ -556,7 +525,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
 
     await emitSnapshot(new Map([['session-running', status(true)]]));
     await emitSnapshot(new Map([['session-running', status(false)]]));
-    // 模拟 running snapshot 已更新、订阅 effect 尚未消费的同帧竞态。
     storeMock.snapshot = new Map([['session-running', status(true)]]);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
@@ -587,7 +555,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     renderHook(() => useSessionRunningStatus(undefined));
     await emitSnapshot(new Map([['make', status(true)]]));
     await emitSnapshot(new Map([['make', status(false)]]));
-    // The native build failed after the Agent finished: there is no Agent error row.
     vi.mocked(getSessionAttentionKind).mockReturnValue('error');
     try {
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
@@ -614,32 +581,22 @@ describe('useSessionRunningStatus silenced completion handling', () => {
   });
 
   it('coalesces multiple queue-drain transitions into a single final notification', async () => {
-    // 排队 3 条消息:A → done → B → done → C → done。前两次 done 都在 debounce
-    // 窗口内被下一次 turn 起始取消,只有 C 结束(队列空)最终 fire 一次通知。
-    // 修复"一次弹很多"回归。
     vi.useFakeTimers();
     const onSessionDone = vi.fn();
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone }));
 
-    // A running
     await emitSnapshot(new Map([['session-1', status(true)]]));
-    // A done
     await emitSnapshot(new Map([['session-1', status(false)]]));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
     });
-    // B running
     await emitSnapshot(new Map([['session-1', status(true)]]));
-    // B done
     await emitSnapshot(new Map([['session-1', status(false)]]));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
     });
-    // C running
     await emitSnapshot(new Map([['session-1', status(true)]]));
-    // C done —— 队列空
     await emitSnapshot(new Map([['session-1', status(false)]]));
-    // 推进过 debounce 窗口
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
     });
@@ -650,9 +607,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
   });
 
   it('does not downgrade an awaiting badge to done after the debounce window', async () => {
-    // 回归:turn 结束的同一帧带 pending ask-user → section 3 先亮 awaiting(黄)。
-    // debounce 把 done 推迟到 section 3 之后,定时器 fire 时若仍 pending,不能用
-    // done(橙)覆盖 awaiting,否则用户看不到需要处理的交互。done 系统通知仍照常发。
     vi.useFakeTimers();
     const onSessionDone = vi.fn();
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone }));
@@ -698,7 +652,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
   });
 
   it('alerts on the next handoff step after remount without repeating the current step', async () => {
-    // #3259: a new owner-input step needs a fresh reminder even while pending stays true.
     setDataOwnerGeneration('handoff-owner');
     const onSessionNeedsReply = vi.fn();
     const first = renderHook(() => useSessionRunningStatus(undefined, { onSessionNeedsReply }));
@@ -721,7 +674,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     await emitSnapshot(new Map([['s-handoff', handoffStatus(1)]]));
     expect(onSessionNeedsReply).toHaveBeenCalledTimes(1);
 
-    // The Host advances stepNumber before publishing a non-actionable finishing card.
     await emitSnapshot(new Map([['s-handoff', handoffStatus(2, false)]]));
     expect(onSessionNeedsReply).toHaveBeenCalledTimes(1);
     expect(addSessionAttention).not.toHaveBeenCalledWith('s-handoff', 'awaiting');
@@ -801,8 +753,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     }]]));
     vi.mocked(clearSessionAttention).mockClear();
 
-    // Resolving ask/plan can start its continuation in the same projection
-    // that removes the card. The awaiting badge must not survive that run.
     await emitSnapshot(new Map([['s-confirm', status(true)]]));
 
     expect(clearSessionAttention).toHaveBeenCalledExactlyOnceWith('s-confirm');
@@ -819,9 +769,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
   });
 
   it('clears an orphaned error badge when a new turn starts and the terminal error is gone', async () => {
-    // 回归(#592 review):失焦时报错挂了 error 角标、用户从未处置 → scheduler 起新
-    // turn 把 store 的终止错误顶掉。running 上升沿必须把 orphan 角标 explicit 清掉,
-    // 否则活跃会话的 done 分支不覆写,红点永久残留。
     renderHook(() => useSessionRunningStatus(undefined));
 
     vi.mocked(getSessionAttentionKind).mockReturnValue('error');
@@ -835,9 +782,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     vi.mocked(getSessionAttentionKind).mockReturnValue(undefined);
   });
 
-  // #9317 review / unit: the sidebar hook is the production owner of the alert
-  // id. The same turn failing twice is one toast; the next turn failing is
-  // another, and only a different id lets main tell them apart.
   it('names each failed turn once and the next failed turn differently', async () => {
     const onSessionError = vi.fn();
     renderHook(() => useSessionRunningStatus(undefined, { onSessionError }));
@@ -854,13 +798,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     expect(onSessionError).toHaveBeenLastCalledWith('s-turn', 'turn:2000:error');
   });
 
-  // 测试价值:生产入口 useSessionRunningStatus 的 onSessionError。第二个参数就是
-  // 发送方写进 IPC 载荷的 alertEventId；空着表示这次不带标识，主进程不会按上一次去重。
-  // Bug #9575:配额错误弹过之后，恢复尝试没有新的 running 帧，lastStartedAt 不推进，
-  // 失败仍用 turn:1000:error，第二次回调到了但桌面通知被吞。
-  // 现有「下一轮失败用新时间」盖不住「同一时间、中间只靠恢复标记再跑起来」。
-  // 最小失败输入:先错误停在 turnStartedAt 1000，再以 hasSessionRecoveryPending 跑起来，
-  // 仍用 1000 以错误停下。tier: unit。
   it('配额错误弹过之后，恢复尝试失败不再沿用原来的轮次标识', async () => {
     const onSessionError = vi.fn();
     renderHook(() => useSessionRunningStatus(undefined, { onSessionError }));
@@ -896,30 +833,20 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     storeMock.terminalErrorSessions.delete('s-real');
   });
 
-  // 回归:静默 run 仍在飞行(还没 completed)时,session 的 running→done 会翻转多次
-  // —— 主 turn done 只是中间态,runner 还在等在途后台 subagent;subagent 完成后 SDK
-  // 自动续 turn,silent-stop 守卫也会在 1.5s 后自动续跑。标记以前被第一次中间 done
-  // 消费掉,最终那次真 done 就走了普通完成路径,把 macOS toast / 飞书 / 手机推送全发
-  // 一遍。上面那些静默用例都先调了 scheduleClearSilencedRun(即 completed 已到),
-  // 正好绕开了这个缝隙,所以长期没被抓到。
   it('never fires the done callback across a multi-turn silenced run', async () => {
     vi.useFakeTimers();
     const onSessionDone = vi.fn();
-    // 只有 silenced,没有 scheduleClearSilencedRun —— run 仍在飞行。
     markNextSessionDoneSilenced('run-multi', 'session-multi');
 
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone }));
 
-    // 主 turn 跑完(中间态)。
     await emitSnapshot(new Map([['session-multi', status(true)]]));
     await emitSnapshot(new Map([['session-multi', status(false)]]));
-    // 推过 debounce:标记若被第一次 done 消费掉,这里还不会响 —— 真正漏出的是下一次。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
     });
     expect(onSessionDone).not.toHaveBeenCalled();
 
-    // 后台 subagent 完成 → 自动续 turn，产出最终 summary 后再次 done。
     await emitSnapshot(new Map([['session-multi', status(true)]]));
     await emitSnapshot(new Map([['session-multi', status(false)]]));
     await act(async () => {
@@ -931,8 +858,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
   });
 
   it('keeps scheduler notification ownership across a multi-turn run', async () => {
-    // 同根因的第二个症状:标记被中间 done 消费后,最终 done 时 renderer 又发一条,
-    // 与 scheduler notifier 自己那条叠成两次通知。
     vi.useFakeTimers();
     const onSessionDone = vi.fn();
     markNextSessionTerminalNotificationOwnedByScheduler('run-owned-multi', 'session-owned-multi');
@@ -955,26 +880,18 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     vi.useRealTimers();
   });
 
-  // 回归(codex review P1):agent 在自己 turn 内调 schedule_silence_current_run 时,
-  // 标记建立时该 turn 已经 running、renderer 早过了 rising edge —— 任何依赖「事件序」
-  // 建立/撤销兜底的方案都会在这条路径上失守。标记的存续不能与时间挂钩。
   it('keeps suppressing when the marker is created mid-turn and that turn runs long', async () => {
     vi.useFakeTimers();
     const onSessionDone = vi.fn();
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone }));
 
-    // turn 先跑起来，之后 agent 才在 turn 内部请求静默。
     await emitSnapshot(new Map([['session-mid', status(true)]]));
     markNextSessionDoneSilenced('run-mid', 'session-mid');
-    // agent 请求静默后继续跑一个很长的工具调用：running 状态毫无变化，也没有任何
-    // scheduler 事件。跑多久都不该影响标记 —— run 的存活只由 scheduler 的权威状态
-    // 决定，不由挂钟决定。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30 * 60_000);
     });
     expect(isSessionDoneSilenced('session-mid')).toBe(true);
 
-    // turn 真正结束。
     await emitSnapshot(new Map([['session-mid', status(false)]]));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
@@ -989,7 +906,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     const onSessionDone = vi.fn();
     renderHook(() => useSessionRunningStatus(undefined, { onSessionDone }));
 
-    // The Lead only dispatched work; Agent Island defers its completion.
     storeMock.heldByAgentIsland.add('lead');
     await emitSnapshot(new Map([['lead', status(true)]]));
     await emitSnapshot(new Map([['lead', status(false)]]));
@@ -997,7 +913,6 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     expect(onSessionDone).not.toHaveBeenCalled();
     expect(addSessionAttention).not.toHaveBeenCalledWith('lead', 'done');
 
-    // The Worker report wakes the Lead; that turn's done is the team's completion.
     storeMock.heldByAgentIsland.delete('lead');
     await emitSnapshot(new Map([['lead', status(true)]]));
     await emitSnapshot(new Map([['lead', status(false)]]));
@@ -1048,13 +963,11 @@ describe('useSessionRunningStatus stale error dot', () => {
     await emitSnapshot(new Map([['s', status(false, true)]]));
     expect(kind).toBe('error');
 
-    // 自动续跑(换电脑后继续、额度恢复后继续)启动那一刻还读到旧错误：当时没收掉。
     await emitSnapshot(new Map([['s', status(true)]]));
     expect(kind).toBe('error');
     storeMock.terminalErrorSessions.clear();
     await emitSnapshot(new Map([['s', status(false)]]));
     expect(clearSessionAttention).toHaveBeenCalledWith('s', { intent: 'explicit' });
-    // 派生账本重算：仍有未处置的错误尾行会重新点亮。
     expect(refreshPendingAlerts).toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(kind).toBe('done');
@@ -1071,11 +984,9 @@ describe('useSessionRunningStatus stale error dot', () => {
     await emitSnapshot(new Map([['s', status(true)]]));
     storeMock.terminalErrorSessions.add('s');
     await emitSnapshot(new Map([['s', status(false, true)]]));
-    // 用户关掉横幅：红点被处置。
     kind = undefined;
     storeMock.terminalErrorSessions.clear();
     await emitSnapshot(new Map([['s', status(true)]]));
-    // 这一轮里别的来源(如 Make 卡片失败)点了红点，但这一轮本身正常结束。
     kind = 'error';
     vi.mocked(clearSessionAttention).mockClear();
     await emitSnapshot(new Map([['s', status(false)]]));

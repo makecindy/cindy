@@ -1,10 +1,3 @@
-/**
- * hiddenAnimationGate.test.ts
- * ---------------------------------------------------------------------------
- * 隐藏期装饰动画闸门的行为测试:通过注入面用假 visibilityState 驱动,并对
- * globals.css 的冻结规则做一次静态回归 —— 一次性动画不得被纳入冻结清单。
- */
-
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -72,7 +65,6 @@ function createHarness(
       visibility = next;
       for (const cb of [...listeners]) cb();
     },
-    /** 模拟 main 侧 BrowserWindow hide/minimize 广播。 */
     emitWindowHidden(hidden: boolean) {
       for (const cb of [...windowHiddenListeners]) cb(hidden);
     },
@@ -110,8 +102,6 @@ describe('installHiddenAnimationGate', () => {
     expect(h.windowHiddenListenerCount()).toBe(0);
   });
 
-  // 这是本模块存在的主要理由:backgroundThrottling 关闭时(有 running turn),
-  // visibilityState 会一直停在 'visible',只能靠 main 广播兜底。
   it('visibilityState 始终 visible 时，main 广播的窗口隐藏仍能触发冻结', () => {
     const h = createHarness('visible');
     installHiddenAnimationGate(h.target);
@@ -132,7 +122,6 @@ describe('installHiddenAnimationGate', () => {
     h.setVisibility('hidden');
     expect(h.isFrozen()).toBe(true);
 
-    // 只有 main 说恢复，但 visibilityState 仍是 hidden（如 macOS 遮挡）→ 保持冻结
     h.emitWindowHidden(false);
     expect(h.isFrozen()).toBe(true);
 
@@ -157,8 +146,6 @@ describe('installHiddenAnimationGate', () => {
     expect(h.isFrozen()).toBe(true);
   });
 
-  // Regression: duplicate visibility/window-hidden notifications with unchanged
-  // hidden state must not redundantly scan iframes via getAnimations().
   it('隐藏状态未变化时跳过重复的 iframe getAnimations 扫描', () => {
     let getAnimCalls = 0;
     const h = createHarness('visible');
@@ -169,12 +156,10 @@ describe('installHiddenAnimationGate', () => {
     installHiddenAnimationGate(h.target);
     expect(getAnimCalls).toBe(1);
 
-    // Redundant visible signals must be no-ops.
     h.emitWindowHidden(false);
     h.setVisibility('visible');
     expect(getAnimCalls).toBe(1);
 
-    // Transition to hidden scans once; redundant hidden signal does not rescan.
     h.emitWindowHidden(true);
     expect(getAnimCalls).toBe(2);
     h.setVisibility('hidden');
@@ -221,7 +206,6 @@ describe('同源子文档（Ghost 卡片 iframe）动画同步', () => {
 
     syncFrameAnimations(docWith([loop, selfPaused]), true, paused);
     expect(loop.paused).toBe(true);
-    // 本来就是 paused 的不会被接管
     expect(paused.has(selfPaused as unknown as GateAnimation)).toBe(false);
 
     syncFrameAnimations(docWith([loop, selfPaused]), false, paused);
@@ -262,9 +246,7 @@ describe('同源子文档（Ghost 卡片 iframe）动画同步', () => {
       fileURLToPath(new URL('../components/chat/GhostToolCard.tsx', import.meta.url)),
       'utf8',
     );
-    // 通配 CSS 会把有限动画一并冻住，必须已经移除。
     expect(src).not.toContain('animation-play-state:paused!important');
-    // 必须走闸门入口而不是自己 pause —— 自行 pause 不登记会让卡片动画永久停住。
     expect(src).toContain('alignFrameWithGate(doc);');
   });
 });
@@ -303,7 +285,6 @@ describe('alignFrameWithGate（隐藏期间新挂载的卡片）', () => {
 
     expect(loop.playState).toBe('paused');
     expect(oneShot.playState).toBe('running');
-    // 关键：必须登记，否则统一恢复路径不会 play 它，卡片动画永久停住。
     expect(win.__xdtHiddenAnimationGatePausedAnims?.has(loop as unknown as GateAnimation)).toBe(true);
   });
 
@@ -328,12 +309,6 @@ const css = readFileSync(CSS_PATH, 'utf8');
 const frozenBlock =
   /\[data-app-hidden='true'\][\s\S]*?animation-play-state:\s*paused\s*!important;/.exec(css)?.[0] ?? '';
 
-/**
- * 取选择器里「真正挂动画的那个元素」——最后一段后代选择器。
- * 冻结清单按这一段收敛：祖先条件不同、落点相同的规则（如 8 条
- * `.agent-island-mascot-stage[data-motion=...] .agent-island-mascot-character`）只需一条。
- * 按顶层空格切分，属性值内部的空格不算分隔符。
- */
 function animatedElementToken(selector: string): string {
   const parts: string[] = [];
   let depth = 0;
@@ -350,15 +325,9 @@ function animatedElementToken(selector: string): string {
   }
   if (cur) parts.push(cur);
   const last = parts[parts.length - 1] ?? selector;
-  // 去掉紧跟在落点元素后的状态限定（如 :hover），保留伪元素（::before 是独立的动画宿主）
   return last.replace(/(?<!:):(?!:)[a-z-]+(\(.*\))?/g, '');
 }
 
-/**
- * 扫描 globals.css 里所有 `animation: ... infinite` 规则，回溯其选择器。
- * 先把注释替换成等长空白（保留换行以维持行号），否则注释里提到的
- * `animation: ... infinite` 字样会被误判成真规则。
- */
 function collectInfiniteRules(): { line: number; selector: string }[] {
   const lines = css
     .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
@@ -388,7 +357,6 @@ describe('globals.css 冻结规则', () => {
 
   it('每个 infinite 动画的宿主元素都在冻结清单里', () => {
     const rules = collectInfiniteRules();
-    // 兜底：确认扫描逻辑确实抓到了规则，避免正则失效导致本用例空跑。
     expect(rules.length).toBeGreaterThan(10);
 
     const missing = rules
@@ -419,16 +387,11 @@ describe('globals.css 冻结规则', () => {
     expect(frozenBlock).toContain("[data-app-hidden='true'] .animate-spin");
     expect(frozenBlock).toContain("[data-app-hidden='true'] .animate-pulse");
     expect(frozenBlock).toContain("[data-app-hidden='true'] .motion-safe\\:animate-pulse");
-    // 禁止 [data-app-hidden='true'] 搭配 [class*=...] 或通配符 *，否则 Blink 在窗口切回可见时
-    // 把 <html> 整棵子树标为 whole_subtree_invalid（实测重算 2k-4k 个节点，造成 150ms+ 卡顿）。
     const frozenSelectors = frozenBlock.replace(/\/\*[\s\S]*?\*\//g, '');
     expect(frozenSelectors).not.toMatch(/\[data-app-hidden='true'\][^{]*\[class\*=/);
     expect(frozenSelectors).not.toMatch(/\[data-app-hidden='true'\][^,\n]*\*/);
   });
 
-  // 宿主文档上的任意值无限循环动画（例如 Tailwind 任意值循环工具类）以及 drawio 容器
-  // 由 installHiddenAnimationGate 的 syncHostLoopingAnimations / syncMxgraphContainers
-  // 在隐藏时暂停并在恢复可见时精准恢复，避免在 CSS 根属性上引入全文档失效选择器。
   it('隐藏时同步暂停宿主无限循环动画与 [data-mxgraph] 容器，恢复可见后复原', () => {
     const mxAttrs = new Map<string, string>();
     const mxNode = {
@@ -466,8 +429,6 @@ describe('globals.css 冻结规则', () => {
     dispose();
   });
 
-  // 窗口已隐藏时异步挂载的新 [data-mxgraph] 容器（如 DrawioPreview 等脚本加载完后创建）：
-  // alignMxgraphWithGate 必须立即标上 data-mxgraph-hidden，并在窗口切回可见时被闸门一并恢复。
   it('隐藏期间新增的 [data-mxgraph] 容器通过 alignMxgraphWithGate 立即冻结并在恢复可见后清除', () => {
     const mxNodes: Array<{
       setAttribute: (k: string, v: string) => void;
@@ -490,7 +451,6 @@ describe('globals.css 冻结规则', () => {
     h.setVisibility('visible');
     expect(lateAttrs.has(MXGRAPH_HIDDEN_ATTR)).toBe(false);
 
-    // 可见态新创建的容器不标冻结属性。
     const visibleAttrs = new Map<string, string>();
     const visibleNode = {
       setAttribute: (k: string, v: string) => visibleAttrs.set(k, v),
@@ -501,9 +461,6 @@ describe('globals.css 冻结规则', () => {
     dispose();
   });
 
-  // drawio viewer 把循环动画以 inline style 写到 SVG 上，类名不含任何可匹配的串，
-  // 且是压缩过的第三方脚本 —— 改用独立的 data-mxgraph-hidden 挂在 [data-mxgraph] 自身，
-  // 既保留容器子树冻结能力，又不污染 <html> 的 data-app-hidden 失效集。
   it('drawio viewer 子树使用独立冻结属性 data-mxgraph-hidden', () => {
     expect(MXGRAPH_HIDDEN_ATTR).toBe('data-mxgraph-hidden');
     expect(frozenBlock).toContain(`[${MXGRAPH_HIDDEN_ATTR}='true']`);

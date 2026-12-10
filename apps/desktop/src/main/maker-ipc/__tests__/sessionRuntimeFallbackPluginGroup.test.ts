@@ -1,11 +1,3 @@
-/**
- * 生产入口与可观察结果：createSessionRuntimeFallback 对绑定模型组的任务执行自动接替（内置↔插件引擎、
- * 插件引擎→另一插件引擎、同插件引擎换模型），提交后推进模型组绑定。
- * 规则依据：2026-11-27 全系统放开插件引擎；模型组恢复路径必须对 acp 会话与 acp 候选同等生效。
- * 覆盖缺口：此前 sessionRuntimeFallback 仅对 source='bot' 读取 acp 行，且排除 agentKind==='acp'
- * 参与模型组恢复与绑定更新。
- * 最小失败输入与 tier：unit（内存 SQLite sessions 表 + createSessionRuntimeFallback）。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -70,9 +62,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     sqlite.close();
   });
 
-  // Test value (unit): createSessionRuntimeFallback must attempt the banner's verified source even when a prior
-  // automatic attempt put it in visitedRoutes; failure must not advance to another configured source (§6.1).
-  // Existing tests had an empty visited set. This one fails before the fix with the minimal nonempty set.
   it('applies the verified manual banner source despite visitedRoutes and never advances on failure', async () => {
     sqlite.prepare(
       `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
@@ -148,8 +137,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     }));
   });
 
-  // §4.1, unit: B commits its route then refuses bootstrap for quota. The previous startup
-  // coverage refused a send before the switch committed. Resume only after C accepts the switch.
   it.each([true, false])('reaches the third companion source after the second hits its limit (bound=%s)', async bound => {
     const id = `companion-quota-${bound}`;
     sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'bot');
@@ -196,6 +183,89 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     if (bound) expect(readGroup).toHaveBeenLastCalledWith(id, second, expect.any(Array),
       expect.objectContaining({ providerGroupExhausted: true }), 1);
     expect(control().effectiveOverride).toMatchObject({ model: 'gpt', providerId: 'openai' });
+  });
+
+  it('keeps the original offline device excluded after a different device refuses bootstrap for quota', async () => {
+    const sessionId = 'offline-device-then-quota';
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sessionId);
+    const offline: ModelGroupCandidate = { agentKind: 'codex', providerId: 'offline-primary', model: 'gpt', agentDeviceId: 'offline' };
+    const offlineBackup = { ...offline, providerId: 'offline-backup' };
+    const quota = { ...offline, providerId: 'quota-provider', agentDeviceId: 'online' };
+    const onlineBackup = { ...quota, providerId: 'online-backup' };
+    const candidates = [offline, offlineBackup, quota, onlineBackup];
+    const selection = { type: 'route', id: 'r1' } as const;
+    let pickedKey = modelGroupCandidateKey(offline);
+    const control = () => getSessionRuntimeControlSnapshot(sessionId);
+    const recorded: string[] = [];
+    const offerDeps = {
+      readBinding: () => ({ selection, pickedKey, at: 1 }),
+      readSession: async () => ({ ...offline, source: 'desktop' as const, remoteHostId: null, orcaRole: null }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [{ id: 'r1', name: 'route', strategy: 'order' as const, candidates }] }),
+      candidateFacts: async () => candidates.map(({ providerId }) => ({
+        available: true, modelName: 'GPT', sourceName: providerId, windows: null,
+      })),
+      now: () => 1,
+    };
+    const switchAgent = vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+      switched: true,
+      agentKind: 'codex',
+      model: 'gpt',
+      engineReady: target.providerId === onlineBackup.providerId,
+      ...(target.providerId === quota.providerId ? { bootstrapError: '[SUBSCRIPTION_ACCOUNT_LIMITED] exhausted' } : {}),
+    }));
+    const applyRuntimeSelection = vi.fn(async () => ({ deferred: false, superseded: false }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({
+        effective: { ...offline, agentKind: 'codex', agentDeviceId: 'offline', effort: null, fastMode: false }, control: control(),
+      }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async (_id, current, visited, recovery) => {
+        const picked = await computeModelGroupSwitchOffer(offerDeps, sessionId, {
+          ...recovery,
+          current: { ...current, agentKind: 'codex', providerId: current.providerId! },
+          visited: new Set(visited),
+          recordUnavailable: (candidate) => {
+            recorded.push(candidate.providerId);
+            recordFailedSessionRuntimeFallbackCandidate(sessionId, control().generation, {
+              ...candidate, agentKind: dbToMakerEngineKind(candidate.agentKind), agentDeviceId: candidate.agentDeviceId ?? null,
+            });
+          },
+        });
+        if (!picked) return { candidate: null };
+        return {
+          candidate: {
+            ...picked, agentKind: 'codex', agentDeviceId: picked.agentDeviceId ?? null, effort: null, fastMode: false,
+          },
+          bindCommittedRoute: () => { pickedKey = modelGroupCandidateKey(picked); },
+        };
+      },
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: applyRuntimeSelection,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: switchAgent,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = await fallback(sessionId, 1, 1, true, () => true, {
+      accountUnavailable: true, hasImages: false, locationUnavailable: true,
+    });
+    expect(result.outcome).toBe('switched');
+    expect(switchAgent.mock.calls.map(([, target]) => target.providerId)).toEqual([quota.providerId]);
+    expect(applyRuntimeSelection).toHaveBeenCalledExactlyOnceWith(
+      sessionId, onlineBackup.model, onlineBackup.providerId, expect.anything(), expect.anything(),
+    );
+    expect(recorded).toContain(offlineBackup.providerId);
+    expect(recorded).not.toContain(onlineBackup.providerId);
   });
 
   it('switches a built-in model-group session onto a plugin engine candidate and updates group binding', async () => {
@@ -280,7 +350,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     const performSessionAgentSwitch = vi.fn(async () => ({ switched: true, engineReady: true }));
     const crossFallback = createSessionRuntimeFallback({
       maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
-      // Real readSessionRuntimeProfiles returns null for acp sessions.
       readSessionRuntimeProfiles: async () => null,
       canApplyAutomaticRuntimeSelection: () => true,
       readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
@@ -390,10 +459,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     ]);
   });
 
-  // PR #13634 review, unit: Smart Routing account sources. Two accounts of one provider share engine,
-  // provider and model, so only the account differs. The first one fails to start and the chain moves
-  // to the second. The committed route and the account bound at commit must both be the second's;
-  // the old code kept the first candidate's callbacks and ran an account-only change as a no-op.
   it('moves between local accounts of one provider through a real switch and commits the account that took over', async () => {
     sqlite.prepare(
       `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
@@ -411,7 +476,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     let boundAccount = 'first';
     const bootstrap = vi.fn(() => [routedAccount, boundAccount]);
     const performSessionAgentSwitch = vi.fn<typeof switchImplementation>(async (_deps, params) => {
-      // This port starts the new engine inside the switch, not after returning.
       await params.localSubscriptionAccount?.commit();
       bootstrap();
       return { switched: true, engineReady: true } as Awaited<ReturnType<typeof switchImplementation>>;
@@ -426,7 +490,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       canApplyAutomaticRuntimeSelection: () => true,
       readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
       readModelGroupFallbackCandidate: async (sessionId, _current, visited, recovery) => {
-        // Use the production picker against the actual session runtime's visited set.
         const offer = await computeModelGroupSwitchOffer({
           readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(candidates[0]!), at: 1 }),
           readSession: async () => source,
@@ -484,13 +547,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     expect(control.effectiveOverride).not.toHaveProperty('accountId');
   });
 
-  // Test value (unit): 2026-11-29 user report, reproduced on a test build — a companion's Kimi route had three
-  // sources; after the second one failed, the next message's takeover went straight back to the first (dead a
-  // few minutes earlier) and waited out its reconnects again before reaching the third. A new message clears
-  // visitedRoutes (§4.2, 2026-11-26), so the recent failure must survive separately. Entry: the production
-  // fallback with the real group offer. Minimal failing input: A failed, a new turn, B fails → C, not A.
-  // PR #13955 review: when a new turn has an image, the same minimum setup must use A if only A accepts
-  // images. If C also accepts images, the cooldown still sends the turn to C.
   it.each([
     { name: 'skips a source that failed this task recently', cOff: false, visionSources: [], expected: 'src-c' },
     { name: 'returns to it when nothing else can serve', cOff: true, visionSources: [], expected: 'src-a' },
@@ -580,9 +636,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Test value (unit): zero-output channel overload fallback switches cross-engine (e.g. codex -> acp)
-  // and must forward retryClientId to performSessionAgentSwitch so replay handoff excludes the persisted
-  // user prompt that the channel replays verbatim on the new engine.
   it('forwards retryClientId from groupRecovery to cross-engine performSessionAgentSwitch', async () => {
     const id = 's-retry-client-id';
     sqlite.prepare(
@@ -663,9 +716,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     );
   });
 
-  // Basis: model-groups.md §6.2 & cindy-bots-runtime.md (when a Companion's Smart Routing group has no candidate or exhausts, fall back to the companion static backup chain with by:'fallback' and without persistRoute:true).
-  // Coverage gap: advanceConfiguredRoute previously returned false as soon as group returned null, skipping readBotFallbackCandidate.
-  // Minimal failing input: companion with group returning null initially or after failing candidate B, while readBotFallbackCandidate offers backup C. Tier: unit.
   it.each(['empty-group-initially', 'exhausted-after-group-candidate-fails'] as const)(
     'falls back to companion static backup chain when Smart Routing is %s',
     async (mode) => {
@@ -734,9 +784,6 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     },
   );
 
-  // Basis: cindy-bots-runtime.md & im-turn-flow.md (cross-engine companion static fallback must still receive retryClientId so handoff excludes the replayed user message).
-  // Coverage gap: previously retryClientId was only read from groupRecovery?.retryClientId, which is undefined for pure companion fallback.
-  // Minimal failing input: groupRecovery=undefined with standalone retryClientId='bot-replay-1' switching pi->codex. Tier: unit.
   it('forwards standalone retryClientId during cross-engine companion static fallback when groupRecovery is undefined', async () => {
     const id = 'bot-static-cross-engine-retry-id';
     const current: FallbackRouteProfile = {

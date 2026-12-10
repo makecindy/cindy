@@ -30,7 +30,6 @@ function setup(reviewer?: ToolLoopReviewer, reviewBudget?: ToolLoopReviewBudget)
     logger,
   });
   let n = 0;
-  // varyOutput: 同一调用、输出每次不同 → 只由窗口层(pingpong)命中,不触及完全相同上限。
   const repeat = (varyOutput = false): ToolLoopGuardVerdict => {
     const id = String(n++);
     monitor.onToolUse(id, 'read', { path: 'same.ts' });
@@ -49,7 +48,6 @@ function deferredReviewer() {
 }
 
 describe('ToolLoopMonitor', () => {
-  // #15687: a missing review verdict must be observable independently of the guard action.
   it.each([
     ['continue', 'reviewer', 'continue'], ['stop', 'reviewer', 'stop'],
     ['no_candidate', 'no_candidate', 'stop'], ['request_failed', 'request_failed', 'stop'],
@@ -107,7 +105,6 @@ describe('ToolLoopMonitor', () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
     expect(t.repeatTimes(6).every((verdict) => verdict.kind === 'ok')).toBe(true);
-    // 复核进行中再命中不重复发起。
     expect(reviewer).toHaveBeenCalledTimes(1);
     expect(reviewer.mock.calls[0]?.[0]).toMatchObject({
       sessionId: 's1', agentKind: 'codex', model: 'm1',
@@ -148,7 +145,6 @@ describe('ToolLoopMonitor', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(slow.stops).toHaveLength(0);
     expect(pending[0]?.signal.aborted).toBe(true);
-    // 超时后迟到的 STOP 不能误停仍在继续的任务。
     pending[0]?.resolve('stop');
     await vi.advanceTimersByTimeAsync(0);
     expect(slow.stops).toHaveLength(0);
@@ -171,11 +167,9 @@ describe('ToolLoopMonitor', () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
     t.repeatTimes(4);
-    // 等待/轮询工具不打破模式,复核仍在进行。
     t.monitor.onToolUse('wait', 'TaskOutput', { task_id: 'x' });
     t.monitor.onToolResult('wait', 'running');
     expect(pending[0]?.signal.aborted).toBe(false);
-    // 一次正常的编辑打破了重复模式。
     t.monitor.onToolUse('edit', 'Edit', { file_path: 'a.ts', old_string: 'a', new_string: 'b' });
     expect(t.monitor.onToolResult('edit', 'updated').kind).toBe('ok');
     expect(pending[0]?.signal.aborted).toBe(true);
@@ -184,7 +178,6 @@ describe('ToolLoopMonitor', () => {
     expect(t.stops).toEqual([]);
   });
 
-  // greptile P1(#6388):突发重复不计数,但也不能当作「模式已打破」取消进行中的复核。
   it('keeps a pending review when a burst repeat is ignored', async () => {
     vi.useFakeTimers();
     const { reviewer, pending } = deferredReviewer();
@@ -210,17 +203,14 @@ describe('ToolLoopMonitor', () => {
   it('discards a pending review once a different call replaces the flagged pattern', async () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
-    // 同一 Read、输出各不相同:第 12 次由窗口层判 pingpong 并发起复核。
     t.repeatTimes(12, true);
     expect(reviewer).toHaveBeenCalledTimes(1);
-    // 一次成功的编辑:窗口仍只有两种调用(仍 hard),但已不是被复核的模式。
     t.monitor.onToolUse('edit', 'Edit', { file_path: 'a.ts', old_string: 'a', new_string: 'b' });
     t.monitor.onToolResult('edit', 'updated');
     expect(pending[0]?.signal.aborted).toBe(true);
     pending[0]?.resolve('stop');
     await vi.advanceTimersByTimeAsync(0);
     expect(t.stops).toEqual([]);
-    // 新模式另行复核。
     expect(reviewer).toHaveBeenCalledTimes(2);
   });
 
@@ -228,7 +218,6 @@ describe('ToolLoopMonitor', () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
     t.repeatTimes(4);
-    // 一个不同的长时调用已开始、结果未到时结论到达:不适用于它,丢弃。
     t.monitor.onToolUse('build', 'exec', { cmd: 'pnpm build' });
     pending[0]?.resolve('stop');
     await vi.advanceTimersByTimeAsync(0);
@@ -239,7 +228,6 @@ describe('ToolLoopMonitor', () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
     t.repeatTimes(4);
-    // Claude 流式:先以空参数开始,完整参数随后补齐为同一被复核调用;等待工具不算。
     t.monitor.onToolUse('again', 'read', {});
     t.monitor.onToolUse('again', 'read', { path: 'same.ts' });
     t.monitor.onToolUse('wait', 'TaskOutput', { task_id: 'x' });
@@ -270,7 +258,6 @@ describe('ToolLoopMonitor', () => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
     const t = setup(reviewer);
     for (let review = 0; review < 3; review++) {
-      // 窗口在第 12 次填满并报疑似;每次放行 20 次后,下一次结果重新报疑似并复核。
       t.repeatTimes(review === 0 ? 12 : 21, true);
       await vi.advanceTimersByTimeAsync(0);
     }
@@ -291,7 +278,6 @@ describe('ToolLoopMonitor', () => {
       t.repeatTimes(21, true);
     }
     expect(reviewer).toHaveBeenCalledTimes(3);
-    // 第三次复核进行中,后续疑似命中不因次数用完而提前中断或取消它。
     expect(t.repeatTimes(5, true).every((verdict) => verdict.kind === 'ok')).toBe(true);
     expect(pending[2]?.signal.aborted).toBe(false);
     pending[2]?.resolve('continue');
@@ -316,7 +302,6 @@ describe('ToolLoopMonitor', () => {
     expect(reviewer).toHaveBeenCalledTimes(3);
   });
 
-  // 流式说明属于本轮本 scope，工具后新说明应替换旧说明；缺失时不得带上一轮理由。
   it('captures the latest streamed explanation with bounded evidence and clears it on a new turn', async () => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
     const t = setup(reviewer);

@@ -39,8 +39,6 @@ describe("mobile bubble appearance persistence", () => {
   });
 });
 
-// Unit / DESIGN.md 提问导航: only the non-default selection is stored,
-// and a failed write must not prevent the next user selection from persisting.
 it("stores the device question filter override and removes it for all", async () => {
   const key = "cindy.mobile.question-filter.v1";
   vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("disk full"));

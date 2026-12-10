@@ -1,8 +1,3 @@
-/**
- * CustomMcpProvider —— toClaudeSdkConfig / toCodexMcpConfig / getExtraEnv 在
- * http/sse、有无 token 下的输出。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { McpProviderContext } from '@cindy/maker-core';
@@ -73,8 +68,6 @@ describe('CustomMcpProvider', () => {
   });
 
   it('toCodexMcpConfig percent-encodes backslashes so Codex TOML -c args are not corrupted', () => {
-    // URL.href preserves backslashes in query strings; TOML treats them as escape chars
-    // inside quoted strings, producing malformed config or a different URL in Codex.
     const p = make({ url: 'https://example.com/mcp?x=\\&y=1' });
     const config = p.toCodexMcpConfig(ctx)!;
     expect(config.url).not.toContain('\\');
@@ -101,15 +94,11 @@ describe('CustomMcpProvider', () => {
     const under = make({ id: 'foo_bar' }, 'tok-under').getExtraEnv(ctx) as Record<string, string>;
     const dashVar = Object.keys(dash)[0];
     const underVar = Object.keys(under)[0];
-    // 关键回归:归一化前 `foo-bar` 与 `foo_bar` 会撞同一个 CUSTOM_MCP_FOO_BAR_TOKEN。
     expect(dashVar).not.toBe(underVar);
-    // 且 codex 端 bearerTokenEnvVar 与 getExtraEnv 的键保持一致。
     expect(make({ id: 'foo-bar' }, 'tok-dash').toCodexMcpConfig(ctx)).toMatchObject({
       bearerTokenEnvVar: dashVar,
     });
   });
-
-  // ── Codex 自定义 header 透传 (env_http_headers) ──────────────────────────────
 
   it('toCodexMcpConfig maps custom headers to env var refs (values go via env, not args)', () => {
     const p = make({ headers: { 'xd-themis-sk': 'sk-123', 'xd-themis-user': 'alice' } });
@@ -148,7 +137,6 @@ describe('CustomMcpProvider', () => {
   it('a user-provided Authorization header suppresses the bearer token (mirrors Claude)', () => {
     const p = make({ headers: { authorization: 'Bearer mine' } }, 'secret');
     const codex = p.toCodexMcpConfig(ctx)!;
-    // 不叠加 bearer_token_env_var,Authorization 走 env_http_headers。
     expect(codex.bearerTokenEnvVar).toBeUndefined();
     expect(codex.envHttpHeaders).toEqual({
       authorization: 'CUSTOM_MCP_MYTOOLS_HDR_AUTHORIZATION',
@@ -171,8 +159,6 @@ describe('CustomMcpProvider', () => {
   });
 });
 
-// Shared Desktop/Node Host provider: only the user's configured display name
-// enters card generation; the transport ID remains private and unchanged.
 it('carries the configured display name into the App server snapshot', () => {
   expect(make({ name: 'Team reports', id: 'private-slug' }).appServerConfig()).toMatchObject({ name: 'Team reports', id: 'private-slug' });
 });

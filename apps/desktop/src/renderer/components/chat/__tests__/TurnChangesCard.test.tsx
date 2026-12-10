@@ -164,8 +164,6 @@ describe('TurnChangesCard file actions', () => {
   });
 
   it('routes review to the sidebar host bucket when embedded in the collab panel', () => {
-    // 协同面板里 worker 流内嵌于 lead 的 RSB tab:review tab 必须开到 lead 的
-    // 可见桶(hostSessionId),否则落进 worker 自己的桶,点了没有任何反应。
     render(
       <SidebarHostSessionProvider sessionId="lead-1">
         <TurnChangesCard sessionId="session-1" changeSet={CHANGE_SET} />
@@ -237,8 +235,6 @@ describe('TurnChangesCard file actions', () => {
   });
 
   it('renders a zero-file evidence card as a pure warning without +0 -0 or dead-end actions', () => {
-    // 零文件但带变更证据(如 sensitive-file / diff-too-large)的卡:内容没录下,
-    // +0 -0 会被误读成「没有变化」,「审查」必然打开空面板。只保留警示文案。
     render(
       <TurnChangesCard
         sessionId="session-1"

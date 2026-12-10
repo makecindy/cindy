@@ -1,19 +1,6 @@
 import type { ProviderShareUsageDetails } from '../../../shared/providerShareInsights';
 import { Badge } from '@/components/ui/badge';
 import { ErrorNotice } from '@/components/ui/error-notice';
-/**
- * 「远程与分享」页的「用量」块(供应商组 §7、§10)：与设置 → 用量同一套版式(2026-10-17 用户确认原型)——
- * 右上筛选(使用方、组内电脑、时间范围与日期)，下面依次是概览、活跃热力图、明细(按人 / 按电脑 / 按模型切换)、
- * 近 30 天每日 token。默认是所有人、所有组内电脑的合计；选某个人或某台电脑后整块跟着变。
- *
- * 数据是管理对象所在电脑的按天明细(usage-history)：你自己 = 本机与你其他电脑的合计，分享的人按人，经另一台
- * 电脑转来的看不到具体的人、按那台电脑一行。没有组的供应商当成只有本机一台的组(2026-10-12)，只是不出现组内
- * 电脑的筛选与「按电脑」(只有一台)。那台电脑是旧版本、不认识按天明细时只有所有时间的合计：时间固定为所有时间，
- * 不显示两张图。
- *
- * 分享的人那一行同时管分享本身(2026-10-16 用户要求：原来下方单列的「已分享的人」并进来，同一个人只占一行)：
- * 名字旁是分享状态，第二行带上加入时间与最近使用，行尾 `···` 关闭／恢复或删除，下方列出经他的组转给别人用的人。
- */
 import '@/components/settings/usage/usageCharts.css';
 
 import { History, Monitor, RefreshCw } from 'lucide-react';
@@ -75,14 +62,11 @@ import {
 import type { ShareTimeFormat } from './useShareTimeFormat';
 import { SETTINGS_SECTION_TITLE_CLASS } from '@/components/ui/settings-rows';
 
-/** 读取状态：legacy = 那台电脑是旧版本，只有所有时间的合计。 */
 export type ProviderUsageStatus = 'loading' | 'ready' | 'failed' | 'legacy';
 
 type StackBy = 'party' | 'computer' | 'model';
 
-/** 热力图与「设置 → 用量」共用；这里只按 token 着色，金额占位不显示。 */
 const ZERO_MONEY: RegionalMoney = { amount: 0, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' };
-/** 「更早的记录」(当时没有区分电脑)在柱图里的分段键。 */
 const UNATTRIBUTED = '\u0000unattributed';
 const NONE = '—';
 
@@ -90,9 +74,7 @@ interface UsageParty {
   key: string;
   name: string;
   tag: string;
-  /** 人用头像；经另一台电脑转来的(看不到具体的人)用设备图标。 */
   person?: { displayName: string; avatarUrl?: string | null };
-  /** 分享的人：这一行同时显示分享状态与操作。 */
   member?: ProviderShareMemberView;
   lastUsedAt: number | null;
 }
@@ -117,16 +99,13 @@ export function ProviderUsageSection({
 }: {
   providerId: string;
   sharedUsage?: ProviderShareUsageDetails;
-  /** 按天明细；还没读到、读失败或旧版本时为 null。 */
   history: ProviderUsageHistoryView | null;
   status: ProviderUsageStatus;
-  /** 旧版本电脑：你自己所有时间的合计(own-usage)。 */
   legacyOwn: ProviderOwnUsageView | null;
   members: readonly ProviderShareMemberView[];
   memberActions?: ProviderShareMemberActions;
   selfDeviceName: string | null;
   ownerDeviceId?: string;
-  /** 远程管理时由页面传入建组电脑上的组；不传时读本机组设置。 */
   groupConfig?: ProviderGroupConfig | null;
   time: ShareTimeFormat;
 }) {
@@ -145,10 +124,8 @@ export function ProviderUsageSection({
     [group],
   );
 
-  // 旧版本电脑读到合计后，后续刷新失败仍保留这份合计，并继续锁定为「所有时间」。
   const legacy = status === 'legacy' || (status === 'failed' && history === null && legacyOwn !== null);
   const [rangeChoice, setRange] = useState<UsageHistoryRange>('30d');
-  // 旧版本电脑没有按天的数据：只能看所有时间。
   const range: UsageHistoryRange = legacy ? 'all' : rangeChoice;
   const [partyChoice, setParty] = useState('all');
   const [computerChoice, setComputer] = useState('all');
@@ -163,7 +140,6 @@ export function ProviderUsageSection({
   const rows = useMemo<ProviderUsageRow[]>(() => {
     if (sharedUsage) return sharedUsage.parties.flatMap((party) => party.days.map((day) => ({ ...day, providerId: null, memberKey: null, computer: null, party: party.key })));
     if (history) {
-      // owned 刷新比按日历史快；成员删除后先从旧快照排除，避免总量和页面上的成员行短暂不一致。
       const activeMemberIds = new Set(members.map((member) => member.memberId));
       return rowsFromHistory({
         ...history,
@@ -185,7 +161,6 @@ export function ProviderUsageSection({
     const selfName = user?.name?.trim() || t('settings.userProfile.local.name');
     const legacySelfLast = [legacyOwn?.local, ...(legacyOwn?.devices ?? [])]
       .reduce<number | null>((latest, part) => (part ? Math.max(latest ?? 0, part.lastUsedAt) : latest), null);
-    // 你自己一行总在，没用过也写出来：本机与你其他电脑的合计，和分享的人同样按人显示。
     const list: UsageParty[] = [{
       key: SELF_PARTY,
       name: selfName,
@@ -204,7 +179,6 @@ export function ProviderUsageSection({
         lastUsedAt: usage?.lastUsedAt ?? member.lastUsedAt,
       });
     }
-    // 同账号的组所在电脑替它的受邀者转来的：这台电脑看不到具体的人，按那台电脑一行。
     const relays = history?.relays ?? (legacyOwn?.relays ?? []).flatMap((relay) => relay.deviceId
       ? [{ deviceId: relay.deviceId, deviceName: relay.deviceName, lastUsedAt: relay.lastUsedAt }]
       : []);
@@ -240,7 +214,6 @@ export function ProviderUsageSection({
           source: t('providerGroup.member.sourceDevice'),
         };
       }
-      // 分享来的电脑只用分享者的昵称称呼，不用电脑名(provider-sharing.md §6)。
       const shareDevice = member?.kind === 'share' ? member.agentDeviceId : shareAgentDeviceIdOfMemberKey(key);
       const owner = shareDevice ? ownerNameOf(shareDevice) : null;
       return {
@@ -255,7 +228,6 @@ export function ProviderUsageSection({
   const modelOrder = useMemo(() => keysByTokens(rows, modelKeyOf), [rows]);
   const modelNames = useMemo(() => new Map(rows.map((row) => [modelKeyOf(row), row.model])), [rows]);
 
-  // 选中的人被删除、选中的电脑移出组后回到全部，不停在一个不存在的选项上。
   const party = parties.some((item) => item.key === partyChoice) ? partyChoice : 'all';
   const computer = group && memberKeys.includes(computerChoice) ? computerChoice : 'all';
   const filter: ProviderUsageFilter = { range, todayKey, party, computer };
@@ -315,7 +287,6 @@ export function ProviderUsageSection({
     ...(range.startsWith('day:') ? [{ value: range, label: rangeLabel }] : []),
   ];
 
-  // 两张图：按使用方与组内电脑筛，不按时间段(固定窗口，与设置 → 用量相同)。
   const chartRows = useMemo(
     () => filterUsageRows(rows, { range: 'all', todayKey: '', party, computer }, { range: true }),
     [computer, party, rows],
@@ -354,7 +325,6 @@ export function ProviderUsageSection({
 
   return (
     <section className="usage-history-charts mt-8 shrink-0" aria-labelledby="provider-usage-title">
-      {/* 标题在左、筛选在右；放不下时筛选整组换到下一行、靠左。下拉本身写着「所有人」「所有组内电脑」，不另加说明文字。 */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <h3 id="provider-usage-title" className={SETTINGS_SECTION_TITLE_CLASS}>
           {t('providerGroup.usage.title')}
@@ -376,7 +346,6 @@ export function ProviderUsageSection({
               className="w-[168px]"
             />
           )}
-          {/* 旧版本电脑只有所有时间的合计：选不了时间，就不摆出时间与日期。 */}
           {!legacy && (
             <>
               <UsageFilterSelect
@@ -520,7 +489,6 @@ export function ProviderUsageSection({
 
       {charts && (
         <>
-          {/* 分色由右侧的切换说明，不再写「按人堆叠」之类的副标题。 */}
           <UsageCard
             title={t('usageHistory.daily.title')}
             right={(
@@ -581,7 +549,6 @@ function StatCell({ value, label }: { value: string; label: string }) {
   );
 }
 
-/** 表格顶部的占比条：与各行色块同色、同顺序。 */
 function ShareStrip({ items }: { items: Array<{ key: string; tokens: number; color: string }> }) {
   const total = items.reduce((sum, item) => sum + item.tokens, 0);
   if (!(total > 0)) return null;
@@ -595,11 +562,9 @@ function ShareStrip({ items }: { items: Array<{ key: string; tokens: number; col
 }
 
 const ROW_CLASS = 'cursor-pointer transition-colors motion-reduce:transition-none hover:bg-[var(--surface-hover)]';
-// NAME_BUTTON_CLASS：无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
 const NAME_BUTTON_CLASS =
   'min-w-0 truncate rounded-sm text-left font-medium text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-/** 按人：你自己、分享的人(带分享状态与操作)、经另一台电脑转来的。点一行只看这个人，再点回到所有人。 */
 function PartyTable({
   parties,
   rows,
@@ -746,7 +711,6 @@ function PartyTable({
                       <td className={cn(tdClass, 'text-[var(--text-tertiary)]')}>{computers > 0 ? computers : NONE}</td>
                     )}
                     {actionColumn && (
-                      // 行尾菜单的点击(含 portal 里的菜单项)不当成「只看这个人」。
                       <td className={cn(tdClass, 'w-10 pl-1')} onClick={(event) => event.stopPropagation()}>
                         {member && memberActions && (
                           <ShareMemberMenu
@@ -763,7 +727,6 @@ function PartyTable({
                   </tr>
                   {member && memberActions && hasReshares && (
                     <tr data-usage-party-extra={party.key}>
-                      {/* 与昵称一列左对齐：色块 8 + gap 10 + 头像 28 + gap 10 = 56px。 */}
                       <td colSpan={columns} className="border-b border-[var(--border-default)] pb-3 pl-14 pr-3">
                         <ShareMemberReshares member={member} actions={memberActions} />
                       </td>
@@ -779,7 +742,6 @@ function PartyTable({
   );
 }
 
-/** 按电脑：只列当前组内电脑；移出组的历史用量合进「更早的记录」，不丢合计。 */
 function ComputerTable({
   groupKeys,
   rows,
@@ -791,7 +753,6 @@ function ComputerTable({
   selected,
   onToggle,
 }: {
-  /** 现在还在组里的电脑：这段时间没用过也列出。 */
   groupKeys: readonly string[];
   rows: readonly ProviderUsageRow[];
   filter: ProviderUsageFilter;
@@ -818,7 +779,6 @@ function ComputerTable({
         color: colorOf(key),
       };
     })
-    // 组里的电脑都列；更早的记录只在这段时间有 token 或金额时列。
     .filter((item) => item.totals.tokens > 0 || item.totals.amount !== null || (item.key !== null && groupKeys.includes(item.key)));
   const total = items.reduce((sum, item) => sum + item.totals.tokens, 0);
   return (
@@ -902,7 +862,6 @@ function ComputerTable({
   );
 }
 
-/** 按模型：与设置 → 用量的按模型表同一套列，另加估算金额与综合单价。 */
 function ModelTable({
   rows,
   order,

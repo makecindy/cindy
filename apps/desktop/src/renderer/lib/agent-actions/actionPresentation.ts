@@ -5,26 +5,15 @@ import {
   type ToolUseDescriptor,
 } from '@cindy/maker-shared';
 
-/** Lightweight human-readable parameter shared by full tool rows and live previews. */
 export interface DisplayParam {
   text: string;
   fullTitle?: string;
 }
 
 export interface DisplayParamOptions {
-  /** 真实命令由独立次行展示时，不要再把它重复成首行参数。 */
   hideRawCommandFallback?: boolean;
 }
 
-/**
- * Tool input → concise human-readable label. Keeping this pure formatter shared
- * prevents the rolling live preview from drifting from AgentActionRow wording.
- *
- * - command with description: model-authored sentence, command kept as title;
- * - Codex command intent: intent target with the raw command/path in title;
- * - MCP / dynamic / collab: readable namespace and tool labels;
- * - file/search/web: the most useful target parameter.
- */
 export function extractDisplayParam(
   descriptor: ToolUseDescriptor,
   options: DisplayParamOptions = {},

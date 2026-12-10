@@ -1,17 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实 loopback HTTP + createHostIpcRoute + createHostIpcBindings 的
- *   maker-schedule 族，加真实 @cindy/maker-scheduler 引擎与真实 SQLite（临时 profile 下的
- *   文件库）验证 17 条 maker:schedule:*：计划 CRUD、立即执行、运行历史、侧栏索引、未读角标、
- *   运行时快照与 mark-read 写通道，零 result_mismatch。
- * - Bug／规则依据：docs/host/headless-runtime-plan.md 第 5 批 Batch 5A；写通道在 profileHold
- *   下必须类型化拒绝且零 SQLite/磁盘写入，读通道在 hold 下仍可用且零写入；切号/边界挂起只
- *   返回稳定类型化错误；Host 发出的 MAKER_PUSH.SCHEDULE_EVENT 带 owner stamp。
- * - 现有覆盖缺口：ipc-route.test.mjs 只测通用准入与桩表；scheduler 单测不经过 Host 通用 IPC。
- * - 最小失败输入：hold 中 create/update/pause/run-now/mark-read；hold 中 list/list-runs；
- *   owner 不符的 ingress stamp；切号边界挂起时的读写。
- * - tier：进程内联调（真实 loopback HTTP + 临时文件 SQLite + 真实调度引擎，无子进程）。
- */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -26,22 +12,25 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
+  checkHostIpcValue,
   findHostIpcEntry,
   hostIpcFingerprint,
+  hostIpcPath,
   HOST_IPC_FAMILIES,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { Scheduler } from '@cindy/maker-scheduler';
-import { createScheduleOperations } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.ts';
+import { BUILTIN_TEMPLATES, Scheduler } from '@cindy/maker-scheduler';
+import { createScheduleOperations, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.ts';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.ts';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
-import { readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
+import { registerOfficialBoundTasks, registerScheduledOfficial } from '../../../desktop/src/main/hook-control/taskCards.ts';
+import { deliveryFingerprint, readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import {
-  sessions,
+  botProfiles, botSessionLinks, imBindings, sessions,
   messages,
   schedules,
   scheduleRuns,
@@ -54,6 +43,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { makerScheduleIpcBindings } from './maker-schedule.ts';
 import { runWithScheduleSignal } from '../agent/scheduler-call-context.ts';
 import { createHostScheduler } from '../agent/scheduler.ts';
+import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from '../agent/working-directory.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
@@ -68,7 +58,6 @@ function createTableFromSchema(sqlite, table) {
   sqlite.exec('CREATE TABLE "' + getTableName(table) + '" (' + columns + ')');
 }
 
-/** Deterministic tree fingerprint: relative path + bytes of every file under dir. */
 function fingerprint(dir) {
   const hash = crypto.createHash('sha256');
   const walk = (current) => {
@@ -86,7 +75,7 @@ function fingerprint(dir) {
   return hash.digest('hex');
 }
 
-async function createBatch5aHarness(t) {
+async function createBatch5aHarness(t, runPrecheck) {
   t = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5a-'));
   const sqlite = new Database(path.join(profileDir, 'scheduler.db'));
@@ -112,6 +101,7 @@ async function createBatch5aHarness(t) {
     runner: {
       async fire(schedule, ctx) {
         fires.push({ scheduleId: schedule.id, runId: ctx.runId });
+        if (schedule.preRunHook && runPrecheck) return runPrecheck();
         return { sessionId: 'sess-' + schedule.id, resultText: 'done' };
       },
     },
@@ -127,7 +117,7 @@ async function createBatch5aHarness(t) {
     event,
     ownerStamp: getActiveDataOwnerPushStamp(),
   });
-  // Host local operations: same shared map, Desktop-local semantics (the route guards writes).
+  subscribeSchedulerEvents(scheduler, publish);
   const operations = createScheduleOperations({
     withScheduler: async operation => operation({ scheduler, storage, broadcast: publish }),
     isRemoteInvoke: () => false,
@@ -190,8 +180,6 @@ async function createBatch5aHarness(t) {
   });
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
 
-  // The production Host serves /api/auth/state from its service; this fixture only
-  // mounts the IPC server, so answer it from the same mutable owner state.
   const proxyFetch = (url, init) => {
     if (new URL(String(url)).pathname === '/api/auth/state') {
       refreshes += 1;
@@ -236,7 +224,6 @@ async function createBatch5aHarness(t) {
     setHeld: value => { held = value; },
     setBoundaryPending: value => { boundaryPending = value; },
     setOwnerCurrent: value => { ownerCurrentOverride = value ? null : false; },
-    /** Switch the account the Host reports, exactly as a mid-call switch would. */
     bumpOwner: () => {
       routeOwner = { ...routeOwner, ownerGeneration: routeOwner.ownerGeneration + 1 };
       view = { ...view, ...routeOwner };
@@ -250,23 +237,16 @@ async function createBatch5aHarness(t) {
   };
 }
 
-/** Real production scheduler for guard regressions (no Agent ever fires). */
 async function createProductionSchedulerHarness(t, groupPorts = {}) {
   t = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5a-prod-'));
   const sqlite = new Database(path.join(profileDir, 'scheduler.db'));
   for (const table of [sessions, messages, schedules, scheduleRuns, scheduleSessionLatestRuns]) createTableFromSchema(sqlite, table);
-  // A hold that lands between a method's own SELECT and its write: arm once and
-  // the next prepared select flips profileHold, exactly the window the guard must
-  // cover. Only reads are observed, so arming never blocks the read itself.
   let holdOnSelect = false;
   let selectArmed = false;
-  /** Abort exactly one request when its next SELECT is prepared (withdrawal race). */
   let abortOnSelect = null;
-  /** Flipped directly by tests (and by the queued-microtask gap regression). */
   let holdNow = false;
   let queueFlipAt = Number.POSITIVE_INFINITY;
-  /** Flip the hold when the Nth write statement prepares (0 = disarmed). */
   let holdOnWriteArmed = 0;
   const preparedSql = [];
   const publishedEvents = [];
@@ -290,22 +270,16 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
         }
         if (holdOnWriteArmed > 0 && /^(insert|update|delete)/.test(keyword)) {
           holdOnWriteArmed -= 1;
-          // The entry check already passed; the statement's own guard sees this.
           if (holdOnWriteArmed === 0) holdNow = true;
         }
         return value.apply(target, args);
       };
     },
   });
-  // Optional one-shot gate for the orphan sweep's id-only schedules snapshot.
-  // It executes the SQL (so the sweep has its snapshot) and then holds the result,
-  // letting a test interleave another write before the sweep takes the file lock.
   let selectGate = null;
   const baseClient = createDbClientForHandle({ db: observedSqlite, drizzle: drizzle(sqlite) });
   const gateSelect = realDrizzle => new Proxy(realDrizzle, {
     get(target, prop, receiver) {
-      // Leave other members unbound: the write guard rebinds insert/update/delete
-      // to its session view, which a pre-bound function would silently bypass.
       if (prop !== 'select') return Reflect.get(target, prop, receiver);
       return (...args) => {
         const query = target.select(...args);
@@ -352,15 +326,20 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
   let holdCalls = 0;
   let holdFrom = Number.POSITIVE_INFINITY;
   const unusable = () => { throw new Error('This fixture does not run an Agent'); };
+  const workingDirectory = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [],
+    listActiveSessions: () => [],
+    isProfileHeld: () => holdNow || holdOnSelect,
+    log: { debug() {}, info() {}, warn() {} },
+  });
   const runtime = createHostScheduler({
     ...groupPorts,
     readyWaitMs: 50,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
     profileHold: () => {
       holdCalls += 1;
       const held = holdNow || holdOnSelect || holdCalls >= holdFrom;
       if (!held && holdCalls === queueFlipAt) {
-        // The reported gap: the check returns "not held" and a microtask that
-        // lands before the builder executes flips the hold.
         queueFlipAt = Number.POSITIVE_INFINITY;
         queueMicrotask(() => { holdNow = true; });
       }
@@ -383,6 +362,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     noteSilentStopUserSend: () => {},
     onSilentStopSettled: () => {},
     agentHandoffPending: { peek: () => false, consume: () => {} },
+    getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
   });
   await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
   t.after(async () => {
@@ -398,11 +378,9 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     profileDir,
     clearDbSnapshot: () => clearCurrentDbClient(dbClient),
     reinstallDbSnapshot: () => setCurrentDbClient(dbClient, OWNER),
-    /** Hold from the Nth profileHold() call of the next operation onward. */
     flipHoldAtCall: n => {
       holdOnSelect = false; holdNow = false; selectArmed = false; holdCalls = 0; holdFrom = n;
     },
-    /** Enter the hold from a microtask scheduled on the Nth check that passed. */
     armMicrotaskHoldAtCall: n => {
       holdOnSelect = false; holdNow = false; selectArmed = false;
       holdCalls = 0; holdFrom = Number.POSITIVE_INFINITY; queueFlipAt = n;
@@ -415,24 +393,16 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     clearPreparedSql: () => { preparedSql.length = 0; },
     events: () => [...publishedEvents],
     clearEvents: () => { publishedEvents.length = 0; },
-    /** Enter held state as soon as the next select runs, after the entrance check. */
     armHoldOnNextSelect: () => { holdOnSelect = false; selectArmed = true; holdCalls = 0; holdFrom = Number.POSITIVE_INFINITY; },
-    /** Flip the hold when the next write statement prepares (after its entry check). */
     armHoldOnNextWrite: () => {
       holdOnSelect = false; holdNow = false; selectArmed = false;
       holdCalls = 0; holdFrom = Number.POSITIVE_INFINITY; holdOnWriteArmed = 1;
     },
-    /** Flip the hold when the Nth write statement prepares. */
     armHoldOnWriteNumber: n => {
       holdOnSelect = false; holdNow = false; selectArmed = false;
       holdCalls = 0; holdFrom = Number.POSITIVE_INFINITY; holdOnWriteArmed = n;
     },
-    /** Withdraw the request as soon as its next SELECT is prepared (before the row is read). */
     armAbortOnNextSelect: controller => { abortOnSelect = controller; },
-    /**
-     * Hold the next orphan-sweep snapshot after its SQL ran and before its file
-     * lock, so another write can register a newer cleanup debt in between.
-     */
     armOrphanSnapshotGate: () => {
       const started = Promise.withResolvers();
       const release = Promise.withResolvers();
@@ -574,7 +544,6 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
   await h.invoke('maker:schedule:delete', created.id);
   assert.deepEqual(await h.invoke('maker:schedule:list'), []);
 
-  // Pushes travel through the Host event hub with the active owner's stamp.
   const events = h.hub.getEventsSince(0).filter(event => event.type === 'schedule_event');
   assert.ok(events.length > 0);
   for (const event of events) {
@@ -583,6 +552,42 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
   }
   assert.ok(events.some(event => event.event?.type === 'read'));
   h.assertNoResultMismatch();
+});
+
+test('maker-schedule: runtime reads and pushes both preserve the existing wire shape during a precheck', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const h = await createBatch5aHarness(t, async () => {
+    started.resolve();
+    await release.promise;
+    return { sessionId: '', skipped: true };
+  });
+  const schedule = await h.scheduler.create({ ...CREATE_INPUT, preRunHook: { command: 'gate' } });
+  const otherSchedule = await h.scheduler.create(CREATE_INPUT);
+  const running = h.scheduler.runNow(schedule.id);
+  try {
+    await Promise.race([started.promise, running.then(() => assert.fail('Run finished before reaching precheck'))]);
+    const internal = h.scheduler.getRuntimeSnapshot();
+    assert.equal(internal.prechecksInUse, 1);
+    assert.equal(internal.inFlightRuns[0].phase, 'precheck');
+
+    const channel = 'maker:schedule:get-runtime-state';
+    const read = await h.invoke(channel);
+    await h.scheduler.runNow(otherSchedule.id);
+    const pushed = h.hub.getEventsSince(0).map(entry => entry.event)
+      .findLast(event => event?.type === 'runtime-state' && event.snapshot.inFlightRuns[0]?.scheduleId === schedule.id);
+    assert.ok(pushed);
+    const { result } = findHostIpcEntry(channel, MAKER_SCHEDULE_IPC);
+    for (const snapshot of [read, pushed.snapshot]) {
+      assert.equal(checkHostIpcValue(result, snapshot), null);
+      assert.equal(snapshot.inFlightRuns[0].phase, 'persisting');
+      assert.equal(snapshot.slotsInUse, 0);
+    }
+    h.assertNoResultMismatch();
+  } finally {
+    release.resolve();
+    await running;
+  }
 });
 
 test('maker-schedule: profileHold keeps reads available and writes typed with zero disk/SQLite writes', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -595,7 +600,6 @@ test('maker-schedule: profileHold keeps reads available and writes typed with ze
 
   h.setHeld(true);
 
-  // Reads stay available and write nothing.
   assert.equal((await h.invoke('maker:schedule:list')).length, 1);
   assert.equal((await h.invoke('maker:schedule:get', created.id)).id, created.id);
   assert.equal((await h.invoke('maker:schedule:list-runs', created.id)).length, 1);
@@ -637,13 +641,10 @@ test('maker-schedule: owner switch and account boundary return stable typed erro
   const h = await createBatch5aHarness(t);
   const created = await h.invoke('maker:schedule:create', CREATE_INPUT);
 
-  // Mid-call owner move (binding-level guard) and boundary-pending reads/writes.
   h.setOwnerCurrent(false);
   await assert.rejects(() => h.invoke('maker:schedule:list'), error => error.code === 'PRECONDITION_FAILED');
   h.setOwnerCurrent(true);
   h.setBoundaryPending(true);
-  // Boundary-pending makes the route's active stamp null, so admission answers
-  // owner_scope_changed (409) and the proxy surfaces it as OWNER_CHANGED.
   await assert.rejects(() => h.invoke('maker:schedule:list'), error => error.code === 'OWNER_CHANGED');
   await assert.rejects(
     () => h.invoke('maker:schedule:update', created.id, { name: 'blocked' }),
@@ -651,7 +652,6 @@ test('maker-schedule: owner switch and account boundary return stable typed erro
   );
   h.setBoundaryPending(false);
 
-  // A stale ingress stamp is rejected by the route before any handler runs.
   const stale = await h.invokeRaw('maker:schedule:list', [], { dataOwnerId: 'someone-else', ownerGeneration: 1 });
   assert.equal(stale.status, 409);
   assert.equal(stale.body.error.code, 'owner_scope_changed');
@@ -660,9 +660,6 @@ test('maker-schedule: owner switch and account boundary return stable typed erro
   h.assertNoResultMismatch();
 });
 
-// Host-owned modules reachable from the schedule family must not import Electron.
-// Shared desktop modules are executed by the same Node process, so a module-scope
-// Electron import there fails the separate real-process test:ipc-route boot instead.
 test('maker-schedule: Host-owned schedule modules stay Electron-free', async () => {
   const root = path.resolve(import.meta.dirname, '..');
   const seen = new Set();
@@ -691,7 +688,6 @@ test('maker-schedule: Host-owned schedule modules stay Electron-free', async () 
         const spec = line.slice(start, end);
         if (!spec.startsWith('.')) continue;
         const target = path.resolve(path.dirname(full), spec);
-        // Source imports are written with .js but live as .ts on disk.
         const asTs = target.endsWith('.js') ? target.slice(0, -3) + '.ts' : target;
         const candidates = [target + '.ts', asTs, path.join(target, 'index.ts'), path.join(asTs, 'index.ts'), target];
         const found = candidates.find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
@@ -710,6 +706,73 @@ async function settleUntil(predicate, tries = 50) {
   }
 }
 
+test('maker-schedule: the production scheduler lists built-in templates under hold and refuses after stop', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  production.setHeld(true);
+  production.clearPreparedSql();
+  const list = production.runtime.localOperations['maker:schedule:list-templates'];
+  assert.deepEqual(await list(), BUILTIN_TEMPLATES);
+  assert.deepEqual(production.preparedSql(), []);
+  await production.runtime.stop();
+  await assert.rejects(list(), /Host scheduler is not ready/);
+});
+
+test('Feishu status refuses an authorized HTTP reply after only its local grant generation changes', async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const task = 'delivery-task';
+  for (const table of [botProfiles, botSessionLinks, imBindings]) createTableFromSchema(production.sqlite, table);
+  production.sqlite.prepare('INSERT INTO sessions (id, status, agent_kind, working_dir) VALUES (?, ?, ?, ?)')
+    .run(task, 'active', 'claude-code', production.profileDir);
+  const plan = await createGuardSchedule(production, { targetSessionId: task });
+  const route = { channel: 'official', scopeId: 'app', respondent: 'owner', bindingId: 'binding', conversation: 'conversation', group: false };
+  registerOfficialBoundTasks(id => id === task);
+  registerScheduledOfficial(() => ({ route, bindingGeneration: 1, assertCurrent() {} }));
+  const saved = await production.runtime.localOperations['maker:schedule:get'](plan.id);
+  const fingerprint = deliveryFingerprint(saved, route, 1);
+  const renew = () => writeScheduleGrant(plan.id, fingerprint, () => {}, task);
+  const channel = 'maker:schedule:feishu-delivery';
+  const entry = findHostIpcEntry(channel);
+  const owner = { ...getActiveDataOwnerPushStamp(), canEnterApp: true };
+  const ipc = createHostIpcRoute({
+    instanceId: 'delivery', entries: MAKER_SCHEDULE_IPC, readOwnerStamp: () => owner, assertWritable: () => assert.fail('unexpected write'),
+    bindings: makerScheduleIpcBindings({ isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false,
+      getScheduleOperations: () => production.runtime.localOperations, assertWritable: () => assert.fail('unexpected write') }),
+  });
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let paused = false;
+  const server = createHostServer({ token: TOKEN, instanceId: 'delivery', isOwnerReady: () => true,
+    probe: () => ({ runtime: { state: 'ready' } }), ipcRoute: { ...ipc, async handle(request) {
+      const reply = await ipc.handle(request);
+      if (paused) { entered.resolve(reply.body); await release.promise; }
+      return reply;
+    } } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const invoke = () => fetch('http://127.0.0.1:' + server.address().port + hostIpcPath(channel), {
+    method: 'POST', headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json',
+      [HOST_INSTANCE_HEADER]: 'delivery', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) },
+    body: JSON.stringify({ args: [plan.id], owner }),
+  });
+  let pending;
+  try {
+    assert.deepEqual(await (await invoke()).json(), { ok: true, result: null });
+    await renew();
+    paused = true;
+    pending = invoke();
+    assert.deepEqual(await Promise.race([entered.promise, pending.then(() => assert.fail('writeout bypassed latch'))]),
+      { ok: true, result: { state: 'authorized' } });
+    const before = readScheduleGrant(plan.id);
+    await renew();
+    assert.notEqual(readScheduleGrant(plan.id).generation, before.generation);
+    release.resolve();
+    assert.equal((await pending).status, 409);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([pending]);
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('maker-schedule: production localWriteOperations stops a delete that crosses a profileHold', { timeout: TEST_TIMEOUT_MS }, async t => {
   const production = await createProductionSchedulerHarness(t);
   const created = await production.runtime.localWriteOperations['maker:schedule:create']({
@@ -718,8 +781,6 @@ test('maker-schedule: production localWriteOperations stops a delete that crosse
     useWorktree: false, notify: { desktop: false, feishu: false },
   });
   assert.equal(production.countSchedules(), 1);
-  // The operation's entrance check passes; the first persist point (after the
-  // delete's scheduler.get read) sees the hold and must leave the row in place.
   production.flipHoldAtCall(2);
   await assert.rejects(
     () => production.runtime.localWriteOperations['maker:schedule:delete'](created.id),
@@ -738,8 +799,6 @@ test('maker-schedule: a delete that commits while the hold flips leaves the Feis
   const grantFile = ownerScopedUserDataPath('scheduled-feishu-grants.json');
   assert.equal(readScheduleGrant(doomed.id)?.fingerprint, fingerprint);
 
-  // The DELETE commits, then the AFTER DELETE trigger hands the profile to the
-  // desktop. The grant ledger is a separate file write and must not slip through.
   production.sqlite.function('flip_hold_after_delete', () => { production.setHeld(true); });
   production.sqlite.exec('CREATE TRIGGER flip_hold AFTER DELETE ON schedules BEGIN SELECT flip_hold_after_delete(); END');
   await production.runtime.localWriteOperations['maker:schedule:delete'](doomed.id);
@@ -749,8 +808,6 @@ test('maker-schedule: a delete that commits while the hold flips leaves the Feis
   assert.equal(readScheduleGrant(keep.id)?.fingerprint, fingerprint, 'a live plan keeps its grant');
   assert.ok(fs.existsSync(grantFile));
 
-  // Releasing the hold and performing the next admitted write finishes the debt,
-  // even though retrying the delete would now report "plan not found".
   production.sqlite.exec('DROP TRIGGER flip_hold');
   production.setHeld(false);
   await production.runtime.localWriteOperations['maker:schedule:update'](keep.id, { name: 'Kept' });
@@ -767,7 +824,6 @@ test('maker-schedule: an unreadable grant ledger during the orphan sweep keeps t
   await writeScheduleGrant(doomed.id, fingerprint, () => {});
   const grantFile = ownerScopedUserDataPath('scheduled-feishu-grants.json');
 
-  // Leave the grant behind: the delete commits, then the desktop takes the profile.
   production.sqlite.function('flip_hold_after_delete_2', () => { production.setHeld(true); });
   production.sqlite.exec('CREATE TRIGGER flip_hold_2 AFTER DELETE ON schedules BEGIN SELECT flip_hold_after_delete_2(); END');
   await production.runtime.localWriteOperations['maker:schedule:delete'](doomed.id);
@@ -775,14 +831,11 @@ test('maker-schedule: an unreadable grant ledger during the orphan sweep keeps t
   production.setHeld(false);
   assert.equal(readScheduleGrant(doomed.id)?.fingerprint, fingerprint);
 
-  // The first sweep after release hits EACCES. Treating that as "nothing to do"
-  // would silently end recovery, so the debt must survive.
   fs.chmodSync(grantFile, 0o000);
   await production.runtime.localWriteOperations['maker:schedule:update'](keep.id, { name: 'after-eacces' });
   fs.chmodSync(grantFile, 0o600);
   assert.equal(readScheduleGrant(doomed.id)?.fingerprint, fingerprint, 'an unreadable ledger is not an empty ledger');
 
-  // The next admitted writes finish the sweep.
   for (let i = 0; i < 4; i += 1) {
     await production.runtime.localWriteOperations['maker:schedule:update'](keep.id, { name: 'recovered-' + i });
   }
@@ -820,9 +873,6 @@ test('maker-schedule: an unreadable grant lookup during delete still registers t
   await writeScheduleGrant(doomed.id, fingerprint, () => {});
   const grantFile = ownerScopedUserDataPath('scheduled-feishu-grants.json');
 
-  // The DELETE commits, then the ledger read that decides whether to clean it
-  // fails (EIO in production; EACCES here). The plan row is gone, so only a
-  // registered sweep can finish the cleanup later.
   production.sqlite.function('break_grant_read_after_delete', () => { fs.chmodSync(grantFile, 0o000); });
   production.sqlite.exec('CREATE TRIGGER break_grant_after_delete AFTER DELETE ON schedules BEGIN SELECT break_grant_read_after_delete(); END');
   await production.runtime.localWriteOperations['maker:schedule:delete'](doomed.id);
@@ -848,7 +898,6 @@ test('maker-schedule: an older sweep cannot clear a cleanup debt registered whil
   await writeScheduleGrant(second.id, fingerprint, () => {});
   const grantFile = ownerScopedUserDataPath('scheduled-feishu-grants.json');
 
-  // Leave the first plan's grant behind with a registered cleanup debt.
   production.sqlite.function('flip_hold_after_delete_g', () => { production.setHeld(true); });
   production.sqlite.exec('CREATE TRIGGER flip_hold_g AFTER DELETE ON schedules BEGIN SELECT flip_hold_after_delete_g(); END');
   await production.runtime.localWriteOperations['maker:schedule:delete'](first.id);
@@ -856,13 +905,10 @@ test('maker-schedule: an older sweep cannot clear a cleanup debt registered whil
   production.setHeld(false);
   assert.equal(readScheduleGrant(first.id)?.fingerprint, fingerprint);
 
-  // Pause a sweep after it read the ledger snapshot and before it takes the file lock.
   const gate = production.armOrphanSnapshotGate();
   const paused = production.runtime.localWriteOperations['maker:schedule:update'](keep.id, { name: 'paused' });
   await gate.started;
 
-  // While the old sweep waits, delete the second plan and fail its post-delete
-  // grant read (EIO-equivalent EACCES), registering a newer debt.
   production.sqlite.function('break_grant_read_g', () => fs.chmodSync(grantFile, 0o000));
   production.sqlite.exec('CREATE TRIGGER break_grant_g AFTER DELETE ON schedules BEGIN SELECT break_grant_read_g(); END');
   await production.runtime.localWriteOperations['maker:schedule:delete'](second.id);
@@ -870,7 +916,6 @@ test('maker-schedule: an older sweep cannot clear a cleanup debt registered whil
   fs.chmodSync(grantFile, 0o600);
   assert.equal(readScheduleGrant(second.id)?.fingerprint, fingerprint, 'the second cleanup is registered');
 
-  // The older sweep settles against its old snapshot and must not erase that debt.
   gate.release();
   await paused;
   for (let i = 0; i < 4; i += 1) {
@@ -917,7 +962,6 @@ test('maker-schedule: explicit undefined and null clear nullable fields over rea
   const created = await h.invoke('maker:schedule:create', { ...CREATE_INPUT, intervalMs: 600000, effort: 'high' });
   assert.equal(created.intervalMs, 600000);
 
-  // An own undefined key is encoded as null by the proxy and clears on the Host.
   const viaUndefined = await h.invoke('maker:schedule:update', created.id, { intervalMs: undefined });
   assert.equal(viaUndefined.intervalMs, undefined);
 
@@ -926,7 +970,6 @@ test('maker-schedule: explicit undefined and null clear nullable fields over rea
   assert.equal(viaNull.intervalMs, undefined);
   assert.equal(viaNull.effort, undefined);
 
-  // Omitted keys keep the stored value.
   await h.invoke('maker:schedule:update', created.id, { intervalMs: 600000 });
   const kept = await h.invoke('maker:schedule:update', created.id, {});
   assert.equal(kept.intervalMs, 600000);
@@ -987,7 +1030,6 @@ test('maker-schedule: a hold that lands during the pre-write SELECT still keeps 
     recurring: true, manual: true, agentKind: 'claude-code', workingDir: production.profileDir,
     useWorktree: false, notify: { desktop: false, feishu: false },
   });
-  // One durable terminal run whose read_at is still NULL, as a real history row.
   production.sqlite.prepare(
     'INSERT INTO schedule_runs (id, schedule_id, fired_at, status, cost_attribution) VALUES (?, ?, ?, ?, ?)',
   ).run('run-guard', created.id, Date.now(), 'failed', 'unavailable');
@@ -995,8 +1037,6 @@ test('maker-schedule: a hold that lands during the pre-write SELECT still keeps 
     'SELECT status, read_at AS readAt FROM schedule_runs WHERE id = ?',
   ).get('run-guard');
 
-  // The hold lands while the method's own SELECT is running, after the operation
-  // entrance already passed; the write itself must still be refused.
   production.armHoldOnNextSelect();
   await assert.rejects(
     () => production.runtime.localWriteOperations['maker:schedule:mark-run-read']('run-guard'),
@@ -1024,7 +1064,6 @@ test('maker-schedule: run-now keeps finishing its background run after the clien
     'SELECT status FROM schedule_runs WHERE schedule_id = ? ORDER BY fired_at, id',
   ).all(created.id).map(row => row.status);
 
-  // A disconnect before a run exists still cancels the request with zero writes.
   const early = new AbortController();
   early.abort();
   await assert.rejects(
@@ -1033,7 +1072,6 @@ test('maker-schedule: run-now keeps finishing its background run after the clien
   );
   assert.deepEqual(runStatuses(), []);
 
-  // Replace only the engine's runner so the fire can be held open, then finished.
   const scheduler = production.runtime.mcp.getScheduler();
   let entered;
   const fireEntered = new Promise(resolve => { entered = resolve; });
@@ -1050,7 +1088,6 @@ test('maker-schedule: run-now keeps finishing its background run after the clien
   const controller = new AbortController();
   const pending = runWithScheduleSignal(controller.signal, () => operations['maker:schedule:run-now'](created.id));
   await fireEntered;
-  // The HTTP caller's window is gone while the accepted run keeps executing.
   controller.abort();
   release();
   const result = await pending;
@@ -1068,7 +1105,6 @@ test('maker-schedule: an automation left on a task a desktop moved away never ru
     recurring: true, manual: true, agentKind: 'claude-code', workingDir: production.profileDir,
     targetSessionId: 'moved-task', useWorktree: false, notify: { desktop: false, feishu: false },
   });
-  // The desktop confirmed the move and exited before it removed this automation.
   const moveId = crypto.randomUUID();
   atomicWriteFileSync(path.join(ownerScopedUserDataPath('task-copies'), 'records', 'moved-task.json'), JSON.stringify({
     kind: 'outgoing', id: moveId, sessionId: 'moved-task', targetDeviceId: 'other-computer',
@@ -1083,8 +1119,6 @@ test('maker-schedule: an automation left on a task a desktop moved away never ru
 
 test('maker-schedule: create accepts a new local task whose own modelAgentDeviceId key is undefined', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createBatch5aHarness(t);
-  // What the renderer's buildScheduleInput sends for "no model or device chosen":
-  // an own undefined key, which JSON drops. It must never become null on the wire.
   const payload = { ...CREATE_INPUT, modelAgentDeviceId: undefined };
   assert.ok(Object.hasOwn(payload, 'modelAgentDeviceId'));
   const created = await h.invoke('maker:schedule:create', payload);
@@ -1101,8 +1135,6 @@ test('maker-schedule: create accepts a new local task whose own modelAgentDevice
 
 test('maker-schedule: production local create saves the Desktop form default this Host can run', { timeout: TEST_TIMEOUT_MS }, async t => {
   const production = await createProductionSchedulerHarness(t);
-  // The exact JSON buildScheduleInput sends for a new automation from
-  // useScheduleForm's defaults. The form has no desktop-notification control.
   const created = await production.runtime.localWriteOperations['maker:schedule:create']({
     name: 'Desktop form default', prompt: 'Test only', executionMode: 'agent', kind: 'cron',
     cronExpr: '0 9 * * *', timezone: 'Asia/Shanghai', expireAt: null, recurring: true, manual: false,
@@ -1128,9 +1160,6 @@ test('maker-schedule: update restores opted-in clears and keeps prTrigger three-
     },
   }));
 
-  // The proxy carries an own undefined as null; the binding must hand the shared
-  // operation an own undefined again so unchanged fields compare equal to the
-  // stored row (otherwise an unrelated edit looks like a model-route change).
   const renamed = await h.invoke('maker:schedule:update', created.id, {
     name: 'renamed',
     targetSessionId: undefined,
@@ -1142,14 +1171,11 @@ test('maker-schedule: update restores opted-in clears and keeps prTrigger three-
     assert.equal(seenPatch[key], undefined, key + ' must arrive as undefined, not null');
   }
 
-  // An explicit clear still reaches SQL as NULL.
   h.sqlite.prepare('UPDATE schedules SET target_session_id = ? WHERE id = ?').run('sess-previous', created.id);
   const cleared = await h.invoke('maker:schedule:update', created.id, { targetSessionId: null });
   assert.equal(cleared.targetSessionId, undefined);
   assert.equal(storedColumn('target_session_id'), null);
 
-  // prTrigger keeps its three states: absent = keep, undefined = clear the rule
-  // column, null = an explicit disabled rule that never falls back to matching.
   const rule = { url: 'https://github.com/o/r/pull/7', change: 'any' };
   h.sqlite.prepare('UPDATE schedules SET pr_trigger = ? WHERE id = ?').run(JSON.stringify(rule), created.id);
   const kept = await h.invoke('maker:schedule:update', created.id, { name: 'kept rule', prTrigger: undefined });
@@ -1162,7 +1188,6 @@ test('maker-schedule: update restores opted-in clears and keeps prTrigger three-
   h.assertNoResultMismatch();
 });
 
-/** A run-now that blocks inside runner.fire until the test releases it. */
 async function startControllableRun(production, outcome) {
   const scheduler = production.runtime.mcp.getScheduler();
   let entered;
@@ -1191,7 +1216,6 @@ function createGuardSchedule(production, overrides = {}) {
   });
 }
 
-/** Run until runner.fire is in flight, then disconnect, hold the profile and let it finish. */
 async function finishUnderHold(production, controller, pending, fireEntered, release) {
   await fireEntered;
   controller.abort();
@@ -1211,8 +1235,6 @@ test('maker-schedule: a hold that lands in the thenable microtask gap still bloc
   ).get('run-gap');
 
   for (const channel of ['maker:schedule:mark-run-read', 'maker:schedule:delete-run']) {
-    // Call 1 is the entrance check; call 2 (the storage pre-write check) passes
-    // and queues the hold flip for the microtask before the builder executes.
     production.armMicrotaskHoldAtCall(2);
     production.clearPreparedSql();
     await assert.rejects(
@@ -1240,7 +1262,6 @@ function runStatuses(production, scheduleId) {
   ).all(scheduleId).map(row => row.status);
 }
 
-/** Create a schedule, start one run-now, and hold the run until released (or aborted). */
 async function startHeldRun(production, operations) {
   const created = await operations['maker:schedule:create']({
     ...GUARDED_CREATE_INPUT, workingDir: production.profileDir,
@@ -1276,9 +1297,6 @@ test('maker-schedule: a pause or delete withdrawn before admission stops no acce
 
   for (const channel of ['maker:schedule:pause', 'maker:schedule:delete']) {
     const run = await startHeldRun(production, operations);
-    // The request is withdrawn while pause/delete read their own schedule row:
-    // the SQL write guard cannot see it, so admission must be re-checked before
-    // the in-flight cancellation.
     const controller = new AbortController();
     production.armAbortOnNextSelect(controller);
     await assert.rejects(
@@ -1309,8 +1327,6 @@ test('maker-schedule: a busy database leaves pause and delete without stopping r
     blocker.pragma('busy_timeout = 0');
     for (const channel of ['maker:schedule:pause', 'maker:schedule:delete']) {
       const run = await startHeldRun(production, operations);
-      // Another connection reserves the writer slot, so the paused decision cannot
-      // be committed: the decision must then stop nothing.
       blocker.exec('BEGIN IMMEDIATE');
       try {
         await assert.rejects(() => operations[channel](run.created.id), channel);
@@ -1366,7 +1382,6 @@ test('maker-schedule: a delete that cannot remove the row leaves the plan paused
   const production = await createProductionSchedulerHarness(t);
   const operations = production.runtime.localWriteOperations;
   const run = await startHeldRun(production, operations);
-  // Write 1 is the paused decision; the hold lands when the DELETE prepares.
   production.armHoldOnWriteNumber(2);
   await assert.rejects(
     () => operations['maker:schedule:delete'](run.created.id),
@@ -1400,8 +1415,6 @@ test('maker-schedule: an admitted pause or delete settles the decision and the c
   assert.equal(deleted.aborts(), 1, 'the admitted delete stops the accepted run');
   await deleted.running;
   assert.equal(production.sqlite.prepare('SELECT COUNT(*) AS n FROM schedules WHERE id = ?').get(deleted.created.id).n, 0);
-  // The fixture builds tables from column metadata only; the production schema
-  // carries the cascade this delete relies on (asserted below in the unread test).
 });
 
 test('maker-schedule: delete never clears unread history before its decision is committed', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -1414,8 +1427,6 @@ test('maker-schedule: delete never clears unread history before its decision is 
     'INSERT INTO schedule_runs (id, schedule_id, fired_at, status, cost_attribution) VALUES (?, ?, ?, ?, ?)',
   ).run('run-unread', created.id, Date.now(), 'failed', 'unavailable');
 
-  // The old order marked every run read first, so a delete refused after that
-  // write left the badge cleared with the history still present.
   production.clearPreparedSql();
   production.clearEvents();
   await operations['maker:schedule:delete'](created.id);
@@ -1427,15 +1438,11 @@ test('maker-schedule: delete never clears unread history before its decision is 
     production.events().some(event => event.type === 'read' && event.scheduleId === created.id),
     'a committed delete notifies the unread badge refresh',
   );
-  // The fixture creates tables from column metadata (no FK actions); the production
-  // schema is what makes the unread history disappear with the schedule.
   const cascadesWithSchedule = getTableConfig(scheduleRuns).foreignKeys.some(foreignKey =>
     foreignKey.onDelete === 'cascade'
     && foreignKey.reference().columns.some(column => column.name === 'schedule_id'));
   assert.equal(cascadesWithSchedule, true, 'schedule_runs must cascade with its schedule');
 
-  // A delete refused at its decision point leaves both the schedule and the
-  // unread history untouched.
   const refused = await operations['maker:schedule:create']({
     ...GUARDED_CREATE_INPUT, name: 'Refused delete', workingDir: production.profileDir,
   });

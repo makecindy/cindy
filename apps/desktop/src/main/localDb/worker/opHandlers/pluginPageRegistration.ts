@@ -1,14 +1,11 @@
 import type Database from 'better-sqlite3';
 import type { PluginPageActivityPhase, UpdatePluginPageTask } from '@cindy/plugin-protocol';
 
-/** The caller supplies the two Drizzle inserts. File, inline and in-process
- * workers execute the same transaction on the receiving account's connection. */
 export interface PluginPageRegistration {
   receipt: { sql: string; params: unknown[] };
   session: { sql: string; params: unknown[] };
 }
 
-// Self-contained for the inline worker, which embeds the function body.
 export function registerPluginPage(db: Database.Database, args: PluginPageRegistration): void {
   db.transaction(() => {
     db.prepare(args.receipt.sql).run(...args.receipt.params);
@@ -22,7 +19,6 @@ export interface PluginPageUpdate extends Omit<UpdatePluginPageTask, 'unread'> {
   sourceKey: string;
 }
 
-/** The list metadata belongs to the page receipt; title and preview are ordinary Session fields. */
 export function updatePluginPage(db: Database.Database, args: PluginPageUpdate): {
   phase: PluginPageActivityPhase | null;
   lastActivityAt?: number;
@@ -30,7 +26,6 @@ export function updatePluginPage(db: Database.Database, args: PluginPageUpdate):
 } | null {
   const { taskId, pluginId, viewId, sourceKey, title, preview, hoverText, phase } = args;
   return db.transaction(() => {
-    // Recheck the same owner and view at the write boundary, including a concurrent task removal.
     const row = db.prepare(`SELECT json_extract(r.payload, '$.phase') AS phase
       FROM sessions s JOIN plugin_task_requests r ON r.id = s.id
       WHERE s.id = ? AND s.source = 'plugin-page' AND s.status <> 'deleted'

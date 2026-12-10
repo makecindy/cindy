@@ -1,17 +1,3 @@
-/**
- * remoteHistoryOriginReconcile.test.ts
- * ---------------------------------------------------------------------------
- * device-link 远程历史竞速回归(被控端历史在控制端「看不见」根因)。
- *
- * 控制端启动时路由可能**先于** remote-projects bootstrap 恢复到某远程会话:此刻
- * getSessionDeviceId 仍是 undefined → ensureInitialMessages 误命中控制端本机空库
- * (被控端 row 不在本地)→ 拿到空历史且 historyLoaded=true 卡死,即使随后 mapping
- * 注入也不再重试。修复:makerChatStore 记录每个任务「按哪个 origin 加载」,
- * remoteProjectsStore 注入 / 变更来源后 reconcileOpenSessionOrigins 检测漂移并经隧道重载。
- *
- * 本测试直接调用导出的 reconcileOpenSessionOrigins(生产由 initGlobalListeners 的
- * remoteProjectsStore.subscribe 驱动),免去整套 initGlobalListeners 的 electronAPI mock。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Message, Session } from '@/lib/ccAgent.types';
@@ -24,7 +10,6 @@ vi.mock('@/lib/messageService', () => ({
 }));
 
 vi.mock('@/lib/sessionService', () => ({
-  // 远程会话:控制端本机 DB 没有该 row → sessions:get 抛 NOT_FOUND(与线上日志一致)。
   get: vi.fn(async () => {
     throw new Error('[NOT_FOUND] Session 不存在');
   }),
@@ -54,7 +39,6 @@ function dbMessage(sessionId: string, id: string, content: string): Message {
   };
 }
 
-/** 被控端经隧道返回的真历史(deviceLink.invoke 的 local-db:messages:list 应命中)。 */
 let remoteHistory: Message[] = [];
 let remoteProjectionOwner: string | null = null;
 const invoke = vi.fn(async (_deviceId: string, channel: string, _args: unknown[]) => {
@@ -90,7 +74,6 @@ function stubElectronApi(): void {
   });
 }
 
-/** 冲刷若干轮微任务,等 ensureInitialMessages 的两条 promise 链(meta + 历史)落定。 */
 async function flush(): Promise<void> {
   for (let i = 0; i < 6; i++) await Promise.resolve();
 }
@@ -126,7 +109,6 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
     await flush();
     const messages = makerChatStore.getSnapshot(s).messages;
     expect(messages.map((message) => message.clientId)).toEqual([cached.clientId]);
-    // One protected structured-view read and one legacy raw-row fallback read.
     expect(getMessages).toHaveBeenCalledTimes(2);
     makerChatStore.reconcileOpenSessionOrigins();
     makerChatStore.reconcileOpenSessionOrigins();
@@ -136,7 +118,6 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
     expect(invoke).not.toHaveBeenCalled();
     remoteHistory = [cached, dbMessage(s, 'new', 'New answer')];
     seedRemote(s);
-    // Match the production remote-projects subscriber before origin reconciliation.
     getRemoteHistoryView(s)?.setNetworkAvailable(true);
     makerChatStore.reconcileOpenSessionOrigins();
     await vi.waitFor(() => {
@@ -147,22 +128,18 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
   });
   it('启动竞速:origin 解析后经隧道重载被控端真历史(不再停留本机空库)', async () => {
     const s = sid();
-    // 1) 竞速:mapping 未注入,ensureInitialMessages 命中本机空库 → 空历史 historyLoaded=true。
     makerChatStore.ensureInitialMessages(s);
     await flush();
     expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
     expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
     expect(invoke).not.toHaveBeenCalledWith(DEVICE_ID, 'local-db:messages:list', expect.anything());
 
-    // 2) bootstrap 注入该会话来源 + 被控端真历史就位。
     remoteHistory = [dbMessage(s, 'r1', '被控端的历史消息')];
     seedRemote(s);
 
-    // 3) 生产里由 remoteProjectsStore.subscribe 自动触发;此处直接调。
     makerChatStore.reconcileOpenSessionOrigins();
     await flush();
 
-    // 4) 已经隧道重载,本机镜像出被控端历史。
     expect(invoke).toHaveBeenCalledWith(DEVICE_ID, 'local-db:messages:list', expect.anything());
     const msgs = makerChatStore.getSnapshot(s).messages;
     expect(msgs).toHaveLength(1);
@@ -172,13 +149,13 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
   it('幂等:来源未变(current === loaded)再次 reconcile 不重复隧道拉取', async () => {
     const s = sid();
     remoteHistory = [dbMessage(s, 'r1', 'x')];
-    seedRemote(s); // 加载前来源已知
+    seedRemote(s);
     makerChatStore.ensureInitialMessages(s);
     await flush();
     const firstCalls = invoke.mock.calls.filter((c) => c[1] === 'local-db:messages:list').length;
     expect(firstCalls).toBe(1);
 
-    makerChatStore.reconcileOpenSessionOrigins(); // current === loaded → no-op
+    makerChatStore.reconcileOpenSessionOrigins();
     await flush();
     const afterCalls = invoke.mock.calls.filter((c) => c[1] === 'local-db:messages:list').length;
     expect(afterCalls).toBe(1);
@@ -204,7 +181,6 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
     await flush();
     expect(makerChatStore.getSnapshot(s).messages).toHaveLength(1);
 
-    // 设备下线:移除来源 mapping。reconcile 不应把已加载的历史清成本机空库。
     remoteProjectsStore.removeDevice(DEVICE_ID);
     makerChatStore.reconcileOpenSessionOrigins();
     await flush();
@@ -220,12 +196,10 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
       }) as never,
     );
 
-    // 首拉先按本机来源完成，metadata 请求故意留在途。
     makerChatStore.ensureInitialMessages(s);
     await flush();
     expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
 
-    // 来源解析后触发新一轮远程首拉，旧 metadata Promise 必须失效。
     remoteHistory = [dbMessage(s, 'r1', 'remote')];
     seedRemote(s);
     makerChatStore.reconcileOpenSessionOrigins();
@@ -345,7 +319,6 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
     const s = sid();
     remoteHistory = [dbMessage(s, 'r1', 'remote')];
     seedRemote(s);
-    // 后台推送（如 fastMode/status/live message）留下切片，但从未调 ensureInitialMessages 或 enterView。
     makerChatStore.mirrorSessionFields(s, { fastMode: true });
     expect(makerChatStore.__hasSessionForTest(s)).toBe(true);
 
@@ -367,7 +340,6 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
     expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
     invoke.mockClear();
 
-    // 设备断连后恢复（当前没有打开该会话视图）：reconcileOpenSessionOrigins 不应替后台缓存会话重拉。
     remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
     makerChatStore.reconcileOpenSessionOrigins();
     seedRemote(s);

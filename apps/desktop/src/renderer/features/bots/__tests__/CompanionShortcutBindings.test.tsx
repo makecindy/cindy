@@ -27,8 +27,6 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'electronAPI');
 });
 
-// #15768 / unit. Exercise the installed key listeners and router with two saved
-// Windows bindings. Roster position, display names and task order all change.
 it('opens the bound main chat on keydown and yields during recording', () => {
   const combo = (code: string) => ({ code, ctrl: true, alt: true, meta: false, shift: false });
   Object.defineProperty(window, 'electronAPI', {

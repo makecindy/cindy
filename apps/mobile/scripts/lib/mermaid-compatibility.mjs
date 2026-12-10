@@ -2,9 +2,6 @@ import { build, transform } from 'esbuild';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-// Android 10 can retain WebView 74. The upstream bundle also needs runtime APIs
-// that syntax lowering alone does not supply. Keep the shims in this WebView,
-// preserve native implementations, and never change the React Native runtime.
 const target = ['es2019', 'chrome74'];
 const compatibilityEntry = String.raw`
 import clone from '@ungap/structured-clone';

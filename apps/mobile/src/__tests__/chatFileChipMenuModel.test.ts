@@ -5,7 +5,6 @@ import type { ChatFilePathTarget } from '@/session/chatFilePathContext';
 
 const file: ChatFilePathTarget = { kind: 'file', relPath: 'src/App.tsx', absPath: '/w/src/App.tsx', line: 42 };
 const dir: ChatFilePathTarget = { kind: 'directory', relPath: 'src/components', absPath: '/w/src/components' };
-/** workdir 外文件:relPath 为 null,动作走 absPath 通道。 */
 const outsideFile: ChatFilePathTarget = { kind: 'file', relPath: null, absPath: '/tmp/cindy-web-hero.png' };
 
 describe('chatFileChipMenuModel', () => {
@@ -57,7 +56,6 @@ describe('chatFileChipMenuModel', () => {
       'share',
     ]);
     expect(chatFileChipMenuRows(pdf, 'ios')[0]?.key).toBe('open');
-    // 非 PDF 文件在 Android 上照常预览。
     expect(chatFileChipMenuRows(file, 'android')[0]?.key).toBe('open');
   });
 });

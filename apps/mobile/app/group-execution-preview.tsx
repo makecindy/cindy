@@ -1,5 +1,3 @@
-/** Development-only viewport fixture; mounts the production group screen unchanged.
- * cindy://group-execution-preview?width=320&groupId=execution-qa-work */
 import { Redirect, useLocalSearchParams } from 'expo-router';
 import { View } from 'react-native';
 import { GeometryContext, PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';

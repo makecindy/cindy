@@ -3,9 +3,6 @@ import Security
 import XCTest
 @testable import CarPlayCredentialAccess
 
-// Native unit tier: actual migration with injected Keychain ports. No real credentials.
-// Gap: JS tests cannot detect value-overwriting migration, broad queries or lock errors.
-// Minimum failures: legacy identity while locked; refresh/delete between query and update.
 final class CredentialAccessTests: XCTestCase {
   let device = "xdt.mobile.deviceId"
   func item(_ key: String, _ access: CFString = kSecAttrAccessibleWhenUnlocked) -> [String: Any] {
@@ -37,7 +34,6 @@ final class CredentialAccessTests: XCTestCase {
       XCTAssertEqual(query[kSecAttrAccessGroup as String] as? String, "test.group")
       XCTAssertEqual(query[kSecAttrGeneric as String] as? Data, Data(key.utf8))
       XCTAssertNil(query[kSecAttrAccessible as String])
-      // Only an attribute update. Refreshed payloads and removed entries stay untouched.
       XCTAssertEqual(Set(changes.keys), [kSecAttrAccessible as String])
       XCTAssertEqual(changes[kSecAttrAccessible as String] as? String,
         (key == login || key == accounts ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly) as String)
@@ -63,9 +59,6 @@ final class CredentialAccessTests: XCTestCase {
     XCTAssertTrue(ready)
     XCTAssertTrue(migrated)
 
-    // iOS Keychain returns `<SecAccessControlRef: ak>` / `<SecAccessControlRef: aku>` (without
-    // `dacl(true)`) for items stored with only kSecAttrAccessible, which does not CFEqual a
-    // freshly created SecAccessControlCreateWithFlags(..., [], ...).
     let sampleRef = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlocked, .biometryAny, nil)!
     XCTAssertTrue(CindyCarPlayCredentialAccess.isUnconstrainedAccessControl(
       sampleRef,

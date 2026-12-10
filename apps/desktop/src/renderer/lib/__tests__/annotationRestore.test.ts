@@ -1,11 +1,3 @@
-/**
- * annotationRestore —「烧录附件 → 可编辑态」唯一实现的行为锁定。
- *
- * 队列编辑草稿、队列编辑"是否未改"比较、回退草稿三处共用本模块;这里锁住配对
- * 条件(防止把无关原图换进来)与还原形态(原图 url / 扩展名 / MIME、去 annotated、
- * 笔迹深拷贝)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -79,7 +71,6 @@ describe('toEditableAnnotatedAttachment', () => {
     expect(editable).not.toHaveProperty('annotationRegions');
     expect(editable).not.toHaveProperty('annotationSourceUrl');
     expect(editable.annotationStrokes?.[0]).not.toBe(strokes[0]);
-    // 输入不被修改。
     expect(burned.annotated).toBe(true);
   });
 

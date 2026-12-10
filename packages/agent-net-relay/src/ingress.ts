@@ -1,7 +1,6 @@
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 
-/** Fixed local ingress only: no user-controlled destination, auth translation or body reserialization. */
 export function createLoopbackIngress(base: string, matchesPath: (path: string) => boolean = () => true, protocol: 'http' | 'https' = 'http') {
   const target = new URL(base);
   if (target.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(target.hostname)

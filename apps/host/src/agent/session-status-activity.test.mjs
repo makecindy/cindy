@@ -152,7 +152,6 @@ test('Host session activity tracker keeps silent-stop continuation open, suppres
   });
 
   try {
-    // Silent-stop continuation must not drop a subsequent exhausted terminal error.
     tracker.handleEvent({ sessionId: 's-cont', event: { type: 'status', data: { isRunning: true } } });
     tracker.handleEvent({ sessionId: 's-cont', event: { type: 'done', data: { silentStop: true } } });
     tracker.handleEvent({ sessionId: 's-cont', event: { type: 'error', data: { message: 'exhausted', isTerminal: true } } });
@@ -160,21 +159,23 @@ test('Host session activity tracker keeps silent-stop continuation open, suppres
     assert.equal(emitted.at(-1)?.phase, 'error');
     assert.equal(emitted.at(-1)?.attention, true);
 
-    // Muted task stays on sidebar activity push but is excluded from foreground summary; worker excluded from both.
     tracker.handleEvent({ sessionId: 's-muted', event: { type: 'status', data: { isRunning: true } } });
     assert.equal(emitted.at(-1)?.sessionId, 's-muted');
     assert.equal(emitted.at(-1)?.phase, 'running');
 
     const beforeWorker = emitted.length;
     tracker.handleEvent({ sessionId: 's-worker', event: { type: 'status', data: { isRunning: true } } });
-    assert.equal(emitted.length, beforeWorker);
+    assert.equal(emitted.length, beforeWorker + 1);
+    assert.deepEqual(emitted.at(-1), { sessionId: 's-worker', phase: 'running', compactDetail: '', attention: false });
+    const replay = [];
+    tracker.replay(payload => replay.push(payload));
+    assert.deepEqual(replay.find(payload => payload.sessionId === 's-worker'), emitted.at(-1));
 
     const fg = tracker.getForegroundTaskActivity();
     assert.equal(fg.runningCount, 0);
     assert.equal(fg.unreadCount, 1);
     assert.equal(fg.selected?.sessionId, 's-cont');
 
-    // Advancing past retention TTL fires the prune timer and updates foreground summary.
     now += 25 * 60 * 60 * 1_000;
     const due = [...timers.entries()].sort((a, b) => a[1].at - b[1].at);
     for (const [id, entry] of due) {
@@ -226,7 +227,6 @@ test('Host session activity tracker handles silent-stop pending, turn_stopped, p
   });
 
   try {
-    // 1. Silent-stop pending holds completion across status:Done + done(silentStopPending), settles on recorded receipt.
     tracker.handleEvent({ sessionId: 's-ss', event: { type: 'status', data: { isRunning: true } } });
     assert.equal(tracker.getSessionActivity('s-ss')?.phase, 'running');
     assert.deepEqual(metaReads, ['s-ss']);
@@ -243,7 +243,6 @@ test('Host session activity tracker handles silent-stop pending, turn_stopped, p
     assert.equal(tracker.getSessionActivity('s-ss')?.phase, 'completed');
     assert.equal(tracker.getSessionActivity('s-ss')?.attention, true);
 
-    // 2. Post-TTL archive clears remoteUnreadTerminals so replay stays empty.
     now += 25 * 60 * 60 * 1_000;
     runTimers(now);
     assert.equal(tracker.getSessionActivity('s-ss')?.attention, true);
@@ -253,7 +252,6 @@ test('Host session activity tracker handles silent-stop pending, turn_stopped, p
     tracker.replay(payload => replayedArchived.push(payload), 's-ss');
     assert.equal(replayedArchived.every(item => item.attention === false), true);
 
-    // 3. Explicit Host turn_stopped suppresses trailing status:Done and done{}, and status:cancelled never marks unread.
     tracker.handleEvent({ sessionId: 's-abort', event: { type: 'status', data: { isRunning: true } } });
     tracker.handleEvent({ type: 'turn_stopped', sessionId: 's-abort' });
     const countAfterAbort = emitted.length;
@@ -266,7 +264,6 @@ test('Host session activity tracker handles silent-stop pending, turn_stopped, p
     tracker.handleEvent({ sessionId: 's-cancel', event: { type: 'done', data: { status: 'cancelled' } } });
     assert.equal(tracker.getSessionActivity('s-cancel'), null);
 
-    // 4. Streaming text chunks coalesce until the 250ms timer fires.
     tracker.handleEvent({ sessionId: 's-stream', event: { type: 'status', data: { isRunning: true } } });
     const countBeforeChunks = emitted.length;
     tracker.handleEvent({ sessionId: 's-stream', event: { type: 'text', data: { text: 'hello ' } } });
@@ -323,13 +320,11 @@ test('Host session activity tracker suppresses autoResumePending errors, retains
     tracker.handleEvent({ sessionId: 's-queue', event: { type: 'status', data: { isRunning: true } } });
     tracker.handleEvent({ sessionId: 's-queue', event: { type: 'done', data: {} } });
     assert.equal(tracker.getSessionActivity('s-queue')?.phase, 'running');
-    // The next queued turn starts before a late empty notification for the previous one.
     tracker.handleEvent({ sessionId: 's-queue', event: { type: 'status', data: { isRunning: true } } });
     queued = false;
     tracker.handleEvent({ type: 'queue_emptied', sessionId: 's-queue' });
     assert.equal(tracker.getSessionActivity('s-queue')?.phase, 'running');
 
-    // Removing the last pending input during persistence must settle this turn's completion.
     queued = true;
     tracker.handleEvent({ sessionId: 's-queue', event: { type: 'done', data: {} } });
     queued = false;
@@ -388,8 +383,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
   });
 
   try {
-    // 1. Per-round silenced run: startup create emits running before provider status, done holds running across settlement,
-    // and archive releases cleanly without ever emitting attention=true.
     tracker.handleEvent({ type: 'schedule_event', event: { type: 'session-bound', scheduleId: 'sched-1', runId: 'run-1', sessionId: 's-quiet' } });
     tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-1', runId: 'run-1', sessionId: 's-quiet' } });
     tracker.handleEvent({ type: 'session_changed', action: 'create', sessionId: 's-quiet' });
@@ -402,7 +395,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
     const countBeforeDone = emitted.length;
     now += 50;
     tracker.handleEvent({ sessionId: 's-quiet', event: { type: 'done', data: { result: 'quiet' } } });
-    // Local foreground summary drops immediately, while relay holds running with zero attention frames.
     assert.equal(tracker.getForegroundTaskActivity().runningCount, 0);
     assert.equal(tracker.getForegroundTaskActivity().unreadCount, 0);
     assert.equal(emitted.slice(countBeforeDone).some(p => p.sessionId === 's-quiet' && p.attention === true), false);
@@ -411,7 +403,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
     tracker.replay(payload => replayDuringSettle.push(payload), 's-quiet');
     assert.equal(replayDuringSettle.at(-1)?.phase, 'running');
 
-    // Archive commits before scheduler completed: releases relay hold cleanly.
     now += 50;
     tracker.handleEvent({ type: 'session_changed', sessionId: 's-quiet', patch: { status: 'archived' } });
     assert.equal(emitted.at(-1)?.sessionId, 's-quiet');
@@ -419,7 +410,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
     assert.equal(emitted.at(-1)?.attention, false);
     tracker.handleEvent({ type: 'schedule_event', event: { type: 'completed', scheduleId: 'sched-1', runId: 'run-1', sessionId: 's-quiet', silenced: true } });
 
-    // 2. Silenced run kept active releases when scheduler emits completed(silenced: true).
     now += 50;
     tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-2', runId: 'run-2', sessionId: 's-kept' } });
     tracker.handleEvent({ sessionId: 's-kept', event: { type: 'status', data: { isRunning: true } } });
@@ -431,7 +421,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
     assert.equal(emitted.at(-1)?.phase, 'completed');
     assert.equal(emitted.at(-1)?.attention, false);
 
-    // 3. Lost terminal event releases after SILENCED_RELAY_HOLD_MAX_MS safety bound.
     now += 50;
     tracker.handleEvent({ type: 'schedule_event', event: { type: 'silenced', scheduleId: 'sched-3', runId: 'run-3', sessionId: 's-lost' } });
     tracker.handleEvent({ sessionId: 's-lost', event: { type: 'status', data: { isRunning: true } } });
@@ -442,7 +431,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
     assert.equal(emitted.at(-1)?.phase, 'completed');
     assert.equal(emitted.at(-1)?.attention, false);
 
-    // 4. Prior unread attention is preserved silently without playing as a fresh alert or holding running.
     now += 50;
     tracker.handleEvent({ sessionId: 's-prior', event: { type: 'status', data: { isRunning: true } } });
     tracker.handleEvent({ sessionId: 's-prior', event: { type: 'done', data: {} } });
@@ -455,7 +443,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
     assert.equal(emitted.at(-1)?.attention, true);
     assert.equal(emitted.at(-1)?.completionNotification, 'silent');
 
-    // 5. Silent-stop pending preserves turnOrigin across input_receipt recorded; internal completions stay quiet immediately.
     setSilencedRunProbe(runId => runId === 'run-probe');
     now += 50;
     tracker.handleEvent({ sessionId: 's-probe', event: { type: 'status', data: { isRunning: true } } });
@@ -478,8 +465,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
     assert.equal(emitted.at(-1)?.phase, 'completed');
     assert.equal(emitted.at(-1)?.attention, false);
 
-    // 6. Non-scheduler turn-level silent completion (`agentMeta.silentCompletion` + `quietArchivePending`)
-    // suppresses attention and holds relay in running until archive or `releaseSilentTurnHold`.
     now += 50;
     tracker.handleEvent({ sessionId: 's-turn-silent', event: { type: 'status', data: { isRunning: true } } });
     const countBeforeTurnSilentDone = emitted.length;
@@ -499,13 +484,6 @@ test('Host session activity tracker suppresses silenced completions and holds re
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：createHostSessionActivityTracker.handleEvent 消费 session_background_work 后，
-//   relay 发出的 local-db:sessions:activity（供手机与远端桌面展示）在后台命令运行期保持 running，
-//   并在结束后静默还原原未读终态，且不复活已归档任务。
-// - Bug 依据：本机/Node Host 后台工作命令在回合结束后未同步至远端活动流，手机误归为待处理。
-// - 现有覆盖缺口：原 session-status-activity.test.mjs 仅覆盖主回合与静默调度，未覆盖 session_background_work。
-// - 最小失败输入：主回合 done 后收到 session_background_work(active: true)，或 done 前置到达后再收 done；tier=unit。
 test('Host session activity tracker projects post-turn background work as running and settles silently', () => {
   const emitted = [];
   let now = 80_000;
@@ -517,7 +495,6 @@ test('Host session activity tracker projects post-turn background work as runnin
   });
 
   try {
-    // 1. Background work activates after turn done -> running -> settles silently preserving unread attention.
     tracker.handleEvent({ sessionId: 's-bg-work', event: { type: 'status', data: { isRunning: true } } });
     tracker.handleEvent({ sessionId: 's-bg-work', event: { type: 'done', data: {} } });
     assert.equal(tracker.getSessionActivity('s-bg-work')?.phase, 'completed');
@@ -534,7 +511,6 @@ test('Host session activity tracker projects post-turn background work as runnin
     assert.equal(tracker.getSessionActivity('s-bg-work')?.attention, true);
     assert.equal(emitted.at(-1)?.completionNotification, 'silent');
 
-    // 2. Background work signalled before turn done resumes running once the turn settles, then hands off cleanly to a new turn.
     now += 100;
     tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'status', data: { isRunning: true } } });
     tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-defer', active: true, turnStarting: false });

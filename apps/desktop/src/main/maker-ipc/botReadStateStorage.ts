@@ -65,19 +65,13 @@ interface Partition {
   names: Set<string> | null;
 }
 
-/** Dependencies are owner-scoped Main capabilities, not renderer-provided paths or account authority. */
 export interface BotReadStateStorageDependencies {
   currentOwner: () => { dataOwnerId: string | null; generation: number };
   boundaryPending: () => boolean;
   ownerRoot: () => string;
-  /** The identity stays in Main; windows get only the versioned invalidation. */
   publish?: (event: BotReadStateChanged, identity: BotReadIdentity) => void;
 }
 
-/**
- * One Main writer merges per-identity facts before acknowledging them. No full-table writes,
- * pruning by roster membership, or localStorage conflict-resolution protocol lives here.
- */
 export function createBotReadStateStorage(deps: BotReadStateStorageDependencies) {
   const instanceId = randomUUID();
   const partitions = new Map<string, Partition>();
@@ -96,7 +90,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     const key = JSON.stringify([owner.dataOwnerId, owner.generation, root]);
     let partition = partitions.get(key);
     if (!partition) {
-      // No work may retain a previous account's in-memory projection across a boundary.
       partitions.clear();
       partition = { root, revision: 0, records: new Map(), names: null };
       partitions.set(key, partition);
@@ -110,7 +103,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     try {
       position = decodePosition(readAtomicFileSync(path.join(partition.root, `${name}.json`)), name);
     } catch {
-      // An unreadable/invalid record is not an empty position that a later seed may overwrite.
       throwIpcError('INTERNAL', 'BOT_READ_STATE_READ_FAILED');
     }
     partition.records.set(name, position);
@@ -127,7 +119,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     }
     partition.names = new Set(names.filter(name => /^[a-f0-9]{64}\.json(?:\.bak)?$/.test(name))
       .map(name => name.replace(/\.json(?:\.bak)?$/, '')));
-    // Writes before the first snapshot must not disappear from that snapshot's index.
     for (const [name, value] of partition.records) if (value) partition.names.add(name);
     return partition.names;
   }
@@ -145,12 +136,11 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     if (Buffer.byteLength(raw, 'utf8') > MAX_RECORD_BYTES) throwIpcError('INVALID_PARAMS', 'BOT_READ_RECORD_TOO_LARGE');
     try { atomicWriteFileSync(path.join(partition.root, `${name}.json`), raw); }
     catch { throwIpcError('INTERNAL', 'BOT_READ_STATE_WRITE_FAILED'); }
-    // Only the committed file becomes a shared fact. A failed write leaves cache/revision unchanged.
     partition.records.set(name, next);
     partition.names?.add(name);
     partition.revision += 1;
     try { deps.publish?.({ owner: { ...owner }, instanceId, revision: partition.revision }, incoming.identity); }
-    catch { /* Notification loss must not turn a durable commit into a reported save failure. */ }
+    catch { }
     return next;
   }
 
@@ -168,7 +158,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
       const positions: BotReadPosition[] = [];
       for (const incoming of request.positions) {
         positions.push(merge(partition, owner, incoming));
-        // No network await is held in the serial lane; yield large local batches to the main loop.
         if (positions.length % 32 === 0) { await yieldToMain(); checkOwner(owner); }
       }
       return { ...version(), positions };
@@ -185,7 +174,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     }
     const names = [...namesFor(partition)].sort().filter(name => name > after);
     const positions: BotReadPosition[] = [];
-    // Reserve room for version/cursor. Each record is bounded independently of account size.
     let bytes = Buffer.byteLength(JSON.stringify({ ...version(), positions }), 'utf8') + 1024;
     for (let index = 0; index < names.length; index += 1) {
       const name = names[index]!;
@@ -210,7 +198,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
   }
 
   return {
-    /** Main-only read of the same committed position the windows use. */
     readPosition(owner: BotReadOwner, identity: BotReadIdentity): Promise<number | undefined> {
       return enqueue(async () => {
         const partition = partitionFor(owner);
@@ -223,13 +210,11 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
           const backup = main === null ? await readOptional(`${file}.bak`) : null;
           checkOwner(owner);
           position = decodePosition(main ?? backup, name);
-          // Leave backup recovery to the existing window/storage path.
           if (backup === null) partition.records.set(name, position);
         }
         return position ? effectiveBotReadAt(position) : undefined;
       });
     },
-    /** Queue before parsing/capturing any owner path; queued old-account commands still fail closed. */
     access(input: unknown): Promise<BotReadStateResult> {
       return enqueue(() => run(input));
     },

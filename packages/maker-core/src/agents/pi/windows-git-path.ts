@@ -14,16 +14,6 @@ import {
 
 export type WindowsPathKind = 'file' | 'directory';
 
-/**
- * Windows Git/PATH helpers for the future Pi shell integration.
- *
- * Behavior is adapted from oh-my-pi's `crates/pi-shell/src/windows.rs`
- * (https://github.com/can1357/oh-my-pi, commit 326d24bd40d9858e24e1036ae739c27c72eeb543).
- * The upstream project is MIT-licensed; this small, dependency-free port is
- * compatible with Cindy's Apache-2.0 distribution. It is intentionally not
- * wired into PiAgent or any production startup path in this PR.
- */
-
 export interface WindowsGitPathProbes {
   readRegistryInstallPaths: () => readonly string[];
   findGitExecutablesOnPath: (pathValue: string | undefined) => readonly string[];
@@ -48,11 +38,6 @@ export const WINDOWS_GIT_REGISTRY_KEYS = [
 const WINDOWS_GIT_EXECUTABLE = 'git.exe';
 const WINDOWS_PATH_PROBE_TIMEOUT_MS = 3_000;
 
-/**
- * PowerShell emits each registry value as UTF-16LE Base64. The transport is
- * therefore ASCII-only and cannot be corrupted by the active Windows console
- * code page before Node receives it.
- */
 export function decodeWindowsRegistryBase64Lines(output: string): string[] {
   const values: string[] = [];
   for (const rawLine of output.split(/\r?\n/)) {
@@ -101,7 +86,6 @@ function defaultReadRegistryInstallPaths(logger?: WindowsGitPathLogger): readonl
   }
 }
 
-/** Decode the ASCII-only records emitted by the bounded PowerShell path probe. */
 export function decodeWindowsPathKindLines(output: string): Map<string, WindowsPathKind> {
   const kinds = new Map<string, WindowsPathKind>();
   for (const rawLine of output.split(/\r?\n/)) {
@@ -121,7 +105,6 @@ export function decodeWindowsPathKindLines(output: string): Map<string, WindowsP
   return kinds;
 }
 
-/** Preserve records emitted before a bounded native probe fails or times out. */
 export function decodeWindowsPathKindsFromProbeError(error: unknown): Map<string, WindowsPathKind> {
   const partialOutput = (error as { stdout?: string | Buffer } | undefined)?.stdout;
   if (typeof partialOutput === 'string') return decodeWindowsPathKindLines(partialOutput);
@@ -131,14 +114,9 @@ export function decodeWindowsPathKindsFromProbeError(error: unknown): Map<string
 
 function isWindowsUncPath(candidate: string): boolean {
   if (!candidate.startsWith('\\\\') && !candidate.startsWith('//')) return false;
-  // Device paths (`\\?\` and `\\.\`) are not network shares.
   return !/^\\\\[?.]\\/.test(candidate);
 }
 
-/**
- * Keep network candidates in a separate native probe: an offline UNC share or
- * mapped network drive must not consume the timeout for local Git paths.
- */
 export function partitionWindowsProbeCandidates(
   candidates: readonly string[],
   networkDriveLetters: ReadonlySet<string>,
@@ -260,19 +238,11 @@ function defaultProbeWindowsPathKindBatches(
     warnWindowsGitPathProbeDiagnostics(logger, 'path-kinds', output);
     return decodeWindowsPathKindLines(output);
   } catch (error) {
-    // The coordinator's private kill-on-close job owns any nested probes,
-    // including when execFileSync terminates the coordinator on timeout.
     warnWindowsGitPathProbeFailure(logger, 'path-kinds', error);
     return decodeWindowsPathKindsFromProbeError(error);
   }
 }
 
-/**
- * Resolve local and network filesystem metadata in separate bounded native
- * subprocesses. A disconnected UNC share or mapped drive can never delay
- * local Git discovery, and can delay its own best-effort batch only up to the
- * configured timeout.
- */
 function defaultProbeWindowsPathKinds(
   candidates: readonly string[],
   logger?: WindowsGitPathLogger,
@@ -292,8 +262,6 @@ function defaultProbeWindowsPathKinds(
 function isFullyQualifiedWindowsPath(candidate: string): boolean {
   if (!path.win32.isAbsolute(candidate)) return false;
   const root = path.win32.parse(candidate).root;
-  // `\foo` and `/foo` resolve against the process's current drive on Windows.
-  // Only drive-rooted, UNC and device paths are stable discovery inputs.
   return root !== '\\' && root !== '/';
 }
 
@@ -305,8 +273,6 @@ function windowsExecutableCandidatesOnPath(
   const candidates: string[] = [];
   for (const rawDirectory of pathValue.split(';')) {
     const directory = rawDirectory.trim().replace(/^"|"$/g, '');
-    // Blank and relative PATH entries both mean the current directory on
-    // Windows. Discovery must never inspect or execute workspace files.
     if (!directory || !isFullyQualifiedWindowsPath(directory)) continue;
     candidates.push(path.win32.join(directory, executableName));
   }
@@ -490,8 +456,6 @@ export function resolveWindowsGitPath({
     readRegistryInstallPaths: () => defaultReadRegistryInstallPaths(logger),
     findGitExecutablesOnPath: defaultFindGitExecutablesOnPath,
     probePathKinds: (candidates) => defaultProbeWindowsPathKinds(candidates, logger),
-    // The production resolver replaces these placeholders with one batched
-    // snapshot. They remain injectable for cross-platform pure-function tests.
     isDirectory: () => false,
     isFile: () => false,
     ...overrides,

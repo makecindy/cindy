@@ -28,8 +28,6 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: state.forbidden,
   dataOwnerStorageKey: (owner: string) => `test-${owner}`,
 }));
-// Native stores ask the injected owner context for the ambient owner; pure inspection
-// receives its owner root explicitly and must not consult it either.
 vi.mock('../../ownerContext.js', () => ({
   configureOwnerContext: () => {},
   ownerScopedPath: state.forbidden, activeDataOwnerId: state.forbidden, hasCommittedOwner: state.forbidden,
@@ -168,7 +166,6 @@ let base: string;
 beforeAll(() => { base = fs.mkdtempSync(path.join(os.tmpdir(), 'core-settings-')); });
 beforeEach(() => {
   state.root = fs.mkdtempSync(path.join(base, 'profile-'));
-  // Profile-root stores (e.g. agent-resource) read the injected userData root, not Electron.
   configureUserDataDir(state.root);
   state.owner = 'owner-a'; state.generation = 1; state.platform = 'darwin'; state.arch = 'arm64';
   state.legacyOtherOwner = false;
@@ -294,7 +291,6 @@ it('aggregates all fixed leaves with native facts, bounded-domain error isolatio
   expect(Object.keys(result.fields).sort()).toEqual([...CORE_SETTINGS_FIELD_IDS].sort());
   expect(result.fields['collaboration.workerSoftLimit']).toEqual({ status: 'unreadable' });
   expect(result.fields['gitSafety.autoSnapshotEnabled']).toEqual({ status: 'value', value: true, source: 'default' });
-  // The app has no vision bridge; its snapshot fields stay in the contract as unsupported.
   expect(result.fields['visionBridge.enabled']).toEqual({ status: 'unsupported' });
   expect(result.collections?.visionBridgeTargets).toEqual({ status: 'unsupported' });
   expect(JSON.stringify(result)).not.toContain('private-device');
@@ -308,7 +304,6 @@ it.each(['darwin', 'win32', 'linux'] as const)('marks inapplicable fields on %s 
   const result = unchanged(() => readCoreSettings({ getContext: context, stores }));
   expect(result.fields['windowBehavior.windowsCloseBehavior'].status).toBe(platform === 'win32' ? 'value' : 'unsupported');
   expect(result.fields['windowBehavior.linuxCloseBehavior'].status).toBe(platform === 'linux' ? 'value' : 'unsupported');
-  // No platform has an embedded iOS simulator.
   expect(result.fields['iosSimulator.autoOpenEmbeddedPanel'].status).toBe('unsupported');
   expect(result.fields['updateChannel.enableBeta'].status).toBe(supportsBetaUpdateChannel(platform, state.arch) ? 'value' : 'unsupported');
   expect(result.fields['contacts.deviceSyncEnabled'].status).toBe('unsupported');

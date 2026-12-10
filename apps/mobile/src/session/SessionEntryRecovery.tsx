@@ -8,15 +8,12 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { spacing } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 
-// Stable route options to clear any previously mounted task/file headerTitle
-// (SessionStackHeader / SimpleStackHeader) when a route falls back to entry recovery.
 const EMPTY_ENTRY_HEADER_OPTIONS = {
   title: '',
   headerTitle: '',
   headerRight: undefined,
 } as const;
 
-/** Local entry chrome stays available even when remote task content cannot mount. */
 export function SessionEntryStatus({ title, copy, loading, resetHeader = false, children }: {
   title: string; copy: string; loading?: boolean; resetHeader?: boolean; children?: ReactNode;
 }) {

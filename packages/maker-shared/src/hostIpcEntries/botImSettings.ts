@@ -1,16 +1,5 @@
-/**
- * Host IPC registry entries for the bot-im-settings family:
- * - local-db:bots:model-chain-settings-{get,set,reset}
- * - local-db:bots:read-state:{get,update} (+ local-db:bots:read-state:changed push)
- * - maker:im-default-settings:{get,set,reset}
- *
- * Shapes mirror the desktop handlers (localDb/ipc/bots.ts, maker-ipc/botReadStateIpc.ts,
- * bootstrap-electron.ts), so a window on older or newer builds keeps a stable contract.
- * Explicit literals keep the channel-coverage scan exact.
- */
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
-/** Persisted route as the store returns it: every field normalized, no length cap on stored text. */
 export const BOT_MODEL_ROUTE: HostIpcSchema = {
   type: 'object',
   properties: {
@@ -24,10 +13,6 @@ export const BOT_MODEL_ROUTE: HostIpcSchema = {
   },
 };
 
-/**
- * Submitted route, as normalizeBotModelChain accepts it from older peers: only a non-blank model is
- * required; harness, provider, effort and fastMode are filled by normalization.
- */
 const BOT_MODEL_ROUTE_INPUT: HostIpcSchema = {
   type: 'object',
   properties: {
@@ -69,11 +54,6 @@ const BOT_READ_STATE: HostIpcSchema = {
   },
 };
 
-/**
- * Prune ids are filtered by the ledger (first 5,000, non-empty, at most 160 chars) instead of being
- * rejected wholesale; one stale long id must not drop the whole report. Validation therefore does
- * not run on the items: the ledger keeps the valid prefix, exactly as the desktop handler does.
- */
 const ID_LIST: HostIpcSchema = {
   type: 'array',
   items: { type: 'string' },
@@ -182,7 +162,6 @@ const IM_PLUGIN_ENGINE_PATCH: HostIpcSchema = {
     agentDeviceId: { type: 'string', maxLength: 128, nullable: true, optional: true },
     providerId: { type: 'string', nullable: true, optional: true },
     model: { type: 'string', optional: true },
-    // '' selects the plugin engine's own default effort; only acp accepts it.
     effort: {
       type: 'string',
       enum: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
@@ -208,7 +187,6 @@ const IM_SETTINGS_PATCH: HostIpcSchema = {
         acp: { ...IM_PLUGIN_ENGINE_PATCH, optional: true },
       },
     },
-    // Old flat patch fields, applied by parseImDefaultSettingsPatch to the selected harness.
     agentDeviceId: { type: 'string', maxLength: 128, nullable: true, optional: true },
     providerId: { type: 'string', nullable: true, optional: true },
     model: { type: 'string', optional: true },

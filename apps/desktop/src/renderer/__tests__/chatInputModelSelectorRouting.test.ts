@@ -91,18 +91,13 @@ describe('ChatInput model source switching wiring', () => {
     const modelChange = chatInputSource.slice(modelStart, providerStart);
     const providerChange = chatInputSource.slice(providerStart, handleStart);
 
-    // 意图计算统一走 resolveModelThinkingIntent：缺记忆按 UI 默认开，来源/引擎未知时不猜。
     expect(chatInputSource).toMatch(
       /function resolveModelThinkingIntent\([\s\S]*?getThinking[\s\S]*?\?\?\s*true[\s\S]*?\n\}/,
     );
-    // 换模型：本地 + 远程两条原子选择都带上；缺意图时不传（Pi 侧保持现状）。
     expect(modelChange).toMatch(/const nextThinking = resolveModelThinkingIntent\(\{/);
     expect(modelChange.match(/thinking: nextThinking/g)).toHaveLength(2);
-    // 失败回滚同样要带（与换来源分支对称）：否则回滚那次不下发档位，Pi 会停在
-    // 失败那次收敛后的档位上。
     expect(modelChange).toMatch(/const rollbackThinking = resolveModelThinkingIntent\(\{/);
     expect(modelChange.match(/thinking: rollbackThinking/g)).toHaveLength(1);
-    // 换来源（含失败回滚）同样要带，否则切到 Pi 新路由时旧档位会残留。
     expect(
       providerChange.match(/const targetThinking = resolveModelThinkingIntent\(\{/g),
     ).toHaveLength(2);
@@ -118,14 +113,12 @@ describe('ChatInput model source switching wiring', () => {
       agentSwitchStart,
     );
     const agentSwitch = chatInputSource.slice(agentSwitchStart, agentSwitchEnd);
-    // switchSessionAgent 的第 7 参必须带上目标 (引擎,来源,模型) 的思考意图。
     expect(agentSwitch).toMatch(/const targetThinking =[\s\S]*?getThinking/);
     expect(agentSwitch).toMatch(/switchSessionAgent\([\s\S]*?targetThinking,\s*\);/);
 
     const toggleStart = chatInputSource.indexOf('onThinkingChange={async (enabled) => {');
     const toggleEnd = chatInputSource.indexOf('modelMemory={modelMemory}', toggleStart);
     const toggle = chatInputSource.slice(toggleStart, toggleEnd);
-    // 意图期内切开关必须写回 staged 意图（否则发送结算按旧快照把思考又打开）。
     expect(toggle).toContain('getAgentSwitchIntent(sessionId)');
     expect(toggle).toContain('thinking: enabled');
   });
@@ -273,7 +266,6 @@ describe('ChatInput model source switching wiring', () => {
     expect(guard.slice(legacyPiGuard, zeroUsagePass)).toContain('return false;');
     expect(sshHostGuard).toBeGreaterThan(-1);
     expect(sshHostGuard).toBeLessThan(catalogTargetResolution);
-    // The Codex delegation runs first; other SSH harnesses keep their old guard.
     expect(guard).toContain('if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;');
     expect(remoteGuard).toBeLessThan(remoteBlock);
     const shrinkGate = guard.slice(remoteGuard, remoteBlock);
@@ -312,7 +304,6 @@ describe('ChatInput model source switching wiring', () => {
     const selectorBlock = chatInputSource.slice(selectorStart, selectorEnd + 2);
 
     expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
-    // A highlighted same-model replacement must still emit the user's explicit source choice.
     expect(selectorBlock).toContain("reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}");
   });
 
@@ -327,11 +318,6 @@ describe('ChatInput model source switching wiring', () => {
     );
   });
 
-  /**
-   * 统一模型选择器(model-selector-unified M5 / M6)在 composer 上的接线锁。
-   * 这三条各自堵一个「模块写完了但没有调用点」的洞:面板开关、会话内跨引擎入口、
-   * 新会话选中直通。任一条掉了,统一面板对用户就是不存在 / 或者存在但按钮点不动。
-   */
   it('wires the unified model panel into both composer entries', () => {
     const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
     const selectorBlock = chatInputSource.slice(
@@ -340,11 +326,8 @@ describe('ChatInput model source switching wiring', () => {
     );
 
     expect(selectorBlock).toContain('unifiedPanel={unifiedPanelActive}');
-    // 会话内:同引擎过滤 + 跨引擎交给 performAgentSwitch。
     expect(selectorBlock).toContain('sessionEngineFilter={sessionEngineFilter}');
-    // 新会话:选中直通(草稿),仅无 sessionId 时下发。
     expect(selectorBlock).toContain('!sessionId && unifiedPanelActive && onUnifiedDraftSelect');
-    // 收藏锚点:草稿取调用方持有的那一份,会话取本组件的内存态(2026-08-17 review 第三轮 G4)。
     expect(selectorBlock).toContain('selectedFavoriteUid={effectiveSelectedFavoriteUid}');
     expect(selectorBlock).toContain('onSessionFavoriteAnchorChange={');
   });
@@ -355,16 +338,10 @@ describe('ChatInput model source switching wiring', () => {
       selectorStart,
       chatInputSource.indexOf('/>', selectorStart) + 2,
     );
-    // agentSwitch 与 sessionEngineFilter 是**互斥**的两种会话内形态(见 ModelSelector 的
-    // prop 说明)。同时传会得到一个永远不渲染的分段,等于埋一个看不见的死入口。
     expect(selectorBlock).toContain('!unifiedPanelActive &&');
   });
 
   it('locks the union list to the current engine when no cross-engine transaction exists', () => {
-    // 会话内拿不到 sessionEngineFilter(SSH 远程 / 被控端不支持 session-agent-switch)时,
-    // useUnifiedRowActions.selectRow 不会改道切换事务 —— 跨引擎行会被当普通选中交给
-    // 单引擎链路,把另一个引擎的模型塞进当前会话。护栏:这类会话把联合列表锁定在
-    // 当前引擎;引擎解析不出时整个回落旧面板。
     expect(chatInputSource).toContain(
       'const inSessionEngineLocked = Boolean(sessionId) && !sessionEngineFilter;',
     );
@@ -376,14 +353,6 @@ describe('ChatInput model source switching wiring', () => {
     );
   });
 
-  /**
-   * bug4 回归锁。锁定分支用的引擎**必须**是已确认身份,不能是 vendorKey 派生的 agentKind:
-   * CCAgentSessionView 的 vendorKey 走 dbToMakerAgentKind(session?.agentKind),session 未到
-   * (冷启动 / 直链 / 远程列表未回流 / sessionService.get 失败被 catch 吞掉)时回退成 'cc';
-   * 同一窗口里 sessionOrcaRole 是 undefined(≠ null)→ sessionAgentSwitchSupported=false →
-   * 没有 sessionEngineFilter → 正好落进锁定分支。两者叠加 = Codex 会话摆出一张纯 Claude
-   * 列表,且此时没有跨引擎兜底,点任意一行都会把 Claude 模型塞进 Codex 会话。
-   */
   it('never locks the union list to a guessed engine before session identity resolves', () => {
     expect(chatInputSource).toContain(
       'const sessionEngineConfirmed = !sessionId || runtimeAgentKind != null;',
@@ -391,25 +360,18 @@ describe('ChatInput model source switching wiring', () => {
     expect(chatInputSource).toContain(
       'inSessionEngineLocked && sessionEngineConfirmed ? (runtimeAgentKind ?? agentKind) : null',
     );
-    // 防复活:锁定分支不得再直接读 vendorKey 派生的 agentKind。
     expect(chatInputSource).not.toContain(
       'inSessionEngineLocked && agentKind ? [agentKind] : unifiedAgents',
     );
     expect(chatInputSource).not.toContain('(!inSessionEngineLocked || agentKind !== null)');
   });
 
-  /**
-   * bug7:composer pill 不再写 harness 名字文本,改「模型名 + 引擎小标 + 思考深度」。
-   * 引擎取值必须与 agentIdentity 同源 —— 会话身份没加载完就不画,绝不拿 vendorKey 的
-   * Claude Code 回退冒充(那正是 bug4 的病根,同一个回退不能在 pill 上复发)。
-   */
   it('renders the composer pill engine as a mark sourced from the confirmed identity', () => {
     const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
     const selectorBlock = chatInputSource.slice(
       selectorStart,
       chatInputSource.indexOf('/>', selectorStart) + 2,
     );
-    // original 形态(三档并存)不画引擎小标:老 pill 用 harness 名字文本,两代形态不混。
     expect(selectorBlock).toContain(
       'engineMarkVendor={unifiedPanelActive ? composerEngineMarkVendor : null}',
     );
@@ -417,53 +379,28 @@ describe('ChatInput model source switching wiring', () => {
     expect(chatInputSource.includes('composerSelection.pending ? composerSelection.display.agentKind : null')).toBe(true);
     expect(chatInputSource.includes('composerAgentIdentity?.vendorKey ?? null')).toBe(true);
     expect(selectorBlock).toContain('? composerAgentIdentity');
-    // 草稿没有 session 身份可言,当前引擎就是 vendorKey。
     expect(chatInputSource).toContain(': (vendorKey ?? null);');
   });
 
   it('falls back to the legacy panel only when the controlled device has no provider catalog', () => {
-    // device-link 老被控端 capabilities-only:联合列表的数据源是供应商目录,没有目录
-    // 就是一张空列表。判据必须是结构化的 unsupported,不是 providers.length===0
-    // (后者在加载中恒成立,会让面板每次打开先闪一下旧布局)。
-    // 目录所在电脑 = Agent 在另一台电脑运行时的那台,否则远程任务的被控端。
     expect(chatInputSource).toContain(
-      'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported;',
+      'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported || hasRemoteAgentRail;',
     );
-    // #8010：切换意图保留真实来源，但目录必须经任务宿主读取，不能绕回控制端权限。
     expect(chatInputSource).toContain(
       'const catalogDeviceId = modelCatalogKey(effectiveAgentDeviceId ?? deviceLinkDeviceId ?? undefined, catalogHostDeviceId);',
     );
   });
 
-  /**
-   * Fast 的跨引擎口径(2026-08-17 review 改版):**只认面板显式给的目标值**。
-   * 面板交出来的 `fast` 是按目标引擎解析并过完能力门控的配置(收藏副本 / 恢复推荐的
-   * 显式关),显式给值(含 false)必须原样进 overrides;缺省才由 performAgentSwitch 按
-   * 目标重解析。**旧引擎的实时 fastMode(本组件同名 state)在两条路上都不得进 payload**——
-   * 那是最初版锁住的语义,改版后仍然成立。
-   */
   it('passes only the panel-resolved target fast into the cross-engine switch payload', () => {
     const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
     expect(start).toBeGreaterThan(-1);
     const block = chatInputSource.slice(start, chatInputSource.indexOf('}, [', start));
-    // 切换事务照旧;effort 显式带上(用户看着点下去的档)。
     expect(block).toContain('performAgentSwitchRef.current(');
     expect(block).toContain('...(effort ? { effort } : {})');
-    // 显式目标 fast 进 overrides —— 判据必须是 `!== undefined`,不能是 truthy:
-    // 收藏「Fast 关」(false)也要能压过目标记忆里残留的「开」。
     expect(block).toContain('...(fast !== undefined ? { fastMode: fast } : {})');
-    // 防复活:块内所有 fastMode 出现处只允许「fastMode: fast」这一种形态 —— 本组件自己的
-    // 实时 Fast state 不得被塞进 payload。
     expect(block).not.toMatch(/fastMode(?!: fast\b)/);
   });
 
-  /**
-   * 待切换意图期的引擎口径(2026-08-17 review):跨引擎意图登记后、真切换落地前,
-   * activeModel / activeEffort / fastMode / activeProviderId 展示的全是意图目标值,统一面板
-   * 的 currentAgent 必须同口径取**意图目标** —— 钉在旧 vendorKey 会让浮层摆出旧引擎的
-   * 档位集合,而意图期的回调(performAgentSwitch(intent.target, …))按目标能力校验,
-   * 用户点的档位被静默回落。
-   */
   it('passes unresolved runtime identity through instead of falling back to the intent target', () => {
     const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
     expect(start).toBeGreaterThan(-1);
@@ -483,43 +420,24 @@ describe('ChatInput model source switching wiring', () => {
     expect(chatInputSource).toContain('pendingTarget: intentTargetAgent');
   });
 
-  /**
-   * 会话收藏锚点的记录口径(2026-08-17 review 第三轮 G4 + 第四轮 K3)。
-   * 两条都得锁住:**真成功才记**(取消 / 事务失败时这次选择根本没发生),以及**记的是入参
-   * 里的 uid + 事务后的目标值** —— 跨引擎编辑一条收藏会连带换引擎与 wire id,拿旧值记会让
-   * 派生校验永远对不上,锚点等于白记。
-   */
   it('records the session favorite anchor from the transaction payload, only on success', () => {
     const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
     expect(start).toBeGreaterThan(-1);
     const block = chatInputSource.slice(start, chatInputSource.indexOf('}, [', start));
-    // 入参里带锚点,缺省 null(选普通模型行 / 恢复推荐 / 删收藏都显式传 null)。
     expect(block).toContain('favoriteUid = null,');
-    // 只在事务真成功后才记。
     expect(block).toContain('if (applied) {');
     expect(block).toContain('setSessionFavoriteAnchor(');
-    // 快照取事务后的目标值(targetAgent / modelId / providerId 都是这次切过去的那一份)。
     expect(block).toContain('uid: favoriteUid,');
     expect(block).toContain('wireModelId: modelId,');
     expect(block).toContain('engine: agentKindToVendor(targetAgent),');
     expect(block).toContain('providerId,');
-    // 勾选只认 uid(Chris 2026-08-20):不拿正在跑的来源去对副本。
     expect(chatInputSource).toContain('sessionFavoriteAnchor?.uid ?? null');
     expect(chatInputSource).not.toContain(
       'sessionFavoriteAnchor.providerId === activeProviderId &&',
     );
   });
 
-  /**
-   * 合并行之后的 **id 口径锁**(数据层把同一模型的多引擎条目合并成一行,行 id 是归一化 id,
-   * 每个引擎真正能发的是各自的 wireModelId)。
-   *
-   * 这条锁的存在理由是"有活错误":拿归一化行 id 去发请求,首条消息就路由到一个目标引擎目录
-   * 里不存在的 model id。接线层的职责很简单 —— **对上游给的 id 零加工**,并且绝不把
-   * rowModelId 当发送 id 用。
-   */
   it('never uses the normalized row id as a send / memory id', () => {
-    // 1. 跨引擎路径:modelId 原样进切换事务,中间不套任何 id 加工函数。
     const filterStart = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
     expect(filterStart).toBeGreaterThan(-1);
     const filterBlock = chatInputSource.slice(
@@ -530,7 +448,6 @@ describe('ChatInput model source switching wiring', () => {
     expect(filterBlock).toContain('modelId,');
     expect(filterBlock).not.toContain('rowModelId');
 
-    // 2. 草稿直通路径:记忆键与交给草稿层的 model 都用 selection.modelId(wire id)。
     const draftStart = chatInputSource.indexOf('const handleUnifiedDraftSelect = useCallback(');
     expect(draftStart).toBeGreaterThan(-1);
     const draftBlock = chatInputSource.slice(
@@ -541,7 +458,6 @@ describe('ChatInput model source switching wiring', () => {
       ),
     );
     expect(draftBlock).toContain('modelId: selection.modelId,');
-    // rowModelId 只在类型声明与注释里出现,**不得**出现在任何写入实参上。
     expect(draftBlock).not.toContain('selection.rowModelId');
     for (const write of [
       'targetMemory?.setEffort(',
@@ -549,12 +465,9 @@ describe('ChatInput model source switching wiring', () => {
     ]) {
       expect(draftBlock).toContain(write);
     }
-    // 远程 Agent 换落点:记忆按目标目录写(回任务所在电脑写那份 —— 本机预设 / 被控电脑的镜像,
-    // 去另一台电脑写本机为那台记的一份),落点原样交给草稿层。
     expect(draftBlock).toContain('? agentDeviceModelMemoryAccessors(selection.agentDevice.deviceId)');
     expect(draftBlock).toContain(': taskComputerModelMemory;');
     expect(draftBlock).toContain('agentDevice: selection.agentDevice');
-    // 「恢复推荐」已先删除记忆键；直通草稿时不得把推荐档位重新写成 override。
     expect(draftBlock).toContain('!selection.resetToRecommended');
     expect(draftBlock).toContain(
       '...(selection.resetToRecommended ? { resetToRecommended: true as const } : {})',
@@ -590,8 +503,6 @@ describe('ChatInput model source switching wiring', () => {
       selectorStart,
       chatInputSource.indexOf('/>', selectorStart) + 2,
     );
-    // activeModel 的三个来源(agentSwitchIntent / pendingRemoteSwitch / initialModel)全是
-    // 会话或草稿持有的 wire id;这里不得改成面板的行 id。
     expect(selectorBlock).toContain('modelId={activeModel}');
     expect(selectorBlock).toContain('effort={activeEffort}');
     expect(selectorBlock).toContain('fastMode={composerSelection.display.fastMode}');

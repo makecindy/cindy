@@ -3,11 +3,13 @@ import { GHOST_CARD_ACTION_ID_RE, isGhostCardIconName, isGhostCardLinkAllowed, i
 import { readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRow } from './cardService.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
+import { PLUGIN_CARD_PENDING_PRIMITIVE, readGhostCardPendingLabel, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 import { createHash } from 'node:crypto';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import type { PrStatusKind, PrStatusResult } from '@cindy/maker-shared';
 import { getGhostCard, listGhostSpawnCallIds, upsertGhostCard, type GhostCardRecord } from './cardStoreDb.js';
+import { trackCardPrRefs } from '../git-context/prRefsStore.js';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost.js';
 import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessionBoundary.js';
 import { remoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
@@ -19,17 +21,7 @@ import { parseMailAttachmentUpload, type MailAttachmentUpload } from './mailAtta
 
 const COLLECTION = 'plugin-results';
 const KIND = 'card';
-/**
- * Desktop controllers that declare this primitive receive the stored, already sanitized card
- * markup in the actions block (`data.card`), so a remote task shows the same card a local one
- * does. The controller sanitizes it again before display. Mail cards keep their own projection.
- */
 export const PLUGIN_CARD_HTML_PRIMITIVE = 'plugin-card-html';
-/**
- * Phones that draw generic structured cards natively (status mark, segmented progress, callout,
- * details rows) declare this primitive together with `plugin-card-rich`. Only then does the desktop
- * move those parts out of the text block into `data.structured`; other phones keep the text.
- */
 export const PLUGIN_CARD_STRUCTURED_PRIMITIVE = 'plugin-card-structured';
 
 export function findGhostForRemotePluginIdentity<T extends { manifest: { id: string }; namespace?: string | null }>(
@@ -62,7 +54,6 @@ function decodeText(value: string): string {
 }
 
 function projectCardText(html: string, tagText: (tag: string) => string): string {
-  // Repeat until nothing changes, so pieces left behind by one pass cannot join into a new tag.
   let stripped = html;
   let previous: string;
   do {
@@ -72,12 +63,8 @@ function projectCardText(html: string, tagText: (tag: string) => string): string
   return decodeText(stripped);
 }
 
-/** Sanitized card HTML to plain text: block ends become line breaks. */
 function cardText(html: string, inlineLinks: boolean): string {
   return projectCardText(html, (tag) => {
-    // Keep destinations and image descriptions readable without an executable link. When the
-    // plugin may open links, the phone gets the link as its own control, so the text keeps only
-    // the link's words instead of a raw address in front of them.
     const link = / data-ghost-link="([^"]*)"/.exec(tag)?.[1];
     const alt = /^<img\b/i.test(tag) ? / alt="([^"]*)"/.exec(tag)?.[1] : undefined;
     if (link) return inlineLinks && isGhostCardLinkAllowed(decodeText(link)) ? '' : ` ${link} `;
@@ -96,11 +83,7 @@ function stripStyleAndScript(html: string): string {
   return stripped;
 }
 
-/** Project persisted, sanitized cards into inert text and managed media. No HTML,
- * CSS, script, action IDs or host bridge crosses the remote resource boundary. */
 export function projectGhostCardBlocks(html: string, options: { inlineLinks?: boolean; textHtml?: string; omitFormPreview?: boolean } = {}): RemoteResourceBlock[] {
-  // Stored cards have already passed sanitizeGhostCardHtml. Re-sanitizing would
-  // escape text entities a second time. This projection never interprets HTML.
   const prepare = (markup: string) => stripStyleAndScript(options.omitFormPreview ? omitGhostCardFormPreview(markup) : markup);
   const source = prepare(html);
   const blocks: RemoteResourceBlock[] = [];
@@ -117,7 +100,6 @@ export function projectGhostCardBlocks(html: string, options: { inlineLinks?: bo
 
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'base', 'embed', 'track']);
 
-/** Top-level elements whose opening tag matches `marker`. Sanitized HTML is balanced. */
 function markedElements(html: string, marker: RegExp, accept?: (index: number, attrs: string) => boolean): Array<{ attrs: string; start: number; innerStart: number; innerEnd: number; end: number }> {
   const found: Array<{ attrs: string; start: number; innerStart: number; innerEnd: number; end: number }> = [];
   const tags = /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gi;
@@ -147,15 +129,9 @@ function cardLines(fragment: string): string[] {
   return cardText(fragment, true).split('\n').map((line) => line.trim()).filter(Boolean);
 }
 
-/**
- * Parts marked `data-ghost-pr-open-only="owner/repo#N"` only hold while that PR is open (following,
- * its buttons, "open"). Once the task's title-bar status says it was merged or closed, they leave the
- * phone's projection entirely (text, live label and controls), so older phones stop showing them too.
- */
 export async function omitEndedPrOpenOnly(html: string, ended: (key: string) => Promise<boolean>): Promise<string> {
   const verdicts = new Map<string, Promise<boolean>>();
   const drop: Array<[number, number]> = [];
-  // markedElements returns outermost matches only; look inside the ones that stay for nested marks.
   const scan = async (from: number, to: number): Promise<void> => {
     for (const el of markedElements(html.slice(from, to), /(?:^|\s)data-ghost-pr-open-only="[^"]+"/)) {
       const key = prSlotKey(readAttr(el.attrs, 'data-ghost-pr-open-only') ?? '');
@@ -176,11 +152,6 @@ export async function omitEndedPrOpenOnly(html: string, ended: (key: string) => 
   return out;
 }
 
-/**
- * Merge buttons marked `data-ghost-pr-merge-ready="owner/repo#N"` track live PR merge readiness:
- * show them only while the PR is open and CLEAN, hide them when live status says otherwise, and fall
- * back to the plugin's initial `display:none` visibility when live status is unavailable or legacy.
- */
 export async function omitUnreadyPrMergeButtons(
   html: string,
   verdict: (key: string) => Promise<'show' | 'hide' | 'fallback'>,
@@ -203,10 +174,6 @@ export async function omitUnreadyPrMergeButtons(
   return out;
 }
 
-/**
- * Top-level visible text pieces inside a labelled button (e.g. a segmented option's short text
- * without "(current)", or a model picker's model name + effort/speed extras).
- */
 function buttonDisplayParts(fragment: string): string[] {
   const parts: string[] = [];
   const tags = /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gi;
@@ -244,37 +211,26 @@ function buttonDisplayParts(fragment: string): string[] {
 }
 
 export interface RichCardParts {
-  /** Card HTML with the structured parts' contents removed, for the text block. */
   textHtml: string;
   toggles: Map<string, { title: string; hint?: string }>;
   displayParts: Map<string, string[]>;
   live?: string;
   prStatus: Array<{ key: string; fallback: string[] }>;
   prSettings?: { title?: string; lines: string[] };
-  /** Only when asked for (`plugin-card-structured` readers) and the card uses the structure hints. */
   structured?: StructuredCardParts;
 }
 
 export interface StructuredCardRow {
   status?: GhostCardStatus;
-  /** Visible lines, title first. */
   lines: string[];
-  /** Text marked `data-ghost-row-end` (e.g. a duration), drawn at the row's end. */
   end?: string;
   level: 1 | 2;
-  /** The row is itself a control: the action id it sends. */
   action?: string;
   open?: true;
 }
 export type StructuredCardBlock = { row: StructuredCardRow } | { text: string } | { action: string };
-/**
- * Generic structure hints (see cardSanitizer): the card's own status, a segmented progress bar
- * with its caption, a callout and the expanded details region in document order. No HTML, CSS or
- * script crosses; actions are referenced by id and still come from `items`.
- */
 export interface StructuredCardParts {
   status?: GhostCardStatus;
-  /** `end`: the caption's trailing text (`data-ghost-row-end`, e.g. elapsed time). */
   progress?: { segments: GhostCardStatus[]; lines: string[]; end?: string };
   callout?: string[];
   details?: StructuredCardBlock[];
@@ -295,11 +251,6 @@ function structuredLines(fragment: string, max: number): string[] {
   return cardLines(fragment).slice(0, max).map(line => line.slice(0, STRUCTURED_MAX_TEXT));
 }
 
-/**
- * The first `data-ghost-row-end` text of a fragment and the fragment without it. A leading
- * separator ("· 1 分") is how the plugin keeps "Lint · 1 分" on one line for older readers;
- * the phone draws the end on its own, so the separator is dropped.
- */
 function splitRowEnd(inner: string): { rest: string; end: string } {
   const end = markedElements(inner, ROW_END_MARK)[0];
   return {
@@ -328,7 +279,6 @@ function structuredRow(attrs: string, inner: string, offset: number, controls: P
   };
 }
 
-/** The details region as rows, text lines and action references, in document order. */
 function structuredDetails(inner: string, offset: number, controls: ProjectedControls): StructuredCardBlock[] {
   const blocks: StructuredCardBlock[] = [];
   const pushText = (fragment: string) => {
@@ -354,12 +304,10 @@ function insideAny(index: number, ranges: ReadonlyArray<{ start: number; end: nu
   return ranges.some(range => index >= range.start && index < range.end);
 }
 
-/** Structure hints of the whole card plus the ranges whose text leaves the text block. */
 function projectStructuredCardParts(source: string, controls: ProjectedControls): { parts: StructuredCardParts; cuts: Array<[number, number]> } | undefined {
   const details = markedElements(source, DETAILS_MARK);
   const progressEl = markedElements(source, /(?:^|\s)data-ghost-progress="[^"]+"/).find(el => !insideAny(el.start, details));
   const callouts = markedElements(source, /(?:^|\s)data-ghost-callout(?:=|\s|$)/).filter(el => !insideAny(el.start, details));
-  // The card's own status: the first mark outside rows, progress, details and controls.
   const skip = [
     ...details, ...(progressEl ? [progressEl] : []), ...callouts,
     ...markedElements(source, /(?:^|\s)(?:data-ghost-row(?:=|\s|$)|data-ghost-action=")/),
@@ -395,15 +343,12 @@ function projectStructuredCardParts(source: string, controls: ProjectedControls)
     for (const el of details) cuts.push([el.start, el.end]);
   }
   if (!Object.keys(parts).length) return undefined;
-  // A labelled link button is drawn as a control from its label, like a labelled action button,
-  // but only where links reach the phone at all; otherwise its text is the only trace of it.
   for (const el of markedElements(source, /(?:^|\s)data-ghost-link="[^"]+"/, index => controls.has(index))) {
     if (/^<button\b/i.test(source.slice(el.start)) && readAttr(el.attrs, 'aria-label')) cuts.push([el.innerStart, el.innerEnd]);
   }
   return { parts, cuts };
 }
 
-/** Sorted, non-overlapping ranges: marked elements can nest or share an element. */
 function mergeRanges(ranges: ReadonlyArray<[number, number]>): Array<[number, number]> {
   const merged: Array<[number, number]> = [];
   for (const [from, to] of [...ranges].sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
@@ -414,7 +359,6 @@ function mergeRanges(ranges: ReadonlyArray<[number, number]>): Array<[number, nu
   return merged;
 }
 
-/** Ranges must be sorted and non-overlapping (see mergeRanges); cuts run from the back so earlier offsets stay valid. */
 function cutRanges(input: string, ranges: ReadonlyArray<[number, number]>, offset = 0): string {
   let out = input;
   for (let i = ranges.length - 1; i >= 0; i -= 1) {
@@ -425,16 +369,9 @@ function cutRanges(input: string, ranges: ReadonlyArray<[number, number]>, offse
   return out;
 }
 
-/**
- * Parts newer phones draw natively (they ask for the `plugin-card-rich` primitive): setting
- * switches, a live indicator, and PR status slots. Their text leaves the text block so it is
- * not shown twice; older phones keep the plain projection.
- */
 export function projectRichCardParts(html: string, options: { structured?: boolean; externalLinks?: boolean; sessionLinks?: boolean } = {}): RichCardParts {
   const source = stripStyleAndScript(html);
   const cuts: Array<[number, number]> = [];
-  // PR status slots and the task archive button belong to the phone's regular layout, so such cards stay on it
-  // (the phone draws the structured layout only without them).
   const regularOnly = markedElements(source, /(?:^|\s)data-ghost-(?:pr-status|task-archive)="[^"]*"/).length > 0;
   const structured = options.structured && !regularOnly
     ? projectStructuredCardParts(source, new Map(cardActionElements(source, options.externalLinks ?? false, options.sessionLinks ?? false)
@@ -453,10 +390,6 @@ export function projectRichCardParts(html: string, options: { structured?: boole
     live ??= readAttr(el.attrs, 'data-ghost-live-label')?.slice(0, 64);
     cuts.push([el.innerStart, el.innerEnd]);
   }
-  // A labelled button is drawn as its own control from that label; what is inside it (a model
-  // chip, segment text) is only the desktop's picture of the same control. Keep its visible
-  // pieces when they differ from aria-label so newer phones can show concise labels without
-  // "(current)" or "Change model (now ...)" wrappers.
   const displayParts = new Map<string, string[]>();
   for (const el of markedElements(source, /(?:^|\s)data-ghost-action="[^"]+"/)) {
     const label = readAttr(el.attrs, 'aria-label');
@@ -477,8 +410,6 @@ export function projectRichCardParts(html: string, options: { structured?: boole
     cuts.push([el.innerStart, el.innerEnd]);
   }
   const merged = mergeRanges(cuts);
-  // PR settings container: keep its non-button lines structured for newer phones, while leaving
-  // only the short panel title in textHtml so older rich phones keep their header clean.
   let prSettings: { title?: string; lines: string[] } | undefined;
   const settingsEl = markedElements(source, /(?:^|\s)data-ghost-pr-settings="[^"]*"/)[0];
   let textHtml: string;
@@ -490,7 +421,6 @@ export function projectRichCardParts(html: string, options: { structured?: boole
       ...(title ? { title } : {}),
       lines: cardLines(innerHtml).slice(0, 24),
     };
-    // Cuts around the panel (e.g. structured details holding it) still apply; the panel itself leaves.
     const enclosed = merged.some(([from, to]) => from <= settingsEl.start && to >= settingsEl.end);
     const outerCuts = mergeRanges([
       ...merged.filter(([from, to]) => to <= settingsEl.start || from >= settingsEl.end || (from <= settingsEl.start && to >= settingsEl.end)),
@@ -515,10 +445,6 @@ export function projectRichCardParts(html: string, options: { structured?: boole
   };
 }
 
-/**
- * The card's task archive button (`button[data-ghost-task-archive="owner/repo#N"]`, see cardSanitizer). It has no
- * action and no text of its own, so the plain projection never carried it; newer phones draw it from `taskArchive`.
- */
 export function readTaskArchiveButton(html: string): { key: string; auto: boolean } | undefined {
   for (const match of stripStyleAndScript(html).matchAll(/<button\b([^>]*)>/gi)) {
     const key = prSlotKey(readAttr(match[1], 'data-ghost-task-archive') ?? '');
@@ -529,28 +455,20 @@ export function readTaskArchiveButton(html: string): { key: string; auto: boolea
 
 export interface RemotePluginCardAction {
   id: string; label: string; prompt?: string; url?: string; disabled: boolean; submit?: boolean;
-  /** Phone hints (only for `plugin-card-rich` clients). */
   primary?: true;
   selected?: true;
   toggle?: { on: boolean; title: string; hint?: string };
-  /** Visible inner text parts of a labelled button (e.g. model name + effort) when distinct from `label`. */
   displayParts?: string[];
-  /** Optional clear/reset action paired with a model-select button (e.g. "Follow task model"). */
   clearAction?: { id: string; label: string; selected: boolean };
-  /** A link to one of this task's GitHub PRs: its current state, from the title bar's status. */
   prState?: PrStatusKind;
-  /** Structured-card hints (only for `plugin-card-structured` readers). */
   icon?: GhostCardIconName;
-  /** The control shows only its icon; `label` stays its accessible name. */
   iconOnly?: true;
   disclosure?: 'open' | 'closed';
-  /** The control sits inside the card's expanded details region. */
   zone?: 'details';
-  /** The control opens the host model picker (`data-ghost-model-select`). */
   modelSelect?: true;
+  pendingLabel?: string;
 }
 
-/** The first app icon slot inside a control, and whether anything besides icon slots is visible. */
 function readControlPresentation(inner: string): { body: string; icon?: GhostCardIconName } {
   const slots = markedElements(inner, /(?:^|\s)data-ghost-icon="[^"]+"/);
   const icon = slots.map(el => readAttr(el.attrs, 'data-ghost-icon') ?? '').find(isGhostCardIconName);
@@ -574,7 +492,6 @@ function findDeclaredModelClearAction(html: string, actionId: string): RemotePlu
   return undefined;
 }
 
-/** Input is already sanitizer-owned HTML. Only declared inert controls are projected. */
 function cardActionElements(source: string, externalLinks: boolean, sessionLinks: boolean): Array<{ id: string; tag: RegExpMatchArray; action?: string; url?: string }> {
   const elements: Array<{ tag: RegExpMatchArray; action?: string; url?: string }> = [];
   for (const tag of source.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)) {
@@ -622,7 +539,6 @@ export function projectGhostCardActions(
       ...(action && disclosure ? { disclosure } : {}),
       ...(insideAny(match.index!, details) ? { zone: 'details' as const } : {}),
       ...(action && read('data-ghost-model-select') !== undefined ? { modelSelect: true as const } : {}),
-      // A link styled as the card's main step (e.g. "View failed log") is the primary control too.
       ...(!action && url && read('data-ghost-primary') !== undefined ? { primary: true as const } : {}),
     } : {};
     const toggleState = read('data-ghost-toggle');
@@ -650,41 +566,35 @@ export function projectGhostCardActions(
 interface CardInteractions {
   externalLinks(ghostId: string): boolean;
   dispatch(callId: string, actionId: string, prompt: string | undefined, pageId: string, ghostId: string, controllerId: string, formValues?: Record<string, string>, formChange?: boolean, upload?: MailAttachmentUpload, modelSelection?: GhostCardModelSelection): Promise<boolean>;
+  pendingView?(callId: string): GhostCardPendingView | null;
 }
 function mailUploadAction(html: string): RemotePluginCardAction | undefined {
   const mail = readMailCard(html);
   return mail && !mail.supersededBy && ['draft', 'syncing', 'error'].includes(mail.state) && mail.fields.some(f => f.kind === 'mail-attachments')
     ? { id: `mail:attach:${mail.key}`, label: 'Attach', disabled: false, submit: true } : undefined;
 }
-/** Task-scoped native controls. No plugin scripts or arbitrary host bridge. */
 export function createGhostCardRemoteProvider(deps: {
   readCard: (callId: string) => Promise<GhostCardRecord | null>;
   listSpawnCallIds?: typeof listGhostSpawnCallIds;
   authorize: (sessionId: string) => Promise<void>;
   captureScope: () => () => boolean;
   interactions?: CardInteractions;
-  /** Same session-scoped PR status the task's title bar shows; undefined keeps the plugin's snapshot. */
   prStatus?: (
     sessionId: string,
     key: string,
     options?: { onWarmed?: () => void },
   ) => Promise<PrStatusResult | undefined>;
-  /**
-   * The desktop task page's archive facts: every PR linked to the task is merged (areAllTaskPrsMerged), and whether
-   * an IM channel has taken the task over (only this computer can tell, so it is decided here for the phone).
-   */
   taskArchive?: (
     sessionId: string,
     options?: { onWarmed?: () => void },
   ) => Promise<{ allMerged: boolean; attached: boolean }>;
   archiveStatus?: (sessionId: string) => Promise<TaskArchiveSnapshot>;
-  /** Emitted once when a cold/stale background PR status warm produces updated state for this card. */
   notifyChanged?: (sessionId: string, callId: string) => void;
 }): RemoteResourceProvider {
   const read = async (id: string) => {
     const valid = deps.captureScope();
     let ids: unknown;
-    try { ids = JSON.parse(id); } catch { /* rejected below */ }
+    try { ids = JSON.parse(id); } catch { }
     if (!Array.isArray(ids) || ids.length !== 2 || !ids.every(value => typeof value === 'string' && value.length > 0 && value.length <= 128))
       throw new RemoteResourceRegistryError('NOT_FOUND', 'Card does not exist');
     const [sessionId, callId] = ids as [string, string];
@@ -698,8 +608,6 @@ export function createGhostCardRemoteProvider(deps: {
   return {
     collection: { id: COLLECTION, resourceKind: KIND, title: 'Plugin results' },
     async list(_context, request) {
-      // Unscoped legacy catalogs stay empty. Only a known, authorized root can
-      // discover its children; every later get still enforces card ownership.
       if (!request.query || !deps.listSpawnCallIds) return { collectionId: COLLECTION, revision: '1', items: [] };
       const { card, callId, valid, revision } = await read(request.query);
       if (ghostCardRootCallId(callId) !== callId) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Expected a root card');
@@ -735,10 +643,8 @@ export function createGhostCardRemoteProvider(deps: {
       }
       const { card, callId, valid, revision } = await read(request.ref.id);
       const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
-      // Link addresses leave the text only when an actions block will carry them as controls; a client
-      // without that primitive keeps the address in the text.
       const linksAsActions = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions');
-      // A replaced card keeps its fallback text for older phones; newer phones hide it through supersededBy.
+      const pendingAware = linksAsActions && !!deps.interactions?.pendingView && request.client.primitives.includes(PLUGIN_CARD_PENDING_PRIMITIVE);
       const supersededBy = readGhostCardSupersededBy(card.html);
       let warmedNotified = false;
       const onWarmed = deps.notifyChanged && !supersededBy
@@ -748,7 +654,6 @@ export function createGhostCardRemoteProvider(deps: {
           deps.notifyChanged!(card.sessionId!, callId);
         }
         : undefined;
-      // Modern clients hide superseded cards immediately; skip PR lookups/warming for them.
       const prStatusCache = new Map<string, Promise<PrStatusResult | undefined>>();
       const readPrStatus = deps.prStatus && (!supersededBy || !linksAsActions)
         ? (key: string) => {
@@ -793,8 +698,6 @@ export function createGhostCardRemoteProvider(deps: {
         const status = await readPrStatus?.(slot.key);
         return { ...slot, ...(status?.ok ? { status } : {}) };
       })) : undefined;
-      // The archive button shows only when this card's PR and every other PR of the task are merged (desktop's rule).
-      // `auto` adds the leave-time auto-archive, which a task taken over by an IM channel never gets.
       const archiveButton = rich && !obsolete && deps.taskArchive ? readTaskArchiveButton(card.html) : undefined;
       const taskArchive = archiveButton ? await (async () => {
         const status = await readPrStatus?.(archiveButton.key);
@@ -809,10 +712,12 @@ export function createGhostCardRemoteProvider(deps: {
         sessionLinks, Boolean(rich?.structured)).map(async (action) => {
         const prKey = rich && action.url ? githubPrKey(action.url) : undefined;
         const status = prKey ? await readPrStatus?.(prKey) : undefined;
-        const next = action.submit && !supportsForms ? { ...action, disabled: true } : action;
+        const disabled = action.submit && !supportsForms ? { ...action, disabled: true } : action;
+        const pendingLabel = pendingAware && !action.url ? readGhostCardPendingLabel(html, action.id) : undefined;
+        const next = pendingLabel ? { ...disabled, pendingLabel } : disabled;
         return status?.ok ? { ...next, prState: status.status } : next;
       }));
-      // The same markup the task's own window renders; title-bar PR states are applied by the controller.
+      const pending = pendingAware && !obsolete ? deps.interactions!.pendingView!(callId) : null;
       const markup = request.client.primitives.includes(PLUGIN_CARD_HTML_PRIMITIVE) && !mail && !legacyMail
         ? { html: card.html, height: card.height, externalLinks } : undefined;
       if (deps.interactions && request.client.primitives.includes('plugin-card-actions')) blocks.push({
@@ -824,7 +729,8 @@ export function createGhostCardRemoteProvider(deps: {
           ...(rich?.prSettings ? { prSettings: rich.prSettings } : {}),
           ...(prStatus?.length ? { prStatus } : {}),
           ...(rich?.structured ? { structured: rich.structured } : {}),
-          ...(taskArchive ? { taskArchive } : {}) },
+          ...(taskArchive ? { taskArchive } : {}),
+          ...(pendingAware ? { pending } : {}) },
       });
       return { ref: request.ref, display: { title: card.ghostId }, links: [], revision, blocks };
     },
@@ -838,8 +744,6 @@ export function createGhostCardRemoteProvider(deps: {
       const upload = parseMailAttachmentUpload(request.input?.mailAttachment);
       if (attaching ? !upload : request.input?.mailAttachment !== undefined)
         throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid mail attachment');
-      // A choice from the card's model menu, relative to this computer. The dispatcher accepts it only
-      // for a button that declares the menu and only when this computer can run that model.
       const modelSelection = request.input?.modelSelection;
       if (modelSelection !== undefined && (change || attaching || !isGhostCardModelSelection(modelSelection)))
         throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid model selection');
@@ -857,7 +761,6 @@ export function createGhostCardRemoteProvider(deps: {
         || (action.prompt !== undefined && (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 2000))
         || (action.prompt === undefined && input.prompt !== undefined) || !valid())
         throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Card action is no longer available');
-      // A model choice never comes with an autosave or an upload (rejected above).
       const extra: [boolean?, MailAttachmentUpload?, GhostCardModelSelection?] = upload ? [false, upload] : change ? [true]
         : modelSelection !== undefined ? [undefined, undefined, modelSelection as GhostCardModelSelection] : [];
       const delivered = await deps.interactions.dispatch(callId, action.id, input.prompt as string | undefined, input.pageId, card.ghostId, context.controllerDeviceId, values ?? undefined, ...extra);
@@ -911,15 +814,15 @@ export function notifyGhostCardRemoteChanged(sessionId: string | null, callId: s
   }, getSafeDataOwnerPushStamp());
 }
 
-/** Invalidate only after the new version is readable, and retain the write's owner. */
 export async function persistGhostCardWithRemoteChange(row: GhostCardRow): Promise<void> {
   const scope = captureDataOwnerBroadcastScope();
   await upsertGhostCard(row);
-  if (isDataOwnerBroadcastScopeCurrent(scope)) notifyGhostCardRemoteChanged(row.sessionId, row.callId);
+  if (!isDataOwnerBroadcastScopeCurrent(scope)) return;
+  notifyGhostCardRemoteChanged(row.sessionId, row.callId);
+  trackCardPrRefs(row);
 }
 
 
-/** Public identity only; never exposes the installed manifest, credentials or local paths. */
 export function createPluginIdentityRemoteProvider(deps: {
   readIdentity: (id: string) => { name: string; iconDataUrl?: string } | undefined;
   authorize: (sessionId: string) => Promise<void>;
@@ -932,7 +835,7 @@ export function createPluginIdentityRemoteProvider(deps: {
     async get(_context, request) {
       const valid = deps.captureScope();
       let ids: unknown;
-      try { ids = JSON.parse(request.ref.id); } catch { /* validated below */ }
+      try { ids = JSON.parse(request.ref.id); } catch { }
       if (!Array.isArray(ids) || ids.length !== 2 ||
           typeof ids[0] !== 'string' || ids[0].length === 0 || ids[0].length > 128 ||
           typeof ids[1] !== 'string' || ids[1].length === 0 || ids[1].length > 320) {

@@ -10,7 +10,6 @@ import { buildRecentWorkspaceOptions } from "./newSession";
 import { NewTaskSelectionSheet } from "./NewTaskSelectionSheet";
 import type { useOrcaWorkerDirectoryPicker } from "./useOrcaWorkerDirectoryPicker";
 
-/** Reuse the new-task workspace presentation, scoped to the Worker's execution device. */
 export function OrcaWorkerDirectoryPicker({
   picker,
   deviceId,
@@ -180,7 +179,6 @@ export function OrcaWorkerDirectoryPicker({
       onBrowse={picker.browse}
       onEnter={(path) => void picker.load(path)}
       onChoose={(candidate) => {
-        // Resolve an edited address before allowing the previously displayed folder to be selected.
         if (directoryOnly && path.trim() !== picker.path) {
           if (path.trim()) void picker.load(path.trim());
           return;

@@ -31,19 +31,12 @@ export type LocalGhostSessionMeta = Pick<
   'agentKind' | 'model' | 'providerId' | 'effort' | 'remoteHostId' | 'agentDeviceId'
 >;
 
-/**
- * Local route admission for `cindy.agent.run` card handoffs.
- * Built-in sessions continue through the Harness catalog resolver; plugin-engine
- * sessions (`agent_kind = 'acp'`) validate against the local plugin harness
- * registry and settings instead of failing in the built-in catalog.
- */
 export function createLocalGhostSessionAdmission(deps: {
   captureOwner(): () => void;
   readSessionMeta(id: string): Promise<LocalGhostSessionMeta | null>;
   hasPendingAgentSwitch(id: string): boolean;
   admitBuiltinSession(id: string): Promise<unknown>;
   admitPluginEngineSession(source: LocalGhostSessionMeta): unknown;
-  /** When the task's current local source is unavailable, allow dispatch if its bound smart route has a healthy fallback. */
   readSmartRouteFallback?(id: string): Promise<ModelGroupSessionBinding | null>;
 }): GhostAgentTurnRunnerDeps['admitLocalSession'] {
   return async (sessionId) => {
@@ -72,7 +65,6 @@ export function createLocalGhostSessionAdmission(deps: {
   };
 }
 
-/** Host runner after the plugin slot has validated the request and click ticket. */
 export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): GhostAgentTurnRunner {
   return async (request) => {
     const dispositionForWakeKind = (
@@ -91,12 +83,8 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
       }
     };
 
-    // This surface acts on the user's task, so keep its own route/permissions.
-    // Admission is shared with plugin-owned tasks; their defaults must not replace it.
     let fallbackBinding: ModelGroupSessionBinding | void = undefined;
     try {
-      // SSH and remote Agent routes belong to their execution host's catalog.
-      // Let the normal send path restore/queue the task and report remote failures.
       const source = await deps.readSessionMeta(request.sourceSessionId);
       if (!source?.remoteHostId && !source?.agentDeviceId) {
         fallbackBinding = await deps.admitLocalSession(request.sourceSessionId);
@@ -105,7 +93,6 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
     catch (error) { return { ok: false, errorCode: 'MODEL_UNAVAILABLE',
       message: error instanceof Error ? error.message : '任务模型不可用，请在任务中重新选择' }; }
 
-    // agent.run 的真正发送方是插件(来源任务只是它运行的地方):三种模式都盖插件来源。
     const agentRunPluginName = sanitizeSourceName(deps.readPluginName(request.ghostId));
     const agentRunSourcePlugin = {
       pluginId: request.ghostId,
@@ -135,7 +122,6 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
         targetSessionId: request.sourceSessionId,
         message: request.prompt,
         persistedContent: request.persistedContent,
-        // Cold tasks must keep their saved permissions, just like live tasks.
         resumeWithStoredPermissionMode: true,
       });
       if (!result.ok) return result;
@@ -146,8 +132,6 @@ export function createGhostAgentTurnRunner(deps: GhostAgentTurnRunnerDeps): Ghos
       };
     }
 
-    // fork 必须基于一条已经完成的 assistant 回复。这里固定选择当前有效历史里
-    // 最新一条回复，让插件只能表达“从现在这里分叉”，不能偷偷挑更早的消息。
     const latestAssistant = await deps.readLatestAssistant(request.sourceSessionId);
     if (!latestAssistant?.clientId) {
       return {

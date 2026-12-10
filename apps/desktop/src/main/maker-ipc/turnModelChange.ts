@@ -7,7 +7,6 @@ export interface TurnModelIdentity {
   providerId: string | null;
 }
 
-/** A model boundary belongs to an actual dispatched input, never a picker change. */
 export async function recordTurnModelChange(
   current: TurnModelIdentity,
   deps: {
@@ -17,12 +16,9 @@ export async function recordTurnModelChange(
     publish: (change: { fromModel: string; toModel: string; modelOnly: true }) => Promise<void>;
   },
 ): Promise<void> {
-  // Automatic recovery can change models just like a visible user input.
-  // Other hidden control messages still do not publish model boundaries.
   if (deps.input && !deps.input.autoResume && isSyntheticTriggerContent(deps.input.content)) return;
   const previous = await deps.readPrevious();
   if (!await deps.record(current)) return;
-  // Cross-Harness changes already have a history-handoff boundary.
   if (!previous || previous.agentKind !== current.agentKind || previous.model === current.model) return;
   if (current.agentKind === 'acp' && previous.providerId !== current.providerId) return;
   await deps.publish({ fromModel: previous.model, toModel: current.model, modelOnly: true });

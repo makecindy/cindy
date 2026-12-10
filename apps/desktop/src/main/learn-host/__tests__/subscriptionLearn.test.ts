@@ -1,5 +1,3 @@
-/** #16147: ordinary dialogue /learn through the persisted grant, Learn host, Maker and
- * Claude Code. Only the SDK transport generates the reply; no account or network is used. */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,8 +50,6 @@ const catalog: Catalog = {
   })),
 };
 
-// The second origin has a disabled source: only the route guard's reconciled
-// provider can start a native subscription turn, copying the origin id cannot.
 it.each(['anthropic', 'xd'])('distills an ordinary %s dialogue on the admitted native Claude route', async originProvider => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-learn-subscription-'));
   h.root = root;
@@ -71,8 +67,6 @@ it.each(['anthropic', 'xd'])('distills an ordinary %s dialogue on the admitted n
   const agent = new ClaudeCodeAgent({
     logger, binaryPath: process.execPath, runtimeConfig: { endpoint: 'http://127.0.0.1:1' },
     auth: {
-      // A signed-in CLI plus a configured gateway: an unspecified source takes
-      // the desktop adapter's implicit gateway path despite the CLI login.
       getState: async opts => opts?.providerId === 'anthropic' && opts.credentialMode === 'oauth-bearer'
         ? { authenticated: true, authSource: 'oauth' } : { authenticated: true },
       getAuthEnv: async () => ({}), logout: async () => {}, triggerLogin: async () => ({ authenticated: true }),

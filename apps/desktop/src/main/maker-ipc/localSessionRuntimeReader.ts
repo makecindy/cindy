@@ -22,8 +22,8 @@ export function projectAcpRuntimeProfiles(
   return { baseline, effective: live?.agentKind === 'acp' ? { ...baseline, model: live.model } : baseline };
 }
 
-/** Reads local or remote-provider ACP task runtimes alongside catalog-backed built-in profiles. */
 export function createLocalSessionRuntimeReader(deps: {
+  readQueueBlock(id: string): Promise<SessionRuntimeSnapshot['queueBlock']>;
   readAcpTask(id: string): Promise<LocalProfileRow | null>;
   readActivity(id: string): Promise<SessionActivitySnapshot>;
   live(id: string): Pick<Session, 'agentKind' | 'model' | 'getTurnControlSnapshot'> | undefined;
@@ -43,16 +43,22 @@ export function createLocalSessionRuntimeReader(deps: {
     const row = await deps.readAcpTask(id);
     const missing = { ok: false, errorCode: 'NOT_FOUND', message: `session ${id} not found` } as const;
     if (!current()) return missing;
-    if (!row) return deps.readOther(params);
+    if (!row) {
+      const result = await deps.readOther(params);
+      return current() ? result : missing;
+    }
     const agentDeviceId = typeof row.agentDeviceId === 'string' && row.agentDeviceId.trim()
       ? row.agentDeviceId.trim()
       : null;
     const [activity, control] = await Promise.all([deps.readActivity(id), deps.readControl(id, agentDeviceId)]);
     if (!current()) return missing;
+    const queueBlock = await deps.readQueueBlock(id);
+    if (!current()) return missing;
     const live = deps.live(id);
     const turn = live?.getTurnControlSnapshot();
     const { baseline, effective } = projectAcpRuntimeProfiles(row, live);
     return { ok: true, runtime: {
+      queueBlock,
       ...activity, ...control, permissionMode: row.permissionMode,
       turnGeneration: turn?.turnGeneration ?? null, gracefulStopState: turn?.gracefulStopState ?? 'none',
       baselineProfile: baseline,

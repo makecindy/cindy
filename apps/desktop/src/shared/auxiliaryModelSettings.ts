@@ -9,12 +9,7 @@ import { decodeCatalogModelPin } from './catalogModelPin.js';
 import { isUtilityModelProviderKind } from './utilityModelProfiles.js';
 import type { AuxiliaryDisplayError } from './auxiliaryModelHealth.js';
 
-/** Main-owned ordered model chain for short, host-generated auxiliary text. */
 export interface AuxiliaryModelSettings {
-  /**
-   * Ordered custom models. Empty = follow the current version's automatic chain.
-   * At most three unique refs (catalog pins or lightweight profile keys).
-   */
   models: string[];
 }
 
@@ -26,7 +21,6 @@ export const AUXILIARY_MODEL_SETTINGS_DEFAULTS: AuxiliaryModelSettings = {
 
 export const AUXILIARY_MODEL_PIN_MAX_LENGTH = 768;
 
-/** Credential-free model metadata safe to expose to the trusted app renderer. */
 export interface AuxiliaryModelOption {
   id: string;
   label: string;
@@ -35,27 +29,16 @@ export interface AuxiliaryModelOption {
   agentKind: 'codex' | 'claude-code' | 'pi';
   modelId: string;
   modelName: string;
-  /** Auxiliary default; direct HTTP models do not inherit harness compatibility defaults. */
   defaultEnabled?: boolean;
   icon?: string;
   budget: boolean;
   subscription: boolean;
   routing?: Provider['routing'];
-  /** Agent used by this exact auxiliary route. */
   agentSuffix: string;
-  /** False only for a persisted selection that is no longer currently usable. */
   available: boolean;
-  /**
-   * 这一项是一条智能路由(id 为 route:<路由 id>)：merged = 合并整个供应商的路由在一个模型上的展开，
-   * route = 自己排的路由。name 是路由名，members = 本机能用的成员数。具体模型没有这一项。
-   */
   route?: { kind: 'route' | 'merged'; name: string; members: number };
 }
 
-/**
- * 设置里选辅助模型时，自己排的那些路由合在一格里的格位标识。带 `sroute:` 前缀，侧栏把它和合并供应商的路由排在一起，
- * 但它本身就画成路由图形，不再叠「合并供应商」的角标。
- */
 export const OWN_ROUTES_PROVIDER_ID = 'sroute:mine';
 
 export interface AuxiliaryModelSettingsState extends AuxiliaryModelSettings {
@@ -79,7 +62,6 @@ function containsControlCharacter(value: string): boolean {
   return false;
 }
 
-/** Disk normalization: invalid values are dropped; empty list restores automatic. */
 export function normalizeAuxiliaryModelRef(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -106,10 +88,6 @@ export function normalizeAuxiliaryModelList(value: unknown): string[] {
   return models;
 }
 
-/**
- * Accept a persisted or IPC value as a canonical auxiliary ref.
- * Catalog pins must already be trimmed; profile keys must be exact ids.
- */
 export function isValidAuxiliaryModelRefInput(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   return normalizeAuxiliaryModelRef(value) === value;
@@ -126,7 +104,6 @@ export function isValidAuxiliaryModelListInput(value: unknown): value is string[
   return true;
 }
 
-/** True when the user has an explicit 1–3 model override. */
 export function isCustomAuxiliaryModelList(models: readonly string[]): boolean {
   return models.length > 0;
 }

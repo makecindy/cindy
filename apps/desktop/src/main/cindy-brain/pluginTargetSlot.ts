@@ -44,7 +44,6 @@ export interface PluginTargetAdapter {
   store(): PluginTargetStore;
   approvalRevision(pluginId: string): string | null;
   delegationRevision?(pluginId: string): string | null;
-  /** Set only after the live Auto review resolver is installed. */
   delegationReviewAvailable?(): boolean;
   candidates(kind: PluginTargetKind): Promise<PluginTargetCandidate[]>;
   targetForSession(sessionId: string): Promise<PluginTargetRef>;
@@ -91,14 +90,12 @@ const isTarget = (value: unknown): value is PluginTargetRef => {
   return !!target && kinds.includes(target.kind) && typeof target.id === 'string' &&
     target.id.length > 0 && target.id.length <= 4096 && !target.id.includes('\0');
 };
-/** UI and fixed target configuration belong to plugins; the Host validates and delivers. */
 export class PluginTargetSlot {
   adapter: PluginTargetAdapter | null = null;
   private inFlight = new Map<string, { hash: string; cancelled: boolean; result?: Promise<unknown> }>();
   supportsDelegationExecution(): boolean {
     return this.adapter?.delegationReviewAvailable?.() === true;
   }
-  /** Used by the existing queue acceptance boundary, including restored snapshots. */
   async assertQueuedDelivery(taskId: string, clientId: string): Promise<void> {
     await this.assertTargetReceipt(taskId, clientId, 'dispatch');
   }
@@ -179,7 +176,6 @@ export class PluginTargetSlot {
       const receipt = await store.cancel(pluginId, request.requestKey);
       authorized();
       if (receipt.taskId) {
-        // Withdraw only this plugin input. Never stop another user's running turn.
         await adapter.withdraw(receipt.taskId, receipt.id, authorized);
         authorized();
       }
@@ -277,7 +273,6 @@ export class PluginTargetSlot {
         receipt.invocationId = adapter.prepareInvocation?.(pluginId, receipt.id.slice('plugin-target:'.length),
           request.invocationId, 'targets.send', receipt.taskId);
         guard();
-        // A per-key reservation uses the existing receipt DB, never a whole-history rewrite.
         const reserved = await store.reserve(receipt);
         guard();
         if (!reserved) return replay((await store.get(pluginId, request.requestKey))!);
@@ -288,8 +283,6 @@ export class PluginTargetSlot {
           guard();
         };
         if (target.kind === 'project') {
-          // Validate the target before creation; task dispatch policy requires the
-          // created task and is rechecked below and at queue acceptance.
           await this.assertTargetReceipt(taskId, receipt.id, 'create');
           guard();
           const title = request.autoTitle ? DEFAULT_DRAFT_SESSION_TITLE : request.title || candidate.label;
@@ -305,7 +298,7 @@ export class PluginTargetSlot {
         );
         authorized();
         if (receipt.invocationId) {
-          try { adapter.acceptInvocation?.(pluginId, receipt.invocationId); } catch { /* Statistics never retry real delivery. */ }
+          try { adapter.acceptInvocation?.(pluginId, receipt.invocationId); } catch { }
         }
         await store.accept(receipt.id, actualDelivery);
         authorized();
@@ -316,9 +309,8 @@ export class PluginTargetSlot {
           return fail('SUPERSEDED');
         }
         if (request.autoTitle) {
-          // Reference material must not consume the title model's limited input budget.
           try { adapter.scheduleAutoTitle?.(pluginId, taskId, request.text, request.text); }
-          catch { /* Naming failure never retries an accepted message. */ }
+          catch { }
         }
         return { taskId, accepted: true, delivery: actualDelivery,
           ...(receipt.delegation ? { executionId: receipt.id, requestKey: receipt.requestKey, target: receipt.target } : {}) };

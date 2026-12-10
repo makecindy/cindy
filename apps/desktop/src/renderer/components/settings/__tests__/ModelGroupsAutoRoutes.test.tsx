@@ -1,20 +1,15 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：智能路由页路由列表里的 `ProviderAllocationRows`(真实组件)，看单个供应商那一行写了什么、点了去哪。
- * - Bug／规则依据：model-groups.md §3.5「在设置里」。2026-11-28 用户裁决：单个供应商的行与路由行同一种画法，整行可点，点了去它的
- *   供应商页；同一个供应商内部怎么分、谁先谁后都在供应商页里设置，这里只写现状(取代 11-26 的「选法只在智能路由里改」)。
- *   main 2026-11-25 加入的 OpenAI 订阅与 API key 混合账号组在这一行里按「几个账号」数，不当成「几台电脑」。
- * - 现有覆盖缺口：这一行改成只读的导航行以后没有组件测试；原来的下拉框与排序测试已随控件移到供应商页的测试里。
- * - 最小失败输入：一个混合组(本机 OpenAI + 一个 API key 账号)，选法为「按顺序」。
- * - tier：unit(jsdom，假 IPC 与假目录)。
- */
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import type { SubscriptionAccountCommand } from '../../../../shared/subscriptionAccounts';
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 
 const h = vi.hoisted(() => ({
+  file: '',
   groups: {} as Record<string, unknown>,
   localPluginEngines: [] as unknown[],
   sharedPluginDevices: [] as Array<{ deviceId: string; name: string }>,
@@ -24,6 +19,11 @@ const h = vi.hoisted(() => ({
     { id: 'openai', name: 'OpenAI', connected: true, agents: [], routing: {}, models: {} },
     { id: 'key-1', name: 'Fixture key', connected: true, agents: [], routing: {}, models: {} },
   ] as Array<Record<string, unknown>>,
+}));
+
+vi.mock('../../../../main/ownerContext.js', () => ({ ownerScopedPath: () => h.file }));
+vi.mock('../../../../main/maker-host/logger-adapter.js', () => ({
+  desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -66,11 +66,10 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({
 vi.mock('@/hooks/useDevicesProviders', () => ({
   useDevicesProviders: () => new Map(),
 }));
-vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups, useLocalProviderGroupsState: () => ({}) }));
 vi.mock('react-router-dom', () => ({ useInRouterContext: () => false }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({ ProviderMark: () => null, ModelSelector: () => null }));
-// 「试一下」照常渲染(拆平账号那条测试要点它)，旁边另记一份它收到的路由名字，给「显示的模型」那条测试看。
 vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ModelGroupRoutePreview')>();
   return {
@@ -88,14 +87,14 @@ import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOpt
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { modelGroupSourceKey, normalizeModelGroupsConfig, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
-import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
+import { SubscriptionAccountsSection } from '../SubscriptionAccountsSection';
+import { ModelGroupsSection } from '../ModelGroupsSection';
+import { createModelGroupHandlers } from '../../../../main/model-groups/handlersCore';
+import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../../../main/model-groups/store';
+import { refreshModelGroups, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
 afterEach(() => cleanup());
 
-// 2026-11-29 用户裁决后，别家插件引擎里同名的模型是 Anthropic、OpenAI 合并路由的来源(model-groups.md §3.5)；2026-11-30 自审：
-// 界面只在供应商变了时重读路由，引擎晚于界面就绪、或用户在引擎里停用了 Claude 之后，选择器和关系图一直停在旧的一份。
-// 生产入口：useModelGroups(选择器、设置页、关系图读路由的同一个 hook)。覆盖缺口：此前只有「供应商变了重读」这一条路。
-// 最小失败输入：挂着的界面收到一次「插件引擎变了」，以及首读尚未返回时收到账号池暂停/恢复推送。卸载后不再读。
 it('reads the routes again when plugin engines or account pools change, coalesces in-flight refreshes, and stops once unmounted', async () => {
   let resolveSlowGet!: (value: ModelGroupsConfig) => void;
   let latestConfig: ModelGroupsConfig = { routes: [{ id: 'before-pause', name: 'Before', strategy: 'order', candidates: [] }] };
@@ -131,7 +130,6 @@ it('reads the routes again when plugin engines or account pools change, coalesce
       secondaryIds = config.routes.map((route) => route.id);
       return null;
     };
-    // 同时挂载两个消费者（如设置页主视图与展开子面板）：共享同一套底层 IPC 订阅且合并同一次首读 GET（只发 1 次 get）。
     const view = render(<><Probe /><SecondaryProbe /></>);
     await act(async () => { await Promise.resolve(); });
     const firstCallCount = get.mock.calls.length;
@@ -139,8 +137,6 @@ it('reads the routes again when plugin engines or account pools change, coalesce
     expect(engineListeners.size).toBe(1);
     expect(accountListeners.size).toBe(1);
 
-    // 首读在途期间再动态挂载第 3 个消费者也不置 dirty；usage/load 不排队补读；
-    // 连续两次结构变更推送(暂停+移出)在多消费者同时挂载下仍只合并为首读结束后的 1 次尾随重读，发布最新快照。
     const thirdView = render(<SecondaryProbe />);
     latestConfig = { routes: [{ id: 'after-pause', name: 'After', strategy: 'order', candidates: [] }] };
     await act(async () => {
@@ -155,7 +151,6 @@ it('reads the routes again when plugin engines or account pools change, coalesce
     expect(observedIds).toEqual(['after-pause']);
     expect(secondaryIds).toEqual(['after-pause']);
 
-    // 空闲状态下多消费者同屏收到单次通知：只发 1 次 modelGroups.get()，不因第二个消费者设 dirty 多读一次。
     const before = get.mock.calls.length;
     latestConfig = { routes: [{ id: 'after-single-broadcast', name: 'Broadcast', strategy: 'order', candidates: [] }] };
     await act(async () => { for (const listener of engineListeners) listener(); await Promise.resolve(); });
@@ -163,11 +158,9 @@ it('reads the routes again when plugin engines or account pools change, coalesce
     expect(observedIds).toEqual(['after-single-broadcast']);
     expect(secondaryIds).toEqual(['after-single-broadcast']);
 
-    // 卸载部分消费者后共享订阅保持存活；全部卸载后才统一解绑。
     thirdView.unmount();
     expect(engineListeners.size).toBe(1);
 
-    // 空闲期额度/并发计数的 change 推送及非 ACP 订阅池事件同样不触发重读；换账号后不混淆旧缓存。
     await act(async () => {
       for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy', change: 'usage' });
       for (const listener of accountListeners) listener({ providerId: 'acp-plugin:agy:agy', change: 'load' });
@@ -183,7 +176,6 @@ it('reads the routes again when plugin engines or account pools change, coalesce
     });
     expect(observedIds).toEqual(['owner-b-route']);
 
-    // 同账号修复导致 generation 递增时，不卸载也会自动重读最新代次，不卡在旧缓存上。
     latestConfig = { routes: [{ id: 'owner-b-gen2-route', name: 'Owner B Gen2', strategy: 'order', candidates: [] }] };
     await act(async () => {
       setDataOwnerGeneration('owner-b', 2);
@@ -195,8 +187,6 @@ it('reads the routes again when plugin engines or account pools change, coalesce
     expect(engineListeners.size).toBe(0);
     expect(accountListeners.size).toBe(0);
 
-    // 零订阅间隙回归：前一个订阅者发起 GET 后全部卸载（监听已拆下，期间广播被漏过），
-    // 若在旧 GET 完成前有新订阅者重新挂载，必须补读一次最新快照而不是只发布间隙前的旧响应。
     let resolveGapGet!: (value: ModelGroupsConfig) => void;
     get.mockImplementationOnce(() => new Promise<ModelGroupsConfig>((resolve) => { resolveGapGet = resolve; }));
     const gapFirst = render(<Probe />);
@@ -204,7 +194,6 @@ it('reads the routes again when plugin engines or account pools change, coalesce
     expect(engineListeners.size).toBe(1);
     gapFirst.unmount();
     expect(engineListeners.size).toBe(0);
-    // 间隙内主进程状态已变为 after-gap-route（此时无监听器收广播）。
     latestConfig = { routes: [{ id: 'after-gap-route', name: 'After Gap', strategy: 'order', candidates: [] }] };
     const gapSecond = render(<Probe />);
     await act(async () => {
@@ -238,10 +227,8 @@ it('shows one provider as a row that opens its provider page, stating how its ac
   );
 
   const row = document.querySelector('[data-auto-route="computers:openai"]')!;
-  // 混合组里是两个账号，不是两台电脑；后面跟着现在的选法。
   expect(row.textContent).toContain('modelGroups.auto.accounts:2 · modelGroups.strategy.order.title');
   expect(row.textContent).not.toContain('modelGroups.auto.computers');
-  // 只写现状：这里没有选法下拉框，也不列账号、不排先后。
   expect(screen.queryByRole('combobox')).toBeNull();
   expect(document.querySelector('[data-auto-route-member]')).toBeNull();
   expect(screen.queryByRole('button', { name: 'settings.providers.order.handle' })).toBeNull();
@@ -251,8 +238,6 @@ it('shows one provider as a row that opens its provider page, stating how its ac
   expect(command).not.toHaveBeenCalled();
 });
 
-// 2026-11-27(用户反馈：智能路由「添加整个供应商」无法加入本机与分享的 Antigravity ACP 插件引擎)：
-// 验证 useSourceOptions + WholeProviderAddRow 列出本机与分享的 ACP 引擎，选中后回调带出 acp-plugin: 与 share: 位置。
 it('lists local and shared ACP plugin engines in WholeProviderAddRow and emits their source on select', async () => {
   const localAgy = {
     key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'antigravity', harnessId: 'agy',
@@ -285,8 +270,6 @@ it('lists local and shared ACP plugin engines in WholeProviderAddRow and emits t
   h.remotePluginCatalogues = new Map();
 });
 
-// 2026-11-27 回归：供应商路由被隐藏(hidden)或本机成员被取消参与(source.off)后，
-// 该本机供应商的账号/电脑分配行应恢复在「分配」栏显示，不能继续被当成合并成员隐藏。
 it('restores local allocation row when source route is hidden or member is turned off', () => {
   h.groups = { openai: {
     strategy: 'expiring', autoSwitch: true,
@@ -314,9 +297,6 @@ it('restores local allocation row when source route is hidden or member is turne
   expect(document.querySelector('[data-auto-route="computers:openai"]')).toBeTruthy();
 });
 
-// 2026-11-28 用户裁决：路由选项里不出现再次合并的嵌套自动来源（无两层自动）。
-// 本机多账号池直接拆平为 1、2、3、4 各自独立的开关行；「试一下」直接列出每个扁平账号与配额；
-// 手动「添加来源」下拉也直接列出拆平后的单个账号，不列出被包裹的整池。
 it('renders flattened local accounts as individual toggleable sources with flat preview and no nested auto rows', async () => {
   const prevProviders = h.providers;
   h.groups = {
@@ -336,7 +316,6 @@ it('renders flattened local accounts as individual toggleable sources with flat 
       id: 'byok-1', name: 'OpenAI-Codex', connected: true, agents: ['codex'], routing: { codex: {} },
       models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
     },
-    // The old connection name is no longer an independent account or addable source.
     { id: 'old-openai', name: 'Old OpenAI alias', connected: true, subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai',
       subscriptionAccountPool: 'openai', agents: ['codex'], routing: {}, models: {} },
   ];
@@ -433,11 +412,9 @@ it('renders flattened local accounts as individual toggleable sources with flat 
     render(<Harness />);
     await screen.findByText('first@example.com');
     await screen.findByText('second@example.com');
-    // 无任何嵌套账号/电脑分配行（绝不出现两层自动）。
     expect(document.querySelector('[data-auto-route^="accounts:"]')).toBeNull();
     expect(document.querySelector('[data-auto-route^="computers:"]')).toBeNull();
     expect(screen.queryByText(/modelGroups\.auto\.accounts/)).toBeNull();
-    // 三个扁平来源各自一行，依次编号 1、2、3；同品牌路由行主标题直接突出账号，去重不叠写 OpenAI ·。
     const rows = [0, 1, 2].map((i) => document.querySelector(`[data-source-route-member="${i}"]`)?.textContent ?? '');
     expect(rows[0]).toContain('first@example.com');
     expect(rows[0]).not.toContain('OpenAI · first@example.com');
@@ -445,7 +422,6 @@ it('renders flattened local accounts as individual toggleable sources with flat 
     expect(rows[1]).not.toContain('OpenAI · second@example.com');
     expect(rows[2]).toContain('OpenAI-Codex');
 
-    // 点击「试一下」：直接列出每个扁平账号与 BYOK，没有被包裹的 auto。
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.try.run' }));
     });
@@ -454,7 +430,6 @@ it('renders flattened local accounts as individual toggleable sources with flat 
     expect(preview.textContent).toContain('GPT-6.2 · OpenAI · second@example.com');
     expect(preview.textContent).toContain('GPT-6.2 · OpenAI-Codex');
 
-    // 手动「添加来源」下拉只列单账号，不列整池。
     fireEvent.click(screen.getByRole('combobox', { name: 'modelGroups.sources.addWhole' }));
     expect(screen.queryByRole('option', { name: /Old OpenAI alias/ })).toBeNull();
     expect(readPool).not.toHaveBeenCalledWith(expect.objectContaining({ providerId: 'old-openai' }));
@@ -466,16 +441,9 @@ it('renders flattened local accounts as individual toggleable sources with flat 
   }
 });
 
-// 2026-11-29 用户裁决：一条按供应商合并的路由下显示哪些模型可以在路由详情里设置。开关只管模型选择器里列不列，默认跟着
-// 成员的显示开关(成员都没显示的默认关着、写明原因，可以在路由里打开)；只记用户定得和默认不一样的(自动合成的记在
-// autoModelShown，自己建的记在路由的 modelShown)，改回与默认一致就把记录去掉。成员里停用的模型是另一回事：单独列出、不给开关。
-// 失效后果：成员只是不显示的模型在路由里找不回来；开关存不下来、存错了地方或留下多余记录；不显示的模型仍计入「N 个模型」；
-// 停用的模型被当成可以在这里打开。
-// 最小输入：一条自动路由展开出三个模型——跟着成员显示的、用户在路由下关掉的、成员没显示的(目录默认不显示)；另有一个成员里停用的。
 it('lets the user choose which models a provider route shows, following the members by default and keeping disabled models apart', async () => {
   h.groups = {};
   const prevProviders = h.providers;
-  // 成员的显示开关：gpt-niche 在成员那里默认不显示(没拨过开关的跟目录默认)，另外两个显示。
   h.providers = [
     { id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], routing: { codex: {} },
       models: { codex: [{ id: 'gpt-new', name: 'GPT New' }, { id: 'gpt-old', name: 'GPT Old' }, { id: 'gpt-niche', name: 'GPT Niche', defaultEnabled: false }] } },
@@ -509,12 +477,10 @@ it('lets the user choose which models a provider route shows, following the memb
   }
   try {
   render(<Harness />);
-  // 不显示的两个不计入模型数，也不进「试一下」。
   expect(document.querySelector('[data-source-route="auto:openai"]')!.textContent).toContain('modelGroups.sources.models:1');
   expect(screen.getByTestId('preview-models').textContent).toBe('GPT New');
   const switches = screen.getAllByRole('switch', { name: 'modelGroups.sources.showModel' });
   expect(switches.map((item) => item.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
-  // 成员都没显示的那一行写明原因；停用的单独列、没有开关。
   expect(document.querySelector('[data-source-route-model="gpt-niche"]')!.textContent).toContain('modelGroups.sources.memberHidden');
   expect(document.querySelector('[data-source-route-model="gpt-new"]')!.textContent).not.toContain('modelGroups.sources.memberHidden');
   const stopped = document.querySelector('[data-source-route-stopped-model="gpt-stopped"]')!;
@@ -524,20 +490,15 @@ it('lets the user choose which models a provider route shows, following the memb
   fireEvent.click(switches[1]!);
   fireEvent.click(switches[2]!);
   await vi.waitFor(() => expect(changes).toHaveLength(3));
-  // 关掉成员显示的：记一条 false。
   expect(changes[0]!.autoModelShown).toEqual({ 'auto:openai': { 'gpt-old': false, 'gpt-new': false } });
-  // 把自己关掉的再打开 = 回到成员默认：去掉记录，保存下来不留这条路由的空记录；别的字段原样。
   expect(normalizeModelGroupsConfig(changes[1]).autoModelShown).toBeUndefined();
   expect(changes[1]!.sourceRoutes).toBe(config.sourceRoutes);
-  // 打开成员都没显示的：记一条 true。
   expect(changes[2]!.autoModelShown).toEqual({ 'auto:openai': { 'gpt-old': false, 'gpt-niche': true } });
   } finally {
     h.providers = prevProviders;
   }
 });
 
-// 2026-12-01 回归：收到或更新分享列表、以及收到分享端 maker:provider:changed 推送时，
-// useModelGroups 应立即重读智能路由，卸载后解除监听。
 it('refreshes model groups when received provider shares or shared catalogs change', async () => {
   const get = vi.fn(async () => ({ routes: [] }));
   const shareListeners = new Set<() => void>();
@@ -572,7 +533,6 @@ it('refreshes model groups when received provider shares or shared catalogs chan
     await act(async () => { for (const listener of shareListeners) listener(); await Promise.resolve(); });
     expect(get.mock.calls.length).toBe(base + 1);
 
-    // 非分享或无关频道不触发；分享端 maker:provider:changed 触发重读。
     await act(async () => {
       for (const listener of remotePushListeners) listener({ deviceId: 'peer-mac', channel: 'maker:provider:changed' });
       for (const listener of remotePushListeners) listener({ deviceId: 'share:agy-1', channel: 'other:channel' });
@@ -594,9 +554,6 @@ it('refreshes model groups when received provider shares or shared catalogs chan
   }
 });
 
-// 2026-12-01 回归：别人分享的插件引擎即使本机未安装该插件、未合成路由，也应以独立行出现在智能路由列表并可点开分享详情；
-// 整条并入未隐藏合并路由后不再重复显示，但仅 sameModelsOnly 或路由隐藏时保持独立显示；
-// 已加入手动路由的暂停/离线分享插件引擎在 useSourceOptions 中保留名字。
 it('shows standalone received shared plugin engines in ProviderAllocationRows and preserves paused share names in useSourceOptions', () => {
   const prevGroups = h.groups;
   const shareProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
@@ -628,7 +585,6 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
     const opened: Array<{ providerId: string; agentDeviceId?: string }> = [];
     const openCtx = (source: { providerId: string; agentDeviceId?: string }) => () => opened.push(source);
 
-    // 1) 未合入任何路由：显示独立行，点击打开该分享的供应商详情页。
     const standalone = render(
       <ProviderOpenerContext.Provider value={openCtx}>
         <ProviderAllocationRows config={{ routes: [], sourceRoutes: [] } as never} />
@@ -642,7 +598,6 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
     expect(opened).toEqual([{ providerId: shareProviderId, agentDeviceId: shareDeviceId }]);
     standalone.unmount();
 
-    // 2) 仅以 sameModelsOnly 参与 Anthropic 路由：独立行仍保留。
     const sameModels = render(
       <ProviderAllocationRows config={{
         routes: [],
@@ -657,7 +612,6 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
     expect(document.querySelector(`[data-auto-route="shared-engine:${shareDeviceId}"]`)).toBeTruthy();
     sameModels.unmount();
 
-    // 3) 整条并入未隐藏的合并路由：独立行收起；若该合并路由隐藏则重新显示。
     const merged = render(
       <ProviderAllocationRows config={{
         routes: [],
@@ -687,7 +641,6 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
     expect(document.querySelector(`[data-auto-route="shared-engine:${shareDeviceId}"]`)).toBeTruthy();
     hiddenRoute.unmount();
 
-    // 4) 分享被暂停、远端目录为空时，已在手动路由里的 rememberedDeviceIds 仍能从 receivedShares 保留名字。
     h.sharedPluginDevices = [{ deviceId: shareDeviceId, name: '来自朋友的分享' }];
     h.remotePluginCatalogues = new Map();
     h.receivedShares = [{
@@ -719,7 +672,6 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
   }
 });
 
-// 模型组 §3：没有档位的旧配置中，订阅、组织和按量来源都显示主力；单改一行只影响这一行。
 it('starts every source at primary and saves only the selected row in automatic routes', async () => {
   const prevProviders = h.providers;
   const prevGroups = h.groups;
@@ -783,7 +735,6 @@ it('starts every source at primary and saves only the selected row in automatic 
     view.rerender(<Harness />);
     expect(tiers()).toEqual(['primary', 'secondary', 'primary']);
 
-    // 切到「按顺序用」策略时不渲染优先级档位控件
     view.rerender(<Harness strategy="order" />);
     expect(document.querySelectorAll('[data-model-group-source-tier]')).toHaveLength(0);
     view.unmount();
@@ -842,8 +793,6 @@ it.each([true, false])('keeps the selected tier when a mixed source changes its 
   }
 });
 
-// Tier: unit. Whole-provider details must distinguish a confirmed billing hold from a missing remote catalog.
-// A switch stays on in both cases. An unread catalog is insufficient to mark a source unavailable.
 it('shows a billing hold and preserves its weight while waiting for an unknown source', () => {
   const source = { providerId: 'openai', accountId: 'key', weight: 2 };
   const unknown = { providerId: 'other', agentDeviceId: 'unread-device' };
@@ -892,8 +841,6 @@ it('shows a billing hold and preserves its weight while waiting for an unknown s
   expect(screen.getByText('modelGroups.settings.invalidKey')).toBeTruthy();
 });
 
-// A saved source stays in the route after local removal. Wait for its own catalog
-// before reporting a disconnect; a remote catalog or an unread pool proves nothing.
 it('marks a removed local provider and named account once their catalogs are known', () => {
   const route = { id: 'auto:demo', name: 'Demo', strategy: 'order' as const, sources: [
     { providerId: 'deleted' }, { providerId: 'pool', accountId: 'gone' }, { providerId: 'remote', agentDeviceId: 'elsewhere' },
@@ -913,8 +860,6 @@ it('marks a removed local provider and named account once their catalogs are kno
   expect(row(2).textContent).not.toContain('modelGroups.settings.notConnected');
 });
 
-// Tier: unit. The combined-provider detail must show a spent subscription’s reset time and
-// restore it on a pool update, including OpenAI accounts with credits and a separate, unspent model bucket.
 it('shows the quota reset until the subscription recovers', () => {
   const source = { providerId: 'pool', accountId: 'sub' };
   const ready = { providerId: 'other' };
@@ -950,14 +895,6 @@ it('shows the quota reset until the subscription recovers', () => {
   expect(view.container.querySelector('[data-source-route-member="0"]')!.className).not.toContain('opacity-60');
 });
 
-// 测试价值
-// - 生产入口与可观察结果：useSourceOptions + SourceRouteDetail + WholeProviderAddRow 渲染仍带旧自动生成名
-//   ("OpenAI · sub1@huang.co") 的多账号供应商与自定义命名池；验证不出现重复/双邮箱串接、账号备注名优先展示、
-//   同品牌路由隐藏冗余品牌副标题、跨品牌/自定义容器在副标题保留容器名。
-// - Bug／规则依据：docs/product-rules/model-groups.md §3.5（2026-12-05 用户裁决：3B 账号优先层级与去重）。
-// - 现有覆盖缺口：此前用例只测内置名 "OpenAI"，未覆盖多账号供应商仍带 "OpenAI · email" 自动名及账号备注名场景。
-// - 最小失败输入：provider.name="OpenAI · sub1@huang.co" 且池内含 sub1@huang.co（带 label）与 dashhuang@gmail.com。
-// - tier：unit（jsdom 组件渲染，无真实 IPC / 磁盘）。
 it('strips stale generated single-account email suffixes, honors account labels, and shows container hints only when non-redundant', async () => {
   const prevProviders = h.providers;
   const prevGroups = h.groups;
@@ -1028,21 +965,16 @@ it('strips stale generated single-account email suffixes, honors account labels,
     await screen.findByText('dashhuang@gmail.com');
 
     const row = (index: number) => view.container.querySelector(`[data-source-route-member="${index}"]`)!.textContent ?? '';
-    // 行 0：备注名「主号」作主标题，原始邮箱作副标题，不出现重复或双邮箱，也不重复路由名 OpenAI。
     expect(row(0)).toContain('主号');
     expect(row(0)).toContain('sub1@huang.co');
     expect(row(0)).not.toContain('OpenAI');
-    // 行 1：纯邮箱作主标题，不带 stale sub1@huang.co，也不重复路由名 OpenAI。
     expect(row(1)).toContain('dashhuang@gmail.com');
     expect(row(1)).not.toContain('sub1@huang.co');
     expect(row(1)).not.toContain('OpenAI');
-    // 行 2：自定义命名池与路由名不同，副标题保留「工作池」。
     expect(row(2)).toContain('work1@example.test');
     expect(row(2)).toContain('工作池');
-    // 行 3：组织 BYOK 原样显示。
     expect(row(3)).toContain('OpenAI-Codex');
 
-    // 单行下拉选项完整显示「品牌/容器 · 账号」，不串出双邮箱。
     fireEvent.click(screen.getByRole('combobox', { name: 'modelGroups.sources.addWhole' }));
     const optionTexts = (await screen.findAllByRole('option')).map((item) => item.textContent);
     expect(optionTexts).toContain('OpenAI · 主号');
@@ -1050,15 +982,12 @@ it('strips stale generated single-account email suffixes, honors account labels,
     expect(optionTexts).toContain('工作池 · work1@example.test');
     expect(optionTexts.some((text) => text?.includes('sub1@huang.co · '))).toBe(false);
 
-    // 切到跨品牌自定义路由名：OpenAI 与路由名不同，副标题展示 OpenAI 帮助辨认品牌。
     view.rerender(<Harness routeName="主力编程" />);
     expect(row(0)).toContain('OpenAI · sub1@huang.co');
     expect(row(1)).toContain('OpenAI');
     expect(row(1)).not.toContain('sub1@huang.co');
     view.unmount();
 
-    // Anthropic 路由下的独立 Claude 池：Claude 与 Anthropic 属同品牌，不重复显示 Claude 副标题；
-    // 且多账号池在尚未加载或全员暂停时，不会用 openAiAccount.identity 误标整池。
     h.providers = [
       {
         id: 'anthropic-sub-1', name: 'Claude · alice@example.test', source: 'builtin', connected: true,
@@ -1122,5 +1051,183 @@ it('strips stale generated single-account email suffixes, honors account labels,
   } finally {
     h.providers = prevProviders;
     h.groups = prevGroups;
+  }
+});
+
+it('lets users rename an automatic smart provider inline and restore its default name', async () => {
+  const changes: ModelGroupsConfig[] = [];
+  let current: ModelGroupsConfig = {
+    routes: [],
+    sourceRoutes: [{
+      id: 'auto:openai',
+      name: 'OpenAI',
+      strategy: 'expiring',
+      auto: true,
+      sources: [{ providerId: 'openai' }, { providerId: 'openai-2' }],
+    }],
+  };
+  const save = async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+    current = change(current);
+    changes.push(current);
+    return true;
+  };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey({ providerId: 'openai' }), providerId: 'openai', label: 'OpenAI', usable: true },
+    { key: modelGroupSourceKey({ providerId: 'openai-2' }), providerId: 'openai-2', label: 'OpenAI 2', usable: true },
+  ];
+  const view = render(
+    <SourceRouteDetail route={current.sourceRoutes![0]!} config={current} options={options} save={save} onBack={() => undefined} />,
+  );
+  expect(view.container.querySelector('[data-model-group-reset-name]')).toBeNull();
+  fireEvent.click(view.container.querySelector('[data-model-group-title-edit]')!);
+  const input = view.container.querySelector('[data-model-group-title-input]') as HTMLInputElement;
+  fireEvent.change(input, { target: { value: '主力号池 (2)' } });
+  await act(async () => {
+    fireEvent.keyDown(input, { key: 'Enter' });
+  });
+  expect(changes).toHaveLength(1);
+  expect(changes[0]!.autoName).toEqual({ 'auto:openai': '主力号池 (2)' });
+
+  const renamedRoute: ModelGroupSourceRoute = {
+    ...current.sourceRoutes![0]!,
+    name: '主力号池 (2)',
+    customName: true,
+  };
+  view.rerender(
+    <SourceRouteDetail route={renamedRoute} config={{ ...current, sourceRoutes: [renamedRoute] }} options={options} save={save} onBack={() => undefined} />,
+  );
+  const resetButton = view.container.querySelector('[data-model-group-reset-name]')!;
+  expect(resetButton).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(resetButton);
+  });
+  expect(changes).toHaveLength(2);
+  expect(changes[1]!.autoName).toEqual({});
+  expect(normalizeModelGroupsConfig(changes[1]!).autoName).toBeUndefined();
+});
+
+it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider members on disk after a settings %s', async (edit) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-settings-'));
+  h.file = path.join(dir, 'model-groups.json');
+  const previous = window.electronAPI;
+  const whole = { providerId: 'openai', weight: 3 };
+  const manual = { id: 'fixture-route', name: 'Fixture pool', strategy: 'order' as const, sources: [whole] };
+  const pinned = { ...manual, id: 'pinned-route', name: 'Pinned slot', sources: [{ providerId: 'openai', accountId: 'slot-a' }] };
+  const slots = ['slot-a', 'slot-b'].map((id, index) => ({
+    id, label: id, identity: id, paused: index === 1, status: 'ready' as const,
+    limit: 4, weight: 1, directory: path.join(dir, id), running: 0,
+  }));
+  const publishSlots = () => setModelGroupSourceCatalog({
+    views: [], agents: [], available: () => true, localAccounts: new Map([['openai', slots.map(slot => ({ ...slot }))]]),
+  });
+  const command = vi.fn(async (input: SubscriptionAccountCommand) => {
+    if (input.action === 'configure' && input.paused !== undefined) {
+      slots.find(slot => slot.id === input.accountId)!.paused = input.paused;
+      publishSlots();
+    }
+    return { providerId: 'openai', configured: true, strategy: 'order', accounts: slots };
+  });
+  const handlers = createModelGroupHandlers({
+    isDeviceLink: () => false,
+    runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn(), autoModelPriorities: vi.fn() }),
+  } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+  const get = vi.fn(() => handlers.get());
+  const readReply = Promise.withResolvers<ModelGroupsConfig>();
+  const saveReply = Promise.withResolvers<void>();
+  const set = vi.fn(async (value: unknown) => {
+    const saved = handlers.set(value);
+    await saveReply.promise;
+    return saved;
+  });
+  const onDisk = (id = manual.id) => (JSON.parse(fs.readFileSync(h.file, 'utf8')) as ModelGroupsConfig).sourceRoutes!.find(route => route.id === id)!;
+  const shown = () => readModelGroupsConfig().sourceRoutes![0]!.sources.map(source => source.accountId);
+  try {
+    setDataOwnerGeneration('fixture-settings', 1);
+    Object.assign(window, { electronAPI: {
+      modelGroups: { get, set, decisions: async () => [] },
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      maker: { listProviders: async () => ({ providers: [] }) },
+    } });
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [manual, pinned] });
+    publishSlots();
+    const before = onDisk();
+    expect(before.sources).toEqual([whole]);
+    expect(shown()).toEqual(['slot-a']);
+    const view = render(<ModelGroupsSection />);
+    await waitFor(() => expect(view.container.querySelector('[data-source-route="fixture-route"]')).toBeTruthy());
+    fireEvent.click(view.container.querySelector('[data-source-route="fixture-route"]')!);
+    const detail = await screen.findByTestId('model-groups-source-route');
+    expect(detail.querySelectorAll('[data-source-route-member]')).toHaveLength(1);
+    const stale = await handlers.get();
+    const readStarted = Promise.withResolvers<void>();
+    get.mockImplementationOnce(() => { readStarted.resolve(); return readReply.promise; });
+    const pendingRead = refreshModelGroups();
+    await readStarted.promise;
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...manual, strategy: 'weighted' }, pinned] });
+    if (edit === 'rename') {
+      fireEvent.click(detail.querySelector('[data-model-group-title-edit]')!);
+      const input = detail.querySelector('[data-model-group-title-input]')!;
+      fireEvent.change(input, { target: { value: 'Renamed pool' } });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+      expect(onDisk().name).toBe('Renamed pool');
+    } else if (edit === 'sourceSwitch') {
+      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.useSource' })); });
+      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a', off: true }]);
+      expect(onDisk().sources).toEqual([whole]);
+    } else {
+      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' })); });
+      expect(onDisk().autoSwitch).toBe(false);
+    }
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(onDisk().strategy).toBe('weighted');
+    view.rerender(<ModelGroupsSection focusRoute={{ routeId: pinned.id, at: 1 }} />);
+    const activeRoute = () => screen.getByTestId('model-groups-source-route').getAttribute('data-source-route');
+    expect(activeRoute()).toBe(pinned.id);
+    if (edit === 'rename') {
+      await act(async () => { saveReply.resolve(); await set.mock.results[0]!.value; });
+      readReply.resolve(stale);
+    } else {
+      await act(async () => { readReply.resolve(stale); await readReply.promise; });
+      saveReply.resolve();
+    }
+    await act(async () => { await pendingRead; });
+    expect(activeRoute()).toBe(pinned.id);
+    expect(onDisk(pinned.id)).toEqual(pinned);
+    view.rerender(<ModelGroupsSection focusRoute={{ routeId: manual.id, at: 2 }} />);
+    expect(activeRoute()).toBe(manual.id);
+    expect(screen.getByTestId('model-groups-source-route').querySelector('[data-model-group-title-edit]')?.textContent)
+      .toContain(edit === 'rename' ? 'Renamed pool' : manual.name);
+    if (edit === 'sourceSwitch') {
+      const toggle = within(screen.getByTestId('model-groups-source-route')).getByRole('switch', { name: 'modelGroups.settings.useSource' });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      await act(async () => { fireEvent.click(toggle); });
+      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a' }]);
+      expect(onDisk()).toEqual({ ...before, strategy: 'weighted' });
+    }
+    const saved = onDisk();
+    view.unmount();
+    const accounts = render(<SubscriptionAccountsSection providerId="openai" />);
+    const rows = await screen.findAllByTestId('subscription-account');
+    const paused = rows.find(row => row.textContent?.includes('slot-b'))!;
+    await act(async () => { fireEvent.click(within(paused).getByRole('switch', { name: 'providerGroup.member.assignAria' })); });
+    expect(command).toHaveBeenCalledWith({ action: 'configure', providerId: 'openai', accountId: 'slot-b', paused: false });
+    accounts.unmount();
+    await act(async () => { render(<ModelGroupsSection focusRoute={{ routeId: manual.id, at: 3 }} />); });
+    expect({ members: saved.sources, resumed: shown(), rows: screen.getByTestId('model-groups-source-route').querySelectorAll('[data-source-route-member]').length })
+      .toEqual({ members: before.sources, resumed: ['slot-a', 'slot-b'], rows: 2 });
+    if (edit === 'sourceSwitch') {
+      slots.push({ ...slots[0]!, id: 'slot-c' });
+      publishSlots();
+      await act(async () => { await refreshModelGroups(); });
+      expect(screen.getByTestId('model-groups-source-route').querySelectorAll('[data-source-route-member]')).toHaveLength(3);
+      expect(readModelGroupsConfig().sourceRoutes!.find(route => route.id === pinned.id)!.sources).toEqual(pinned.sources);
+    }
+  } finally {
+    readReply.resolve({ routes: [] });
+    saveReply.resolve();
+    cleanup();
+    setDataOwnerGeneration(null, 0);
+    Object.assign(window, { electronAPI: previous });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

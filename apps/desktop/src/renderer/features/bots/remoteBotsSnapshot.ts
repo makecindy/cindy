@@ -1,10 +1,3 @@
-/**
- * Zero-dependency read-only external store for the authenticated owner's remote companions.
- *
- * Kept separate from `useRemoteBots.ts` (which imports `AuthContext` -> `newMakerDraft`) so
- * lightweight dialogs like `CreateWorkerPopover` can read online remote companions without
- * pulling auth/draft initialization into their module graph.
- */
 import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { RemoteBot } from './remoteBotRoster';

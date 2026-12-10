@@ -6,8 +6,6 @@ const bot = (id: string, externalId: string, homeDeviceId: string | null) =>
   ({ id, kind: 'bot', externalId, name: externalId, homeDeviceId });
 
 describe('companion home registry', () => {
-  // #9960: only already shadowed copies with no local home can release the Cindy slot.
-  // Plain cloud absence, disabled cloud support and a pending local restoration are not proof.
   it('distinguishes inactive old copies from a Cindy still reserved on this computer', () => {
     const view = companionSnapshot({ enabled: true, selfDeviceId: 'self', humanActorId: 'human',
       actors: [bot('remote', 'remote', 'other'), bot('local', 'local', 'self'), bot('pending', 'pending', null)],
@@ -33,7 +31,6 @@ describe('companion home registry', () => {
     expect(homes.homeOf('b')).toBe('other');
     expect(homes.homeOf('unknown')).toBeUndefined();
     expect(homes.actorIdFor('c')).toBe('actor-c');
-    // Same content does not notify again; disabling makes everything local again.
     homes.update(homes.snapshot());
     expect(listener).toHaveBeenCalledOnce();
     homes.reset();

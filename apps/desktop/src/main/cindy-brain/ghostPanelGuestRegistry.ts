@@ -1,22 +1,3 @@
-/**
- * GhostPanelGuestRegistry —— 插件面板 `<webview>` 单活许可注册表(main 侧单例)。
- *
- * 同一插件实例共享同一 Electron session 分区(`ghostWebviewPartition.ts`):拆窗、
- * 搬窗、合并回主窗或前台恢复短暂重建时,若新旧 `<webview>` 并存会造成插件后台状态
- * 与加载令牌交错。本模块以插件实例键(及可选页面/任务作用域)为单位同一时刻只发放
- * 1 张在活许可:
- *   - 新页面申请时若无在活持有者,立即发放;
- *   - 若旧页面仍持有许可,新申请排队等待其释放(上限 3s),超时后强制回收旧许可并记
- *     warn(仅含实例键与原因,不含作用域或用户内容);
- *   - 若 did-attach-webview 已将真实 Electron guest WebContents 绑定到当前持有者,
- *     renderer 调用 release() 后将等待该 guest 完成 pagehide/卸载并触发 destroyed 事件
- *     再放行下一位(同样受 3s 上限兜底),消除异步销毁窗口期的新旧重叠;
- *   - 等待期间取消(renderer 卸载回传 requestId / AbortSignal / 宿主 webContents 销毁
- *     或崩溃)立即摘队且不泄漏许可。
- *
- * 核心类无 electron 运行时依赖,单测直接驱动状态机与 fake timers。
- */
-
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
 
 import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
@@ -35,11 +16,8 @@ export interface GhostPanelSlotAcquireResult {
 }
 
 export interface GhostPanelSlotAcquireOptions {
-  /** 调用方生成的局部请求 id(与 ownerId 配对),用于等待期间卸载取消申请。 */
   requestId?: string;
-  /** 宿主窗口 WebContents id,用于 sender 归属校验与窗口崩溃/销毁时自动回收。 */
   ownerId?: number;
-  /** 可选视图/任务作用域(例如 view:panel.html 或 task:<sessionId>),不得写入日志。 */
   scope?: string;
   signal?: AbortSignal;
 }
@@ -62,7 +40,6 @@ interface ActiveHolder {
   acquiredAt: number;
   guest: GhostPanelGuestWebContentsLike | null;
   guestCleanup: (() => void) | null;
-  /** renderer 已调用 release(),正在等待已绑定的 Electron guest WebContents 触发 destroyed。 */
   releasing: boolean;
   releasingAt: number | null;
 }
@@ -153,12 +130,6 @@ export class GhostPanelGuestRegistry {
     });
   }
 
-  /**
-   * 绑定 did-attach-webview 实际创建的 guest WebContents 到对应签发 token 的当前活跃许可:
-   * 仅当 token 与当前持有者完全一致时才绑定(跳过未申请许可的 allowMultiple/设置页 guest
-   * 及过期的迟到 attach);之后 renderer 调用 release() 或宿主开始导航/崩溃/销毁时,若该 guest
-   * 尚未 destroyed,注册表会等到 guest 真正 destroyed 后再放行下一位(仍受 3s 兜底)。
-   */
   attachGuest(
     instanceKey: string,
     ownerId: number,
@@ -198,10 +169,6 @@ export class GhostPanelGuestRegistry {
     return true;
   }
 
-  /**
-   * 释放当前持有者或取消排队中的等待者。
-   * 支持按服务端签发 token 释放,也支持按 (requestId, ownerId) 取消等待中或刚晋升的申请。
-   */
   release(
     instanceKey: string,
     tokenOrRequestId: string,
@@ -235,12 +202,6 @@ export class GhostPanelGuestRegistry {
     return false;
   }
 
-  /**
-   * 宿主 WebContents 开始整页导航 / 崩溃 / 销毁时回收其全部槽位:
-   * - 排队中的等待请求立即取消;
-   * - 在活持有者若已绑定尚未 destroyed 的真实 guest,走同一 guest 销毁闸等待其卸载完成
-   *   (受 3s guest-destroy-timeout 兜底),避免旧页卸载完成前提前放行下一位。
-   */
   releaseOwner(ownerId: number): void {
     for (const [slotKey, entry] of [...this.entries.entries()]) {
       if (entry.waiters.length > 0) {
@@ -270,7 +231,6 @@ export class GhostPanelGuestRegistry {
     return this.entries.get(makeSlotKey(instanceKey, scope))?.holder?.token ?? null;
   }
 
-  /** True if any panel/view slot for this plugin instance currently has a live holder or waiter. */
   hasActiveHolderForInstance(instanceKey: string): boolean {
     for (const entry of this.entries.values()) {
       if (entry.instanceKey !== instanceKey) continue;
@@ -398,7 +358,6 @@ export class GhostPanelGuestRegistry {
     const waitOrigin = entry.holder.releasing
       ? (entry.holder.releasingAt ?? entry.holder.acquiredAt)
       : Math.max(entry.holder.acquiredAt, head!.enqueuedAt);
-    // 上限夹紧到 timeoutMs,防止系统时钟回拨把 3s 超时拉长。
     const delay = Math.min(this.timeoutMs, Math.max(0, this.timeoutMs - (this.now() - waitOrigin)));
     entry.evictTimer = setTimeout(() => {
       entry.evictTimer = null;

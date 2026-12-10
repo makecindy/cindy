@@ -49,7 +49,6 @@ export interface AuthorizationCardDeps {
   copy: { title: string; description: string };
 }
 
-/** Legacy URL-only callers retain their existing negotiated device offer. */
 export function openDeviceAuthorizationCard(
   input: DeviceAuthorizationInput,
   deps: AuthorizationCardDeps,
@@ -68,7 +67,6 @@ export function openDeviceAuthorizationCard(
   );
 }
 
-/** One lifecycle for device codes, browser/QR confirmation and CLI PKCE callbacks. */
 export function openPluginAuthorizationCard(
   input: PluginAuthorizationInput,
   deps: AuthorizationCardDeps,
@@ -156,11 +154,9 @@ function openCard(
       assertCurrent();
       valid = true;
     } catch {
-      /* Stale completions cannot become success. */
     }
     const success = ok && opened && valid && !providerRejected;
     settled = true;
-    // Finish the transaction before the card becomes terminal and closes its binding.
     context?.cancelled?.removeEventListener('abort', cancel);
     context?.finish(success);
     lifetime.abort();
@@ -195,7 +191,6 @@ function openCard(
         return;
       assertCurrent();
       const remote = getRemoteOauthContext();
-      // Generic remote run_action cannot fall through to opening a cloud browser.
       if (!remote && (!responseTarget || responseTarget.isDestroyed())) return;
       begun = true;
       input.onBegin?.();
@@ -217,8 +212,6 @@ function openCard(
               throw new Error('PLUGIN_AUTHORIZATION_UNSUPPORTED');
             callback = await remote.authorizePlugin(offer, lifetime.signal);
           } else if (request.kind === 'loopback') {
-            // The source CLI already owns its local callback listener. A local
-            // browser delivers directly; never bind its port or forward HTTP.
             await deps.openExternal(request.url);
             assertCurrent();
             callback = { kind: 'device-opened', state: offer.state };

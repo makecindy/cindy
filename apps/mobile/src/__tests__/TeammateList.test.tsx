@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { act, createElement as el } from 'react';
+import { act, createContext, createElement as el, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ awaiting: new Set<string>(), unread: new Set<string>(),
+const selection = createContext<'none' | 'custom'>('none');
+const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
   listeners: new Set<() => void>(), rowRenders: [] as string[] }));
 vi.mock('react-native', () => ({
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, style: Object.assign({}, ...[style].flat().filter(Boolean)) }, children),
   Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, style }: any) => {
     if (testID?.startsWith('teammates.item.')) h.rowRenders.push(testID);
     return el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, disabled, onClick: onPress,
-      style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat().filter(Boolean)) }, children);
+      'data-fill': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).backgroundColor,
+      style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean)) }, children);
   },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
 }));
@@ -35,17 +37,20 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = { ...tokens.lightColors, statusDone: 'green', statusError: 'red', textTertiary: 'gray' };
-  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors }) };
+  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }) };
 });
+vi.mock('@/theme/wallpaper', async importOriginal => ({ ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: useContext(selection), appearance: { visibility: 100, blur: 0 } }) }));
 vi.mock('@/session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: any) => el('span', null, text) }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ isRemoteResourceUnread: (_owner: string, _device: string, id: string) => h.unread.has(id),
   subscribeRemoteResourceCache: () => () => {},
 }));
 vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '' }));
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
+import { palettes } from '@/theme/tokens';
+import { wallpaperReadingFill } from '@/theme/wallpaper';
 import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
 import * as markdown from '../session/messageMarkdown';
-/** The task home section's rows: the same entries and row renderer, without the section chrome. */
 function Rows(props: Parameters<typeof useTeammateRowRenderer>[0]) {
   const entries = useTeammateEntries(props.items, props.groups?.items);
   const render = useTeammateRowRenderer(props);
@@ -58,13 +63,24 @@ let root: Root; let node: HTMLDivElement;
 beforeEach(() => { h.rowRenders = []; h.awaiting.clear(); h.unread.clear(); Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); });
 afterEach(async () => { await act(async () => root.unmount()); vi.restoreAllMocks(); });
 async function render(online = true) {
-  await act(async () => root.render(el(Rows, { items: [item], isOnline: () => online, onSelect: vi.fn() })));
+  await act(async () => root.render(el(selection.Provider, { value: h.selected }, el(Rows, { items: [item], isOnline: () => online, onSelect: vi.fn() }))));
 }
+it.each(['dark', 'light'] as const)('backs the real companion name and reply preview in %s mode', async mode => {
+  h.mode = mode;
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    const row = node.querySelector('button')!;
+    expect(row.textContent).toContain('Mimi');
+    expect(row.textContent).toContain('Last reply');
+    expect(row.getAttribute('data-fill')).toBe(selected === 'none' ? null :
+      wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+  }
+});
 it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);
   expect(node.textContent).toContain('devices.resources.hostOffline');
-  // Desktop parity: the cached reply stays readable while the host is offline.
   expect(node.textContent).toContain('Last reply');
 });
 it('shows readable message previews rather than Markdown delimiters or link targets', async () => {
@@ -109,7 +125,6 @@ it('falls back to the description, then an invitation, and flags a teammate that
     onSelect: vi.fn() })));
   expect(node.textContent).toContain('Weekly reports');
   expect(node.textContent).toContain('devices.companions.startChat');
-  // Attention reads as words before the preview (no colored flag in the time slot).
   const flags = node.querySelectorAll('[data-testid="teammate.attention"]');
   expect(flags).toHaveLength(1);
   expect(flags[0].textContent).toBe('Needs attention · ');
@@ -134,8 +149,6 @@ it('shows the computer name only when two teammates share a name, on the title l
   expect(node.textContent).toContain('· Office iMac');
 });
 
-// #7237 / unit: two equally named teammates on ID-as-name hosts. The existing
-// named-host case missed identical fallback suffixes; press must keep its host.
 it('distinguishes unnamed teammate hosts in visible and accessible labels', async () => {
   const rows = ['host-b', 'host-a'].map(deviceId => ({ ...item, key: `${deviceId}:bot`,
     host: { deviceId, deviceName: deviceId } }));
@@ -192,12 +205,6 @@ it('keeps a cloud companion quiet while its main computer looks offline: no offl
   expect(node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')).toBeNull();
 });
 
-/**
- * Performance regression through the production row renderer (unit, no timing budget):
- * existing visual cases never refresh a roster with new-but-equal objects/callbacks.
- * Two rows and one changed reply suffice to expose unnecessary native-row renders;
- * clicking the retained row must still navigate with the latest resource and handler.
- */
 it('only redraws the changed teammate after a roster refresh and opens the latest resource', async () => {
   const parse = vi.spyOn(markdown, 'parseMobileMarkdownInlines');
   const second = { ...item, key: 'host:second', item: { ...item.item,
@@ -207,7 +214,6 @@ it('only redraws the changed teammate after a roster refresh and opens the lates
   h.rowRenders = [];
   parse.mockClear();
   const fresh = structuredClone([item, second]);
-  // A new revision/link is navigation data, even when no visible field changed.
   fresh[1].item.revision = '2';
   fresh[1].item.links = [{ rel: 'conversation', target: { kind: 'session', sessionId: 'latest' } }] as any;
   const latestSelect = vi.fn();
@@ -223,15 +229,12 @@ it('only redraws the changed teammate after a roster refresh and opens the lates
   await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="teammates.item.host.second"]')!.click());
   expect(latestSelect).toHaveBeenCalledExactlyOnceWith(fresh[1]);
   expect(firstSelect).not.toHaveBeenCalled();
-  // The ordering helper deduplicates by retaining the last resource snapshot.
   const duplicate = { ...fresh[1], item: { ...fresh[1].item, revision: '3' } };
   await act(async () => root.render(el(Rows, { items: [...fresh, duplicate], isOnline: () => true, onSelect: latestSelect })));
   await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="teammates.item.host.second"]')!.click());
   expect(latestSelect).toHaveBeenLastCalledWith(duplicate);
 });
 
-// A retained row must still reflect live interaction, read acknowledgement and
-// connectivity changes; none changes the cached preview's Markdown input.
 it('updates waiting, unread and connection states without reparsing the reply', async () => {
   const parse = vi.spyOn(markdown, 'parseMobileMarkdownInlines');
   const waiting = { ...item, item: { ...item.item,
@@ -253,8 +256,6 @@ it('updates waiting, unread and connection states without reparsing the reply', 
   expect(parse).not.toHaveBeenCalled();
 });
 
-// Inbox (2026-11-20 user decision): the row and the inbox share this state, but the inbox asks for
-// it quietly. Without that an offline computer's teammates would all be listed as needing the user.
 it('does not turn an unreachable computer into a request when asked quietly, yet keeps an unread reply', () => {
   const state = (quiet: boolean) => teammateRowState(item as never, { online: false, connected: false, quiet,
     activities: new Map(), userId: 'owner', language: 'en' }).status;

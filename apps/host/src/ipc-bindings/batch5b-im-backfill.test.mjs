@@ -1,12 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：createHostImDefaultSettingsPrepare（Host 设置写通道的真实回填）+ 真实设置文件 +
- *   真实临时 SQLite 中的旧 Telegram 任务；写通道走 botImSettingsIpcBindings 的真实 handler。
- * - 规则：PR #5155 —— 保存新渠道默认前必须先给旧默认任务补「跟随记录」，失败必须挡住保存。
- * - 覆盖缺口：bindings harness 用 stub prepare 覆盖了阻断路径，但没有跑真实 SQLite 回填。
- * - 最小失败输入：旧任务 imDefaultRoute 为空 + 保存新默认；表不可读时同一次保存必须失败且
- *   设置文件保持原样。tier：进程内联调，无 Electron、无网络。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,6 +56,7 @@ function runtimePortsDeps(readDefaults, listProviders) {
     readRemoteProviderViews: async () => [],
     readRemoteProviderRoute: async () => null,
     readRemotePluginEngines: async () => [],
+    resolveDeviceName: () => null,
     readGatewayKey: () => null,
     interruptedTurnsResume: () => false,
     pendingHandoff: { peek: () => undefined, consume() {} },
@@ -129,7 +121,6 @@ test('a real Host save backfills the legacy Telegram row, and a failed backfill 
   assert.ok(backfilled.imDefaultRoute, 'the legacy task received its follow record');
   assert.match(backfilled.imDefaultRoute, /gpt-5\.5/);
 
-  // The settings file as the successful save left it.
   const before = fs.readFileSync(settingsFile, 'utf8');
   await db.insert(sessions).values({
     id: 'telegram-legacy-2', title: 'telegram-legacy-2', status: 'active', agentKind: 'codex',
@@ -206,7 +197,6 @@ test('a hold that starts while the backfill waits for the catalog leaves the leg
     [{ agents: { codex: { model: 'gpt-5.6-sol', providerId: 'openai', effort: 'high' } } }, 'telegram'],
     ctx,
   );
-  // The backfill has read the old row and is waiting for the provider catalog.
   await catalogStarted;
   held = true;
   holdGeneration += 1;
@@ -226,7 +216,6 @@ test('a database handle swap during the backfill aborts before the UPDATE and le
   raw.exec(createTableSql());
   const db = drizzle(raw);
   const client = { drizzle: db };
-  // Same owner, different handle: a logout -> login or storage rebuild replaces the client object.
   const replacement = { drizzle: db };
   setCurrentDbClient(client, OWNER);
   const settingsFile = path.join(ownerScopedUserDataPath(), 'im-default-settings.json');
@@ -279,7 +268,6 @@ test('a database handle swap during the backfill aborts before the UPDATE and le
     [{ agents: { codex: { model: 'gpt-5.6-sol', providerId: 'openai', effort: 'high' } } }, 'telegram'],
     ctx,
   );
-  // The backfill has read the old row through the captured client and waits for the catalog.
   await catalogStarted;
   swapped = true;
   releaseCatalog();
@@ -303,7 +291,6 @@ test('a database handle swap while the save waits on the settings lock refuses t
   const clientA = { drizzle: dbA };
   const clientB = { drizzle: dbB };
   setCurrentDbClient(clientA, OWNER);
-  // The same owner, a different handle: a logout -> login or storage rebuild in the window.
   let currentClient = clientA;
   const settingsFile = path.join(ownerScopedUserDataPath(), 'im-default-settings.json');
   const store = createImDefaultSettingsStore(() => settingsFile);
@@ -312,7 +299,6 @@ test('a database handle swap while the save waits on the settings lock refuses t
   let holder;
   let pending;
   t.after(async () => {
-    // The holder's async release edits the lock directory even if the save has already refused.
     releaseLock();
     await Promise.allSettled([holder, pending]);
     unbind();
@@ -338,7 +324,6 @@ test('a database handle swap while the save waits on the settings lock refuses t
   });
   const settingsBefore = fs.readFileSync(settingsFile, 'utf8');
 
-  // Hold the real settings-file lock: the save completes A's backfill, then waits here.
   const lockPath = settingsFile + '.lock';
   const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers();
   holder = withCrossProcessLock(lockPath, { label: 'batch5b-settings-lock-holder', waitMs: 15_000 }, async status => {
@@ -348,7 +333,6 @@ test('a database handle swap while the save waits on the settings lock refuses t
   });
   await Promise.race([lockHeld, holder]);
 
-  // Observe a real failed exclusive open so the DB swap happens inside lock acquisition.
   const { promise: lockContended, resolve: signalLockContended } = Promise.withResolvers();
   const open = fs.promises.open;
   t.mock.method(fs.promises, 'open', async (file, flags, ...args) => {

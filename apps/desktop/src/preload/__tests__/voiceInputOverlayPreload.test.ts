@@ -107,8 +107,6 @@ describe('voiceInputOverlayPreload', () => {
       await api.voiceInput.getOverlayStartChecks();
       expect(api.voiceInput.getReadinessCached()?.provider).toBe('litellm-volcengine-sauc-asr');
 
-      // The permissions getter broadcasts microphone state even if it has not
-      // changed. A later permission update also only updates the snapshot.
       const microphoneChannel = 'voice-input:microphone-permission-changed';
       const denied = { ok: false, status: 'denied', error: 'Microphone denied' };
       for (const listener of mocks.listeners.get(microphoneChannel) ?? []) {
@@ -119,7 +117,6 @@ describe('voiceInputOverlayPreload', () => {
         channel === 'voice-input:get-system-permissions',
       )).toHaveLength(1);
 
-      // Hidden state replay works even when main broadcast arrives before renderer subscribes.
       const hiddenCb = vi.fn();
       const unsub = api.onWindowHiddenChange(hiddenCb);
       expect(hiddenCb).toHaveBeenLastCalledWith(true);
@@ -129,7 +126,6 @@ describe('voiceInputOverlayPreload', () => {
       expect(hiddenCb).toHaveBeenLastCalledWith(false);
       unsub();
 
-      // History reads from live snapshot and writes asynchronously without sendSync.
       expect(api.voiceInput.getHistoryForRefinement()).toHaveLength(1);
       const receipt = { id: 'existing-main-id', ownerGeneration: 11 };
       mocks.invoke.mockResolvedValueOnce(receipt);
@@ -158,7 +154,6 @@ describe('voiceInputOverlayPreload', () => {
       expect(await api.voiceInput.getOverlayStartChecks()).toMatchObject({ accessibility: denied });
       expect(api.voiceInput.getReadinessCached()?.provider).toBe('elevenlabs-scribe-v2');
 
-      // External edits arrive on the existing Main-to-renderer wire channel.
       const evidence = { source: 'external_overlay', beforeText: 'cindy', afterText: 'Cindy' };
       const onEvidence = vi.fn();
       const unsubscribeEvidence = api.voiceInput.onDictionaryLearningEvidence(onEvidence);
@@ -173,7 +168,6 @@ describe('voiceInputOverlayPreload', () => {
       emitEvidence();
       expect(onEvidence).toHaveBeenCalledOnce();
 
-      // Only the 3 shared snapshot helpers call sendSync; no extra main-preload sync IPCs run.
       const syncChannels = mocks.sendSync.mock.calls.map(([ch]) => ch);
       expect(syncChannels).toEqual([
         'appearance-settings:get-sync',

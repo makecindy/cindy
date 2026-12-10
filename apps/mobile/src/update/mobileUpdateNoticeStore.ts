@@ -1,19 +1,3 @@
-// 移动端统一更新 / 公告底部 Sheet 的外部状态库（useSyncExternalStore 驱动，无 React/RN 依赖）。
-//
-// 承接除 Android 应用内下载卡之外的全部方案 A 场景：
-// 1. `bundle-update`：iOS App Store 正式包 / iOS 企业安装 / 旧 Android 浏览器兜底的「发现新版本」提示；
-// 2. `testflight-update`：iOS 0.999.0 TestFlight 外部测试包的「发现新版本」提示；
-// 3. `post-update-notice`：冷更 / 热更完成后首次进入主界面自动弹出的「已更新至新版」公告；
-// 4. `changelog`：设置页「更新日志」手动打开的全量历史移动端公告。
-//
-// 优先级与互斥规则：
-// - 强更阻断屏（ForcedUpdateGateContent）最高，不挂载业务树；
-// - 待更新提示（AndroidUpdateSheet 可见态 / bundle-update / testflight-update）高于自动公告；
-//   待更新提示打开时会自动收起正在显示的 `post-update-notice`，反过来自动公告绝不覆盖待更新提示；
-// - 根部 MobileUpdateNoticeSheet 直接读取 StartupSplashOverlay 的实时 `splashActive`，启动图未退场前不弹出；
-// - `post-update-notice` 仅在用户主动关闭后推进 `lastSeenVersion`；`bundle-update` / `testflight-update` /
-//   `changelog` 绝不提前推进 `lastSeenVersion`。
-
 import {
   isAppStoreUrl,
   mobileReleaseNotesClient,
@@ -84,7 +68,6 @@ export interface MobileUpdateNoticeState {
   entry: MobileUpdateSheetEntry | null;
   noticeStatus: NoticeLoadStatus;
   notice: MobileReleaseNotes | null;
-  /** 历史版本日期缓存（版本号 → date 字符串），供切换胶囊展示 `v0.1.160 · 2026-12-04`。 */
   versionDates: Record<string, string>;
   locale: string;
 }
@@ -92,10 +75,19 @@ export interface MobileUpdateNoticeState {
 export interface MobileUpdateNoticeStoreDeps {
   client?: MobileReleaseNotesClient;
   isAndroidSheetVisible?: () => boolean;
+  onPreviewUpdateConfirmed?: (version: string) => void | Promise<unknown>;
 }
 
 function isPreUpdateMode(mode: MobileUpdateSheetMode): boolean {
   return mode === 'bundle-update' || mode === 'testflight-update';
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return Boolean(
+    value
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as { then?: unknown }).then === 'function',
+  );
 }
 
 export class MobileUpdateNoticeStore {
@@ -110,10 +102,12 @@ export class MobileUpdateNoticeStore {
   private requestEpoch = 0;
   private client: MobileReleaseNotesClient;
   private isAndroidSheetVisible: () => boolean;
+  private onPreviewUpdateConfirmed: (version: string) => void | Promise<unknown>;
 
   constructor(deps: MobileUpdateNoticeStoreDeps = {}) {
     this.client = deps.client ?? mobileReleaseNotesClient;
     this.isAndroidSheetVisible = deps.isAndroidSheetVisible ?? (() => false);
+    this.onPreviewUpdateConfirmed = deps.onPreviewUpdateConfirmed ?? (() => {});
   }
 
   getSnapshot = (): MobileUpdateNoticeState => this.state;
@@ -137,7 +131,6 @@ export class MobileUpdateNoticeStore {
     return this.state.entry !== null && isPreUpdateMode(this.state.entry.mode);
   }
 
-  /** Android 更新卡变为可见时调用：自动收起低优先级的自动公告，避免双 Sheet 叠层。 */
   dismissAutoNotice(): void {
     if (this.state.entry?.mode === 'post-update-notice') {
       this.requestEpoch += 1;
@@ -150,7 +143,6 @@ export class MobileUpdateNoticeStore {
     }
   }
 
-  /** 展示 iOS 正式包 / 企业安装 / 旧 Android 兜底的「发现新版本」Sheet。 */
   showBundleUpdate(params: {
     version: string;
     currentVersion: string;
@@ -193,7 +185,6 @@ export class MobileUpdateNoticeStore {
     }
   }
 
-  /** 展示 0.999.0 TestFlight 外部测试包的「发现新版本」Sheet。 */
   showTestFlightUpdate(params: {
     tfVersion: string;
     buildNumber: string;
@@ -239,10 +230,6 @@ export class MobileUpdateNoticeStore {
     }
   }
 
-  /**
-   * 展示冷更 / 热更完成后的「已更新至新版」自动公告 Sheet。
-   * 若当前已有高优先级待更新 Sheet 或手动日志正在展示，返回 false 并放弃抢占。
-   */
   showPostUpdateNotice(params: {
     versions: string[];
     initialNotice: MobileReleaseNotes;
@@ -280,7 +267,6 @@ export class MobileUpdateNoticeStore {
     return true;
   }
 
-  /** 从设置页「更新日志」打开历史移动端公告（强制加载索引，支持重试，绝不修改已读游标）。 */
   openChangelog(params: {
     cdnBaseUrl: string;
     locale: string;
@@ -302,7 +288,6 @@ export class MobileUpdateNoticeStore {
     void this.loadChangelogIndex(epoch, params.cdnBaseUrl, params.locale, Boolean(params.forceRefresh));
   }
 
-  /** 在 `post-update-notice` 或 `changelog` 模式下切换查看其他版本。 */
   selectVersion(version: string, locale?: string): void {
     const current = this.state.entry;
     if (!current || (current.mode !== 'post-update-notice' && current.mode !== 'changelog')) {
@@ -344,7 +329,6 @@ export class MobileUpdateNoticeStore {
     void this.loadSingleVersion(epoch, current.cdnBaseUrl, version, activeLocale, false);
   }
 
-  /** 手动重试（设置页「更新日志」或切换历史版本网络出错时调用）。 */
   retry(locale?: string): void {
     const current = this.state.entry;
     if (!current) return;
@@ -370,7 +354,6 @@ export class MobileUpdateNoticeStore {
     }
   }
 
-  /** 语言切换时从原始 JSON 缓存即时重选语种，不触发额外网络请求。 */
   syncLocale(locale: string): void {
     if (!locale || locale === this.state.locale) return;
     const current = this.state.entry;
@@ -392,12 +375,14 @@ export class MobileUpdateNoticeStore {
     });
   }
 
-  /** 点击主操作按钮（前往 App Store / 去更新 / 前往 TestFlight / 知道了）。 */
   confirmPrimary(): void {
     const current = this.state.entry;
     if (!current) return;
     if (current.mode === 'bundle-update' || current.mode === 'testflight-update') {
       const action = current.onUpdate;
+      const previewedVersion = this.state.noticeStatus === 'loaded'
+        ? this.state.notice?.version
+        : undefined;
       this.requestEpoch += 1;
       this.setState({
         ...this.state,
@@ -405,13 +390,29 @@ export class MobileUpdateNoticeStore {
         noticeStatus: 'idle',
         notice: null,
       });
+      if (previewedVersion) {
+        let pending: unknown;
+        try {
+          pending = this.onPreviewUpdateConfirmed(previewedVersion);
+        } catch {
+          action();
+          return;
+        }
+        if (isPromiseLike(pending)) {
+          void Promise.resolve(pending)
+            .catch(() => undefined)
+            .finally(() => {
+              action();
+            });
+          return;
+        }
+      }
       action();
       return;
     }
     this.close();
   }
 
-  /** 关闭 Sheet（点「稍后」/ 点背板 / 返回键 / 点「知道了」）。 */
   close(): void {
     const current = this.state.entry;
     if (!current) return;
@@ -462,7 +463,6 @@ export class MobileUpdateNoticeStore {
         versionDates: nextDates,
       });
     } else {
-      // 待更新预览拉取不到或无更新版本公告时，静默回落到 fallbackNotes / 默认提示，不报红错。
       this.setState({
         ...this.state,
         noticeStatus: 'empty',
@@ -553,12 +553,19 @@ export class MobileUpdateNoticeStore {
 }
 
 let androidSheetVisibilityReader: () => boolean = () => false;
+let previewedNoticeWriter: (version: string) => void | Promise<unknown> = () => {};
 
-/** 由 AndroidUpdateSheet 注册可见性读取函数，避免 store 直接循环依赖 androidInstaller。 */
 export function registerAndroidUpdateSheetVisibilityReader(reader: () => boolean): void {
   androidSheetVisibilityReader = reader;
 }
 
+export function registerPreviewedNoticeWriter(
+  writer: (version: string) => void | Promise<unknown>,
+): void {
+  previewedNoticeWriter = writer;
+}
+
 export const mobileUpdateNoticeStore = new MobileUpdateNoticeStore({
   isAndroidSheetVisible: () => androidSheetVisibilityReader(),
+  onPreviewUpdateConfirmed: (version) => previewedNoticeWriter(version),
 });

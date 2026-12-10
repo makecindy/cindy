@@ -25,7 +25,6 @@ describe('screenEdgeInsets', () => {
   });
 
   it('keeps legitimate portrait side insets when top is non-zero (waterfall / side cutout)', () => {
-    // 合法的竖屏侧边 inset 必然伴随非零状态栏 top,不属于横屏残留形态,原样透传。
     expect(resolveScreenEdgePadding({
       insets: { top: 24, left: 20, right: 20 },
       windowHeight: 800,
@@ -34,7 +33,6 @@ describe('screenEdgeInsets', () => {
   });
 
   it('clamps the stale landscape residue shape in portrait and falls back top', () => {
-    // 复现 bug 形态:横屏 insets(top=0、左右 59)残留到竖屏;侧边清零,top 用兜底值。
     expect(resolveScreenEdgePadding({
       legacyPhoneLayout: true,
       fallbackPortraitTop: 59,
@@ -45,7 +43,6 @@ describe('screenEdgeInsets', () => {
   });
 
   it('clamps single-side landscape residue without a fallback top', () => {
-    // Android 横屏单侧挖孔的残留形态;无兜底值时 top 为 0(与残留原值一致,不发明数据)。
     expect(resolveScreenEdgePadding({
       legacyPhoneLayout: true,
       insets: { top: 0, left: 30, right: 0 },
@@ -81,7 +78,6 @@ describe('screenEdgeInsets', () => {
   it('records only stable portrait tops into module memory', () => {
     recordStablePortraitTop({ top: 59, windowHeight: 874, windowWidth: 402 });
     expect(getStablePortraitTopMemory()).toBe(59);
-    // 横屏、残留形态(top=0)、非法值都不得污染记忆。
     recordStablePortraitTop({ top: 0, windowHeight: 874, windowWidth: 402 });
     recordStablePortraitTop({ top: 44, windowHeight: 402, windowWidth: 874 });
     recordStablePortraitTop({ top: Number.NaN, windowHeight: 874, windowWidth: 402 });
@@ -89,8 +85,6 @@ describe('screenEdgeInsets', () => {
   });
 
   it('module memory survives page remount: residue frame on a fresh instance still gets a top', () => {
-    // 模拟「会话页横屏 → 返回首页(重挂)→ 转竖屏」:上一个实例记入的稳定竖屏 top
-    // 对新实例的残留过渡帧依然可用(实例级 ref 会归零,模块级记忆不会)。
     recordStablePortraitTop({ top: 59, windowHeight: 874, windowWidth: 402 });
     expect(resolveScreenEdgePadding({
       legacyPhoneLayout: true,

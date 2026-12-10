@@ -12,7 +12,6 @@ import {
 import * as Art from './ultimateC1Silhouette';
 import type { XboxGamepadLayoutProps } from './XboxGamepadLayout';
 
-/** Ultimate C1 / 8BitDo-style pad: Xbox positions and Xbox printed letters. */
 export function GenericGamepadLayout({
   disabled = false,
   hintFor,

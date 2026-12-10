@@ -60,15 +60,6 @@ import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { OWN_ROUTES_PROVIDER_ID } from '../../../shared/auxiliaryModelSettings';
 
-/**
- * UnifiedModelRail —— 统一面板左侧的视图筛选栏(model-selector-unified §1.2 / §1.6)。
- *
- * 格位由数据派生(见 `buildUnifiedRail`),这里只负责画:
- *   最近 → ★收藏 → 同引擎(仅会话内,图标 = 当前会话引擎的品牌 mark)→ ──分隔── → 全部 → 各来源
- *   → (新任务草稿)──分隔── → 其他电脑上的供应商(带信号波纹的 Logo,每台电脑一段)。
- * rail 常驻(2026-08-13 裁决),分隔线与设计稿 .rail-sep 同构:「个人钉的」与
- * 「目录本身的视图」两段之间画一条 22px 细线。
- */
 export function UnifiedModelRail({
   items,
   active,
@@ -83,11 +74,8 @@ export function UnifiedModelRail({
   modelGroupDeviceTabs,
   routeUsageMember,
 }: {
-  /** 合并整个供应商的路由那一格显示谁的额度；缺省时那一格不显示额度。 */
   routeUsageMember?: (providerId: string) => { provider: ProviderView; agentDeviceId: string | null } | null;
-  /** 插件引擎格的名字与图标，按 providerId (与所在电脑)对应 `plugin-engine` 格。 */
   pluginEngineTabs?: readonly PluginEngineRailTab[];
-  /** 另一台电脑的「模型组」格的名字(悬停与读屏)。 */
   modelGroupDeviceTabs?: readonly DeviceModelGroupsRailTab[];
   items: readonly UnifiedRailItem[];
   active: UnifiedRailFilter;
@@ -95,17 +83,10 @@ export function UnifiedModelRail({
   providers: readonly ProviderView[];
   providerLabel: (providerId: string) => string;
   interactionDisabled?: boolean;
-  /** Whose account usage the directory may show; null hides it. */
   providerUsage?: ProviderUsageScope | null;
-  /** 供应商组那一格的用量读谁(provider-groups.md §10);缺省 = 都按格所在目录读。 */
   providerGroupUsage?: ProviderGroupUsageOf;
-  /**
-   * 可选远程 Agent 的供应商格。localProviders 属于任务所在电脑，远控时未必是控制端本机；
-   * 图标 / 名字 / 用量都跟随该电脑，不随面板正在浏览的目录切换。
-   */
   remoteSources?: {
     localProviders: readonly ProviderView[];
-    /** localProviders 所在电脑；null / 缺省 = 控制端本机。 */
     localUsageDeviceId?: string | null;
     localProviderLabel: (providerId: string) => string;
     providersOf: (deviceId: string) => readonly ProviderView[];
@@ -113,16 +94,9 @@ export function UnifiedModelRail({
   };
 }) {
   const { t } = useTranslation();
-  // 一条路由、或一个有几个账号的本机供应商：这一格写成员的平均余额(MixedBalance.tsx)，不再只写其中一个账号的。
   const mixedOf = useMixedBalanceLookup();
-  // rail 常驻,不做「项数少就整条隐藏」——设计稿的分类栏在单来源时也在(★/全部/来源),
-  // 隐藏会让收藏与快速切换不可发现(Chris 2026-08-13 实测反馈)。
   const activeKey = railItemKey(active);
   return (
-    // 设计稿 .rail:宽 48(含 6px 侧距 + 1px 右分隔线)、纵向 8px、格间 2px。
-    // 与侧栏窄图标栏一致：滚动条不占宽度，避免挤压按钮并触发横向溢出。
-    // onWheel:模态对话框里 react-remove-scroll 会拦下浮层的滚轮,rail 又藏着
-    // 滚动条,不放行的话供应商一多就完全滚不到(stopWheelPropagation 注释有全景)。
     <div
       className="flex min-h-0 w-12 shrink-0 flex-col items-center gap-0.5 overflow-x-hidden overflow-y-auto scrollbar-hide border-r border-[var(--model-dropdown-border)] px-1.5 py-2"
       onWheel={stopWheelPropagation}
@@ -130,13 +104,8 @@ export function UnifiedModelRail({
       {items.map((item, index) => {
         const key = railItemKey(item);
         const isActive = activeKey === key;
-        // 设计稿 .rail-sep:「★/同引擎」与「全部/来源」两段之间的 22px 细线;
-        // 远程供应商每台电脑一段,段首同样一条细线。
         const previous = index > 0 ? items[index - 1] : undefined;
-        // 另一台电脑上的插件引擎格与那台的供应商格同属一段。
         const itemDeviceId = railItemDeviceId(item);
-        // 路由一组(「智能路由」那一格 + 合并了整个供应商的路由)与后面的普通供应商之间也画一条：
-        // 混在一排品牌图标里分不出哪些是路由(2026-11-25 用户反馈)。
         const routeItem = (candidate: UnifiedRailItem | undefined) => !!candidate && (
           (candidate.kind === 'model-groups' && !candidate.deviceId)
           || (candidate.kind === 'provider' && isSourceRouteProviderId(candidate.providerId)));
@@ -157,7 +126,6 @@ export function UnifiedModelRail({
           item.kind === 'provider' || item.kind === 'remote-provider'
             ? railProviders.find((entry) => entry.id === item.providerId)
             : undefined;
-        // 普通格读任务所在电脑，远程格读指定电脑；两者都不借用当前浏览目录的归属。
         const usageDeviceId =
           item.kind === 'remote-provider'
             ? item.deviceId
@@ -175,8 +143,6 @@ export function UnifiedModelRail({
           !isProviderShareAgentDeviceId(usageDeviceId)
             ? { key: engineTab.key, deviceId: usageDeviceId }
             : undefined;
-        // 供应商组那一格代表组里的几台电脑：任务正经组在某台运行时读那台的账号(与输入框下方的用量
-        // 一致)，还没分到电脑时不显示某一台的配额；悬停多写一句说明是哪台。
         const groupUsage =
           provider && (item.kind === 'provider' || item.kind === 'remote-provider')
             ? (providerGroupUsage?.(
@@ -201,12 +167,10 @@ export function UnifiedModelRail({
                   device: groupUsage.deviceName,
                 })
           : undefined;
-        // 合并整个供应商的路由：额度按排在最前、没停用的那个成员显示，悬停写明是谁的(它自己没有账号)。
         const isSourceRoute = item.kind === 'provider' && isSourceRouteProviderId(item.providerId);
         const routeMember = isSourceRoute
           ? routeUsageMember?.(item.providerId) ?? null : null;
         const routeMemberShare = routeMember && isProviderShareAgentDeviceId(routeMember.agentDeviceId) ? routeMember.agentDeviceId : null;
-        // 只认任务所在电脑上的格：别的电脑上的供应商与引擎按那台电脑自己读到的显示。读不到混合余额时走下面原来的写法。
         const mixed = providerUsage !== null && (item.kind === 'provider' || (item.kind === 'plugin-engine' && !item.deviceId))
           ? mixedOf(item.providerId) : null;
         const routeMemberName = routeMember
@@ -236,48 +200,36 @@ export function UnifiedModelRail({
                     ? (remoteSources?.labelOf(item.deviceId, item.providerId) ?? item.providerId)
                     : (remoteSources?.localProviderLabel ?? providerLabel)(item.providerId);
         const railMark = item.kind === 'recent' ? (
-                // 最近格用 History(时钟 + 回拨箭头)表达「用过的时间序」,与 ★ 的「钉住」
-                // 语义区分;与其它非激活格同灰,hover 提亮,不抢视线。
                 <History size={16} />
               ) : item.kind === 'favorites' ? (
-                // ☆ 未激活与其它格同灰(hover 提亮)—— 常亮金色会在没进收藏视图时也
-                // 抢视线(2026-08-14 实机自查);激活时整格反色 + 实心星跟随 currentColor。
                 <Star size={16} fill={isActive ? 'currentColor' : 'none'} />
               ) : item.kind === 'engine' && engineOption ? (
-                // 同引擎格用**当前会话引擎自己的品牌 mark**(规格 §1.6),用户一眼知道
-                // 这个过滤器是按什么筛的。
                 <engineOption.Mark size={14} className="shrink-0" />
               ) : item.kind === 'all' ? (
                 <LayoutGrid size={16} />
               ) : item.kind === 'model-groups' && item.deviceId ? (
-                // 另一台电脑的模式：与远程供应商格同一个信号波纹。
                 <RemoteSourceMark markSize={16}>
                   <Sparkles size={16} />
                 </RemoteSourceMark>
               ) : item.kind === 'model-groups' ? (
                 <Sparkles size={16} />
               ) : item.kind === 'plugin-engine' && item.deviceId ? (
-                // 另一台电脑上的引擎：与远程供应商格同一个信号波纹。
                 <RemoteSourceMark markSize={16}>
                   <PluginEngineIcon size={16} iconDataUrl={engineTab?.iconDataUrl} className="" />
                 </RemoteSourceMark>
               ) : item.kind === 'plugin-engine' && isSourceRouteProviderId(item.providerId) ? (
-                // 合并了插件执行引擎的供应商路由：插件图标 + 路由角标，与内置供应商路由一致。
                 <RouteSourceMark markSize={16}>
                   <PluginEngineIcon size={16} iconDataUrl={engineTab?.iconDataUrl} className="" />
                 </RouteSourceMark>
               ) : item.kind === 'plugin-engine' ? (
-                // 和供应商格一样画来源自己的标：提供引擎的插件图标(没有时画通用拼图，跟随格的前景色)。
                 <PluginEngineIcon
                   size={16}
                   iconDataUrl={engineTab?.iconDataUrl}
                   className=""
                 />
               ) : item.kind === 'provider' && item.providerId === OWN_ROUTES_PROVIDER_ID ? (
-                // 自己排的路由合在一格(辅助模型)：与「智能路由」格同一个图形，不叠合并供应商的角标。
                 <Sparkles size={16} />
               ) : item.kind === 'provider' && isSourceRouteProviderId(item.providerId) ? (
-                // 合并了整个供应商的路由：品牌图形 + 路由角标，不与普通供应商混淆。
                 <RouteSourceMark markSize={16}>
                   <ProviderRailMark providerId={item.providerId} providers={railProviders} />
                 </RouteSourceMark>
@@ -357,7 +309,6 @@ interface RailButtonProps {
   label: string;
   customProviderName?: boolean;
   accountIdentity?: string;
-  /** 供应商组那一格:用量读的是哪台(或还没分到电脑),账号名跟在这一句后面。 */
   groupNote?: string;
   selectedUpload: boolean;
   isActive: boolean;
@@ -373,16 +324,12 @@ interface RailButtonProps {
 }
 
 function RailButton(props: RailButtonProps) {
-  // Quota follows the directory's owner: remote directories read that device's mirrors
-  // and must never borrow this desktop's account quota.
   if (props.shareDeviceId) {
     return <SharedProviderQuotaButton {...props} shareDeviceId={props.shareDeviceId} />;
   }
   if (props.pluginEngine) {
     return <PluginEngineQuotaButton {...props} pluginEngine={props.pluginEngine} />;
   }
-  // Groups already resolve an executing member. Keep that member's runtime
-  // mirror, rather than previewing a new allocation on the same computer.
   if (props.provider && props.groupNote)
     return <ProviderQuotaButton {...props} provider={props.provider} />;
   return props.provider ? (
@@ -401,7 +348,6 @@ function RailButton(props: RailButtonProps) {
 function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key: string; deviceId: string | null } }) {
   const { t, i18n } = useTranslation();
   const selfDeviceId = useOptionalAuthDeviceId();
-  // This computer's own id reads locally, not through a device link to itself.
   const usageDeviceId = props.pluginEngine.deviceId && props.pluginEngine.deviceId === selfDeviceId
     ? null
     : props.pluginEngine.deviceId;
@@ -419,9 +365,6 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
     return () => { active = false; };
   }, [usageDeviceId, props.pluginEngine.key, targetKey]);
   const usage = reading?.targetKey === targetKey ? reading.usage : null;
-  // Engines with separate model pools (Antigravity: Gemini vs Claude & GPT) keep one rail bar for
-  // the tightest still-available pool (falling back to all pools only if every pool is exhausted),
-  // so an unactionable exhausted pool never hides another pool's low weekly quota or lights a red dot.
   const pools = pickPluginEngineQuotaPools(usage, now);
   const availablePools = pools ? pools.filter((pool) => !pool.overview.limited) : null;
   const barPool = pools
@@ -552,7 +495,6 @@ function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }
           shortThrottled: pool.shortThrottled,
         }
     : quota;
-  // A reset invalidates the percentage, not the tier in the ready snapshot.
   const zhipuPlanLabel = !pool && usage.source === 'zhipu-coding-plan'
     ? quota?.zhipuPlan?.plan ?? zhipuPickerQuota(usage.zhipuCodingPlan).plan
     : null;
@@ -584,7 +526,6 @@ function RailButtonView({
   pluginWarning?: { kind: 'limited' | 'low'; label: string } | null;
   pluginResetSoon?: boolean;
   pluginTooltipLines?: string[];
-  /** 这一格写成员的平均余额：条、悬停内容和提醒都按它来，不看单个账号。 */
   mixed?: RouteBalance;
 }) {
   const { t } = useTranslation();
@@ -623,13 +564,11 @@ function RailButtonView({
     t('quotaCard.remainingPercent', { percent: Math.round(100 - window.usedPercent) }),
     formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes),
   ].filter(Boolean).join(' · '));
-  // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
   const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
   const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
   const accountLines = pool?.hasAccountDetails ? pool.members.map((member) =>
     [
       member.identity,
-      // A number held down by the 5h window is not the weekly figure: say both, as the tooltip does.
       member.remaining === null
         ? '—'
         : member.cycleRemaining !== null && member.cycleRemaining > member.remaining + 1
@@ -644,8 +583,6 @@ function RailButtonView({
       .filter(Boolean)
       .join(' · '),
   ) : undefined;
-  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额可以尽情用(快重置、还用不完)：一个与提示点一样大的小饼图
-  // (青绿色的那一块是还没用完的部分)，不用黄色或红色(是邀请放手去用，不是报警)。
   const mixedExpiringLeft = mixed ? (summarizePoolExpiring(mixed.resetSoon, mixed.pool)?.poolPercent ?? null) : null;
   const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;
   const resetSoonCount = mixed ? mixed.resetSoon.length : pool?.resetSoonCount ?? (pluginResetSoon ? 1 : 0);
@@ -658,7 +595,6 @@ function RailButtonView({
   ) : pool && (pool.hasAccountDetails || pool.warning) ? (
     <>
       <div>{displayLabel}</div>
-      {/* 标题已含完整账号时明细不再重复；供应商组标题不带账号、生成名截断到 50 字时只有半个账号，照常列出。 */}
       <ModelPoolQuotaDetails pool={pool} accountInTitle={!groupNote && !!accountIdentity && displayLabel.includes(accountIdentity)} />
     </>
   ) : pluginTooltipLines?.length ? (
@@ -720,7 +656,6 @@ function RailButtonView({
             data-quota-warning={warning?.kind === 'low' ? warning.kind : undefined}
             className={cn(
               'pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full',
-              // 余量偏低才是提醒(黄)；只是到重置时用不完，是「尽情用」的邀请(青绿)。
               warning?.kind === 'low' ? 'bg-[var(--warning-fg)]' : 'bg-[var(--quota-bar-spare)]',
             )}
           />

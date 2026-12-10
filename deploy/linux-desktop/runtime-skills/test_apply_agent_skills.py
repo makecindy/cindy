@@ -61,13 +61,11 @@ class ApplyAgentSkillsTest(unittest.TestCase):
         self.start()
         self.assertEqual((self.skill / 'SKILL.md').read_bytes(), V2)
         self.assertEqual(self.recorded(), hashlib.sha256(V2).hexdigest())
-        # The marker in the folder still identifies the copy when the home's list is lost.
         shutil.rmtree(self.home / '.config')
         self.ship(V1)
         self.start()
         self.assertEqual((self.skill / 'SKILL.md').read_bytes(), V1)
         self.assertEqual(self.history(), ['demo'])
-        # A refresh interrupted after SKILL.md, before the marker, is finished next start.
         (self.skill / 'SKILL.md').write_bytes(V2)
         self.ship(V2)
         self.start()
@@ -110,8 +108,6 @@ class ApplyAgentSkillsTest(unittest.TestCase):
 
 class ShippedSkillsTest(unittest.TestCase):
     def test_frontmatter_is_valid_for_every_engine(self):
-        # Codex, Claude and Pi skip a Skill whose name does not match its folder or whose
-        # frontmatter does not parse; an unquoted ': ' or ' #' breaks the YAML value.
         skills = sorted(HERE.glob('*/SKILL.md'))
         self.assertTrue(skills)
         for path in skills:

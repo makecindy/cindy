@@ -31,8 +31,6 @@ function device(deviceId: string, patch: Partial<DeviceView> = {}): DeviceView {
 const snapshot = { version: 1, sources: [], usage: { scope: 'all', days: [], daily: [] }, strings: {} };
 const tooOld = Object.assign(new Error('[CHANNEL_NOT_ALLOWED] not allowed'), { code: 'CHANNEL_NOT_ALLOWED' });
 
-// A computer that does not answer keeps its last state; "automatic" sticks to the computer
-// that answered last; only "every reachable computer is too old" shows the update prompt.
 describe('refreshUsageWidgetStore', () => {
   it('asks Macs first, skips this phone and remote-off devices, and lists offline computers', async () => {
     const asked: string[] = [];
@@ -94,11 +92,6 @@ describe('refreshUsageWidgetStore', () => {
     expect(pinned.states.a).toEqual({ kind: 'update-desktop', receivedAtMs: 9 });
   });
 
-  // Regression (2026-11-22 phone log): right after the phone reconnects, the roster briefly
-  // shows the computer as offline and not controllable. That refresh used to drop the kept
-  // reading and the automatic choice, so the drawer said there was no quota until the next
-  // answer. Minimum input: kept reading for 'mac', roster row { online: false,
-  // remoteControlEnabled: false }. Tier: unit, in-process fake invoke.
   it('keeps the reading of a computer that is briefly unreachable, drops one that left the account', async () => {
     const kept = { kind: 'snapshot' as const, receivedAtMs: 5, deviceName: 'mac', snapshot: snapshot as never };
     const previous = { version: 2 as const, autoDeviceId: 'mac', computers: [{ id: 'mac', name: 'mac' }],
@@ -112,10 +105,6 @@ describe('refreshUsageWidgetStore', () => {
   });
 });
 
-// Production refreshUsageWidgets: late reads cannot write or issue another peer request
-// after timeout/account change/new refresh (#11178). Prior coverage only tested peer selection.
-// Minimum input: suspend the list, first or last peer; invalidate, resume. Tier: unit; no real waits.
-// Measured wall time for this file: 1.31 s.
 it.each(['list', 'peer', 'last-peer'] as const)('discards an expired refresh waiting on %s', async (stage) => {
   native.writeSnapshot.mockClear();
   let resume!: () => void;
@@ -135,8 +124,6 @@ it.each(['list', 'peer', 'last-peer'] as const)('discards an expired refresh wai
   expect(native.writeSnapshot).not.toHaveBeenCalled();
 });
 
-// Both mobile surfaces subscribe to the widget's automatic selection. A pinned
-// computer finishing later must not replace it or expose another account's data.
 it('publishes the automatic reading to the active account only', async () => {
   const { automaticUsageState, readUsageWidgetStore, subscribeUsageWidgetStore, writeUsageWidgetStore } = await import('@/widgets/usageWidgetSync');
   const store = await refreshUsageWidgetStore(null, [device('a'), device('b')],
@@ -151,9 +138,6 @@ it('publishes the automatic reading to the active account only', async () => {
   unsubscribe();
 });
 
-// Foreground all-computer refresh: incremental writes prevent a slow or hung computer from
-// blocking fast ones, bounded concurrency caps in-flight RPCs, failures keep cached readings,
-// CHANNEL_NOT_ALLOWED records update-desktop, and v2 widget store shape remains intact.
 describe('refreshAllUsageWidgetStore', () => {
   function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -199,26 +183,22 @@ describe('refreshAllUsageWidgetStore', () => {
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
     };
 
-    // Two workers start immediately (concurrency=2); third waits until a slot frees.
     await flushMicrotasks();
     expect(maxInFlight).toBe(2);
     expect([...gates.keys()].sort()).toEqual(['mac-fast', 'mac-slow']);
 
-    // Fast Mac answers while Slow Mac is still pending -> UI receives Fast Mac immediately.
     gates.get('mac-fast')!.resolve({ ok: true, snapshot });
     await flushMicrotasks();
     expect(current?.states['mac-fast']).toMatchObject({ kind: 'snapshot', deviceName: 'Fast Mac', receivedAtMs: 100 });
     expect(current?.states['mac-slow']).toBeUndefined();
     expect(current?.autoDeviceId).toBe('mac-fast');
 
-    // Freed slot launches Office PC; it finishes while Slow Mac is still hanging.
     expect(gates.has('pc-third')).toBe(true);
     gates.get('pc-third')!.resolve({ ok: true, snapshot });
     await flushMicrotasks();
     expect(current?.states['pc-third']).toMatchObject({ kind: 'snapshot', deviceName: 'Office PC' });
     expect(current?.autoDeviceId).toBe('mac-fast');
 
-    // Slow Mac finally answers.
     gates.get('mac-slow')!.resolve({ ok: true, snapshot });
     const finalStore = await running;
     expect(maxInFlight).toBe(2);
@@ -232,7 +212,6 @@ describe('refreshAllUsageWidgetStore', () => {
       ],
     });
     expect(Object.keys(finalStore!.states).sort()).toEqual(['mac-fast', 'mac-slow', 'pc-third']);
-    // Incremental emissions happened before Slow Mac finished.
     expect(emitted).toContainEqual(['mac-fast']);
     expect(emitted).toContainEqual(['mac-fast', 'pc-third']);
   });
@@ -309,7 +288,6 @@ describe('refreshAllUsageWidgetStore', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Initial roster sync wrote account-a's computer list; now switch to account-b before peer resolves.
     const writesBeforeSwitch = native.writeSnapshot.mock.calls.length;
     clearUsageWidgetState();
     latest.current.accountGeneration = 2;
@@ -320,16 +298,11 @@ describe('refreshAllUsageWidgetStore', () => {
     expect(native.writeSnapshot.mock.calls.length).toBe(writesBeforeSwitch);
     expect(usageWidgetStoreForAccount(readUsageWidgetStore(), 'account-b')).toBeNull();
 
-    // Verify writing account-b store stays isolated from account-a.
     writeUsageWidgetStore({ version: 2, accountId: 'account-b', autoDeviceId: null, computers: [], states: {} });
     expect(usageWidgetStoreForAccount(readUsageWidgetStore(), 'account-b')?.accountId).toBe('account-b');
     expect(usageWidgetStoreForAccount(readUsageWidgetStore(), 'account-a')).toBeNull();
   });
 
-  // Regression (review P1): UsageWidgetBridge (`refreshUsageWidgets`) and UsageScreen
-  // (`refreshAllUsageWidgetComputers`) can overlap while online or reconnecting. Neither
-  // entry may overwrite a newer per-device reading, drop another computer's snapshot, or
-  // roll back a newer computer roster when an older RPC resolves late.
   it('coordinates interleaved refreshUsageWidgets and refreshAllUsageWidgetComputers without losing or regressing snapshots', async () => {
     clearUsageWidgetState();
     const bridgeGateA = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
@@ -359,19 +332,16 @@ describe('refreshAllUsageWidgetStore', () => {
       },
     };
 
-    // 1. Bridge starts first with older roster [a] and suspends on RPC a.
     const bridgeRun = refreshUsageWidgets(bridgeLatest, 1, () => true, () => 100);
     await Promise.resolve();
     await Promise.resolve();
 
-    // 2. Usage page runs with newer roster [a, b] and commits a=200, b=200.
     expect(await refreshAllUsageWidgetComputers(pageLatest, 1, () => true, { nowMs: () => 200 })).toBe(true);
     expect(readUsageWidgetStore()?.states).toMatchObject({
       a: { kind: 'snapshot', receivedAtMs: 200 },
       b: { kind: 'snapshot', receivedAtMs: 200 },
     });
 
-    // 3. Bridge's older RPC a resolves late -> must NOT erase b, regress a, or roll back roster.
     bridgeGateA.resolve({ ok: true, snapshot: snapA100 });
     await bridgeRun;
     const afterBridge = readUsageWidgetStore();
@@ -382,9 +352,6 @@ describe('refreshAllUsageWidgetStore', () => {
     expect(afterBridge?.states.a).toMatchObject({ kind: 'snapshot', receivedAtMs: 200, snapshot: snapA200 });
     expect(afterBridge?.states.b).toMatchObject({ kind: 'snapshot', receivedAtMs: 200, snapshot: snapB200 });
 
-    // 4. Symmetric race: page starts first with slow a (200) and fast unpinned c (260); Bridge starts
-    //    later and finishes faster a (300) without querying unpinned c. Bridge must keep c (260),
-    //    and slow page a must not regress a (300).
     const slowPageA = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
     const snapA300 = { ...snapshot, generatedAtMs: 300 };
     const snapC260 = { ...snapshot, generatedAtMs: 260 };
@@ -428,9 +395,6 @@ describe('refreshAllUsageWidgetStore', () => {
     expect(readUsageWidgetStore()?.states.c).toMatchObject({ kind: 'snapshot', receivedAtMs: 260, snapshot: snapC260 });
   });
 
-  // Regression (review P2): if automatic computer A has a cached snapshot, B answers first with
-  // a valid snapshot, and A later returns CHANNEL_NOT_ALLOWED (`update-desktop`), autoDeviceId
-  // must immediately re-select B rather than leaving widgets/drawer stuck on A's update prompt.
   it('re-selects another snapshot computer as autoDeviceId when the current automatic device becomes update-desktop', async () => {
     clearUsageWidgetState();
     writeUsageWidgetStore({
@@ -465,12 +429,10 @@ describe('refreshAllUsageWidgetStore', () => {
     const run = refreshAllUsageWidgetComputers(latest, 1, () => true, { nowMs: () => 50 });
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
-    // B answers first while A still holds its cached snapshot.
     gateB.resolve({ ok: true, snapshot });
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
     expect(readUsageWidgetStore()?.autoDeviceId).toBe('a');
 
-    // A later fails with CHANNEL_NOT_ALLOWED -> autoDeviceId must promote B immediately.
     gateA.reject(tooOld);
     await run;
     const finalStore = readUsageWidgetStore();
@@ -479,9 +441,6 @@ describe('refreshAllUsageWidgetStore', () => {
     expect(finalStore?.autoDeviceId).toBe('b');
   });
 
-  // Regression (review P2): roster ordering must be allocated BEFORE awaiting readDeviceList so
-  // an older directory read that resolves after a newer refresh committed [a, b] cannot obtain a
-  // higher watermark and prune b's freshly fetched snapshot or switcher entry.
   it('preserves a newer roster and snapshots when an earlier readDeviceList resolves late', async () => {
     clearUsageWidgetState();
     const olderDirGate = deferred<{ devices: DeviceView[] }>();
@@ -511,14 +470,11 @@ describe('refreshAllUsageWidgetStore', () => {
       },
     };
 
-    // 1. Older bridge starts readDeviceList first and suspends BEFORE resolving the directory.
     const olderBridgeRun = refreshUsageWidgets(olderBridgeLatest, 1, () => true, () => 100);
 
-    // 2. Newer UsageScreen refresh runs and commits [a, b] with a=200, b=200.
     expect(await refreshAllUsageWidgetComputers(newerPageLatest, 1, () => true, { nowMs: () => 200 })).toBe(true);
     expect(readUsageWidgetStore()?.computers.map(c => c.id)).toEqual(['a', 'b']);
 
-    // 3. Older bridge's directory read resolves late with only [a] -> must NOT prune b or overwrite computers.
     olderDirGate.resolve({ devices: [device('a', { name: 'Mac A' })] });
     await olderBridgeRun;
 

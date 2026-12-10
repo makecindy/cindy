@@ -93,10 +93,6 @@ async function scanProjectDirsForSession(projectsRoot: string, filename: string)
   return visit(projectsRoot, 0);
 }
 
-/**
- * JSONL 路径发现按 config root + workingDir + sdkSessionId 单飞并短时缓存。直接路径仍优先；
- * 命中缓存每次先复核文件仍存在，删除/移动后立即回退扫描，不把过期绝对路径返回给 fork/rewind。
- */
 export async function findClaudeSessionJsonl(
   sdkSessionId: string,
   workingDir: string | null | undefined,
@@ -105,8 +101,6 @@ export async function findClaudeSessionJsonl(
 ): Promise<string | null> {
   const key = `${projectsRoot}\0${workingDir ?? ''}\0${sdkSessionId}`;
 
-  // Direct paths are cheap to check and authoritative whenever they appear;
-  // never let a cached scan result mask a transcript restored into workingDir.
   if (workingDir) {
     const normalized = await normalizedExistingPath(workingDir);
     const directPath = path.join(projectsRoot, sanitizeClaudeProjectKey(normalized), `${sdkSessionId}.jsonl`);
@@ -148,13 +142,6 @@ function uniqueTruthy(values: Array<string | undefined>): string[] {
   return [...new Set(values.filter((value): value is string => Boolean(value)))];
 }
 
-/**
- * Claude CLI 配置目录候选(优先级序):显式 CLAUDE_CONFIG_DIR → 默认 ~/.claude(CLI
- * 实际使用的目录)→ 旧版 dev 多实例的 XDT_USER_DATA_DIR/claude-home(只读兜底:
- * dev 曾把 CLI 配置目录隔离到这里,现已与正式版一样用默认目录,旧转录由
- * claude-legacy-config-migration 补拷过去)。首项即 CLI 当前的写入根;desktop 侧读写
- * CLI 转录的模块应经此解析,不要各自硬编码 ~/.claude。
- */
 export function defaultClaudeConfigDirCandidates(): string[] {
   return uniqueTruthy([
     process.env.CLAUDE_CONFIG_DIR,
@@ -265,18 +252,10 @@ export function resolveClaudeForkAssistantAnchor(
   index: ClaudeTranscriptAnchorIndex | null,
 ): string | undefined {
   if (index) {
-    // The transcript is authoritative when available. Older imports wrote the
-    // JSONL transcript parent into agentMeta.parentUuid, so checking that field
-    // first incorrectly rejects every ordinary imported assistant. The index's
-    // assistant maps already exclude entries with a real toolParentUuid, which
-    // preserves the subagent guard while repairing existing SQLite rows without
-    // a data migration or re-import.
     if (meta.uuid && index.assistantByUuid.has(meta.uuid)) return meta.uuid;
     if (meta.requestId) return index.assistantByRequestId.get(meta.requestId)?.uuid;
     return undefined;
   }
-  // Without the source transcript we cannot safely distinguish a legacy
-  // transcript parent from a real tool parent. Keep the conservative behavior.
   if (meta.parentUuid) return undefined;
   return isSyntheticClaudeBlockUuid(meta.uuid) ? undefined : meta.uuid;
 }

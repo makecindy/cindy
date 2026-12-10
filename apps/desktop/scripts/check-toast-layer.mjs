@@ -1,8 +1,5 @@
 #!/usr/bin/env node
 /* global process, window, document, console, getComputedStyle, MutationObserver */
-// Opt-in real Chromium regression: production CSS/tokens, theme service, toast store,
-// ToastContainer, DownloadToast, and Radix Dialog. No account or Electron runtime.
-// Usage: node apps/desktop/scripts/check-toast-layer.mjs [Chromium path] [evidence directory]
 import assert from 'node:assert/strict';
 import { readFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -32,7 +29,6 @@ const bundle = await esbuild.build({
   tsconfig: path.join(desktop, 'tsconfig.json'),
   loader: { '.svg': 'dataurl', '.png': 'dataurl', '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
   define: { 'import.meta.env.PROD': 'true', 'import.meta.env.DEV': 'false' },
-  // Not exercising celebration here. Its Vite-specific worker constructor is unused.
   plugins: [{
     name: 'unused-confetti-worker',
     setup(build) {
@@ -55,7 +51,6 @@ try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    // Set the URL without using a file or network service.
     const query = variant === 'dismissible' ? '' : 'blocking';
     const url = 'http://toast-layer.test/?' + [query, variant].filter(Boolean).join('&');
     await page.route(url, route => route.fulfill({ contentType: 'text/html', body: html }));
@@ -63,7 +58,6 @@ try {
     await page.locator('#show').click();
     await page.locator('#modal').waitFor({ state: 'visible' });
     if (variant === 'late') {
-      // The host's app subtree must not get new children or style mutations when a toast arrives.
       await page.evaluate(() => {
         const root = document.getElementById('root');
         const observed = { count: 0, rect: root.getBoundingClientRect().toJSON() };
@@ -96,8 +90,6 @@ try {
           const rect = panel.getBoundingClientRect();
           const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
           const actualHit = document.elementFromPoint(x, y);
-          // For paint ordering only: temporarily make the panel hit-testable. Restore it
-          // immediately, without clicking or changing the modal's pointer lock.
           const previous = panel.style.pointerEvents;
           panel.style.pointerEvents = 'auto';
           const aboveScrim = document.elementFromPoint(x, y)?.closest('[data-toast-id]') === wrapper;
@@ -125,8 +117,6 @@ try {
     if (variant === 'late') assert.deepEqual(snapshot.rootChanges, { count: 0, sameRect: true });
     if (evidence) await page.screenshot({ path: path.join(evidence, 'after-' + variant + '.png') });
 
-    // Radix must still trap keyboard focus in the active modal; live-region
-    // visibility is not permission to tab into an outside toast action.
     const focusOwner = variant === 'nested' ? '#nested-modal' : '#modal';
     for (let tab = 0; tab < 5; tab++) {
       await page.keyboard.press('Tab');
@@ -134,8 +124,6 @@ try {
     }
 
 
-    // Real coordinate clicks: a toast is visible, but its actions cannot override the modal lock.
-    // The existing modal policy decides whether clicking its scrim dismisses it.
     const accept = page.locator('[data-toast-container="top-right"] button', { hasText: 'Accept' });
     const openDownload = page.locator('[data-toast-container="top-center"] button', { hasText: 'Open' });
     const clickAt = async locator => {

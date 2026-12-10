@@ -14,7 +14,6 @@ import { MAKER_INVOKE } from '../channels.js';
 import { registerProjectPluginPolicyHandlers } from '../projectPluginPolicyHandlers.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
 
-/** Lifecycle rows that must remain unchanged after a project policy toggle. */
 interface OrcaLifecycleSnapshot {
   sessions: Array<{ id: string; status: string; orca_role: string | null }>;
   teams: Array<{ id: string; status: string; completed_at: number | null }>;

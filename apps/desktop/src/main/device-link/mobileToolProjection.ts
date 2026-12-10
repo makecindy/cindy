@@ -20,7 +20,6 @@ function record(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown> : null;
 }
 
-/** UI models still derive plans, child agents, diffs and approvals from full input. */
 function canProjectInput(toolName: unknown): toolName is string {
   return typeof toolName === 'string' && toolName.length > 0
     && !['AskUserQuestion', 'ExitPlanMode', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName)
@@ -34,16 +33,12 @@ function exceedsInputBudget(input: unknown): boolean {
     const serialized = JSON.stringify(input);
     return serialized !== undefined && encoder.encode(serialized).byteLength > MOBILE_TOOL_INPUT_BYTES;
   } catch {
-    // A malformed live payload must not break the host's local broadcast through its tap.
     return false;
   }
 }
 
-/** Compact large results without cutting presentation references or emitting invalid JSON. */
 export function projectMobileToolResult(content: unknown): unknown {
   if (typeof content !== 'string' || encoder.encode(content).byteLength <= MOBILE_TOOL_RESULT_BYTES) return content;
-  // References take priority over the unrelated provider response. The final
-  // serialized JSON, including escaping and multibyte text, must fit the wire budget.
   try {
     const source = parseToolResultPayload(content) ?? {};
     const files = extractPayloadToolResultFiles(content);
@@ -56,15 +51,12 @@ export function projectMobileToolResult(content: unknown): unknown {
       const projected: Record<string, unknown> = { _remote_content_truncated: true };
       const fits = () => encoder.encode(JSON.stringify(projected)).byteLength <= MOBILE_TOOL_RESULT_BYTES;
       const add = (key: string, value: unknown) => {
-        // Keep addresses/objects intact or omit them; never slice a reference or action.
         if (value === undefined || encoder.encode(JSON.stringify(value)).byteLength > 2048) return false;
         projected[key] = value;
         if (fits()) return true;
         delete projected[key];
         return false;
       };
-      // Presentation control flags precede references so compaction cannot revive
-      // suppressed assets or images already owned by a card.
       for (const key of ['_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card', 'xdt_card_turn_end']) {
         if (typeof source[key] === 'boolean') add(key, source[key]);
       }
@@ -97,15 +89,13 @@ export function projectMobileToolResult(content: unknown): unknown {
       const serialized = JSON.stringify(projected);
       if (encoder.encode(serialized).byteLength <= MOBILE_TOOL_RESULT_BYTES) return serialized;
     }
-  } catch { /* Fall back to the bounded text preview. */ }
+  } catch { }
   const bytes = encoder.encode(content);
   let cut = MOBILE_TOOL_RESULT_BYTES - encoder.encode(TRUNCATION_SUFFIX).byteLength;
   while (cut > 0 && (bytes[cut] & 0xc0) === 0x80) cut -= 1;
   return new TextDecoder().decode(bytes.subarray(0, cut)) + TRUNCATION_SUFFIX;
 }
 
-/** Pure, per-controller wire projection. Never changes the host row or agent transcript.
- * Reuse Mobile's existing radius-0 detail reference rather than marking input irretrievable. */
 export function projectMobileToolMessage(message: unknown): unknown {
   const row = record(message);
   if (!row) return message;
@@ -132,17 +122,11 @@ export function projectMobileToolMessage(message: unknown): unknown {
   }
   if (row.role !== 'tool_result') return message;
   const content = projectMobileToolResult(row.content);
-  // A current result preview must replace an earlier summary of the same row.
-  // remoteContentTruncated is reserved for transport fallback: Mobile deliberately
-  // refuses that content when it already has a usable row. Preserve a pre-existing
-  // fallback flag, but never set it merely because we generated a bounded preview.
   return content === row.content ? message : {
     ...row, content, agentMeta: { ...meta, mobileToolResultProjected: true },
   };
 }
 
-/** Keep event ordering/identity and status signals. Mobile obtains ordinary tool rows from
- * messages:created; resolvedContent is the Desktop renderer's duplicate result body. */
 export function projectMobileToolPush(channel: string, payload: unknown): unknown {
   const push = record(payload);
   if (!push) return payload;
@@ -170,14 +154,12 @@ export function projectMobileToolPush(channel: string, payload: unknown): unknow
   return { ...rest, event: { ...event, data: projectedData } };
 }
 
-/** Soft byte budget: one intact row always progresses, even for a large assistant reply.
- * `after` pages are returned descending by the IPC despite selecting the oldest delta first. */
 export function projectMobileMessagePage(messages: unknown[], options: unknown): unknown[] {
   const rows = messages.map(projectMobileToolMessage);
   const opts = record(options);
   const forward = typeof opts?.after === 'string' && !!opts.after && !opts.before && opts.beforeTs == null;
   const ordered = forward ? rows.slice().reverse() : rows;
-  let bytes = 1024; // Envelope and trimmed-window metadata allowance.
+  let bytes = 1024;
   let keep = 0;
   for (const row of ordered) {
     const size = encoder.encode(JSON.stringify(row)).byteLength + 256;

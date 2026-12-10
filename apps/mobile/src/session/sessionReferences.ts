@@ -37,14 +37,6 @@ export interface MobileSessionReferenceMessage {
   createdAt?: number;
 }
 
-/**
- * Safe terminal-state hint for a quoted session.
- *
- * The persisted error row is intentionally not copied into the quote: its
- * body may contain provider-specific details.  This additive marker lets the
- * receiving agent distinguish a genuinely interrupted turn from a response
- * that simply ended at the last visible text.
- */
 export interface MobileSessionReferenceTerminal {
   status: 'error';
   createdAt?: number;
@@ -60,11 +52,9 @@ export interface MobileSessionReferenceContext {
   range: 'recent' | 'around-anchor';
   messageCount: number;
   truncated: boolean;
-  /** Present only when the recent snapshot ends in a persisted turn error on the source device. */
   terminal?: MobileSessionReferenceTerminal;
 }
 
-/** 展示安全的落库摘要；不含任何被引用消息正文。 */
 export interface MobilePersistedSessionReferenceMetadata {
   sessionId: string;
   messageClientId?: string;
@@ -79,7 +69,6 @@ interface MobileQueuedReferenceCarrier {
   sessionRefDevices?: Record<string, string>;
   trustedSessionReferenceContexts?: MobileSessionReferenceContext[];
   sessionReferencesRequireTrustedSnapshot?: boolean;
-  /** Composer references already delivered verbatim in the message text. */
   agentReferences?: readonly AgentInputReference[];
 }
 
@@ -108,7 +97,6 @@ export type MobileSessionReferenceErrorCode =
   | 'SESSION_REFERENCE_ACCESS_DENIED'
   | 'SESSION_REFERENCE_UNSUPPORTED';
 
-/** Stable, UI-independent error surfaced by mobile session-reference resolution. */
 export class MobileSessionReferenceError extends Error {
   constructor(
     readonly code: MobileSessionReferenceErrorCode,
@@ -119,7 +107,6 @@ export class MobileSessionReferenceError extends Error {
   }
 }
 
-/** Fail closed when persisted metadata is malformed or exceeds the shared limits. */
 export function parseMobilePersistedSessionReferenceMetadata(
   value: unknown,
 ): MobilePersistedSessionReferenceMetadata[] {
@@ -157,7 +144,6 @@ export function mobileSessionReferenceMetadataKey(
   return `${sessionId}\u0000${messageClientId ?? ''}`;
 }
 
-/** Extract visible session links and bind each one to the mobile store's source device. */
 export function extractMobileSessionReferences(
   text: string,
   deviceIdForSession: (sessionId: string) => string | undefined,
@@ -183,13 +169,10 @@ export function extractMobileSessionReferences(
   while ((match = pattern.exec(text)) !== null) {
     const target = parseSessionDeepLinkUrl(trimSessionLinkMatch(match[0]));
     if (!target) continue;
-    // Keep the complete guest link for get_shared_task_progress on the task host.
     if (!target.messageClientId && isSharedTaskPeer(target.deviceId)) continue;
     const key = mobileSessionReferenceMetadataKey(target.sessionId, target.messageClientId);
     if (seen.has(key)) continue;
     seen.add(key);
-    // 与打开链接使用同一顺序:重新连接后的设备或共享任务本地句柄优先,
-    // 未同步的归档任务仍用链接冻结值,最后保留队列里的来源提示。
     const deviceId = resolveSessionLinkDeviceId({
       listedDeviceId: deviceIdForSession(target.sessionId),
       linkedDeviceId: target.deviceId,
@@ -206,15 +189,6 @@ export function extractMobileSessionReferences(
   return refs;
 }
 
-/**
- * Select only raw, un-inlined message-anchor references for eager side-channel
- * hydration, matching desktop semantics.
- *
- * Plain session links pass only the session ID (and remote device when
- * applicable) so the agent can read history on demand; already-inlined message
- * chips carry their verbatim body in `[Referenced message]`. Extra raw anchors
- * beyond `MAX_MOBILE_SESSION_REFERENCES` stay intact in `text`.
- */
 export function selectMobileSessionRefsForHydration(
   refs: readonly MobileSessionReference[] | undefined,
   inlineReferences?: ReadonlySet<string> | readonly AgentInputReference[],
@@ -237,7 +211,6 @@ export function selectMobileSessionRefsForHydration(
   return selected;
 }
 
-/** Conservative token estimate shared semantically with the desktop resolver. */
 export function estimateMobileReferenceTokens(text: string): number {
   let wide = 0;
   let ascii = 0;
@@ -248,7 +221,6 @@ export function estimateMobileReferenceTokens(text: string): number {
   return wide + Math.ceil(ascii / 4);
 }
 
-/** Stable serialization used by the final exact-payload budget check. */
 export function serializeMobileSessionReferencePayload(
   contexts: readonly MobileSessionReferenceContext[],
 ): string {
@@ -316,8 +288,6 @@ function toReferenceMessage(row: Record<string, unknown>): MobileSessionReferenc
 function sliceFromCodePointBoundary(text: string, start: number): string {
   const code = text.charCodeAt(start);
   const previous = text.charCodeAt(start - 1);
-  // 截点落在低代理项时连同高代理项一起丢弃；向后包含它可能超出预算，
-  // 还会让已带省略号的内容在序列化预算循环中不再缩短。
   const safeStart = start > 0 &&
     code >= 0xdc00 && code <= 0xdfff &&
     previous >= 0xd800 && previous <= 0xdbff
@@ -338,8 +308,6 @@ function sliceTailToTokenBudget(text: string, budget: number): string {
     if (estimateMobileReferenceTokens(text.slice(text.length - middle)) <= payloadBudget) low = middle;
     else high = middle - 1;
   }
-  // 估算按 code point 计数，补上低代理项前的高代理项不增加 token，
-  // 二分得到的最长后缀因此不会从代理对中间开始。
   return `…${text.slice(text.length - low)}`;
 }
 
@@ -542,11 +510,6 @@ async function resolveRemoteAnchor(
   };
 }
 
-/**
- * Resolve raw, un-inlined `?message=` anchors from their authoritative desktop
- * devices (fetching only the targeted message). Plain session links and
- * already-inlined message chips are skipped; extra anchors beyond 8 are capped.
- */
 export async function resolveMobileSessionReferences(
   refs: readonly MobileSessionReference[] | undefined,
   invoke: RemoteInvoke,
@@ -585,11 +548,6 @@ export async function resolveMobileSessionReferences(
   return fitSerializedPayloadBudget(contexts);
 }
 
-/**
- * Rebuild the reference fields for a queued payload from its current text.
- * This deliberately removes stale snapshots first, so editing a link away cannot retain
- * previously trusted history and steering a display-safe projection always re-reads source data.
- */
 function stripMobileSessionReferenceSideChannels<T extends MobileQueuedReferenceCarrier>(
   item: T,
 ): T {
@@ -663,14 +621,6 @@ async function assertMobileTargetSessionReferenceCapability(
   }
 }
 
-/**
- * Prepare optional trusted anchor context for a queued mobile message.
- *
- * Plain session links and already-inlined message chips skip side-channel
- * hydration completely. When a raw `?message=` link points at another account
- * or an unavailable device, omit all trusted-reference side channels and let
- * the Agent handle the link itself.
- */
 export function prepareMobileQueuedSessionReferences<T extends MobileQueuedReferenceCarrier>(
   item: T,
   invoke: RemoteInvoke,
@@ -726,7 +676,6 @@ async function prepareMobileQueuedReferences<T extends MobileQueuedReferenceCarr
   }
 }
 
-/** Reuse the target's trusted snapshot only when the source cannot currently be read. */
 export function canFallbackToStoredMobileSessionReferenceSnapshot(error: unknown): boolean {
   return error instanceof MobileSessionReferenceError && (
     error.code === 'SESSION_REFERENCE_OFFLINE' ||
@@ -734,7 +683,6 @@ export function canFallbackToStoredMobileSessionReferenceSnapshot(error: unknown
   );
 }
 
-/** Prepare a queued steer, retaining the projection only when the target can restore its snapshot. */
 export function prepareMobileQueuedSessionReferencesForSteer<T extends MobileQueuedReferenceCarrier>(
   item: T,
   invoke: RemoteInvoke,

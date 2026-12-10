@@ -1,10 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getDbClient } from './client/current.js';
 
-/** Existence only: no message text, metadata or session identifiers leave the reader.
- * Scheduler-authored turns do not count as human conversation changes; manual replies
- * inside the same session do. Malformed or absent origin metadata remains a change.
- */
 export async function hasConversationChanges(from: number, to: number): Promise<boolean> {
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to)
     throw new Error('INVALID_RANGE');
@@ -26,7 +22,6 @@ export async function hasConversationChanges(from: number, to: number): Promise<
   return Boolean(hit);
 }
 
-/** Stable across display-cache eviction. No message body or origin metadata leaves the host. Inactive tasks have no revision. */
 export async function readTaskArchiveHumanRevision(sessionId: string): Promise<string | undefined> {
   const row = await getDbClient().queryOne<{ id: string | null }>(
     `SELECT (SELECT id FROM (

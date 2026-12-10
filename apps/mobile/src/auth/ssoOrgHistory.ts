@@ -34,15 +34,12 @@ export function hydrateSsoOrgHistory(): Promise<string[]> {
   return hydrating;
 }
 
-/** Serializes writes so concurrent successful discoveries cannot overwrite one another. */
 export function rememberSsoOrgIdentifier(
   identifier: string,
 ): Promise<string[]> {
   let result: string[] = [];
   const operation = writeChain.then(async () => {
     await hydrateSsoOrgHistory();
-    // A failed read leaves hydration retryable and must not turn an empty cache
-    // into an authoritative record that overwrites previously saved entries.
     if (!hydrated) {
       result = getSsoOrgHistorySnapshot();
       return;

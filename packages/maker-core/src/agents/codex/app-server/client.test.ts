@@ -113,8 +113,6 @@ describe('detectAuthInvalidationReason', () => {
   });
 
   it('maps structured cloudConfigBundle auth errors from config load failures', () => {
-    // codex-rs app-server config_errors.rs: thread/resume 等在配置加载阶段撞
-    // 鉴权失败时返回 -32600 + reason=cloudConfigBundle (detail 带 refresh 失败句)。
     expect(
       detectAuthInvalidationReason({
         code: -32600,
@@ -164,14 +162,12 @@ describe('detectAuthInvalidationReason', () => {
   });
 
   it('rejects config-load errors and bare refresh sentences that lack the paired signal', () => {
-    // 非鉴权的配置加载失败: 不能清凭证。
     expect(
       detectAuthInvalidationReason({
         code: -32600,
         message: 'failed to load configuration: invalid TOML in config.toml',
       }),
     ).toBeNull();
-    // 孤立句子没有 config-load 包装也没有结构化 provenance: 保持窄门。
     expect(
       detectAuthInvalidationReason({
         code: -32000,
@@ -230,7 +226,7 @@ describe('AppServerClient incoming envelopes', () => {
     client.start();
     try {
       const response = client.request('model/list');
-      void response.catch(() => {}); // Keep cleanup safe if an earlier assertion fails.
+      void response.catch(() => {});
       const request = JSON.parse(transport.lines[0]!);
       for (const line of ['42', 'null', 'true', '"private banner"', '[]', '[{"id":1,"result":{}}]']) {
         expect(() => transport.emitLine(line)).not.toThrow();
@@ -248,10 +244,6 @@ describe('AppServerClient incoming envelopes', () => {
   });
 });
 
-// Log redaction: the timing trace line carries thread and response ids. It exists only for
-// the speed display and must never reach Cindy's logs, while other stderr stays logged as
-// before. Unit tier through the client's stderr entry point. The plain fixture alone
-// missed LOG_FORMAT=json (no speed sample) and target-only malformed traces (leaked ids).
 describe('AppServerClient response timing', () => {
   it('hands the timing line to the speed and keeps it out of the log', () => {
     const transport = new FakeTransport();
@@ -279,7 +271,6 @@ describe('AppServerClient response timing', () => {
     });
     const validFields = { message: 'responses websocket timing', thread_id: 't', turn_id: 'u', warmup: false, payload };
     transport.emitStderr(jsonTiming(validFields));
-    // Unreadable timing lines are dropped too: they carry the same ids.
     transport.emitStderr('TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="t" payload="{"');
     transport.emitStderr('TRACE request{thread_id="outer"}: codex_api::responses_websocket_timing: thread_id="t" payload="{"');
     transport.emitStderr(jsonTiming({ ...validFields, turn_id: undefined }));
@@ -463,8 +454,6 @@ describe('AppServerClient close completion', () => {
 });
 
 describe('AppServerClient request timeout', () => {
-  // PR #9916: a renderer deadline cannot release a native request. Drive the
-  // quota reader through the real client with a transport that never replies.
   it.each([false, true])('settles stalled quota RPCs and permits a fresh read (renewed=%s)', async renewed => {
     vi.useFakeTimers();
     const transport = new FakeTransport();
@@ -488,7 +477,6 @@ describe('AppServerClient request timeout', () => {
       await vi.advanceTimersByTimeAsync(15_000);
       expect(outcome).toBeInstanceOf(Error);
       expect((outcome as Error).message).toContain('timed out');
-      // A late old reply cannot fulfill the next caller's request.
       const retry = readAccountRateLimitsWithRefresh((method, params, options) => client.request(method, params, options));
       const fresh = JSON.parse(transport.lines.at(-1)!);
       transport.emitLine({ id: stalled.id, result: { rateLimits: { planType: 'old' } } });
@@ -573,7 +561,6 @@ describe('AppServerClient request timeout', () => {
         const rejection = expect(request).rejects.toThrow(
           'codex app-server thread/start timed out after 100ms (execution environment answered 3/4 requests)',
         );
-        // 往来持续到 70ms 后停止：50ms 时顺延，最后一次往来后 30ms(100ms)结束。
         for (let elapsed = 0; elapsed < 70; elapsed += 10) {
           lastProgressAt = Date.now() + 10;
           await vi.advanceTimersByTimeAsync(10);
@@ -645,7 +632,6 @@ describe('AppServerClient server requests', () => {
 
 describe('AppServerClient oversized lines', () => {
   const LIMIT = 256;
-  // 大字段要比信封读取窗口 (行首 / 行尾各 4 KiB) 更长, 才是真实超限行的形态。
   const bulk = 'x'.repeat(8 * 1024);
 
   function setup(onOversizedNotification?: (notification: OversizedNotification) => boolean) {
@@ -744,7 +730,6 @@ describe('AppServerClient oversized lines', () => {
         item: {
           type: 'fileChange',
           id: 'patch-1',
-          // 大字段之后、item 内部的同名字段不能被当成路由。
           changes: [{ path: 'data.json', diff: bulk, meta: { kind: 'add', threadId: 'nested-thread' } }],
           status: 'completed',
         },
@@ -771,7 +756,6 @@ describe('AppServerClient oversized lines', () => {
     client.onNotification('item/completed', vi.fn());
     client.start();
 
-    // params 后面还有顶层成员: 行尾的层级对不上, 宁可读不到也不猜。
     transport.emitLine({
       method: 'item/completed',
       params: { item: { type: 'fileChange', content: bulk }, threadId: 'thread-1', turnId: 'turn-1' },
@@ -790,7 +774,6 @@ describe('AppServerClient oversized lines', () => {
     client.onNotification('turn/completed', vi.fn());
     client.start();
 
-    // 与 Codex 0.159.2 的 Turn 字段顺序一致: id, items, itemsView, status, error, ...
     const line = JSON.stringify({
       method: 'turn/completed',
       params: {
@@ -841,9 +824,6 @@ describe('AppServerClient oversized lines', () => {
   });
 });
 
-// 测试价值：依据 Codex stderr 告警噪音审计（核实 orphan output 与 rmcp close 哪些是真错误）；此前 classifyStderrLine
-// 按 warn/error 关键字一刀切提升，导致 normalize 清理孤立输出与 MCP 会话收尾竞态刷满 WARN/ERROR；失效后果是正常会话噪音掩盖真实 MCP 故障、
-// 或反过来把握手/流异常吞进 debug；生产入口 classifyStderrLine / AppServerClient stderr 处理；最小失败输入为两类真实 Rust 日志行；tier: unit。
 describe('AppServerClient stderr classification', () => {
   it.each([
     '2026-11-25T02:00:00Z  WARN codex_core::context_manager::normalize: Orphan function call output for call id: call_abc123',
@@ -921,8 +901,6 @@ describe('AppServerClient stderr classification', () => {
     expect(spyLogger.error).toHaveBeenCalledTimes(1);
   });
 
-  // Regression 0855fd85f71882a9, unit through the stderr subscription. Text-only
-  // coverage missed the observed JSON DELETE 404 and errors carried outside message.
   it('filters only confirmed cleanup noise in both tracing formats', async () => {
     const transport = new FakeTransport();
     const debug = vi.fn();

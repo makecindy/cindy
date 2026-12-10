@@ -1,14 +1,3 @@
-/**
- * 端点清单阻断框四语文案的术语门禁(影子 catalog 第四处)。
- *
- * 为什么需要:`scripts/check-i18n-glossary.mjs` 只读 renderer 的 locale JSON,而这个框
- * 弹在 createWindow 之前——renderer 与 i18next 都还不存在,文案只能手写在 main 侧的
- * `endpointManifestDialogCopy.ts` 里,根门禁扫不到。它还是**启动失败时用户看到的唯一
- * 一屏**,措辞与标点出错的代价不比应用内文案小。
- *
- * 判定逻辑复用 scripts/shared/glossary-rules.mjs,与根门禁、mobile 影子 catalog、
- * 原生菜单与 OAuth 结果页 catalog 同一套,避免各处规则悄悄漂移。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -56,18 +45,8 @@ const glossary = JSON.parse(
   terms: GlossaryTerm[];
 };
 
-/**
- * 引入英文写法规则(DESIGN.md §11.1 / §11.2)时本 catalog 的既有问题,指纹为
- * `key\trule\t命中次数\t文案摘要`(与根门禁 baseline 同口径,见 auditEnglishCopy)。
- * 只减不增:修好一条就删一条,新增违规直接失败。
- */
 const KNOWN_ENGLISH_COPY_ISSUES: readonly string[] = [];
 
-/**
- * 摊平成 (locale, key, value)。前缀必须是 `desktop:`——glossary.json 的 exempt 按
- * `^(desktop|mobile/xxx):` 校验并匹配,自造前缀会让豁免对本 catalog 静默失效
- * (同 applicationMenuLabels.test.ts 的注释)。用 `endpointDialog.` 子命名空间区分来源。
- */
 const entries = Object.entries(ENDPOINT_MANIFEST_DIALOG_COPY).flatMap(([locale, copy]) =>
   Object.entries(copy).map(([key, value]) => ({
     locale,
@@ -76,10 +55,8 @@ const entries = Object.entries(ENDPOINT_MANIFEST_DIALOG_COPY).flatMap(([locale, 
   })),
 );
 
-/** 标点豁免:与根门禁同源,只作用于半角标点检查(不含省略号)。 */
 const isHalfWidthExempt = makeExemptChecker(glossary.punctuationExempt);
 
-/** key → 英文源文案,供条件禁用按英文源判断。 */
 const sourceByKey = new Map(
   entries.filter((e) => e.locale === glossary.sourceLocale).map((e) => [e.key, e.value]),
 );
@@ -156,7 +133,6 @@ describe('端点清单弹框文案符合术语表', () => {
   });
 
   it('英文写法符合 DESIGN.md §11.1 / §11.2', () => {
-    // 根门禁只读 locale JSON,这里补上英文写法规则,豁免与根门禁同源。
     const { added, stale } = auditEnglishCopy(
       entries.filter((e) => e.locale === glossary.sourceLocale),
       { isExempt: makeEnglishCopyExemptChecker(glossary.englishCopyExempt), known: KNOWN_ENGLISH_COPY_ISSUES },

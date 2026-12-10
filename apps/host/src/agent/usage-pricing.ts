@@ -8,30 +8,9 @@ import { getReferenceModelPricing } from '../../../desktop/src/main/usage/refere
 import { resolveOwnerScopedSecretStorageKey } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.ts';
 import { explicitPorts } from './explicit-ports.ts';
 
-/**
- * The Host's XD gateway price projection and reference prices (release table row 13, unit 3a): the
- * desktop's own modelPricing / accountCurrencyStore cores, one instance each per Host process (one
- * account per process, main.ts ensureRuntime).
- *
- * Ports, as the desktop shells bind them (usage/modelPricing.ts, usage/accountCurrencyStore.ts):
- * - app.getPath('userData'): the Host profile, where the desktop keeps the same `cache/` files.
- * - BrowserWindow: forwards `usage:model-pricing-changed` to `onModelPricingChanged` when supplied
- *   so attached Desktop clients receive live gateway pricing updates over `/events`.
- * - getClientEndpoint('modelAccessApiBaseUrl'): the account region's Model Access endpoint, the one
- *   main.ts fetches /models from; unavailable throws as main.ts does, as the desktop's endpoint
- *   service throws before it is initialized.
- * - resolveOwnerScopedSecretStorageKey: the desktop's own function. The Host keeps provider keys in the
- *   same `safe-storage/<owner_…_key>.enc` files (credentials/store.mjs, agent/provider-config.ts), so
- *   the key identity in the cache scope is the desktop's.
- *
- * Prices are fed by the provider catalog (providers.mjs applyPricedModels) only where the desktop's
- * applyGatewayModels runs: a successful /models round and an account boundary.
- */
 export function createHostUsagePricing(options: {
   profileDir: string;
-  /** The Model Access endpoint for the current account region, or nothing when unavailable. */
   modelAccessApiBaseUrl(): string | undefined;
-  /** Optional listener for `usage:model-pricing-changed` broadcasts (attached local clients). */
   onModelPricingChanged?(pricing: ModelPricingMap | null): void;
 }) {
   const app = { getPath: () => options.profileDir };
@@ -63,7 +42,6 @@ export function createHostUsagePricing(options: {
   }));
   return {
     ...pricing,
-    /** `maker:usage:reference-model-pricing`: the catalog reference prices and user overrides. */
     readReferenceModelPricing: (opts?: Parameters<typeof getReferenceModelPricing>[0]) =>
       getReferenceModelPricing(opts),
   };

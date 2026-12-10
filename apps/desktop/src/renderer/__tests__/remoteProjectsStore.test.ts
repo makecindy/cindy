@@ -1,13 +1,3 @@
-/**
- * remoteProjectsStore — vitest 单测(push 驱动纯镜像)
- *
- * 覆盖 device-link 控制端内存层的核心不变量:
- *  - setDeviceSessions:打 device-link origin 标记 + 合并扁平列表 + sessionId→deviceId 注册 + 引用稳定
- *  - active/archived 分桶快照互不覆盖，applyPatch 在状态桶间迁移 / deleted 移出分片
- *  - epoch:旧 snapshot 不覆盖新 snapshot(乱序保护)
- *  - markDeviceDisconnected:断线保留快照 + 在线索引清理;removeDevice / clear:明确移除时清理
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -25,7 +15,6 @@ import * as remoteRefresh from '@/features/device-link/refreshRemoteSessions';
 import { clearSessionStarting } from '@/lib/sessionStartingStore';
 import type { Session } from '@/lib/ccAgent.types';
 
-/** 造一个最小可用 Session(store 只存/透传,不校验字段)。 */
 function mk(id: string, partial: Partial<Session> = {}): Session {
   return {
     id,
@@ -48,7 +37,6 @@ function mk(id: string, partial: Partial<Session> = {}): Session {
     userSendAt: '2026-01-01T00:00:00.000Z',
     status: partial.status ?? 'active',
     agentKind: partial.agentKind ?? 'cc',
-    // fork 占位判据要看它(与被控端 getOverwritableAutoTitle 同一条规则)。
     parentSessionId: partial.parentSessionId ?? null,
     extraDirs: [],
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -57,7 +45,6 @@ function mk(id: string, partial: Partial<Session> = {}): Session {
 }
 
 describe('remoteProjectsStore', () => {
-  // Unit: a delayed create can overlap both a stale listing and its first real row.
   it('keeps a single visible task across snapshots without putting the pending task in the host mirror', () => {
     const id = 'creating';
     const createdAt = '2026-11-18T00:00:00.000Z';
@@ -86,9 +73,6 @@ describe('remoteProjectsStore', () => {
     }
   });
 
-  // Unit, #7469: a two-row snapshot changing one task must not invalidate the
-  // other sidebar row's memo. Existing tests cover whole-snapshot no-ops, not
-  // per-row UI identity or its separation from in-flight detail-read fences.
   it('reuses unchanged visible rows without reusing authoritative snapshot identities', () => {
     remoteProjectsStore.setDeviceSessions('host', 'Host', [mk('same'), mk('changed')]);
     remoteProjectsStore.setDeviceSessions('other', 'Other', [mk('same')]);
@@ -116,9 +100,6 @@ describe('remoteProjectsStore', () => {
     expect(freshRead.mergeActivity(mk('same')).lastActivityAt).toBe('2026-01-02T00:00:00.000Z');
   });
 
-  // Unit, #10710: replace one row to separate the visible and authoritative
-  // references of an unchanged row. A subsequent patch can reuse that projection
-  // without serializing it again, including when a hidden row shifts its index.
   it('reuses a previously compared visible row without encoding it on the next patch', () => {
     const hidden = mk('hidden', { source: 'cindy-make' });
     remoteProjectsStore.setDeviceSessions('host', 'Host', [hidden, mk('stable'), mk('changing')]);
@@ -148,8 +129,6 @@ describe('remoteProjectsStore', () => {
     expect(encodedStableRow).toBe(false);
   });
 
-  // Unit, #7469: structural sharing must compare nested payloads too, and must
-  // not resurrect removed rows or hide connection changes behind a UI cache.
   it('updates nested visible data and retires rows on disconnect, deletion and clear', () => {
     const row = { ...mk('a'), extraDirs: ['/first'] };
     remoteProjectsStore.setDeviceSessions('host', 'Host', [row, mk('b')]);
@@ -188,8 +167,6 @@ describe('remoteProjectsStore', () => {
       userSendAt: session.userSendAt,
     });
   });
-  // Unit, #6529: ordinary lists deliberately omit side chats; a list refresh
-  // must not erase detail loaded for an opened full-page follow-up.
   it('retains a hidden side chat across ordinary snapshots until an explicit deletion', () => {
     remoteProjectsStore.mergeDeviceSessions('host', 'Host', [mk('parent'), mk('child', { source: 'side-chat', parentSessionId: 'parent' })]);
     remoteProjectsStore.setDeviceSessions('host', 'Host', [mk('parent')]);
@@ -222,7 +199,6 @@ describe('remoteProjectsStore', () => {
     setRemoteSessionBootstrapRetryImpl(null);
     remoteProjectsStore.clear();
     remoteProjectsStore.__resetPendingTitlePreviewForTest();
-    // 钉子刻意不随 clear() 消失(见 pinnedOrigins),所以测试间必须显式清,否则会串用例。
     remoteProjectsStore.__resetPinnedOriginsForTest();
   });
 
@@ -253,8 +229,6 @@ describe('remoteProjectsStore', () => {
     expect(reseed.mock.calls).toEqual([['dev-A', 'active'], ['dev-A', 'archived']]);
   });
 
-  // Unit: the controller may never have opened the hidden follow-up. Its
-  // first-worker patch must make the existing task visible on the right device.
   it('loads a newly linked side chat missing from the controller task list', () => {
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('parent')]);
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('unrelated')]);
@@ -293,8 +267,6 @@ describe('remoteProjectsStore', () => {
   });
 
   describe('origin 钉子(pinSessionOrigin)', () => {
-    // #7115: a copied task can exist on multiple computers with the same id.
-    // A link's explicit origin must survive both existing and later snapshots.
     it('keeps an explicit origin ahead of same-id snapshots from another computer', () => {
       remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('same', { title: 'B task' })]);
       remoteProjectsStore.setDeviceSessions('dev-C', 'C', [mk('same', { title: 'C task' })]);
@@ -318,13 +290,11 @@ describe('remoteProjectsStore', () => {
 
     it('远程新建会话后 origin 立刻可判定,即使权威快照还没到', () => {
       remoteProjectsStore.pinSessionOrigin('dev-B', 'new-1');
-      // 传输层据此走隧道 —— 没有钉子时它返回 undefined,首条消息就发给本机 maker。
       expect(getSessionDeviceId('new-1')).toBe('dev-B');
     });
 
     it('钉子只影响 origin 判定,不伪造会话行', () => {
       remoteProjectsStore.pinSessionOrigin('dev-B', 'new-1');
-      // 会话进列表仍等权威快照:侧边栏不该出现一条字段全靠猜的行。
       expect(remoteProjectsStore.getMergedRemoteSessions()).toHaveLength(0);
       expect(remoteProjectsStore.getDeviceSessions('dev-B')).toHaveLength(0);
     });
@@ -340,7 +310,6 @@ describe('remoteProjectsStore', () => {
       remoteProjectsStore.pinSessionOrigin('dev-B', 'new-1');
       remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('new-1')]);
       remoteProjectsStore.clear();
-      // 分片没了(镜像随链路重建),但归属仍然成立 —— 否则重建窗口里的操作会落到本机执行。
       expect(remoteProjectsStore.getMergedRemoteSessions()).toHaveLength(0);
       expect(getSessionDeviceId('new-1')).toBe('dev-B');
     });
@@ -469,7 +438,7 @@ describe('remoteProjectsStore', () => {
       const s = remoteProjectsStore.getMergedRemoteSessions().find((x) => x.id === 's1')!;
       expect(s.title).toBe('New');
       expect(s.model).toBe('opus-4-8');
-      expect(getSessionDeviceId('s1')).toBe('dev-B'); // origin 标记不丢
+      expect(getSessionDeviceId('s1')).toBe('dev-B');
     });
 
     it('合并被控端运行时模型投影并同步有效设置轴', () => {
@@ -548,9 +517,7 @@ describe('remoteProjectsStore', () => {
       remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1')]);
 
       remoteProjectsStore.applyPatch('dev-B', 's1', { status: 'deleted' });
-      // 不在任何分片里的会话(分片有界/设备早已移除)也得报:窗口里可能还挂着它的路由。
       remoteProjectsStore.applyPatch('dev-gone', 's9', { status: 'deleted' });
-      // 非删除的 patch 不是消失。
       remoteProjectsStore.applyPatch('dev-B', 's2', { status: 'archived' });
 
       off();
@@ -587,50 +554,42 @@ describe('remoteProjectsStore', () => {
   describe('snapshot epoch(乱序保护)', () => {
     it('旧 snapshot 不覆盖新 snapshot', () => {
       remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { model: 'old' })]);
-      // 模拟两次重拉:先发起 e1(旧),再发起 e2(新);e2 先 set,e1 后到应被丢弃。
       const e1 = remoteProjectsStore.nextSnapshotEpoch('dev-B');
       const e2 = remoteProjectsStore.nextSnapshotEpoch('dev-B');
       expect(remoteProjectsStore.isLatestSnapshotEpoch('dev-B', e2)).toBe(true);
-      // e2 的结果落地
       if (remoteProjectsStore.isLatestSnapshotEpoch('dev-B', e2)) {
         remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { model: 'new' })]);
       }
-      // e1(旧)回来:已非最新 → 调用方据 isLatestSnapshotEpoch 丢弃,不 set
       expect(remoteProjectsStore.isLatestSnapshotEpoch('dev-B', e1)).toBe(false);
       const s = remoteProjectsStore.getMergedRemoteSessions().find((x) => x.id === 's1')!;
       expect(s.model).toBe('new');
     });
 
     it('removeDevice 即使无 shard 也失效 epoch:在途 refresh 不会把已移除设备会话加回', () => {
-      // 设备首次 bootstrap 还没建 shard 就被移除(下线/关被控),此刻在途 refresh 已取 epoch。
-      const e = remoteProjectsStore.nextSnapshotEpoch('dev-X'); // 无 shard
+      const e = remoteProjectsStore.nextSnapshotEpoch('dev-X');
       remoteProjectsStore.removeDevice('dev-X');
-      // 在途 refresh await 回来:epoch 已失效 → isLatestSnapshotEpoch=false → 调用方丢弃结果。
       expect(remoteProjectsStore.isLatestSnapshotEpoch('dev-X', e)).toBe(false);
     });
 
     it('clear() 即使无 shard 也清 epoch:断连时在途首拉不会把会话加回', () => {
-      // relay 断连(connecting/stopped)调 clear();某设备首拉还在途、shard 未建,此刻已取 epoch。
-      const e = remoteProjectsStore.nextSnapshotEpoch('dev-Y'); // 无 shard
+      const e = remoteProjectsStore.nextSnapshotEpoch('dev-Y');
       remoteProjectsStore.clear();
-      // 在途首拉 await 回来:epoch 已被 clear 失效 → 调用方据 isLatestSnapshotEpoch 丢弃,不 set。
       expect(remoteProjectsStore.isLatestSnapshotEpoch('dev-Y', e)).toBe(false);
     });
 
     it('[ABA] removeDevice 后重新 bootstrap 的 epoch 不复用旧值,断连前的在途响应永久失效', () => {
-      const e1 = remoteProjectsStore.nextSnapshotEpoch('dev-A'); // 断连前在途
-      remoteProjectsStore.removeDevice('dev-A'); // 移除 → 自增(非归零)
-      const e2 = remoteProjectsStore.nextSnapshotEpoch('dev-A'); // reconnect 后新一轮
-      expect(e2).not.toBe(e1); // 关键:不复用 → 无 ABA
+      const e1 = remoteProjectsStore.nextSnapshotEpoch('dev-A');
+      remoteProjectsStore.removeDevice('dev-A');
+      const e2 = remoteProjectsStore.nextSnapshotEpoch('dev-A');
+      expect(e2).not.toBe(e1);
       expect(e2).toBeGreaterThan(e1);
-      // 断连前在途响应(e1)即使在新一轮发起后回来,也已永久失效,不会盖回新 snapshot。
       expect(remoteProjectsStore.isLatestSnapshotEpoch('dev-A', e1)).toBe(false);
       expect(remoteProjectsStore.isLatestSnapshotEpoch('dev-A', e2)).toBe(true);
     });
 
     it('[ABA] clear() 后重新 bootstrap 的 epoch 不复用旧值', () => {
       const e1 = remoteProjectsStore.nextSnapshotEpoch('dev-A');
-      remoteProjectsStore.clear(); // 断连 → 全部自增(非 clear-to-0)
+      remoteProjectsStore.clear();
       const e2 = remoteProjectsStore.nextSnapshotEpoch('dev-A');
       expect(e2).not.toBe(e1);
       expect(e2).toBeGreaterThan(e1);
@@ -659,11 +618,8 @@ describe('remoteProjectsStore', () => {
     const merged = remoteProjectsStore.getMergedRemoteSessions();
     expect(merged.map((s) => s.id)).toEqual(['s1', 's2', 'archived-1']);
     expect(merged.every((s) => s.deviceLinkConnectionStatus === 'disconnected')).toBe(true);
-    // 旧 archived 行作缓存保留，但权威标记失效，重连后侧栏会重新校准断线期间变化。
     expect(remoteProjectsStore.getArchivedLoadedDeviceIds().size).toBe(0);
-    // origin 保留:打开会话仍知道要走哪个 device-link 隧道,连接状态由 banner / invoke 错误处理。
     expect(getSessionDeviceId('s1')).toBe('dev-B');
-    // 在线索引清掉:useRemoteSessionConnection 会显示 host-offline。
     expect(remoteProjectsStore.getDeviceIds()).toEqual([]);
     expect(remoteProjectsStore.getDeviceList()).toEqual([
       { deviceId: 'dev-B', deviceName: 'B', sessionCount: 3, connected: false },
@@ -680,8 +636,6 @@ describe('remoteProjectsStore', () => {
     expect(remoteProjectsStore.getArchivedLoadedDeviceIds().size).toBe(0);
   });
 
-  // PR #8182 / unit: scope invalidation must also fence reads/loading before
-  // their first shard exists, while an independent connection retains authority.
   it.each(['disconnect', 'clear'] as const)('scopes %s to matching in-flight devices without shards', (operation) => {
     const primaryEpoch = remoteProjectsStore.nextSnapshotEpoch('primary-pending');
     const otherEpoch = remoteProjectsStore.nextSnapshotEpoch('other-pending');
@@ -791,11 +745,9 @@ describe('remoteProjectsStore', () => {
     remoteProjectsStore.applyPatch('dev-B', 'b1', { title: 'B1!' });
 
     const after = remoteProjectsStore.getMergedRemoteSessions();
-    expect(after).not.toBe(before); // 扁平快照 recompute 换新数组
-    // dev-A 的会话对象引用未变(只有 dev-B 分片被 .map);否则 React 会无谓重渲所有设备项。
+    expect(after).not.toBe(before);
     expect(after.find((x) => x.id === 'a1')).toBe(a1Before);
     expect(after.find((x) => x.id === 'a2')).toBe(a2Before);
-    // 被 patch 的 dev-B 会话是新对象 + 新值。
     expect(after.find((x) => x.id === 'b1')!.title).toBe('B1!');
   });
 
@@ -811,7 +763,6 @@ describe('remoteProjectsStore', () => {
     ).toBe('New');
     expect(seen).toEqual([['dev-B', 'New']]);
 
-    // 同名:分片名未变 → 不 recompute(扁平快照引用不变),避免无谓重渲。
     const beforeSameName = remoteProjectsStore.getMergedRemoteSessions();
     remoteProjectsStore.renameDevice('dev-B', 'New');
     expect(remoteProjectsStore.getMergedRemoteSessions()).toBe(beforeSameName);
@@ -819,10 +770,6 @@ describe('remoteProjectsStore', () => {
   });
 });
 
-/**
- * 标题预览叠加层:控制端发送瞬间即时显示占位,不等被控端那一次隧道往返;
- * 分片数据仍是纯镜像(不被本地改写),被控端权威标题一到自动让位。
- */
 describe('remoteProjectsStore pending title preview', () => {
   beforeEach(() => {
     setRemoteReseedImpl(null);
@@ -836,7 +783,6 @@ describe('remoteProjectsStore pending title preview', () => {
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败');
 
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('帮我排查登录失败');
-    // 分片本身没有被改写 —— 纯镜像不变量。
     expect(remoteProjectsStore.getDeviceSessions('dev-B')[0]?.title).toBe('New Maker');
   });
 
@@ -844,18 +790,14 @@ describe('remoteProjectsStore pending title preview', () => {
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败');
 
-    // 被控端回流占位 → 权威值胜出。
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '帮我排查登录失败' });
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('帮我排查登录失败');
 
-    // 再回流智能标题 → 预览已回收,不会把它顶回去。
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '登录失败排查' });
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('登录失败排查');
   });
 
   it('previews over a synthesized placeholder the controller itself registered', () => {
-    // 纯附件首条消息:被控端把标题写成文件名。用户随后打下第一句话时,控制端同样
-    // 要即时顶上 —— 只认默认占位的话,即时性恰好在这条恢复路径上缺席(review P1)。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '设计稿-v3.png', false);
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '设计稿-v3.png' });
@@ -864,10 +806,8 @@ describe('remoteProjectsStore pending title preview', () => {
     remoteProjectsStore.setPendingTitlePreview('s1', '这个报错怎么修');
 
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('这个报错怎么修');
-    // 分片仍是纯镜像。
     expect(remoteProjectsStore.getDeviceSessions('dev-B')[0]?.title).toBe('设计稿-v3.png');
 
-    // 智能标题落地 → 归属作废,后续预览不再生效。
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '报错排查' });
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('报错排查');
     remoteProjectsStore.setPendingTitlePreview('s1', '又一条消息');
@@ -885,8 +825,6 @@ describe('remoteProjectsStore pending title preview', () => {
   });
 
   it('treats a user-named "[Fork] ..." session without parentSessionId as manual', () => {
-    // 与被控端 getOverwritableAutoTitle 同一条判据:没有 parentSessionId 就不是
-    // fork 占位,是用户自己起的名。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [
       mk('s1', { title: '[Fork] 我自己起的名' }),
     ]);
@@ -902,7 +840,6 @@ describe('remoteProjectsStore pending title preview', () => {
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '设计稿-v3.png' });
     remoteProjectsStore.applyPatch('dev-B', 's1', { status: 'archived' });
 
-    // unarchive 回来:归属已随会话回收,旧的合成标题不再被当成系统占位。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: '设计稿-v3.png' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '这个报错怎么修');
 
@@ -910,9 +847,6 @@ describe('remoteProjectsStore pending title preview', () => {
   });
 
   it('does not claim provenance for a prose title that the host settles on', () => {
-    // 首句是用户文字、标题模型无结果时,被控端就地定稿 —— 那是终态标题,不是占位。
-    // 靠"预览与权威值相等"推断归属会把它记成系统占位,之后每条消息的预览都能盖着
-    // 它不放,而权威侧再也不会发新 patch 纠正(review P1)。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败', true);
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '帮我排查登录失败' });
@@ -923,18 +857,13 @@ describe('remoteProjectsStore pending title preview', () => {
   });
 
   it('keeps the newer prose preview when an older synthesized patch lands late', () => {
-    // 用户在附件占位回流之前就打了字:旧占位 A 随后才到,它既不等于当前预览 B、
-    // 也不在归属表里,会被当成手动改名而把 B 整个丢掉,侧边栏回退到附件名
-    // 直到下一跳(review P1)。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '设计稿-v3.png', false);
     remoteProjectsStore.setPendingTitlePreview('s1', '这个报错怎么修', true);
 
-    // 迟到的 A 补丁。
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '设计稿-v3.png' });
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('这个报错怎么修');
 
-    // 随后 B 的权威补丁到达 → 叠加层整体作废,后续预览不再生效。
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '这个报错怎么修' });
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('这个报错怎么修');
     remoteProjectsStore.setPendingTitlePreview('s1', '又一条消息', true);
@@ -942,9 +871,6 @@ describe('remoteProjectsStore pending title preview', () => {
   });
 
   it('never treats a manual rename arriving mid-preview as a synthesized confirmation', () => {
-    // 用户在合成预览在途时手动改了名 —— 那是权威的、他自己起的名字。若把"下一个
-    // 非默认标题"一律当成合成占位登记,之后的预览就能长期顶掉它,而被控端正确地
-    // 拒绝给手动命名的会话改名、不会有 patch 来纠正(review P1)。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '设计稿-v3.png', false);
 
@@ -955,9 +881,6 @@ describe('remoteProjectsStore pending title preview', () => {
   });
 
   it('跨语种占位登记不上时只丢失即时预览,不影响权威改名', () => {
-    // 已知且刻意接受的降级:两端 UI 语言不同、且首条消息只能回落到 i18n 类别词
-    // (粘贴截图)时,两端算出的串不逐字相等,归属登记不上。表现为后续首句话没有
-    // 即时预览,仍会经隧道往返正常改名 —— 少一次即时性,好过顶掉用户的名字。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', 'Image', false);
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '图片' });
@@ -965,23 +888,18 @@ describe('remoteProjectsStore pending title preview', () => {
     remoteProjectsStore.setPendingTitlePreview('s1', '这个报错怎么修', true);
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('图片');
 
-    // 权威改名照常到达。
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '这个报错怎么修' });
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('这个报错怎么修');
   });
 
   it('drops overlays for sessions a full snapshot no longer contains', () => {
-    // 权威快照整片替换分片:patch 丢失期间被归档的会话就此离场,叠加层若不在这里
-    // 回收,removeDevice 也够不着它,unarchive/reseed 后旧预览会复活(review P1)。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [
       mk('s1', { title: 'New Maker' }),
       mk('s2', { title: 'New Maker' }),
     ]);
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败');
 
-    // s1 没在这次快照里回来 → 离场。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s2', { title: 'New Maker' })]);
-    // unarchive/reseed 把它拉回来,权威标题仍是默认占位。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [
       mk('s1', { title: 'New Maker' }),
       mk('s2', { title: 'New Maker' }),
@@ -999,7 +917,6 @@ describe('remoteProjectsStore pending title preview', () => {
     ]);
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败');
 
-    // 半窗口 anti-entropy:s1 不在本次窗口内,但 mergeDeviceSessions 会把它并回来。
     remoteProjectsStore.mergeDeviceSessions('dev-B', 'B', [mk('s2', { title: 'New Maker' })]);
 
     expect(remoteProjectsStore.getMergedRemoteSessions().find((s) => s.id === 's1')?.title).toBe(
@@ -1008,16 +925,12 @@ describe('remoteProjectsStore pending title preview', () => {
   });
 
   it('clears stale synthesized provenance once a prose preview is confirmed', () => {
-    // 合成占位 A 落地后又来了用户文字 B;B 被权威确认时 A 的归属必须一并作废,
-    // 否则用户日后手动把标题改回 A,会被误判成系统占位而被预览长期顶替 —— 权威侧
-    // 正确地拒绝给手动命名的会话改名,不会有 patch 来纠正(review P1)。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '设计稿-v3.png', false);
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '设计稿-v3.png' });
     remoteProjectsStore.setPendingTitlePreview('s1', '这个报错怎么修', true);
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '这个报错怎么修' });
 
-    // 用户手动改回那个合成串。
     remoteProjectsStore.applyPatch('dev-B', 's1', { title: '设计稿-v3.png' });
     remoteProjectsStore.setPendingTitlePreview('s1', '又一条消息', true);
 
@@ -1043,7 +956,6 @@ describe('remoteProjectsStore pending title preview', () => {
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败');
 
-    // anti-entropy 重拉:权威标题仍是默认占位 → 预览继续顶着,不闪回 New Maker。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
 
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('帮我排查登录失败');
@@ -1054,7 +966,6 @@ describe('remoteProjectsStore pending title preview', () => {
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败');
 
     remoteProjectsStore.removeDevice('dev-B');
-    // 重新接入后权威标题仍是默认占位 —— 边界前的旧预览不得复活。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
 
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('New Maker');
@@ -1074,9 +985,7 @@ describe('remoteProjectsStore pending title preview', () => {
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败');
 
-    // 归档移出分片 —— removeDevice 之后也遍历不到它,预览必须在这里回收。
     remoteProjectsStore.applyPatch('dev-B', 's1', { status: 'archived' });
-    // unarchive / reseed 把同一个仍是默认标题的会话拉回来,旧预览不得复活。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { title: 'New Maker' })]);
 
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('New Maker');
@@ -1088,7 +997,6 @@ describe('remoteProjectsStore pending title preview', () => {
 
     remoteProjectsStore.setPendingTitlePreview('s1', '帮我排查登录失败');
 
-    // 预览本来就不会生效 —— 不写、不 recompute,快照引用保持不变。
     expect(remoteProjectsStore.getMergedRemoteSessions()).toBe(before);
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.title).toBe('登录失败排查');
   });
@@ -1112,12 +1020,10 @@ describe('快照完整度(completeStatuses)', () => {
 
     const listener = vi.fn();
     const unsubscribe = remoteProjectsStore.subscribe(listener);
-    // refresh 层的顺序:先 merge 半窗口，再落本轮权威列表。
     remoteProjectsStore.mergeDeviceSessions('dev-C', 'C', [mk('c1')]);
     remoteProjectsStore.setDeviceSessions('dev-C', 'C', [mk('c1'), mk('c2')], 'active', true);
     unsubscribe();
 
-    // 内容与完整度都没变:订阅者不该被叫醒，也就没有多余的本机缓存回写。
     expect(listener).not.toHaveBeenCalled();
     expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-C', 'active')).toBe(true);
   });
@@ -1128,7 +1034,6 @@ describe('快照完整度(completeStatuses)', () => {
 
     remoteProjectsStore.setDeviceSessions('dev-D', 'D', [mk('d1'), mk('d2')], 'active', false);
     expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-D', 'active')).toBe(false);
-    // 不完整快照上的 merge 不会把缺席当成删除，也不会自行升级为完整。
     remoteProjectsStore.mergeDeviceSessions('dev-D', 'D', [mk('d1')]);
     expect(remoteProjectsStore.hasCompleteSessionSnapshot('dev-D', 'active')).toBe(false);
 
@@ -1153,10 +1058,6 @@ describe('remote session title index', () => {
   });
 });
 
-/**
- * 首条发送叠加层:远程建会话后、被控端收下首条前,列表回流里的 userSendAt 仍为空。
- * 叠加层让会话一直留在项目里,不先掉进项目外的草稿区再跳回来。
- */
 describe('remoteProjectsStore pending first send', () => {
   const SENT_AT = '2026-10-05T03:41:49.000Z';
   const unsent = (id: string): Session => ({ ...mk(id, { title: 'New Maker' }), userSendAt: null });
@@ -1172,10 +1073,8 @@ describe('remoteProjectsStore pending first send', () => {
     remoteProjectsStore.mergeDeviceSessions('dev-B', 'B', [unsent('s1')]);
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.userSendAt).toBe(SENT_AT);
 
-    // 权威快照再来一次(host 仍未收下首条)—— 叠加层继续顶着。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [unsent('s1')]);
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.userSendAt).toBe(SENT_AT);
-    // 分片本身没有被改写 —— 纯镜像不变量。
     expect(remoteProjectsStore.getDeviceSessions('dev-B')[0]?.userSendAt).toBeNull();
   });
 
@@ -1187,8 +1086,6 @@ describe('remoteProjectsStore pending first send', () => {
     remoteProjectsStore.applyPatch('dev-B', 's1', { userSendAt: hostSentAt });
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.userSendAt).toBe(hostSentAt);
 
-    // 首条受理前就发出的列表读取晚于 patch 落地:叠加层已回收,但 userSendAt 只会前进,
-    // 陈旧快照不能把它退回空(否则任务掉出项目、等下一次回流才回来)。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [unsent('s1')]);
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.userSendAt).toBe(hostSentAt);
   });
@@ -1211,10 +1108,6 @@ describe('remoteProjectsStore pending first send', () => {
   });
 });
 
-/**
- * 远程归档 / 恢复的状态迁移叠加层:写库往返期间行先换桶,分片保持权威;
- * 写库成功落被控端返回的行,叠加层留到写库之后的新列表确认为止。
- */
 describe('remoteProjectsStore pending status (remote archive / unarchive)', () => {
   const PINNED_AT = '2026-01-02T00:00:00.000Z';
   const projected = (id: string) =>
@@ -1237,7 +1130,6 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     expect(remoteProjectsStore.getMergedRemoteSessions()).not.toBe(before);
     expect(projected('a')).toMatchObject({ status: 'archived', pinnedAt: null });
     expect(projected('b')?.status).toBe('active');
-    // 分片仍是权威镜像;origin 判定不受影响。
     expect(stored('a')).toMatchObject({ status: 'active', pinnedAt: PINNED_AT });
     expect(getSessionDeviceId('a')).toBe('dev-A');
   });
@@ -1262,7 +1154,6 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('a')]);
     remoteProjectsStore.beginPendingStatus('dev-A', 'a', 'archived');
 
-    // 写库前就在途的列表 / 乱序 push 仍报 active —— 叠加层顶着,不回弹。
     remoteProjectsStore.nextSnapshotEpoch('dev-A');
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('a', { title: 'renamed' })]);
     remoteProjectsStore.applyPatch('dev-A', 'a', { status: 'active' });
@@ -1275,7 +1166,6 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     const reseed = vi.fn();
     setRemoteReseedImpl(reseed);
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('a', { pinnedAt: PINNED_AT })]);
-    // 10s 周期对账在写库前已发出(拿到了 epoch),响应会在写库成功之后才落地。
     const staleEpoch = remoteProjectsStore.nextSnapshotEpoch('dev-A');
     const token = remoteProjectsStore.beginPendingStatus('dev-A', 'a', 'archived');
 
@@ -1287,30 +1177,24 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
         updatedAt: '2026-02-01T00:00:00.000Z',
       }),
     ).toBe(true);
-    // 不等 sessions:patched 回流,权威行已就地落下。
     expect(stored('a')).toMatchObject({
       status: 'archived',
       pinnedAt: null,
       updatedAt: '2026-02-01T00:00:00.000Z',
     });
-    // 完成不让在途列表 superseded(不打断 bootstrap / 按需读取的收尾)。
     expect(remoteProjectsStore.isLatestSnapshotEpoch('dev-A', staleEpoch)).toBe(true);
 
-    // 陈旧列表落地,把权威行改回 active —— 叠加层继续顶着,行不复活。
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('a')]);
     expect(stored('a')?.status).toBe('active');
     expect(projected('a')?.status).toBe('archived');
 
-    // 同状态的 push 回流不撤叠加层(它可能早于那份陈旧列表到达)。
     remoteProjectsStore.applyPatch('dev-A', 'a', { status: 'archived' });
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('a')]);
     expect(projected('a')?.status).toBe('archived');
 
-    // 写库之后才发出的列表不含该行 → 权威确认,叠加层让位。
     remoteProjectsStore.nextSnapshotEpoch('dev-A');
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', []);
     expect(projected('a')).toBeUndefined();
-    // 叠加层已回收:之后的权威 active 快照照实显示(例如别处又恢复了它)。
     remoteProjectsStore.nextSnapshotEpoch('dev-A');
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('a')]);
     expect(projected('a')?.status).toBe('active');
@@ -1321,8 +1205,6 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     const token = remoteProjectsStore.beginPendingStatus('dev-A', 'a', 'archived');
     remoteProjectsStore.completePendingStatus(token, { status: 'archived', pinnedAt: null });
 
-    // 写库后的 active 新列表不含 a:分片内容与此前逐字节相同(a 已是 archived),走 no-op
-    // 分支 —— 叠加层仍要在这里确认回收。
     const listener = vi.fn();
     const unsubscribe = remoteProjectsStore.subscribe(listener);
     remoteProjectsStore.nextSnapshotEpoch('dev-A');
@@ -1331,7 +1213,6 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     expect(listener).toHaveBeenCalled();
     expect(projected('a')?.status).toBe('archived');
 
-    // 已回收:之后的权威 active 行(例如别处又恢复了它)照实显示。
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('a')]);
     expect(projected('a')?.status).toBe('active');
   });
@@ -1362,16 +1243,13 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
       updatedAt: '2026-02-01T00:00:00.000Z',
     });
 
-    // 写库前产生的 active 推送晚于回包到达:不带 updatedAt,分不清新旧 —— 不撤叠加层。
     remoteProjectsStore.applyPatch('dev-A', 'a', { status: 'active' });
     expect(projected('a')?.status).toBe('archived');
 
-    // 写库后才发出的列表被被控端并进写库前的查询,仍带旧 active 行 —— 第一份容忍一次。
     remoteProjectsStore.nextSnapshotEpoch('dev-A');
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('a')]);
     expect(projected('a')?.status).toBe('archived');
 
-    // 真正写库后的列表不含它 → 确认让位。
     remoteProjectsStore.nextSnapshotEpoch('dev-A');
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', []);
     remoteProjectsStore.nextSnapshotEpoch('dev-A');
@@ -1390,8 +1268,6 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     const token = remoteProjectsStore.beginPendingStatus('dev-A', 'a', 'active');
     remoteProjectsStore.completePendingStatus(token, { id: 'a', status: 'active' });
 
-    // 另一控制端随后又把它归档了。状态写不推进 updatedAt,推送和第一份对不上的写库后列表
-    // 都分不清它与旧结果 —— 叠加层顶住;第二份写库后列表无论内容一律让位,不会永远顶住。
     remoteProjectsStore.applyPatch('dev-A', 'a', { status: 'archived' });
     expect(projected('a')?.status).toBe('active');
     const archivedList = () => {

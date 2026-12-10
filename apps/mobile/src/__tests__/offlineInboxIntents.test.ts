@@ -37,18 +37,6 @@ import {
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：Mobile 离线收件箱意图的按账号 AsyncStorage 持久化、写盘/撤销失败回滚、
- *   冷启动水合通知触发重放、remoteSessionStore.getHomeSessions() 乐观投影与 fail-closed 安全重放。
- * - Bug／规则依据：docs/product-rules/task-inbox.md「离线电脑任务的待同步处理」与
- *   docs/dev-rules/credentials-and-local-storage.md（按账号隔离、登出清空）。
- * - 现有覆盖缺口：既有 mobileHomeListCache / useSessionListActions 测试不覆盖离线收件箱队列、
- *   持久化失败回滚与重连 fail-closed 重放。
- * - 最小失败输入：写盘失败吞错导致 UI 假成功；离线完成在目标电脑自动化索引未就绪、IM 接管、
- *   共享任务活跃或 worktree 预检不可用时仍被静默归档；冷启动水合晚于首屏同步错过重放。
- * - tier：unit（node 环境 + 内存 AsyncStorage fake）。
- */
 function makeSession(overrides: Partial<RemoteSession> = {}): RemoteSession {
   return {
     id: 'sess-1',
@@ -88,7 +76,6 @@ describe('mobile offlineInboxIntents', () => {
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('archived');
     expect(remoteSessionStore.getSessions()[0]?.status).toBe('active');
 
-    // Simulate cold restart where hydration finishes after home list mounted
     __testing.reset();
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('active');
     const onChange = vi.fn();
@@ -99,12 +86,10 @@ describe('mobile offlineInboxIntents', () => {
     expect(getMobileOfflineInboxIntent('dev-1', 'sess-1')?.kind).toBe('complete');
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('archived');
 
-    // Different account must not read user-a's intents
     await hydrateMobileOfflineInboxIntents('user-b');
     expect(getMobileOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('active');
 
-    // Logout wipes persisted intents across accounts
     await clearAllMobileOfflineInboxIntents();
     expect([...storage.keys()]).toEqual([]);
   });
@@ -127,9 +112,6 @@ describe('mobile offlineInboxIntents', () => {
     expect(remoteSessionStore.getHomeSessions()[0]?.status).toBe('archived');
   });
 
-  // 2026-12-05 user decision: reading never settles a task. sess-5 is on a host without the handled
-  // time (read only, legacy); sess-6's host keeps it (inboxHandledAt: null), so its offline Done must
-  // also record the handled time or the task returns to Pending after reconnecting.
   it.each([
     { error: null, queued: false },
     { error: 'TIMEOUT', queued: true },

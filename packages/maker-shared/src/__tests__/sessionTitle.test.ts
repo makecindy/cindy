@@ -17,8 +17,6 @@ describe('normalizeAutoTitle', () => {
   });
 
   it('幂等:对已归一化的串再跑一次结果不变', () => {
-    // renderer 的乐观预览与 main 的权威占位都跑这个函数,两次结果必须逐字一致 ——
-    // 否则回流时侧边栏标题会跳变一次。
     const once = normalizeAutoTitle('  帮我\n排查  登录失败 ');
     expect(normalizeAutoTitle(once)).toBe(once);
   });
@@ -30,8 +28,6 @@ describe('normalizeAutoTitle', () => {
   });
 
   it('先 trim 的串与原串算出同一个结果', () => {
-    // 权威路径会先经 projectLiteralUserText / stripMentionTokens(两者都只 trim),
-    // 乐观预览直接拿原文;两条输入必须收敛到同一个标题。
     const raw = '   帮我排查登录失败   ';
     expect(normalizeAutoTitle(raw.trim())).toBe(normalizeAutoTitle(raw));
   });
@@ -47,15 +43,12 @@ describe('isDefaultDraftSessionTitle', () => {
   });
 
   it('不做大小写 / 空白归一 —— 用户改成近似串是合法自定义标题', () => {
-    // 归一化比较会把用户手动改的名误判成系统占位,进而被自动起名覆盖掉。
     expect(isDefaultDraftSessionTitle('new maker')).toBe(false);
     expect(isDefaultDraftSessionTitle('NEW MAKER')).toBe(false);
     expect(isDefaultDraftSessionTitle(' New Maker ')).toBe(false);
   });
 
   it('哨兵值保持 locale-independent 字面量', () => {
-    // 它是 SQLite 列默认值,又要跨设备 / 跨语言逐字比对,还是条件写的期望值。
-    // 本地化会让哨兵匹配失效、自动起名永久跳过。
     expect(DEFAULT_DRAFT_SESSION_TITLE).toBe('New Maker');
   });
 });
@@ -68,12 +61,10 @@ describe('projectDraftSessionTitle', () => {
 
   it('非哨兵标题原样返回,不被 label 顶掉', () => {
     expect(projectDraftSessionTitle('修 Orca 心跳', '未命名任务')).toBe('修 Orca 心跳');
-    // 用户手动改成近似串仍是合法自定义标题(判据不做归一,见上)。
     expect(projectDraftSessionTitle('new maker', '未命名任务')).toBe('new maker');
   });
 
   it('没给 label 时退回原串,由调用方自己接兜底链', () => {
-    // 共享层刻意不兜任何具体文案:写死中文会让 en / ja / ko 端悄悄显示中文。
     expect(projectDraftSessionTitle(DEFAULT_DRAFT_SESSION_TITLE, undefined)).toBe(DEFAULT_DRAFT_SESSION_TITLE);
     expect(projectDraftSessionTitle(DEFAULT_DRAFT_SESSION_TITLE, '')).toBe(DEFAULT_DRAFT_SESSION_TITLE);
   });
@@ -85,7 +76,6 @@ describe('projectDraftSessionTitle', () => {
   });
 
   it('幂等:对投影结果再投影一次不变', () => {
-    // 渲染与搜索 haystack 各自调一次,两次都必须收敛到同一个串。
     const once = projectDraftSessionTitle(DEFAULT_DRAFT_SESSION_TITLE, '未命名任务');
     expect(projectDraftSessionTitle(once, '未命名任务')).toBe(once);
   });

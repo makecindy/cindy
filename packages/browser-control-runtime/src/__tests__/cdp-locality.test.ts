@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isManagedLocalCdpConnection } from '../shim/cdp-locality.js';
 
-// Production CDP connection eligibility: the historical 2 GiB upload needs
-// shared local paths, but a remote/attached/tunnel endpoint must not get them.
-// Pure unit tier; existing upload tests do not cover connection locality.
 describe('managed CDP shared filesystem eligibility', () => {
   const endpoint = 'http://127.0.0.1:18800';
   const ws = 'ws://127.0.0.1:18800/devtools/browser/test';

@@ -14,8 +14,11 @@ import { setSharpForTest } from '../../utils/lazySharp.js';
 import type { PluginMarketItem } from '../../../shared/pluginMarket.js';
 import { createPluginIdentityRemoteProvider } from '../cardRemoteResource.js';
 import {
+  REMOTE_PLUGIN_LIST_ICON_MAX_BYTES,
+  REMOTE_PLUGIN_LIST_ICON_MAX_DATA_URL_CHARS,
   buildCompactIconDataUrl,
   compactIconDataUrlForRemote,
+  compactIconDataUrlForRemoteList,
   resetCompactedIconCacheForTest,
 } from '../ghostIconCompaction.js';
 import { GhostManager, hashLegacyGhostApprovalProjection, readLegacyGhostApprovalProjection } from '../GhostManager.js';
@@ -24,8 +27,6 @@ import { createPluginResourceProjection } from '../pluginResourceProjection.js';
 import { RemotePluginManagement } from '../remotePluginManagement.js';
 
 async function makeOversizedPng(width = 300, height = 300): Promise<Buffer> {
-  // Deterministic high-entropy RGBA pixels with alpha channel so uncompressed/level-0 PNG
-  // lands around ~360 KiB (> 217 KiB / > 290,000 data URL chars, <= 512 KiB legacy limit).
   const channels = 4;
   const raw = Buffer.alloc(width * height * channels);
   let state = 0x12345678;
@@ -87,7 +88,6 @@ describe('ghostIconCompaction', () => {
     const meta = await sharp(encodedBytes).metadata();
     expect(meta.hasAlpha).toBe(true);
 
-    // Second call hits content-hash LRU cache without touching sharp again.
     let calledAgain = false;
     setSharpForTest((() => {
       calledAgain = true;
@@ -257,6 +257,94 @@ describe('ghostIconCompaction', () => {
       expectedApprovalProjectionSha256ById: { 'legacy-big-icon': oldDigest },
     })).resolves.toEqual({ migrated: ['legacy-big-icon'], failed: [] });
     expect(manager.list()[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
+  });
+
+  it('远程插件列表将 >16 KiB 常见大图标压为 WebP 缩略图大幅削减回包，小图标零开销透传且不干扰 portable 缓存', async () => {
+    let sharpCalled = false;
+    setSharpForTest((() => {
+      sharpCalled = true;
+      throw new Error('should not load sharp');
+    }) as unknown as typeof sharp);
+    const small = 'data:image/png;base64,iVBORw0KGgo=';
+    expect(await compactIconDataUrlForRemoteList(small)).toBe(small);
+    expect(sharpCalled).toBe(false);
+    setSharpForTest(null);
+
+    const makeMediumPng = async (seedBase: number): Promise<string> => {
+      const width = 200;
+      const height = 200;
+      const raw = Buffer.alloc(width * height * 4);
+      let state = seedBase >>> 0;
+      for (let i = 0; i < raw.length; i += 4) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        raw[i] = state & 0xff;
+        raw[i + 1] = (state >>> 8) & 0xff;
+        raw[i + 2] = (state >>> 16) & 0xff;
+        raw[i + 3] = i % 16 === 0 ? 128 : 255;
+      }
+      const png = await sharp(raw, { raw: { width, height, channels: 4 } })
+        .png({ compressionLevel: 0 })
+        .toBuffer();
+      const url = `data:image/png;base64,${png.toString('base64')}`;
+      expect(url.length).toBeGreaterThan(80_000);
+      expect(url.length).toBeLessThan(GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS);
+      return url;
+    };
+
+    const icons = await Promise.all([1, 2, 3, 4].map((n) => makeMediumPng(0x1000 * n)));
+    const rawTotalChars = icons.reduce((sum, url) => sum + url.length, 0);
+    const ghosts: InstalledGhost[] = icons.map((iconDataUrl, idx) => ({
+      ...installedGhost(workDir, iconDataUrl),
+      manifest: { ...installedGhost(workDir, iconDataUrl).manifest, id: `plug-${idx}`, name: `Plug ${idx}` },
+      instanceKey: `plug-${idx}`,
+    }));
+
+    const projection = createPluginResourceProjection({
+      list: () => ghosts,
+      find: (id) => ghosts.find((g) => g.instanceKey === id),
+      revision: () => 'rev-1',
+      unread: () => null,
+      translate: (key) => key,
+      pages: false,
+      showLocation: false,
+    });
+
+    const listed = await projection.list(
+      { controllerDeviceId: 'phone' },
+      { collectionId: 'plugins', client: { protocolVersion: 1, primitives: [] } },
+    );
+    expect(listed.items).toHaveLength(4);
+    for (const item of listed.items) {
+      const value = item.display.avatar?.value ?? '';
+      expect(value).toMatch(/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/);
+      expect(value.length).toBeLessThanOrEqual(REMOTE_PLUGIN_LIST_ICON_MAX_DATA_URL_CHARS);
+      const bytes = Buffer.from(value.split(',')[1]!, 'base64');
+      expect(bytes.byteLength).toBeLessThanOrEqual(REMOTE_PLUGIN_LIST_ICON_MAX_BYTES);
+      const meta = await sharp(bytes).metadata();
+      expect(meta.hasAlpha).toBe(true);
+    }
+    const listJsonBytes = Buffer.byteLength(JSON.stringify(listed));
+    expect(listJsonBytes).toBeLessThan(rawTotalChars * 0.2);
+
+    let calledAgain = false;
+    setSharpForTest((() => {
+      calledAgain = true;
+      throw new Error('cache miss');
+    }) as unknown as typeof sharp);
+    const listedAgain = await projection.list(
+      { controllerDeviceId: 'phone' },
+      { collectionId: 'plugins', client: { protocolVersion: 1, primitives: [] } },
+    );
+    expect(listedAgain.revision).toBe(listed.revision);
+    expect(calledAgain).toBe(false);
+
+    const uncachedIcon = await (async () => {
+      setSharpForTest(null);
+      const url = await makeMediumPng(0x9999);
+      setSharpForTest((() => { throw new Error('sharp unavailable'); }) as unknown as typeof sharp);
+      return url;
+    })();
+    expect(await compactIconDataUrlForRemoteList(uncachedIcon)).toBe(uncachedIcon);
   });
 });
 

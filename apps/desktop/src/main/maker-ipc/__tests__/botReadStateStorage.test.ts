@@ -1,8 +1,3 @@
-// Test value: R1/R2/R5/R6 of the approved secondary-window restart plan.
-// Public Main storage entry, real isolated atomic files: prior chatPersistence tests cover only
-// outbox/display snapshots, not min(seed)/max(ack), pagination, or failed read-position commits.
-// Minimal failures: reverse two windows' acknowledgements; late earlier seed; one ENOSPC commit.
-// Tier: unit (temporary local files, no database/network/process). Runtime recorded in task evidence.
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -177,7 +172,6 @@ it('keeps a successful commit successful when event delivery fails', async () =>
 it('paginates all remote identities beyond 200 within the byte budget and invalidates stale cursors', async () => {
   const scope = requestOwner();
   const writer = create();
-  // Multi-byte IDs make the transmission budget observable, not just a row-count assertion.
   const positions = Array.from({ length: 512 }, (_, i) => ({
     identity: { kind: 'remote-bot' as const, deviceId: `${'设'.repeat(185)}-${i % 3}`, botId: `${'伴'.repeat(185)}-${i}` }, ackAt: i,
   }));

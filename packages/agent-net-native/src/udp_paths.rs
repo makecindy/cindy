@@ -1,75 +1,57 @@
-//! Side paths on the engine's UDP port, the same ones the Desktop driver runs next to the core
-//! (packages/agent-net/src/stun.ts and relayUdp.ts):
-//! - STUN: this port's address outside the NAT, announced to peers as a candidate for hole punching.
-//! - Relay UDP: datagrams relayed through the Agent-Net relay go over UDP instead of its WebSocket
-//!   (wire format: packages/agent-net-relay/src/udpRelay.ts; docs/dev-rules/protocol-compatibility/agent-net-udp-relay.md).
-//! The state machine follows relayUdp.ts step for step, with the same times. Both run inside `poll`;
-//! host names resolve on a short-lived thread so a slow DNS answer never blocks a poll.
 use std::{cell::Cell, collections::BTreeMap, io, net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs, UdpSocket}, sync::{Arc, Mutex}, thread};
 use serde_json::{Value, json};
 use ring::{digest, hmac};
 
-/// Consecutive non-transient UDP send errors that trigger a socket rebind (mirrors transport.ts `UDP_SEND_ERROR_REBIND_THRESHOLD`).
 const UDP_SEND_ERROR_REBIND_THRESHOLD: u32 = 3;
-/// RFC 7050 well-known IPv4 addresses returned under a carrier NAT64 `/96` prefix when resolving `ipv4only.arpa`.
 const RFC7050_IPV4_A: [u8; 4] = [192, 0, 0, 170];
 const RFC7050_IPV4_B: [u8; 4] = [192, 0, 0, 171];
 
-/// Whether a UDP `send_to` error means the underlying socket descriptor was permanently invalidated
-/// (e.g. macOS `NETransparentProxyProvider` tore down an intercepted UDP flow, leaving EPIPE/EBADF/ENOTSOCK).
 fn is_fatal_udp_send_error(err: &io::Error) -> bool {
     if err.kind() == io::ErrorKind::BrokenPipe { return true; }
     match err.raw_os_error() {
         #[cfg(target_vendor = "apple")]
-        Some(9 | 32 | 38) => true, // EBADF, EPIPE, ENOTSOCK
+        Some(9 | 32 | 38) => true,
         #[cfg(all(unix, not(target_vendor = "apple")))]
-        Some(9 | 32 | 88) => true, // EBADF, EPIPE, ENOTSOCK
+        Some(9 | 32 | 88) => true,
         #[cfg(windows)]
-        Some(10009 | 10038) => true, // WSAEBADF, WSAENOTSOCK
+        Some(10009 | 10038) => true,
         _ => false,
     }
 }
 
-/// Whether a UDP `send_to` error indicates no route for that IP family (e.g. IPv4 send on an IPv6-only NAT64
-/// cellular network, or IPv6 send on an IPv4-only LAN).
 fn is_route_unavailable_error(err: &io::Error) -> bool {
     if matches!(err.kind(), io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable | io::ErrorKind::AddrNotAvailable) {
         return true;
     }
     match err.raw_os_error() {
         #[cfg(target_vendor = "apple")]
-        Some(47 | 49 | 50 | 51 | 64 | 65) => true, // EAFNOSUPPORT, EADDRNOTAVAIL, ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH
+        Some(47 | 49 | 50 | 51 | 64 | 65) => true,
         #[cfg(all(unix, not(target_vendor = "apple")))]
-        Some(97 | 99 | 100 | 101 | 112 | 113) => true, // EAFNOSUPPORT, EADDRNOTAVAIL, ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH
+        Some(97 | 99 | 100 | 101 | 112 | 113) => true,
         #[cfg(windows)]
         Some(10047 | 10049 | 10050 | 10051 | 10064 | 10065) => true,
         _ => false,
     }
 }
 
-/// Globally routable IPv4 (excludes RFC 1918, CGNAT, loopback, link-local, unspecified, multicast).
-/// NAT64 gateways only translate public IPv4 destinations.
 pub(crate) fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()
         || ip.is_multicast() || ip.is_documentation() || (a == 100 && (64..128).contains(&b)))
 }
 
-/// Extracts a valid RFC 7050 NAT64 `/96` prefix from DNS answers for `ipv4only.arpa`.
 pub(crate) fn extract_nat64_prefix(addrs: impl IntoIterator<Item = IpAddr>) -> Option<[u8; 12]> {
     for addr in addrs {
         let IpAddr::V6(v6) = addr else { continue; };
         let octets = v6.octets();
         if octets[12..16] != RFC7050_IPV4_A && octets[12..16] != RFC7050_IPV4_B { continue; }
         let prefix: [u8; 12] = octets[..12].try_into().ok()?;
-        // Reject unspecified (`::`), loopback (`::1`), and IPv4-mapped (`::ffff:0:0/96`) prefixes.
         if prefix == [0; 12] || prefix == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] { continue; }
         return Some(prefix);
     }
     None
 }
 
-/// Synthesizes a NAT64 IPv6 destination (`prefix/96 || ipv4`) for an IPv4 address.
 pub(crate) fn synthesize_nat64(prefix: [u8; 12], v4: SocketAddrV4) -> SocketAddrV6 {
     let mut octets = [0u8; 16];
     octets[..12].copy_from_slice(&prefix);
@@ -77,7 +59,6 @@ pub(crate) fn synthesize_nat64(prefix: [u8; 12], v4: SocketAddrV4) -> SocketAddr
     SocketAddrV6::new(Ipv6Addr::from(octets), v4.port(), 0, 0)
 }
 
-/// Unmaps a NAT64 IPv6 source address back into its underlying IPv4 `SocketAddrV4` when its `/96` prefix matches.
 pub(crate) fn unmap_nat64(prefix: [u8; 12], v6: SocketAddrV6) -> Option<SocketAddrV4> {
     let octets = v6.ip().octets();
     if octets[..12] != prefix { return None; }
@@ -85,14 +66,12 @@ pub(crate) fn unmap_nat64(prefix: [u8; 12], v6: SocketAddrV6) -> Option<SocketAd
     Some(SocketAddrV4::new(ip, v6.port()))
 }
 
-/// Best-effort non-blocking companion IPv6 socket (`[::]:0`); returns `None` when IPv6 is disabled on the host.
 pub(crate) fn bind_optional_v6() -> Option<UdpSocket> {
     let socket = UdpSocket::bind("[::]:0").ok()?;
     socket.set_nonblocking(true).ok()?;
     Some(socket)
 }
 
-/// Non-blocking RFC 7050 `ipv4only.arpa` resolver, triggered lazily only if IPv4 sends fail with route-unavailable.
 struct Nat64Lookup {
     started: Cell<bool>,
     done: Cell<bool>,
@@ -132,8 +111,6 @@ impl Nat64Lookup {
     }
 }
 
-/// The engine's UDP sockets (IPv4 + optional companion IPv6 for native IPv6 and RFC 7050 NAT64 cellular fallback),
-/// counting bytes sent and received as the Desktop driver does (`udpTraffic`), for the computer's UDP traffic meter.
 pub(crate) struct Udp {
     socket: UdpSocket,
     socket_v6: Option<UdpSocket>,
@@ -181,7 +158,6 @@ impl Udp {
                         Ok(sent)
                     },
                     Err(err) => {
-                        // Do not rebind the primary IPv4 socket merely because a host has no IPv6 route to a peer's v6 candidate.
                         if is_fatal_udp_send_error(&err) {
                             self.fatal_send_error.set(true);
                         }
@@ -276,7 +252,6 @@ impl Udp {
             }
         }
     }
-    /// Returns true once when a fatal fd error (EPIPE/EBADF/ENOTSOCK) or repeated send errors warrant rebinding the socket.
     pub(crate) fn take_send_error_trigger(&self) -> bool {
         let fatal = self.fatal_send_error.replace(false);
         let streak = self.consecutive_send_errors.get();
@@ -287,11 +262,9 @@ impl Udp {
             false
         }
     }
-    /// Bytes sent and received on the socket so far.
     pub(crate) fn traffic(&self) -> [u64; 2] { [self.sent.get(), self.received.get()] }
 }
 
-/// `host:port` (IPv6 literals in brackets).
 pub(crate) fn split_host_port(server: &str) -> Option<(String, u16)> {
     if server.len() > 260 { return None; }
     let index = server.rfind(':')?;
@@ -301,44 +274,42 @@ pub(crate) fn split_host_port(server: &str) -> Option<(String, u16)> {
     Some((host.to_owned(), port))
 }
 
-/// One name lookup. `take` is `None` while it runs, then once `Some(answer)`.
-/// Prefers IPv4 when available, falling back to IPv6 (including DNS64-synthesized NAT64 answers on IPv6-only cellular).
-struct Lookup(Arc<Mutex<Option<Option<SocketAddr>>>>);
+struct Lookup(Arc<Mutex<Option<Vec<SocketAddr>>>>);
 impl Lookup {
     fn start(host: &str, port: u16, allow_ipv6: bool) -> Self {
         let slot = Arc::new(Mutex::new(None));
         if let Ok(ip) = host.parse::<IpAddr>() {
             let addr = SocketAddr::new(ip, port);
             let accepted = addr.is_ipv4() || allow_ipv6;
-            *slot.lock().expect("fresh lock") = Some(accepted.then_some(addr));
+            *slot.lock().expect("fresh lock") = Some(if accepted { vec![addr] } else { Vec::new() });
             return Self(slot);
         }
         let (writer, host) = (slot.clone(), host.to_owned());
         let spawned = thread::Builder::new().name("agent-net-dns".into()).spawn(move || {
-            let found = (host.as_str(), port).to_socket_addrs().ok().and_then(|all| {
-                let mut first_v6 = None;
+            let found = (host.as_str(), port).to_socket_addrs().ok().map(|all| {
+                let (mut v4, mut v6) = (Vec::new(), Vec::new());
                 for addr in all {
-                    if addr.is_ipv4() { return Some(addr); }
-                    if allow_ipv6 && first_v6.is_none() { first_v6 = Some(addr); }
+                    if addr.is_ipv4() {
+                        if !v4.contains(&addr) { v4.push(addr); }
+                    } else if allow_ipv6 && !v6.contains(&addr) {
+                        v6.push(addr);
+                    }
                 }
-                first_v6
-            });
+                if !v4.is_empty() { v4 } else { v6 }
+            }).unwrap_or_default();
             if let Ok(mut slot) = writer.lock() { *slot = Some(found); }
         });
-        if spawned.is_err() { *slot.lock().expect("fresh lock") = Some(None); }
+        if spawned.is_err() { *slot.lock().expect("fresh lock") = Some(Vec::new()); }
         Self(slot)
     }
-    fn take(&self) -> Option<Option<SocketAddr>> { self.0.lock().map(|mut slot| slot.take()).unwrap_or(Some(None)) }
+    fn take(&self) -> Option<Vec<SocketAddr>> { self.0.lock().map(|mut slot| slot.take()).unwrap_or_else(|_| Some(Vec::new())) }
 }
-
-// ─── STUN (RFC 5389 Binding, as stun.ts) ───────────────────────────────────
 
 const MAGIC_COOKIE: u32 = 0x2112_a442;
 const BINDING_REQUEST: u16 = 0x0001;
 const BINDING_SUCCESS: u16 = 0x0101;
 const MAPPED_ADDRESS: u16 = 0x0001;
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
-/// Three tries, half a second each (stun.ts: 1.5 s split in three).
 const STUN_ATTEMPTS: u8 = 3;
 const STUN_ATTEMPT_US: u64 = 500_000;
 pub(crate) const MAX_STUN_SERVERS: usize = 4;
@@ -369,7 +340,6 @@ impl Stun {
             lookup: None, address: None, transaction: None, attempts: 0, retry_at: 0, mapped: None, finished: false }).collect() }
     }
 
-    /// The network changed: ask again (and look the names up again).
     pub(crate) fn restart(&mut self) {
         for server in &mut self.servers {
             *server = StunServer { host: std::mem::take(&mut server.host), port: server.port, lookup: None, address: None,
@@ -403,7 +373,7 @@ impl Stun {
                 match server.lookup.as_ref().map(Lookup::take) {
                     None => { server.lookup = Some(Lookup::start(&server.host, server.port, has_v6)); continue; },
                     Some(None) => continue,
-                    Some(Some(found)) => { server.lookup = None; server.address = found; if found.is_none() { server.finished = true; continue; } },
+                    Some(Some(found)) => { server.lookup = None; server.address = found.first().copied(); if server.address.is_none() { server.finished = true; continue; } },
                 }
             }
             if now < server.retry_at { continue; }
@@ -428,7 +398,6 @@ impl Stun {
         }
     }
 
-    /// An answer to one of this side's requests: taken here, never given to the core.
     pub(crate) fn intercept(&mut self, packet: &[u8]) -> bool {
         if packet.len() < 20 || packet[4..8] != MAGIC_COOKIE.to_be_bytes() { return false; }
         let Some(server) = self.servers.iter_mut().find(|server| server.transaction.as_ref().is_some_and(|id| id[..] == packet[8..20])) else { return false; };
@@ -444,8 +413,6 @@ impl Stun {
         found
     }
 
-    /// Raw per-server STUN observations without deduplication, so JS NAT classification can distinguish
-    /// multiple servers agreeing on the same address (`cone`) from a single STUN response (`single-server`).
     pub(crate) fn observations(&self) -> Vec<SocketAddr> {
         self.servers.iter().filter_map(|server| server.mapped).collect()
     }
@@ -469,7 +436,6 @@ fn parse_mapped(message: &[u8]) -> Option<SocketAddr> {
                 if xor { return Some(address); }
                 plain = Some(address);
             } else if family == 0x02 && value.len() >= 20 {
-                // RFC 5389 §15.2: IPv6 XOR-MAPPED-ADDRESS XORs the 16-byte address with MAGIC_COOKIE || transaction_id (`message[4..20]`).
                 let mut octets = [0u8; 16];
                 for i in 0..16 {
                     octets[i] = value[4 + i] ^ if xor { message[4 + i] } else { 0 };
@@ -479,13 +445,10 @@ fn parse_mapped(message: &[u8]) -> Option<SocketAddr> {
                 plain = Some(address);
             }
         }
-        // Attributes are aligned to four bytes.
         offset += 4 + length + (4 - length % 4) % 4;
     }
     plain
 }
-
-// ─── Relay UDP (udp-relay-v2, as relayUdp.ts) ──────────────────────────────
 
 const UDP_RELAY_REGISTER: u8 = 0xe1;
 const UDP_RELAY_REGISTER_ACK: u8 = 0xe2;
@@ -499,9 +462,7 @@ const COOKIE_BYTES: usize = 16;
 const HASH_BYTES: usize = 8;
 const MAC_BYTES: usize = 16;
 const COUNTER_BYTES: usize = 8;
-/// What the relay adds around an upward datagram (`UDP_RELAY_UP_OVERHEAD`).
 pub(crate) const UP_OVERHEAD: usize = 1 + SESSION_BYTES + COUNTER_BYTES + HASH_BYTES + MAC_BYTES;
-/// The relay forwards on UDP up to 1350 bytes of payload; anything longer keeps the WebSocket.
 const MAX_UDP_PAYLOAD: usize = 1350;
 const PROBE_BYTES: usize = 1350;
 const PROBE_MIN_BYTES: usize = 1 + SESSION_BYTES + COUNTER_BYTES + MAC_BYTES;
@@ -520,7 +481,9 @@ const RESOLVE_RETRY_FIRST_US: u64 = 2_000_000;
 const RESOLVE_RETRY_MAX_US: u64 = 60_000_000;
 const RESOLVE_WHEN_DOWN_US: u64 = 30_000_000;
 const PROBE_RETRY_US: u64 = 1_000_000;
+const PROBE_RETRY_MAX_US: u64 = 2_500_000;
 const PROBE_TIMEOUT_US: u64 = 2_500_000;
+const PROBE_TIMEOUT_MAX_US: u64 = 6_000_000;
 const PROBE_FRESH_US: u64 = 3_000_000;
 const DATA_SILENCE_US: u64 = 4_000_000;
 const DATA_SILENCE_MIN_RESENDS: u32 = 3;
@@ -530,11 +493,25 @@ const STALL_COUNT: usize = 2;
 const RETRANSMIT_SAMPLE_US: u64 = 1_000_000;
 const RETRANSMIT_WINDOW_US: u64 = 5_000_000;
 const RETRANSMIT_MIN_SEGMENTS: u64 = 6;
+const HEALTHY_PEER_MIN_ACK_BYTES: u64 = 1_200;
+const HIGH_RTT_US: u64 = 500_000;
+const MIN_HEALTHY_PROGRESS_WINDOWS: u32 = 3;
 const LEGACY_COOLDOWNS_US: [u64; 3] = [30_000_000, 300_000_000, 1_800_000_000];
-const PROBE_COOLDOWNS_US: [u64; 4] = [15_000_000, 30_000_000, 60_000_000, 120_000_000];
+const PROBE_COOLDOWNS_US: [u64; 5] = [15_000_000, 30_000_000, 60_000_000, 120_000_000, 300_000_000];
 const MAX_PENDING_REGISTRATIONS: usize = 16;
 
-/// The device id's tag inside relay UDP packets (`udpRelayPeerHash`).
+fn select_relay_server(current: Option<SocketAddr>, candidates: &[SocketAddr], prefer_alternate: bool) -> Option<SocketAddr> {
+    let first = *candidates.first()?;
+    let Some(cur) = current else { return Some(first); };
+    if !candidates.contains(&cur) { return Some(first); }
+    if !prefer_alternate { return Some(cur); }
+    let mut ordered: Vec<SocketAddr> = candidates.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+    let idx = ordered.iter().position(|addr| *addr == cur).unwrap_or(0);
+    Some(ordered[(idx + 1) % ordered.len()])
+}
+
 pub(crate) fn peer_hash(device_id: &str) -> [u8; HASH_BYTES] {
     let mut context = digest::Context::new(&digest::SHA256);
     context.update(b"cindy-agent-net/udp-relay/1\0");
@@ -551,7 +528,6 @@ fn same(expected: &[u8], actual: &[u8]) -> bool {
     expected.len() == actual.len() && expected.iter().zip(actual).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
-/// One relay WebSocket session's UDP credentials, from its hello.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Credentials { pub session: [u8; SESSION_BYTES], pub key: [u8; KEY_BYTES], pub probe: bool }
 impl Drop for Credentials { fn drop(&mut self) { zeroize::Zeroize::zeroize(&mut self.key); } }
@@ -633,8 +609,22 @@ struct PeerRelayTrack {
     relay_acked: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RttSample {
+    us: u64,
+    acked_at: u64,
+}
+
+#[derive(Clone, Copy)]
+struct ProbeTiming {
+    started_at: u64,
+    retry_us: u64,
+    timeout_us: u64,
+}
+
 struct SendWindowSample {
     at: u64,
+    received: u64,
     retransmitted: u64,
     sent: u64,
     acked: u64,
@@ -647,21 +637,20 @@ pub(crate) struct RelayUdp {
     port: u16,
     lookup: Option<Lookup>,
     server: Option<SocketAddr>,
+    prefer_alternate_server: bool,
     credentials: Option<Credentials>,
     counter: u64,
     up_counter: u64,
     probe_counter: u64,
     cookie: Option<[u8; COOKIE_BYTES]>,
-    /// Sent and not yet acknowledged registrations: counter → (sent at, cookie it carried).
-    pending: BTreeMap<u64, (u64, Option<[u8; COOKIE_BYTES]>)>,
-    /// Sent and not yet acknowledged full-size probes: counter → sent at.
-    pending_probes: BTreeMap<u64, u64>,
+    pending: BTreeMap<u64, (u64, Option<[u8; COOKIE_BYTES]>, Option<RttSample>)>,
+    pending_probes: BTreeMap<u64, (u64, Option<RttSample>)>,
     acked_at: Option<u64>,
-    rtt_us: Option<u64>,
+    rtt_sample: Option<RttSample>,
     proven_address: bool,
     probe_verified: bool,
     probe_acked_at: Option<u64>,
-    probe_started_at: Option<u64>,
+    probe_timing: Option<ProbeTiming>,
     probe_last_sent_at: Option<u64>,
     unacked_since: Option<u64>,
     registered_at: Option<u64>,
@@ -670,6 +659,11 @@ pub(crate) struct RelayUdp {
     silent_resends: u32,
     silent_last_send: Option<u64>,
     stalls: Vec<u64>,
+    stalled_peers: BTreeMap<String, u64>,
+    received_udp_datagrams: u64,
+    healthy_since: Option<u64>,
+    last_healthy_progress_at: Option<u64>,
+    healthy_progress_windows: u32,
     peer_tracks: BTreeMap<u32, PeerRelayTrack>,
     total_relay_retrans: u64,
     total_relay_sent: u64,
@@ -690,19 +684,30 @@ pub(crate) struct RelayUdp {
 impl RelayUdp {
     pub(crate) fn new(server_name: &str) -> Option<Self> {
         let (host, port) = split_host_port(server_name)?;
-        Some(Self { server_name: server_name.to_owned(), host, port, lookup: None, server: None, credentials: None, counter: 0, up_counter: 0,
-            probe_counter: 0, cookie: None, pending: BTreeMap::new(), pending_probes: BTreeMap::new(), acked_at: None, rtt_us: None, proven_address: false,
-            probe_verified: false, probe_acked_at: None, probe_started_at: None, probe_last_sent_at: None, unacked_since: None, registered_at: None,
-            sent_at: None, silent_since: None, silent_resends: 0, silent_last_send: None, stalls: Vec::new(), peer_tracks: BTreeMap::new(),
-            total_relay_retrans: 0, total_relay_sent: 0, total_relay_acked: 0, send_samples: Vec::new(), last_sample_at: None,
-            last_healthy_peer_at: None, unacked_streak_at: None, suspended_until: None, suspended_for_us: 0, suspension_reason: "", suspensions: 0,
-            resolved_at: None, next_resolve_at: 0, resolve_retry_us: RESOLVE_RETRY_FIRST_US })
+        Some(Self { server_name: server_name.to_owned(), host, port, lookup: None, server: None, prefer_alternate_server: false, credentials: None,
+            counter: 0, up_counter: 0, probe_counter: 0, cookie: None, pending: BTreeMap::new(), pending_probes: BTreeMap::new(), acked_at: None,
+            rtt_sample: None, proven_address: false, probe_verified: false, probe_acked_at: None, probe_timing: None, probe_last_sent_at: None,
+            unacked_since: None, registered_at: None, sent_at: None, silent_since: None, silent_resends: 0, silent_last_send: None,
+            stalls: Vec::new(), stalled_peers: BTreeMap::new(), received_udp_datagrams: 0, healthy_since: None, last_healthy_progress_at: None,
+            healthy_progress_windows: 0, peer_tracks: BTreeMap::new(), total_relay_retrans: 0, total_relay_sent: 0, total_relay_acked: 0,
+            send_samples: Vec::new(), last_sample_at: None, last_healthy_peer_at: None, unacked_streak_at: None, suspended_until: None,
+            suspended_for_us: 0, suspension_reason: "", suspensions: 0, resolved_at: None, next_resolve_at: 0, resolve_retry_us: RESOLVE_RETRY_FIRST_US })
     }
 
     fn probe_supported(&self) -> bool { self.credentials.as_ref().is_some_and(|c| c.probe) }
 
-    /// Update the configured server address without discarding this session's monotonic counters: a temporary DNS fallback
-    /// from a numeric IP back to the host name may still talk to the same relay session, which rejects reset counters.
+    fn recent_rtt_us(&self, now: u64) -> Option<u64> {
+        self.rtt_sample.filter(|sample| now.saturating_sub(sample.acked_at) < ACK_FRESH_US).map(|sample| sample.us)
+    }
+
+    fn record_rtt(&mut self, sent_at: u64, sample_at_send: Option<RttSample>, now: u64) {
+        let us = now.saturating_sub(sent_at);
+        if let Some(current) = self.rtt_sample && sample_at_send != Some(current) && us > current.us {
+            return;
+        }
+        self.rtt_sample = Some(RttSample { us, acked_at: now });
+    }
+
     pub(crate) fn set_server(&mut self, server_name: &str) -> bool {
         if self.server_name == server_name { return true; }
         let Some((host, port)) = split_host_port(server_name) else { return false; };
@@ -710,6 +715,7 @@ impl RelayUdp {
         self.host = host;
         self.port = port;
         self.lookup = None;
+        self.prefer_alternate_server = false;
         self.resolved_at = None;
         self.next_resolve_at = 0;
         self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
@@ -722,7 +728,6 @@ impl RelayUdp {
         true
     }
 
-    /// The relay WebSocket reconnected (another session) or this side has none: the old registration is void.
     pub(crate) fn set_credentials(&mut self, credentials: Option<Credentials>) {
         if self.credentials == credentials { return; }
         self.credentials = credentials;
@@ -732,54 +737,62 @@ impl RelayUdp {
         self.reset_registration();
     }
 
-    /// Network changed (Wi-Fi ↔ cellular, VPN toggled): clear stale suspension and re-verify on the new route.
     pub(crate) fn network_changed(&mut self, now: u64, socket: &Udp) {
         self.suspended_until = None;
         self.suspended_for_us = 0;
         self.suspension_reason = "";
         self.suspensions = 0;
+        self.prefer_alternate_server = false;
         self.silent_since = None;
         self.silent_resends = 0;
         self.silent_last_send = None;
         self.stalls.clear();
+        self.stalled_peers.clear();
         self.last_healthy_peer_at = None;
         self.reset_send_window();
         self.proven_address = false;
         self.probe_verified = false;
         self.probe_acked_at = None;
-        self.probe_started_at = None;
+        self.probe_timing = None;
         self.probe_last_sent_at = None;
         self.pending_probes.clear();
+        self.pending.clear();
+        self.acked_at = None;
+        self.rtt_sample = None;
+        self.unacked_since = None;
+        self.registered_at = None;
         self.cookie = None;
         self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
         self.next_resolve_at = now;
         if self.server.is_some() && self.credentials.is_some() { self.register(now, socket); }
     }
 
-    /// A relayed datagram came in, over relay UDP or the relay WebSocket: data comes back. Over UDP on a legacy relay, cooldowns reset.
     pub(crate) fn note_inbound(&mut self, via_udp: bool) {
         self.silent_since = None;
         self.silent_resends = 0;
-        if via_udp && !self.probe_supported() { self.suspensions = 0; }
+        if via_udp { self.received_udp_datagrams = self.received_udp_datagrams.saturating_add(1); }
     }
 
-    /// Whether `observe_relayed_sends` is due to take its next per-second sample while relay UDP is up.
     pub(crate) fn sample_due(&self, now: u64) -> bool {
         self.up(now) && self.last_sample_at.is_none_or(|at| now.saturating_sub(at) >= RETRANSMIT_SAMPLE_US)
     }
 
-    /// Session request to a relayed peer timed out; two within 60 s trigger a hop-1 probe (or suspend on legacy relays).
-    pub(crate) fn note_stall(&mut self, now: u64, socket: &Udp) {
+    pub(crate) fn note_stall(&mut self, now: u64, socket: &Udp, peer: Option<&str>) {
         if !self.up(now) { return; }
+        self.clear_healthy_progress();
         self.stalls.retain(|at| now.saturating_sub(*at) < STALL_WINDOW_US);
+        self.stalled_peers.retain(|_, at| now.saturating_sub(*at) < STALL_WINDOW_US);
         self.stalls.push(now);
-        if self.stalls.len() >= STALL_COUNT {
+        if let Some(id) = peer.filter(|id| !id.is_empty()) {
+            self.stalled_peers.insert(id.to_owned(), now);
+        }
+        let multi_peer = self.stalled_peers.len() >= 2;
+        if self.stalls.len() >= STALL_COUNT || multi_peer {
             self.stalls.clear();
-            self.report_anomaly("request-timeouts", now, socket);
+            self.report_anomaly("request-timeouts", now, socket, multi_peer);
         }
     }
 
-    /// Watches per-connection relay-path retransmissions so a broken uplink triggers a hop-1 probe (or suspends on legacy relays) even while downlink keeps arriving.
     pub(crate) fn observe_relayed_sends(&mut self, now: u64, socket: &Udp, connections: &[(u32, bool, u64, u64, u64)]) {
         if !self.up(now) {
             self.reset_send_window();
@@ -814,10 +827,12 @@ impl RelayUdp {
         }
         self.peer_tracks.retain(|id, _| active_ids.contains_key(id));
         if self.send_samples.last().is_some_and(|last| now.saturating_sub(last.at) >= RETRANSMIT_WINDOW_US) {
-            self.reset_send_window();
+            self.send_samples.clear();
+            self.unacked_streak_at = None;
         }
         self.send_samples.push(SendWindowSample {
-            at: now, retransmitted: self.total_relay_retrans, sent: self.total_relay_sent, acked: self.total_relay_acked, peers,
+            at: now, received: self.received_udp_datagrams, retransmitted: self.total_relay_retrans,
+            sent: self.total_relay_sent, acked: self.total_relay_acked, peers,
         });
         while self.send_samples.len() > 1 && now.saturating_sub(self.send_samples[1].at) >= RETRANSMIT_WINDOW_US {
             self.send_samples.remove(0);
@@ -828,36 +843,75 @@ impl RelayUdp {
         let sent = self.total_relay_sent.saturating_sub(first.sent);
         let acked = self.total_relay_acked.saturating_sub(first.acked);
         let last = self.send_samples.last().expect("pushed above");
-        let healthy_peer = last.peers.iter().any(|(id, &(r, s, a))| {
-            first.peers.get(id).is_some_and(|&(pr, ps, pa)| {
-                let da = a.saturating_sub(pa);
-                if da == 0 { return false; }
-                let dr = r.saturating_sub(pr);
-                let ds = s.saturating_sub(ps);
-                !(dr >= RETRANSMIT_MIN_SEGMENTS && dr.saturating_mul(4) >= ds.max(1))
-            })
-        });
-        if healthy_peer { self.last_healthy_peer_at = Some(now); }
-        let another_peer_healthy = last.peers.len() >= 2 && healthy_peer;
+        let mut healthy_peers = 0usize;
+        let mut degraded_peers = 0usize;
+        for (id, &(r, s, a)) in &last.peers {
+            let Some(&(pr, ps, pa)) = first.peers.get(id) else { continue; };
+            let da = a.saturating_sub(pa);
+            let dr = r.saturating_sub(pr);
+            let ds = s.saturating_sub(ps);
+            let peer_degraded = (dr >= RETRANSMIT_MIN_SEGMENTS && dr.saturating_mul(4) >= ds.max(1))
+                || (ds >= RETRANSMIT_MIN_SEGMENTS && da == 0);
+            if peer_degraded {
+                degraded_peers += 1;
+            } else if da >= HEALTHY_PEER_MIN_ACK_BYTES {
+                healthy_peers += 1;
+            }
+        }
+        let another_peer_healthy = last.peers.len() >= 2 && healthy_peers > 0 && degraded_peers <= 1;
+        if another_peer_healthy {
+            self.last_healthy_peer_at = Some(now);
+        } else if degraded_peers >= 2 {
+            self.last_healthy_peer_at = None;
+        }
         let high_retransmit = retrans >= RETRANSMIT_MIN_SEGMENTS && retrans.saturating_mul(4) >= sent.max(1);
         if high_retransmit && !another_peer_healthy {
-            if acked == 0 {
+            self.clear_healthy_progress();
+            let high_rtt = self.recent_rtt_us(now).unwrap_or(0) >= HIGH_RTT_US;
+            if acked == 0 && !high_rtt {
                 self.reset_send_window();
-                self.report_anomaly("unacked-sends", now, socket);
+                self.report_anomaly("unacked-sends", now, socket, degraded_peers >= 2);
             } else if self.unacked_streak_at.is_none() {
                 self.unacked_streak_at = Some(now);
             } else if self.unacked_streak_at.is_some_and(|at| now.saturating_sub(at) >= RETRANSMIT_WINDOW_US) {
                 self.reset_send_window();
-                self.report_anomaly("unacked-sends", now, socket);
+                self.report_anomaly("unacked-sends", now, socket, degraded_peers >= 2);
             }
-        } else {
-            self.unacked_streak_at = None;
+            return;
+        }
+        self.unacked_streak_at = None;
+        if self.suspensions == 0 { return; }
+        if sent > 0 && acked == 0 {
+            self.clear_healthy_progress();
+            return;
+        }
+        let bidirectional_progress = self.sent_at.is_some_and(|at| at > first.at)
+            && self.received_udp_datagrams > first.received
+            && acked > 0;
+        if !bidirectional_progress { return; }
+        if let Some(last_progress) = self.last_healthy_progress_at {
+            if now.saturating_sub(last_progress) < RETRANSMIT_WINDOW_US
+                || self.sent_at.is_none_or(|at| at < last_progress.saturating_add(RETRANSMIT_WINDOW_US))
+            {
+                return;
+            }
+        }
+        let since = *self.healthy_since.get_or_insert(now);
+        self.last_healthy_progress_at = Some(now);
+        self.healthy_progress_windows = self.healthy_progress_windows.saturating_add(1);
+        if self.healthy_progress_windows >= MIN_HEALTHY_PROGRESS_WINDOWS && now.saturating_sub(since) >= STALL_WINDOW_US {
+            self.suspensions = 0;
+            self.prefer_alternate_server = false;
+            self.clear_healthy_progress();
         }
     }
 
-    fn report_anomaly(&mut self, reason: &'static str, now: u64, socket: &Udp) {
+    fn report_anomaly(&mut self, reason: &'static str, now: u64, socket: &Udp, multi_peer: bool) {
         if !self.probe_supported() {
-            if reason == "request-timeouts" && self.last_healthy_peer_at.is_some_and(|at| now.saturating_sub(at) <= RETRANSMIT_WINDOW_US) {
+            if reason == "request-timeouts"
+                && !multi_peer
+                && self.last_healthy_peer_at.is_some_and(|at| now.saturating_sub(at) <= RETRANSMIT_WINDOW_US)
+            {
                 self.stalls.clear();
                 return;
             }
@@ -867,16 +921,30 @@ impl RelayUdp {
         self.silent_since = None;
         self.silent_resends = 0;
         self.stalls.clear();
+        self.stalled_peers.clear();
         self.unacked_streak_at = None;
-        if self.probe_acked_at.is_none_or(|at| now.saturating_sub(at) >= PROBE_FRESH_US) && self.probe_started_at.is_none() {
+        if self.probe_acked_at.is_some_and(|at| now.saturating_sub(at) < PROBE_FRESH_US) {
+            self.reset_send_window();
+            return;
+        }
+        self.clear_healthy_progress();
+        if self.probe_timing.is_none() {
             self.start_probe(now, socket);
         }
+    }
+
+    fn clear_healthy_progress(&mut self) {
+        self.healthy_since = None;
+        self.last_healthy_progress_at = None;
+        self.healthy_progress_windows = 0;
     }
 
     fn reset_send_window(&mut self) {
         self.send_samples.clear();
         self.last_sample_at = None;
+        self.last_healthy_peer_at = None;
         self.unacked_streak_at = None;
+        self.clear_healthy_progress();
     }
 
     fn reset_registration(&mut self) {
@@ -884,25 +952,24 @@ impl RelayUdp {
         self.proven_address = false;
         self.probe_verified = false;
         self.probe_acked_at = None;
-        self.probe_started_at = None;
+        self.probe_timing = None;
         self.probe_last_sent_at = None;
         self.pending_probes.clear();
         self.pending.clear();
         self.acked_at = None;
-        self.rtt_us = None;
+        self.rtt_sample = None;
         self.unacked_since = None;
         self.registered_at = None;
         self.silent_since = None;
         self.silent_resends = 0;
         self.silent_last_send = None;
         self.stalls.clear();
-        self.last_healthy_peer_at = None;
+        self.stalled_peers.clear();
         self.reset_send_window();
     }
 
     fn suspended(&self, now: u64) -> bool { self.suspended_until.is_some_and(|until| now < until) }
 
-    /// Latest timestamp (µs) at which this relay UDP path received a verified registration or full-size probe ack.
     pub(crate) fn verified_at(&self) -> Option<u64> {
         match (self.acked_at, self.probe_acked_at) {
             (Some(a), Some(b)) => Some(a.max(b)),
@@ -911,20 +978,16 @@ impl RelayUdp {
         }
     }
 
-    /// How long (µs) the earliest pending registration has been waiting without an ack (0 when none pending).
     pub(crate) fn unacked_duration_us(&self, now: u64) -> u64 {
         self.unacked_since.map_or(0, |since| now.saturating_sub(since))
     }
 
-    /// Sends a lightweight registration probe (throttled to 1s) without clearing any suspension cooldown,
-    /// to test whether the underlying UDP socket can still reach the relay during a suspected silent blackhole.
     pub(crate) fn probe_registration_now(&mut self, now: u64, socket: &Udp) {
         if self.server.is_none() || self.credentials.is_none() { return; }
         if self.registered_at.is_some_and(|at| now.saturating_sub(at) < REGISTER_RETRY_US) { return; }
         self.register(now, socket);
     }
 
-    /// Both directions work: registration fresh, not suspended, and full-size probe verified when supported.
     pub(crate) fn up(&self, now: u64) -> bool {
         self.server.is_some() && self.credentials.is_some()
             && self.acked_at.is_some_and(|at| now.saturating_sub(at) < ACK_FRESH_US)
@@ -933,18 +996,15 @@ impl RelayUdp {
             && (!self.probe_supported() || self.probe_verified)
     }
 
-    /// How relayed datagrams travel now, for the Desktop's remote-access panel and logs (`NativeTransport.relayRoute`): over UDP
-    /// with its registration/probe round trip, or over the WebSocket, and why while relay UDP is suspended.
     pub(crate) fn route(&self, now: u64) -> Value {
         let up = self.up(now);
-        let mut route = json!({"via": if up { "udp" } else { "websocket" }, "rttMs": if up { self.rtt_us.map(|us| (us + 500) / 1000) } else { None }});
+        let mut route = json!({"via": if up { "udp" } else { "websocket" }, "rttMs": if up { self.recent_rtt_us(now).map(|us| (us + 500) / 1000) } else { None }});
         if self.suspended(now) {
             route["udpSuspension"] = json!({"reason": self.suspension_reason, "cooldownMs": self.suspended_for_us / 1000});
         }
         route
     }
 
-    /// Sent over UDP: true. False: the caller sends it on the relay WebSocket.
     pub(crate) fn send(&mut self, now: u64, socket: &Udp, destination: &[u8; HASH_BYTES], datagram: &[u8]) -> bool {
         if !self.up(now) || datagram.len() + UP_OVERHEAD > MAX_UDP_PAYLOAD { return false; }
         let (Some(server), Some(credentials)) = (self.server, self.credentials.as_ref()) else { return false; };
@@ -968,26 +1028,24 @@ impl RelayUdp {
             return Intercepted::Consumed;
         }
         if packet[0] == UDP_RELAY_DOWN && let Some((source, datagram)) = verify_down(packet, &credentials.key) {
-            // Counted as data coming back once the engine delivers it (only from a peer admitted now; engine.rs `network`).
             return Intercepted::Deliver(source, datagram);
         }
         Intercepted::Consumed
     }
 
-    /// Only a registration still waiting and sent less than UNACKED_DOWN_US ago counts, each once: a replayed
-    /// or delayed acknowledgement cannot make the path look up.
     fn acknowledge(&mut self, now: u64, socket: &Udp, counter: u64, proven: bool, cookie: [u8; COOKIE_BYTES]) {
-        let Some(&(sent_at, sent_cookie)) = self.pending.get(&counter) else { return; };
+        let Some(&(sent_at, sent_cookie, sample_at_send)) = self.pending.get(&counter) else { return; };
         if now.saturating_sub(sent_at) >= UNACKED_DOWN_US { return; }
         let was_up = self.up(now);
         self.pending.retain(|pending, _| *pending > counter);
         self.acked_at = Some(now);
-        self.rtt_us = Some(now.saturating_sub(sent_at));
-        self.unacked_since = self.pending.values().map(|(at, _)| *at).min();
+        self.record_rtt(sent_at, sample_at_send, now);
+        self.unacked_since = self.pending.values().map(|(at, _, _)| *at).min();
         self.cookie = Some(cookie);
         self.proven_address = proven;
+        if !was_up && self.up(now) { self.reset_send_window(); }
         let suspended = self.suspended(now);
-        if self.probe_supported() && proven && !self.probe_verified && !suspended && self.probe_started_at.is_none() {
+        if self.probe_supported() && proven && !self.probe_verified && !suspended && self.probe_timing.is_none() {
             self.start_probe(now, socket);
             return;
         }
@@ -996,28 +1054,32 @@ impl RelayUdp {
     }
 
     fn acknowledge_probe(&mut self, now: u64, socket: &Udp, counter: u64) {
-        let Some(&sent_at) = self.pending_probes.get(&counter) else { return; };
-        if now.saturating_sub(sent_at) >= PROBE_TIMEOUT_US { return; }
+        let Some(timing) = self.probe_timing else { return; };
+        let Some(&(sent_at, sample_at_send)) = self.pending_probes.get(&counter) else { return; };
+        if now.saturating_sub(timing.started_at) >= timing.timeout_us { return; }
         let was_up = self.up(now);
         self.pending_probes.clear();
-        self.probe_started_at = None;
+        self.probe_timing = None;
         self.probe_acked_at = Some(now);
-        self.rtt_us = Some(now.saturating_sub(sent_at));
+        self.record_rtt(sent_at, sample_at_send, now);
         self.probe_verified = true;
         self.suspended_until = None;
         self.suspended_for_us = 0;
         self.suspension_reason = "";
-        self.suspensions = 0;
         self.silent_since = None;
         self.silent_resends = 0;
         self.stalls.clear();
+        self.stalled_peers.clear();
         self.reset_send_window();
         if !was_up && self.up(now) { self.register(now, socket); }
     }
 
     fn start_probe(&mut self, now: u64, socket: &Udp) {
         if self.server.is_none() || !self.probe_supported() { return; }
-        self.probe_started_at = Some(now);
+        let rtt = self.recent_rtt_us(now).unwrap_or(0);
+        let retry_us = rtt.saturating_add(rtt / 2).clamp(PROBE_RETRY_US, PROBE_RETRY_MAX_US);
+        let timeout_us = rtt.saturating_mul(3).saturating_add(retry_us).clamp(PROBE_TIMEOUT_US, PROBE_TIMEOUT_MAX_US);
+        self.probe_timing = Some(ProbeTiming { started_at: now, retry_us, timeout_us });
         self.send_probe(now, socket);
     }
 
@@ -1026,7 +1088,7 @@ impl RelayUdp {
         self.probe_last_sent_at = Some(now);
         self.probe_counter += 1;
         let packet = encode_probe(credentials, self.probe_counter, PROBE_BYTES);
-        self.pending_probes.insert(self.probe_counter, now);
+        self.pending_probes.insert(self.probe_counter, (now, self.rtt_sample));
         if self.pending_probes.len() > MAX_PENDING_REGISTRATIONS && let Some(oldest) = self.pending_probes.keys().next().copied() {
             self.pending_probes.remove(&oldest);
         }
@@ -1043,48 +1105,59 @@ impl RelayUdp {
         self.suspended_until = Some(now.saturating_add(cooldown));
         self.suspended_for_us = cooldown;
         self.suspension_reason = reason;
+        self.prefer_alternate_server = true;
         self.probe_verified = false;
-        self.probe_started_at = None;
+        self.probe_timing = None;
         self.pending_probes.clear();
         self.silent_since = None;
         self.silent_resends = 0;
         self.stalls.clear();
+        self.stalled_peers.clear();
         self.reset_send_window();
         self.register(now, socket);
     }
 
-    pub(crate) fn tick(&mut self, now: u64, socket: &Udp) {
-        if let Some(answer) = self.lookup.as_ref().and_then(Lookup::take) {
-            self.lookup = None;
-            match answer {
-                Some(address) => {
-                    self.resolved_at = Some(now);
-                    self.next_resolve_at = now + RESOLVE_REFRESH_US;
-                    self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
-                    // The relay moved: registrations, acknowledgements, probes and cookies were for the old address.
-                    if self.server != Some(address) { self.server = Some(address); self.reset_registration(); }
-                },
-                None => {
-                    // Offline start, DNS down: stay on the WebSocket and retry with backoff.
-                    self.next_resolve_at = now + self.resolve_retry_us;
-                    self.resolve_retry_us = (self.resolve_retry_us * 2).min(RESOLVE_RETRY_MAX_US);
-                },
-            }
+    fn apply_resolved_candidates(&mut self, now: u64, candidates: &[SocketAddr]) {
+        let unacked_down = self.unacked_since.is_some_and(|at| now.saturating_sub(at) >= UNACKED_DOWN_US);
+        let prefer_alt = self.prefer_alternate_server || unacked_down;
+        match select_relay_server(self.server, candidates, prefer_alt) {
+            Some(address) => {
+                self.resolved_at = Some(now);
+                self.next_resolve_at = now + RESOLVE_REFRESH_US;
+                self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
+                if self.server != Some(address) {
+                    self.server = Some(address);
+                    self.prefer_alternate_server = false;
+                    self.reset_registration();
+                } else if prefer_alt && candidates.len() <= 1 {
+                    self.prefer_alternate_server = false;
+                }
+            },
+            None => {
+                self.next_resolve_at = now + self.resolve_retry_us;
+                self.resolve_retry_us = (self.resolve_retry_us * 2).min(RESOLVE_RETRY_MAX_US);
+            },
         }
-        // Down for long: the relay may have changed its address, look it up early (never past the DNS failure backoff).
-        let down_too_long = self.server.is_some() && self.credentials.is_some() && !self.up(now)
+    }
+
+    pub(crate) fn tick(&mut self, now: u64, socket: &Udp) {
+        if let Some(candidates) = self.lookup.as_ref().and_then(Lookup::take) {
+            self.lookup = None;
+            self.apply_resolved_candidates(now, &candidates);
+        }
+        let down_too_long = self.server.is_some() && self.credentials.is_some() && !self.up(now) && !self.suspended(now)
             && self.resolved_at.is_none_or(|at| now.saturating_sub(at) >= RESOLVE_WHEN_DOWN_US)
             && self.unacked_since.is_none_or(|at| now.saturating_sub(at) >= RESOLVE_WHEN_DOWN_US);
         if self.lookup.is_none() && (now >= self.next_resolve_at || (down_too_long && self.resolve_retry_us == RESOLVE_RETRY_FIRST_US)) {
             self.lookup = Some(Lookup::start(&self.host, self.port, socket.has_v6()));
         }
         if self.server.is_none() || self.credentials.is_none() { return; }
-        if let Some(started_at) = self.probe_started_at {
-            if now.saturating_sub(started_at) >= PROBE_TIMEOUT_US {
+        if let Some(timing) = self.probe_timing {
+            if now.saturating_sub(timing.started_at) >= timing.timeout_us {
                 self.suspend("probe-failed", now, socket);
                 return;
             }
-            if self.probe_last_sent_at.is_none_or(|at| now.saturating_sub(at) >= PROBE_RETRY_US) {
+            if self.probe_last_sent_at.is_none_or(|at| now.saturating_sub(at) >= timing.retry_us) {
                 self.send_probe(now, socket);
             }
         }
@@ -1095,7 +1168,7 @@ impl RelayUdp {
             && self.silent_resends >= DATA_SILENCE_MIN_RESENDS
             && last_send.saturating_sub(since) >= DATA_SILENCE_MIN_SPAN_US
         {
-            self.report_anomaly("data-silence", now, socket);
+            self.report_anomaly("data-silence", now, socket, false);
         }
         if self.suspended(now) {
             if self.registered_at.is_none_or(|at| now.saturating_sub(at) >= KEEPALIVE_US) { self.register(now, socket); }
@@ -1105,6 +1178,9 @@ impl RelayUdp {
             self.suspended_until = None;
             self.suspended_for_us = 0;
             self.suspension_reason = "";
+            if self.prefer_alternate_server && self.lookup.is_none() {
+                self.next_resolve_at = now;
+            }
             if !self.probe_supported() && self.up(now) {
                 self.register(now, socket);
                 return;
@@ -1115,7 +1191,7 @@ impl RelayUdp {
                 if self.unacked_since.is_some_and(|at| now.saturating_sub(at) >= SLOW_RETRY_AFTER_US) { REGISTER_SLOW_RETRY_US } else { REGISTER_RETRY_US }
             } else { KEEPALIVE_US };
             if self.registered_at.is_none_or(|at| now.saturating_sub(at) >= interval) { self.register(now, socket); }
-            if self.proven_address && self.acked_at.is_some_and(|at| now.saturating_sub(at) < KEEPALIVE_US) && self.probe_started_at.is_none() {
+            if self.proven_address && self.acked_at.is_some_and(|at| now.saturating_sub(at) < ACK_FRESH_US) && self.probe_timing.is_none() {
                 self.start_probe(now, socket);
             }
             return;
@@ -1133,7 +1209,7 @@ impl RelayUdp {
         self.unacked_since.get_or_insert(now);
         self.counter += 1;
         let packet = encode_register(credentials, self.counter, receiving, self.cookie.as_ref());
-        self.pending.insert(self.counter, (now, self.cookie));
+        self.pending.insert(self.counter, (now, self.cookie, self.rtt_sample));
         if self.pending.len() > MAX_PENDING_REGISTRATIONS && let Some(oldest) = self.pending.keys().next().copied() { self.pending.remove(&oldest); }
         let _ = socket.send_to(&packet, server);
     }
@@ -1167,14 +1243,9 @@ mod tests {
         packet
     }
 
-    // Regression (2026-11-25): Mobile/Desktop native RelayUdp must gate admission on a full-size 1350B probe when the relay
-    // supports udp-relay-probe-v1, stay on UDP when data-silence / uplink retransmits / stalls are cleared by a passing
-    // hop-1 probe, fall back to WebSocket when full-size probes drop (even while downlink keeps arriving), and recover
-    // immediately on network_changed.
     #[test]
     fn full_size_probe_gates_admission_handles_blackhole_and_recovers_on_network_change() {
         let relay_sock = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
-        // Short read timeout (instead of nonblocking) so macOS BSD loopback netisr finishes delivering queued datagrams.
         relay_sock.set_read_timeout(Some(std::time::Duration::from_millis(20))).expect("timeout");
         let relay_addr = relay_sock.local_addr().expect("addr");
         let client_raw = UdpSocket::bind("127.0.0.1:0").expect("bind client");
@@ -1207,7 +1278,6 @@ mod tests {
             seen
         };
 
-        // 1. Resolve + register: 50B register succeeds, 1350B probe is dropped -> never enters UDP, suspends after 2.5s.
         relay.tick(now, &client_sock);
         relay.tick(now, &client_sock);
         let seen = pump(&mut relay, now, false);
@@ -1219,7 +1289,6 @@ mod tests {
         assert!(!relay.up(now));
         assert_eq!(relay.route(now)["udpSuspension"], json!({"reason":"probe-failed","cooldownMs":15_000}));
 
-        // 2. Network change clears suspension; now 1350B probe succeeds -> enters UDP immediately.
         now += 500_000;
         relay.network_changed(now, &client_sock);
         let _ = pump(&mut relay, now, true);
@@ -1228,7 +1297,6 @@ mod tests {
         assert!(relay.route(now)["rttMs"].is_u64());
         assert!(relay.send(now, &client_sock, &[9; HASH_BYTES], &[0u8; 64]));
 
-        // 3. Data silence while hop-1 probe still succeeds -> stays on UDP.
         now += PROBE_FRESH_US + 1_000_000;
         for _ in 0..4 {
             assert!(relay.send(now, &client_sock, &[9; HASH_BYTES], &[0u8; 64]));
@@ -1238,8 +1306,6 @@ mod tests {
         }
         assert!(relay.up(now));
 
-        // 4. Downlink keeps arriving (clearing silent_since) while uplink breaks (retransmits with 0 ACK) ->
-        //    observe_relayed_sends triggers 1350B probe; probe failure suspends back to WebSocket.
         now += PROBE_FRESH_US + 1_000_000;
         let (mut retrans, mut sent) = (0u64, 0u64);
         for _ in 0..7 {
@@ -1256,15 +1322,14 @@ mod tests {
         let _ = pump(&mut relay, now, false);
         assert!(!relay.up(now));
 
-        // 5. Recover on network_changed, then verify note_stall triggers probe even while downlink keeps arriving.
         now += 500_000;
         relay.network_changed(now, &client_sock);
         let _ = pump(&mut relay, now, true);
         assert!(relay.up(now));
         now += PROBE_FRESH_US + 1_000_000;
         relay.note_inbound(true);
-        relay.note_stall(now, &client_sock);
-        relay.note_stall(now, &client_sock);
+        relay.note_stall(now, &client_sock, None);
+        relay.note_stall(now, &client_sock, None);
         let seen = pump(&mut relay, now, false);
         assert!(seen.iter().any(|&(kind, len)| kind == UDP_RELAY_PROBE && len == PROBE_BYTES));
         now += PROBE_TIMEOUT_US + 100_000;
@@ -1283,37 +1348,57 @@ mod tests {
     impl LegacyFixture {
         fn up() -> Self {
             let relay = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
-            relay.set_read_timeout(Some(std::time::Duration::from_millis(20))).expect("timeout");
+            relay.set_nonblocking(true).expect("nonblocking");
             let client = UdpSocket::bind("127.0.0.1:0").expect("bind client");
             client.set_nonblocking(true).expect("nonblocking");
             let credentials = Credentials { session: [3; SESSION_BYTES], key: [4; KEY_BYTES], probe: false };
             let mut path = RelayUdp::new(&relay.local_addr().expect("addr").to_string()).expect("relay");
             path.set_credentials(Some(credentials.clone()));
             let mut fixture = Self { relay, udp: Udp::new(client), credentials, path, now: 1_000_000, registrations: Vec::new() };
+            let reg_before = fixture.path.registered_at;
             fixture.path.tick(fixture.now, &fixture.udp);
+            fixture.answer_registrations(fixture.path.registered_at != reg_before);
             fixture.step(100);
             assert!(fixture.path.up(fixture.now));
             fixture
         }
         fn step(&mut self, ms: u64) {
-            for _ in 0..ms.div_ceil(1_000).max(1) {
-                let jump = ms.min(1_000);
+            let mut remaining = ms;
+            while remaining > 0 {
+                let jump = remaining.min(1_000);
+                remaining -= jump;
                 self.now += jump * 1_000;
+                let reg_before = self.path.registered_at;
                 self.path.tick(self.now, &self.udp);
-                self.answer_registrations();
+                self.answer_registrations(self.path.registered_at != reg_before);
             }
         }
-        fn answer_registrations(&mut self) {
+        fn answer_registrations(&mut self, expect_register: bool) {
             let mut buf = [0u8; 2048];
             let cookie = [9; COOKIE_BYTES];
-            while let Ok((len, _)) = self.relay.recv_from(&mut buf) {
-                let pkt = &buf[..len];
-                if pkt[0] == UDP_RELAY_REGISTER && len == 1 + SESSION_BYTES + COUNTER_BYTES + 1 + COOKIE_BYTES + MAC_BYTES {
-                    let counter = u64::from_be_bytes(pkt[1 + SESSION_BYTES..1 + SESSION_BYTES + COUNTER_BYTES].try_into().unwrap());
-                    let receiving = pkt[1 + SESSION_BYTES + COUNTER_BYTES] == 1;
-                    self.registrations.push(receiving);
-                    let ack = encode_register_ack_test(&self.credentials, counter, true, cookie);
-                    assert!(matches!(self.path.intercept(self.now, &self.udp, &ack), Intercepted::Consumed));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            let mut saw_register = false;
+            for _ in 0..256 {
+                match self.relay.recv_from(&mut buf) {
+                    Ok((len, _)) => {
+                        let pkt = &buf[..len];
+                        if pkt[0] == UDP_RELAY_REGISTER && len == 1 + SESSION_BYTES + COUNTER_BYTES + 1 + COOKIE_BYTES + MAC_BYTES {
+                            let counter = u64::from_be_bytes(pkt[1 + SESSION_BYTES..1 + SESSION_BYTES + COUNTER_BYTES].try_into().unwrap());
+                            let receiving = pkt[1 + SESSION_BYTES + COUNTER_BYTES] == 1;
+                            self.registrations.push(receiving);
+                            let ack = encode_register_ack_test(&self.credentials, counter, true, cookie);
+                            assert!(matches!(self.path.intercept(self.now, &self.udp, &ack), Intercepted::Consumed));
+                            saw_register = true;
+                        }
+                    },
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        if expect_register && !saw_register && std::time::Instant::now() < deadline {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                            continue;
+                        }
+                        break;
+                    },
+                    Err(_) => break,
                 }
             }
         }
@@ -1347,6 +1432,27 @@ mod tests {
         fixture.path.note_inbound(true);
         fixture.send_unanswered();
         fixture.step(1_000);
+        assert_eq!(fixture.suspension()["cooldownMs"], 1_800_000);
+        fixture.step(1_800_000);
+        assert!(fixture.send());
+        let (mut sent, mut acked) = (0u64, 0u64);
+        let mut sustain_window = |fixture: &mut LegacyFixture| {
+            for _ in 0..6 {
+                fixture.step(1_000);
+                fixture.path.note_inbound(true);
+                assert!(fixture.send());
+                sent += 2;
+                acked += 2_400;
+                fixture.path.observe_relayed_sends(fixture.now, &fixture.udp, &[(1, true, 0, sent, acked)]);
+            }
+        };
+        sustain_window(&mut fixture);
+        fixture.step(15_000);
+        sustain_window(&mut fixture);
+        fixture.step(45_000);
+        sustain_window(&mut fixture);
+        fixture.send_unanswered();
+        fixture.step(1_000);
         assert_eq!(fixture.suspension()["cooldownMs"], 30_000);
     }
 
@@ -1367,11 +1473,11 @@ mod tests {
     #[test]
     fn leaves_relay_udp_after_two_request_timeouts_within_a_minute_even_while_data_arrives() {
         let mut fixture = LegacyFixture::up();
-        fixture.path.note_stall(fixture.now, &fixture.udp);
+        fixture.path.note_stall(fixture.now, &fixture.udp, None);
         fixture.path.note_inbound(true);
         fixture.step(30_000);
         assert!(fixture.path.up(fixture.now));
-        fixture.path.note_stall(fixture.now, &fixture.udp);
+        fixture.path.note_stall(fixture.now, &fixture.udp, None);
         assert!(!fixture.path.up(fixture.now));
         assert_eq!(fixture.suspension(), json!({"reason":"request-timeouts","cooldownMs":30_000}));
     }
@@ -1392,6 +1498,184 @@ mod tests {
     }
 
     #[test]
+    fn legacy_veto_ignores_single_peer_control_acks_and_idle_keepalives_and_breaks_on_multi_peer_stalls() {
+        let mut single = LegacyFixture::up();
+        let (mut sent, mut acked) = (0u64, 0u64);
+        for _ in 0..6 {
+            single.path.note_inbound(true);
+            sent += 1;
+            acked += 80;
+            single.path.observe_relayed_sends(single.now, &single.udp, &[(1, true, 0, sent, acked)]);
+            single.step(1_000);
+        }
+        single.path.note_stall(single.now, &single.udp, Some("home-mini"));
+        single.path.note_stall(single.now, &single.udp, Some("home-mini"));
+        assert!(!single.path.up(single.now));
+        assert_eq!(single.suspension(), json!({"reason":"request-timeouts","cooldownMs":30_000}));
+
+        let mut idle_peer = LegacyFixture::up();
+        let (mut idle_s, mut idle_a, mut bad_s, mut bad_r) = (0u64, 0u64, 0u64, 0u64);
+        for _ in 0..6 {
+            idle_peer.path.note_inbound(true);
+            idle_s += 1;
+            idle_a += 100;
+            bad_s += 4;
+            bad_r += 4;
+            idle_peer.path.observe_relayed_sends(
+                idle_peer.now,
+                &idle_peer.udp,
+                &[(1, true, 0, idle_s, idle_a), (2, true, bad_r, bad_s, 0)],
+            );
+            idle_peer.step(1_000);
+        }
+        assert!(idle_peer.path.up(idle_peer.now));
+        for _ in 0..6 {
+            idle_peer.path.note_inbound(true);
+            idle_s += 1;
+            idle_a += 100;
+            bad_s += 4;
+            bad_r += 4;
+            idle_peer.path.observe_relayed_sends(
+                idle_peer.now,
+                &idle_peer.udp,
+                &[(1, true, 0, idle_s, idle_a), (2, true, bad_r, bad_s, 0)],
+            );
+            idle_peer.step(1_000);
+        }
+        assert!(!idle_peer.path.up(idle_peer.now));
+        assert_eq!(idle_peer.suspension(), json!({"reason":"unacked-sends","cooldownMs":30_000}));
+
+        let mut multi = LegacyFixture::up();
+        let (mut ok_s, mut ok_a, mut p1_s, mut p1_r) = (0u64, 0u64, 0u64, 0u64);
+        for _ in 0..6 {
+            multi.path.note_inbound(true);
+            ok_s += 4;
+            ok_a += 4_800;
+            p1_s += 4;
+            p1_r += 4;
+            multi.path.observe_relayed_sends(
+                multi.now,
+                &multi.udp,
+                &[(1, true, 0, ok_s, ok_a), (2, true, p1_r, p1_s, 0), (3, true, 0, 0, 0)],
+            );
+            multi.step(1_000);
+        }
+        multi.path.note_stall(multi.now, &multi.udp, Some("home-mini"));
+        multi.path.note_stall(multi.now, &multi.udp, Some("home-mini"));
+        assert!(multi.path.up(multi.now));
+        multi.path.note_stall(multi.now, &multi.udp, Some("magi-mini"));
+        assert!(!multi.path.up(multi.now));
+        assert_eq!(multi.suspension(), json!({"reason":"request-timeouts","cooldownMs":30_000}));
+
+        let mut two_degraded = LegacyFixture::up();
+        let (mut ok_s, mut ok_a, mut d1_s, mut d1_r, mut d2_s, mut d2_r) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        for _ in 0..12 {
+            two_degraded.path.note_inbound(true);
+            ok_s += 4;
+            ok_a += 4_800;
+            d1_s += 4;
+            d1_r += 4;
+            d2_s += 4;
+            d2_r += 4;
+            two_degraded.path.observe_relayed_sends(
+                two_degraded.now,
+                &two_degraded.udp,
+                &[(1, true, 0, ok_s, ok_a), (2, true, d1_r, d1_s, 0), (3, true, d2_r, d2_s, 0)],
+            );
+            two_degraded.step(1_000);
+        }
+        assert!(!two_degraded.path.up(two_degraded.now));
+        assert_eq!(two_degraded.suspension(), json!({"reason":"unacked-sends","cooldownMs":30_000}));
+    }
+
+    #[test]
+    fn sticky_relay_server_avoids_round_robin_churn_while_healthy_and_rotates_after_suspension() {
+        let addr_a: SocketAddr = "106.15.77.85:3479".parse().unwrap();
+        let addr_b: SocketAddr = "47.102.146.103:3479".parse().unwrap();
+        let addr_c: SocketAddr = "198.51.100.7:3479".parse().unwrap();
+
+        assert_eq!(select_relay_server(None, &[addr_a, addr_b, addr_c], false), Some(addr_a));
+        assert_eq!(select_relay_server(Some(addr_a), &[addr_b, addr_a, addr_c], false), Some(addr_a));
+        let next1 = select_relay_server(Some(addr_a), &[addr_a, addr_b, addr_c], true).unwrap();
+        let next2 = select_relay_server(Some(next1), &[addr_b, addr_a, addr_c], true).unwrap();
+        let next3 = select_relay_server(Some(next2), &[addr_c, addr_b, addr_a], true).unwrap();
+        assert_ne!(next1, addr_a);
+        assert_ne!(next2, next1);
+        assert_ne!(next2, addr_a);
+        assert_eq!(next3, addr_a);
+        assert_eq!(select_relay_server(Some(addr_a), &[addr_c], false), Some(addr_c));
+        assert_eq!(select_relay_server(Some(addr_a), &[], false), None);
+
+        let mut fixture = LegacyFixture::up();
+        let initial = fixture.path.server.expect("resolved");
+        fixture.path.apply_resolved_candidates(fixture.now, &[addr_b, initial]);
+        assert_eq!(fixture.path.server, Some(initial));
+        assert!(fixture.path.up(fixture.now));
+
+        fixture.send_unanswered();
+        fixture.step(1_000);
+        assert!(!fixture.path.up(fixture.now));
+        assert!(fixture.path.prefer_alternate_server);
+        fixture.path.apply_resolved_candidates(fixture.now, &[initial, addr_b]);
+        assert_eq!(fixture.path.server, Some(addr_b));
+        assert!(!fixture.path.prefer_alternate_server);
+    }
+
+    #[test]
+    fn probe_backoff_escalates_without_resetting_on_single_probe_ack() {
+        let relay_sock = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
+        relay_sock.set_read_timeout(Some(std::time::Duration::from_millis(20))).expect("timeout");
+        let relay_addr = relay_sock.local_addr().expect("addr");
+        let client_raw = UdpSocket::bind("127.0.0.1:0").expect("bind client");
+        client_raw.set_nonblocking(true).expect("nonblocking");
+        let client_sock = Udp::new(client_raw);
+
+        let creds = Credentials { session: [11; SESSION_BYTES], key: [12; KEY_BYTES], probe: true };
+        let cookie = [13; COOKIE_BYTES];
+        let mut relay = RelayUdp::new(&relay_addr.to_string()).expect("relay");
+        relay.set_credentials(Some(creds.clone()));
+        let mut now: u64 = 1_000_000;
+        let pump = |relay: &mut RelayUdp, now: u64, answer_probes: bool| {
+            let mut buf = [0u8; 2048];
+            while let Ok((len, _)) = relay_sock.recv_from(&mut buf) {
+                let pkt = &buf[..len];
+                if pkt[0] == UDP_RELAY_REGISTER && len == 1 + SESSION_BYTES + COUNTER_BYTES + 1 + COOKIE_BYTES + MAC_BYTES {
+                    let counter = u64::from_be_bytes(pkt[1 + SESSION_BYTES..1 + SESSION_BYTES + COUNTER_BYTES].try_into().unwrap());
+                    let sent_cookie: [u8; COOKIE_BYTES] = pkt[1 + SESSION_BYTES + COUNTER_BYTES + 1..1 + SESSION_BYTES + COUNTER_BYTES + 1 + COOKIE_BYTES].try_into().unwrap();
+                    let ack = encode_register_ack_test(&creds, counter, sent_cookie == cookie, cookie);
+                    let _ = relay.intercept(now, &client_sock, &ack);
+                } else if pkt[0] == UDP_RELAY_PROBE && answer_probes {
+                    let counter = u64::from_be_bytes(pkt[1 + SESSION_BYTES..1 + SESSION_BYTES + COUNTER_BYTES].try_into().unwrap());
+                    let ack = encode_probe_ack_test(&creds, counter, len);
+                    let _ = relay.intercept(now, &client_sock, &ack);
+                }
+            }
+        };
+
+        relay.tick(now, &client_sock);
+        relay.tick(now, &client_sock);
+        pump(&mut relay, now, false);
+        now += PROBE_TIMEOUT_US + 100_000;
+        relay.tick(now, &client_sock);
+        pump(&mut relay, now, false);
+        assert_eq!(relay.route(now)["udpSuspension"], json!({"reason":"probe-failed","cooldownMs":15_000}));
+
+        now += 15_000_000;
+        relay.tick(now, &client_sock);
+        pump(&mut relay, now, true);
+        assert!(relay.up(now));
+
+        now += PROBE_FRESH_US + 1_000_000;
+        relay.note_stall(now, &client_sock, Some("peer-1"));
+        relay.note_stall(now, &client_sock, Some("peer-2"));
+        pump(&mut relay, now, false);
+        now += PROBE_TIMEOUT_US + 100_000;
+        relay.tick(now, &client_sock);
+        pump(&mut relay, now, false);
+        assert_eq!(relay.route(now)["udpSuspension"], json!({"reason":"probe-failed","cooldownMs":30_000}));
+    }
+
+    #[test]
     fn reports_no_round_trip_once_acknowledgements_stop() {
         let mut fixture = LegacyFixture::up();
         assert!(fixture.path.route(fixture.now)["rttMs"].is_u64());
@@ -1401,9 +1685,6 @@ mod tests {
         assert_eq!(fixture.path.route(fixture.now), json!({"via":"websocket","rttMs":null}));
     }
 
-    // Regression (2026-11-26): Updating only the relay server string (e.g. a temporary DNS refresh timeout falling back
-    // from a numeric IP to the hostname) must keep monotonic register/uplink/probe counters for the same relay session so
-    // the relay never drops subsequent packets as replays.
     #[test]
     fn set_server_preserves_session_counters_while_resetting_registration() {
         let relay_sock = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
@@ -1456,7 +1737,6 @@ mod tests {
         drain(&mut relay, now, &mut last);
         assert!(last.0 >= 2 && last.1 >= 1 && last.2 == 1);
 
-        // Simulate DNS refresh fallback to hostname (different string) then back to IP, with identical credentials.
         assert!(relay.set_server(&format!("localhost:{}", relay_addr.port())));
         relay.set_credentials(Some(creds.clone()));
         assert!(!relay.up(now), "registration state resets on server string change");
@@ -1472,8 +1752,6 @@ mod tests {
         assert!(last.0 >= 4 && last.1 >= 2 && last.2 == 2);
     }
 
-    // Regression (2026-11-27): `Stun::mapped()` deduplicates identical external addresses for candidate announcements,
-    // while `Stun::observations()` must retain every server's response so NAT diagnostics distinguish `cone` from `single-server`.
     #[test]
     fn stun_observations_preserve_duplicate_server_answers_for_cone_nat() {
         let s1 = UdpSocket::bind("127.0.0.1:0").expect("bind stun1");
@@ -1494,7 +1772,6 @@ mod tests {
         }
         assert!(stun.servers.iter().all(|s| s.transaction.is_some()), "both STUN requests should be sent");
 
-        // Build RFC 5389 XOR-MAPPED-ADDRESS success responses returning the exact same external IP:port from both servers.
         let make_response = |tx: [u8; 12], ip: [u8; 4], port: u16| -> Vec<u8> {
             let mut msg = vec![0u8; 32];
             msg[0..2].copy_from_slice(&BINDING_SUCCESS.to_be_bytes());
@@ -1503,7 +1780,7 @@ mod tests {
             msg[8..20].copy_from_slice(&tx);
             msg[20..22].copy_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
             msg[22..24].copy_from_slice(&8u16.to_be_bytes());
-            msg[25] = 0x01; // IPv4
+            msg[25] = 0x01;
             let xport = port ^ ((MAGIC_COOKIE >> 16) as u16);
             let xip = u32::from_be_bytes(ip) ^ MAGIC_COOKIE;
             msg[26..28].copy_from_slice(&xport.to_be_bytes());
@@ -1558,11 +1835,9 @@ mod tests {
         assert_eq!(synth.port(), 54205);
         assert_eq!(unmap_nat64(prefix, synth), Some(target));
 
-        // Unrelated native IPv6 address must never be unmapped as NAT64.
         let native_v6: SocketAddrV6 = "[2400:cb00:2048:1::1]:443".parse().unwrap();
         assert_eq!(unmap_nat64(prefix, native_v6), None);
 
-        // Reject IPv4-mapped `::ffff:0:0/96`, unspecified prefix, and non-RFC7050 suffixes.
         let rejected = [
             "::ffff:192.0.0.170".parse::<IpAddr>().unwrap(),
             "::192.0.0.170".parse::<IpAddr>().unwrap(),
@@ -1589,7 +1864,7 @@ mod tests {
         msg[8..20].copy_from_slice(&tx);
         msg[20..22].copy_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
         msg[22..24].copy_from_slice(&20u16.to_be_bytes());
-        msg[25] = 0x02; // IPv6
+        msg[25] = 0x02;
         let xport = port ^ ((MAGIC_COOKIE >> 16) as u16);
         msg[26..28].copy_from_slice(&xport.to_be_bytes());
         let octets = v6.octets();
@@ -1601,7 +1876,6 @@ mod tests {
 
     #[test]
     fn dual_socket_udp_exchanges_ipv6_loopback_and_ignores_missing_v6_for_rebind_trigger() {
-        // Without a companion v6 socket, sending to a peer's IPv6 candidate must not trigger a false v4 socket rebind.
         let v4_only_raw = UdpSocket::bind("127.0.0.1:0").expect("bind v4");
         v4_only_raw.set_nonblocking(true).expect("nonblocking");
         let v4_only = Udp::new(v4_only_raw);
@@ -1611,7 +1885,6 @@ mod tests {
         }
         assert!(!v4_only.take_send_error_trigger(), "missing IPv6 socket must never trigger v4 send-error rebind");
 
-        // When IPv6 loopback is available on the host, dual-socket Udp sends/receives IPv6 packets and wakes `wait::readable`.
         let Ok(peer_v6) = UdpSocket::bind("[::1]:0") else { return; };
         peer_v6.set_read_timeout(Some(std::time::Duration::from_millis(200))).expect("timeout");
         let Some(sock_v6) = bind_optional_v6() else { return; };

@@ -1,6 +1,5 @@
 import type { RichNode } from "./richAnswer";
 
-/** Cross-client visual values. Only declarative values; no CSS URLs, handlers or code. */
 export type RichVisualStyle = Record<string, string | number>;
 const lengths = new Set([
   "width",
@@ -42,10 +41,6 @@ const enums: Record<string, readonly string[]> = {
   textDecorationLine: ["none", "underline", "line-through"],
   borderStyle: ["solid", "dashed", "dotted"],
 };
-/**
- * Colors are Cindy's, not the model's: answers may only name a role, and each client maps
- * roles to its theme tokens so both modes and every device stay consistent and calm.
- */
 export const RICH_COLOR_ROLES = [
   "primary",
   "secondary",
@@ -55,7 +50,6 @@ export const RICH_COLOR_ROLES = [
   "danger",
 ] as const;
 export type RichColorRole = (typeof RICH_COLOR_ROLES)[number];
-/** Host values for each role plus the host border; values are theme tokens or theme colors. */
 export type RichPalette = Record<RichColorRole | "border", string>;
 export function richColor(
   value: unknown,
@@ -66,7 +60,6 @@ export function richColor(
     ? palette[value as RichColorRole]
     : undefined;
 }
-/** Without a palette (layout-only callers) colors and borders are omitted. */
 export function richVisualStyle(
   node: RichNode,
   palette?: RichPalette,
@@ -76,7 +69,6 @@ export function richVisualStyle(
   const style = raw as Record<string, unknown>;
   const out: RichVisualStyle = {};
   for (const [key, value] of Object.entries(style)) {
-    // Backgrounds and border colors stay with the host; text uses a named role only.
     if (key === "color") {
       const color = palette && richColor(value, palette);
       if (color) out[key] = color;

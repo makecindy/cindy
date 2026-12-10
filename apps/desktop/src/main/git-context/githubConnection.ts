@@ -17,10 +17,9 @@ const deviceFlowFailures = {
   unavailable: { errorCode: 'GITHUB_DEVICE_FLOW_UNAVAILABLE', message: 'GitHub device authorization is not available on this computer. Check the host configuration.' },
 } satisfies Record<Exclude<GithubDeviceFlowResult['status'], 'challenge'>, { errorCode: string; message: string }>;
 
-/** Verify the effective credential without returning credentials or remote error bodies. */
 export async function githubConnection(deps: {
   readGh(): Promise<string | null>;
-  readFallback(): string | null;
+  readFallback(): string | null | Promise<string | null>;
   readApp?(): Promise<string | null>;
   fetch: typeof fetch;
 }): Promise<GithubConnectionState> {
@@ -39,7 +38,7 @@ export async function githubConnection(deps: {
     }
     if (!token) {
       source = 'token';
-      token = deps.readFallback();
+      token = await deps.readFallback();
     }
     if (!token) {
       return appReadFailed ? { status: 'network', source: 'github-app' } : { status: 'missing' };
@@ -70,12 +69,6 @@ export async function githubConnection(deps: {
   }
 }
 
-/**
- * connect_account for a plugin that signs in through this computer's GitHub login (`gh-cli` secrets,
- * such as the GitHub plugin). Ready when the sign-in works; otherwise Cindy opens its own GitHub
- * sign-in dialog and/or starts the shared Device Flow (essential for SAML SSO refresh and IM/mobile
- * channels where a desktop popup is not visible). Never returns or asks for credentials.
- */
 export async function connectGithubSignInResult(
   ghostId: string,
   reauthorize: boolean,

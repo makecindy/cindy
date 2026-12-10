@@ -1,4 +1,5 @@
-/** Host ports for the shared Chat Server group model and execution core. */
+import { hiddenChatGroupsAction, runHiddenChatGroups } from '../../../desktop/src/main/maker-ipc/hiddenChatGroupsCore.js';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
@@ -16,18 +17,18 @@ import {
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
 import { createChatServerAgentTools, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
-import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, missingGroupCode, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
 import type { BotGroupOutboxSendAuthority } from '../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
 import { readChatGroupSendReceipt } from '../../../desktop/src/main/maker-ipc/chatGroupSend.js';
-import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
+import type { RoomExecution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
 import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
 import { botGroupListMessage } from '@cindy/maker-shared/botGroupPresentation';
-import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
+import { createConversationListState, InvalidConversationListReceipt } from '@cindy/maker-shared/chatConversationList';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { settleBounded, settledValues } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
 import type WebSocket from 'ws';
@@ -56,7 +57,7 @@ function desktopGroupSummary(
   snapshot: Snapshot,
   mainChat: readonly Message[],
 ) {
-  const summary = projection.summary(snapshot, false, capabilities, mainChat);
+  const { avatarUrl: _avatarUrl, supportsGroupAvatar: _supportsGroupAvatar, ...summary } = projection.summary(snapshot, false, capabilities, mainChat);
   return {
     ...summary,
     ...(inactiveRoom(snapshot.room) ? {
@@ -79,7 +80,7 @@ type DesktopGroupList = { self: string; rooms: DesktopGroupRead[] };
 export interface HostGroupEntryPorts {
   request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
     beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void,
-    beforeDispatch?: () => void): Promise<T>;
+    beforeDispatch?: () => void, singleDispatch?: boolean): Promise<T>;
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
   hasDesktopViewer?(): boolean;
@@ -115,7 +116,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   let startupRetry: ReturnType<typeof setTimeout> | undefined;
   const seenUnmatchedActiveBots = new Set<string>();
   const writeAuthority = new AsyncLocalStorage<Pick<BotGroupOutboxSendAuthority, 'assertCurrent'>
-    & Partial<Omit<BotGroupOutboxSendAuthority, 'assertCurrent'>>>();
+    & Partial<Omit<BotGroupOutboxSendAuthority, 'assertCurrent'>> & { singleDispatch?: boolean }>();
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
   let desktopListRead: GroupRead<DesktopGroupList> | undefined;
@@ -131,8 +132,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     if (id) {
       summaryReads.delete(id);
       desktopSummaryReads.delete(id);
-      // Inactive rows use /conversations alone. To observe an unarchive, their
-      // next summary must start from a fresh roster instead of the cached row.
       if (desktopInactiveRooms?.has(id)) desktopRosterRead = undefined;
     } else {
       roomsRead = undefined;
@@ -178,21 +177,22 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     unavailableUntil = 0;
     refreshExecution();
   });
-  const captureScope = () => {
+  const captureScope = (checkHold = true) => {
     const owner = activeOwnerScopeKey();
     const db = getCurrentDbClientSnapshot();
     const generation = ports.profileHoldGeneration();
     const auth = authGeneration;
-    return () => !disposed && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
-      && db === getCurrentDbClientSnapshot() && generation === ports.profileHoldGeneration() && auth === authGeneration;
+    const endpoint = ports.endpoint?.();
+    return () => endpoint === ports.endpoint?.() && !disposed && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
+      && db === getCurrentDbClientSnapshot() && (!checkHold || generation === ports.profileHoldGeneration()) && auth === authGeneration;
   };
   const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false): Promise<T> => {
     const current = captureScope();
     const authority = writeAuthority.getStore();
     if (method !== 'GET' && !authority) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
     const assertCurrent = () => {
-      if (!current()) throw new Error('OWNER_CHANGED');
       authority?.assertCurrent();
+      if (!current()) throw new Error('OWNER_CHANGED');
     };
     assertCurrent();
     const signal = authority?.signal ?? new AbortController().signal;
@@ -205,8 +205,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       const result = await ports.request<T>(route, signal, method, body, actorId, () => {
         dispatched = false;
         assertCurrent();
-      }, readOnly, undefined, beforeDispatch);
-      // A successful write may have completed just before a hold. Let it settle.
+      }, readOnly, undefined, beforeDispatch, beforeDispatch && authority?.singleDispatch);
       if (!beforeDispatch) assertCurrent();
       return result;
     } catch (error) {
@@ -234,7 +233,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return Math.max(error.retryAt ?? 0, cooldown);
   }
   async function readIdentity(api: ChatRequest = request, includeLocalProfiles = true) {
-    // A failed half of the identity read cannot release the retry while its sibling is still in flight.
     const [meRead, actorsRead] = await Promise.allSettled([readChatMe(api), readChatActors(api)]);
     if (meRead.status === 'rejected') {
       const time = now();
@@ -269,7 +267,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
-      // The same-account controller takes authorized media on demand. Never return a signed URL or a Host path.
       attachment: (_roomId, mediaId, name) => attachmentPlaceholder(mediaId, name),
     });
     return { self, selfDeviceId, directory, assistant, capabilities, profileIds, projection, me,
@@ -299,7 +296,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       },
     };
   }
-  const identity = () => identityCache.fresh() ?? identityCache.pending() ?? identityCache.refresh(readIdentity, captureScope());
+  const identity = (read = readIdentity) => identityCache.fresh() ?? identityCache.pending() ?? identityCache.refresh(read, captureScope());
   type Identity = Awaited<ReturnType<typeof identity>>;
 
   function stopExecution() {
@@ -461,8 +458,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       } else {
         rooms.push(...joined.slice(0, MAX_GROUPS - rooms.length));
       }
-      // Only the existing remote-resource preview is capped. The desktop
-      // receives an authoritative roster and needs all pages.
       if (page.length < 100 || (!desktop && (pageNumber === MAX_LIST_PAGES || rooms.length === MAX_GROUPS))) return rooms;
       const next = chatId.parse(page.at(-1)?.id);
       if (cursors.has(next)) throw new Error('INVALID_CHAT_RESPONSE');
@@ -491,7 +486,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       });
       if (shares.length) {
         const sources = new Map<string, Message | null>([...s.messages, ...visible].map(message => [message.id, message]));
-        // Most sources are already in the snapshot. Bound recovery of older authorized replies per opening.
         const missing = [...new Set(shares.map(({ card }) => card.messageId))].filter(messageId => !sources.has(messageId));
         const reads = await settleBounded(missing.slice(0, MAX_SHARE_SOURCE_READS), MAX_SHARE_SOURCE_CONCURRENCY, async messageId => {
           const source = await request<Message>(`/conversations/${id}/messages/${chatId.parse(messageId)}`);
@@ -512,11 +506,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       }
     }
     if (!current()) throw new Error('OWNER_CHANGED');
-    // Internal action preflights do not create a viewing lease.
     if (!summaryOnly && !writeAuthority.getStore()) changes?.watchRoom(person.self, id, s.cursor);
     return {
-      // The internal list backs both the schedule picker and the restricted resource list.
-      // Keep the server capability in the shared cache and restrict it at the resource boundary.
       ...projection.summary(s, false, summaryOnly || includeExecution
         ? { ...person.capabilities, groupAssistant: person.assistant !== null }
         : person.capabilities),
@@ -591,14 +582,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const { person, desktopCapabilities, rooms } = await roster;
     const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
       readSummary(desktopSummaryReads, room.id, async () => {
-        // Historical groups remain searchable without opening history or
-        // querying execution, plans or membership for every archived room.
         const projection = person.projection;
         const snapshot = inactiveRoom(room)
           ? { room: { ...room, topic: room.topic ?? '', description: room.description ?? '' }, members: [], messages: [], cursor: '' }
           : projection.shownSnapshot(await validatedSnapshot(read, room.id));
-        // The snapshot includes topic replies. Reuse the window's fallback to
-        // the latest main-chat page only when those replies displaced its preview.
         const mainChat = !inactiveRoom(snapshot.room) && snapshot.messages.length && !botGroupListMessage(snapshot.messages)
           ? await readChatMessages(read, room.id, new URLSearchParams({ limit: '20' }))
           : [];
@@ -612,6 +599,44 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return { self: person.self, rooms: settledValues(projected) };
   }
 
+  async function hiddenChatGroups(input: unknown, ctx: HostIpcHandlerContext) {
+    const action = hiddenChatGroupsAction.safeParse(input);
+    if (!action.success) throwIpcError('INVALID_PARAMS', 'Invalid hidden group action');
+    const db = getCurrentDbClientSnapshot();
+    if (!db || db.userId !== ctx.owner.dataOwnerId) throwIpcError('OWNER_CHANGED', 'Group account changed');
+    const ownerCurrent = captureScope(false);
+    const list = personalList;
+    const stillCurrent = () => ownerCurrent() && list === personalList;
+    ctx.registerReplyCheck?.(stillCurrent);
+    const generation = ports.profileHoldGeneration();
+    const assertCurrent = () => {
+      ctx.signal.throwIfAborted();
+      ctx.assertCallerAuthorized?.();
+      if (!stillCurrent()) throwIpcError('OWNER_CHANGED', 'Group account changed');
+      if (action.data.type === 'restore' && (ports.profileHeld() || generation !== ports.profileHoldGeneration())) {
+        throwIpcError('PRECONDITION_FAILED', 'Group profile ownership changed');
+      }
+    };
+    try {
+      assertCurrent();
+      const api: ChatRequest = (route, method = 'GET', body) => request(route, method, body, undefined, method === 'GET');
+      const person = await identity(() => readIdentity(api));
+      assertCurrent();
+      const result = await writeAuthority.run({ assertCurrent, signal: ctx.signal, singleDispatch: true }, () =>
+        runHiddenChatGroups(action.data, list, api, chatGroupCapabilities(person.me).supportsListRemoval, () => {
+          if (stillCurrent()) emitChanged('');
+        }));
+      if (!stillCurrent()) throwIpcError('OWNER_CHANGED', 'Group account changed');
+      return { ok: true as const, ...result };
+    } catch (error) {
+      if (isIpcError(error)) throw error;
+      const retryAt = rateLimitDeadline(error, LIST_TTL_MS, now());
+      if (error instanceof InvalidConversationListReceipt) throwIpcError('RESULT_UNKNOWN', 'The group restore receipt could not be verified');
+      const errorCode = retryAt === undefined ? missingGroupCode(chatErrorDiagnostic(error).code) : 'RATE_LIMITED';
+      return { ok: false as const, errorCode, ...(retryAt !== undefined ? { retryAt } : {}) };
+    }
+  }
+
   async function listDesktopGroups() {
     const current = captureScope();
     try {
@@ -622,16 +647,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (!current()) throw new Error('OWNER_CHANGED');
       const groups = rooms.map(room => room.summary);
       desktopInactiveRooms = new Set(groups.filter(group => group.archived).map(group => group.id));
-      // Muted and mentions-only groups do not get an account notice for every
-      // message. Give their previews the first room slots on the shared socket.
       const priority = ({ summary }: DesktopGroupRead) => Number(summary.notificationMode === 'all');
       const watchOrder = rooms.slice().sort((left, right) => priority(left) - priority(right));
       const scopes = new Map(watchOrder.map(({ summary, cursor }) => [summary.id, cursor]));
       changes?.watchDesktopList(self, scopes);
       return { ok: true as const, groups };
     } catch (error) {
-      // The IPC route compares its ingress owner on egress. Return a data-free
-      // failure here, including when an upstream await rejected during a switch.
       if (!current()) return chatGroupFailure(new Error('OWNER_CHANGED'));
       if (isIpcError(error)) throw error;
       const retryAt = rateLimitDeadline(error, LIST_TTL_MS, now());
@@ -642,7 +663,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   function management(person: Identity, profiles: Awaited<ReturnType<typeof readLocalProfiles>> = []) {
     const statuses = new Map(profiles.map(profile => [profile.id, profile.status]));
     return createChatGroupManagement({
-      request, snapshot, recentSnapshot: snapshot, selfId: () => person.self,
+      request, snapshot, recentSnapshot: snapshot, cachedSnapshot: () => undefined, selfId: () => person.self,
       selfDeviceId: () => person.selfDeviceId, assistantActorId: () => person.assistant,
       actors: () => [...person.directory.values()], localStatus: actor => statuses.get(actor.externalId),
       capabilities: () => ({ ...person.capabilities, groupAssistant: execution?.current() === true && person.assistant !== null }),
@@ -679,7 +700,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             break;
           case 'cancelAssistantDeviceWait': {
             activeExecution();
-            const rows = await request<Execution[]>(`/conversations/${id}/executions`);
+            const rows = await request<RoomExecution[]>(`/conversations/${id}/executions`);
             const value = rows.find(candidate => candidate.id === action.executionId);
             if (!value || !['queued', 'needs_input'].includes(value.status)) break;
             const person = await identity();
@@ -869,7 +890,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');
     return service.sendMessage(input, origin);
   };
-  return { ...provider, refreshExecution, stopExecution, listDesktopGroups, sendMessage,
+  return { ...provider, refreshExecution, stopExecution, listDesktopGroups, hiddenChatGroups, sendMessage,
     sendOutboxMessage(input: unknown, authority: BotGroupOutboxSendAuthority) {
       authority.assertCurrent();
       return writeAuthority.run(authority, () => sendMessage(input));

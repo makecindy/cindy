@@ -73,6 +73,8 @@
       "saveFailed": "壁紙の設定を保存できませんでした。",
       "static": "静止画",
       "dynamic": "動画",
+      "visibilityLabel": "壁紙の表示濃度",
+      "blurLabel": "壁紙のぼかし",
       "motionLabel": "表示方法",
       "options": {
         "none": "なし",
@@ -236,7 +238,15 @@
     "actionReplyPlaceholder": "返信を入力",
     "actionNotDelivered": "コンピューターに届きませんでした。Cindy を開いて対応してください。",
     "actionReplyNotDelivered": "返信を送信できませんでした。Cindy を開いて再送してください：{{text}}",
-    "actionRequestEnded": "このリクエストはすでに処理済みか、期限切れです。"
+    "actionRequestEnded": "このリクエストはすでに処理済みか、期限切れです。",
+    "liveActivity": "ライブアクティビティ",
+    "liveActivityHint": "進行中のタスクをロック画面とDynamic Islandに表示します。通知とは別の設定で、互いに影響しません。",
+    "liveActivitySystemOff": "iOSの設定で{{appName}}のライブアクティビティがオフになっています。表示するには設定でオンにしてください。",
+    "liveActivityOpenSystem": "設定を開く",
+    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。",
+    "liveUpdates": "ライブアップデート",
+    "liveUpdatesHint": "進行中のタスクをロック画面とステータスバーに表示します。通知とは別の設定で、互いに影響しません。",
+    "liveUpdatesSystemOff": "Androidの設定で{{appName}}のライブアップデートがオフになっています。表示するには設定でオンにしてください。"
   },
   "about": {
     "sectionTitle": "このスマートフォンについて",
@@ -250,8 +260,8 @@
     "connecting": "Relay に接続中",
     "stopped": "Relay 未接続",
     "lastSynced": "最終同期 {{time}}",
-    "canSync": "リモートセッションを同期できます。",
-    "reconnectHint": "ネットワーク回復後、リモートセッションは自動的に再購読されます。",
+    "canSync": "リモートタスクを同期できます。",
+    "reconnectHint": "ネットワーク回復後、リモートタスクは自動的に再購読されます。",
     "resumeHint": "アプリに戻るか再ログインすると接続が回復します。"
   },
   "header": {
@@ -315,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "ログアウトしますか？",
-    "logoutConfirmRunning": "実行中のセッションがあります。セッションはパソコンで実行を続けますが、このスマートフォンでは受信・操作できなくなり、保存されたアカウントとローカルのリモートミラーも削除されます。",
-    "logoutHint": "このスマホのすべてのアカウントとリモートミラーを削除します。パソコン側のセッションには影響しません。",
+    "logoutConfirmRunning": "実行中のタスクがあります。タスクはパソコンで実行を続けますが、このスマートフォンでは受信・操作できなくなり、保存されたアカウントとローカルのリモートミラーも削除されます。",
+    "logoutHint": "このスマホのすべてのアカウントとリモートミラーを削除します。パソコン側のタスクには影響しません。",
     "logout": "ログアウト",
     "loggingOut": "ログアウト中",
     "loggingOutAccessibility": "ログアウトしています"
@@ -511,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 ＋ 十字キー上下",
       "triggerScroll": "表示中の内容をスクロール",
       "sendText": "入力した文字を送信",
-      "taskHint": "これらの操作はセッション画面で使えます。音声キーに設定したボタンは音声入力が優先され、離すと文字が入力欄に残ります。"
+      "taskHint": "これらの操作はタスク画面で使えます。音声キーに設定したボタンは音声入力が優先され、離すと文字が入力欄に残ります。"
     }
   },
   "projectInfo": {
@@ -554,7 +564,32 @@
     "keepEditing": "編集を続ける",
     "discard": "破棄",
     "colors": {
-      "default": "標準色（テーマに合わせる）"
+      "default": "標準色（テーマに合わせる）",
+      "soft": "ソフト",
+      "vivid": "鮮やか",
+      "gradient": "グラデーション",
+      "peach": "ピーチ",
+      "apricot": "アプリコット",
+      "butter": "バター",
+      "lime": "ライム",
+      "mint": "ミント",
+      "aqua": "アクア",
+      "sky": "スカイ",
+      "periwinkle": "ペリウィンクル",
+      "lilac": "ライラック",
+      "orchid": "オーキッド",
+      "sakura": "桜色",
+      "rosy": "ローズ",
+      "gradient-sunset": "夕焼け",
+      "gradient-glow": "夕霞",
+      "gradient-grape": "グレープ",
+      "gradient-ocean": "オーシャン",
+      "gradient-forest": "フォレスト",
+      "gradient-lime": "ライム",
+      "gradient-rainbow": "虹",
+      "gradient-holo": "ホログラム",
+      "gradient-polar": "極地",
+      "gradient-tropic": "トロピカル"
     },
     "directories": "プロジェクトのディレクトリ",
     "directoriesHint": "このプロジェクトの全タスクに次のターンから適用されます。タスク固有の既存ディレクトリは保持されます。",
@@ -649,5 +684,19 @@
     "realtimeTierCustomHint": "Cindy AI または独自設定の互換リアルタイム音声モデルを選択",
     "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
     "realtimeCustomModelTitle": "カスタムリアルタイム音声モデル"
+  },
+  "connection": {
+    "title": "接続"
+  },
+  "aboutCindy": {
+    "title": "{{appName}}について"
+  },
+  "sharing": {
+    "title": "共有とギフトカード"
+  },
+  "community": {
+    "sectionTitle": "コミュニティ",
+    "officialGroupLabel": "Cindy 公式コミュニティ",
+    "officialGroupHint": "Cindy 内の公式グループチャットに参加して、チームや他のユーザーとフィードバックや活用法を共有できます。"
   }
 }

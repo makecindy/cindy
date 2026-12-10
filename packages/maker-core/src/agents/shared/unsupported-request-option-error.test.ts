@@ -6,7 +6,6 @@ import {
   unsupportedRequestOptionCompatOverride,
 } from './unsupported-request-option-error.js';
 
-// 真实形态（2026-09-20，Console Go / opencode-go + glm-5.3-flash）。
 const CONSOLE_GO_REJECTION =
   '400: {"param":"prompt_cache_retention","type":"invalid_request_error","message":'
   + '"Error from provider (Console Go): Upstream request failed: [invalid_request_error] '
@@ -42,8 +41,6 @@ describe('unsupported request option error', () => {
     });
   });
 
-  // issue #5878（2026-10-12）：政企/内网自定义 OpenAI 兼容网关只点名 prompt_cache_key。
-  // Pi 1.0.2 的特殊 URL 还需要精确路由 hook；真实 native integration 覆盖该差异。
   const CUSTOM_GATEWAY_KEY_REJECTION =
     '400: {"message":"Validation: Unsupported parameter(s): `prompt_cache_key`",'
     + '"type":"invalid_request_error"}';
@@ -66,7 +63,6 @@ describe('unsupported request option error', () => {
     ).toBe(true);
   });
 
-  // #6649: these gateways identify an unknown field in Chinese or in code/data.field.
   it.each([
     '400: {"code":"UNKNOWN_FIELD","message":"未知请求字段：prompt_cache_retention","data":{"field":"prompt_cache_retention"}}',
     '400: {"message":"未知请求字段：`prompt_cache_key`"}',
@@ -94,7 +90,6 @@ describe('unsupported request option error', () => {
     expect(unsupportedRequestOptionCompatOverride(message)).toBeUndefined();
   });
 
-  // #6570 / #9785: omitted, null and empty param all leave the rejected field to the message.
   describe.each(['prompt_cache_key', 'prompt_cache_retention'])('structured rejection of %s', (field) => {
     describe.each([false, true])('wrapped in error: %s', (wrapped) => {
       it.each(['omitted', 'null', 'empty', 'named'] as const)('accepts param %s', (paramForm) => {
@@ -142,14 +137,12 @@ describe('unsupported request option error', () => {
       'cache field requires an unrelated value',
       '400: {"type":"invalid_request_error","message":"prompt_cache_retention: requires a numeric value"}',
     ],
-    // 点名了别的参数：即使提到 prompt_cache_key 也不算（param 点名另一字段时同样拒绝）。
     ['unsupported parameter that is not a cache field', 'Unsupported parameter(s): `temperature`'],
     ['near-miss field name', 'Unsupported parameter(s): `prompt_cache_keyword`'],
     [
       'structured param names another cache-related field',
       '400: {"param":"prompt_cache_options","message":"Unsupported parameter(s): `prompt_cache_key`"}',
     ],
-    // 裸 invalid_request_error 不再算「不支持」；结构化 param 不点名被拒字段也不算。
     [
       'generic invalid_request_error mentioning both fields',
       '400: {"type":"invalid_request_error","message":"prompt_cache_retention conflicts with prompt_cache_options"}',

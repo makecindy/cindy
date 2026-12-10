@@ -38,17 +38,8 @@ export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
 export const SESSION_IMPORT_REMOTE_COLLECTION = 'session-import';
 export const SESSION_IMPORT_REMOTE_PRIMITIVES = ['session-import', 'session-import-sources-v2'] as const;
 
-/**
- * Matches Desktop's legacy plugin icon receipt ceiling (768 KiB data URL for up to 512 KiB icons)
- * so newer phones still render oversized icons from un-updated Desktop hosts without silently falling back.
- */
 export const MAX_REMOTE_ICON_DATA_URL_CHARS = 768 * 1024;
 
-/**
- * Primitives whose whole block data is kept for a dedicated screen that asked for them
- * (`getRemoteResource(..., supportedPrimitives)`); ordinary resource views never get it.
- * The screen still validates that data before using it.
- */
 const RICH_REMOTE_RESOURCE_PRIMITIVES: readonly string[] = [
   'form',
   BOT_GROUP_CHAT_PRIMITIVE,
@@ -60,7 +51,6 @@ const RICH_REMOTE_RESOURCE_PRIMITIVES: readonly string[] = [
   'mail-message',
 ];
 
-/** Teammate routines are gone; a stale `routines` link from an older desktop stays unsupported. */
 export function isMobileRemoteCollectionSupported(collectionId: string): boolean {
   return collectionId !== 'routines';
 }
@@ -76,7 +66,6 @@ export interface RemoteResourceHostTarget {
   deviceName: string;
 }
 
-/** Availability applies to discovery only; offline entries retain their cached projection. */
 export interface RemoteResourceDiscoveryTarget extends RemoteResourceHostTarget {
   offline?: boolean;
 }
@@ -90,7 +79,6 @@ export interface RemoteHomeCollection {
   targets: RemoteResourceHostTarget[];
 }
 
-/** Offline hosts keep an already discovered entry; revoked/disabled hosts do not. */
 export function remoteResourceDiscoveryTargets(
   devices: readonly { canOpen: boolean; state: string; deviceId: string; name: string }[],
   previous: readonly RemoteHomeCollection[],
@@ -103,11 +91,6 @@ export function remoteResourceDiscoveryTargets(
     }));
 }
 
-/**
- * What `remoteResourceDiscoveryTargets` reads from the device list, as one comparable value.
- * Presence also reports each computer's busy state and last-seen time; a caller that reruns
- * discovery for those asks every computer for its manifest again on each presence message.
- */
 export function remoteResourceDiscoveryKey(
   devices: readonly { canOpen: boolean; state: string; deviceId: string; name: string }[],
 ): string {
@@ -190,7 +173,6 @@ function normalizeRemoteTimestamp(value: unknown): number | undefined {
   return Number.isFinite(new Date(value).getTime()) ? value : undefined;
 }
 
-/** The conversation's inbox snooze (Session ISO fields). Malformed values drop the whole object. */
 function normalizeRemoteInboxSnooze(value: unknown): RemoteResourceDisplay['inboxSnooze'] | undefined {
   const record = recordOf(value);
   if (!record) return undefined;
@@ -226,7 +208,6 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(normalizeRemoteTimestamp(record.lastReplyAt) !== undefined ? { lastReplyAt: record.lastReplyAt as number } : {}),
     ...(normalizeRemoteTimestamp(record.lastReadAt) !== undefined ? { lastReadAt: record.lastReadAt as number } : {}),
-    // Its presence also says the host accepts a snooze written to the conversation Session.
     ...(inboxSnooze ? { inboxSnooze } : {}),
     ...(avatar ? { avatar } : {}),
     ...(status ? { status } : {}),
@@ -322,8 +303,6 @@ export async function loadRemoteResourceManifest(
   }
 }
 
-// Opt-in home discovery recovery: one request at a time per failed host, with
-// a finite budget. Cancellation releases the timer without touching shared links.
 async function loadHomeManifest(
   invoke: RemoteInvoke,
   target: RemoteResourceHostTarget,
@@ -350,12 +329,6 @@ async function loadHomeManifest(
   }
 }
 
-/**
- * Merge the same host-advertised collection across computers. The mobile shell
- * uses placement and portable display primitives after applying mobile availability.
- * A retry signal opts into bounded per-host recovery; callers must abort it when
- * their scope expires and use onProgress to receive healthy hosts without delay.
- */
 export async function discoverRemoteHomeCollections(
   invoke: RemoteInvoke,
   targets: readonly RemoteResourceDiscoveryTarget[],
@@ -460,7 +433,6 @@ export async function getRemoteResource(
     throw new Error('invalid remote resource response');
   }
   const source = recordOf(raw);
-  // Rich forms are consumed only by the dedicated editor, never ordinary resource views.
   if (supportedPrimitives.some(primitive => RICH_REMOTE_RESOURCE_PRIMITIVES.includes(primitive))) return {
     ...normalized, actions: normalizeRemoteActions(source?.actions), blocks: normalizeRemoteBlocks(source?.blocks),
   };
@@ -469,7 +441,6 @@ export async function getRemoteResource(
         const entry = recordOf(value);
         const id = boundedString(entry?.id, MAX_REMOTE_ID_CHARS);
         const label = normalizeRemoteText(entry?.label, 512);
-        // Forms remain unsupported; a malformed confirmation must never become an unconfirmed action.
         if (!entry || !id || !label || entry.fields) return [];
         let confirmation: RemoteActionDescriptor['confirmation'];
         if (entry.confirmation !== undefined) {
@@ -491,7 +462,6 @@ export async function getRemoteResource(
     const primitive = boundedString(block?.primitive, 64);
     const fallbackMarkdown = typeof block?.fallbackMarkdown === 'string' ? block.fallbackMarkdown : null;
     if (!id || !primitive || fallbackMarkdown === null || fallbackMarkdown.length > 131072) return [];
-    // Only the inert media URL primitive is needed here. Never copy arbitrary host data.
     const data = recordOf(block?.data);
     if (ref.kind === 'bot' && id === 'invitation' && primitive === 'status'
       && typeof data?.stage === 'string' && ['profile', 'skills', 'avatar', 'welcome', 'ready', 'failed'].includes(data.stage))
@@ -514,7 +484,6 @@ function normalizeRemoteCollectionItem(
   const display = normalizeRemoteDisplay(item?.display);
   const revision = boundedString(item?.revision, 1_024);
   if (!item || !ref || ref.collectionId !== collectionId || !display || !revision) return null;
-  // A teammate row carries a link per open task it follows (the desktop sends at most 200).
   const links = Array.isArray(item.links)
     ? item.links.slice(0, 256).flatMap((link) => {
         const normalized = normalizeRemoteLink(link);
@@ -551,14 +520,12 @@ export interface HostedRemoteCollectionItem {
   key: string;
   host: RemoteResourceHostTarget;
   item: RemoteCollectionItem;
-  /** Local direct Chat Server projection; never changes the device-link wire display. */
   lastReplySequence?: string;
+  failureAt?: number;
   chatUnread?: { count: number; mentioned: boolean; threadCount: number; threadMentioned: boolean };
-  /** Authorized server identities for direct group rows; display only, never cached as permissions. */
   groupMembers?: readonly Pick<BotGroupMemberView, 'botId' | 'name' | 'avatar' | 'avatarUrl' | 'avatarColor'>[];
 }
 
-/** Replace successful host shards while retaining stale rows for transiently failed hosts. */
 export function mergeRemoteCollectionHostShards(
   current: readonly HostedRemoteCollectionItem[],
   next: readonly HostedRemoteCollectionItem[],

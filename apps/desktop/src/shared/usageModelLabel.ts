@@ -17,12 +17,10 @@ function canonicalModelId(id: string, mode: 'aliases' | 'all'): string {
   return key;
 }
 
-// Normalize route aliases and spelling without collapsing separately registered editions.
 export function usageModelIdentity(raw: string): string {
   return canonicalModelId(localModelId(raw), 'aliases');
 }
 
-/** Routes retain the selected window, while native usage receipts use the base pricing model. */
 export function usageModelSelection(raw: string | null | undefined) {
   const id = localModelId(raw ?? '');
   const discounted = isCodexGatewayWireModel(id);
@@ -66,13 +64,11 @@ export function createUsageModelResolver(entries: Iterable<UsageModelEntry>) {
   };
 }
 
-/** Local fallback for models that have no name in the current catalog. */
 export function formatModelShort(id: string): string {
   if (typeof id !== 'string' || !id.trim()) return id;
   return formatCanonicalModel(canonicalModelId(localModelId(id), 'all')) || id;
 }
 
-/** Cost rows already have separate amounts, so retain edition suffixes without a catalog lookup. */
 export function formatItemizedUsageModelLabel(id: string): string {
   return formatCanonicalModel(usageModelIdentity(id)) || id;
 }

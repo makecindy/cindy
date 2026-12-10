@@ -62,7 +62,6 @@ function content() {
 }
 const access = () => screen.getAllByTestId('access')[0]!.textContent;
 
-// Only the account starts a check: a bridge that is a new object on every read must not loop.
 it('asks once per account, whatever the identity of the bridge', async () => {
   vi.stubGlobal('electronAPI', { get cloudSettings() { return { instanceAccess, instanceList }; } });
   render(content());
@@ -71,8 +70,6 @@ it('asks once per account, whatever the identity of the bridge', async () => {
   expect(instanceAccess).toHaveBeenCalledTimes(1);
 });
 
-// Real provider + Main bridge substitute: covers permissions, read-only empty
-// membership, account switch races and expiry, beyond link routing.
 it.each(['local', 'signed-out'])('does not query CIS in %s mode', async (mode) => {
   auth.mode = mode;
   render(content());
@@ -89,8 +86,8 @@ it.each(['CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_UNAVAILABLE'])(
     await act(async () => {});
     expect(access()).toBe('hidden');
     await act(async () => window.dispatchEvent(new Event('focus')));
-    expect(access()).toBe('allowed'); // An admitted account may have no instances yet.
-    expect(instanceAccess).toHaveBeenCalledTimes(2); // Shared across both consumers.
+    expect(access()).toBe('allowed');
+    expect(instanceAccess).toHaveBeenCalledTimes(2);
   },
 );
 
@@ -136,8 +133,6 @@ it('rechecks visible permissions periodically and removes revoked access', async
   expect(access()).toBe('hidden');
 });
 
-// An allowed account whose recheck cannot reach the service keeps its pages, marked unverified,
-// until the service answers again; a denial still removes them.
 it('keeps an allowed account on its pages while a recheck cannot reach the service', async () => {
   vi.useFakeTimers();
   render(<CloudInstanceAccessProvider><Probe /><UnverifiedProbe /></CloudInstanceAccessProvider>);
@@ -155,8 +150,6 @@ it('keeps an allowed account on its pages while a recheck cannot reach the servi
   expect([access(), unverified()]).toEqual(['hidden', 'false']);
 });
 
-// A throttled check waits for the service's time: hiding the window right after it starts no
-// quick retries, and the next check comes once due and in front.
 it('waits out a throttled access check and checks again only once due and in front', async () => {
   vi.useFakeTimers();
   const calls = () => instanceAccess.mock.calls.length;
@@ -171,14 +164,13 @@ it('waits out a throttled access check and checks again only once due and in fro
   } finally {
     await act(async () => { document.documentElement.removeAttribute('data-app-hidden'); });
   }
-  expect(calls()).toBe(1); // In front again, but not yet due.
+  expect(calls()).toBe(1);
   await act(async () => vi.advanceTimersByTimeAsync(21_000));
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   expect(calls()).toBe(2);
   expect(access()).toBe('allowed');
 });
 
-// Query only after Main has committed login and Renderer finished startup.
 it.each(['isInitializing', 'canEnterApp'])(
   'waits for %s before fetching admission',
   async (field) => {
@@ -216,8 +208,6 @@ it('coalesces focus and visibility events without missing a later revocation', a
   expect(instanceAccess).toHaveBeenCalledTimes(2);
 });
 
-// Both consumers must recover immediately after denied -> admitted -> denied,
-// without waiting for focus or the one-minute permission refresh interval.
 it('refreshes both entries on every account switch without reusing denied or allowed results', async () => {
   instanceAccess.mockResolvedValueOnce({ schemaVersion: 1, allowed: false });
   const view = render(content());
@@ -254,9 +244,6 @@ it('refreshes both entries on every account switch without reusing denied or all
   expect(instanceAccess).toHaveBeenCalledTimes(4);
 });
 
-// Main can publish a committed owner just before releasing its transition fence.
-// The first read then rejects even though the next read is authorized. No focus
-// or visible-page polling event is guaranteed after the switch.
 it('recovers from the account transition fence without focus, even while hidden', async () => {
   vi.useFakeTimers();
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
@@ -292,7 +279,6 @@ it('does not retry an explicit denial and cancels the outgoing account retry', a
   expect(instanceAccess).toHaveBeenCalledTimes(2);
 });
 
-// Only an account switch Main has not finished is retried quickly; the retries are bounded.
 it('bounds failed-read retries and cancels them when unmounted', async () => {
   vi.useFakeTimers();
   instanceAccess.mockRejectedValue(new Error('CLOUD_SETTINGS_SCOPE_CHANGED'));
@@ -306,8 +292,6 @@ it('bounds failed-read retries and cancels them when unmounted', async () => {
   expect(instanceAccess).toHaveBeenCalledTimes(4);
 });
 
-// Ordinary clients: a window without the main window's cloud bridge, or a region whose Main
-// has no cloud instance service, must not keep a periodic or focus-driven check running.
 it('makes no check in a window without the cloud bridge', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('electronAPI', {});
@@ -334,7 +318,6 @@ it('stops checking an account once Main reports no cloud instance service', asyn
   });
   expect(instanceAccess).toHaveBeenCalledTimes(1);
 
-  // Another account asks once again.
   auth.dataOwnerId = 'owner-b';
   auth.dataOwnerGeneration++;
   setDataOwnerGeneration(auth.dataOwnerId, auth.dataOwnerGeneration);
@@ -344,8 +327,6 @@ it('stops checking an account once Main reports no cloud instance service', asyn
   expect(access()).toBe('allowed');
 });
 
-// Unit regression: repeated CLOUD_SETTINGS_UNAVAILABLE previously retried on every focus and 60s
-// interval without backoff. Production entry: CloudInstanceAccessProvider with fake timers.
 it('backs off exponentially after consecutive CLOUD_SETTINGS_UNAVAILABLE errors and resets on online', async () => {
   vi.useFakeTimers();
   instanceAccess.mockRejectedValue(new Error('[CLOUD_SETTINGS_UNAVAILABLE] CLOUD_SETTINGS_UNAVAILABLE'));
@@ -353,11 +334,9 @@ it('backs off exponentially after consecutive CLOUD_SETTINGS_UNAVAILABLE errors 
   await act(async () => {});
   expect(instanceAccess).toHaveBeenCalledTimes(1);
 
-  // First failure allows one immediate focus recovery attempt; its failure starts 60s backoff.
   await act(async () => window.dispatchEvent(new Event('focus')));
   expect(instanceAccess).toHaveBeenCalledTimes(2);
 
-  // Focus storms and 30s elapsed within the 60s window must not fire another IPC.
   await act(async () => {
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new Event('focus'));
@@ -366,18 +345,15 @@ it('backs off exponentially after consecutive CLOUD_SETTINGS_UNAVAILABLE errors 
   await act(async () => window.dispatchEvent(new Event('focus')));
   expect(instanceAccess).toHaveBeenCalledTimes(2);
 
-  // At +60s the 3rd attempt runs and fails -> backs off 120s, so the +60s tick is skipped.
   await act(async () => vi.advanceTimersByTimeAsync(30_000));
   expect(instanceAccess).toHaveBeenCalledTimes(3);
   await act(async () => vi.advanceTimersByTimeAsync(60_000));
   await act(async () => window.dispatchEvent(new Event('focus')));
   expect(instanceAccess).toHaveBeenCalledTimes(3);
 
-  // After the full 120s backoff elapses, the 4th attempt runs.
   await act(async () => vi.advanceTimersByTimeAsync(60_000));
   expect(instanceAccess).toHaveBeenCalledTimes(4);
 
-  // Explicit network recovery (online) bypasses the remaining backoff and clears failure state.
   instanceAccess.mockResolvedValue({ schemaVersion: 1, allowed: true });
   await act(async () => window.dispatchEvent(new Event('online')));
   expect(instanceAccess).toHaveBeenCalledTimes(5);

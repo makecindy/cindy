@@ -1,20 +1,11 @@
+import { routeHostTerminal } from './ipc-bindings/terminal.ts';
 import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { readScopedHostSession } from './session-read-scope.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
-/**
- * What still runs while a desktop that opens this profile's database is live (coexistence plan A,
- * agent/profile-coexistence.ts). Everything else is refused, typed, before its handler runs; a path
- * added later is refused too until it is listed here. Allowed are reads, and what a running turn
- * needs to end: stopping it, and answering its permission requests, questions and plugin prompts.
- * Without those the turn would not end and the profile could never be released.
- */
 export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
-  // Reads: they answer from what this process holds or read the shared files; none writes. Not
-  // /api/browser-backend/get-health: a failed embedded-browser probe recovers the backend
-  // (health-service.ts getHealth), so it is refused like other writes.
   read: Object.freeze([
     '/api/me', '/api/auth/state', '/api/profile', '/api/runtime/sessions', '/api/conversations/search',
     '/api/sessions/list', '/api/sessions/get', '/api/sessions/messages', '/api/sessions/agent-switch-intent',
@@ -27,42 +18,29 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
     '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
+    '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions',
   ]),
-  // Trusted native-client pure reads (loopback Bearer + matching host instance, no Origin):
-  // allowed while held without opening them to Web cookies or remote Device Link callers.
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
     '/api/ghosts/mirrors', '/api/ghosts/composer-list',
+    '/api/terminal/list', '/api/terminal/read',
   ]),
   desktopControl: Object.freeze(['/api/plugin-engines/refresh', '/api/notifications/clear-session-attention']),
-  // Stopping or interrupting the running turn.
+  trustedStop: Object.freeze(['/api/terminal/stop', '/api/terminal/dispose', '/api/terminal/shutdown']),
   stop: Object.freeze(['/api/input/stop']),
-  // Answering the running turn: its permission requests and questions, and its plugin prompts. An
-  // install consent is answered only with a refusal (below): accepting installs into the shared profile.
   answer: Object.freeze(['/api/interactions/respond', '/api/ghosts/confirm/resolve', '/api/ghosts/install-consent/resolve']),
-  // Renewing the account session (reviewer, 2026-11-17): the one shared credential the Host writes
-  // while held, because it would sign itself out otherwise (auth/refresh.mjs). A window in client
-  // mode asks the Host to renew through this path; refused, the window takes it as a failed renewal.
   renew: Object.freeze(['/api/auth/refresh']),
 });
 const READ_DURING_OWNER_DRAIN = new Set([...HOST_PATHS_ALLOWED_WHILE_HELD.read, ...HOST_PATHS_ALLOWED_WHILE_HELD.trustedRead]);
 const ALLOWED_WHILE_HELD = new Set(Object.values(HOST_PATHS_ALLOWED_WHILE_HELD).flat());
 
-/** Owner business operations shared by HTTP and authenticated Device Link.
- * Transport admission and owner leases belong to the caller. No synthetic HTTP
- * request, loopback bearer or renderer sender is created for remote clients.
- */
 export function createHostService(deps) {
   return async function invoke(pathname, body = {}, context = {}) {
     const url = { pathname };
     const held = deps.profileHold?.();
 
-    // Account switching & in-Host login routes (docs/host/client-mode-account-switch.md §§2, S3, S5, ⑥):
-    // 1. S3: strictly Bearer + matching x-cindy-host-instance (rejects web cookie sessions before anything else).
-    // 2. ⑥: mutating account/login endpoints fail closed with fixed code while an embedded desktop holds the profile.
-    // 3. S5: every error is reduced to a fixed code `{ error: CODE }`, never raw exception text or upstream bodies.
     if (pathname.startsWith('/api/auth/accounts/')) {
       if (!context.trustedNativeClient) {
         return { status: 403, body: { error: 'PERMISSION_DENIED' } };
@@ -155,7 +133,17 @@ export function createHostService(deps) {
 
     for (const action of ['list', 'ensure-singleton', 'upsert', 'close', 'setActive', 'reorder']) {
       if (url.pathname === `/api/right-sidebar-tabs/${action}`)
-        return { status: 200, body: await deps.rightSidebarTabs[action](body) };
+        return { status: 200, body: action === 'close'
+          ? await deps.rightSidebarTabs[action](body, context)
+          : await deps.rightSidebarTabs[action](body) };
+    }
+    if (pathname === '/api/project-search/start' || pathname === '/api/project-search/cancel') {
+      if (!context.trustedNativeClient) return { status: 403, body: { error: 'PERMISSION_DENIED' } };
+      return { status: 200, body: await deps.projectSearch.invoke(pathname.slice('/api/project-search/'.length), body) };
+    }
+    if (pathname.startsWith('/api/terminal/')) {
+      return routeHostTerminal({ pathname, body, trustedNativeClient: context.trustedNativeClient === true,
+        held: Boolean(held), service: deps.windowTerminal });
     }
     if (url.pathname === '/api/task-tags/execute') {
         return { status: 200, body: await deps.executeTaskTags(body.request) };
@@ -167,8 +155,6 @@ export function createHostService(deps) {
     if (url.pathname === '/api/runtime/sessions') {
         return { status: 200, body: await deps.listRunningSessions(body.options) };
     }
-    // Settings the browser client renders: read from, and written to, the
-    // Desktop's own files so both clients show one copy of the account.
     if (url.pathname === '/api/profile') {
         return { status: 200, body: await deps.profile() };
     }
@@ -199,7 +185,6 @@ export function createHostService(deps) {
     if (url.pathname === '/api/auth/refresh') {
         return { status: 200, body: await (deps.refreshAuth ? deps.refreshAuth() : { ok: true }) };
     }
-    // The preload contract for `localDb.sessions.list()` is a bare array.
     if (url.pathname === '/api/sessions/list') {
         return { status: 200, body: await deps.listSessions(body) };
     }
@@ -216,8 +201,6 @@ export function createHostService(deps) {
       return { status: 200, body: await deps.updateProjectInfo(body.input, { desktopRequest: body.requestId }) };
     }
     if (pathname === '/api/project-info/set') {
-      // Older Desktop proxies forward page input with the local bearer. They can edit
-      // existing metadata, but cannot introduce a new filesystem or credential grant.
       return { status: 200, body: await deps.updateProjectInfo(body, { legacyDesktop: context.caller?.startsWith('local-api:') }) };
     }
     if (url.pathname === '/api/project-aliases/list') {
@@ -233,13 +216,15 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.listRecentWorkdirs() };
     }
     if (url.pathname === '/api/sessions/create') {
+        if (deps.sshTaskPort && context.runSshTask && body?.remoteHostId) {
+          return context.runSshTask(201, check => deps.sshTaskPort.create(body, check));
+        }
         return { status: 201, body: await deps.createSession(body) };
     }
     if (url.pathname === '/api/sessions/update') {
         return { status: 200, body: await deps.updateSession(String(body.sessionId ?? ''), body.patch ?? {}, body.deleteTarget !== undefined ? { deleteTarget: body.deleteTarget } : undefined) };
     }
     if (url.pathname === '/api/sessions/set-effort') {
-      // The desktop's set-effort, set-fast-mode and set-thinking-enabled, with their IPC arguments.
       const result = body.options !== undefined
         ? await deps.setSessionEffort(body.sessionId, body.effort, body.options)
         : await deps.setSessionEffort(body.sessionId, body.effort);
@@ -252,14 +237,12 @@ export function createHostService(deps) {
       return { status: 200, body: (await deps.setSessionThinkingEnabled(body.sessionId, body.enabled)) ?? null };
     }
     if (url.pathname === '/api/sessions/set-permission-mode') {
-      // The desktop's set-permission-mode and set-plan-mode, with their IPC arguments.
       return { status: 200, body: (await deps.setSessionPermissionMode(body.sessionId, body.mode)) ?? null };
     }
     if (url.pathname === '/api/sessions/set-plan-mode') {
       return { status: 200, body: (await deps.setSessionPlanMode(body.sessionId, body.enabled)) ?? null };
     }
     if (url.pathname === '/api/sessions/set-model') {
-      // The desktop's set-model, with its IPC arguments (the web client passes them through).
       return { status: 200, body: await deps.setSessionModel(String(body.sessionId ?? ''), body.model, body.providerId, body.revision, body.selection) };
     }
     if (url.pathname === '/api/sessions/switch-agent') {
@@ -314,9 +297,21 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.dismissError(body.sessionId, body.clientId) };
     }
     if (url.pathname === '/api/messages/create') {
-        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), body.message ?? {}) };
+        const message = { ...(body.message ?? {}) };
+        let agentMeta = message.agentMeta;
+        if (typeof agentMeta === 'string') {
+            try {
+                agentMeta = JSON.parse(agentMeta);
+            } catch {
+                agentMeta = null;
+            }
+        }
+        if (agentMeta && typeof agentMeta === 'object' && !Array.isArray(agentMeta)) {
+            message.agentMeta = { ...agentMeta };
+            delete message.agentMeta.botOpening;
+        }
+        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), message) };
     }
-    // The preload contract for `localDb.messages.list()` is a bare array.
     if (url.pathname === '/api/messages/list') {
         return { status: 200, body: await (deps.messagesList ? deps.messagesList(String(body.sessionId ?? ''), Number(body.limit ?? 200), body.before ?? null) : deps.history(String(body.sessionId ?? ''), Number(body.limit ?? 200))) };
     }
@@ -333,6 +328,10 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts') {
         return { status: 200, body: await deps.ghosts() };
+    }
+    if (url.pathname === '/api/ghosts/roster-changed') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop client is required');
+        return deps.ghostRosterChanged(body);
     }
     if (url.pathname === '/api/ghosts/mirrors') {
         if (!context.trustedNativeClient) {
@@ -378,7 +377,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.agentAuthState(body.agentKind) };
     }
     if (url.pathname === '/api/agents/status') {
-        return { status: 200, body: await deps.agentStatus(body.agentKind) };
+        return { status: 200, body: await deps.agentStatus(body.agentKind, body.binaryOnly === true) };
     }
     const authChannel = {
       '/api/agents/login': 'maker:auth:trigger-login',
@@ -470,13 +469,17 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.projection(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/enqueue') {
-        return { status: 200, body: await deps.input.enqueue(String(body.sessionId ?? ''), body.item ?? {}, body.options) };
+        const id = String(body.sessionId ?? '');
+        if (deps.sshTaskPort && context.runSshTask) {
+          return context.runSshTask(200, check => deps.sshTaskPort.enqueue(id, body.item ?? {}, body.options, check));
+        }
+        return { status: 200, body: await deps.input.enqueue(id, body.item ?? {}, body.options) };
     }
     if (url.pathname === '/api/input/stop') {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/steer') {
-        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {});
+        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {}, undefined, body.options);
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {
@@ -518,12 +521,14 @@ export function createHostService(deps) {
     if (url.pathname === '/api/input/retry-last-error') {
         const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0
           ? body.confirmedRecoveryClientId.trim() : undefined;
+        const tailGuard = Object.hasOwn(body, 'expectedTailRecoveryId') ? { expectedTailRecoveryId: body.expectedTailRecoveryId } : undefined;
         const retryOpts = body.ownerConfirmed === true && confirmedRecoveryClientId
-          ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined;
+          ? { ownerConfirmed: true, confirmedRecoveryClientId, ...tailGuard } : tailGuard;
         return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), retryOpts) };
     }
     if (url.pathname === '/api/input/clear-error') {
-        return { status: 200, body: await deps.input.clearError(String(body.sessionId ?? '')) };
+        const tailGuard = Object.hasOwn(body, 'expectedTailRecoveryId') ? { expectedTailRecoveryId: body.expectedTailRecoveryId } : undefined;
+        return { status: 200, body: await (tailGuard ? deps.input.clearError(String(body.sessionId ?? ''), tailGuard) : deps.input.clearError(String(body.sessionId ?? ''))) };
     }
     if (url.pathname === '/api/agent-commands') {
         return { status: 200, body: await deps.agentCommands(body) };

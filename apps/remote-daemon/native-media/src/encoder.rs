@@ -6,11 +6,6 @@ use openh264::encoder::{
 use openh264::formats::{RgbSliceU8, YUVBuffer};
 use openh264::OpenH264API;
 
-/// Cross-platform H.264 Annex-B software encoder backed by Cisco OpenH264.
-/// Used for Linux cloud desktops (Xvfb/headless), generic JPEG capture fallback,
-/// and deterministic synthetic E2E testing. When a native hardware H.264 stream
-/// (such as macOS VideoToolbox) is available, Annex-B frames bypass this encoder
-/// directly into WebRTC RTP.
 pub struct H264Encoder {
     encoder: Option<Encoder>,
     width: usize,
@@ -40,7 +35,6 @@ impl H264Encoder {
         if self.bitrate_bps != next_bps || self.fps != next_fps {
             self.bitrate_bps = next_bps;
             self.fps = next_fps;
-            // Rebuild on next frame so bitrate/fps ceilings take immediate effect.
             self.encoder = None;
             self.keyframe_requested = true;
         }
@@ -78,7 +72,6 @@ impl H264Encoder {
         Ok(self.encoder.as_mut().expect("encoder initialized"))
     }
 
-    /// Encode an RGB24 frame into Annex-B H.264 NAL units.
     pub fn encode_rgb(&mut self, rgb: &[u8], width: usize, height: usize) -> Result<Vec<u8>> {
         if width < 2 || height < 2 {
             return Err(anyhow!(
@@ -101,7 +94,6 @@ impl H264Encoder {
             ));
         }
 
-        // Crop 1px odd edge if needed so I420 chroma planes are exact.
         let cropped;
         let slice_data: &[u8] = if even_w == width && even_h == height {
             &rgb[..even_w * even_h * 3]
@@ -130,7 +122,6 @@ impl H264Encoder {
         Ok(out)
     }
 
-    /// Decode a JPEG image (e.g. from native fallback capture) and encode into Annex-B H.264.
     pub fn encode_jpeg(&mut self, jpeg_bytes: &[u8]) -> Result<Vec<u8>> {
         let mut decoder = jpeg_decoder::Decoder::new(jpeg_bytes);
         let pixels = decoder.decode().context("JPEG decode failed")?;
@@ -155,7 +146,6 @@ impl H264Encoder {
     }
 }
 
-/// Deterministic animated RGB frame generator for end-to-end Chromium WebRTC testing.
 pub struct SyntheticFrameGenerator {
     pub width: usize,
     pub height: usize,
@@ -181,8 +171,6 @@ impl SyntheticFrameGenerator {
         let w = self.width;
         let h = self.height;
 
-        // Background gradient + moving bright indicator square so both frame
-        // decoder counters AND pixel-change assertions pass cleanly.
         let box_size = (w.min(h) / 6).max(24);
         let box_x = ((t as usize * 11) % (w - box_size).max(1)).min(w - box_size);
         let box_y = ((t as usize * 7) % (h - box_size).max(1)).min(h - box_size);
@@ -195,7 +183,7 @@ impl SyntheticFrameGenerator {
             for x in 0..w {
                 let idx = row_offset + x * 3;
                 if in_box_y && x >= box_x && x < box_x + box_size {
-                    self.buffer[idx] = 234; // Cindy orange accent
+                    self.buffer[idx] = 234;
                     self.buffer[idx + 1] = 107;
                     self.buffer[idx + 2] = 23;
                 } else {
@@ -209,10 +197,6 @@ impl SyntheticFrameGenerator {
     }
 }
 
-/// Framed binary stream packet emitted by native hardware capture helpers:
-/// `[u32 big-endian payload_len][u8 flags][u32 big-endian duration_ms][payload]`
-/// - `flags & 0x01`: H.264 IDR keyframe
-/// - `flags & 0x02`: UTF-8 JSON cursor overlay snapshot (`RemoteDesktopCursor` or `null`)
 pub const H264_FRAME_HEADER_LEN: usize = 9;
 pub const H264_MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const H264_FLAG_KEYFRAME: u8 = 0x01;
@@ -288,7 +272,6 @@ mod tests {
             .expect("second frame encodes");
         assert!(!second.is_empty());
 
-        // Forced keyframe after PLI must succeed cleanly.
         enc.request_keyframe();
         let third = enc
             .encode_rgb(gen.next_rgb(), w, h)
@@ -320,7 +303,6 @@ mod tests {
         wire.extend_from_slice(&33u32.to_be_bytes());
         wire.extend_from_slice(&nal);
 
-        // Also verify cursor JSON metadata framing in the same stream.
         let cursor_json = br#"{"visible":true,"x":0.5,"y":0.5}"#;
         let mut cursor_wire = Vec::new();
         cursor_wire.extend_from_slice(&(cursor_json.len() as u32).to_be_bytes());
@@ -328,7 +310,6 @@ mod tests {
         cursor_wire.extend_from_slice(&50u32.to_be_bytes());
         cursor_wire.extend_from_slice(cursor_json);
 
-        // Feed byte-by-byte to stress partial buffering.
         let mut packets = Vec::new();
         for b in wire.into_iter().chain(cursor_wire) {
             packets.extend(framer.push(&[b]).expect("valid chunk"));

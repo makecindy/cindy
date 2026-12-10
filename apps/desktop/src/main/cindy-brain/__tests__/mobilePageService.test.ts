@@ -115,10 +115,6 @@ function setup(
   };
 }
 describe('mobile plugin pages', () => {
-  // #8460 / unit: old controllers strip agentDeviceId from a remote initial selection.
-  // Existing page tests only forwarded answers; they did not exercise the broker accepting a
-  // local namesake. Real page-open → request → poll → answer must reject before delivery when
-  // source support is absent, while preserving new controllers' explicit return to this computer.
   it.each([
     { controller: 'legacy', capable: false, remoteInitial: true, localAnswer: true },
     { controller: 'source-aware', capable: true, remoteInitial: true, localAnswer: false },
@@ -128,7 +124,6 @@ describe('mobile plugin pages', () => {
     let picker!: GhostModelPicker;
     const h = setup({ answerModelPicker: (page, id, route) => picker.resolve(page, id, route) });
     const { pageId } = (await h.invoke('open:panel', capable ? { modelPickerRemoteSources: true } : {})).result as { pageId: string };
-    // The same provider/model is available at home: availability alone cannot detect a lost source.
     const available = vi.fn(async () => true);
     picker = new GhostModelPicker({ getGhost: () => h.ghost, installation: () => 'r1',
       target: (id, page) => page ? h.service.modelPickerTarget(page, id) : null, available });
@@ -154,8 +149,6 @@ describe('mobile plugin pages', () => {
       await h.invoke('close', { pageId });
     }
   });
-  // New Host picker round trip: page/controller ownership and suspend cancellation are
-  // not covered by the existing directory picker. Minimal input: one native request. Tier: unit.
   it('delivers model selection only to its source controller and cancels it when the page suspends', async () => {
     const answer = vi.fn(async () => ({ handled: true, accepted: true }));
     const h = setup({ answerModelPicker: answer }), { pageId } = await h.open();
@@ -192,8 +185,6 @@ describe('mobile plugin pages', () => {
     expect(h.taskSettings.read).toHaveBeenCalledWith('practice', 'r1');
   });
 
-  // Workspace plugins create ordinary tasks too; reuse the same trusted Host settings API.
-  // Opt-out hides the card without revoking the existing owner's settings access. tier: unit.
   it.each([true, false])('offers workspace task settings with card visibility %s', async (showTaskPreferences) => {
     const h = setup();
     h.ghost.manifest.workspace = true;
@@ -211,8 +202,6 @@ describe('mobile plugin pages', () => {
       { expectedRevision: 'settings-r1', permissionMode: 'ask' }, expect.any(Function));
   });
 
-  // Detailed introduction: the detail resource only carries a flag; the phone fetches the
-  // content for its own locale, and one reply stays within the device-link message budget.
   it('offers the detailed introduction on demand within the reply budget', async () => {
     const image = (fill: string) => 'data:image/png;base64,' + fill.repeat(1_500_000);
     const readme = vi.fn(async (_ghost: InstalledGhost, locale: string) => ({
@@ -554,10 +543,6 @@ describe('mobile plugin pages', () => {
     await expect(h.open()).rejects.toThrow();
   });
 
-  // Bug (2026-12-01): unified mail plugins declare `mail: true` without `card`, so
-  // `open-interaction` rejected remote mobile/desktop mail card actions with NOT_FOUND.
-  // Existing mobilePageService tests never exercised `open-interaction`.
-  // Minimal input: enabled/disabled plugins across `card` / `mail` / neither. Tier: unit.
   it.each([
     { label: 'card plugin', card: {}, mail: undefined, enabled: true, allowed: true },
     { label: 'mail-only plugin', card: undefined, mail: true as const, enabled: true, allowed: true },
@@ -578,7 +563,6 @@ describe('mobile plugin pages', () => {
     expect(typeof pageId).toBe('string');
     expect(() => h.service.assertInteraction(pageId, 'practice', 'phone-a')).not.toThrow();
     expect(() => h.service.assertInteraction(pageId, 'practice', 'phone-b')).toThrow();
-    // Interaction leases remain card-action-only and never grant page post/fetch access.
     await expect(h.invoke('post', { pageId, channel: 'practice-ui', data: {} })).rejects.toThrow();
     await expect(h.invoke('fetch', { pageId, path: '/kv' })).rejects.toThrow();
     await h.invoke('close', { pageId });
@@ -653,8 +637,6 @@ it('projects optional Host ordering facts without changing legacy lists on metad
 });
 
 
-// The real get projection must retain semantic icon keys alongside localized copy;
-// checking both prevents controllers from having to infer permission kinds from text.
 it('projects PC permission facts in the phone locale, excludes tools and keeps OAuth scopes', async () => {
   const h = setup();
   h.ghost.manifest.tools = [{name: 'calendar_events', description: 'Read events', parameters: {type: 'object'}}];

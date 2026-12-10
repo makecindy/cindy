@@ -98,7 +98,6 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({ useAgentIslandActivityMap: () => state.empty }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaWorkerSession: () => false }));
-// The island payload carries localized fallbacks; tests only need the key back.
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }),
 }));
@@ -132,8 +131,6 @@ afterEach(() => {
 });
 
 describe('app badge projection lifecycle', () => {
-  // Existing Dock tests did not verify the island or its read action. One unread local chat
-  // and one offline remote chat must survive task-list loading and use the same read positions (unit).
   it('syncs companion unread independently of task loading and applies owner-fenced island reads', () => {
     const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
     let read!: (chat: AgentIslandCompanionChatRead, stamp: DataOwnerPushStamp) => void;
@@ -170,17 +167,7 @@ describe('app badge projection lifecycle', () => {
     view.rerender(<AppBadgeAttentionSync />);
     expect(set.mock.calls.at(-1)![0].chats[0].unread).toBe(false);
   });
-  // 测试价值
-  // - 生产入口与可观察结果：`AppBadgeAttentionSync` → `useCompanionIslandChats` 把 preview 推给
-  //   灵动岛卡片；空串/空白会在岛卡片上留一条空行。
-  // - Bug 依据：`lastMessageRole !== 'assistant'` 时直接给 `''`，远程行直接透传 `bot.preview`，
-  //   与侧栏伙伴行是同一处空白（2026-11 用户反馈）。
-  // - 现有覆盖缺口：相邻用例只断言 sessionId/visible/unread，没有断言第二行内容。
-  // - 最小失败输入：最后一条还是用户发言且无描述的伙伴；远程 preview 为 `' \u200B '`。
-  // - tier：unit（jsdom，真实组件入口）；单文件实测约 2.4s。
   it('never sends a blank second line to the island card', () => {
-    // A first-turn chat (last message from the user) and a whitespace-only remote preview used to
-    // travel as ''/'   ', which the island renders as an empty detail line.
     const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish,
       agentIsland: { setCompanionChats: set } });
@@ -237,15 +224,12 @@ describe('app badge projection lifecycle', () => {
 
   it('keeps publishing the projection when the archived bucket is still loading or broken', () => {
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
-    // 历史桶只补齐去重目录；它一直 loading / 报错也不得把计入数的投影一次次吞掉，
-    // 否则角标会永久停在最后一次推送的旧值（界面上已经没有未读了）。
     state.historyLoading = true;
     state.historyError = new Error('db busy');
     const view = render(<AppBadgeAttentionSync />);
     expect(state.publish).toHaveBeenLastCalledWith(
       expect.objectContaining({ count: 3, sessionIds: ['a', 'b', 'c'] }),
     );
-    // 历史桶一直坏着，同一个组件在未读清零后也必须把 0 推下去。
     state.attention = new Map();
     view.rerender(<AppBadgeAttentionSync />);
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0 }));
@@ -290,7 +274,6 @@ describe('app badge projection lifecycle', () => {
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
   });
 
-  // commandWork:回合已结束但后台命令(跑测试、构建)仍在工作,与后台子代理同口径只点亮显示。
   it.each(['running', 'starting', 'background', 'commandWork'] as const)(
     'promotes %s workers without broadening operation guards',
     (source) => {
@@ -375,11 +358,6 @@ it('excludes archived group unread state from the app badge', () => {
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
 });
 
-// bot-group-chat.md, section 8.5 & cindy-bots-runtime.md: global attention
-// (Dock/taskbar badge and collapsed sidebar teammate count) follows the user's
-// group notification setting without clearing group list unread or read state (unit).
-// Existing coverage only filtered muted groups on Windows and kept them in navigation.
-// Minimal failing input: an unread group set to 'none' or 'mentions' (without mention) on macOS.
 it('applies group notification settings to macOS Dock badge and sidebar navigation count', () => {
   vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
   let group = {
@@ -400,13 +378,11 @@ it('applies group notification settings to macOS Dock badge and sidebar navigati
     expect(group.serverUnread.count).toBe(2);
   };
 
-  // 关闭通知：普通未读与 @我 均不计入 Dock 与侧栏收起态汇总。
   check(0);
   group = { ...group, serverUnread: { count: 2, mentioned: true } };
   botState.groups = [group];
   check(0);
 
-  // 仅 @我：有 @我 时提示，无 @我 时过滤。
   group = { ...group, notificationMode: 'mentions' };
   botState.groups = [group];
   check(1);
@@ -414,7 +390,6 @@ it('applies group notification settings to macOS Dock badge and sidebar navigati
   botState.groups = [group];
   check(0);
 
-  // 所有消息 / 旧端缺省：普通未读正常计入。
   group = { ...group, notificationMode: 'all' };
   botState.groups = [group];
   check(1);
@@ -426,8 +401,6 @@ it('applies group notification settings to macOS Dock badge and sidebar navigati
   check(0);
 });
 
-// bot-group-chat.md, section 8.5: Windows taskbar suppresses muted and unmentioned
-// mentions-only groups, flashes on new @mentions, and stays quiet when relaxing settings (unit).
 it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and navigation without replaying alerts on unmute', (platform) => {
   vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const group = { id: 'group', archived: false, notificationMode: 'all', lastReplyAt: 100 };
@@ -462,7 +435,6 @@ it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and 
   botState.unreadGroups.clear();
   view.rerender(<AppBadgeAttentionSync />);
 
-  // A single refresh can include unread that arrived during mute and the unmute.
   botState.groups = [{ ...group, lastReplyAt: 200 }];
   botState.unreadGroups.add(group.id);
   view.rerender(<AppBadgeAttentionSync />);
@@ -471,7 +443,6 @@ it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and 
     windowsHasNewAttention: false,
   }));
 
-  // Mentions-only: new @mention requests a flash, while relaxing to 'all' restores old unread quietly.
   botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 1, mentioned: false } }];
   view.rerender(<AppBadgeAttentionSync />);
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
@@ -497,8 +468,6 @@ it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and 
   }));
 });
 
-// PR #13211: a new unread group must request a taskbar flash on Windows and Linux even when another
-// group is muted in the same refresh. The total alone can stay unchanged (unit).
 it.each(['win32', 'linux'] as const)('requests a %s taskbar flash for a new unread group in a mixed refresh', (platform) => {
   vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const restored = { id: 'restored', notificationMode: 'none' };

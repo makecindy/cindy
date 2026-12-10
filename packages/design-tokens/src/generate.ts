@@ -132,8 +132,6 @@ export async function buildProductionFiles(root = findRepoRoot()) {
                 }),
               )) +
               declaration("NUMERIC_TEXT_CLASSES", Object.keys(f.numeric)) +
-              // 层级刻度：JS 里需要数字的地方（style 计算、组件 zIndex 参数）读这里；
-              // 类名表供 cn() 的 tailwind-merge 识别 z-<层名> 冲突。
               declaration("Z_INDEX_LAYERS", values(f.zIndex)) +
               declaration("Z_INDEX_CLASSES", Object.keys(f.zIndex)),
           );
@@ -167,11 +165,10 @@ export async function buildProductionFiles(root = findRepoRoot()) {
           );
           for (const [file, theme] of Object.entries(bindings.themes)) {
             const path = `apps/desktop/src/renderer/themes/builtin/${file}`;
-            const entries = Object.entries(theme.tokens).map(([id, token]) => {
-              const description = (source[token] as { $description?: string })
-                .$description;
-              return `  ${JSON.stringify(id)}: ${JSON.stringify(formatToken(token, tokens, source))},${description ? ` // ${description.replaceAll("\n", " ")}` : ""}`;
-            });
+            const entries = Object.entries(theme.tokens).map(
+              ([id, token]) =>
+                `  ${JSON.stringify(id)}: ${JSON.stringify(formatToken(token, tokens, source))},`,
+            );
             outputFile(
               path,
               replaceRegion(
@@ -297,7 +294,6 @@ export async function generateProduction(root = findRepoRoot(), check = false) {
       try {
         current = readFileSync(file.path, "utf8");
       } catch {
-        /* New full-file output. */
       }
       if (current !== file.body) {
         const temporary = `${file.path}.ds8-${process.pid}.tmp`;

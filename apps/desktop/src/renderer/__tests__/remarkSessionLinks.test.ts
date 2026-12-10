@@ -66,7 +66,6 @@ describe('remarkSessionLinks', () => {
   });
 
   it('leaves legacy project links with raw delimiters as plain text (review P2)', () => {
-    // 旧编码放行 `'()`;白名单截断出的前缀链接会指错项目,整段维持纯文本。
     expect(runOnText('xdt-maker://project/%2Ftmp%2Ffoo(copy)')).toEqual([
       { type: 'text', value: 'xdt-maker://project/%2Ftmp%2Ffoo(copy)' },
     ]);
@@ -79,14 +78,11 @@ describe('remarkSessionLinks', () => {
     expect(runOnText('xdt-maker://other/foo')).toEqual([
       { type: 'text', value: 'xdt-maker://other/foo' },
     ]);
-    // 非法 % 序列解析不出 sessionId → 不切
     expect(runOnText('xdt-maker://session/%ZZ')).toEqual([
       { type: 'text', value: 'xdt-maker://session/%ZZ' },
     ]);
   });
 
-  // 双 scheme 收敛:主 scheme cindy:// 链接与历史 xdt-maker://(上方全部用例)
-  // 同一口径切 link 节点。
   it('converts primary-scheme cindy:// session and project URLs', () => {
     const cindySession = 'cindy://session/03e0c22d-19db-4ac5-814f-1ea04040b471';
     expect(runOnText(`见 ${cindySession}?message=m1。`)).toEqual([

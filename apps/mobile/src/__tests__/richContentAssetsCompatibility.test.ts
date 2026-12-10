@@ -82,8 +82,6 @@ describe('Mobile Mermaid legacy WebView compatibility', () => {
         delete globalThis.structuredClone;
       `, context);
       runInContext(MOBILE_MERMAID_JS, context, { timeout: 10_000 });
-      // JSDOM has no SVG layout engine; only text measurements are stubbed.
-      // The actual bundled parser, sanitizer, graph layout and renderer all run.
       runInContext(`
         SVGElement.prototype.getBBox = function () { return { x: 0, y: 0, width: 80, height: 24 }; };
         SVGElement.prototype.getComputedTextLength = function () { return this.textContent.length * 8; };
@@ -103,8 +101,6 @@ describe('Mobile Mermaid legacy WebView compatibility', () => {
       context.diagram = diagram.replace('https:example.com/diagram', 'javascript:alert(1)');
       const blocked = await runInContext(`mermaid.render('legacy-blocked', diagram)`, context);
       const blockedSvg = new dom.window.DOMParser().parseFromString(blocked.svg, 'image/svg+xml');
-      // The URL sanitizer maps this scheme to about:blank, then strict DOMPurify
-      // removes the href altogether from the final SVG.
       expect(blockedSvg.querySelector('a')).not.toBeNull();
       expect(blockedSvg.querySelector('a')?.getAttribute('href')).toBeNull();
       await expect(runInContext(`mermaid.parse('flowchart TD\\n A[')`, context)).rejects.toThrow();

@@ -1,10 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * VisibilityEditorDialog — 「管理可见性」弹窗,对齐 SkillHub 工作台同名能力。
- *
- * 归属由新服务根据当前 membership 固定：个人 Skill 只允许
- * public/private，组织 Skill 只允许 public/shared。客户端不再提供归属转移。
- */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -16,23 +10,19 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useSkillhubIdentityPolicy } from '../hooks/useSkillhubIdentityPolicy';
 
 import { VisibilityCard } from '../PublishDialog';
-import { marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
+import { isMarketActionResultUnknown, marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
 
 export type VisibilityTier = 'public' | 'team' | 'private';
 
 type VisibilityEditorDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 已发布 skill 的 slug */
   skillName: string;
-  /** 当前可见档位(回显「当前」徽标) */
   currentTier: VisibilityTier;
-  /** 当前归属:org = 团队归属 */
   currentOwnerType?: string;
   publicReview?: { status: 'pending' | 'rejected'; reason?: string };
-  /** 保存成功后回调(父组件刷新详情) */
   onSaved: () => void;
-  /** viewer 等无写权限时:弹窗只读打开(控件禁用 + 顶部提示),不能保存。 */
+  onUnconfirmed: () => void;
   readOnly?: boolean;
 };
 
@@ -44,6 +34,7 @@ export function VisibilityEditorDialog({
   currentOwnerType,
   publicReview,
   onSaved,
+  onUnconfirmed,
   readOnly = false,
 }: VisibilityEditorDialogProps) {
   const { t } = useTranslation();
@@ -51,8 +42,6 @@ export function VisibilityEditorDialog({
   const identityPolicy = useSkillhubIdentityPolicy(user);
   const currentOwnerIsTeam = currentOwnerType === 'org';
 
-  // loading 初始为 true,且关闭时复位 —— Dialog 在数据就绪前不挂载,
-  // 避免"先弹出矮窗再撑开"的跳变(设计规范:拿到数据后一次成型)。
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -64,14 +53,11 @@ export function VisibilityEditorDialog({
       setLoading(true);
       return;
     }
-    // 每次打开都从当前状态重置(避免上次编辑残留)
     setTier(currentTier);
     setLoadError(null);
     setLoading(false);
   }, [open, currentTier]);
 
-  // ── 校验(对齐 SkillHub StepMeta/管理弹窗规则) ──────────────────────────
-  // ── 影响提示(SkillHub origin/main 同款文案) ───────────────────────────
   const tierChanged = tier !== currentTier;
   const leavingMarket = currentTier === 'public' && tier !== 'public';
   const teamOwnedToPrivate = currentOwnerIsTeam && tier === 'private';
@@ -112,21 +98,14 @@ export function VisibilityEditorDialog({
         : currentTier === 'team'
           ? 'team' as const
           : undefined;
-      // 归属由服务端根据当前 membership 固定，客户端只修改可见性。
-      let visRes: Awaited<ReturnType<typeof window.electronAPI.skillhub.setPublishedVisibility>>;
-      try {
-        visRes = await window.electronAPI.skillhub.setPublishedVisibility({
-          name: skillName,
-          visibility,
-          previousCatalogScope,
-        });
-      } catch (err) {
-        const failure = marketActionFailure(err);
-        toast.error(marketActionErrorMessage(failure.error, failure.errorCode));
-        return;
-      }
+      const visRes = await window.electronAPI.skillhub.setPublishedVisibility({
+        name: skillName,
+        visibility,
+        previousCatalogScope,
+      }).catch((err: unknown) => ({ success: false as const, ...marketActionFailure(err) }));
       if (!visRes.success) {
         toast.error(marketActionErrorMessage(visRes.error, visRes.errorCode));
+        if (isMarketActionResultUnknown(visRes.errorCode)) onUnconfirmed();
         return;
       }
       toast.success(visRes.result?.reviewStatus === 'pending'
@@ -195,7 +174,6 @@ export function VisibilityEditorDialog({
                       : t('skillhub.visibilityEditor.publicReviewRejected', { reason: publicReview.reason || '—' })}
                   </div>
                 ) : null}
-                {/* 可见范围三卡(与发布弹窗共用 VisibilityCard) */}
                 <div className="flex flex-col gap-1.5">
                   <span className="block px-0.5 text-13 font-medium text-[var(--settings-section-desc)]">
                     {t('skillhub.visibilityEditor.tierLabel')}
@@ -234,7 +212,6 @@ export function VisibilityEditorDialog({
                   </div>
                 </div>
 
-                {/* 影响提示 */}
                 {impactText ? (
                   <div
                     className={cn(

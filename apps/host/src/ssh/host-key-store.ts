@@ -12,24 +12,30 @@ export interface HostSshTrustPorts {
   holdGeneration(): number;
 }
 
-/** Bind each operation to the owner runtime and the hold generation at its start. */
-export function createHostSshAdmission(ports: HostSshTrustPorts) {
+export function captureHostSshReplyIdentity(ports: HostSshTrustPorts) {
   const { dataOwnerId, ownerGeneration } = ports.owner();
   const db = ports.db();
   return () => {
+    const current = ports.owner();
+    if (
+      ports.isOwnerBoundaryPending()
+      || !dataOwnerId
+      || db?.userId !== dataOwnerId
+      || current.dataOwnerId !== dataOwnerId
+      || current.ownerGeneration !== ownerGeneration
+      || ports.db() !== db
+    ) {
+      throw createIpcError('OWNER_CHANGED', 'Active account changed');
+    }
+  };
+}
+
+export function createHostSshAdmission(ports: HostSshTrustPorts) {
+  const assertOwner = captureHostSshReplyIdentity(ports);
+  return () => {
     const generation = ports.holdGeneration();
     const assertWritable = () => {
-      const current = ports.owner();
-      if (
-        ports.isOwnerBoundaryPending()
-        || !dataOwnerId
-        || db?.userId !== dataOwnerId
-        || current.dataOwnerId !== dataOwnerId
-        || current.ownerGeneration !== ownerGeneration
-        || ports.db() !== db
-      ) {
-        throw createIpcError('OWNER_CHANGED', 'Active account changed');
-      }
+      assertOwner();
       const hold = ports.profileHold();
       if (hold) throw holdError(hold);
       if (ports.holdGeneration() !== generation) throw holdError('Profile hold changed');

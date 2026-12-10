@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "網路恢復後自動繼續",
     "networkRecoveryRemoteDeviceAutoContinue": "裝置重新連上後自動繼續",
     "noRetryContent": "沒有可重新傳送的內容，請清除錯誤後重新輸入。",
+    "piRestoreTimeoutQueued": "Pi 恢復任務逾時。訊息尚未送出，仍在佇列中。",
     "piImageInputUnsupported": "目前的 Pi 模型未啟用圖片輸入。請切換到支援圖片的模型；如果這是自訂模型，請在供應商設定中開啟「支援圖片輸入」，然後建立新的 Pi 任務。",
     "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
     "credentialSwitchWait": "正在等待其它 Codex 任務結束，結束後自動傳送",
@@ -600,7 +601,19 @@
   "learning": {
     "memory": "已記住：{{title}}",
     "skillCreated": "已建立技能：{{title}}",
-    "skillUpdated": "已更新技能：{{title}}"
+    "skillUpdated": "已更新技能：{{title}}",
+    "memoryReads_other": "讀取了 {{count}} 條記憶",
+    "memoryScopeUser": "關於你",
+    "memoryScopeProject": "專案",
+    "memoryReads_one": "讀取了 {{count}} 條記憶",
+    "memoryHostUnsupported": "這台電腦上的 Cindy 版本暫不支援遠端查看已存記憶，更新電腦端後即可直接查看與編輯。",
+    "memoryDeleteTitle": "刪除這條記憶？",
+    "memoryDeleteConfirm": "Cindy 之後不會再參考「{{title}}」。",
+    "memoryTitleLabel": "標題",
+    "memoryBodyLabel": "內容",
+    "memoryTypeFeedback": "你的要求",
+    "memoryTypeProject": "專案",
+    "memoryTypeReference": "參考"
   },
   "richAnswer": {
     "send": "傳送訊息",
@@ -806,6 +819,13 @@
     "untitled": "未命名任務",
     "startedOne": "開了任務",
     "handedToOne": "交給任務",
+    "orcaHandedTo": "已交給",
+    "orcaSeparator": "、",
+    "orcaAnd": " 和 ",
+    "orcaUnnamed_one": "{{count}} 位未命名 Worker",
+    "orcaUnnamed_other": "{{count}} 位未命名 Worker",
+    "orcaMore": "等 {{count}} 位 Worker",
+    "orcaCollapse": "收合",
     "status": {
       "running": "執行中",
       "needsAction": "待確認",

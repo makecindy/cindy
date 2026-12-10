@@ -41,7 +41,6 @@ function nativeDefaultEffort(
   const declared = PROVIDER_MODEL_CATALOG.providers[providerId]?.find(
     (model) => model.id === row.id,
   )?.defaultEffort;
-  // The Pi wire adapter omits Cindy defaults; retain the standard catalog's explicit choice.
   return declared === null ||
     (declared !== undefined && efforts.includes(declared))
     ? declared
@@ -50,7 +49,6 @@ function nativeDefaultEffort(
 
 function portablePiApi(api: string | undefined): PiModelApi | undefined {
   switch (api) {
-    // Same Responses wire family; pi-host retains the specialized subscription adapter.
     case "openai-codex-responses":
       return "openai-responses";
     case "anthropic-messages":
@@ -63,14 +61,6 @@ function portablePiApi(api: string | undefined): PiModelApi | undefined {
   }
 }
 
-/**
- * Convert Pi's pinned native catalog into a legacy/offline Pi declaration fallback.
- * Explicit server declarations replace this public membership list; native transport
- * compatibility is consumed separately by pi-host.
- *
- * The OpenAI subscription route keeps Cindy's `chatgpt/` identity prefix, while its native
- * `openai-codex-responses` transport remains in the raw snapshot for pi-host to materialize.
- */
 export function piNativeCatalogModels(
   piProviderId: string,
   options: { idPrefix?: string; group?: string } = {},
@@ -102,8 +92,6 @@ export function piNativeCatalogModels(
       name: row.name ?? row.id,
       ...(options.group ? { group: options.group } : {}),
       sortOrder: index,
-      // Unknown models remain usable. Neither a predecessor window nor the
-      // generic working budget is a verified limit of the newly imported model.
       contextWindow: declaredWindow ?? previousWindow ?? 200_000,
       contextWindowVerified: declaredWindow !== undefined,
       ...(Number.isFinite(row.maxTokens) && row.maxTokens! > 0
@@ -113,8 +101,6 @@ export function piNativeCatalogModels(
       discoveredMetadata: {
         ...(row.name ? { name: row.name } : {}),
         ...(declaredWindow !== undefined ? { contextWindow: declaredWindow } : {}),
-        // Thinking tiers are imported defaults, not account discovery. Keep
-        // them on the fallback model so shared Registry efforts can replace them.
         ...(row.maxTokens ? { maxOutputTokens: row.maxTokens } : {}),
         ...(row.input
           ? { supportsImageInput: row.input.includes("image") }
@@ -142,11 +128,6 @@ function wireProtocolToPiCatalogApi(protocol: ProviderWireProtocol): string {
   }
 }
 
-/**
- * Whether a user runtime still points at the official Pi route of `piProviderId`
- * (single catalog baseUrl and API family, same as pi-host's official-model overlay gate).
- * A hand-edited endpoint or protocol must not borrow the official capability table.
- */
 export function piNativeCatalogRouteMatches(
   piProviderId: string,
   baseUrl: string,
@@ -167,12 +148,6 @@ export function piNativeCatalogRouteMatches(
   );
 }
 
-/**
- * Capability defaults of one official Pi catalog model, for user sources that are marked
- * with `piCatalogProviderId` but whose stored model lacks reasoning metadata (sources created
- * before `catalogPresetId` existed). Keeps the Orca/route projection on the same capability
- * table pi-host materializes at runtime; explicit user settings still override these defaults.
- */
 export function piNativeCatalogModelDefaults(
   piProviderId: string,
   modelId: string,

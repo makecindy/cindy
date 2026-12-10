@@ -45,9 +45,6 @@ describe('session send outcome', () => {
     );
   });
 
-  // 2026-12-06 incident, unit: a shared host refusal is a definite non-dispatch.
-  // Without the bounded cause the outcome said only "Provider rejected ...",
-  // so the user and the log could not tell why the message was not sent.
   it.each([
     ['shared-turn-busy', '[SHARED_TURN_BUSY] Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.'],
     ['shared-turn-stopped', '[SHARED_TURN_STOPPED] Your message was not sent. The computer running the Agent stopped this turn before it started.'],
@@ -62,9 +59,6 @@ describe('session send outcome', () => {
     });
   });
 
-  // #12924, unit: a Pi history read that the upstream refused is a definite
-  // non-dispatch. The outcome must say "not sent" and keep the bounded cause
-  // so the UI can explain it instead of showing the generic "reply failed".
   it('names a failed Pi history read with its bounded upstream status', () => {
     const result: SessionSendResult = {
       accepted: false,

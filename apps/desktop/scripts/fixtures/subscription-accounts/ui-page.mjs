@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-/** 账号区读到之后默认收成一行(每个账号的余量写在这一行)；这里检查的是账号列表本身，先点开。 */
 async function expandAccounts(page) {
   await page.locator('[data-testid="subscription-accounts-summary"], [data-testid="subscription-accounts-body"]:not(.hidden)').first().waitFor({ state: 'attached' });
   const summary = page.getByTestId('subscription-accounts-summary');
@@ -71,8 +70,6 @@ export default {
       return;
     }
     if (ui.case === 'reorder') {
-      // 2026-11-28 user decision: several accounts open by default and are ordered right here, by a drag handle on
-      // each row. Failing input: the accounts stay folded, a row has no handle, or dragging does not reorder.
       await page.getByTestId('subscription-account').first().waitFor();
       assert.equal(await page.getByTestId('subscription-accounts-summary').count(), 0);
       const rows = page.getByTestId('subscription-account');
@@ -90,11 +87,9 @@ export default {
       await page.mouse.up();
       await page.waitForFunction((second) => document.querySelector('[data-testid="subscription-account"] [title]')?.getAttribute('title') === second, before[1]);
       assert.deepEqual(await names(), [before[1], before[0], before[2]]);
-      // The usage bars of every account still share the same columns after the list is wrapped for sorting.
       assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
       return;
     }
-    // 第一次读取还没回来时没有可点开的：占位在收起的摘要那一行。
     if (ui.case === 'plugin-engine-retry') {
       const retry = page.getByRole('button', { name: await ui.t('commonUi.retry') });
       await retry.click();
@@ -158,7 +153,6 @@ export default {
     }
     if (ui.case === 'loading') {
       await page.getByTestId('subscription-accounts-loading').waitFor();
-      // Revealed after the short delay that keeps a quick read from flashing it.
       await page.waitForFunction(() => {
         const shapes = document.querySelector('[data-testid="subscription-accounts-loading"] > [aria-hidden="true"]');
         return !!shapes && getComputedStyle(shapes).visibility === 'visible';
@@ -196,9 +190,7 @@ export default {
       await ui.capture('account-resets');
     }
     assert.equal(await page.getByRole('switch').count(), codex ? 6 : 3);
-    // How the accounts are picked is set right here (2026-11-28 user decision; it used to be set only under Smart routing).
     await page.getByTestId('route-strategy-control').getByRole('combobox', { name: await ui.t('modelGroups.settings.pick'), exact: true }).waitFor();
-    // Every account's bars share one column, whatever each account's own labels and numbers are.
     const bars = await page.locator('[data-testid="subscription-account"] [role="progressbar"]').evaluateAll(elements =>
       elements.map(element => {
         const box = element.getBoundingClientRect();
@@ -212,7 +204,6 @@ export default {
       await rows.nth(0).getByText(await ui.t('subscriptionAccounts.longLivedToken.tag'), { exact: true }).waitFor();
       await rows.nth(0).getByText(await ui.t('subscriptionAccounts.longLivedToken.expiresInDays', { days: 300 }), { exact: true }).waitFor();
       await rows.nth(1).getByText(await ui.t('subscriptionAccounts.longLivedToken.expiresInDays', { days: 20 }), { exact: true }).waitFor();
-      // The ordinary sign-in is no longer what keeps these rows running: no renewal button.
       assert.equal(await rows.nth(1).getByRole('button', { name: await ui.t('subscriptionAccounts.loginAccountAria', { name: 'long.work.account@research.example.com' }), exact: true }).count(), 0);
       await ui.capture('token');
       await page.getByRole('button', { name: await ui.t('providerGroup.member.moreAria', { name: 'alex@example.com' }) }).click();

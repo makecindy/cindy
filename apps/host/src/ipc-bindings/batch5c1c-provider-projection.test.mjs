@@ -1,10 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：桌面 Host IPC 代理 → 本机 HTTP → 注册表绑定、真实 owner SQLite 与伙伴目录读取。
- * - 依据与缺口：既有嵌入桌面列表会触发初始化和修复。已有 5B 只测已读账本，未覆盖目录合并。
- * - 最小失败输入：hold 中的旧头像、失配的 canonical 镜像、比已读水位晚的种子、读取间切号。
- * - tier：进程内联调，临时资料及本机回环，无 Electron、无外部连接。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';

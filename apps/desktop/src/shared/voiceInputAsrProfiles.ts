@@ -60,27 +60,16 @@ export const LITELLM_QWEN3_REALTIME_TRANSCRIPTION_MODEL = 'qwen3-asr-flash-realt
 export const LITELLM_QWEN3_REALTIME_TRANSCRIPTION_PATH =
   `/dashscope/api-ws/v1/realtime?model=${encodeURIComponent(LITELLM_QWEN3_REALTIME_TRANSCRIPTION_MODEL)}`;
 export const LITELLM_QWEN3_REALTIME_PCM_SAMPLE_RATE = 16_000;
-// Volcengine SAUC ASR is exposed as a provider-native websocket passthrough.
-// It does not have a /v1/models model id; routing is by endpoint path +
-// X-Api-Resource-Id. Keep the display model descriptive but do not send it as
-// a model parameter.
 export const LITELLM_VOLCENGINE_SAUC_ASR_DISPLAY_MODEL = 'volcengine-sauc-asr';
 export const LITELLM_VOLCENGINE_SAUC_ASR_ENDPOINT_PATH = '/volcengine/api/v3/sauc/bigmodel_async';
 export const LITELLM_VOLCENGINE_SAUC_ASR_RESOURCE_ID = 'volc.seedasr.sauc.duration';
 export const LITELLM_VOLCENGINE_SAUC_ASR_PCM_SAMPLE_RATE = 16_000;
 export const LITELLM_TRANSCRIPTION_MODEL = 'elevenlabs/scribe_v2';
 export const CUSTOM_REALTIME_ASR_DISPLAY_MODEL = 'Custom realtime ASR';
-/** Display/usage model id of the on-device recognizer Cindy downloads (SenseVoice-Small). */
 export const LOCAL_SHERPA_ONNX_ASR_MODEL = 'sensevoice-small-int8';
 
 export const DEFAULT_VOICE_INPUT_PROVIDER_KIND = 'litellm-volcengine-sauc-asr';
 
-// Default ASR fallback chain, highest priority first. Only LiteLLM-backed
-// providers are listed: they share the same XD Gateway credential, so a chain
-// hop never needs a credential the user has not already configured. Providers
-// that need separate credentials (ElevenLabs direct, OpenAI Codex realtime) stay
-// out of the default chain — users can still put them into a custom chain via
-// voice-input-models.json / XDT_VOICE_INPUT_ASR_PROVIDER_CHAIN.
 export const DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN = [
   'litellm-volcengine-sauc-asr',
   'litellm-qwen3-asr-flash-realtime',
@@ -90,18 +79,12 @@ export const DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN = [
 const elevenLabsRealtimeProfile = {
   source: 'byok',
   auth: 'api-key',
-  // 「工具密钥」页 2026-07-13 下架(最后一把 mivo key 随意识化迁走),
-  // 直连 key 的配置引导落到模型供应商页。
   settingsTab: 'providers',
   mode: 'elevenlabs-realtime',
   missingCredentialMessage: 'API key is required for ElevenLabs Scribe realtime voice input.',
   errorFallbackMessage: 'ElevenLabs Scribe realtime transcription failed.',
 } as const;
 
-// ASR provider registry shared by main/preload/renderer. Future realtime ASR
-// models should be added here first: endpoint/auth/sample-rate/pricing belong
-// to the profile. Only add provider code when the upstream WebSocket protocol
-// is not covered by an existing `protocolProfile`.
 export const VOICE_INPUT_ASR_PROFILES = {
   'custom-realtime-asr': {
     id: 'custom-realtime-asr',
@@ -131,10 +114,6 @@ export const VOICE_INPUT_ASR_PROFILES = {
     model: 'scribe_v3_live',
     displayName: 'ElevenLabs Scribe v3 Live',
   },
-  // Kept as an explicit fallback for future experiments. It is not the
-  // default today because the Codex OAuth realtime route cannot reliably drive
-  // gpt-realtime-whisper in this app, while XD LiteLLM exposes working
-  // realtime ASR through provider-specific passthrough endpoints.
   'openai-realtime-whisper': {
     id: 'openai-realtime-whisper',
     model: OPENAI_REALTIME_TRANSCRIPTION_MODEL,
@@ -218,8 +197,6 @@ export const VOICE_INPUT_ASR_PROFILES = {
     missingCredentialMessage: 'API key is required for LiteLLM voice input.',
     errorFallbackMessage: 'XD LiteLLM batch transcription failed.',
   },
-  // Offline voice input. Not a user-selectable service: settings turn it on as
-  // a fallback (or always), and it never appears in the service lists.
   'local-sherpa-onnx': {
     id: 'local-sherpa-onnx',
     model: LOCAL_SHERPA_ONNX_ASR_MODEL,
@@ -260,7 +237,6 @@ export function isVoiceInputProviderKind(value: string): value is VoiceInputProv
   return value in VOICE_INPUT_ASR_PROFILES;
 }
 
-/** Offline recognition is driven by its own settings, never chosen as a service. */
 export function isUserSelectableVoiceInputProvider(provider: VoiceInputProviderKind): boolean {
   return getVoiceInputAsrProfile(provider).mode !== 'local-offline';
 }
@@ -309,7 +285,6 @@ export function estimateVoiceInputAsrCostUsd(provider: VoiceInputProviderKind, a
   return (audioMs / 60_000) * pricing.usd;
 }
 
-/** Formats an ASR profile's reference per-minute USD cost for settings option descriptions. */
 export function formatVoiceInputAsrPerMinuteUsd(pricing?: VoiceInputAsrPricing): string | null {
   if (!pricing || !Number.isFinite(pricing.usd) || pricing.usd <= 0) return null;
   const perMinuteUsd = pricing.unit === 'audio-second' ? pricing.usd * 60 : pricing.usd;

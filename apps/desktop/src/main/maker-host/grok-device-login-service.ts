@@ -18,7 +18,6 @@ interface Flight {
 let flight: Flight | null = null;
 let onConnected: ((owner: string) => Promise<void>) | null = null;
 
-/** Registered by the Desktop bootstrap, which owns provider cache reconciliation. */
 export function setGrokDeviceLoginConnectedHandler(
   handler: (owner: string) => Promise<void>,
 ): void {
@@ -29,7 +28,6 @@ function currentOwner(): string | null {
   return isAppSessionBoundaryPending() ? null : activeOwnerScopeKey();
 }
 
-/** A single Host-owned flight is shared by every agent and window for the current owner. */
 export async function startGrokDeviceLogin(): Promise<GrokLoginState> {
   const owner = currentOwner();
   if (!owner) throw new Error('Owner unavailable');
@@ -85,7 +83,6 @@ export async function startGrokDeviceLogin(): Promise<GrokLoginState> {
         try {
           await onConnected?.(owner);
         } catch {
-          /* login is already persisted */
         }
       } else {
         next.state = {

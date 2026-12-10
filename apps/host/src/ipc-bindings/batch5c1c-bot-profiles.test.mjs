@@ -1,10 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：桌面 Host IPC 代理 → 本机 HTTP → 注册表绑定、真实 owner SQLite 与伙伴目录读取。
- * - 依据与缺口：既有嵌入桌面列表会触发初始化和修复。已有 5B 只测已读账本，未覆盖目录合并。
- * - 最小失败输入：hold 中的旧头像、失配的 canonical 镜像、比已读水位晚的种子、读取间切号。
- * - tier：进程内联调，临时资料及本机回环，无 Electron、无外部连接。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -259,7 +252,6 @@ test('fresh roster is pending and only the writable owner lifecycle prepares the
   assert.deepEqual((await h.invoke(LIST)).map(p => [p.id, p.name, p.sessions]), [['cindy-default', 'Cindy', []]]);
   assert.deepEqual(h.changes, ['cindy-default']);
   assert.equal(fs.readFileSync(path.join(h.ownerRoot, 'bots', '.initial-companion'), 'utf8'), '1\n');
-  // The durable once-off receipt also covers the empty roster after the user's later removal.
   await h.db.delete(botProfiles).where(eq(botProfiles.id, 'cindy-default')).run();
   await h.createDirectory().prepareDefault();
   assert.deepEqual(await h.invoke(LIST), []);

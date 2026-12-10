@@ -9,7 +9,6 @@ import { persistNewSessionDraftEdit, type NewSessionDraftEdit } from './persistN
 
 type CreationRecord = DurableOutboxRecord & { creation: NonNullable<DurableOutboxRecord['creation']> };
 
-/** The form owns one edit claim until its recovery route changes or unmounts. */
 export function useNewSessionDurableEdit({ sessionId, deviceId, owner, getToken, hasInput, leaveForeignRecovery, onRestore, onEdited, onError }: {
   sessionId: string;
   deviceId: string;
@@ -60,8 +59,6 @@ export function useNewSessionDurableEdit({ sessionId, deviceId, owner, getToken,
           && r.item.clientId === merged.item.clientId && r.deviceId === deviceId && r.accountId === owner.accountKey);
         if (!active || !isMobileAuthOwnerCurrent(owner) || !saved?.creation || !isDurableCreationDraft(saved)
           || !getCurrentMobileOutboxRecords().includes(saved)) return;
-        // Storage/attachment consolidation may outlive a user edit. Abandon
-        // this attempt without claiming the saved draft or replacing the form.
         restorationHandled = true;
         if (callbacks.current.hasInput()) return;
         editingRecord.current = saved;
@@ -79,15 +76,12 @@ export function useNewSessionDurableEdit({ sessionId, deviceId, owner, getToken,
       const pending = pendingEdit.current;
       pendingEdit.current = Promise.resolve();
       unsubscribe();
-      // Keep the existing claim until the last serialized edit settles. A new
-      // blank form must not restore a revision the user has just deleted.
       void pending.then(() => releaseEditClaim?.(), () => releaseEditClaim?.());
     };
   }, [sessionId, deviceId, owner]);
   return { edit, flush };
 }
 
-/** Resume only while this form is still blank when asynchronous storage becomes ready. */
 export function useAutoResumeNewSessionDraft({ enabled, deviceId, workingDir, owner, hasInput, getToken, onError, onResume }: {
   enabled: boolean;
   deviceId: string;

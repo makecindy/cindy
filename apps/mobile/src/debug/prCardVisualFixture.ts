@@ -9,12 +9,6 @@ import {
   type SessionPrRef,
 } from "@cindy/maker-shared";
 
-/**
- * Card resources for the shared "PR 卡片各状态" mock task. The blocks are what a rich desktop host
- * sends for the GitHub plugin's PR card (asking, draft, following, merged with settings open and
- * the archive button), generated from the plugin's HTML through the desktop projection, so the
- * phone renders real data.
- */
 const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
   "ask": [
     {
@@ -248,11 +242,6 @@ const BLOCKS: Record<keyof typeof UI_MOCK_PR_CARD_IDS, unknown[]> = {
   ]
 };
 
-/**
- * Linked PRs for the same mock task, so the session's PR strip above the composer shows every
- * state at once: open with failing / running checks, a merge conflict, draft without checks,
- * merged, closed and a GitLab MR. Other mock tasks fall through and keep no linked PRs.
- */
 const STRIP_SESSION_ID = `${UI_MOCK_ID_PREFIX}pr-card`;
 type StripStatus = Extract<PrStatusResult, { ok: true }>;
 const STRIP_PRS: Array<{ ref: Omit<SessionPrRef, "id" | "sessionId" | "url" | "firstSeenAt">; status: Omit<StripStatus, keyof PrIdentity | "ok" | "htmlUrl" | "branch" | "unresolvedCount"> }> = [

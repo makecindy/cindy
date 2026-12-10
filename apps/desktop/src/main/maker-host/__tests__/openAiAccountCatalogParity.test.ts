@@ -17,17 +17,12 @@ function account() {
     } },
   }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
 }
-/**
- * OpenAI 订阅成员只来自账号清单(Registry 不补型号)。这里的清单只报成员、
- * discoveredMetadata 为空，资料由 Registry 决定。
- */
 function accountListModels(ids: readonly string[]): CatalogModel[] {
   return ids.map((id): CatalogModel => ({
     id, name: id, group: 'gpt', contextWindow: 272000, efforts: [], defaultEffort: null,
     discoveredMetadata: {},
   }));
 }
-/** 内置 openai 连接的本机 Codex 账号清单。 */
 function seedBuiltinAccount(...ids: string[]): void {
   setDiscoveredCodexModels(accountListModels(ids));
 }
@@ -189,7 +184,6 @@ describe('OpenAI account catalog identity', () => {
     provider.models.pi = slugs.map(slug => ({ id: `chatgpt/${slug}`, name: slug,
       contextWindow: 400000, efforts: [], defaultEffort: null, piApi: 'openai-responses' }));
     setActiveCatalog(catalog, { authorityCatalog: catalog });
-    // 两个连接的账号发现都返回 Pro/Cyber(Registry 不再替账号补型号)。
     seedBuiltinAccount(...slugs);
     setCustomProviders([account()]);
     setDiscoveredProviderModels(accountId, 'codex', accountListModels(slugs));
@@ -206,8 +200,6 @@ describe('OpenAI account catalog identity', () => {
   });
 
   it.each(['gpt-6.1-sol', 'gpt-future-account-model'])('restores %s into Pi without public or binary model membership', (id) => {
-    // Keep the original absent-public-member scenario even after the bundled
-    // catalog learns this ID. Account restoration must not leak to other accounts.
     const catalog = structuredClone(BUNDLED_CATALOG);
     const openai = catalog.providers.find(p => p.id === 'openai')!;
     openai.models.pi = openai.models.pi!.filter(model => model.id !== `chatgpt/${id}`);
@@ -228,7 +220,6 @@ describe('OpenAI account catalog identity', () => {
       expect(entry('openai', 'pi', `chatgpt/${id}`)).toBeUndefined();
       setActiveCatalog(structuredClone(catalog), { authorityCatalog: catalog });
     }
-    // A new account snapshot replaces restored membership, without leaking to other accounts.
     setDiscoveredProviderModels(accountId, 'codex', accountListModels(['gpt-next-account-model']));
     expect(entry(accountId, 'pi', `chatgpt/${id}`)).toBeUndefined();
     expect(entry(accountId, 'pi', 'chatgpt/gpt-next-account-model')).toBeDefined();
@@ -252,7 +243,6 @@ describe('OpenAI account catalog identity', () => {
 
   it('keeps retired restored models out of Pi and does not borrow subscription routes for API connections', () => {
     const catalog = structuredClone(BUNDLED_CATALOG);
-    // This tests account-only restoration, not the independent public Pi list.
     const openai = catalog.providers.find(p => p.id === 'openai')!;
     openai.models.pi = openai.models.pi!.filter(model => model.id !== 'chatgpt/gpt-6.1-sol');
     catalog.modelRegistry!.models.find(model => model.id === 'openai/gpt-6.1-sol')!.status = 'retired';
@@ -315,7 +305,6 @@ describe('OpenAI account catalog identity', () => {
     };
     catalog.providers.find(p => p.id === 'openai')!.models.pi = [remotePi];
     setActiveCatalog(catalog, { authorityCatalog: catalog });
-    // 两个连接的账号返回同一清单(同一份发现证据)时，三个 Harness 的投影逐项一致。
     seedBuiltinAccount('gpt-5.6-luna');
     setCustomProviders([account()]);
     setDiscoveredProviderModels(accountId, 'codex', accountListModels(['gpt-5.6-luna']));
@@ -381,7 +370,6 @@ it('applies server Pi replacement, removal and missing-field fallback equally to
   }
   openai.models.pi = [];
   setActiveCatalog(structuredClone(catalog), { authorityCatalog: structuredClone(catalog) });
-  // 内置连接的 Codex 成员只来自账号清单；账号发现也不能复活显式清空的 Pi。
   seedBuiltinAccount('gpt-5.6-luna');
   for (const providerId of ['openai', accountId]) {
     expect(getActiveCatalog().providers.find(p => p.id === providerId)!.models.pi).toEqual([]);

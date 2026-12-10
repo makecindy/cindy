@@ -27,6 +27,10 @@ const team: PluginMarketItem = { ...official, pluginId: 'fixture-team', ghostId:
 const custom: PluginMarketItem = { ...official, pluginId: 'fixture-custom', ghostId: 'cindy-ping',
   name: 'Cindy Ping', sourceType: 'git-market', sourceMarketName: 'My marketplace',
   description: 'Post expressions anywhere on your desktop.', downloadStatistics: undefined };
+const teamAddedOfficial: PluginMarketItem = { ...official, pluginId: 'fixture-team-added', ghostId: 'feishu', name: '飞书',
+  description: '连接飞书账号后读写云文档、多维表格、消息和日历。', organizationAdopted: true, installState: 'installed', enabled: true };
+const teamAddedCommunity: PluginMarketItem = { ...community, pluginId: 'fixture-team-added-community', ghostId: 'weekly-report',
+  name: '周报助手', description: '根据任务和日历起草周报。', organizationAdopted: true, downloadStatistics: { requestCount: '860' } };
 const recommendations = [official,
   { ...official, pluginId: 'fixture-notion', ghostId: 'notion', name: 'Notion',
     description: 'Search and update your workspace.', downloadStatistics: { requestCount: '3201' } },
@@ -57,6 +61,27 @@ function PluginIdentityFixture({ mode }: { mode: string }) {
   const recommended = mode === 'preview' ? previewRecommendations : recommendations;
   const detailPending = mode.startsWith('detail-loading');
   const pending = mode === 'install-loading';
+  if (mode === 'team-added-detail') return <MarketPluginDetailView detail={{ ...teamAddedOfficial, installState: 'not-installed', enabled: null, manifest: {
+    schemaVersion: 3, id: 'feishu', name: '飞书', version: '1.0.0', kind: 'chip', entry: 'main.js',
+  } }} busy={false} onBack={noop} onInstall={noop} onIconLoadError={noop} />;
+  if (mode === 'team-added') return <main className="mx-auto min-w-0 max-w-[944px] p-6">
+    <section>
+      <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.marketSection')}</h2>
+      <div className="grid grid-cols-1 gap-3 min-[640px]:grid-cols-2">
+        {[{ ...teamAddedOfficial, installState: 'not-installed' as const, enabled: null }, teamAddedCommunity, official, team].map(item => <MarketPluginCard key={item.pluginId}
+          item={item} busy={false} onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
+      </div>
+    </section>
+    <section className="mt-6">
+      <h2 className="mb-4 text-20 font-medium text-[var(--text-primary)]">{t('settings.ghosts.page.installedSection')}</h2>
+      <div className="grid grid-cols-1 gap-3">
+        <GhostPluginCard item={{ id: 'feishu', name: '飞书', description: teamAddedOfficial.description ?? '', enabled: true,
+          origin: 'public', publisherKind: 'official', organizationAdopted: true }} marketItem={teamAddedOfficial} onPrimary={noop} onManage={noop} />
+        <GhostPluginCard item={{ id: 'github', name: 'GitHub', description: official.description ?? '', enabled: true,
+          origin: 'public', publisherKind: 'official' }} marketItem={{ ...official, installState: 'installed', enabled: true }} onPrimary={noop} onManage={noop} />
+      </div>
+    </section>
+  </main>;
   return detailPending
     ? <MarketPluginDetailView detail={community} refreshing busy={false} onBack={noop} onInstall={noop} onIconLoadError={noop} />
     : mode === 'market-detail'

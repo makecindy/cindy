@@ -1,8 +1,3 @@
-/**
- * Pure zero-Electron usage history aggregation core shared between Desktop
- * (`usageHistory.ts`) and Node Host (`apps/host/src/ipc-bindings/maker-usage.ts`).
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { BUNDLED_CATALOG, type Catalog } from '@cindy/model-providers';
@@ -44,20 +39,15 @@ export {
   piSubscriptionUsageModelKey,
 } from './usageModelKeys.js';
 
-/** 活跃日判定阈值: 当日花费 ≥ $0.01 才算"用过"。 */
 const ACTIVE_DAY_MIN_USD = 0.01;
-/** 异常判定: 今日 > 2× 前 7 日均值 且 今日 ≥ $1 (绝对下限防 $0.10 vs $0.02 误报)。 */
 const ANOMALY_FACTOR = 2;
 const ANOMALY_MIN_TODAY_USD = 1;
-/** 异常基线最少需要的活跃日数 (前 7 天里 < 3 天有消费 → 基线不可信, 不判异常)。 */
 const ANOMALY_MIN_ACTIVE_DAYS = 3;
-/** 模型拆分统计窗口 (天)。 */
 export const MODEL_WINDOW_DAYS = 30;
 
 export interface UsageHistoryDay {
   day: string;
   money: RegionalMoney;
-  /** 当日 token 合计 (daily_model_usage 口径, 表上线前的历史日为 0)。 */
   tokens: number;
 }
 
@@ -72,9 +62,7 @@ export interface UsageHistoryModel extends UsagePluginEngine {
   acpMissingPrice?: boolean;
   agentKind: 'claude-code' | 'codex' | 'pi' | 'acp' | 'media' | 'auxiliary';
   model: string;
-  /** SDK 实报美元 (Claude); Codex 恒 0。 */
   money: RegionalMoney;
-  /** Codex: token × 价格表估算; 模型无价格条目或价格表不可用时 null。Claude 恒 null。 */
   estimatedMoney: RegionalMoney | null;
   inputTokens: number;
   outputTokens: number;
@@ -82,7 +70,6 @@ export interface UsageHistoryModel extends UsagePluginEngine {
   cacheCreateTokens: number;
 }
 
-/** 每日 × 模型的一行明细 — 右栏堆叠柱状图的分段数据。 */
 export interface UsageHistoryModelDay extends UsagePluginEngine {
   modelLabel?: string;
   acpHasEstimate?: boolean;
@@ -92,11 +79,8 @@ export interface UsageHistoryModelDay extends UsagePluginEngine {
   day: string;
   agentKind: UsageHistoryModel['agentKind'];
   model: string;
-  /** 可比金额: Claude 实报 $; Codex 为价格表估算 (无价格 → 0, 只出现在图例 token 行)。 */
   money: RegionalMoney;
-  /** 实际 API / gateway 计费金额。 */
   apiMoney: RegionalMoney;
-  /** 订阅 token 价值估算金额。 */
   subscriptionEstimateMoney: RegionalMoney;
   tokens: number;
   inputTokens: number;
@@ -108,62 +92,33 @@ export interface UsageHistoryModelDay extends UsagePluginEngine {
 export interface UsageHistoryPayload {
   currencies?: MoneyCurrency[];
   generatedAt: number;
-  /** 本地时区今日 key — renderer 所有日期推算以此为锚。 */
   todayKey: string;
-  /**
-   * true = 来自 main 侧持久化缓存, 后台正在刷新。
-   * renderer 应先展示这份数据, 同时保留"更新中"状态并短延迟重拉。
-   */
   stale?: boolean;
-  /**
-   * true = 本次聚合遇到 Codex 用量, 但价格表尚未就绪。
-   * renderer 应延迟重拉, 避免先显示不含订阅估算的误导性 30 日图表。
-   */
   estimatesPending: boolean;
-  /** day >= today-windowDays 的日总额 (稀疏, 无消费日无行; renderer 补格)。 */
   days: UsageHistoryDay[];
-  /** 按 modelDays 窗口返回的每日 × 模型明细 (堆叠柱状图分段用)。 */
   modelDaily: UsageHistoryModelDay[];
-  /** 按 modelDays 窗口聚合的 (agentKind, model), 按可比金额降序。 */
   models: UsageHistoryModel[];
   streak: { current: number; longest: number };
   totals: {
     today: RegionalMoney;
     last30Days: RegionalMoney;
-    /**
-     * 近 30 天展示口径: 实际 API / gateway spend + Codex OAuth 订阅 token 价值估算。
-     * 订阅估算按模型明细单独叠加, 不会把已计入 API spend 的模型行重复算入。
-     */
     last30DaysWithEstimatedValue: RegionalMoney;
-    /** last30DaysWithEstimatedValue - last30Days, 用于 UI 标注"含估算"。 */
     last30DaysEstimatedValue: RegionalMoney;
-    /** 今日 token 合计 (input+output+cacheRead+cacheCreate, daily_model_usage 口径; 表上线后才有)。 */
     todayTokens: number;
-    /** 近 30 天 token 合计 (同上口径; 0 = 还没积累出数据, renderer 据此隐藏 token 段)。 */
     last30DaysTokens: number;
   };
   anomaly: { isAnomalous: boolean; trailing7DayAvg: RegionalMoney | null };
-  /**
-   * 多设备范围才有: 参与合并的电脑 (含本机), 供设备选择器与「数据截至」标注。
-   * 'local' 范围与旧快照缺省。
-   */
   devices?: UsageDeviceSummary[];
-  /** true = 正在从其它电脑读取, 结果可能还不含它们的最新数据。 */
   devicesSyncing?: boolean;
-  /** 聚合时使用的跨设备数据版本 (main 内部新鲜度判断用)。 */
   peerVersion?: number;
-  /** 按 modelDays 窗口返回的每日 × 任务 token (「最耗 token 的任务」按范围统计)。 */
   taskDaily?: UsageHistoryTaskDay[];
-  /** taskDaily 涉及任务的元数据。 */
   tasks?: UsageHistoryTask[];
 }
 
 export type UsageHistoryDeviceScope = 'local' | 'all' | (string & {});
 
-/** 本机任务的设备键;其它电脑的任务用它的 deviceId。 */
 export const LOCAL_TASK_DEVICE = 'local';
 
-/** 「最耗 token 的任务」的每日 × 任务一行。taskKey = `${deviceId}:${sessionId}`。 */
 export interface UsageHistoryTaskDay {
   auxiliaryTokens?: number;
   day: string;
@@ -174,7 +129,6 @@ export interface UsageHistoryTaskDay {
 export interface UsageHistoryTask {
   modelLabel?: string;
   taskKey: string;
-  /** LOCAL_TASK_DEVICE 或其它电脑的 deviceId。 */
   deviceId: string;
   sessionId: string;
   title: string;
@@ -183,26 +137,15 @@ export interface UsageHistoryTask {
   source?: string | null;
   contextTokens: number;
   contextWindow: number;
-  /** unix ms */
   lastActiveAt: number;
 }
 
 export interface UsageHistoryReadOptions {
   currency?: MoneyCurrency;
   days?: number | 'all';
-  /** Model/table aggregation window. `all` is used by Settings → Usage History. */
   modelDays?: number | 'all';
-  /** 设备范围, 缺省 'local'。 */
   device?: UsageHistoryDeviceScope;
-  /**
-   * 附带「最耗 token 的任务」数据(taskDaily / tasks)。只有设置 → 用量历史需要;首页看板
-   * 每次用量变化都会刷新,不承担任务全量查询。
-   */
   includeTasks?: boolean;
-  /**
-   * true = 事件触发的刷新, 需要绕过 10s 内存快返, 立即重新聚合 DB。
-   * mount / 展开仍使用 stale-while-refresh 快路径保证首帧速度。
-   */
   forceRefresh?: boolean;
 }
 
@@ -210,11 +153,6 @@ export function usageTaskKey(deviceId: string, sessionId: string): string {
   return `${deviceId}:${sessionId}`;
 }
 
-/**
- * 合并多台设备的原始行。同一 (天, agent, 模型, 币种, 金额口径) 的模型行相加,
- * 保持与单机库一致的「每键一行」形状 —— 下游 modelDaily 与柱图按行取值, 不能出现重复键。
- * 日账按天拼接各设备的多币种金额, 折叠仍由聚合链路按账本币种完成。
- */
 export function combineUsageDeviceRows(sources: readonly UsageDeviceRows[]): UsageDeviceRows {
   const spendByDay = new Map<string, RegionalMoney[]>();
   const modelByKey = new Map<string, DailyModelUsageRow>();
@@ -255,13 +193,11 @@ export function combineUsageDeviceRows(sources: readonly UsageDeviceRows[]): Usa
       .map(([day, monies]) => ({ day, monies }))
       .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0)),
     modelRows: [...modelByKey.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0)),
-    // 任务行需保留设备归属,不在这里合并 —— 由 getTaskUsageSince 按设备分别打键。
     sessionRows: [],
     tasks: [],
   };
 }
 
-/** YYYY-MM-DD → 前一天 (本地时区语义, 纯字符串进出)。 */
 export function prevDayKey(dayKey: string): string {
   const [y, m, d] = dayKey.split('-').map(Number);
   const date = new Date(y, (m ?? 1) - 1, (d ?? 1) - 1);
@@ -270,7 +206,6 @@ export function prevDayKey(dayKey: string): string {
   return `${date.getFullYear()}-${mm}-${dd}`;
 }
 
-/** YYYY-MM-DD → N 天前的 day key。 */
 export function shiftDayKey(dayKey: string, deltaDays: number): string {
   const [y, m, d] = dayKey.split('-').map(Number);
   const date = new Date(y, (m ?? 1) - 1, (d ?? 1) + deltaDays);
@@ -279,10 +214,6 @@ export function shiftDayKey(dayKey: string, deltaDays: number): string {
   return `${date.getFullYear()}-${mm}-${dd}`;
 }
 
-/**
- * 连续活跃天数。activeDays 为活跃日 key 集合 (无序可重复均可)。
- * current: 从今天往回数; 今天还没消费不打断 (从昨天起算), 但昨天也断了就是 0。
- */
 export function computeStreaks(
   activeDays: Iterable<string>,
   todayKey: string,
@@ -309,10 +240,6 @@ export function computeStreaks(
   return { current, longest };
 }
 
-/**
- * 异常检测: 今日花费 vs 前 7 个日历日 (不含今日) 的均值。
- * 缺日按 0 计入均值; 7 天里活跃日 < 3 → 基线不可信, 返回 avg=null 且不判异常。
- */
 export function computeAnomaly(
   spendByDay: ReadonlyMap<string, number>,
   todayKey: string,
@@ -341,24 +268,20 @@ export function computeAnomaly(
   };
 }
 
-/** 聚合依赖注入。 */
 export interface UsageHistoryDeps {
   getUsageCatalog?: () => Catalog;
   getAllSpendDays(): Promise<Array<{ day: string; monies: RegionalMoney[] }>>;
   getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]>;
-  /** 每日 × 任务用量;缺省(旧测试替身)视为没有任务数据。 */
   getTaskUsageSince?(
     sinceDayKey: string,
   ): Promise<{ rows: UsageHistoryTaskDay[]; tasks: UsageHistoryTask[] }>;
   getGatewayModelPricing(): Promise<ModelPricingMap | null>;
   getReferenceModelPricing(): ModelPricingMap;
-  /** 覆盖记录快照,一次聚合读一份——历史重合并逐行读文件会在慢盘上拖垮 Main 线程。 */
   getModelPriceOverridesSnapshot(): ModelPriceOverridesSnapshot;
   isModelPricingRefreshInFlight(): boolean;
   todayKey(): string;
 }
 
-/** 本机任务用量,按 LOCAL_TASK_DEVICE 打上设备键。 */
 export function localTaskUsage(
   rows: Awaited<ReturnType<typeof getSessionUsageSince>>,
 ): { rows: UsageHistoryTaskDay[]; tasks: UsageHistoryTask[] } {
@@ -406,7 +329,6 @@ export function usageTaskModelLabel(
   return modelLabel ?? formatModelShort(model);
 }
 
-/** 聚合主体 (deps 注入版, 供桌面、Host 与单测共用)。 */
 export async function readUsageHistoryWith(
   deps: UsageHistoryDeps,
   opts?: UsageHistoryReadOptions,
@@ -417,8 +339,6 @@ export async function readUsageHistoryWith(
 
   const [spendDayRows, , pricing] = await Promise.all([
     deps.getAllSpendDays(),
-    // Gateway 报价只读内存或账号作用域内的磁盘快照，不发网络请求。必须等它完成，
-    // 因为 hydrateFromDisk 还负责恢复同一快照声明的账本币种。
     deps.getGatewayModelPricing(),
     Promise.resolve(deps.getReferenceModelPricing()),
   ]);
@@ -426,8 +346,6 @@ export async function readUsageHistoryWith(
   const modelCutoff = modelWindowDays === 'all'
     ? null
     : shiftDayKey(todayKey, -(modelWindowDays - 1));
-  // 一次查询同时服务两个窗口: 热力图 tooltip 的每日 token (heatmap 窗口) 与
-  // 模型拆分聚合 (30 天窗口)。取更早的 cutoff (ISO day key 字符串可直接比较)。
   const usageRowsSince = heatmapCutoff === null || modelCutoff === null
     ? '0000-01-01'
     : heatmapCutoff < modelCutoff
@@ -817,11 +735,6 @@ export async function readUsageHistoryWith(
   };
 }
 
-/**
- * 其它电脑的行按它自己的本地日历记账,只精确到天,无法按小时换算到本机日历。
- * 合并口径:各设备按本地日期计;对方已跨入本机的「明天」时,超出本机今天的行归到本机
- * 今天 —— 否则那部分用量既不进今日合计,也不会出现在以本机今天为锚的图表里。
- */
 export function clampPeerRowsToToday(rows: UsageDeviceRows, todayKey: string): UsageDeviceRows {
   const clamp = (day: string): string => (day > todayKey ? todayKey : day);
   return {
@@ -832,7 +745,6 @@ export function clampPeerRowsToToday(rows: UsageDeviceRows, todayKey: string): U
   };
 }
 
-/** 按设备范围替换原始行读取; 价格、账本币种等其余依赖不变。 */
 export function usageHistoryDepsForScope(
   base: UsageHistoryDeps,
   scope: UsageHistoryDeviceScope,
@@ -890,7 +802,6 @@ export function usageHistoryDepsForScope(
   };
 }
 
-/** 本机设备条目兜底: 设备目录尚未读到 (未登录 / 未连接) 时选择器仍有「本机」。 */
 export function devicesWithSelf(snapshot: PeerUsageSnapshot): UsageDeviceSummary[] {
   if (snapshot.devices.some((device) => device.isSelf)) return snapshot.devices;
   return [
@@ -906,7 +817,6 @@ export function devicesWithSelf(snapshot: PeerUsageSnapshot): UsageDeviceSummary
   ];
 }
 
-/** DB 出错时的兜底空 payload (查询型 handler fallback-data 模式)。 */
 export function emptyUsageHistoryPayload(): UsageHistoryPayload {
   const todayKey = localDayKey();
   return {
@@ -930,14 +840,7 @@ export function emptyUsageHistoryPayload(): UsageHistoryPayload {
   };
 }
 
-// v5:日账改为按币种分行后折叠口径变了；v4 快照是用「按区域猜出来的账本币种」折叠出来
-//    的聚合值，直接沿用会让升级后的首页继续显示按错币种算出的历史。整份作废重算。
-// v4:恢复 CN usage 的 CNY 账本口径，并让订阅 USD 估值按 6.7 投影到 CNY。
-// v6：重算每日展示投影，避免迁移前的 USD 历史继续沿用已归零的旧缓存
-// v10：重算曾将独立目录模型按推理档位、日期或版本后缀合并的展示聚合。
-// v11：聚合展示把异币种金额按固定汇率换算到当前展示币种，并合并同模型跨币种拆分行，作废旧截断缓存。
 const DISK_CACHE_VERSION = 12;
-/** 后台刷新完成后, renderer 的短轮询能拿到 fresh payload, 避免 stale 状态自循环。 */
 const MEMORY_FRESH_MS = 10_000;
 
 interface DiskCachePayload {
@@ -1028,10 +931,6 @@ export interface CachedUsageHistoryReader {
   resetCache(): void;
 }
 
-/**
- * Shared zero-Electron cached + singleflight + cross-device usage history reader
- * used by both Desktop (`usageHistory.ts`) and Node Host (`apps/host/src/agent/usage-service.ts`).
- */
 export function createCachedUsageHistoryReader(
   config: CachedUsageHistoryReaderConfig,
 ): CachedUsageHistoryReader {
@@ -1050,10 +949,7 @@ export function createCachedUsageHistoryReader(
     const days = normalizeWindowDays(opts?.days, 140);
     const modelDays = normalizeWindowDays(opts?.modelDays, MODEL_WINDOW_DAYS);
     const userId = config.getUserId() ?? 'anonymous';
-    // Keep the pre-window-split key for the default request so existing disk
-    // snapshots remain readable. Non-default model windows get their own key.
     const modelSuffix = modelDays === MODEL_WINDOW_DAYS ? '' : `|modelDays=${modelDays}`;
-    // 'local' 沿用旧 key, 升级后首页与已有磁盘快照照常命中。
     const deviceSuffix = device === 'local' ? '' : `|device=${encodeURIComponent(device)}`;
     const taskSuffix = opts?.includeTasks ? '|tasks=1' : '';
     return `user=${encodeURIComponent(userId)}|days=${days}${modelSuffix}${deviceSuffix}${taskSuffix}${opts?.currency ? '|currency=' + opts.currency : ''}`;
@@ -1139,8 +1035,6 @@ export function createCachedUsageHistoryReader(
         devices: [],
         peerRows: new Map(),
       };
-      // When a specific remote device is requested without peer sync, scope through
-      // `usageHistoryDepsForScope` so local rows are never misreported as that peer's usage.
       const useLocal = scope === 'local' || scope === 'all' || (selfDeviceId !== null && scope === selfDeviceId);
       const deps = useLocal
         ? config.historyDeps

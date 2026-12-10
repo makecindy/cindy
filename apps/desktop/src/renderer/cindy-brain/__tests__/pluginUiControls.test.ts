@@ -3,9 +3,6 @@ import { PluginUiControls } from '../pluginUiControls';
 import { NativePluginUiState } from '../../../main/mcp-apps/nativeState';
 import { pluginUiInterestKey, type PluginUiInterest, type PluginUiStateChange } from '../../../shared/pluginUi';
 
-// 生产入口：Renderer 控件订阅与真实 Main 订阅适配器连通，边界只替换 IPC。
-// 规则：同一窗口共享需求、首包与实时更新有序、最后消费者释放、owner 隔离。
-// 原 App frame 回归不覆盖原生控件；最小输入为两个控件共享键或实时包先于首包。tier: unit。
 const interest = { instanceId: 'plugin', id: 'progress', sessionId: 'task-a' };
 it('collapses repeated consumers into one window interest and releases the original source', async () => {
   const authority = {}, owner = {};
@@ -30,9 +27,6 @@ it('collapses repeated consumers into one window interest and releases the origi
   expect(host.consumers('plugin')).toBeUndefined(); expect(stop).toHaveBeenCalledTimes(1);
 });
 
-// PR #9496 / discussion_r4537052994: one caller has a 512-target budget.
-// Exercise the existing Renderer/Main adapter with 513 distinct mounted targets;
-// the extra control keeps its declared state and takes a released slot. Unit.
 it('keeps the first 512 active targets subscribed and admits overflow after a release', async () => {
   const authority = {}, owner = {};
   let receive: ((input: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
@@ -40,7 +34,6 @@ it('keeps the first 512 active targets subscribed and admits overflow after a re
   const host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority,
     demand: () => {}, send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
   const replace = vi.fn(async (epoch: string, entries: PluginUiInterest[]) => {
-    // The existing IPC request contract rejects the whole replacement above 512.
     if (entries.length > 512) throw new Error('MCP_APP_INVALID_REQUEST');
     return { updates: host.subscribe('renderer:1', epoch, entries) };
   });

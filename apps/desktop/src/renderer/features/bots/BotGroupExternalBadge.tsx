@@ -1,11 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 
-/**
- * Compact 「外部 / External」 pill shown exclusively to enterprise viewers on external groups
- * and external human members (DESIGN.md §2, bot-group-chat.md §5).
- * Uses the registered `--status-info` token so Light/Dark and custom themes stay legible without hex literals.
- */
 export function BotGroupExternalBadge({ className }: { className?: string }) {
   const { t } = useTranslation();
   return (

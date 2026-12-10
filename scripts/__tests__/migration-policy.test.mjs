@@ -8,15 +8,6 @@ import {
   hasTsComment,
 } from '../../apps/desktop/scripts/lib/migration-policy.mjs';
 
-// 测试价值
-// - 生产入口与可观察结果：apps/desktop/scripts/lib/migration-policy.mjs（被 db:validate 调用）；
-//   拦截 companion 基名不匹配、持久 DDL 引用连接级 UDF、新增 migration 含注释。
-// - Bug／规则依据：docs/dev-rules/database-and-migrations.md 三条人工 Review 规则机检化。
-// - 现有覆盖缺口：validate-migrations.mjs 原先仅查序号/journal/drift/CJS/冻结。
-// - 最小失败输入：孤立 companion、持久 trigger/view/generated column/index 调 UDF（含引号/多语句）、
-//   非冻结 SQL/TS 带注释（含模板插值内注释）；合法一次性 DML 回填与正则字面量必须放行。
-// - tier：runner（纯逻辑单元测试）。
-
 test('findCompanionBasenameViolations requires 1:1 SQL basename match', () => {
   assert.deepEqual(
     findCompanionBasenameViolations(['0001_init', '0002_foo'], ['0002_foo.ts']),

@@ -1,14 +1,3 @@
-/**
- * feishu/events.ts
- * ---------------------------------------------------------------------------
- * Module-internal event bus for the feishu channel. Status / conflict events
- * are mirrored to the IPC bridge by `ipc.ts`; the message / cardAction events
- * are exposed to the host via `FeishuIM.onMessage` / `.onCardAction`.
- *
- * 每个 FeishuScope 一条总线(多份 bot 实例互不串线); `feishuEvents` 是指向当前
- * 作用域总线的转发器, 调用点写法不变。
- */
-
 import { EventEmitter } from 'node:events';
 
 import type {
@@ -23,10 +12,8 @@ import type { FeishuTaskCardAction } from './taskCardAction.js';
 
 export interface FeishuChannelEvents {
   taskCard: (event: FeishuTaskCardAction) => void;
-  // Internal status (broadcast to renderer via IPC).
   status: (update: FeishuStatusUpdate) => void;
   conflict: (payload: { appId: string }) => void;
-  // Public IM events (consumed by host orchestrator via FeishuIM API).
   message: (event: IMMessageEvent) => void;
   cardAction: (event: IMCardActionEvent) => void;
   imStatus: (status: IMStatus) => void;
@@ -53,7 +40,6 @@ export class FeishuEventBus extends EventEmitter {
   }
 }
 
-/** 当前作用域的事件总线(转发器)。 */
 export const feishuEvents = {
   on<K extends keyof FeishuChannelEvents>(event: K, listener: FeishuChannelEvents[K]): FeishuEventBus {
     return getScope().events.on(event, listener);

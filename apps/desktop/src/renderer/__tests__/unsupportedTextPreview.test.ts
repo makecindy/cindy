@@ -1,11 +1,3 @@
-/**
- * unsupportedTextPreview.test.ts
- * ---------------------------------------------------------------------------
- * Regression tests for file chips that route to TextLightbox. Non-text formats
- * use the unified type dispatcher instead of being decoded as text or silently
- * opened outside Cindy.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

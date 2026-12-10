@@ -40,7 +40,6 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
 }) {
   let preparation: { scope: string; hold: number; work: Promise<void> } | undefined;
 
-  // Invoked by the writable owner lifecycle, independent of windows, model availability and list requests.
   function prepareDefault(): Promise<void> | undefined {
     const snapshot = getCurrentDbClientSnapshot();
     if (!ports.canProvision() || isAppSessionBoundaryPending() || !snapshot
@@ -86,8 +85,6 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       if (rows.length === 0) {
         const offered = await defaultBotWasOffered(owner.userDataDir);
         owner.assertCurrent();
-        // The receipt can have landed after the first SELECT. Re-read so a newly created default
-        // cannot briefly be reported as an empty roster.
         if (offered) rows = await readRows();
         else if (!await hasPastBotSessions(owner.client)) {
           throwIpcError('PRECONDITION_FAILED', 'Default companion preparation is pending');

@@ -57,9 +57,6 @@ describe('project machine identity parity with Desktop', () => {
     expect(result.get('a')).toEqual({ deviceId: 'mac', displayLabel: 'MacBook', disconnected: true, hideLabel: true });
   });
 
-  // Regression: reopening a task list first paints cached tasks without its local
-  // device roster. Unit coverage previously equated that unknown/failed list state
-  // with disconnection; exercise the production icon projection across the gap.
   it('keeps the project connected across roster loading, stale offline rows and refreshed rows', () => {
     const home = {
       projects: [project('a', 'mac', 'MacBook')],

@@ -1,8 +1,3 @@
-/**
- * 分享中转(中转页那一行的分享图标):与供应商分享同一个弹窗外框和链接写法——一次性链接、倒计时、
- * 过期后重新生成;多一个二维码给手机扫。打开时沿用还在有效期内的链接,「重新生成链接」才另要一条,
- * 旧链接仍按自己的有效期作废。收到的申请由全局审批弹窗处理,这里不显示。
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Info } from 'lucide-react';
@@ -37,7 +32,6 @@ export function RelayShareDialog({ relayName, onClose }: { relayName: string; on
   const requestSeq = useRef(0);
   const copiedTimer = useRef<number | null>(null);
   const doneRef = useRef<HTMLButtonElement>(null);
-  // 链接只跟中转走:切换界面语言不能再要一条新链接。
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -55,7 +49,6 @@ export function RelayShareDialog({ relayName, onClose }: { relayName: string; on
         setState({ status: 'error', error: result.error ?? 'FAILED' });
         return;
       }
-      // 旧版主进程不给这个字段:照旧当作可以分享。
       setState({ status: 'ready', link: link.link, expiresAt: link.expiresAt, otherAccounts: link.otherAccounts !== false });
       if (fresh) toast.success(tRef.current(`${K}.regenerated`));
     } catch {
@@ -86,8 +79,6 @@ export function RelayShareDialog({ relayName, onClose }: { relayName: string; on
 
   const remainingMs = useShareLinkCountdown(state.status === 'ready' ? state.expiresAt : null);
   const expired = state.status === 'ready' && remainingMs <= 0;
-  // 中转还不能给其他账号用(没开 Agent-Net 或服务器版本旧):链接只对本账号的设备有效,也不是端到端加密,
-  // 讲给其他账号的说明都不适用。
   const ownOnly = state.status === 'ready' && !state.otherAccounts;
 
   const copy = useCallback(async () => {
@@ -155,7 +146,6 @@ export function RelayShareDialog({ relayName, onClose }: { relayName: string; on
                 {copied ? t(`${K}.copied`) : t(`${K}.copy`)}
               </Button>
             </div>
-            {/* 不挂 aria-live:每秒变化的倒计时会被读屏连续播报。 */}
             <p className="mt-2.5 flex flex-wrap gap-1.5 text-12 text-[var(--text-secondary)]">
               <span>{t(`${K}.oneTime`)}</span>
               <span aria-hidden="true">·</span>

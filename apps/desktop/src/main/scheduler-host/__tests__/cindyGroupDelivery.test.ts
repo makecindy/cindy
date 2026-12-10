@@ -195,7 +195,6 @@ describe('scheduled Cindy group delivery', () => {
     const schedule = baseSchedule();
     const service = mockService();
 
-    // Before confirmation: preview asks to confirm, and a run records CONFIRM without posting.
     const preview = await cindyGroupDeliveryPreview(schedule, () => service);
     expect(preview).toMatchObject({ state: 'confirm', name: 'Cindy反馈交流', senderName: 'Cindy', sender: 'assistant' });
 
@@ -210,7 +209,6 @@ describe('scheduled Cindy group delivery', () => {
     expect(postScheduledGroupMessage).not.toHaveBeenCalled();
     expect(readGroupRunDeliveries()('run-unconfirmed')).toEqual({ text: 'CONFIRM' });
 
-    // Confirm with preview token -> subsequent run delivers with idempotent operationId and assistant actorId.
     await confirmCindyGroupDelivery(schedule, preview!.token!, () => service);
     expect(await cindyGroupDeliveryPreview(schedule, () => service)).toMatchObject({ state: 'authorized' });
 
@@ -245,7 +243,6 @@ describe('scheduled Cindy group delivery', () => {
     resolveSessionGroupBinding.mockReturnValue(binding);
     await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
 
-    // Identity has not loaded yet on the next startup, so the synchronous view is empty.
     resolveSessionGroupBinding.mockReturnValue(undefined);
     service.resolveScheduledAssistantBinding = async sessionId => {
       readBinding();
@@ -253,7 +250,6 @@ describe('scheduled Cindy group delivery', () => {
       return resolveSessionGroupBinding(sessionId);
     };
     const probe = scheduledCindyGroupTarget(schedule, () => service);
-    // If the old synchronous path skips readiness, the probe settles before the read starts.
     expect(await Promise.race([probe.then(() => 'skipped'), readStarted.then(() => 'waiting')])).toBe('waiting');
     resolveSessionGroupBinding.mockReturnValue(binding);
     releaseIdentity();
@@ -323,7 +319,6 @@ describe('scheduled Cindy group delivery', () => {
     planRow = { revision: 1, updatedAt: 100, target: 'dm-ask-cindy' };
     const service = mockService();
 
-    // Non-owner turn (e.g. unattended scheduler or guest) cannot capture authorization.
     const nonOwner = captureCindyGroupPlanOwner(
       { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
       {
@@ -334,7 +329,6 @@ describe('scheduled Cindy group delivery', () => {
     );
     expect(nonOwner).toBeUndefined();
 
-    // Verified owner-authored DM turn auto-grants immediately.
     const owner = captureCindyGroupPlanOwner(
       { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
       {
@@ -401,7 +395,6 @@ describe('scheduled Cindy group delivery', () => {
         attempts++;
       };
       await beforeAttempt();
-      // The first POST did not commit, and the user changed the schedule before retry.
       if (action === 'cleared') {
         current = { ...schedule, groupDelivery: undefined, scheduleRevision: 2 };
         planRow = { ...planRow, revision: 2 };
@@ -421,7 +414,6 @@ describe('scheduled Cindy group delivery', () => {
     expect(readGroupRunDeliveries()('late-retry')).toEqual({ text: 'CONFIRM' });
   });
 
-  // Every update path (desktop IPC, Host, MCP/remote) writes through this storage.
   it.each(['cleared', 'cleared before upgrade', 'switched to another group'] as const)('needs fresh consent when the same route is restored (%s)', async change => {
     const schedule = baseSchedule({ groupDelivery: { groupId: GROUP_ID, sender: 'assistant' } });
     const service = mockService();
@@ -434,7 +426,6 @@ describe('scheduled Cindy group delivery', () => {
     });
     try {
       const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
-      // The engine stores `groupDelivery: null` as an own undefined key.
       if (change === 'cleared before upgrade') {
         stored = { ...stored, groupDelivery: undefined };
       } else {

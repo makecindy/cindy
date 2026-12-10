@@ -67,8 +67,6 @@ export function registerTaskManagementIpc(): void {
       const scope = taskManagementScope();
       const viewed = new Set<string>();
       const drafts = new Set<string>();
-      // These registered utility surfaces load lightweight entries, not task
-      // views. In particular, their hidden prewarm must not block MainLayout.
       const appWindows = windows().filter((window) => {
         const id = window.webContents.id;
         return (
@@ -88,8 +86,6 @@ export function registerTaskManagementIpc(): void {
         report.value.viewed.forEach((id) => viewed.add(id));
         report.value.drafts.forEach((id) => drafts.add(id));
       }
-      // Existing controllers do not report off-screen drafts. Treat that unknown
-      // state conservatively instead of silently archiving their unsent work.
       return { ready, viewed, drafts, remoteUnknown: getKnownControllerIds().length > 0 };
     },
     notice: (value) => broadcast(TASK_ARCHIVE_NOTICE, value),

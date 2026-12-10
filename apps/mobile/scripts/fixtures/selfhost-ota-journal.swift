@@ -1,6 +1,3 @@
-// Native state-machine fixture: compile the PRODUCTION journal alongside these
-// narrow Expo boundary doubles. All filesystem writes stay in the supplied temp
-// directory. No simulator, account, real UserDefaults or application data is used.
 import Foundation
 
 enum UpdateStatus { case StatusReady, StatusEmbedded }
@@ -90,7 +87,6 @@ struct JournalTests {
       return token
     }
 
-    // Fresh binary migration removes the entire old override, not only its URL.
     UpdatesConfigOverride.saved = UpdatesConfigOverride(updateUrl: URL(string: "https://legacy.example.invalid"), requestHeaders: [:])
     try reboot()
     expect(UpdatesConfigOverride.saved == nil, "old complete override removed")
@@ -103,19 +99,16 @@ struct JournalTests {
     expect(CindyOtaJournal.pinned(release.updateId), "successful release resources are pinned")
     expect(!CindyOtaJournal.pinned(unrelated.updateId), "pin is an explicit allowlist")
 
-    // Process death after changing headers but before a completed download.
     _ = try CindyOtaJournal.begin("beta")
     try reboot()
     expect(selected([embedded, release, beta]) === release, "interrupted request restores release")
     expect(try CindyOtaJournal.currentHeaders() == CindyOtaJournal.headers("release"), "restored canonical release headers")
 
-    // Native download commit survives destruction before the JS callback/finally.
     _ = try fetch(beta, channel: "beta")
     try reboot()
     expect(selected([embedded, release, beta]) === beta, "downloaded candidate survives killed JS")
     expect(CindyOtaJournal.pinned(release.updateId) && CindyOtaJournal.pinned(beta.updateId), "old and pending assets survive reaping")
     try CindyOtaJournal.selected(beta)
-    // Refetching a cached ID must not reset its launch attempts.
     let betaToken = try fetch(beta, channel: "beta")
     try CindyOtaJournal.finish(betaToken)
     try reboot()
@@ -125,7 +118,6 @@ struct JournalTests {
     expect(selected([embedded, release, beta]) === release, "two unconfirmed launches restore known-good")
     expect(!CindyOtaJournal.pinned(beta.updateId), "rejected candidate is unpinned")
 
-    // An in-process pre-content error must repair state/config before relaunch.
     let canaryToken = try fetch(canary, channel: "canary")
     try CindyOtaJournal.finish(canaryToken)
     try CindyOtaJournal.selected(canary)
@@ -179,7 +171,6 @@ struct JournalTests {
     expect(CindyOtaJournal.failed(newerPending), "retained candidate can fail")
     expect(selected([newerBinary, nextBinary, newerPending]) === nextBinary, "failed retained OTA falls back to this binary only")
 
-    // Native runtime change invalidates receipts; it does not try to run an old OTA.
     UpdatesConfig.fixture = UpdatesConfig(runtime: "r2")
     let embedded2 = Update(7, embedded: true, runtime: "r2")
     binary = embedded2
@@ -188,7 +179,6 @@ struct JournalTests {
       "new runtime starts its new embedded bundle")
     expect(!CindyOtaJournal.pinned(nextBeta.updateId), "old runtime pin removed")
 
-    // An unavailable auxiliary store disables OTA, not the app or user data.
     let notDirectory = root.appendingPathComponent("not-a-directory")
     try Data("fixture".utf8).write(to: notDirectory)
     try CindyOtaJournal.prepare(storageDirectoryForTesting: notDirectory)

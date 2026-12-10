@@ -1,11 +1,3 @@
-/**
- * 伙伴的家 —— 摊开在磁盘上的档案。
- *
- * 这一组盯住三件事:**别覆盖用户改过的文件**、**别把半截文件留在盘上**、
- * **搬家不能弄丢技能**。前两条是数据安全,第三条是「一个伙伴一个家」这次改动
- * 唯一有丢东西风险的地方。
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,7 +51,6 @@ describe('伙伴的家', () => {
       config: SEED.config,
     });
     const home = botProfileDir(root, 'bot-a');
-    // 路径与 Hermes 对齐 —— 用户拿编辑器打开时看到的是同一套名字。
     expect(await fs.readFile(path.join(home, 'SOUL.md'), 'utf8')).toBe(SEED.identitySource);
     expect(await fs.readFile(path.join(home, 'memories', 'USER.md'), 'utf8')).toBe(
       SEED.userContextSource,
@@ -85,16 +76,9 @@ describe('伙伴的家', () => {
     await fs.writeFile(path.join(botProfileDir(root, 'bot-a'), 'config.json'), '{ 坏掉的', 'utf8');
     const content = await readBotProfileFolder(root, 'bot-a');
     expect(content.config).toEqual({});
-    // 灵魂还在 —— 一个坏文件只影响它自己。
     expect(content.identitySource).toBe('在');
   });
 
-  /*
-    伙伴或用户自己往家里放的东西,这个模块不认也不碰 —— 它只读有代码消费的那
-    几个槽。早前这里会把 `knowledge/` 的文件名列出来送进提示词,那是照着 Hermes
-    的目录清单自己发明的机制(Hermes 从不这么做),而且只给名字不给路径,模型照着
-    去读只会拿到一串打不开。现在改成告诉伙伴家在哪,它自己去翻。
-  */
   it('家里的其它文件原样躺着,不被这个模块读走也不被它动', async () => {
     const home = botProfileDir(root, 'bot-a');
     await writeBotProfileFolder(root, 'bot-a', { identitySource: '在' });
@@ -109,7 +93,6 @@ describe('伙伴的家', () => {
       'systemPromptOverride',
       'userContextSource',
     ]);
-    // 文件还在原地,内容一个字没动。
     expect(await fs.readFile(path.join(home, 'knowledge', '报价口径.md'), 'utf8')).toBe('按人天');
   });
 
@@ -129,7 +112,6 @@ describe('伙伴的家', () => {
 
   it('botId 不能带路径穿越', async () => {
     await expect(readBotProfileFolder(root, '../../etc')).resolves.toBeTruthy();
-    // 净化之后仍落在 bots/ 下面,没跑出去。
     expect(botProfileDir(root, '../../etc').startsWith(path.join(root, 'bots'))).toBe(true);
   });
 
@@ -155,8 +137,6 @@ describe('伙伴的家', () => {
     await expect(removeBotProfileFolder(root, 'bot-a')).resolves.toBeUndefined();
   });
 
-  // #10568: deleting Home must unlink its relocated workspace, never recursively
-  // traverse the junction into the user-selected data-disk directory.
   it('preserves a relocated workspace target when its companion is deleted', async () => {
     const home = botProfileDir(root, 'bot-a');
     const target = path.join(root, 'data-disk');
@@ -185,8 +165,6 @@ describe('搬家', () => {
       'legacy',
       'utf8',
     );
-    // Bot Memory can initialize first; that must not make Profile migration
-    // mistake the partially-created Home for a completed migration.
     await fs.mkdir(path.join(botProfileDir(ownerRoot, 'bot-a'), 'memories'), { recursive: true });
     await fs.writeFile(
       path.join(botProfileDir(ownerRoot, 'bot-a'), 'memories', 'MEMORY.md'),
@@ -248,8 +226,6 @@ describe('搬家', () => {
     expect(content.config).toEqual(SEED.config);
   });
 
-  // 2026-11-28：伙伴家里那份 config.json 一直指着早已不用的型号，按它报模型名就会错。
-  // 模型路由在伙伴冻结快照与会话上，家不存、不读，老文件迁移时清理。
   it('模型路由不进家：播种时剥掉', async () => {
     await migrateBotProfileFolder(root, 'bot-a', { ...SEED, config: { ...SEED.config, harness: 'codex', providerId: 'openai',
       model: 'gpt-6.1-sol', effort: 'medium', modelChain: [{ model: 'gpt-6.1-sol' }], agentDeviceId: 'phone-device' } });
@@ -284,7 +260,6 @@ describe('搬家', () => {
     expect(await fs.readFile(file, 'utf8')).toBe('{ model: gpt-6.1-sol, ');
   });
 
-  // 清理是「读一整份、再写回」两步：中间用户保存了别的字段时，旧副本不能盖掉新内容。
   it('清理期间用户刚好保存了 config.json：跳过清理，不覆盖新内容', async () => {
     await fs.mkdir(botProfileDir(root, 'bot-a'), { recursive: true });
     const file = path.join(botProfileDir(root, 'bot-a'), 'config.json');
@@ -297,7 +272,6 @@ describe('搬家', () => {
     const spy = vi.spyOn(fs, 'readFile').mockImplementation(((target: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
       if (String(target) === file) {
         reads += 1;
-        // The user's save lands between the read and the rewrite.
         if (reads > 1) return realWrite(file, simulatedSave).then(() => simulatedSave);
       }
       return real(target as never, options as never);
@@ -332,7 +306,6 @@ describe('搬家', () => {
       identitySource: '编辑器刚保存的灵魂',
       userContextSource: '编辑器刚保存的档案',
     });
-    // The existence check still saw nothing: the save landed right after it.
     const access = vi.spyOn(fs, 'access').mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
     try {
       const result = await migrateBotProfileFolder(root, 'bot-a', SEED);
@@ -343,7 +316,6 @@ describe('搬家', () => {
     const content = await readBotProfileFolder(root, 'bot-a');
     expect(content.identitySource).toBe('编辑器刚保存的灵魂');
     expect(content.userContextSource).toBe('编辑器刚保存的档案');
-    // No temp files are left in the user's folder.
     const home = botProfileDir(root, 'bot-a');
     expect((await fs.readdir(home)).filter((name) => name.includes('.tmp-'))).toEqual([]);
     expect((await fs.readdir(path.join(home, 'memories'))).filter((name) => name.includes('.tmp-'))).toEqual([]);
@@ -355,7 +327,6 @@ describe('搬家', () => {
     const writeFile = vi.spyOn(fs, 'writeFile');
     try {
       expect((await migrateBotProfileFolder(root, 'bot-a', SEED)).seeded).toBe(true);
-      // Content only ever reaches a target path complete, through a rename.
       for (const [target] of writeFile.mock.calls) {
         expect(String(target)).toMatch(/\.tmp-/);
       }
@@ -379,7 +350,6 @@ describe('搬家', () => {
     const home = botProfileDir(root, 'bot-a');
     try {
       await expect(migrateBotProfileFolder(root, 'bot-a', SEED)).rejects.toMatchObject({ code: 'ENOSPC' });
-      // No replacing rename onto a target path.
       expect(rename).not.toHaveBeenCalled();
     } finally {
       link.mockRestore();
@@ -428,9 +398,7 @@ describe('搬家', () => {
     } finally {
       writeFile.mockRestore();
     }
-    // SOUL.md marks a seeded Home, so it must not exist while a sibling slot is missing.
     await expect(fs.access(path.join(home, 'SOUL.md'))).rejects.toBeTruthy();
-    // The half-written temp file does not linger either.
     expect((await fs.readdir(path.join(home, 'memories'))).filter((name) => name.includes('.tmp-'))).toEqual([]);
 
     expect((await migrateBotProfileFolder(root, 'bot-a', SEED)).seeded).toBe(true);
@@ -462,11 +430,9 @@ describe('搬家', () => {
     expect(
       await fs.readFile(path.join(home, 'skills', 'weekly-report', 'SKILL.md'), 'utf8'),
     ).toBe('# 周报怎么写');
-    // plugin 清单跟着走,否则 Claude Code 挂不起这个本地 plugin。
     expect(await fs.readFile(path.join(home, '.claude-plugin', 'plugin.json'), 'utf8')).toBe(
       '{"name":"bot-a"}',
     );
-    // 旧目录清干净,不留半份。
     await expect(fs.access(legacy)).rejects.toBeTruthy();
   });
 
@@ -476,7 +442,6 @@ describe('搬家', () => {
     await fs.writeFile(path.join(legacy, 'skills', 's1', 'SKILL.md'), 'v1', 'utf8');
     await migrateBotProfileFolder(root, 'bot-a', SEED);
 
-    // 搬完之后用户又改了技能正文;再迁一次不能把它冲掉。
     const home = botProfileDir(root, 'bot-a');
     await fs.writeFile(path.join(home, 'skills', 's1', 'SKILL.md'), 'v2', 'utf8');
     const again = await migrateBotProfileFolder(root, 'bot-a', SEED);
@@ -492,14 +457,12 @@ describe('搬家', () => {
 });
 
 describe('strict reads (cloud companions)', () => {
-  // chmod cannot make a file unreadable on Windows.
   it.skipIf(process.platform === 'win32')('treats a missing file as empty but never an unreadable one', async () => {
     expect((await readBotProfileFolder(root, 'bot-a', { strict: true })).identitySource).toBe('');
     await writeBotProfileFolder(root, 'bot-a', { identitySource: SEED.identitySource });
     const soul = path.join(botProfileDir(root, 'bot-a'), 'SOUL.md');
     await fs.chmod(soul, 0o000);
     try {
-      // The lenient reader still renders the settings page; the strict one refuses to report "empty".
       expect((await readBotProfileFolder(root, 'bot-a')).identitySource).toBe('');
       await expect(readBotProfileFolder(root, 'bot-a', { strict: true })).rejects.toMatchObject({ code: 'EACCES' });
     } finally {
@@ -513,7 +476,6 @@ describe('decoupled default buddy workspace root (#10568)', () => {
     const { BUDDY_WORKSPACE_SETTINGS_FILENAME } = await import('../../buddy-workspace-settings.js');
     const { workspaceMoveStatus } = await import('../../workspace-migration/service.js');
 
-    // Existing buddy created before setting the custom root stays on the default path.
     const existingWs = await ensureBotWorkspaceDir(root, 'bot-existing');
     await fs.writeFile(path.join(existingWs, 'old.txt'), 'stays-put');
 
@@ -524,11 +486,9 @@ describe('decoupled default buddy workspace root (#10568)', () => {
         JSON.stringify({ directory: customRoot, previousDirectories: [customRoot] }),
       );
 
-      // Existing buddy is unaffected.
       expect(await ensureBotWorkspaceDir(root, 'bot-existing')).toBe(existingWs);
       expect((await fs.lstat(existingWs)).isSymbolicLink()).toBe(false);
 
-      // Brand-new buddy is provisioned directly on the custom root with a link at the logical path.
       const newWs = await ensureBotWorkspaceDir(root, 'bot-new');
       expect((await fs.lstat(newWs)).isSymbolicLink()).toBe(true);
       const physical = await fs.realpath(newWs);
@@ -543,7 +503,6 @@ describe('decoupled default buddy workspace root (#10568)', () => {
         backupRemaining: false,
       });
 
-      // Removing the custom target must fail explicitly instead of silently recreating an empty folder.
       await fs.rm(physical, { recursive: true, force: true });
       await expect(ensureBotWorkspaceDir(root, 'bot-new')).rejects.toThrow(
         'MOVED_WORKSPACE_UNAVAILABLE',

@@ -90,10 +90,6 @@ function extractDescriptionFromFrontmatter(raw: string): string | undefined {
     if (!match) continue;
 
     const value = match[1]?.trim() ?? '';
-    // YAML block scalar — `|` / `>` with optional chomping indicator (`-` / `+`),
-    // e.g. `description: >-`. Without the `[+-]?` part, `>-` fell through to the
-    // plain-value branch and the literal string ">-" showed up in the palette
-    // tooltip.
     if (/^[|>][+-]?$/.test(value)) {
       const block: string[] = [];
       for (let j = i + 1; j < fmLines.length; j += 1) {
@@ -134,10 +130,6 @@ interface CachedDescriptionEntry {
   description: string | undefined;
 }
 
-/**
- * Bounded LRU cache of extracted slash-command/skill descriptions, validated on
- * every read against the file's `(dev, ino, size, mtimeNs, ctimeNs)` stat stamp.
- */
 const markdownDescriptionCache = new Map<string, CachedDescriptionEntry>();
 
 type ConcurrencyLimiter = <T>(fn: () => Promise<T>) => Promise<T>;
@@ -349,7 +341,6 @@ async function findSkillFile(dir: string): Promise<{ name: string; stamp: string
       const stat = await fs.stat(path.join(dir, name), { bigint: true });
       if (stat.isFile()) return { name, stamp: statStamp(stat) };
     } catch {
-      // continue
     }
   }
   return null;
@@ -391,7 +382,6 @@ async function scanClaudeSkillDirs(
           },
         };
       }
-      // Direct symlinked Skills remain supported; a symlinked namespace is not walked.
       const isSymlink = ent.isSymbolicLink() || (ent.isDirectory() && await isSymlinkDirectory(subDir));
       if (isSymlink || shouldPruneSkillScanDirectory(ent.name)) return { kind: 'ignore' };
       return { kind: 'namespace', subDir };
@@ -410,7 +400,6 @@ async function scanClaudeSkillDirs(
     }
   }
 
-  // At most one namespace/author level: <root>/<namespace>/<skill>.
   const namespaceListings = await mapWithLimiter(
     namespaces,
     limiter,
@@ -456,8 +445,6 @@ async function scanClaudeSkillDirs(
   );
 
   for (const command of nestedCommands) {
-    // Direct Skills win over nested Skills with the same leaf name, matching
-    // the Desktop `/` panel; keep the first namespace when names collide.
     if (!command || seenNames.has(command.name)) continue;
     seenNames.add(command.name);
     results.push(command);

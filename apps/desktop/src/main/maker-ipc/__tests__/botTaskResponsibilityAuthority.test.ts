@@ -1,15 +1,12 @@
 import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { botProfiles, botSessionLinks, sessions } from '../../localDb/schema.js';
 import type { TeammateCallerResult } from '../botTaskCreation.js';
 
-// Exercise the real identity and creation queries against SQLite, without Electron startup.
-// Extract exactly the named production declarations (PR #6813 broke a substring boundary once),
-// so the caller and creator checks still execute. Tier: unit authority regression; real SQLite.
 const source = readFileSync(new URL('../botTaskCreation.ts', import.meta.url), 'utf8');
 const parsed = ts.createSourceFile('botTaskCreation.ts', source, ts.ScriptTarget.Latest, true);
 function declarations(names: readonly string[]): string {
@@ -43,7 +40,7 @@ function fixture(role: string) {
   const remoteBroadcast = vi.fn();
   const deps = {
     getDbClient: () => ({ drizzle: drizzle(sqlite) }),
-    and, eq, inArray, isNull, botProfiles, botSessionLinks, sessions,
+    and, eq, inArray, isNull, or, botProfiles, botSessionLinks, sessions,
     isAppSessionBoundaryPending: () => false,
     activeOwnerScopeKey: () => 'synthetic-owner',
     ownerScopedUserDataPath: () => '/synthetic-owner-home',
@@ -69,9 +66,6 @@ it('derives caller identity only from an active local main-chat link', async () 
   } finally { f.sqlite.close(); }
 });
 
-// 生产入口: captureBotCreatedTaskResponsibility; 结果: 新任务保存伙伴归属并通知列表刷新。
-// Bug: 飞书 channel / group 调用方被主任务检查误排除,任务标题旁缺伙伴头像。
-// 最小失败输入: active Bot + active channel link + 新 desktop 任务。tier: unit,内存 SQLite。
 it.each(['canonical', 'thread', 'channel', 'group'])(
   'records the creator of a fresh task from the active %s companion conversation', async (role) => {
     const f = fixture(role);
@@ -81,10 +75,7 @@ it.each(['canonical', 'thread', 'channel', 'group'])(
       await record!('created');
       expect(f.save).toHaveBeenCalledWith('/synthetic-owner-home', 'hihi', 'created', true, expect.any(Function), { created: true });
       expect(f.broadcast).toHaveBeenCalledWith('hihi');
-      // Phones re-read the roster's follow links, so the new task shows the teammate's mark there too.
       expect(f.remoteBroadcast).toHaveBeenCalledWith('hihi');
-      // Teammate V2 (2026-11-08, no teammate-only gates): any lane of the teammate is the teammate;
-      // changing its project links still needs the task's ordinary authorization.
       expect(await f.resolveTeammateMainCaller('caller')).toEqual({ ok: true, botId: 'hihi' });
     } finally { f.sqlite.close(); }
   },

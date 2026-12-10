@@ -1,4 +1,3 @@
-/** The current Cindy default route, captured when generating or refining a partner. */
 export interface BotCreationRequest {
   prompt: string;
   token?: string;
@@ -11,7 +10,6 @@ export interface BotCreationRequest {
   };
 }
 
-/** Only editable, user-facing fields cross the draft boundary. */
 export interface BotCreationDraft {
   token: string;
   name: string;
@@ -33,7 +31,6 @@ export function availableBotName(name: string, names: readonly string[]): string
   }
 }
 
-/** Display-only disambiguation for legacy duplicates; never rename or merge stored profiles. */
 export function botRosterLabel(
   bot: { id: string; name: string },
   roster: readonly { id: string; name: string; createdAt: number }[],

@@ -21,9 +21,6 @@ import { registerCindyMediaProtocolHandler } from '../cindyMediaProtocol';
 
 const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 
-// #8109: production ingest/read/protocol/delete must work through a redirected
-// userData root, while links below that root remain forbidden. Existing tests
-// only used a regular root; this unit matrix uses real temporary directories.
 describe.each(['regular', 'redirected'] as const)('client wallpaper media scope (%s userData)', (kind) => {
   let scratch: string;
   beforeEach(() => {
@@ -103,15 +100,6 @@ describe.each(['regular', 'redirected'] as const)('client wallpaper media scope 
     expect(picture.headers.get('content-type')).toContain('image/webp');
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：ingestOrgSplash、recycleOrgSplashFiles 与 registerCindyMediaProtocolHandler；
-   *   验证 org-splash 作用域经统一媒体仓入库、按协议返回 200/403/404、不触碰账号账本且与 blobs 隔离回收。
-   * - Bug／规则依据：docs/dev-rules/media-storage-and-protocols.md「增量适用原则」「写入与记账」（PR #15452 review P1）。
-   * - 现有覆盖缺口：此前仅覆盖 client-wallpaper 作用域，未通过 cindyMediaProtocol 协议入口覆盖 org-splash 作用域。
-   * - 最小失败输入：向 cindy-media://org-splash/<hash>.png 发请求，或回收 org-splash 作用域时误删同内容账号 blob。
-   * - tier：unit；临时目录本地 fs 实测，支持常规与重定向 userData 根。
-   */
   it('serves and recycles org-splash scope via cindy-media protocol without touching account blobs', async () => {
     const png = Buffer.from('org-splash-png');
     const account = await store.writeBlob({ buffer: png, mimeType: 'image/png' });
@@ -170,8 +158,6 @@ describe.each(['regular', 'redirected'] as const)('client wallpaper media scope 
       const target = level === 'file' ? path.join(external, 'private.webp') : path.join(external, ...parts.slice(depth + 1));
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, bytes);
-      // Use the physical root so the Windows file-link fallback observes the
-      // same filesystem identity as production after resolving userData.
       const link = path.join(await fs.promises.realpath(h.dir), ...parts.slice(0, depth + 1));
       fs.mkdirSync(path.dirname(link), { recursive: true });
       const fixture = level === 'file' ? fileSymlinkFixture(target, link) : undefined;

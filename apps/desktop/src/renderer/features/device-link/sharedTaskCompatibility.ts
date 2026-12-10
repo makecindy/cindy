@@ -1,6 +1,5 @@
 import { extractIpcError } from '@/utils/ipcError';
 
-/** Only explicit capability failures imply an upgrade; offline is retryable. */
 export function sharedTaskErrorKey(error: unknown, context: 'join' | 'operation' = 'operation') {
   const code = extractIpcError(error)?.code;
   if (code === 'SHARED_TASK_SELF_JOIN') return 'sharedTask.selfJoin';

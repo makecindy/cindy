@@ -1,11 +1,3 @@
-/**
- * 导入写入层：把适配器产出的统一消息写进 Cindy。
- *
- * - 图片进入 Cindy 统一媒体库（cindy-media，import 引用挂在任务上），不再用旧的按任务图片缓存；
- * - 工具输出与 live 落库同口径截断（8K），截断前先对原文挂媒体引用；
- * - 分批写入（单批行数与字节都有上限），大历史不一次性占满内存或工作线程消息。
- */
-
 import { promises as fsp } from 'node:fs';
 
 import { getDbClient } from '../localDb/client/current.js';
@@ -68,7 +60,6 @@ async function ingestImage(image: NormalizedImage, sessionId: string, name: stri
   }
 }
 
-/** 一条统一消息 → messages 行（content 已序列化）。 */
 async function toRow(
   m: NormalizedMessage,
   sessionId: string,
@@ -85,7 +76,6 @@ async function toRow(
     content = images.length > 0 ? { text, images, files: [] } : text;
   }
   if (m.role === 'tool_result' && typeof content === 'string') {
-    // 截断前对原文挂账：worker 里看不到媒体账本。
     await commitMessageMediaRefs({ sessionId, role: 'tool_result', content }).catch(() => undefined);
   }
   const capped = capImportedToolResultContent(m.role, content);
@@ -105,12 +95,10 @@ export interface MessageSink {
   push(message: NormalizedMessage): Promise<void>;
   flush(): Promise<void>;
   readonly written: number;
-  /** 已写入（含待写）的第一条与最后一条消息时间；还没有消息时为 0。 */
   readonly firstCreatedAt: number;
   readonly lastCreatedAt: number;
 }
 
-/** 时间线上的导入标记（开头一条来源说明，结尾一条分隔），只用于显示，不进入交接与模型上下文。 */
 export interface ImportCardMeta {
   source: string;
   sourceLabel: string;
@@ -146,19 +134,13 @@ export async function writeImportCards(params: {
   });
 }
 
-/**
- * 有序写入：同一毫秒的多条消息按读取顺序递增 1ms，保证在 Cindy 里的显示顺序与原记录一致。
- */
 export function createMessageSink(params: {
   sessionId: string;
   agentKind: string | null;
   onWritten?: (count: number) => void;
-  /** 旧版导入任务沿用旧的行键前缀（codex-import: / claude-import:），补齐时不重复。 */
   clientIdPrefix?: string;
   idPrefix?: string;
-  /** 来源没有逐条时间时，从这个时间起按顺序递增。 */
   startAt?: number;
-  /** 每次写库或存图片之前调用；抛错即中止（导入途中切换了账号）。 */
   beforeWrite?: () => void;
 }): MessageSink {
   const prefix = params.clientIdPrefix ?? importClientIdPrefix(params.sessionId);

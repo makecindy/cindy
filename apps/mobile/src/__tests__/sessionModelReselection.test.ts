@@ -16,8 +16,6 @@ afterEach(() => {
   clearAllProviderShareCatalogs();
 });
 
-// #11693: exercise the screen's send decision with live device caches. The old guard
-// read only the controlled computer even after a retained lookup or a pending move.
 describe('existing task hidden-model send guard', () => {
   it('uses the pending cross-agent selection, including its execution computer', async () => {
     await read('host', { [modelKey]: false, [nextKey]: true });

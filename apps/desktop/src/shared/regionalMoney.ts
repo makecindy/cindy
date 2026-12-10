@@ -10,13 +10,6 @@ export type PriceVariant = 'standard' | 'priority' | 'fast' | 'batch' | 'ultrafa
 export type MoneyEstimateReason =
   'fixed-fx' | 'legacy-usd' | 'subscription-value' | 'reference-price' | 'inferred-currency';
 
-/**
- * 用量/费用金额始终携带原币种入账，不做写侧换算:
- * - Cindy AI Gateway:CN 原生 CNY,Global 原生 USD;
- * - 海外官方价、订阅参考价与其它渠道的 USD 费用保持 USD;
- * - 历史结构化金额保持原样,不在读侧猜测或回填。
- * 汇总展示的币种规则见 aggregateDisplayCurrency()。
- */
 export interface RegionalMoney {
   amount: number;
   currency: MoneyCurrency;
@@ -39,9 +32,7 @@ export interface ModelPriceQuote {
   outputPerMtok: number;
   cacheReadPerMtok?: number;
   cacheCreatePerMtok?: number;
-  /** 1h TTL cache write price; missing → 1h writes use cacheCreatePerMtok. */
   cacheCreate1hPerMtok?: number;
-  /** Declared fast/priority tariff. Missing fields make that request unpriceable. */
   priority?: {
     inputPerMtok?: number;
     outputPerMtok?: number;
@@ -50,10 +41,6 @@ export interface ModelPriceQuote {
     cacheCreate1hPerMtok?: number;
     inputTokenPriceBands?: ModelPriceQuote['inputTokenPriceBands'];
   };
-  /**
-   * Context-length pricing bands. minInputTokens is inclusive and maxInputTokens
-   * is exclusive; omitted prices inherit the quote's baseline field.
-   */
   inputTokenPriceBands?: Array<{
     minInputTokens: number;
     maxInputTokens?: number;
@@ -63,31 +50,18 @@ export interface ModelPriceQuote {
     cacheCreatePerMtok?: number;
     cacheCreate1hPerMtok?: number;
   }>;
-  /** 平台或企业 Gateway 声明的折扣比例；计费金额按原价 × (1 - costDiscount)。 */
   costDiscount?: number;
-  /**
-   * 该报价的币种不是上游声明的，而是本地按兜底链推断出来的。
-   *
-   * 报价数值由服务端给定、币种却由客户端猜，猜错就会把一个口径的数字盖上另一个口径的
-   * 戳（既不换算也不拒收），下游账本按它记账后无从分辨。带上这个标记，金额侧才能降级
-   * 成估算而不是继续冒充精确账单。
-   */
   currencyInferred?: boolean;
 }
 
 export type ModelPricingCatalog = Record<string, Record<string, ModelPriceQuote>>;
 
-/**
- * 旧版本按固定汇率把 USD 投影成 CNY 写进历史数据时用的值。只用于把这类历史金额反推回原币；
- * 新的展示换算一律用 usdToCnyRate()。
- */
 export const LEGACY_USD_TO_CNY_FIXED_RATE = 6.7;
 
 export function gatewayCurrencyForRegion(region: CindyRegion): MoneyCurrency {
   return region === 'global' ? 'USD' : 'CNY';
 }
 
-/** 当前构建的本地 usage 账本币种。 */
 export const DEFAULT_USAGE_CURRENCY: MoneyCurrency = gatewayCurrencyForRegion(CURRENT_CINDY_REGION);
 
 function assertAmount(amount: number): void {
@@ -103,12 +77,10 @@ function uniqueReasons(
   return out.length > 0 ? out : undefined;
 }
 
-/** Gateway 金额币种由显式 region 决定。 */
 export function gatewayCurrency(region: CindyRegion): MoneyCurrency {
   return gatewayCurrencyForRegion(region);
 }
 
-/** 当前客户端本地 usage 账本的零值。 */
 export function zeroUsageMoney(kind: MoneyKind = 'actual-cost'): RegionalMoney {
   return {
     amount: 0,
@@ -119,10 +91,6 @@ export function zeroUsageMoney(kind: MoneyKind = 'actual-cost'): RegionalMoney {
   };
 }
 
-/**
- * 把一笔 USD 金额包成 RegionalMoney,单位保持 USD 不折算。
- * actual-cost 是精确事实;value-estimate 按估算标记 approximate 并记录原因。
- */
 export function usdMoney(
   amountUsd: number,
   kind: MoneyKind = 'actual-cost',
@@ -140,16 +108,10 @@ export function usdMoney(
   };
 }
 
-/** 旧 *_usd 列/字段(单位本来就是 USD)的读侧投影。 */
 export function legacyUsdMoney(amountUsd: number): RegionalMoney {
   return usdMoney(amountUsd);
 }
 
-/**
- * 汇总展示（今日花费、用量历史、菜单栏/托盘、手机小组件）该用的币种：
- * 只出现一种币种时保留原币；海外（USD）与国内（CNY）混在一起时统一换成美元；
- * 没有任何金额时用调用方给的空值币种。
- */
 export function aggregateDisplayCurrency(
   currencies: Iterable<MoneyCurrency>,
   emptyCurrency: MoneyCurrency,
@@ -160,12 +122,6 @@ export function aggregateDisplayCurrency(
   return 'USD';
 }
 
-/**
- * Convert a RegionalMoney into a target display currency for cross-currency overview
- * aggregation (usage history charts, totals, menubar/widgets). Original persisted rows
- * stay in their native currency; non-zero converted values are marked approximate with
- * `fixed-fx` (the reason token predates the server-provided rate and is kept for stored data).
- */
 export function convertMoneyForDisplay(
   money: RegionalMoney,
   targetCurrency: MoneyCurrency,
@@ -189,7 +145,6 @@ export function convertMoneyForDisplay(
   };
 }
 
-/** Gateway 原生数值；缺省币种跟随本地 usage 账本，账号快照可显式传入币种。 */
 export function gatewayMoney(
   amount: number,
   currency: MoneyCurrency = DEFAULT_USAGE_CURRENCY,
@@ -224,7 +179,6 @@ export function addRegionalMoney(values: readonly RegionalMoney[]): RegionalMone
   };
 }
 
-/** Combine the session's dedicated USD column with the amount in its tagged currency. */
 export function sessionSpendAmounts(usd: number, tagged?: RegionalMoney, usdApproximate = false): {
   totalMoney: RegionalMoney;
   totalCostUsd?: number;
@@ -244,7 +198,6 @@ export function mixedEstimateAmounts(values: readonly RegionalMoney[]): { estima
   return amounts.length > 1 ? { estimatedValueAmounts: amounts } : {};
 }
 
-/** Sum each native currency independently, in the order it occurs in the turn. */
 export function sumMoneyByCurrency(values: readonly RegionalMoney[]): RegionalMoney[] {
   const buckets = new Map<MoneyCurrency, RegionalMoney[]>();
   for (const value of values) {
@@ -255,15 +208,6 @@ export function sumMoneyByCurrency(values: readonly RegionalMoney[]): RegionalMo
   return Array.from(buckets.values(), addRegionalMoney);
 }
 
-/**
- * Read-side compatibility for persisted/history projections.
- *
- * Writers must keep using addRegionalMoney() so currency drift is rejected.
- * Readers may encounter stale mixed-currency data (pre-0081 local rows or a
- * device-link peer on an older build). In that case actual cost determines the
- * currency before estimates, and the preferred currency wins when multiple
- * actual currencies exist.
- */
 export function addCompatibleRegionalMoney(
   values: readonly RegionalMoney[],
   preferredCurrency: MoneyCurrency = DEFAULT_USAGE_CURRENCY,
@@ -278,7 +222,6 @@ export function addCompatibleRegionalMoney(
   return compatible.length > 0 ? addRegionalMoney(compatible) : null;
 }
 
-/** Build the display snapshot for one user round, including its single-currency compatibility field. */
 export function userRoundCostProjection(
   prior: { money: RegionalMoney | null; hasEstimatedValue: boolean; amounts?: RegionalMoney[] },
   current: RegionalMoney | null,

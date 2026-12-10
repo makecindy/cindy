@@ -78,8 +78,6 @@ export function makerTaskProjectionsIpcBindings({ taskProjections: deps }: Maker
         throwIpcError('INVALID_PARAMS', 'createOpts required');
       }
       const request = input as Record<string, unknown>;
-      // Match the Host's existing Device Link capability. Typical speculative
-      // requests fall back to the normal cold start on send.
       if (request.purpose !== 'pi-skill-dispatch') return { accepted: false };
       if (typeof request.workingDir !== 'string' || !request.workingDir) {
         throwIpcError('INVALID_PARAMS', 'workingDir required');

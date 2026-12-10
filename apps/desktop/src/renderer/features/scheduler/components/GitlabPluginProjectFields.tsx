@@ -1,8 +1,3 @@
-/**
- * GitlabPluginProjectFields — GitLab「整个项目」且「通过 GitLab 插件」：项目输入框加事件勾选。
- * 保存为 GitLab 插件的事件来源（project 条件），插件只轮询这个项目。不勾事件表示全部。
- * 规则见 docs/product-rules/schedule-webhook-trigger.md。颜色只用语义 token，Light / Dark 自动适配。
- */
 import { useTranslation } from 'react-i18next';
 
 import { Checkbox } from '@/components/ui/checkbox';
@@ -22,7 +17,6 @@ export function GitlabPluginProjectFields({
 }: {
   project: string;
   events: readonly string[];
-  /** 已安装的 GitLab 插件；为空表示插件不可用（已卸载或停用）。 */
   candidate: GhostEventSourceCandidate | null;
   onProjectChange(value: string): void;
   onEventsChange(value: string[]): void;

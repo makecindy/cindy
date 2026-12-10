@@ -1,13 +1,3 @@
-/**
- * 手机远程的任务导入：通过现有远程资源机制提供与设置页同样的列表、导入与结果。
- *
- * - `scan`：可导入的任务（不含隐藏类），只给显示需要的字段：分组名、标题、来源、时间、大小；
- *   不发文件路径、来源内部定位信息（路径与凭证不出电脑），分组键换成不透明的摘要；
- * - `job:<requestId>` / `job:latest`：导入进度与逐项结果；
- * - 动作 `import`（input.keys）开始导入，`cancel`（input.requestId）停止。
- *   原文件夹不存在的任务需要在电脑上选新文件夹，手机上只提示。
- */
-
 import { createHash } from 'node:crypto';
 
 import {
@@ -21,7 +11,6 @@ import { SESSION_IMPORT_KEY_RE, type ImportJobView, type ImportSourceId } from '
 
 export const SESSION_IMPORT_COLLECTION = 'session-import';
 export const SESSION_IMPORT_PRIMITIVE = 'session-import';
-/** 声明此能力位的控制端支持全部扩展来源图标与 ACP 接手引擎名；旧端只收原有的 11 个来源以免缺图标报错。 */
 export const SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE = 'session-import-sources-v2';
 const LEGACY_MOBILE_SOURCES = new Set<ImportSourceId>([
   'claude', 'codex', 'pi', 'opencode', 'gemini', 'cursor',

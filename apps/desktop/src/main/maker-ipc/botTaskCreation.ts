@@ -1,10 +1,4 @@
-/**
- * "Opened by this teammate": the host records which teammate created a task with
- * send_to_session (task-responsibility.v1.json, `created`), and resolves the teammate behind a
- * caller session. The record feeds the sidebar mark, the teammate filter and the roster links;
- * it grants no access to the task.
- */
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
@@ -21,7 +15,6 @@ export { readBotResponsibilityScope } from './botTaskResponsibility.js';
 type Failure = { ok: false; errorCode: string; message: string };
 export type TeammateCallerResult = { ok: true; botId: string } | Failure;
 
-/** The teammate whose lane on this computer is calling (its project links are managed from any of them). */
 export async function resolveTeammateMainCaller(callerSessionId: string): Promise<TeammateCallerResult> {
   const db = getDbClient().drizzle;
   const [row] = await db
@@ -42,16 +35,12 @@ export async function resolveTeammateMainCaller(callerSessionId: string): Promis
   if (row.sessionStatus !== 'active' || row.profileStatus !== 'active' || row.linkArchivedAt !== null) {
     return { ok: false, errorCode: 'BOT_SESSION_INACTIVE', message: '伙伴或它的主任务已停用' };
   }
-  // Any lane of the teammate (its chat, a topic, a channel or group lane) is the teammate: whether a
-  // change is allowed is the task's ordinary authorization, not which lane asked.
   if (row.remoteHostId) {
-    // Stable code kept from the workbench era; older callers branch on it.
     return { ok: false, errorCode: 'REMOTE_WORKBENCH_UNAVAILABLE', message: '远端伙伴暂不支持项目关联' };
   }
   return { ok: true, botId: row.botId };
 }
 
-/** The facts that decide whether a freshly created task can carry a creator mark. */
 async function readWorkbenchTarget(taskId: string): Promise<{
   status: string; botLinked: boolean; remoteHostId: string | null; orcaRole: string | null;
 } | null> {
@@ -72,9 +61,6 @@ async function readWorkbenchTarget(taskId: string): Promise<{
     .from(botSessionLinks)
     .where(and(eq(botSessionLinks.sessionId, taskId), isNull(botSessionLinks.archivedAt)))
     .limit(1);
-  // A companion-led collaboration task (`role === 'collab'`, non-worker) is a desktop task
-  // that belongs under its Leader companion's responsibility, unlike native bot chat lanes.
-  // Remote Orca Workers hosted on this computer carry `orcaRemoteLead` and are workers, not leads.
   const isNativeBotLane = Boolean(link && link.role !== 'collab');
   return {
     status: row.status,
@@ -84,7 +70,6 @@ async function readWorkbenchTarget(taskId: string): Promise<{
   };
 }
 
-/** Creation attribution is not a main-chat check: channel/group conversations can create tasks too. */
 async function resolveBotTaskCreator(callerSessionId: string): Promise<string | null> {
   const [row] = await getDbClient().drizzle
     .select({ botId: botSessionLinks.botId })
@@ -93,9 +78,9 @@ async function resolveBotTaskCreator(callerSessionId: string): Promise<string | 
     .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(and(
       eq(botSessionLinks.sessionId, callerSessionId),
-      inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine']),
+      inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
       isNull(botSessionLinks.archivedAt),
-      eq(sessions.source, 'bot'),
+      or(eq(sessions.source, 'bot'), eq(botSessionLinks.role, 'collab')),
       eq(sessions.status, 'active'),
       isNull(sessions.remoteHostId),
       eq(botProfiles.status, 'active'),
@@ -104,7 +89,6 @@ async function resolveBotTaskCreator(callerSessionId: string): Promise<string | 
   return row?.botId ?? null;
 }
 
-/** Capture the creator before a generic create-mode handoff crosses async boundaries. */
 export async function captureBotCreatedTaskResponsibility(callerSessionId?: string,
   options?: { remoteDeviceId: string },
 ) {
@@ -120,8 +104,6 @@ export async function captureBotCreatedTaskResponsibility(callerSessionId?: stri
   return async (sessionId: string) => {
     assertCurrent();
     if (options?.remoteDeviceId) {
-      // Only the host's successful ordinary-create receipt calls this recorder.
-      // Its qualified ID is stored in the existing responsibility map, never as a local row.
       const prefix = `${options.remoteDeviceId}::`;
       if (!sessionId.startsWith(prefix) || !sessionId.slice(prefix.length) || sessionId.slice(prefix.length).includes('::')) return;
     } else {
@@ -130,17 +112,11 @@ export async function captureBotCreatedTaskResponsibility(callerSessionId?: stri
     }
     assertCurrent();
     await setTaskResponsibility(root, botId, sessionId, true, assertCurrent, { created: true });
-    // The desktop sidebar re-reads the follow scopes on the same push.
     broadcastBotLinkedProjectsChanged(botId);
-    // Remote task rows draw the same mark from the teammate roster's links.
     broadcastBotRemoteResourceChanged(botId);
   };
 }
 
-/**
- * Attribute a companion-led collaboration Lead task directly under its Leader companion
- * (without requiring a specific caller lane), while strictly excluding Orca Worker rows.
- */
 export async function recordBotCollabLeadResponsibility(
   leadBotId: string,
   leadSessionId: string,

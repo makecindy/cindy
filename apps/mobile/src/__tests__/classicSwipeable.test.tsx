@@ -26,9 +26,6 @@ vi.mock('react-native-gesture-handler', () => ({
   State: { UNDETERMINED: 0, FAILED: 1, BEGAN: 2, CANCELLED: 3, ACTIVE: 4, END: 5 },
 }));
 
-// Unit, #10586: exercise the shared production row's native boundary and release
-// path, absent from the caller lifecycle fixtures (which replace ClassicSwipeable).
-// Native threshold arbitration itself still requires Android device verification.
 function row(extra = {}) {
   const opened = vi.fn();
   const started = vi.fn();
@@ -45,7 +42,6 @@ describe('shared classic swipe recognition boundary', () => {
     const { swipe, pan, opened, started } = row();
     expect(pan.activeOffsetX).toEqual([-16, 16]);
     expect(pan.failOffsetY).toEqual([-16, 16]);
-    // Native failure before activation, even if horizontal drift later passes 16.
     pan.onHandlerStateChange({ nativeEvent: {
       oldState: State.BEGAN, state: State.FAILED, translationX: 24, translationY: 90, velocityX: 0,
     } });

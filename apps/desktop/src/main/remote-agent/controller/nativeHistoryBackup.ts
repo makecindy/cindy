@@ -65,7 +65,6 @@ type Owner = NonNullable<ReturnType<typeof readOwner>>;
 function captureOwner(): Owner | null {
   try { return readOwner(); }
   catch {
-    // Backup initialization must never turn a committed task mutation into an error.
     log.debug('remote native history owner storage is unavailable');
     return null;
   }
@@ -148,8 +147,6 @@ async function prune(owner: Owner, reservation?: { file: string; revision: Histo
     if (!/^[a-f0-9]{64}\.backup$/.test(name) && !/^staging-[a-f0-9-]{36}$/.test(name)) continue;
     const file = path.join(owner.root, name);
     const saved = name.endsWith('.backup') ? await readBackup(file) : null;
-    // Routine writes only need the current task's DB revision. Startup and
-    // destructive edits sweep other tasks using the same durable fence.
     const current = reservation ? (file === reservation.file ? reservation.revision : saved?.backup.revision)
       : saved ? await readRevision(owner, saved.backup.sessionId) : null;
     if (saved && backupPath(owner, saved.backup.sessionId) === file && sameHistory(saved.backup.revision, current ?? null)) {
@@ -206,7 +203,6 @@ function schedule(key: string, operation: () => Promise<void>): boolean {
   return true;
 }
 
-/** Run after the existing persistence barrier, without holding the turn or send queue. */
 export function scheduleNativeHistoryBackup(sessionId: string, data: unknown, anchor: string,
   persisted: Promise<unknown>, invoke: Invoke): void {
   const ticket = checkpointOf(data);

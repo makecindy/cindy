@@ -143,8 +143,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     vi.restoreAllMocks();
   });
 
-  // Production entry: openAcpSession → send → agent_message_chunk / PromptResponse.usage → status & done events.
-  // Verifies live stream tok/s, settled request speed, pure done.data.usage shape, and done.data timing/trace.
   it('emits live tokenSpeed during visible streaming and attaches settled timing/trace on done', async () => {
     let clock = 10_000;
     const fake = createFakeAcpSessionTransport('gemini-4-neon');
@@ -160,7 +158,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       await session.send({ type: 'user', content: 'explain rivers' });
       await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
 
-      // First chunk after 500ms TTFT, then 16 chunks of 10 words every 200ms (~50 tok/s over 3s).
       clock = 10_500;
       const chunk = 'one two three four five six seven eight nine ten ';
       for (let i = 0; i < 16; i += 1) {
@@ -184,7 +181,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
 
       const doneData = events.at(-1)!.data as AcpRecord;
-      // Keep done.data.usage strictly as the 4 token counters for ledger/plugin compatibility.
       expect(doneData.usage).toEqual({
         inputTokens: 1000,
         outputTokens: 180,
@@ -198,7 +194,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
         requests: 1,
         reportedOutputTokens: 180,
       });
-      // Final status before done publishes the settled request rate and non-streaming state.
       const lastStatus = [...events].reverse().find((e) => e.type === 'status');
       const finalSpeed = (lastStatus?.data as { tokenSpeed?: { streaming: boolean; measurement?: { latest?: { kind: string; rate: number }; average: number | null } } })?.tokenSpeed;
       expect(finalSpeed?.streaming).toBe(false);
@@ -209,11 +204,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     }
   });
 
-  // Models a real multi-step Antigravity turn: Step 1 silent tool call settled via
-  // usage_update._meta.cindy.requestUsage (no streamed chunks), followed by tool execution,
-  // followed by Step 2 bursty Gemini thinking summary + visible streaming + PromptResponse.usage.
-  // Verifies summary bursts do not publish bogus stream rates, tool execution is excluded,
-  // and Step 1 provisional wait time is recalibrated by Step 2's measured throughput.
   it('settles multi-step turns accurately with _meta.cindy.requestUsage and summarized thinking', async () => {
     let clock = 1_000;
     const fake = createFakeAcpSessionTransport('gemini-4-neon');
@@ -229,10 +219,8 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       await session.send({ type: 'user', content: 'run tool then answer' });
       await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
 
-      // Step 1: silent tool call after 3.6s, followed by tool_call and requestUsage while tool runs.
       clock = 4_600;
       fake.update({ sessionUpdate: 'tool_call', toolCallId: 't1', name: 'run_command', status: 'in_progress' });
-      // Tool takes 10s to run, with requestUsage arriving 20ms after tool_call.
       clock = 4_620;
       fake.update({
         sessionUpdate: 'usage_update',
@@ -243,7 +231,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       clock = 14_600;
       fake.update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
 
-      // Step 2: 4s wait, then bursty Gemini thinking summaries 4s apart (should NOT publish stream reading).
       clock = 18_600;
       for (let i = 0; i < 4; i += 1) {
         fake.update({
@@ -257,14 +244,12 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
         .map((e) => (e.data as { tokenSpeed: { measurement?: { latest?: { kind: string } | null } } }).tokenSpeed);
       expect(duringThinking.every((s) => s.measurement?.latest === null)).toBe(true);
 
-      // Visible tail streams over 2s.
       const visible = 'Rainbows form when sunlight refracts and reflects inside rain droplets. ';
       for (let i = 0; i < 10; i += 1) {
         fake.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: visible } });
         clock += 200;
       }
 
-      // Prompt ends with total 3096 output tokens (107 from Step 1 + 2989 from Step 2).
       fake.prompts[0]!.settle({
         stopReason: 'end_turn',
         usage: { inputTokens: 15_401, outputTokens: 3_096, cachedReadTokens: 11_085, cachedWriteTokens: 0, thoughtTokens: 2_793, totalTokens: 29_582 },
@@ -273,8 +258,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
 
       const doneData = events.at(-1)!.data as AcpRecord;
       const durationMs = doneData.durationMs as number;
-      // Tool runtime (10s) must be excluded: Step 2 streamed ~18s (18_600..36_600),
-      // Step 1's 107 tokens recalibrate to ~650ms -> total generation ~18.6s (well below wall clock 35.6s).
       expect(durationMs).toBeGreaterThan(17_000);
       expect(durationMs).toBeLessThan(21_000);
       expect(doneData.turnDurationMs).toBe(clock - 1_000);
@@ -283,7 +266,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
         reportedOutputTokens: 3_096,
         reportedThinkingTokens: 2_793,
       });
-      // Intermediate requestUsage omitted per-step thoughtTokens, so marks stay unfabricated (-1).
       const trace = doneData.generationTrace as { marks: Array<[number, number, number]> };
       expect(trace.marks.every((mark) => mark[1] === -1)).toBe(true);
       const finalStatusSpeed = events
@@ -299,8 +281,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     }
   });
 
-  // Verbatim thinking engines (e.g. DeepSeek) stream raw reasoning tokens smoothly and should
-  // surface live stream tok/s right during thinking.
   it('publishes live stream tok/s during verbatim thinking for non-summarized models', async () => {
     let clock = 5_000;
     const fake = createFakeAcpSessionTransport('deepseek-reasoner');
@@ -340,9 +320,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     }
   });
 
-  // Generic ACP engine without _meta.cindy.requestUsage that runs an unstreamed tool call before
-  // streaming a short final reply must NOT inflate post-turn durationMs by dividing all turn tokens
-  // by only the final streamed step's duration.
   it('fails closed on turn durationMs when a generic ACP turn mixes unstreamed tool steps with no per-request usage', async () => {
     let clock = 2_000;
     const fake = createFakeAcpSessionTransport('generic-agent');
@@ -358,13 +335,11 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       await session.send({ type: 'user', content: 'check file' });
       await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
 
-      // Step 1: silent tool call (no streamed text, no requestUsage).
       clock = 4_000;
       fake.update({ sessionUpdate: 'tool_call', toolCallId: 't1', name: 'Read', status: 'in_progress' });
       clock = 5_000;
       fake.update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
 
-      // Step 2: short 2.4s reply.
       clock = 6_000;
       const chunk = 'one two three four five six seven eight nine ten ';
       for (let i = 0; i < 12; i += 1) {
@@ -378,14 +353,12 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       });
       await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
 
-      // Live stream reading still worked during Step 2.
       const streamReadings = events
         .filter((e) => e.type === 'status' && (e.data as AcpRecord).tokenSpeed)
         .map((e) => (e.data as { tokenSpeed: { measurement?: { latest?: { kind: string } | null } } }).tokenSpeed)
         .filter((s) => s.measurement?.latest?.kind === 'stream');
       expect(streamReadings.length).toBeGreaterThan(0);
 
-      // Post-turn durationMs is omitted so UI does not compute 900 / 2.4s = 375 tok/s.
       const doneData = events.at(-1)!.data as AcpRecord;
       expect(doneData.durationMs).toBeUndefined();
       expect(doneData.turnDurationMs).toBe(clock - 2_000);
@@ -394,11 +367,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     }
   });
 
-  // Production entry: openAcpSession → send → sequential same-step tool calls (Antigravity
-  // delivers multi-tool responses as tool_call -> completed -> 10-80ms -> next tool_call)
-  // → final visible reply + PromptResponse.usage.
-  // Regression for missing post-turn durationMs & truncated generationTrace when an ACP engine
-  // executes multiple tools from one LLM response one-by-one.
   it('preserves settled durationMs and full trace across sequential same-step tool calls', async () => {
     let clock = 10_000;
     const fake = createFakeAcpSessionTransport('gemini-4-neon');
@@ -414,7 +382,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       await session.send({ type: 'user', content: 'inspect three files' });
       await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
 
-      // Step 1: requestUsage settles once before a batch of 3 sequential tool calls (15ms & 20ms apart).
       clock = 15_000;
       fake.update({
         sessionUpdate: 'usage_update',
@@ -432,7 +399,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       clock = 22_000;
       fake.update({ sessionUpdate: 'tool_call_update', toolCallId: 'call_batch_3', status: 'completed' });
 
-      // Step 2: 2s wait, then 3s of visible streaming (~50 tok/s).
       clock = 24_000;
       const chunk = 'one two three four five six seven eight nine ten ';
       for (let i = 0; i < 15; i += 1) {
@@ -448,7 +414,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
 
       const doneData = events.at(-1)!.data as AcpRecord;
       const durationMs = doneData.durationMs as number;
-      // Tool execution (~7s) excluded; Step 1 (250 tok) + Step 2 (200 tok over 3s) ≈ 6-9s total generation.
       expect(durationMs).toBeGreaterThan(5_000);
       expect(durationMs).toBeLessThan(11_000);
       const trace = doneData.generationTrace as { durationMs: number; requests: number; speed: Array<[number, number]> };
@@ -463,7 +428,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
   it('handles approval between sequential tools and late requestUsage', () => {
     const chunk = 'alpha beta gamma delta epsilon zeta eta theta iota kappa ';
 
-    // Case 1: permission approval separates two sequential tool calls from the same step.
     {
       let clock = 1_000;
       const timing = new AcpGenerationTiming('gemini-4-neon', () => clock);
@@ -473,7 +437,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       timing.observeToolCall('t1', 'in_progress', clock);
       clock = 5_000;
       timing.observeToolCall('t1', 'completed', clock);
-      // 15ms later user is prompted for tool 2 and takes 15s to approve.
       clock = 5_015;
       timing.pauseInteraction('perm-t2', clock);
       clock = 20_015;
@@ -498,7 +461,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       timing.dispose();
     }
 
-    // Case 2: late requestUsage arriving right after tool completion or during the next sequential tool.
     for (const deliverDuringSecondTool of [false, true]) {
       let clock = 1_000;
       const timing = new AcpGenerationTiming('gemini-4-neon', () => clock);
@@ -591,7 +553,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     },
   );
 
-  // Excludes human permission approval wait from generation time and invalidates on host suspend gap.
   it('excludes permission waits and invalidates speed after a suspend clock gap', () => {
     let clock = 1_000;
     const onInvalidated = vi.fn();
@@ -602,11 +563,9 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       clock += 200;
       timing.observeChunk('visible', chunk, clock);
     }
-    // Pause for a 60s user permission approval (heartbeat stops during pause so this is NOT a suspend gap).
     expect(timing.pauseInteraction('perm-1', clock)).toBe(true);
     clock += 60_000;
     timing.resumeInteraction('perm-1', clock);
-    // Stream 1 more second after approval.
     for (let i = 0; i < 5; i += 1) {
       clock += 200;
       timing.observeChunk('visible', chunk, clock);
@@ -620,7 +579,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     expect(result.timing.durationMs).toBeLessThan(5_000);
     expect(result.timing.turnDurationMs).toBeGreaterThan(60_000);
 
-    // Next turn: sudden 45s clock jump while unpaused invalidates speed (host sleep).
     timing.beginTurn(clock);
     for (let i = 0; i < 5; i += 1) {
       clock += 200;
@@ -644,16 +602,9 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     timing.dispose();
   });
 
-  // Production entry: AcpGenerationTiming / openAcpSession → done event generationTrace.
-  // Bug basis: multi-step ACP turns without per-request thoughtTokens (or with unpaired steps / equal finalOutput)
-  // discarded PromptResponse.usage.thoughtTokens / reasoningTokens, leaving plugin models without reasoning share.
-  // Gap: earlier multi-step tests did not assert reportedThinkingTokens or unpaired/per-request-split combinations.
-  // Minimal failing inputs: (1) generic unpaired tool turn with reasoningTokens, (2) per-step thoughtTokens split,
-  // (3) finalOutput === settledRequestOutput with turn thoughtTokens. Tier: unit.
   it('preserves whole-turn reasoning summary for unpaired and equal-output ACP turns, and per-step marks when complete', async () => {
     const chunk = 'alpha beta gamma delta epsilon zeta eta theta iota kappa ';
 
-    // 1. Generic ACP multi-step turn (unpaired silent tool + streamed reply) reporting reasoningTokens.
     {
       let clock = 2_000;
       const fake = createFakeAcpSessionTransport('deepseek-reasoner');
@@ -693,7 +644,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       }
     }
 
-    // 2. Multi-step ACP turn where every step reports per-request thoughtTokens keeps per-step marks (no summary duplicate).
     {
       let clock = 1_000;
       const timing = new AcpGenerationTiming('gemini-4-neon', () => clock);
@@ -719,7 +669,6 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       timing.dispose();
     }
 
-    // 3. Turn ending with finalOutput === settledRequestOutput still preserves whole-turn thoughtTokens.
     {
       let clock = 1_000;
       const timing = new AcpGenerationTiming('gemini-4-neon', () => clock);

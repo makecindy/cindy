@@ -6,8 +6,6 @@ function hasRemoteWorkerMarker(value: unknown): boolean {
   return !!value && typeof value === 'object' && ('orcaRemoteLead' in value || 'orcaRemoteWorker' in value);
 }
 
-/** Remote controllers may omit the id of a dialogue task (no project, no
- * preset id), so Host mints one exactly as the desktop create handler does. */
 export function readHostCreateSessionOpts(
   input: unknown,
   allocateDialogueWorkspace: NonNullable<ReadCreateSessionOptsDeps['allocateDialogueWorkspace']>,

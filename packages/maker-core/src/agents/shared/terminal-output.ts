@@ -1,10 +1,3 @@
-/**
- * Claude Code / Codex 共享的终端输出处理工具。
- *
- * agent 的命令输出会进入 host 侧展示、落库、搜索、复制和远端同步链路。
- * 这些链路需要纯文本；终端样式只在真人直接看终端时有价值。
- */
-
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
 const OSC = String.fromCharCode(0x9d);

@@ -2,8 +2,6 @@ import { expect, it, vi } from 'vitest';
 import { NodeHostServicesClient } from '../nodeHostServicesClient.js';
 import { NodeRequestScopes } from '../nodeRequestScope.js';
 
-// Standard unit: private-channel binding and cancellation had no coverage.
-// A stale async continuation must never upload files after its RPC ends.
 it('binds only within the exact live RPC and rejects pending work on completion', async () => {
   const scopes = new NodeRequestScopes();
   const sent: any[] = [];
@@ -54,7 +52,6 @@ it('releases bounded pending requests on timeout', async () => {
   }
 });
 
-// Host tools are autonomous capabilities: no task or active Agent RPC is attributed to them.
 it('sends Host tool requests without an RPC identity and preserves the raw result', async () => {
   const sent: any[] = [];
   const client = new NodeHostServicesClient(new NodeRequestScopes(), value => sent.push(value));
@@ -66,8 +63,6 @@ it('sends Host tool requests without an RPC identity and preserves the raw resul
   await expect(call).resolves.toBe(result);
 });
 
-// Tier 1: network frames use the private install-bound channel without granting
-// a worker a task identity or delivering the Host-injected request headers.
 it('sends autonomous network requests through the private Host channel', async () => {
   const sent: any[] = [];
   const client = new NodeHostServicesClient(new NodeRequestScopes(), value => sent.push(value));
@@ -77,9 +72,6 @@ it('sends autonomous network requests through the private Host channel', async (
   await expect(call).resolves.toEqual({ ok: true, connectionId: 'opaque' });
 });
 
-// Unit, #9825 / networkSlot's media timeout contract: the new private bridge
-// capped every request at 60s even though Host media requests allow 120–300s.
-// Existing immediate network replies missed a valid receipt arriving at 90s.
 it('allows the Host media deadline to finish while retaining a bounded bridge timeout', async () => {
   vi.useFakeTimers();
   try {
@@ -99,8 +91,6 @@ it('allows the Host media deadline to finish while retaining a bounded bridge ti
   } finally { vi.useRealTimers(); }
 });
 
-// Unit, #9825 / 4546519914: malformed private frames were silently dropped by
-// the broker. Reject over-budget frames before IPC or pending-slot allocation.
 it('rejects an oversized network frame immediately without sending or retaining a request', async () => {
   vi.useFakeTimers();
   try {

@@ -104,8 +104,6 @@ const persisted = {
 };
 
 describe('appearance settings IPC authorization', () => {
-  // Unit performance contract: no default refresh publication/subscription;
-  // package refresh publishes once per changed window, with no new OS listener.
   it('keeps refresh inactive without a package and publishes only changed package defaults', async () => {
     const windows = Array.from({ length: 4 }, () => ({ isDestroyed: () => false,
       webContents: { isDestroyed: () => false, send: vi.fn() } }));
@@ -128,8 +126,6 @@ describe('appearance settings IPC authorization', () => {
     expect(mocks.themeOff).not.toHaveBeenCalled();
     expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
   });
-  // Unit: the package-only preparation endpoint must never become another
-  // builtin selection owner; returning to builtin uses its existing null form.
   it('prepares only local packages and clears their in-memory layer without writing selection', async () => {
     const handler = mocks.ipcHandle.mock.calls.find(([name]) => name === 'appearance-settings:select-theme')![1];
     for (const selection of [{ mode: 'dark', familyId: 'cindy' }, { mode: 'invalid', familyId: 'paper-local' }]) {
@@ -145,8 +141,6 @@ describe('appearance settings IPC authorization', () => {
     expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
     expect(mocks.ipcHandle.mock.calls.some(([name]) => name === 'appearance-settings:migrate-theme')).toBe(false);
   });
-  // Theme defaults must survive a single-row reset. Unit: the real trusted IPC
-  // deletes only the named overrides, while unknown or state-owner fields fail.
   it('resets individual font and wallpaper overrides without pinning static defaults', async () => {
     const handler = mocks.ipcHandle.mock.calls.find(([name]) => name === 'appearance-settings:reset-fields')![1];
     mocks.writeAppearanceSettingsPatch.mockResolvedValue(persisted);
@@ -165,8 +159,6 @@ describe('appearance settings IPC authorization', () => {
     await expect(handler({}, { mode: 'dark', familyId: 'cindy' })).rejects.toThrow('untrusted app renderer');
     expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
   });
-  // PR #9496: the legacy parameter format skipped ifRevision. Exercise the real
-  // settings owner with a newer value appearing while its atomic update waits. tier: unit.
   it('rejects a stale plugin revision inside the original settings write lock', async () => {
     const previous = normalizeAppearanceSettings({ uiSize: 15 });
     const latest = normalizeAppearanceSettings({ uiSize: 20 });
@@ -255,7 +247,6 @@ describe('appearance settings IPC authorization', () => {
       expect(mocks.trustedReadWindow).not.toHaveBeenCalled();
     },
   );
-  // #15799: deleting the displayed playlist video must preserve the single wallpaper.
   it('removes the single custom file without moving the active playlist through the picker IPC', async () => {
     mocks.playlistCurrent = 'cindy-media://client-wallpaper/' + 'a'.repeat(64) + '.mp4';
     try {
@@ -349,9 +340,6 @@ describe('appearance settings IPC authorization', () => {
     mocks.updateAppearanceSettingsAtomic.mockReset();
   });
 
-  // #7486: the file can retain 90% while an activated window displays 100%.
-  // Existing IPC tests only covered preference writes, not native focus recovery.
-  // Exercise the registered Electron event with a stateful window; unit tier.
   it('restores a drifted app window on focus without rewriting preferences or stable zoom', () => {
     const settings = { ...persisted, windowZoom: 0.9 };
     mocks.readAppearanceSettings.mockReturnValue(settings);
@@ -389,9 +377,6 @@ describe('appearance settings IPC authorization', () => {
     expect(setZoomFactor).not.toHaveBeenCalled();
   });
 
-  // In-page hash navigation (conversation switching) never fires
-  // `did-finish-load`, so Chromium restores the new URL's stale per-URL zoom
-  // level and the window appears to shrink until the next full load.
   it('re-applies the saved zoom after an in-page navigation restores a stale level', () => {
     const settings = { ...persisted, windowZoom: 1.5 };
     mocks.readAppearanceSettings.mockReturnValue(settings);
@@ -417,7 +402,6 @@ describe('appearance settings IPC authorization', () => {
     navigate({}, 'file:///app/index.html#/cc-agent/next', true);
     expect(zoom).toBe(1.5);
 
-    // A second navigation that already shows the saved level stays untouched.
     navigate({}, 'file:///app/index.html#/cc-agent/next-2', true);
     expect(setZoomFactor).toHaveBeenCalledOnce();
   });
@@ -615,9 +599,6 @@ describe('appearance settings IPC authorization', () => {
     expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
   });
 
-  // Per-buddy wallpaper IPC boundary: utility windows must never receive custom
-  // media URLs (sync bootstrap or live broadcast); untrusted callers, invalid
-  // keys, and renderer-supplied URLs/paths must be rejected before persistence.
   it('restricts companion wallpaper sync and broadcast strictly to app-content windows', async () => {
     const buddyMap = {
       'bot-a': {

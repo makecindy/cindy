@@ -5,7 +5,6 @@ import type {
   RemoteDesktopRequest,
 } from "./remoteDesktop.js";
 
-// Whole foreground connection/recovery budget, including retries and first frame.
 export const REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS = 60_000;
 
 export type DesktopViewerRequest = <T>(
@@ -13,32 +12,18 @@ export type DesktopViewerRequest = <T>(
   beforeSend?: () => void,
 ) => Promise<T>;
 
-/** Local lifecycle callbacks do not change the remote wire protocol. */
 interface ViewerConnectOptions {
   displayId?: string;
   resume?: boolean;
   takeover?: boolean;
   isCurrent: () => boolean;
-  /** Ask a host advertising `autoControl` to grant control with the lease. */
   control?: boolean;
-  /**
-   * Open a 代输入 live view of the window this pending request is about. Needs a
-   * host advertising `handoffWindow`; the reported caps keep only what applies
-   * to a single window.
-   */
   handoff?: string;
-  /**
-   * Open a plugin live screen from the host's `screens` list. Needs a host
-   * advertising `liveScreens`; the reported caps keep only what applies to it.
-   */
   screen?: { plugin: string; id: string; pluginIdentity?: string };
   onCapabilities?: (caps: RemoteDesktopCapabilities) => void | Promise<void>;
   onStart?: () => void;
 }
 
-/** Viewer-side lease ownership, shared by native Mobile and the Desktop window.
- * A viewer never owns the shared Device Link: stop releases only its own lease.
- */
 export class RemoteDesktopViewerSession {
   private generation = 0;
   private active: RemoteDesktopLease | null = null;
@@ -60,11 +45,9 @@ export class RemoteDesktopViewerSession {
     return this.serialize(() => this.startConnection(generation, options));
   }
 
-  /** A cancelled start must finish retiring its lease before this viewer starts again. */
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
     let pending: Promise<T>;
     try {
-      // Idle teardown dispatches immediately, preserving Mobile's exit-lock ordering.
       pending = this.lifecycle ? this.lifecycle.then(operation) : operation();
     } catch (error) {
       return Promise.reject(error);
@@ -156,7 +139,6 @@ export class RemoteDesktopViewerSession {
       }).catch(() => {});
       throw new Error("DESKTOP_VIDEO_STOPPED");
     }
-    // A window view that came back as a whole display is not what was asked for.
     if (
       options.handoff !== undefined &&
       typeof lease.window?.app !== "string"
@@ -164,7 +146,6 @@ export class RemoteDesktopViewerSession {
       await this.request({ op: "stop", lease: lease.lease }).catch(() => {});
       throw new Error("INVALID_RESPONSE");
     }
-    // Likewise a live screen must come back as that screen, never as the desktop.
     if (
       options.screen &&
       (lease.screen?.plugin !== options.screen.plugin ||
@@ -174,7 +155,6 @@ export class RemoteDesktopViewerSession {
       await this.request({ op: "stop", lease: lease.lease }).catch(() => {});
       throw new Error("INVALID_RESPONSE");
     }
-    // Only a confirmed grant counts; older hosts always start view only.
     lease.controlling = lease.controlling === true;
     this.active = lease;
     return { caps, lease };
@@ -207,7 +187,6 @@ export class RemoteDesktopViewerSession {
     }
   }
 
-  /** `shape` is a live screen's upright size as the host sent it, unchecked. */
   async heartbeat(): Promise<{ controlling: boolean; shape?: unknown }> {
     const lease = this.active;
     if (!lease) throw new Error("DESKTOP_LEASE_EXPIRED");
@@ -221,11 +200,8 @@ export class RemoteDesktopViewerSession {
       lease: lease.lease,
     });
     if (this.active !== lease) throw new Error("DESKTOP_LEASE_EXPIRED");
-    // Older/malformed heartbeats without a control projection are not evidence
-    // that the host revoked control. Preserve the last confirmed state.
     if (!result || typeof result.controlling !== "boolean")
       return { controlling: lease.controlling };
-    // A heartbeat sent before a control transition cannot acknowledge that transition.
     if (
       !pendingAtStart &&
       !this.controlPending &&
@@ -243,13 +219,6 @@ export class RemoteDesktopViewerSession {
     };
   }
 
-  /**
-   * Keep the lease and input sequence, replacing only its display geometry.
-   * With `keepVideo`, a host advertising `liveDisplaySwitch` may also keep the
-   * current video stream; the result then carries `videoKept: true`. With
-   * `control`, a host advertising `autoControl` grants control in the same
-   * request; otherwise the lease returns view only, as before.
-   */
   async fitDisplay(
     width: number,
     height: number,
@@ -322,7 +291,6 @@ export class RemoteDesktopViewerSession {
         result.display.width <= 0 ||
         !Number.isFinite(result.display.height) ||
         result.display.height <= 0 ||
-        // Control comes back only when it was asked for.
         (control
           ? typeof result.controlling !== "boolean"
           : result.controlling !== false)
@@ -338,9 +306,6 @@ export class RemoteDesktopViewerSession {
     }
   }
 
-  /** A protected transient retry leaves the bounded host lease running, so its
-   * idle deadline survives. The next start must resume; absent recovery, the
-   * host's heartbeat expiry locks it. Explicit exits always send stop. */
   stop(lockScreen = false, preserveLease = false): Promise<unknown> {
     this.generation++;
     if (this.starting && lockScreen) this.starting.lockScreen = true;
@@ -361,12 +326,6 @@ export class RemoteDesktopViewerSession {
   }
 }
 
-/**
- * What a 代输入 window view may use. Everything that reaches past the one window —
- * display modes, whole-system audio, the clipboard, privacy screen, window and
- * workspace actions, locking — is left out, so the viewer hides those controls;
- * the host refuses them for a window lease either way.
- */
 export function handoffWindowCapabilities(
   caps: RemoteDesktopCapabilities,
 ): RemoteDesktopCapabilities {
@@ -391,11 +350,6 @@ export function handoffWindowCapabilities(
   };
 }
 
-/**
- * What a plugin live screen may use: video, input to the plugin and the
- * connection features. Nothing that acts on the desktop itself; input needs no
- * desktop permission, so control is always possible.
- */
 export function liveScreenCapabilities(
   caps: RemoteDesktopCapabilities,
 ): RemoteDesktopCapabilities {
@@ -419,7 +373,6 @@ export function liveScreenCapabilities(
   };
 }
 
-/** Layout points determine the ratio; cap the long edge instead of sending phone DPR pixels. */
 export function viewerDisplaySize(
   width: number,
   height: number,
@@ -442,7 +395,6 @@ export function viewerDisplaySize(
 
 type DisplaySize = { width: number; height: number };
 
-/** Resize the fitted desktop without offering modes from the physical monitor. */
 export function fittedDisplayModes(
   fitted: DisplaySize,
   current: DisplaySize,
@@ -474,7 +426,6 @@ export function fittedDisplayModes(
   return [...modes.values()].sort((a, b) => a.width - b.width);
 }
 
-/** Mode IDs may change after OS or monitor updates; fall back to the same size. */
 export function findRememberedMode(
   modes: RemoteDesktopDisplayMode[],
   remembered: { modeId: string } & DisplaySize,
@@ -487,7 +438,6 @@ export function findRememberedMode(
   );
 }
 
-/** Only transient connection errors may restart a viewer. Explicit stop wins. */
 export function remoteDesktopFailureKey(code: string): string | null {
   if (/DESKTOP_INPUT_UNSUPPORTED/.test(code)) return "inputUnsupported";
   if (/DESKTOP_IDLE_TIMEOUT/.test(code)) return "idleDisconnected";
@@ -495,7 +445,6 @@ export function remoteDesktopFailureKey(code: string): string | null {
   if (/ACCESS_REVOKED/.test(code)) return "accessRevoked";
   if (/REMOTE_DISABLED/.test(code)) return "remoteDisabled";
   if (/DESKTOP_BUSY/.test(code)) return "connectionBusy";
-  // A device screen whose device was shut down or removed: retrying cannot help.
   if (/DESKTOP_SCREEN_NOT_(RUNNING|FOUND)/.test(code))
     return "screenNotRunning";
   if (/DESKTOP_HANDOFF_ENDED/.test(code)) return "handoffEnded";

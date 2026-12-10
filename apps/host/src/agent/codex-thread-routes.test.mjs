@@ -1,11 +1,3 @@
-/*
- * 测试价值（放行表第 24 行，Codex 子代理路由）
- * - 可观察结果：生产的 Host Codex 运行时登记线程产品提示时交给回环代理的子代理路由：智能子代理路由
- *   盖上父任务当前推理档位，与桌面 maker-host/index.ts 的同一表达式（withParentReasoningEffort）相同。
- * - 规则依据：桌面 d142106052“恢复 Codex 任务后子代理不再掉回默认推理档位”。
- * - 最小失败输入：不收 reasoningEffort；没有已选档位（字段缺席或空字符串）时盖上一个档。
- * - tier：unit（构造运行时，替换代理的登记函数观察入参；不起代理、不起 Codex、不连网，HOME 隔离）。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -27,7 +19,6 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-// node:test has no default timeout; an explicit bound turns a hang into a failure.
 const TEST_TIMEOUT_MS = 120_000;
 
 test('the Host registers smart subagent routes with the parent reasoning effort, as on the desktop', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -37,7 +28,6 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
   const savedEnv = { ...process.env };
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key]; Object.assign(process.env, savedEnv); });
   process.env.HOME = process.env.USERPROFILE = path.join(root, 'home');
-  // In-process reads go through os.homedir(), which reads USERPROFILE on Windows.
   const fixtureHome = process.env.HOME;
   t.mock.method(os, 'homedir', () => fixtureHome);
   await fs.mkdir(process.env.HOME);
@@ -59,7 +49,6 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
   const config = createHostProviderConfig({ profileDir: profile, ownerId, credentials, getCodexBinary: () => null,
     gatewayConnected: () => Boolean(modelAccess?.gateway.credential), openExternal: async () => { throw new Error('Unexpected browser request'); } });
   t.after(() => config.close());
-  // Never contacted: no request leaves this test.
   modelAccess = createHostModelAccess({ ownerId, region: 'global', readKey: () => config.builtinStore.get('xd'),
     writeKey: value => config.builtinStore.set('xd', value), request: async () => ({ endpoint: 'http://127.0.0.1:9', apiKey: 'synthetic-gateway-key' }),
     onKeyChanged: () => {}, publish: () => {}, isProfileHeld: () => false, profileHoldGeneration: () => 0 });
@@ -75,7 +64,6 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
   runtime.proxy.registerComposed = (...args) => { registered.push(args); };
   const routes = [{ providerId: 'smart-provider', catalogModel: 'smart/model-cheap' }];
   const subagentRoute = { providerId: 'route-provider', catalogModel: 'route-model' };
-  // The desktop's expression (maker-host/index.ts registerCodexSystemPromptForThread).
   const desktop = ({ subagentRoute, smartSubagentRoutes, reasoningEffort }) => ({
     ...(subagentRoute ? { subagentRoute } : {}),
     ...(smartSubagentRoutes
@@ -94,7 +82,6 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
     runtime.deps.registerCodexSystemPromptForThread({ sessionId: `session-${index}`, threadId: `thread-${index}`, text: 'PRODUCT_PROMPT', ...extra });
     assert.deepEqual(registered.at(-1), [`session-${index}`, `thread-${index}`, 'PRODUCT_PROMPT', desktop(extra)], `case ${index}`);
   }
-  // What the desktop rule means for the cases that decide it.
   assert.deepEqual(registered[0][3].smartSubagentRoutes, [{ ...routes[0], reasoningEffort: 'xhigh' }]);
   assert.equal(registered[1][3].smartSubagentRoutes.some(route => 'reasoningEffort' in route), false, 'no effort is stamped when none was selected');
   assert.equal(registered[2][3].smartSubagentRoutes.some(route => 'reasoningEffort' in route), false, 'an empty choice is not replaced by a default');

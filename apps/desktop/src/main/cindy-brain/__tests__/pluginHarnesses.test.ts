@@ -14,17 +14,6 @@ import {
   type PluginHarnessRegistryDeps,
 } from '../pluginHarnesses.js';
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：createPluginHarnessRegistry（生产单例同一实现）的 list / onChange / spawn——
- *   第 3 步模型选择器与 ACP 引擎看到哪些引擎、什么名字和状态，以及能否启动。
- * - Bug／规则依据：docs/plans/acp-plugin-bridge.md「主进程注册表」（只列已启用 + 已批准 + 已声明 +
- *   协议已支持；名称按界面语言；未发布 = unknown；不在列表或不可用即拒绝启动）；
- *   plugin-security-and-authoring.md §5（旧 receipt 缺批准事实不得生效）。
- * - 现有覆盖缺口：新模块。
- * - 最小失败输入：receipt 没有 approvedHarnesses 的已启用插件；已发布 available:false 的引擎。
- * - tier：unit（内存依赖）。实测耗时：< 1s。
- */
 const harness = {
   id: 'dsh', name: 'DeepSeek Harness', description: 'Local agent', protocol: 'acp', entry: 'engine.js',
   locales: { 'zh-CN': { name: '深度求索 Harness', description: '本机 Agent' } },
@@ -79,8 +68,6 @@ function setup(
 }
 
 describe('plugin harness registry', () => {
-  // Account data belongs only to the approved engine. A worker can return extra private fields,
-  // or outlive revocation while its provider request is in flight. Exercise the production read.
   it('reads only opted-in engines and drops private or late account data', async () => {
     const { registry, deps, publish, setGhosts } = setup([ghost()], {}, 'en', { usageTiming: NO_USAGE_CACHE_TIMING });
     const key = 'dsh-plugin:dsh';
@@ -119,9 +106,6 @@ describe('plugin harness registry', () => {
     expect(await registry.readUsage(key, undefined, remote)).toBeNull();
   });
 
-  // Host-level adaptive usage caching: aligns plugin CLI/API workers with built-in subscriptions
-  // (30m idle / 3m active / 3m reset recheck), in-flight dedup, failure backoff, owner isolation,
-  // and immediate revocation eviction.
   it('caches and adaptively throttles plugin usage across idle, active, reset, force, and login transitions', async () => {
     let now = 1_000_000;
     let ownerScope = 'owner-a:1';
@@ -140,7 +124,6 @@ describe('plugin harness registry', () => {
     );
     const key = 'dsh-plugin:dsh';
 
-    // Concurrent calls share one in-flight worker request.
     let release!: (value: ReturnType<typeof usage>) => void;
     const initial = usage(80);
     read.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
@@ -149,31 +132,26 @@ describe('plugin harness registry', () => {
     expect(await Promise.all([p1, p2])).toEqual([initial, initial]);
     expect(read).toHaveBeenCalledTimes(1);
 
-    // Idle reads within 30m (before resetAt) reuse cached snapshot.
     now += 10 * 60_000;
     expect(await registry.readUsage(key)).toEqual(initial);
     expect(read).toHaveBeenCalledTimes(1);
 
-    // Crossing resetAt (+15m, age >= 3m) rechecks once even while idle.
     now += 5 * 60_000;
     const afterReset = usage(100);
     read.mockResolvedValueOnce(afterReset);
     expect(await registry.readUsage(key)).toEqual(afterReset);
     expect(read).toHaveBeenCalledTimes(2);
 
-    // After crossing reset, idle reads stay cached for 30m.
     now += 29 * 60_000;
     expect(await registry.readUsage(key)).toEqual(afterReset);
     expect(read).toHaveBeenCalledTimes(2);
 
-    // Real task activity switches to the 3m active tier (already >= 3m since last refresh).
     registry.recordActivity(key);
     const afterActivity1 = usage(70);
     read.mockResolvedValueOnce(afterActivity1);
     expect(await registry.readUsage(key)).toEqual(afterActivity1);
     expect(read).toHaveBeenCalledTimes(3);
 
-    // Further activity within 3m stays throttled until 3m elapses.
     now += 2 * 60_000;
     registry.recordActivity(key);
     expect(await registry.readUsage(key)).toEqual(afterActivity1);
@@ -184,7 +162,6 @@ describe('plugin harness registry', () => {
     expect(await registry.readUsage(key)).toEqual(afterActivity2);
     expect(read).toHaveBeenCalledTimes(4);
 
-    // Manual force respects the 15s cooldown, then bypasses adaptive TTL.
     now += 10_000;
     expect(await registry.readUsage(key, undefined, { force: true })).toEqual(afterActivity2);
     expect(read).toHaveBeenCalledTimes(4);
@@ -194,34 +171,28 @@ describe('plugin harness registry', () => {
     expect(await registry.readUsage(key, undefined, { force: true })).toEqual(afterForce);
     expect(read).toHaveBeenCalledTimes(5);
 
-    // Login invalidates cached usage immediately.
     await registry.loginAccount(key, undefined, 'api-key', 'sk-new');
     const afterLogin = usage(95);
     read.mockResolvedValueOnce(afterLogin);
     expect(await registry.readUsage(key)).toEqual(afterLogin);
     expect(read).toHaveBeenCalledTimes(6);
 
-    // Owner switch isolates and clears cache.
     ownerScope = 'owner-b:2';
     const afterOwner = usage(42);
     read.mockResolvedValueOnce(afterOwner);
     expect(await registry.readUsage(key)).toEqual(afterOwner);
     expect(read).toHaveBeenCalledTimes(7);
 
-    // Revocation immediately stops returning cached account data.
     setGhosts([ghost({ approvedHarnesses: [] })]);
     expect(await registry.readUsage(key)).toBeNull();
     publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
     setGhosts([ghost()]);
-    // Re-enabling starts fresh (cache was evicted on revocation).
     const afterReenable = usage(88);
     read.mockResolvedValueOnce(afterReenable);
     expect(await registry.readUsage(key)).toEqual(afterReenable);
     expect(read).toHaveBeenCalledTimes(8);
   });
 
-  // Google can allow quota reads immediately after browser verification, inside the manual 15s
-  // cooldown. Invalidating this one account must let the next read reach the plugin right away.
   it('forgets an account quota and its manual cooldown after external verification', async () => {
     let now = 1_000_000;
     const read = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ updatedAt: 2, windows: [{ label: 'Quota', remainingPercent: 60 }] });
@@ -258,19 +229,16 @@ describe('plugin harness registry', () => {
     const key = 'dsh-plugin:dsh';
 
     expect(await registry.readUsage(key)).toEqual(good);
-    // Advance past 30m idle TTL -> worker failure keeps last good snapshot locally and backs off 5m.
     now += 30 * 60_000;
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
-    // Inside 5m backoff: remote caller still learns worker failed without hitting worker again.
     now += 4 * 60_000;
     await expect(registry.readUsage(key, undefined, { reportWorkerFailure: true }))
       .rejects.toThrow('Plugin usage worker unavailable');
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
-    // At +5m: retries once, fails -> doubles backoff to 10m.
     now += 60_000;
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(3);
@@ -278,13 +246,10 @@ describe('plugin harness registry', () => {
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(3);
 
-    // At +10m: succeeds and clears backoff.
     now += 60_000;
     expect(await registry.readUsage(key)).toMatchObject({ balances: [{ amount: '11.00' }] });
     expect(read).toHaveBeenCalledTimes(4);
 
-    // Manual force failure 1m after a fresh success still retries as soon as 5m backoff expires
-    // (does not wait out the remaining 30m idle TTL from the earlier success).
     now += 60_000;
     read.mockResolvedValueOnce(PLUGIN_USAGE_WORKER_FAILURE);
     expect(await registry.readUsage(key, undefined, { force: true })).toMatchObject({ balances: [{ amount: '11.00' }] });
@@ -298,11 +263,6 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(6);
   });
 
-  // 2026-12-02 user report (unit): an idle Antigravity account hit a transient 0-byte `agy /usage`
-  // probe failure; the worker answered `null`, which wiped the cached quota and slept for the full
-  // idle TTL. Minimal input: a valid snapshot followed by `null` after idle TTL, plus an initial
-  // `null`. Observable: last snapshot is preserved locally, retried after 5m backoff (not 30m idle),
-  // and remote callers do not mistake `null` for a worker crash.
   it('preserves last snapshot and backs off 5m when a plugin usage probe transiently returns null', async () => {
     let now = 1_000_000;
     const good = { updatedAt: now, windows: [{ label: 'Gemini · 5h', remainingPercent: 95 }] };
@@ -320,7 +280,6 @@ describe('plugin harness registry', () => {
     );
     const key = 'dsh-plugin:dsh';
 
-    // Initial null backs off 5m instead of sleeping for the 30m idle TTL.
     expect(await registry.readUsage(key, undefined, { reportWorkerFailure: true })).toBeNull();
     now += 4 * 60_000;
     expect(await registry.readUsage(key, undefined, { reportWorkerFailure: true })).toBeNull();
@@ -329,7 +288,6 @@ describe('plugin harness registry', () => {
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
-    // After idle TTL, a transient null keeps the previous snapshot and retries after 5m backoff.
     now += 30 * 60_000;
     const onProbeResult = vi.fn();
     const options = { reportWorkerFailure: true, onProbeResult };
@@ -367,19 +325,15 @@ describe('plugin harness registry', () => {
     const preLoginRead = registry.readUsage(key);
     await registry.loginAccount(key, undefined, 'api-key', 'sk-new-account');
 
-    // Post-login read must start a fresh worker call instead of joining the pre-login flight.
     expect(await registry.readUsage(key)).toEqual(newUsage);
     expect(read).toHaveBeenCalledTimes(2);
 
-    // Late pre-login probe settling afterward must not overwrite the new cache or return stale quota.
     releaseOld(oldUsage);
     expect(await preLoginRead).toBeNull();
     expect(await registry.readUsage(key)).toEqual(newUsage);
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  // 引擎账号(subscription-account-pools.md 插件引擎的账号)：账号目录只给声明了登录方式的引擎，且只能是 Cindy
-  // 为这个引擎建的目录；Key 只交给要求 Key 的方式。最小失败输入：没声明账号的引擎带账号目录启动；目录在根之外。
   it('starts an engine on an account directory only when its plugin keeps accounts apart', async () => {
     const root = path.resolve('/data/owners/u/plugin-engine-accounts/dsh-plugin/dsh');
     const account = path.join(root, 'cindy-0123456789ab-00000000-0000-4000-8000-00000000000a');
@@ -395,7 +349,6 @@ describe('plugin harness registry', () => {
     await expect(r.registry.spawn('dsh-plugin:dsh', { accountDir: path.join(root, '..', 'other') })).rejects.toThrow('cannot run on this account');
     await expect(r.registry.spawn('dsh-plugin:dsh', { accountDir: account })).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { accountDir: account });
-    // Only display fields of the status leave the worker.
     expect(await r.registry.readAccountStatus('dsh-plugin:dsh', account)).toEqual({ state: 'signed-in', identity: { email: 'a@example.com' } });
     expect(await r.registry.loginAccount('dsh-plugin:dsh', account, 'api-key')).toEqual({ ok: false, error: 'invalid-secret' });
     expect(await r.registry.loginAccount('dsh-plugin:dsh', account, 'api-key', 'sk-1')).toEqual({ ok: true });
@@ -403,9 +356,6 @@ describe('plugin harness registry', () => {
       { harnessId: 'dsh', accountDir: account, methodId: 'api-key', secret: 'sk-1' }, expect.objectContaining({ maxTotalMs: expect.any(Number) }));
   });
 
-  // 2026-11-29: an account the provider wants verified in a browser carries the page to open. Only an
-  // https page without credentials on a signed-in account leaves the worker; older plugins send none.
-  // Minimal failing input: a signed-in status with `verification.url`.
   it('passes on the verification page of a signed-in account and drops anything else', async () => {
     const root = path.resolve('/data/owners/u/plugin-engine-accounts/dsh-plugin/dsh');
     const account = path.join(root, 'cindy-0123456789ab-00000000-0000-4000-8000-00000000000a');
@@ -473,7 +423,6 @@ describe('plugin harness registry', () => {
       availability: { state: 'unavailable', reason: 'not-installed', message: 'npm i -g @deepseek-ai/dsh' } }]);
   });
 
-  // 2026-11-18 用户要求：引擎图标由插件定义；模型列表由插件提供，获取与展示同普通供应商。
   it('carries the plugin icon and the models and agent modes the plugin publishes for its engine', () => {
     const models = [{ id: 'v4-pro', name: 'DeepSeek-V4-Pro', group: 'DeepSeek', efforts: ['low', 'high', 'max'], defaultEffort: 'high' }];
     const { registry } = setup([ghost({ iconDataUrl: 'data:image/png;base64,AAAA' })], {
@@ -495,12 +444,10 @@ describe('plugin harness registry', () => {
     });
     requestPluginHarnessRefresh(1_000);
     expect(requestRefresh.mock.calls.map(([id]) => id).sort()).toEqual(['dsh-plugin', 'offline-plugin']);
-    // Within the cooldown only the plugin whose page was offline is asked again.
     requestPluginHarnessRefresh(1_000 + PLUGIN_HARNESS_REFRESH_COOLDOWN_MS - 1);
     expect(requestRefresh.mock.calls.slice(2).map(([id]) => id)).toEqual(['offline-plugin']);
     requestPluginHarnessRefresh(1_000 + PLUGIN_HARNESS_REFRESH_COOLDOWN_MS);
     expect(requestRefresh.mock.calls.slice(3).map(([id]) => id).sort()).toEqual(['dsh-plugin', 'offline-plugin']);
-    // Targeting a single shared plugin never wakes or burns cooldowns on unshared plugins.
     requestPluginHarnessRefresh(1_000 + PLUGIN_HARNESS_REFRESH_COOLDOWN_MS * 2, 'dsh-plugin');
     expect(requestRefresh.mock.calls.slice(5).map(([id]) => id)).toEqual(['dsh-plugin']);
   });
@@ -534,7 +481,6 @@ describe('plugin harness registry', () => {
     await expect(r.registry.spawn('dsh-plugin:dsh')).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenCalledWith('dsh-plugin', 'dsh');
     await expect(r.registry.spawn('dsh-plugin:other')).rejects.toThrow('not available');
-    // Revocation takes effect at spawn time even before the next roster reconcile.
     r.setGhosts([ghost({ enabled: false })]);
     await expect(r.registry.spawn('dsh-plugin:dsh')).rejects.toThrow('not available');
     r.setGhosts([ghost()]);
@@ -543,9 +489,6 @@ describe('plugin harness registry', () => {
     expect(r.deps.spawn).toHaveBeenCalledTimes(1);
   });
 
-  // 任务的文件在另一台电脑时，引擎自带的文件与命令工具只会作用在本机。只有插件声明自己能把这些交给 Cindy
-  // (remoteWorkspace)才允许这样启动；没声明就启动，Agent 会在错误的电脑上读写(docs/plans/acp-plugin-bridge.md 第三期)。
-  // 最小失败输入：未发布 remoteWorkspace 的引擎以远程工作区方式启动。
   it('starts an engine for a task on another computer only when its plugin offers that mode', async () => {
     const r = setup([ghost()], { harnesses: [{ id: 'dsh', available: true }] });
     expect(r.registry.list()[0]).not.toHaveProperty('remoteWorkspace');
@@ -560,7 +503,6 @@ describe('plugin harness registry', () => {
     expect(r.registry.list()[0]).not.toHaveProperty('guestWorkspace');
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true })).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true });
-    // Cross-account shared tasks additionally require guestWorkspace: true from the plugin.
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, guestWorkspace: true })).rejects.toThrow('shared');
     expect(r.deps.spawn).toHaveBeenCalledTimes(1);
 
@@ -577,7 +519,6 @@ describe('plugin harness registry', () => {
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }))
       .rejects.toThrow('REMOTE_AGENT_UNSUPPORTED');
-    // An unavailable engine cannot keep the mode: it is not startable either way.
     r.publish({ harnesses: [{ id: 'dsh', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }] });
     r.registry.reconcile();
     expect(r.registry.list()[0]).not.toHaveProperty('remoteWorkspace');
@@ -585,9 +526,6 @@ describe('plugin harness registry', () => {
     expect(r.registry.list()[0]).not.toHaveProperty('hostToolsOnly');
   });
 
-  // 回归：启动或切号边界期首次 list() 缓存空列表后，owner scope 稳定变化时 list() 必须自动重算并通知
-  // onChange（避免 installPluginEnginesCore 错过首次对账导致 ACP 恢复报 Agent 'acp' is not registered）。
-  // 最小失败输入：ownerScopeKey 从边界态切到正式账号后，未手动 reconcile() 直接调 list()。
   it('reconciles stale empty cache on list() once ownerScopeKey changes after startup boundary', () => {
     let ownerScope = 'boundary:0';
     const r = setup([], {}, 'en', { ownerScopeKey: () => ownerScope });
@@ -595,12 +533,10 @@ describe('plugin harness registry', () => {
     const listener = vi.fn();
     r.registry.onChange(listener);
 
-    // 边界期内首次读取缓存了空列表，且不触发变化通知。
     expect(r.registry.list()).toEqual([]);
     expect(listener).not.toHaveBeenCalled();
     expect(scan).toHaveBeenCalledTimes(1);
 
-    // 边界结束后插件清单就绪且 ownerScope 切换，下一次 list() 自动重算并通知监听者。
     ownerScope = 'owner:1';
     r.setGhosts([ghost()]);
     const engines = r.registry.list();
@@ -609,14 +545,11 @@ describe('plugin harness registry', () => {
     expect(listener).toHaveBeenLastCalledWith([expect.objectContaining({ key: 'dsh-plugin:dsh' })]);
     expect(scan).toHaveBeenCalledTimes(2);
 
-    // 同一 ownerScope 下再次 list() 复用缓存，不重复通知。
     expect(r.registry.list()).toMatchObject([{ key: 'dsh-plugin:dsh' }]);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(scan).toHaveBeenCalledTimes(2);
   });
 
-  // 宿主模型路由（protocol-compatibility/plugin-harnesses.md）：仅在插件显式声明对应协议时才允许注入
-  // hostModelProxy，且不可用引擎不保留 hostModelRouting。
   it('projects hostModelRouting and refuses hostModelProxy when protocol is unsupported', async () => {
     const proxy = {
       url: 'http://127.0.0.1:41234',
@@ -642,8 +575,6 @@ describe('plugin harness registry', () => {
     expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
   });
 
-  // 静态清单声明 hostModelRouting（如 Grok Harness）：CLI 未安装（available: false）时不能开放运行时
-  // hostModelRouting 代理，但必须保留 hostModelRoutingDeclared 以便设置页始终将其视为纯 Harness。tier: unit。
   it('retains hostModelRoutingDeclared from manifest even while unavailable, without enabling active routing', async () => {
     const manifestRoutedGhost = ghost({
       manifest: {
@@ -679,5 +610,32 @@ describe('plugin harness registry', () => {
       hostModelRouting: { protocols: ['openai-responses'] },
       hostModelRoutingDeclared: true,
     });
+  });
+
+  it('uses static Messages for BYOK unless a runtime route replaces it', async () => {
+    const staticRouting = { protocols: ['anthropic-messages'], providers: ['byok'] };
+    const installed = ghost({ approvedByokModelRelay: ['dsh'] }, [{
+      ...harness,
+      hostModelRouting: staticRouting,
+      byokModelRelay: { protocol: 'anthropic-messages' },
+    }]);
+    const r = setup([installed], { harnesses: [{ id: 'dsh', available: true }] },
+      'en', { canRelayByokModels: () => true });
+    const key = 'dsh-plugin:dsh';
+    const proxy = { url: 'http://127.0.0.1:1/v1', token: 'fixture', protocol: 'anthropic-messages' as const, modelId: 'fixture' };
+    const byokProxy = { ...proxy, byokRelay: { current: () => true, revoke: vi.fn() } };
+    expect(r.registry.list()[0]).toMatchObject({ byokModelRelay: true, hostModelRouting: staticRouting });
+    await expect(r.registry.spawn(key, { hostModelProxy: byokProxy })).resolves.toBe(r.process);
+
+    const runtimeRouting = { protocols: ['openai-responses'] };
+    r.publish({ harnesses: [{ id: 'dsh', available: true, hostModelRouting: runtimeRouting }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).toMatchObject({ hostModelRoutingDeclared: true, hostModelRouting: runtimeRouting });
+    expect(r.registry.list()[0]?.hostModelRouting).not.toHaveProperty('providers');
+    expect(r.registry.list()[0]).not.toHaveProperty('byokModelRelay');
+    await expect(r.registry.spawn(key, { hostModelProxy: byokProxy })).rejects.toMatchObject({
+      cause: { info: { hostStopReason: 'byok-model-relay-revoked' } },
+    });
+    expect(r.deps.spawn).toHaveBeenCalledOnce();
   });
 });

@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 
-// #8887: read-only audit must not count forked transcript copies as new spend.
 describe('Pi usage audit', () => {
   const entry = (id, input = 100) => ({ id, timestamp: '2026-11-05T12:00:00+08:00',
     message: { role: 'assistant', model: 'm', usage: { input, output: 20, cacheRead: 30, cacheWrite: 4 } } });
@@ -38,7 +37,6 @@ describe('Pi usage audit', () => {
       { day, agent_kind: 'pi', model: 'gpt-5.6-sol#billing=subscription', input_tokens: 154 },
     ]);
     assert.deepEqual(result.rows, [{ day, model: 'gpt-5.6-sol', transcriptTokens: 154, ledgerTokens: 154, difference: 0 }]);
-    // Normalizing aggregation keys must not conceal conflicting source identities.
     const conflicting = { ...request, message: { ...request.message, model: 'gpt-5.6-sol' } };
     assert.equal(auditPiUsageEntries([request, conflicting], []).diagnostics.conflictingIdentity, 1);
   });

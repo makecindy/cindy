@@ -1,24 +1,3 @@
-/**
- * storageIpc.ts — 存储空间卡片(关于页)的 IPC 业务体。
- * ---------------------------------------------------------------------------
- * 依赖全部注入(规则 14):Electron 接线在 bootstrap-electron.ts 只做
- * ipcMain.handle 适配,测试用内存 harness 直接调 handler body。
- *
- * 交互契约:
- *   - 两个固定缓存目录只允许打开或整目录清理;清理前由 main 原生对话框做破坏性确认,
- *     main 不接受路径,也不读取消息数据库或媒体账本;
- *   - stats:占用总览(账面统计 + 死目录；不在设置页挂载时遍历历史图片目录);
- *   - scan:清理预检——renderer 随参带草稿附件 URL(§4 暂存区 (1)),这里
- *     叠加内存队列 (2) 与崩溃快照 (3) 组成活引用集,产出各类可清理项报数;
- *   - cleanup:执行清理——只认 scan 返回并经用户确认的指纹/目录清单,执行
- *     时活引用集重新取证、每项条件复查(见 recycler.ts);
- *   - reconcile:对账体检,只报不删。
- *
- * stats / scan / reconcile 是查询型,失败返回 { success:false } + 空数据
- * (规则 13 例外:renderer 需要 fallback 才能渲染空态);cleanup 是动作型,
- * 意外失败 throwIpcError('INTERNAL')。
- */
-
 import { app } from 'electron';
 import { createLogger } from '../logger';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -36,26 +15,14 @@ import { beginRemoteMediaCacheCleanup, captureRemoteMediaOwner, REMOTE_MEDIA_INT
 const log = createLogger('cindy-media-storage-ipc');
 
 export interface StorageIpcDeps {
-  /** main 内存排队/在途消息取证(register.ts 的 coordinator holder)。 */
   getQueueScanTexts: () => string[];
-  /** 崩溃恢复快照表全量 payload。 */
   loadSnapshotPayloads: () => Promise<string[]>;
-  /**
-   * 全窗口草稿附件 URL 登记表(draftUrlRegistry;review P1:多窗口时发起
-   * 清理的窗口只能带上自己的草稿,其它窗口的靠这份并集豁免)。
-   */
   getRegisteredDraftUrls?: () => string[];
-  /** 测试注入内存账本;生产缺省走 DbClient。 */
   db?: ledger.LedgerDb;
-  /** 测试注入死目录根;生产缺省 userData/cc-agent。 */
   legacyRootDir?: string;
-  /** Fixed-purpose directory opener. It returns false when the fixed path is not a directory. */
   openLegacyImagesDir?: () => Promise<boolean>;
-  /** Delete only the fixed legacy image cache directory; no ledger or message lookup. */
   clearLegacyImagesDir?: () => Promise<void>;
-  /** Fixed-purpose directory opener for the active owner's staged chat attachments. */
   openChatAttachmentsDir?: () => Promise<boolean>;
-  /** Delete only the active owner's staged attachment root; no ledger or message lookup. */
   clearChatAttachmentsDir?: () => Promise<void>;
   getLegacyImagesDirStats?: () => Promise<FixedDirectoryStats>;
   getChatAttachmentsDirStats?: () => Promise<FixedDirectoryStats>;
@@ -64,7 +31,6 @@ export interface StorageIpcDeps {
 
 export interface StorageScanParams {
   scope?: 'remote-media';
-  /** renderer 收集的全部会话草稿附件 URL(活引用暂存区 (1))。 */
   draftUrls: string[];
 }
 
@@ -80,11 +46,8 @@ export interface StorageScanResult {
 export interface StorageCleanupParams {
   scope?: 'remote-media';
   draftUrls: string[];
-  /** scan 给出、用户确认的零引用候选指纹。 */
   zeroRefHashes: string[];
-  /** scan 给出、用户确认的 cache 逐出指纹。 */
   evictCacheHashes: string[];
-  /** 用户确认清退的死目录名。 */
   deadDirNames: string[];
   cleanTmpFiles: boolean;
 }
@@ -114,10 +77,8 @@ const EMPTY_CACHE: recycler.CacheScan = {
   evictable: [],
 };
 
-/** 三个暂存区的活引用集(scan 与 cleanup 各取证一次,cleanup 不复用 scan 的旧集)。 */
 async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<Set<string>> {
   const sources: LiveHashSources = {
-    // 发起窗口随参带的 + 全窗口登记表的并集(多窗口草稿全豁免)。
     draftUrls: [...draftUrls, ...(deps.getRegisteredDraftUrls?.() ?? [])],
     inMemoryQueueTexts: deps.getQueueScanTexts,
     snapshotPayloads: deps.loadSnapshotPayloads,
@@ -224,13 +185,9 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
         const [zeroRef, cache, staleTmp, deadDirs] = await Promise.all([
           recycler.scanZeroRef({ live }, deps.db),
           recycler.scanCache({ live }, deps.db),
-          // 报数与清理同口径:只算超龄残留,不吓唬用户也不出现"清理 0 项"。
           blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS),
           legacyDeadDirs.scanDeadDirs(legacyRoot()),
         ]);
-        // 零引用的 cache blob 会同时进两条候选线(正常情况下 integration-cache
-        // 索引行保证 cache blob 非零引用,几乎不发生)——从逐出线去重,避免
-        // 确认按钮上字节双算、执行时第二遍白跑。
         const zeroRefSet = new Set(zeroRef.hashes);
         const cacheDeduped: recycler.CacheScan = {
           ...cache,
@@ -279,12 +236,10 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
               deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0,
               freedBytes: cacheEvicted.freedBytes };
           } finally {
-            // Release this cleanup's fence and invalidate old projections even on failure.
             finishCleanup();
             deps.clearRemoteMediaMemory?.();
           }
         }
-        // 执行时重新取证:扫描→确认之间用户可能又粘了图/发了排队消息。
         const live = await collectLive(deps, params.draftUrls ?? []);
         const zeroRef = await recycler.deleteZeroRefBlobs(
           { hashes: params.zeroRefHashes ?? [], live },
@@ -327,7 +282,6 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
     async reconcile(): Promise<StorageReconcileResult> {
       try {
         const report = await recycler.reconcile(deps.db);
-        // 全量清单进日志(人工处置的依据);IPC 只回样例与计数,避免大 payload。
         if (report.orphanFiles.length || report.missingFiles.length || report.strayPaths.length) {
           log.warn('reconcile found inconsistencies', {
             orphans: report.orphanFiles.map((o) => o.absPath),

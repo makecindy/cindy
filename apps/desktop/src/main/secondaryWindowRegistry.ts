@@ -1,11 +1,3 @@
-/**
- * secondaryWindowRegistry —— 追踪「在新窗口打开 / 拖出窗口」的副窗口及其当前承载的任务或消息。
- *
- * 独立成零运行时 Electron 依赖的小模块，供 secondary-windows.ts 登记生命周期、
- * agent-island/service.ts 在灵动岛点击时优先定位已有副窗口，避免把重型窗口创建依赖
- * 拉进纯主进程服务与单测。
- */
-
 import type { BrowserWindow } from 'electron';
 
 export interface SecondaryWindowBootInfo {
@@ -16,14 +8,10 @@ export interface SecondaryWindowBootInfo {
 interface SecondaryWindowMeta extends SecondaryWindowBootInfo {
   createdOrder: number;
   lastFocusedOrder: number;
-  /** 最近一次主帧导航观察到的 hash pathname（不含 query），用于在路由变更时清理旧可见会话。 */
   lastObservedHashPath: string | null;
   reportedSessionIds: ReadonlySet<string>;
-  /** true 表示上报来自数组载荷（分屏多栏或 Orca Worker 面板），false 表示单会话字符串上报。 */
   reportedMultiSession: boolean;
-  /** 上报发生时窗口所在的 hash pathname，与当前路由不一致时视为过期。 */
   reportedAtHashPath: string | null;
-  /** 群聊副窗尚在 /cc-agent/boot 启动期间收到的消息定位，落到目标群聊路由后立即补发。 */
   pendingBootGroupDelivery: {
     groupId: string;
     conversationKind: 'group' | 'direct';
@@ -37,7 +25,6 @@ export type SecondaryWindowUrlTarget =
       sessionId: string;
       workerSessionId: string | null;
       deviceId: string | null;
-      /** true 表示停在 /cc-agent/files/:sessionId 文件浏览页，聊天栏可能已折叠。 */
       isFilesView?: boolean;
     }
   | {
@@ -45,7 +32,6 @@ export type SecondaryWindowUrlTarget =
       botId: string;
       deviceId: string | null;
       sessionId: string | null;
-      /** true 表示停在带 ?settings=1 的伙伴设置页/抽屉，需导航切回对话。 */
       isSettingsView?: boolean;
     }
   | {
@@ -67,12 +53,6 @@ export interface SecondaryWindowGroupMatchTarget {
 
 export interface SecondaryWindowSessionMatch {
   window: BrowserWindow;
-  /**
-   * - `direct`: 副窗当前主视图已直接展示该会话对话（无需再发导航）。
-   * - `booting`: 副窗尚在 `/cc-agent/boot` 网关启动中，将由 boot gate 自行落地。
-   * - `navigate`: 副窗承载该会话但对话当前未在前台展示（后台分屏栏、文件页聊天栏已折叠或伙伴设置页 `?settings=1`），
-   *   聚焦后需要向该副窗发送 `deep-link:navigate` 以切回对话视图。
-   */
   matchKind: 'direct' | 'booting' | 'navigate';
 }
 
@@ -97,7 +77,6 @@ const secondaryWindowMeta = new WeakMap<BrowserWindow, SecondaryWindowMeta>();
 const prewarmedSecondaryWindows = new WeakSet<BrowserWindow>();
 let windowOrderSequence = 0;
 
-/** 标记一扇尚未指派任务的隐藏预热 spare 会话副窗(用于跳过高频广播与灵动岛扫描)。 */
 export function markPrewarmedSecondaryWindow(win: BrowserWindow): void {
   prewarmedSecondaryWindows.add(win);
 }
@@ -139,7 +118,6 @@ function resolveBootDeviceFallback(
   const matchesBootSession =
     bootSession === sessionId || (workerSessionId !== null && bootSession === workerSessionId);
   if (!matchesBootSession) return null;
-  // 明确知道是从本机任务启动的副窗时标记为 'local'，避免被其它设备的同 ID 远程任务误命中。
   return normalizeDeviceId(bootFallback.bootDeviceId) ?? 'local';
 }
 
@@ -280,10 +258,6 @@ function parseBootTarget(boot: SecondaryWindowBootInfo): SecondaryWindowUrlTarge
   };
 }
 
-/**
- * 解析副窗口当前 URL 所指向的任务 / 伙伴 / 群聊目标。
- * 窗口尚在冷加载或 `/cc-agent/boot` 网关阶段时，从启动参数回推目标并标记 `isBooting`。
- */
 export function parseSecondaryWindowUrlTarget(
   rawUrl: string,
   bootFallback?: SecondaryWindowBootInfo,
@@ -352,9 +326,6 @@ export function registerSecondaryAppWindow(
     clearReportedSessions(meta);
     meta.lastObservedHashPath = extractNormalizedHashPath(readWindowUrl(win));
   });
-  // SecondaryWindowBootGate 位于 MainLayout 之内；一旦页面内导航离开 /cc-agent/boot
-  // 落到目标群聊路由，MainLayout 的 onDeepLinkNavigate 必然已挂载，可安全补发消息定位。
-  // 同时仅在主帧路由 pathname 实际切换时清掉上一路由的可见会话缓存（切文件 tab 仅变 query 则保留）。
   win.webContents?.on?.('did-navigate-in-page', (_event?: unknown, _url?: unknown, isMainFrame?: unknown) => {
     if (isMainFrame === false) return;
     const meta = secondaryWindowMeta.get(win);
@@ -389,10 +360,6 @@ function flushPendingBootGroupDelivery(win: BrowserWindow): void {
   }
 }
 
-/**
- * 群聊副窗口仍在启动网关（`/cc-agent/boot`）时暂存本次消息/线程定位，待落到目标群聊后补发。
- * 若调用瞬间窗口其实已离开启动态且命中目标群聊，则立即投递；仅保留最新一次点击。
- */
 export function queueSecondaryWindowBootGroupNavigation(
   win: BrowserWindow,
   target: SecondaryWindowGroupMatchTarget,
@@ -413,13 +380,6 @@ export function unregisterSecondaryAppWindow(win: BrowserWindow): void {
   secondaryWindowMeta.delete(win);
 }
 
-/**
- * 是不是通过 secondary-windows 开出来的会话副窗口。
- *
- * 给 main 侧那些「只想放行承载应用外壳(router / MainLayout)的窗口」的闸用：副窗口跑的是
- * 同一套路由,设置页在里面照样打得开;而 appContentWindows 那个 WeakSet 还包含右侧栏、
- * Ghost 面板 —— 它们不承载路由,不该拿到这类能力。
- */
 export function isSecondaryAppWindow(win: BrowserWindow | null | undefined): boolean {
   return Boolean(win && !win.isDestroyed() && secondaryWindows.has(win));
 }
@@ -428,10 +388,6 @@ export function getSecondaryAppWindows(): ReadonlySet<BrowserWindow> {
   return secondaryWindows;
 }
 
-/**
- * 同步某扇副窗口当前在 renderer 中实际可见的会话集合（含分屏多栏与 Orca Worker 面板）。
- * 即使窗口当前未聚焦也要记录，供用户从其它应用点击灵动岛时找回对应的副窗口。
- */
 export function updateSecondaryWindowVisibleSessions(
   win: BrowserWindow,
   sessionIds: string | readonly string[] | null,
@@ -463,8 +419,6 @@ export function updateSecondaryWindowVisibleSessions(
   }
 
   if (isArrayPayload) {
-    // 数组载荷仅来自主内容区的分屏树或 Orca 协同面板；文件页与伙伴设置页不承载分屏，
-    // 普通任务/Orca 路由下的数组必须包含当前 URL 主会话，避免切走后的迟到上报污染注册表。
     const arrayValidForRoute =
       (urlTarget.kind === 'session' &&
         !urlTarget.isFilesView &&
@@ -476,9 +430,6 @@ export function updateSecondaryWindowVisibleSessions(
       return;
     }
   } else {
-    // 单会话字符串载荷只允许确认当前路由自身所指会话（如文件页聊天栏展开、或远程伙伴
-    // 路由未含 sessionId 时上报自身主会话）；拦住离开 Orca Lead 后 OrcaWorkerPanel
-    // 卸载 cleanup 补发的旧 leadSessionId。
     const singleSession = [...normalized][0]!;
     const singleValidForRoute =
       (urlTarget.kind === 'session' &&
@@ -540,9 +491,6 @@ function safeIsMinimized(win: BrowserWindow): boolean {
   }
 }
 
-/**
- * 查找当前已经承载目标任务或伙伴对话的副窗口（优先当前聚焦、非最小化、直接命中、最近聚焦）。
- */
 export function findSecondaryWindowForSession(
   target: SecondaryWindowSessionMatchTarget,
 ): SecondaryWindowSessionMatch | null {
@@ -578,8 +526,6 @@ export function findSecondaryWindowForSession(
           urlTarget.isFilesView &&
           !(hasFreshReportedSessions && meta?.reportedSessionIds.has(sessionId))
         ) {
-          // 文件浏览页聊天栏折叠时 WorkdirBrowseRoute 会上报 null；仅聚焦会让对话继续隐藏，
-          // 需要发送会话导航切回对话视图。聊天栏展开时 reportedSessionIds 含该会话，保持 direct。
           matchKind = 'navigate';
         } else {
           matchKind = 'direct';
@@ -589,8 +535,6 @@ export function findSecondaryWindowForSession(
       const companionDevice = normalizeDeviceId(urlTarget.deviceId) ?? 'local';
       const matchesBySession =
         urlTarget.sessionId === sessionId && isDeviceCompatible(companionDevice, targetDeviceId);
-      // 仅在 URL 未显式锁定另一条会话（如 /bots/:botId 或 /bots/remote/:device/:botId）时，
-      // 才按伙伴身份命中，避免把停在旧会话/历史会话的副窗误判为当前主会话。
       const matchesByCompanion =
         urlTarget.sessionId === null &&
         targetCompanionBotId !== null &&
@@ -600,7 +544,6 @@ export function findSecondaryWindowForSession(
         if (isBooting) {
           matchKind = 'booting';
         } else if (urlTarget.isSettingsView) {
-          // 副窗停在伙伴设置页 (?settings=1) 时，唤起并强制切回对话视图。
           matchKind = 'navigate';
         } else {
           matchKind = 'direct';
@@ -651,9 +594,6 @@ export function findSecondaryWindowForSession(
   return pickBestCandidate(candidates);
 }
 
-/**
- * 查找当前已经承载目标群聊或私聊的副窗口。
- */
 export function findSecondaryWindowForGroupChat(
   target: SecondaryWindowGroupMatchTarget,
 ): SecondaryWindowGroupMatch | null {

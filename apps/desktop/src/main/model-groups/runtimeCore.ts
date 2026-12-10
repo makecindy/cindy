@@ -1,8 +1,3 @@
-/**
- * 智能路由运行时核心(纯 Node，零 Electron 依赖，Desktop 与 Node Host 共用，见 architecture-invariants §5)。
- * 统一封装：本机/远程目录刷新与合成、resolver 解析器、故障恢复与横幅提议、任务中间发前持续托管评估、
- * 伙伴/定时任务选路，以及切账号时的状态释放。
- */
 import { scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupResolveRequest } from '../../shared/modelGroups.js';
@@ -41,7 +36,6 @@ const LOCAL_CATALOG_TTL_MS = 1_000;
 export interface ModelGroupRunningSession {
   id: string;
   agentDeviceId?: string | null;
-  /** Fallback for a live task whose provider has not been registered in memory. */
   providerId?: string;
 }
 
@@ -53,7 +47,6 @@ export interface ModelGroupRuntimePorts {
   localAccount?: ModelGroupResolverDeps['localAccount'];
   localPluginEngineAvailable?: ModelGroupResolverDeps['localPluginEngineAvailable'];
   localCandidateAvailable?: ModelGroupResolverDeps['localCandidateAvailable'];
-  /** 任务在本机账号池里实际绑定的账号(订阅账号池的任务绑定)。 */
   taskAccount?(sessionId: string, providerId: string): string | undefined;
   pluginEngines?(): readonly PluginEngineView[];
   localAgents(): readonly string[];
@@ -88,7 +81,6 @@ export interface ModelGroupRuntimePorts {
 export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   const now = ports.now ?? Date.now;
 
-  /** 其他电脑与分享来的位置各自允许远程调用的供应商与插件引擎，按账号缓存。 */
   let remoteCatalogs: { scope: string; at: number; provisional: boolean; value: Map<string, ProviderView[]>; pluginEngines: Map<string, PluginEngineView[]> } | null = null;
   let remoteReading: { scope: string; promise: Promise<void>; invalidated: boolean } | null = null;
   let lastLocal: { scope: string; views: ProviderView[]; pluginEngines: readonly PluginEngineView[] } | null = null;
@@ -111,7 +103,6 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         remote: remoteCatalogs.value,
         remotePluginEngines: remoteCatalogs.pluginEngines,
       } : {}),
-      // 与解析路由时同一个判断；别的位置上的来源按那个位置的目录看，执行时那台还会再拦一次。
       available: (candidate, locationViews, agents) => (candidate.agentKind === 'acp'
         ? true
         : isPluginModelPickerRouteAvailable({ ...candidate, agentKind: candidate.agentKind, effort: '', fastMode: false }, locationViews as ProviderView[], agents)),
@@ -133,22 +124,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     }
   }
 
-  /**
-   * Provider model discovery can update the provider service without changing the
-   * account list. Drop the local TTL so the next route/config read observes the
-   * same model snapshot that was just broadcast to renderers.
-   */
   function invalidateLocalCatalog(): void {
     localCatalogInvalidated = true;
     refreshedAt = 0;
     ports.onCatalogInvalidated?.();
   }
 
-  /**
-   * Received provider shares or a shared source's catalog changed (including friend-shared plugin
-   * engines): drop the remote catalog TTL so the next refresh picks up new/updated shares right
-   * away while keeping the previous snapshot as transient-timeout fallback.
-   */
   function invalidateRemoteCatalogs(): void {
     if (remoteCatalogs) remoteCatalogs = { ...remoteCatalogs, at: -Infinity, provisional: true };
     if (remoteReading?.scope === ports.scope()) remoteReading.invalidated = true;
@@ -156,10 +137,6 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     ports.onCatalogInvalidated?.();
   }
 
-  /**
-   * `maxAgeMs` lets a background reader that only redraws (the quota overview with its panel
-   * closed) accept an older catalog; it never goes below the shared TTL.
-   */
   function readRemoteCatalogs(waitForStartup = false, maxAgeMs = REMOTE_CATALOG_TTL_MS): Promise<void> {
     if (!ports.locations || (!ports.remoteViews && !ports.remotePluginEngines)) return Promise.resolve();
     const scope = ports.scope();
@@ -199,18 +176,15 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         if (catalog && !catalog.stale) {
           nextProviders.set(agentDeviceId, catalog.views);
         } else if (!isPluginShare && prev?.value.has(agentDeviceId)) {
-          // 瞬时超时或远端缓存未刷新时保留上次已读到的目录，不让自动合并路由与展开突然消失。
           nextProviders.set(agentDeviceId, prev.value.get(agentDeviceId)!);
         }
         if (plugins !== null) {
           if (plugins.length > 0) nextPlugins.set(agentDeviceId, [...plugins]);
         } else if (!isProviderOnlyShare && prev?.pluginEngines.has(agentDeviceId)) {
-          // 远端插件引擎读取无独立缓存；超时/瞬时失败保留上次已读到的条目，避免保存设置时自动路由突然蒸发。
           nextPlugins.set(agentDeviceId, prev.pluginEngines.get(agentDeviceId)!);
         }
       }));
       if (scope !== ports.scope() || remoteReading?.promise !== promise || remoteReading.invalidated) return;
-      // 同账号设备名单读取降级(status === 'degraded')时仅分享来自本机，保留上次已读到的其他电脑条目。
       if (status === 'degraded' && prev) {
         for (const [id, views] of prev.value) {
           if (!isProviderShareAgentDeviceId(id) && !present.has(id)) nextProviders.set(id, views);
@@ -219,12 +193,10 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
           if (!isProviderShareAgentDeviceId(id) && !present.has(id)) nextPlugins.set(id, engines);
         }
       }
-      // 启动期可能连续读到空名单。需要等远程目录的入口可缩短读取间隔，直到读到位置。
       const provisional = locations.length === 0 && (!prev || prev.provisional);
       remoteCatalogs = { scope, at: now(), provisional, value: nextProviders, pluginEngines: nextPlugins };
       publishCatalog();
     }).catch(() => {
-      // locations() 瞬时失败时不清空已读到的远程目录；尚未读到过时保持为空以便下次重试。
     }).finally(() => {
       if (remoteReading?.promise !== promise) return;
       const { invalidated } = remoteReading;
@@ -247,7 +219,6 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return views;
   }
 
-  /** The resolver's local read; it also starts a remote catalog read once the shared TTL has passed. */
   async function readLocalViews(): Promise<ProviderView[]> {
     const views = await loadLocalViews();
     void readRemoteCatalogs();
@@ -274,21 +245,13 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return lastLocal?.scope === ports.scope() ? lastLocal.views : [];
   }
 
-  /**
-   * `remoteMaxAgeMs` applies when the caller does not wait for the remote catalogs: it is how old a
-   * catalog the caller can draw from before this refresh reads the other computers again.
-   */
   function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean; requireLocalCatalog?: boolean; remoteMaxAgeMs?: number } = {}): Promise<void> {
     const refresh = !refreshing && !localCatalogInvalidated && now() - refreshedAt < LOCAL_CATALOG_TTL_MS
       ? Promise.resolve(localRefreshSucceeded)
       : (refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; }));
-    // Reuse the existing in-flight read or its TTL. A previous non-provisional
-    // snapshot is not evidence that the background refresh has published yet.
     return refresh.then(succeeded => {
       if (!succeeded && options.requireLocalCatalog) throw new Error('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
       if (options.waitRemote) return readRemoteCatalogs(true);
-      // The local refresh is shared by concurrent callers, so each caller's own bound starts the remote
-      // read; as before, a failed local read starts none. readRemoteCatalogs never rejects.
       if (succeeded) void readRemoteCatalogs(false, options.remoteMaxAgeMs);
     });
   }
@@ -393,7 +356,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
 
   async function pickModelGroupRoute(
     groupId: string,
-    options: { dryRun: boolean; sshHostId?: string; location?: { agentDeviceId: string | null }; context?: ModelGroupResolveRequest['context'] },
+    options: { dryRun: boolean; sshHostId?: string; location?: { agentDeviceId: string | null }; readOnlyLocal?: boolean; context?: ModelGroupResolveRequest['context'] },
   ) {
     let result: Awaited<ReturnType<typeof resolver.resolve>>;
     try {
@@ -403,7 +366,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),
         ...(options.location ? { location: options.location } : {}),
         ...(options.context ? { context: options.context } : {}),
-      });
+      }, options.readOnlyLocal ? { readOnlyLocal: true } : undefined);
     } catch (error) {
       pickLog.warn('model group pick failed; keeping the saved model', { error: error instanceof Error ? error.message : String(error) });
       return null;
@@ -416,7 +379,6 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     };
   }
 
-  /** 本机配置首读可等画像预热，发送仍走 resolver 的同步缓存读取。 */
   async function autoModelPriorities(): Promise<Record<string, number> | undefined> {
     const scope = ports.scope();
     const cached = await ports.usageProfile?.();

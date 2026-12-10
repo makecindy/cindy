@@ -1,12 +1,3 @@
-/**
- * Paseo 来源适配器（换引擎续做，支持底层原生会话跨源去重）。
- *
- * - 数据目录：`$PASEO_HOME`（缺省 `~/.paseo`），读取 `agents/**\/*.json` 与 `projects/workspaces.json`；
- * - Paseo 守护进程调用原生 Claude Code / Codex / OpenCode / Pi 落盘，本适配器把底层原生编号填入
- *   `underlyingNativeKey`，由扫描层自动去重（避免重复列出，并借用 Paseo 的自定义标题）；若原生文件已删除
- *   而 Paseo 仍保留完整消息记录，则直接从 Paseo 记录导入。
- */
-
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 
@@ -82,7 +73,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
       const underlyingNativeKey = mapUnderlyingKey(provider, nativeId);
       const msgs = messagesArrayOf(doc);
 
-      // 只有元数据（无内嵌消息）的记录，仅当能关联到底层原生键时作为标题/去重元数据参与合并。
       if (msgs.length === 0 && !underlyingNativeKey) continue;
 
       let firstUser = '';
@@ -105,7 +95,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
       const updatedAt = Math.max(toMs(doc.updatedAt ?? doc.updated_at), Math.floor(f.mtimeMs));
       seen.add(id);
 
-      // 仅元数据无内嵌消息的条目只在底层原生记录存在时才去重/借标题，不能作为独立可导入项。
       if (msgs.length === 0 && underlyingNativeKey) {
         sessions.push({
           source: 'paseo',

@@ -56,7 +56,6 @@ vi.mock("@/platform/gestureHandler", async () => {
         },
         close: runtime.close,
       }));
-      // RNGH renders actions before the parent's passive recycling effect.
       return (
         <>
           {props.renderLeftActions?.(
@@ -218,8 +217,6 @@ beforeEach(() => {
 afterEach(() => act(() => root.unmount()));
 
 describe("iOS swipe runtime contracts (mocked native boundary)", () => {
-  // #7083: refreshed row objects and rotation must not rebuild RNGH's worklet
-  // graph. Existing release tests do not compare the native callback boundary.
   it("keeps gesture callbacks stable while using the current width and recycled task", () => {
     render("a");
     const initial = runtime.props!;
@@ -230,7 +227,6 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     expect(runtime.props!.onSwipeableWillOpen).toBe(initial.onSwipeableWillOpen);
     expect(runtime.props!.onSwipeableOpenStartDrag).toBe(initial.onSwipeableOpenStartDrag);
     expect(runtime.props!.onSwipeableClose).toBe(initial.onSwipeableClose);
-    // Wide row (800pt) raises threshold above 400pt's 220pt, capped ergonomically at 248pt.
     drag(-235);
     release("left");
     expect(controls.onArchive).not.toHaveBeenCalled();
@@ -243,31 +239,25 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     render("ipad");
     expect(runtime.props?.fullSwipeLeftThreshold).toBe(248);
     expect(runtime.props?.fullSwipeRightThreshold).toBe(248);
-    // Crossing the 148pt panel into the 100pt buffer does not arm or pulse.
     drag(-247);
     release("left");
     expect(runtime.sequence).not.toHaveBeenCalled();
     expect(controls.onArchive).not.toHaveBeenCalled();
-    // Crossing 248pt arms, triggers one icon detent pulse (1.12 -> 1), and commits on release.
     drag(-248);
     expect(runtime.props?.fullSwipeDisarmHysteresis).toBe(12);
     expect(runtime.sequence).toHaveBeenCalledExactlyOnceWith(1.12, 1);
-    // Minor pullback within the 12pt hysteresis band (-240 >= 236) keeps the row armed so label stays visible.
     runtime.timing.mockClear();
     runtime.sequence.mockClear();
     drag(-240);
     expect(runtime.timing).not.toHaveBeenCalled();
-    // Pulling past the 12pt band (-235 < 236) disarms cleanly without re-pulsing the icon.
     drag(-235);
     expect(runtime.timing).toHaveBeenCalledWith(0, expect.objectContaining({ duration: 150 }));
     expect(runtime.sequence).not.toHaveBeenCalled();
-    // Crossing 248 again re-arms and releasing executes archive.
     drag(-248);
     expect(runtime.sequence).toHaveBeenCalledExactlyOnceWith(1.12, 1);
     release("left");
     expect(controls.onArchive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "ipad" }));
   });
-  // Unit regression: a 320-point floating row inside a 900-point window.
   it("arms and archives at 55% of the floating row", () => {
     runtime.rowWidth = 320;
     render("a");
@@ -280,7 +270,6 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     release("left");
     expect(controls.onArchive).toHaveBeenCalledOnce();
   });
-  // Unit regression: a narrow row settles beyond 55% when its action panel opens.
   it.each([
     ["left", -1, "onArchive"],
     ["right", 1, "onMarkRead"],
@@ -289,7 +278,7 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     render("a");
     drag(sign * 100);
     release(direction);
-    drag(sign * 148); // The native panel settles after release.
+    drag(sign * 148);
     drag(sign * 159);
     release(direction);
     expect(runtime.timing).not.toHaveBeenCalledWith(1, expect.anything());
@@ -333,7 +322,6 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
       expect(controls.onMarkRead).not.toHaveBeenCalled();
     },
   );
-  // User-requested contract: full swipe reads; pin remains a separate tap. Unit at native boundary.
   it.each([
     ["pinAction", "onTogglePin"],
     ["readAction", "onMarkRead"],
@@ -354,7 +342,6 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     ).not.toHaveBeenCalled();
     expect(runtime.close).toHaveBeenCalledOnce();
   });
-  // 2026-11-20 用户要求:两个方向拉长后的胶囊都要有文字,文案即该动作的名称。
   it("labels both stretched capsules with their action names", () => {
     render("a");
     const label = (button: string) =>
@@ -364,9 +351,6 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     expect(host.querySelector('[data-testid="swipe.pinAction"] span')).toBeNull();
     expect(host.querySelector('[data-testid="swipe.optionsAction"] span')).toBeNull();
   });
-  // 2026-11-20 用户要求:中间态不留空——拉过面板宽度、未到全滑阈值(400 宽屏为 220)时,
-  // 主按钮跟着拉长到次按钮旁边:总宽 200 - 3 个间距(36) - 次按钮(56) = 108(延伸量 52),
-  // 全部通过纯 GPU transform(translateX / scaleX)表达,零布局属性更新。
   it.each([200, -200])("stretches the primary action beside the secondary one before arming via transforms only: %s", (value) => {
     render("a");
     drag(value);
@@ -397,14 +381,11 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     render("a");
     expect(runtime.timing).not.toHaveBeenCalled();
     drag(260);
-    // 260 - 2 * 12 - 56 = 180 (total capsule width 236).
     expect(activePillExtensions()).toContain(180);
     drag(-260);
     expect(activePillExtensions()).toContain(180);
     drag(-100);
-    // Inside panel width (148), both stretched capsule bodies stay collapsed (opacity 0).
     expect(activePillExtensions()).toEqual([]);
-    // Armed progress transitions 0 -> 1 -> 0 on right, then 0 -> 1 -> 0 on left (arming also runs the icon pulse).
     expect(
       runtime.timing.mock.calls
         .filter((call) => call[1]?.duration === 150)
@@ -423,17 +404,14 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     expect(runtime.props?.fullSwipeRightExit).toBe("close");
     expect(runtime.props?.fullSwipeCommitted).toBeDefined();
 
-    // Short swipe start (<= 148pt) does not eagerly trigger a list-wide disclosure hold.
     act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
     drag(-120);
     expect(runtime.holdDisclosure).not.toHaveBeenCalled();
 
-    // Dragging past RIGHT_PANEL_WIDTH (148) pre-warms and holds disclosure before release.
     drag(-160);
     expect(runtime.holdDisclosure).toHaveBeenCalledExactlyOnceWith(true);
     expect(runtime.holdRelease).not.toHaveBeenCalled();
 
-    // UI-thread full swipe invokes onSwipeableFullSwipe directly (no JS-thread race on translation).
     drag(-148);
     act(() => runtime.props?.onSwipeableFullSwipe?.("left" as never));
     expect(order).toEqual(["archive", "release-hold"]);
@@ -446,7 +424,6 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     act(() => runtime.props?.onSwipeableWillClose?.("right" as never));
     expect(runtime.holdRelease).toHaveBeenCalledOnce();
 
-    // Partial open (stopping at panel width) also releases any prior hold.
     runtime.holdDisclosure.mockClear();
     runtime.holdRelease.mockClear();
     drag(0);
@@ -458,13 +435,11 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     expect(controls.onArchive).not.toHaveBeenCalled();
     expect(runtime.holdRelease).toHaveBeenCalledOnce();
 
-    // Right full swipe via UI-thread callback triggers onMarkRead directly (UI thread already closes).
     runtime.close.mockClear();
     act(() => runtime.props?.onSwipeableFullSwipe?.("right" as never));
     expect(controls.onMarkRead).toHaveBeenCalledOnce();
     expect(runtime.close).not.toHaveBeenCalled();
 
-    // Unmounting mid-drag also releases any active hold.
     runtime.holdDisclosure.mockClear();
     runtime.holdRelease.mockClear();
     drag(0);
@@ -499,7 +474,6 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
   });
 });
 
-// Integration: only inbox rows replace More; full-swipe archive remains unchanged.
 it('uses snooze in the inbox secondary slot, while ordinary rows retain More', () => {
   const onSnooze = vi.fn();
   const session = { id: 'follow', status: 'active' } as RemoteSession;
@@ -516,7 +490,6 @@ it('uses snooze in the inbox secondary slot, while ordinary rows retain More', (
   draw(false);
   act(() => (host.querySelector('[data-testid="swipe.optionsAction"]') as HTMLButtonElement).click());
   expect(controls.onShowOptions).toHaveBeenCalledWith(session);
-  // A pinned-section row tells the sheet to leave out the inbox actions; other rows say nothing.
   act(() => root.render(
     <SwipeableSessionRow {...controls} onSnooze={onSnooze} pinnedSection session={session} testID="swipe">row</SwipeableSessionRow>,
   ));
@@ -524,9 +497,6 @@ it('uses snooze in the inbox secondary slot, while ordinary rows retain More', (
   expect(controls.onShowOptions).toHaveBeenLastCalledWith(session, { pinnedSection: true });
 });
 
-// Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
-// Inbox Working rows disable left-swipe actions (no Done/Snooze/Archive and no full left swipe)
-// while preserving right-swipe Pin/MarkRead and closing any open swipe when transitioning into Working.
 it('hides right swipe actions and blocks full left swipe on inbox working rows while keeping right swipe', () => {
   const onSnooze = vi.fn();
   const onComplete = vi.fn();
@@ -564,18 +534,15 @@ it('hides right swipe actions and blocks full left swipe on inbox working rows w
   expect(host.querySelector('[data-testid="swipe.archiveAction"]')).toBeNull();
   expect(host.querySelector('[data-testid="swipe.optionsAction"]')).toBeNull();
 
-  // Full left swipe must not trigger archive or complete.
   drag(-260);
   release('left');
   expect(controls.onArchive).not.toHaveBeenCalled();
   expect(onComplete).not.toHaveBeenCalled();
 
-  // Right swipe (Pin / MarkRead) still works.
   drag(260);
   release('right');
   expect(controls.onMarkRead).toHaveBeenCalledWith(session);
 
-  // Late hideRightActions flip after UI-thread hold must still close the row.
   runtime.close.mockClear();
   act(() => {
     runtime.props?.onSwipeableFullSwipe?.("left" as never);

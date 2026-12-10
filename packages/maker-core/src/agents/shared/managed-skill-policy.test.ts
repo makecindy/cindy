@@ -50,7 +50,6 @@ describe("managed skill Bot grants", () => {
         },
       ];
       const selected = resolveAllowedManagedSkills(discovered, grants, []);
-      // Pi receives these exact physical paths as --skill arguments.
       expect(selected[0]?.path).toBe(
         fs.realpathSync(path.join(approved, "SKILL.md")),
       );

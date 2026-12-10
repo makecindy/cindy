@@ -19,10 +19,6 @@ vi.mock('../../localDb/ipc/projectAliases.js', () => ({
 }));
 import { listPluginTargetCandidates, resolvePluginSessionTarget, resolvePluginTargetSession } from '../pluginTargetCandidates.js';
 
-// Unit: resolve({session}) must classify actual SQL registrations and apply the
-// existing candidate filters. Slot tests fake the adapter and cannot detect a
-// side conversation becoming a task or a stale canonical link becoming a bot.
-// Kept separate for its real in-memory DB lifecycle; no Electron/production callback fixture.
 let db: Database.Database;
 const slot = new PluginTargetSlot();
 beforeAll(() => {
@@ -107,11 +103,6 @@ it.each([
   await expect(resolve('ordinary')).rejects.toThrow('TARGET_UNAVAILABLE');
 });
 
-// Unit, through PluginTargetSlot and the real candidate SQL. A task whose Agent runs on a shared
-// provider or another computer (sessions.agent_device_id) keeps its record, files and permissions here,
-// so it is a local task (plugin-task-api-implementation.md 通用投递目标). Before 2026-11-27, resolve,
-// list and send (which re-checks the same candidates) returned TARGET_UNAVAILABLE for it.
-// Minimal failing input: agent_device_id = 'share:s1'.
 it.each(['share:s1', 'other-device'])('keeps a local task whose Agent runs elsewhere (%s) as a target', async agentDeviceId => {
   session('ordinary');
   db.prepare("UPDATE sessions SET agent_device_id = ?, working_dir = '/repo' WHERE id = 'ordinary'").run(agentDeviceId);
@@ -122,12 +113,6 @@ it.each(['share:s1', 'other-device'])('keeps a local task whose Agent runs elsew
   expect(await resolvePluginTargetSession('task', 'ordinary')).toBe('ordinary');
 });
 
-// Unit, through PluginTargetSlot and the real candidate SQL. A companion whose model runs on a
-// shared provider or another computer (sessions.agent_device_id) keeps its session, history and
-// files here, so it stays a local bot target (same boundary #13472 applied to tasks; #13989).
-// Before this fix the bot candidate filter excluded agent_device_id, so resolve/list/send for that
-// companion threw TARGET_UNAVAILABLE while the same session was fine on a local model.
-// Minimal failing input: agent_device_id = 'share:s1' on the canonical session.
 it.each(['share:s1', 'other-device'])('keeps a companion whose model runs elsewhere (%s) resolvable', async agentDeviceId => {
   bot();
   db.prepare("UPDATE sessions SET agent_device_id = ? WHERE id = 'main'").run(agentDeviceId);
@@ -138,7 +123,6 @@ it.each(['share:s1', 'other-device'])('keeps a companion whose model runs elsewh
   expect(await resolvePluginTargetSession('bot', 'bot')).toBe('main');
 });
 
-// The sidebar names a project with the user's alias; a plugin must show the same name.
 it('names a project the way the sidebar does and keeps the alias for plugins', async () => {
   fixtures.workdirs = [{ path: '/work/repo', exists: true }, { path: '/work/plain', exists: true }];
   fixtures.aliases = [
@@ -152,8 +136,6 @@ it('names a project the way the sidebar does and keeps the alias for plugins', a
   ] });
 });
 
-// Losing the names must never lose the projects: an unreadable alias table degrades
-// to directory names instead of failing the whole candidate list.
 it('falls back to the directory name when project aliases cannot be read', async () => {
   fixtures.workdirs = [{ path: '/work/repo', exists: true }];
   fixtures.aliasError = new Error('project aliases unavailable');

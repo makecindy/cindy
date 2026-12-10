@@ -1,13 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:`RemoteTeammateSettings`——远程控制伙伴时设置抽屉里实际渲染什么:同一套本机页面(带远程目标)、
- *   旧版主机回退到通用表单页、对方离线时的状态、主机推送后的重读。
- * - Bug／规则依据:cindy-bots-runtime.md「远程设置」;AGENTS.md 协议兼容:新桌面控制旧主机不得破坏现有通用表单页。
- * - 现有覆盖缺口:botSettingsDrawer.test 只验证抽屉对该组件的挂载;remoteBotSettings.test 只测通用表单页。
- * - 最小失败输入:主机未声明 management:settings;caps 被旧主机拒绝;离线且从未探测;同一伙伴/其它伙伴的推送。
- * - tier:unit(jsdom + 假的主机客户端)。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
@@ -83,8 +74,6 @@ it('falls back to the home page when the host cannot serve the requested page', 
   expect((await screen.findByTestId('pages')).getAttribute('data-page')).toBe('home');
 });
 
-// A channel selected from settings previously did nothing unless it was canonical/history.
-// Unit tier: the actual settings consumer must navigate to the original device's ordinary task.
 it('opens a selected task without requiring it in the loaded profile projection', async () => {
   renderSettings(<><LocationProbe /><RemoteTeammateSettings bot={bot} {...props} /></>);
   fireEvent.click(await screen.findByRole('button', { name: 'Open channel task' }));
@@ -97,7 +86,6 @@ it('keeps the generic form page for a host that predates teammate settings', asy
   expect(await screen.findByTestId('generic-form')).toBeTruthy();
   h.declares.mockResolvedValue(true);
   cleanup();
-  // An older host that lists the action but rejects the operation set is treated the same way.
   h.caps.mockRejectedValue(createIpcError('UNSUPPORTED_CAPABILITY', 'old'));
   renderSettings(<RemoteTeammateSettings bot={bot} {...props} />);
   expect(await screen.findByTestId('generic-form')).toBeTruthy();
@@ -110,7 +98,6 @@ it('asks nothing of an unreachable computer and says so', () => {
   expect(h.declares).not.toHaveBeenCalled();
 });
 
-// A wallpaper is set on the viewing computer, even if no remote profile can be read.
 it.each(['offline', 'legacy', 'profile-failed'] as const)('opens and returns from the local wallpaper picker on a %s host', async (mode) => {
   if (mode === 'legacy') h.declares.mockResolvedValue(false);
   if (mode === 'profile-failed') h.call.mockRejectedValue(new Error('Profile unavailable'));
@@ -156,12 +143,9 @@ it('keeps the open pages (and what is typed in them) across a disconnect and rec
   h.caps.mockClear();
   view.rerender(<MemoryRouter><RemoteTeammateSettings bot={bot} {...props} /></MemoryRouter>);
   await waitFor(() => expect(h.caps).toHaveBeenCalledTimes(1));
-  // The host answered the same operation set again: the pages are the same mounted pages.
   expect(screen.getByTestId('pages')).toBe(before);
 });
 
-// #10045 review regressions (unit): exercise the real remote settings consumer's visible
-// recovery message. Existing cases never used a cloud-only missing name or control-disabled home.
 it('names an undiscovered home without probing or exposing editable settings', () => {
   renderSettings(<RemoteTeammateSettings bot={{ ...bot, online: false, deviceName: '  ' }} {...props} />);
   expect(screen.getByRole('status').textContent).toBe('bots.remote.offlineDescription:bots.cloud.unknownDevice');

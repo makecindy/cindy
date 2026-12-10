@@ -8,11 +8,6 @@ export interface ComputerToolDef {
   readOnly?: boolean;
 }
 
-/**
- * element_index 动作共用的快照 id 参数。get_window_state 每次成功观察都会返回
- * 一个新 snapshot_id;动作携带它即可在服务端做代际校验(过期 → STALE_SNAPSHOT,
- * 见 server.ts),避免观察和动作之间 UI 树变化时静默作用到错误元素。
- */
 const SNAPSHOT_ID_ARG = z
   .string()
   .optional()
@@ -33,7 +28,6 @@ export function isDesktopComputerTarget(args: Record<string, unknown>): boolean 
   return (args.target as { kind?: unknown } | undefined)?.kind === 'desktop';
 }
 
-/** Keep the new global-pointer route distinct from legacy exact-window input. */
 export function computerPointerTargetError(name: string, args: Record<string, unknown>): string | undefined {
   if (name !== 'click' && name !== 'drag') return;
   if (!isDesktopComputerTarget(args)) {
@@ -98,7 +92,6 @@ const POSTCONDITION = z
   .min(1)
   .max(8);
 
-/** These input actions may be followed by one read-only postcondition check. */
 export const POSTCHECK_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   "click",
   "double_click",
@@ -114,7 +107,6 @@ export const POSTCHECK_ACTION_TOOLS = new Set<ComputerMcpToolName>([
   "set_window_frame",
 ]);
 
-/** Window-scoped action tools permitted inside a guarded run_steps batch. */
 export const RUN_STEPS_ALLOWED_TOOLS = [
   'click',
   'double_click',
@@ -149,7 +141,6 @@ const DESKTOP_CAPTURE_ID_ARG = z
     'Fresh capture_id from get_desktop_state. Only valid with target:{kind:"desktop",display_id:"primary"}; never pass a get_window_state capture_id or snapshot_id here.',
   );
 
-/** Keep an action's follow-up read in the same bounded window scope. */
 export const WINDOW_READ_SCOPE = {
   query: z.string().optional(),
   max_elements: z.number().int().positive().max(2000).optional().describe('Maximum AX nodes to walk (host default 200). Keep this and query/max_depth stable across rereads; increase only when truncated.'),
@@ -573,7 +564,6 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
 ];
 
-/** Name the whole computer-use objective once; the host owns stable routing. */
 export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
   COMPUTER_TOOL_DEFINITIONS.map((tool) => ({
     ...tool,

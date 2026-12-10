@@ -1,4 +1,7 @@
-import { AppState } from 'react-native';
+import {
+  getEffectiveAppState,
+  subscribeAppForegroundState,
+} from '@/platform/appForegroundState';
 import {
   AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES, DEFAULT_CLOUDFLARE_STUN_SERVERS, validateAgentNetIceServers,
   type AgentNetIceServer, type AgentNetRtcRuntime, type AgentNetRtcSessionEvents,
@@ -23,7 +26,7 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
   let pending: { abort: AbortController; result: Promise<readonly AgentNetIceServer[]> } | undefined;
   const check = () => {
     assertCurrent();
-    if (disposed || getActiveSelfHostedRelay() || AppState.currentState !== 'active') throw new Error('RTC_UNAVAILABLE');
+    if (disposed || getActiveSelfHostedRelay() || getEffectiveAppState() !== 'active') throw new Error('RTC_UNAVAILABLE');
   };
   const checkRelay = async () => {
     check();
@@ -51,7 +54,7 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
     native.rtcSuspend(scope);
     for (const { events } of entries) events.closed('suspended');
   };
-  const appState = AppState.addEventListener('change', state => { if (state === 'background') suspend(); });
+  const appState = subscribeAppForegroundState(state => { if (state === 'background') suspend(); });
   return {
     loadIceServers() {
       check();

@@ -13,8 +13,6 @@ void mountPage({
         success: true,
         manifest: { installs: { '//server/share/hf-parent/.agents/skills/add-feature': { version: '1.2.3' } } },
       }) },
-      // Each requested project supplies the same scenario Skill. The real
-      // collector/store must collapse casing aliases before they reach this API.
       scan: async ({ projects }: { projects: Array<{ projectRoot: string; hash: string }> }) => ({
         success: true, sources: [], learnSkillEnabled: true,
         skills: projects.map(({ projectRoot, hash }) => ({

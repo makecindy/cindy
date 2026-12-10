@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Keep the actual MainLayout state, visibility subscription, layout engine and
-// fixed controls. Unrelated background hosts are inert in this isolated page.
 const inert = Object.fromEntries([
   ['features/first-run-guide/FirstRunGuide', 'FirstRunGuide'],
   ['components/performance-trace/PerformanceTrace', 'PerformanceTrace,openPerformanceTrace'],

@@ -10,7 +10,6 @@ import { CindyMakeMergeTaskLink } from './CindyMakeMergeTaskLink';
 
 const key = 'cindyMake.sync';
 
-/** A conflict task opened by Sync uses the same Agent preferences as a new Cindy Make task. */
 export function cindyMakeSyncTaskOptions(): CindyMakeTaskOptions {
   const draft = getDraft();
   const vendor = isSelectableVendor(draft.vendor) ? draft.vendor : 'cc';
@@ -26,7 +25,6 @@ export function cindyMakeSyncTaskOptions(): CindyMakeTaskOptions {
   };
 }
 
-/** What the user reads while Sync waits, from the operation's reason. */
 function waitingText(waiting: CindyMakeSyncWaiting): string {
   if (waiting.abandoning) return `${key}.waiting.abandoning`;
   if (waiting.reason === 'working') return `${key}.waiting.working.${waiting.kind}`;
@@ -35,11 +33,6 @@ function waitingText(waiting: CindyMakeSyncWaiting): string {
   return `${key}.waiting.${waiting.reason}`;
 }
 
-/**
- * One line under the version summary: what Sync is doing, what it waits for, or
- * how it ended, with the at most few actions that belong to it. Polite live text;
- * the summary keeps the single status region.
- */
 export function CindyMakeSyncStatus({
   state,
   onAbandon,
@@ -55,20 +48,15 @@ export function CindyMakeSyncStatus({
   resuming = false,
 }: {
   state?: CindyMakeSyncState;
-  /** Give up the operation Sync waits for (asks first). */
   onAbandon?: () => void;
   abandoning?: boolean;
-  /** Use a result that lost changes (asks first). */
   onAccept?: () => void;
   accepting?: boolean;
-  /** The personal version changed since it was last generated. */
   needsGenerate?: boolean;
   onGenerate?: () => void;
   generating?: boolean;
-  /** Keep one side when the two personal versions cannot be combined (asks first). */
   onKeep?: (side: 'github' | 'local') => void;
   keeping?: 'github' | 'local';
-  /** Open a task for an operation whose task is not there (the same as Sync). */
   onResume?: () => void;
   resuming?: boolean;
 }) {
@@ -146,7 +134,6 @@ export function CindyMakeSyncStatus({
     ) : null;
   return (
     <div aria-live="polite" className="space-y-1 text-12">
-      {/* A GitHub problem after a completed local update keeps the result visible above it. */}
       {done && !done.generateFirst && (
         <p className="flex items-center gap-1.5 text-[var(--status-success)]">
           <CircleCheck size={13} aria-hidden />

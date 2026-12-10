@@ -47,7 +47,6 @@ void mountPage({
     if (ctx.case === 'owner-repair') setDataOwnerGeneration('fixture-owner', 1);
     return {
       onAuthStateChange: (listener: (state: unknown) => void) => authChanges(state => {
-        // Reproduce AuthContext publishing its accepted fence before hook recovery.
         setDataOwnerGeneration('fixture-owner', 2);
         listener(state);
         queueMicrotask(() => finishOldImageSave?.());

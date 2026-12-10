@@ -87,7 +87,6 @@ function WorkersFixture() {
     </main>
   );
 }
-/** 真实 store 驱动提醒，Worker 运行状态始终 idle，以覆盖原来的漏报。 */
 function AttentionFixture({ kind, narrow }: { kind: 'error' | 'awaiting' | 'done'; narrow: boolean }) {
   const [selected, setSelected] = useState('frontend');
   useEffect(() => {
@@ -161,8 +160,6 @@ const identityRows: WorkerInfo[] = [
   { ...baseWorker, workerId: 'plugin', sessionId: 'plugin', role: 'Plugin worker',
     label: null, agent: 'acp', providerId: 'acp-plugin:fixture:agy', model: 'gemini-pro', effort: null, status: 'idle' },
 ];
-// Isolated catalogue: the same model with a built-in spectrum, an uploaded
-// SVG with two palettes, and an ordinary monochrome mark.
 const paletteProviders = [
   { ...identityProvider, id: 'spectrum', name: 'Spectrum', logoKind: 'openai-spectrum',
     models: { codex: [{ id: baseWorker.model, name: 'Astra' }] } },
@@ -252,7 +249,7 @@ function WorkerInformationFixture({ narrow, offline }: { narrow: boolean; offlin
         remoteSessionId: 'actual-regression',
         deviceName: 'Mac mini',
         reachable: !offline,
-        workingDir: null,
+        workingDir: '/projects/model-routing',
       },
     },
   ];
@@ -307,8 +304,11 @@ void mountPage({
     });
     return {
     deviceLink: {
-      invoke: async (_device: string, channel: string) => {
+      invoke: async (_device: string, channel: string, args: unknown[]) => {
         if (channel === 'maker:provider:list') return { providers: [identityProvider] };
+        if (channel === 'local-db:sessions:get' && args[0] === 'actual-regression' && ctx.case !== 'worker-information-offline') {
+          return { id: 'actual-regression', workspaceKind: 'project', projectDir: '/projects/model-routing' };
+        }
         throw new Error('Unsupported fixture catalogue channel');
       },
     },

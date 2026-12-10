@@ -1,5 +1,3 @@
-/** nodeRuntimePackaging.test — 正式包保留安全 Fuses，同时带上 utilityProcess 入口。 */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -128,16 +126,13 @@ describe('Node runtime packaging contract', () => {
     const adapter = fs.readFileSync(
       path.join(desktopRoot, 'src/main/cindy-brain/nodeRuntimeBroker.desktop.ts'), 'utf8',
     );
-    // 窄接口冻结挂载,原样模式伪装 argv,不引 child_process 自己生进程。
     expect(worker).toContain('__CINDY_NODE__');
-    // Pin the complete public surface, allowing only formatting differences.
     expect(worker).toMatch(
       /Object\.freeze\(\{\s*spawnEntry,\s*bindDeviceAuthorization: \(\) => deviceAuthorization\.bind\(\),\s*bindHostServices: \(\) => hostServices\.bind\(\),\s*bindAuthorization: \(\) => authorization\.bind\(\)\s*\}\)/,
     );
     expect(worker).toContain('GHOST_NODE_CHILD_MODE_FLAG');
     expect(worker).not.toContain("require('node:child_process')");
     expect(worker).not.toContain("from 'node:child_process'");
-    // broker 守门:形状校验 + 申报清单 + 数量顶 + 级联收尾。
     expect(broker).toContain('parseGhostNodeChildToHostMessage');
     expect(broker).toContain('GHOST_NODE_MAX_CHILDREN_PER_GHOST');
     expect(adapter).toContain('GHOST_NODE_CHILD_MODE_FLAG');

@@ -1,13 +1,4 @@
-/** Test value: new public request/resolve round trip, not covered by the read-only catalog tests.
- * Protects plugin-security §3/§5 and Electron §5: minimal foreign-window answer, account switch
- * during async validation, revoked source and closed page must never deliver a route. Tier: unit.
- * No Electron, user data, network or real waits; routing source is read once as a fixture.
- * Standalone wall time: 1.09s (2026-11-02).
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { installGhostPageModelPicker } from '../ghostPageModelPicker.js';
@@ -18,14 +9,8 @@ import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
 import type { PluginModelPickerRequest } from '../../../shared/pluginModelPicker.js';
 import { GhostModelPicker, chooseModelPickerWindow, readPluginModelRouteCatalog, isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable, isPluginRouteHarnessInstalled, setPluginRouteAgentStatusProvider } from '../ghostModelPicker.js';
 
-// Run the production routing entry without booting Electron or loading the IPC registry.
-const hostSource = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-const routeEntry = hostSource.statements.find((node): node is ts.FunctionDeclaration =>
-  ts.isFunctionDeclaration(node) && node.name?.text === 'routeGhostNewTask');
-if (!routeEntry) throw new Error('routeGhostNewTask entry missing');
-const routeEntryCode = ts.transpileModule(`(${routeEntry.getText(hostSource).replace(/^export\s+/, '')})`, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText;
+import { createGhostNewTaskRouter } from '../ghostNewTaskRouteCore.js';
+import type { GhostModelRoute, GhostControlPointResult } from '../../../shared/ghost.js';
 
 const route: PluginTaskRoute = {
   agentKind: 'codex',
@@ -77,9 +62,6 @@ function setup() {
 }
 afterEach(() => vi.useRealTimers());
 
-// Test value: the approved page's real IPC handler must address its own host, default to all
-// sources and revoke in-flight requests on navigation. The logic-page tests don't cover guest
-// frame/anchor validation. Minimal input: one attached guest and a same-ID remote provider. Tier: unit.
 describe('plugin page picker bridge', () => {
   function page() {
     const h = setup();
@@ -224,8 +206,6 @@ describe('Host plugin model picker', () => {
     },
   );
 
-  // #8964: cancellation must win over an already-running remote availability check.
-  // Existing cancellation cases resolve before validation starts. Tier: unit, no real waiting.
   it('discards a remote selection that finishes validation after cancellation', async () => {
     const h = setup();
     let finishValidation!: (value: boolean) => void;
@@ -240,8 +220,6 @@ describe('Host plugin model picker', () => {
     expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(id);
   });
 
-  // Regression: the inherited directory-picker cooldown blocked normal rapid close/reopen
-  // and switching between the page popover and dialog. Keep the clock fixed to catch it. Tier: unit.
   it('rejects malformed, disabled and concurrent requests but allows immediate reopening', async () => {
     const h = setup();
     expect(
@@ -306,8 +284,6 @@ it('validates effort and Fast against the exact connected model and available en
   ).toBe(false);
 });
 
-// Rule: the card dropdown also offers other computers and shared providers. A remote pick must be a
-// location that is currently offered, and the model must be in that location's remotely callable catalog.
 it('checks a card model at its own location: local catalog, or the offered remote location', async () => {
   const view = (models: string[]) => ({
     id: 'mine', source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
@@ -322,7 +298,6 @@ it('checks a card model at its own location: local catalog, or the offered remot
   };
   expect(await isGhostCardModelRouteAvailable(route, sources)).toBe(true);
   expect(await isGhostCardModelRouteAvailable({ ...route, model: 'remote-model', agentDeviceId: 'mac-mini' }, sources)).toBe(true);
-  // Remote engines are judged by the remote catalog, not by what is installed here.
   expect(await isGhostCardModelRouteAvailable({ ...route, model: 'remote-model', agentDeviceId: 'mac-mini' }, { ...sources, localAgents: () => [] })).toBe(true);
   expect(await isGhostCardModelRouteAvailable({ ...route, agentDeviceId: 'mac-mini' }, sources)).toBe(false);
   expect(await isGhostCardModelRouteAvailable({ ...route, model: 'remote-model', agentDeviceId: 'offline-mac' }, sources)).toBe(false);
@@ -372,8 +347,6 @@ it('checks local and remote plugin-engine (acp) card and picker routes against o
   expect(await isGhostCardModelRouteAvailable({ ...acpRoute, model: 'gemini-remote', agentDeviceId: 'offline-mac' }, sources)).toBe(false);
 });
 
-// Unit: after a first successful pick, "choose a model" on a PR card stopped opening the picker.
-// The request went to a pre-warmed hidden app window (still an app window) and timed out unseen.
 describe('chooseModelPickerWindow', () => {
   it('uses the focused window only when usable, otherwise the first visible app window', () => {
     const hidden = { id: 'prewarmed', usable: false }, main = { id: 'main', usable: true };
@@ -385,8 +358,6 @@ describe('chooseModelPickerWindow', () => {
   });
 });
 
-// Rule: a plugin model must never stop the message. A Harness that is not installed makes the send
-// gate block with a dialog, so the route falls back; a failed check is left to that gate.
 it('reports a routed Harness as missing only when the host says so', async () => {
   setPluginRouteAgentStatusProvider(async (agent) => ({ binaryReady: agent !== 'codex' }));
   expect(await isPluginRouteHarnessInstalled('codex')).toBe(false);
@@ -397,50 +368,60 @@ it('reports a routed Harness as missing only when the host says so', async () =>
   expect(await isPluginRouteHarnessInstalled('claude-code')).toBe(true);
 });
 
-// PR #8460 / unit: a remote catalog can advertise Pi when that source has no Pi runtime.
-// Previous cases checked only local status or catalog availability, not the routed/kept outcome.
-// Minimal input: connected Pi model, explicit share source, and a definitive binaryReady value.
-it.each([false, true])('checks the remote runtime before accepting a route (binaryReady=%s)', async (binaryReady) => {
-  const localStatus = vi.fn(async (agent: string) => ({ binaryReady: agent !== 'pi' }));
-  setPluginRouteAgentStatusProvider(localStatus);
-  const remoteStatus = vi.fn(async () => ({ binaryReady }));
-  const remoteRoute = { agentKind: 'pi', providerId: 'mine', model: 'model', agentDeviceId: 'share:fixture' };
-  const remoteView = {
+it.each([
+  ['local with supported effort', undefined, 'high', true, true, true, 'route', 'routed', 'high'],
+  ['unavailable effort is dropped', undefined, 'max', true, true, true, 'route', 'routed', undefined],
+  ['keeps the exact device', 'device-b', 'high', true, true, true, 'route', 'routed', 'high'],
+  ['keeps the exact share', 'share:fixture', 'high', true, true, true, 'route', 'routed', 'high'],
+  ['missing remote Harness', 'share:fixture', 'high', false, true, true, 'route', 'unavailable-route', undefined],
+  ['revoked device with a local namesake', 'device-b', 'high', true, false, true, 'route', 'unavailable-route', undefined],
+  ['withdrawn plugin model', undefined, undefined, true, true, false, 'route', 'failed', undefined],
+  ['no opinion', undefined, undefined, true, true, true, 'allow', 'no-opinion', undefined],
+  ['dispatch failed', undefined, undefined, true, true, true, 'block', 'failed', undefined],
+] as const)('new-task decision: %s', async (_name, device, effort, binaryReady, offered, published, action, outcome, expectedEffort) => {
+  const target: GhostModelRoute = { agentKind: 'pi', providerId: 'mine', model: 'model',
+    ...(device && { agentDeviceId: device }), ...(effort && { effort }) };
+  const view = (name: string) => ({
     id: 'mine', source: 'user', connected: true, agents: ['pi'], routing: { pi: { enabled: true } },
-    models: { pi: [{ id: 'model', name: 'Remote model', mode: 'chat', efforts: [] }] },
-  } as unknown as ProviderView;
+    models: { pi: [{ id: 'model', name, mode: 'chat', efforts: ['high'] }] },
+  }) as unknown as ProviderView;
   const ghost = {
-    enabled: true,
-    manifest: { id: 'plugin', name: 'Example' },
-    approval: { state: 'approved', revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f' },
+    enabled: true, manifest: { id: 'plugin', name: 'Example' },
+    approval: { state: 'approved', revision: 'fixture-revision' },
+  } as InstalledGhost;
+  const verdict = { action, route: target, ghostName: 'Example', ghostId: 'plugin', reason: 'fixture' } as GhostControlPointResult;
+  const localStatus = vi.fn(async () => ({ binaryReady }));
+  const remoteStatus = vi.fn(async () => ({ binaryReady }));
+  setPluginRouteAgentStatusProvider(localStatus);
+  const ports = {
+    ownerScope: () => 'owner',
+    findPlugin: () => ghost,
+    readPublishedModels: () => published ? [{ id: 'auto' }] : [],
+    screen: vi.fn(async () => verdict),
+    localViews: async () => [view('Local model')],
+    localAgents: () => ['pi'],
+    remoteViews: vi.fn(async () => offered ? [view('Remote model')] : []),
+    harnessInstalled: (agent: 'claude-code' | 'codex' | 'pi', deviceId?: string) =>
+      isPluginRouteHarnessInstalled(agent, deviceId, remoteStatus),
+    recordUsage: vi.fn(),
+    warn() {},
   };
-  const recordAcceptedPluginUsage = vi.fn();
-  const run = runInNewContext(routeEntryCode, {
-    activeOwnerScopeKey: () => 'owner', availableGhosts: () => [ghost],
-    findInstalledGhostByInstanceId: () => ghost, publishedRouteModels: () => [{ id: 'auto' }],
-    screenGhostControlPoint: async () => ({ action: 'route', route: remoteRoute, ghostName: 'Example' }),
-    getDesktopProviderService: () => ({ listProviders: async () => [] }),
-    readPluginModelRouteCatalog, readGhostAgentRemoteViews: async () => [remoteView],
-    getPluginModelPickerAgents: () => ['codex'], readGhostAgentRemoteStatus: remoteStatus,
-    isPluginRouteHarnessInstalled, isPluginModelPickerRouteAvailable, log: { warn: vi.fn() },
-    installedGhostStoragePart: () => 'plugin',
-    findGhostForUsageInstance: () => ghost,
-    recordAcceptedPluginUsage,
-  });
-  const result = await run('plugin', { modelId: 'auto', route });
-  expect(result).toMatchObject(binaryReady
-    ? { outcome: 'routed', route: remoteRoute }
-    : { outcome: 'kept', why: 'unavailable-route' });
-  expect(remoteStatus).toHaveBeenCalledExactlyOnceWith('share:fixture', 'pi');
-  expect(localStatus).not.toHaveBeenCalled();
-  if (binaryReady) expect(recordAcceptedPluginUsage).toHaveBeenCalledExactlyOnceWith('plugin', 'control-point', 'user');
-  else expect(recordAcceptedPluginUsage).not.toHaveBeenCalled();
+  const run = createGhostNewTaskRouter(ports);
+  const base = { agentKind: 'pi', providerId: 'mine', model: 'model' } as const;
+  const result = await run('plugin', { modelId: 'auto', route: base, text: 'fixture', attachmentCount: 0 });
+  if (outcome === 'routed') {
+    expect(result).toEqual({ outcome, pluginName: 'Example', modelName: device ? 'Remote model' : 'Local model',
+      reason: 'fixture', route: { ...base, ...(device && { agentDeviceId: device }), ...(expectedEffort && { effort: expectedEffort }) } });
+  } else {
+    expect(result).toEqual({ outcome: 'kept', pluginName: 'Example', why: outcome, modelName: 'Local model' });
+  }
+  expect(ports.screen).toHaveBeenCalledTimes(published ? 1 : 0);
+  expect(ports.recordUsage).toHaveBeenCalledTimes(outcome === 'routed' ? 1 : 0);
+  expect(ports.remoteViews.mock.calls).toEqual(device ? [[device]] : []);
+  expect(remoteStatus.mock.calls).toEqual(device ? [[device, 'pi']] : []);
+  expect(localStatus).toHaveBeenCalledTimes(!device && action === 'route' && published ? 1 : 0);
 });
 
-// Bug: plugin routing validated only the local catalog; a share with the same provider/model
-// could either disappear or run locally. Exact source catalog is observable through acceptance.
-// Existing availability fixtures cover only local views. Minimal input: share route + local namesake.
-// Tier: unit; no network or Electron.
 it('reads only the selected share and never falls back to a local namesake', async () => {
   const local = vi.fn(async () => [{ id: 'local' }] as ProviderView[]);
   const remote = vi.fn(async () => [] as ProviderView[]);
@@ -459,8 +440,6 @@ it('reads only the selected share and never falls back to a local namesake', asy
   expect(local).not.toHaveBeenCalled();
 });
 
-// Old callers use this picker to create local plugin tasks. Remote answers are accepted only
-// after explicit opt-in, so adding route sources cannot change their execution contract. Tier: unit.
 it('requires remote opt-in and keeps the complete share location in the accepted reply', async () => {
   const h = setup();
   const remote = { ...route, agentDeviceId: 'share:fixture' };

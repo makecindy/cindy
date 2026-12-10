@@ -15,14 +15,11 @@ const mobileDir = '/repo/apps/mobile';
 const cacheRoot = '/home/test/Library/Caches/xdt-maker/sim-app-cache';
 const cacheDir = `${cacheRoot}/ios-arm64-fingerprint`;
 const builtApp = `${mobileDir}/ios/build/Build/Products/Debug-iphonesimulator/Cindy.app`;
-// 实现按宿主平台 join/delimiter 拼 PATH,测试输入与断言同样如此。
 const userGemDir = join('/home/test', '.gem', 'ruby', '2.6.0');
 const userGemBin = join(userGemDir, 'bin');
 const userCargoBin = join('/home/test', '.cargo', 'bin');
 const udid = '11111111-1111-1111-1111-111111111111';
 
-// Execute the real CLI workflow with in-memory filesystem and process boundaries.
-// simPodInstall and simNativeIdentity suites cover their real implementations separately.
 async function rebuild(options: {
   args?: string[]; platform?: 'darwin' | 'win32'; cached?: boolean; cachedArch?: string;
   fingerprintFailure?: boolean; postBuildFingerprint?: string; metroHealthy?: boolean; builtArch?: string; cindyBooted?: boolean;
@@ -115,9 +112,6 @@ async function rebuild(options: {
 }
 
 describe('sim-rebuild workflow', () => {
-  // Regression 2026-10-29: missing CocoaPods was discovered only after writing ios/.
-  // The real CLI runs with in-memory process/filesystem boundaries (unit); existing
-  // cache tests did not cover unavailable tools or cache rejection diagnostics.
   it.each(['ENOENT', 'ETIMEDOUT', 'EACCES'])('stops before prebuild when CocoaPods is unavailable (%s)', async (toolFailure) => {
     const result = await rebuild({ args: ['--build-only'], unavailableTool: 'pod', toolFailure });
     expect(result.error).toEqual(new Error('exit:1'));
@@ -136,18 +130,9 @@ describe('sim-rebuild workflow', () => {
     expect(result.log.mock.calls.flat().join('\n')).not.toContain('IOS_BUILD_TOOLS_UNAVAILABLE');
     expect(result.podInstallBounded).toHaveBeenCalledOnce();
     const [{ env }] = result.podInstallBounded.mock.calls[0] as unknown as [{ env: { PATH: string } }];
-    // 测试进程桩的 env 没有 PATH,所以结果就是用户 gem 目录本身。
     expect(env.PATH).toBe(userGemBin);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：sim-rebuild.mjs 主流程在 cargo 仅存在于 ~/.cargo/bin 时自动补齐
-  //   PATH 传给 expo prebuild，且当 prebuild 改变了指纹时按产物实际指纹目录落盘缓存。
-  // - Bug／规则依据：2026-12-01 回归，Agent 子进程缺 ~/.cargo/bin 导致 prebuild 失败，且旧逻辑
-  //   把 prebuild 后变化的产物写进 prebuild 前的缓存键导致条目永久失效。
-  // - 现有覆盖缺口：simRebuildScript.test.ts 此前未覆盖 cargo 回退与构建后指纹偏移写缓存。
-  // - 最小失败输入：cargoOnlyInUserCargo=true 与 postBuildFingerprint='fingerprint-after'。
-  // - tier：unit（与本文件其余用例一致的内存桩流程测试）。
   it('adds ~/.cargo/bin to PATH for prebuild when cargo is only in user cargo dir', async () => {
     const result = await rebuild({ args: ['--build-only'], cargoOnlyInUserCargo: true });
     expect(result.error).toEqual(new Error('exit:0'));
@@ -201,7 +186,6 @@ describe('sim-rebuild workflow', () => {
       expect(result.utimesSync.mock.calls[0][1].getTime()).toBeGreaterThan(0);
       expect(result.cpSync).not.toHaveBeenCalled();
     }
-    // build-only never touches the device; with --udid it only reads the device list to find the owning set.
     expect(result.execFileSync.mock.calls.some(([cmd, args]) => cmd === 'xcrun'
       && ['install', 'launch', 'uninstall', 'get_app_container'].some((action) => args.includes(action)))).toBe(false);
   });
@@ -251,12 +235,6 @@ describe('sim-rebuild workflow', () => {
     expect(result.execFileSync.mock.calls.some(([, args]) => args.includes('install'))).toBe(false);
   });
 
-  // Unit regression: SDK 58 defaults CMAKE_OBJECT_PATH_MAX to 1024, exceeding
-  // the bundled Windows Ninja's path limit. Execute the real CLI workflow and
-  // inspect its external Gradle invocation; the existing Windows install cases
-  // did not require opting out of that default. App codegen also needs the
-  // short-staging init script because its fixed target prefix exceeds the
-  // remaining path budget. platform=win32 is sufficient.
   it.each([true, false])('keeps Windows CMake path shortening and checks Metro before launch (healthy=%s)', async (healthy) => {
     const result = await rebuild({ platform: 'win32', metroHealthy: healthy });
     expect(result.error).toEqual(new Error(`exit:${healthy ? 0 : 1}`));

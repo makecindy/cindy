@@ -1,6 +1,5 @@
 export type PublishVisibility = 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE';
 
-/** 发布者(归属):个人 = 仅自己可管理;团队 = 团队成员可共同管理 */
 export type PublisherMode = 'personal' | 'team';
 
 export interface PublishFormValues {
@@ -11,7 +10,6 @@ export interface PublishFormValues {
   description: string;
   visibility: PublishVisibility;
   publisherMode: PublisherMode;
-  /** 发布团队:od- 开头是飞书一级部门 ID,其余是团队 slug。publisherMode=team 时必填 */
   ownerTeamSlug: string;
   visibleDeptIds: string[];
   sharedTeamSlugs: string[];
@@ -53,16 +51,9 @@ export function validatePlatformTagSelection({
 
 export type VisibilityScopeValidation =
   | { ok: true }
-  /** 发布者选了团队但没选具体团队 */
   | { ok: false; reason: 'publisher-team-required' }
-  /** 团队可见 + 个人发布者时,至少要选一个可见团队/部门,否则没有人能看到 */
   | { ok: false; reason: 'audience-required' };
 
-/**
- * 可见性与发布者的组合校验,对齐 SkillHub 发布表单规则:
- * - 发布者=团队 → 必须选定发布团队(任意可见性)
- * - 团队可见 + 发布者=个人 → 「谁可以使用」至少选一个(发布者=团队时发布团队天然可见,不强制)
- */
 export function validateVisibilityScope(form: Pick<
   PublishFormValues,
   'visibility' | 'publisherMode' | 'ownerTeamSlug' | 'visibleDeptIds' | 'sharedTeamSlugs'
@@ -81,17 +72,14 @@ export function validateVisibilityScope(form: Pick<
   return { ok: true };
 }
 
-/** od- 前缀是飞书部门 ID,走 deptTeamSlug;其余是普通团队 slug,走 teamSlug */
 export function isDeptSlug(slug: string): boolean {
   return slug.startsWith('od-');
 }
 
-/** 部门镜像团队 slug(与 Hub team.service 的 deptTeamSlug 同算法) */
 export function deptMirrorTeamSlug(deptId: string): string {
   return deptId;
 }
 
-/** 兼容迁移前的回显 slug;新请求始终使用 deptMirrorTeamSlug 的结果。 */
 export function matchesDeptMirrorTeamSlug(
   deptId: string,
   teamSlug: string,
@@ -118,14 +106,12 @@ export function buildSkillhubPublishParams({
   publishAbsolutePath: string;
   submitName: string;
   isFirstPublish: boolean;
-  /** New SkillHub fixes ownership from the authenticated membership. */
   ownerType?: 'personal' | 'organization' | null;
   categories?: PublishCategoryOption[];
 }): SkillhubPublishParams {
   const availableSlugs = new Set(categories.map((category) => category.slug));
   const categorySlugs = [...new Set(form.categorySlugs.map((slug) => slug.trim()).filter(Boolean))]
     .filter((slug) => availableSlugs.has(slug));
-  // 私有发布强制个人归属(Hub 约束:private + teamSlug 会 400)
   const teamPublisher = ownerType === undefined
     && form.visibility !== 'PRIVATE' && form.publisherMode === 'team' && form.ownerTeamSlug
     ? form.ownerTeamSlug

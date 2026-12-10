@@ -1,10 +1,3 @@
-/**
- * agentSlot.test — 插件发起 Agent 新回合的纯 DI 单测。
- *
- * 覆盖清单权限、一次性点击票、后台会话边界、模板替换、审计内容、限速和
- * host runner 接线。测试不启动 Electron，也不创建真实 Agent 会话。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -131,8 +124,6 @@ describe('agentSlot · 真人点击一次性票', () => {
   });
 
   it('clearGhost 同步吊销该插件的未消费活票,不吊销别家的', async () => {
-    // 更新/重装同 id 包时旧代码拿到的点击票必须随 clearGhost 作废,
-    // 否则 TTL 窗口内新装入的不同代码可以花旧票起 Agent 轮次。
     const runner = acceptedRunner();
     const slot = makeSlot({ ghosts: [fakeGhost('alpha'), fakeGhost('beta')], runner });
     const alphaToken = slot.issueUserActionToken('alpha', 'session-1')!;

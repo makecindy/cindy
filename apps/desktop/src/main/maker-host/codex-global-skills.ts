@@ -36,7 +36,6 @@ export interface CodexGlobalSkillsPrepareResult {
 
 interface PrepareOptions {
   homeDir?: string;
-  /** Owned storage roots, used only to recognize obsolete projections. */
   managedRoots?: readonly string[];
   managedSkills?: readonly { path?: string; claudeCommandName: string }[];
 }
@@ -178,8 +177,6 @@ export async function prepareCodexGlobalSkillsLinks(
     ),
   ];
 
-  // Never expose a whole projection directory: preserved conflicts in it are
-  // not approved skills. Retire old aggregates and obsolete individual links.
   const desiredLinks = new Set(sourceDefs.map((source) => source.link));
   const ownedRoots = [...(opts.managedRoots ?? [])];
   for (const realRoot of resolvedOwnedRoots) {
@@ -211,7 +208,6 @@ export async function prepareCodexGlobalSkillsLinks(
     }
   }
 
-  // Pre-inspect read-only link status in bounded parallel; only missing/stale links mutate.
   type SourcePrecheck =
     | { kind: 'resolved'; result: CodexGlobalSkillSourceResult; warning?: string }
     | { kind: 'missing'; sourceDef: (typeof sourceDefs)[number] }
@@ -274,8 +270,6 @@ export async function prepareCodexGlobalSkillsLinks(
     }
   }
 
-  // All callers share the same success contract: a verified managed Skill must
-  // have its current entry. User compatibility roots retain warning semantics.
   const failedManagedSource = sources.find(
     (source) => source.name.startsWith('cindy-') && !['linked', 'kept'].includes(source.status),
   );

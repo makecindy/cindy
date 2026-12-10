@@ -27,7 +27,6 @@ import {
 } from './LocalModelDownloadUI';
 import { useProvidersPageApi } from './providersPageApi';
 
-/** Main's standard progress; derived from the byte counters if a status lacks it. */
 function llamaCppProgress(operation: NonNullable<LlamaCppSnapshot['operation']>): DownloadProgress {
   const total = operation.total > 0 ? operation.total : null;
   const progress = operation.download ?? {
@@ -36,7 +35,6 @@ function llamaCppProgress(operation: NonNullable<LlamaCppSnapshot['operation']>)
     percent: total ? Math.min(100, (operation.completed / total) * 100) : null,
     speedBps: operation.bytesPerSecond ?? 0,
   };
-  // `paused` is the service's own state and wins over a progress value still in flight.
   return operation.paused
     ? { ...progress, phase: 'paused', speedBps: 0, etaSeconds: null }
     : progress;

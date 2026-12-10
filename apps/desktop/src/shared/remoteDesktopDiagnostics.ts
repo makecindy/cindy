@@ -1,9 +1,6 @@
-/** Local diagnostics only: never include request payloads, credentials or raw leases. */
 export interface DesktopHeartbeatSample {
-  /** Viewer request time includes queueing; it is not proof of a socket write. */
   requestedAt?: number;
   settledAt?: number;
-  /** Host receipt time, never used for a locally timed-out viewer request. */
   receivedAt?: number;
   result?: string;
 }
@@ -79,13 +76,11 @@ const DIAGNOSTIC_CODES = new Set([
   'REMOTE_DISABLED',
 ]);
 
-/** Exact allowlist: arbitrary error messages can contain private request data. */
 export function desktopDiagnosticCode(value: unknown): string {
   const code = value instanceof Error ? value.message : value;
   return typeof code === 'string' && DIAGNOSTIC_CODES.has(code) ? code : 'UNKNOWN_ERROR';
 }
 
-/** Same truncated SHA-256 as Main, without exposing a lease through a new IPC. */
 export async function desktopDiagnosticId(lease: string): Promise<string> {
   const hash = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(lease));
   return Array.from(new Uint8Array(hash).slice(0, 8), (byte) =>
@@ -263,8 +258,6 @@ function parseDiagnosticAttempt(value: unknown): string | null {
     : null;
 }
 
-/** Strict allowlist projection for capture-renderer ICE/route diagnostics.
- * Drops arbitrary fields, URLs, credentials, IPs and SDP before Main logs. */
 export function parseDesktopHostDiagnostic(value: unknown): ParsedDesktopHostDiagnostic | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;

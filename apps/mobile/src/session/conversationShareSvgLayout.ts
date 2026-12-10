@@ -108,7 +108,6 @@ export function conversationShareSvgRenderSize(
   }
   const scale = Math.min(
     DEFAULT_EXPORT_SCALE,
-    // SvgView allocates its bitmap in physical pixels, not React Native points.
     Math.sqrt(
       MAX_OUTPUT_PIXELS /
         Math.max(
@@ -209,7 +208,6 @@ export function buildConversationShareSvgLayout({
         cursorY += nameHeight + AUTHOR_NAME_GAP;
       }
     }
-    // 与聊天气泡一致:短消息上下 8,其余 12;助手回复无框,上下 4。
     const compact =
       summarizeMessageBubblePresentation({
         attachmentCount: message.attachments?.length ?? 0,
@@ -253,9 +251,6 @@ export function buildConversationShareSvgLayout({
       });
       cursorY += height + gap;
     };
-    // One ordered traversal owns attachments, then body. Failed images replace
-    // their own occurrence rather than moving into the bubble. Share images
-    // carry no message-source labels (automation / device / plugin / author).
     const appendImage = (image: ConversationShareImage) => {
       const maxImageWidth = Math.min(
         contentLayout.attachmentImageMaxWidth,
@@ -301,8 +296,6 @@ export function buildConversationShareSvgLayout({
         cursorY = Math.max(cursorY, messageTopY + AVATAR_SIZE + MESSAGE_GAP);
       }
     };
-    // Preserve the existing whole-message redaction path for secrets spanning
-    // formatting, paragraphs or images. Never redact isolated styled runs.
     if (
       !needsRedaction &&
       (bodyParts.length > 0 ||
@@ -414,7 +407,6 @@ export function buildConversationShareSvgLayout({
 
 type ShareBodyPart = { text: string } | { image: ConversationShareImage };
 
-/** Traverse occurrences, using the source map only to look up decoded bytes. */
 function conversationShareBodyParts(
   message: ConversationShareMessage,
   onRedaction?: () => void,
@@ -456,8 +448,6 @@ function conversationShareBodyParts(
         sourceOffset += part.text.length;
         continue;
       }
-      // A secret can span an image. Position images against redacted prefixes,
-      // but take ALL output text from the fully redacted message, never a prefix.
       const prefix = redactSensitiveText(fullText.slice(0, sourceOffset));
       let boundary = 0;
       while (
@@ -473,8 +463,6 @@ function conversationShareBodyParts(
   }
   return safeParts.flatMap<ShareBodyPart>((part) => {
     if ("image" in part) return [part];
-    // Images split text parts; trim boundary whitespace without removing the
-    // U+2003 list indentation at the start of the next sanitized text part.
     const text = part.text.replace(/\n{3,}/g, "\n\n")
       .replace(/^[^\S\u2003]+/u, "").trimEnd();
     return text ? [{ text }] : [];
@@ -549,8 +537,6 @@ function markdownInlineParts(
     if (last && "text" in last) last.text += text;
     else parts.push({ text });
   };
-  // 删除线里的链接等会把一段删除线拆成多个 inline:`~~` 只加在连续删除线范围的两端,
-  // 不给每个片段各包一层(否则边界处出现 `~~~~`)。
   let struck = false;
   for (const inline of inlines) {
     const image = inline.type === "image" ? images?.get(inline.url) : undefined;
@@ -589,14 +575,11 @@ export function wrapSvgText(
     }
     let line = "";
     let units = 0;
-    // Only sanitized body fallback opts in; metadata keeps its existing layout.
     const indent = preserveListIndent ? (paragraph.match(/^\u2003+/u)?.[0] ?? "") : "";
     for (const character of Array.from(paragraph)) {
       const characterUnits = conservativeArialGlyphWidthEm(character);
       if (line && units + characterUnits > maxUnits) {
         lines.push(line.trimEnd());
-        // U+2003 is one em in the shared conservative font metrics. Reserve
-        // room for the next glyph even when the source nesting is very deep.
         line = indent.slice(0, Math.max(0, Math.floor(maxUnits - characterUnits)));
         units = line.length;
       }

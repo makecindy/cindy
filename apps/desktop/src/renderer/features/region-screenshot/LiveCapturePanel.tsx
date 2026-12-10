@@ -36,7 +36,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
   const [expanded, setExpanded] = useState(false);
   const layout = begin.recordingLayout!;
   const [controls, setControls] = useState(layout.controls);
-  // Tooltips open away from the selection so they are never recorded into the clip.
   const tipSide = recordingControlsTipSide(controls, begin.selection);
   const drag = useRef<{ pointerId: number; x: number; y: number; left: number; top: number; point: Point } | null>(null);
   const controlsRequest = useRef(0);
@@ -56,8 +55,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
 
   async function suspendAudio() {
     const audio = runtime.current.audio;
-    // pause() invalidates in-flight reads synchronously before the host closes.
-    // Keep the destination track live for the paused MediaRecorder.
     if (audio) await Promise.all([audio.pause(), bridge.stopAudio(token)]);
   }
 
@@ -170,7 +167,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
         setCountdown(remaining);
         if (!remaining) {
           state.startedAt = performance.now(); changePhase('capturing');
-          // Let the countdown leave the compositor before capturing the first frame.
           timer = setTimeout(tick, 150);
           return;
         }
@@ -187,7 +183,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     };
     timer = setTimeout(tick, 250);
     return () => { state.active = false; clearTimeout(timer); state.recorder?.dispose(); stopAudio(); };
-    // A capture's lifetime is the component's lifetime; all changing options live in runtime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -208,8 +203,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
           if (!state.active || state.phase !== 'paused' || state.audio !== audio) {
             await bridge.stopAudio(token); return;
           }
-          // A device may be temporarily unavailable. Retain the paused track and
-          // recording so the user can retry or finish what was already captured.
           if (error) { setError(error); return; }
           await audio.resume();
           if (!state.active || state.phase !== 'paused' || state.audio !== audio) { stopAudio(); return; }
@@ -233,7 +226,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     state.recorder?.pause(at);
     changePhase('finishing');
     const audioPaused = suspendAudio().catch(() => {});
-    // Finish after any in-flight sample; it will see the changed phase and discard its frame.
     await state.inFlight;
     await audioPaused;
     if (!state.active) return;
@@ -293,7 +285,6 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     const start = drag.current;
     if (!start || start.pointerId !== event.pointerId) return;
     drag.current = null;
-    // Use the final pointer position, not the last React render / IPC response.
     void moveControls(expanded, finalPoint ?? start.point);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }

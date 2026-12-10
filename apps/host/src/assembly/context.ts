@@ -1,62 +1,88 @@
-/**
- * What main.ts hands the family assembly modules (assembly/<family>.ts). A registry family whose
- * ports are all here registers by adding its module and one line in manifest.ts, without touching
- * main.ts or ipc-bindings/index.ts.
- *
- * Every port forwards to main.ts state when called. Building the context reads nothing: main.ts
- * builds it before an owner signs in and before late services exist, and a port never pins a value
- * or function captured at startup (architecture-invariants: ports are forwarding closures).
- */
-
+import type { createHostProfile } from '../ipc-bindings/profile.js';
+import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
+import { assembleFamilyPorts, type FamilyPortRegistration, type HostFamilyPorts, type HostFamilySources } from './family-ports.js';
+import { HOST_FAMILY_ASSEMBLY, type ManifestFamily } from './manifest.js';
+import { providerGroupPorts } from './provider-group-ports.js';
+import { canPublishSkillhubPorts } from './skillhub-ports.js';
+
+export type { HostOwnerIngressPorts } from './maker-agent-resource-settings.js';
+export type { HostProviderGroupReplyPorts } from './provider-group-ports.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
   readonly [key: string]: unknown;
 }
 
-/**
- * Boundaries for families moving here:
- * - `ownerId()` and `assertWritable()` report the moment they are called. After A→B→A the owner is A
- *   again, and after a full hold cycle a write is admitted again, so neither proves that a request
- *   accepted earlier is still valid. An async write keeps the admission it captured per call, as the
- *   main.ts write admission does with the owner stamp, the boundary check and the hold generation.
- * - `publish` reaches the Host event stream only. A family whose handler today also broadcasts to
- *   windows with the owner stamp (e.g. model favorites) keeps both deliveries when it moves.
- */
-export interface HostAssemblyContext {
-  /** The profile directory this Host serves; fixed for the process. */
+export interface HostAssemblyCore {
   readonly profileDir: string;
-  /** The signed-in owner at call time; null before sign-in. */
+  readonly profile: ReturnType<typeof createHostProfile>;
   readonly ownerId: () => string | null;
-  /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
   readonly assertWritable: () => void;
-  /** Publishes on the Host event stream (main.ts eventHub). */
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
+  readonly localDbAdmission: HostTaskWriteAdmissionDeps;
   readonly publish: (event: HostAssemblyEvent) => void;
+  readonly profileHoldGeneration: () => number;
 }
 
-/** The main.ts state the context forwards to. */
-export interface HostAssemblySources {
+export interface HostAssemblySources extends HostFamilySources {
   readonly profileDir: string;
+  readonly profile: ReturnType<typeof createHostProfile>;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
+  readonly localDbAdmission: HostTaskWriteAdmissionDeps;
+  readonly profileHoldGeneration: () => number;
+  readonly getGhostsIpcService: () => HostGhostsIpcService | null;
 }
 
-export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
-  return {
+const inlinePortFamilies = [canPublishSkillhubPorts, providerGroupPorts] as const;
+type PortKeys<F> = F extends { ports: infer P } ? keyof P : never;
+type RegisteredPort = PortKeys<ManifestFamily | (typeof inlinePortFamilies)[number]>;
+type RegisteredPorts<K extends RegisteredPort> = Pick<HostFamilyPorts, K>;
+export type HostAssemblyContext = HostAssemblyCore & RegisteredPorts<keyof HostFamilyPorts>;
+
+export function createHostAssemblyContext(
+  sources: HostAssemblySources,
+  families: readonly FamilyPortRegistration[] = HOST_FAMILY_ASSEMBLY,
+): HostAssemblyContext {
+  const core: HostAssemblyCore = {
     profileDir: sources.profileDir,
+    get profile() {
+      return sources.profile;
+    },
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
+    profileHoldGeneration: () => sources.profileHoldGeneration(),
+    getGhostsIpcService: () => sources.getGhostsIpcService(),
+    localDbAdmission: {
+      readOwnerStamp: () => sources.localDbAdmission.readOwnerStamp(),
+      isOwnerBoundaryPending: () => sources.localDbAdmission.isOwnerBoundaryPending(),
+      profileHoldGeneration: () => sources.localDbAdmission.profileHoldGeneration(),
+      assertWritable: () => sources.localDbAdmission.assertWritable(),
+    },
     publish: (event) => {
       sources.eventHub.publish(event);
     },
   };
+  return assembleFamilyPorts(core, sources, [...families, ...inlinePortFamilies]);
 }
 
-/** One registry family served from the manifest. */
-export interface HostFamilyAssembly {
+export interface HostReplyScopeClaim {
   readonly family: string;
+  readonly replyChannels: readonly [string, ...string[]];
+  readonly replyScope: (ctx: HostAssemblyContext, channel: string) => () => boolean;
+}
+
+type HostFamilyReplyScope =
+  | Omit<HostReplyScopeClaim, 'family'>
+  | { readonly replyChannels?: undefined; readonly replyScope?: undefined };
+
+type NativeOwnerPushChannel = string | { readonly channel: string; readonly stampedOnly: true };
+
+export type HostFamilyAssembly = HostFamilyReplyScope & FamilyPortRegistration & {
+  readonly nativeOwnerPushChannels?: readonly [NativeOwnerPushChannel, ...NativeOwnerPushChannel[]];
   readonly resultFields: HostIpcResultFields;
   readonly bind: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
-}
+};

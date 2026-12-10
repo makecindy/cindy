@@ -9,8 +9,6 @@ import { verifyRequestProof } from './identity.js';
 export interface SharingAuthConfig { issuer: string; jwksUrl?: string | URL; fetch?: typeof fetch; region?: 'cn' | 'global';
   peers?: { issuer: string; region: 'cn' | 'global'; jwksUrl?: string | URL }[]; }
 
-/** Shared by the standalone service and embedded desktop relay. These are
- * five-minute, network/key-bound identity cards, never account access tokens. */
 export function createAgentNetSharingAuth(config: SharingAuthConfig, testKeys?: JWTVerifyGetKey): AgentNetSharingOptions {
   if (config.region !== undefined && config.region !== 'cn' && config.region !== 'global'
     || config.peers?.length && (!config.region || config.peers.length > 1 || config.peers.some(p => p.region === config.region))) throw new Error('INVALID_SHARING_AUTH_REGION');
@@ -37,8 +35,6 @@ export function createAgentNetSharingAuth(config: SharingAuthConfig, testKeys?: 
     })];
   if (trusted.length > 3 || new Set(trusted.map(t => t.issuer)).size !== trusted.length) throw new Error('INVALID_SHARING_AUTH_ISSUERS');
   const forCard = (card: string) => {
-    // Decode only to choose from the configured allowlist. Claims are never
-    // trusted until that issuer's JWKS, audience and region have verified.
     const candidate = trusted.find(t => t.issuer === decodeJwt(card).iss);
     if (!candidate) throw new Error('UNTRUSTED_SHARING_AUTH_ISSUER'); return candidate;
   };

@@ -1,72 +1,34 @@
-/**
- * Linear-time, constant-stack `data:` URL and Base64 parsing/validation helpers.
- *
- * Large inline images/media commonly exceed 4M base64 characters (~3 MiB raw).
- * Running greedy quantifiers or repeating character-group regexes over the
- * payload (such as `/^data:(image\/...);base64,(.+)$/` or
- * `/^(?:[A-Za-z0-9+/]{4})*...$/`) can exhaust V8's Irregexp backtracking stack
- * and throw `RangeError: Maximum call stack size exceeded` (#5081).
- *
- * Every helper here bounds header matching to the short prefix before the
- * first comma and validates or scans the Base64 payload with linear char-code
- * loops instead of regexes.
- */
-
 export interface ParsedDataUrl {
-  /** Lowercased MIME type (the segment between `data:` and the first `;` or `,`). */
   mimeType: string;
-  /** Whether any header parameter is `;base64`. */
   base64: boolean;
-  /** Raw payload after the first comma (whitespace preserved). */
   payload: string;
 }
 
 export interface ParsedBase64DataUrl {
-  /** RegExp match array from running `headerPattern` on the prefix before `,`. */
   header: RegExpExecArray;
-  /** Raw payload after the first comma. */
   payload: string;
 }
 
 export interface ParseBase64DataUrlOptions {
-  /** Allow an empty payload after the comma (default `false`). */
   allowEmpty?: boolean;
-  /**
-   * Allow line terminators (`\r`, `\n`, `\u2028`, `\u2029`) inside the payload.
-   * Defaults to `false` to preserve single-line `.+` semantics; set `true` to
-   * match `/s` or `[\s\S]+` semantics.
-   */
   allowLineTerminators?: boolean;
-  /** Maximum index of the first comma before rejecting the header (default `2048`). */
   maxHeaderLength?: number;
 }
 
 export interface InlineBase64DataUrlOptions {
-  /** Match `data:` and `;base64` case-insensitively (default `false`). */
   caseInsensitive?: boolean;
-  /**
-   * Anchored pattern tested only against the bounded segment between `data:`
-   * and `;base64,`. Never runs over the payload.
-   */
   headerPattern: RegExp;
-  /** Maximum length of the segment between `data:` and `;base64,` (default `256`). */
   maxHeaderLength?: number;
-  /**
-   * Payload character class to consume after `;base64,`:
-   * - `'strict-padding'`: `[A-Za-z0-9+/]+={0,2}`
-   * - `'loose'`: `[A-Za-z0-9+/=]+`
-   * - `'loose-whitespace'`: `[A-Za-z0-9+/=\s]+`
-   */
   payloadMode: 'strict-padding' | 'loose' | 'loose-whitespace';
 }
 
 function isBase64DataChar(code: number): boolean {
   return (
-    (code >= 0x41 && code <= 0x5a) // A-Z
-    || (code >= 0x61 && code <= 0x7a) // a-z
-    || (code >= 0x30 && code <= 0x39) // 0-9
-    || code === 0x2b // +
-    || code === 0x2f // /
+    (code >= 0x41 && code <= 0x5a)
+    || (code >= 0x61 && code <= 0x7a)
+    || (code >= 0x30 && code <= 0x39)
+    || code === 0x2b
+    || code === 0x2f
   );
 }
 
@@ -108,10 +70,6 @@ export function parseDataUrl(value: string): ParsedDataUrl | null {
   return { mimeType, base64, payload: value.slice(comma + 1) };
 }
 
-/**
- * Split a `data:` URL at the first comma and run `headerPattern` strictly on
- * the bounded header slice (never on the payload).
- */
 export function parseBase64DataUrl(
   value: string,
   headerPattern: RegExp,
@@ -128,10 +86,6 @@ export function parseBase64DataUrl(
   return { header, payload };
 }
 
-/**
- * Exact constant-stack equivalent of
- * `/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/`.
- */
 export function isCanonicalBase64(value: string): boolean {
   const len = value.length;
   if (len === 0) return true;
@@ -144,10 +98,6 @@ export function isCanonicalBase64(value: string): boolean {
   return true;
 }
 
-/**
- * Exact constant-stack equivalent of `/^[A-Za-z0-9+/]+={0,2}$/` (or with `*`
- * when `allowEmpty` is `true`).
- */
 export function isStrictBase64Chars(
   value: string,
   options?: { allowEmpty?: boolean },
@@ -161,10 +111,6 @@ export function isStrictBase64Chars(
   return true;
 }
 
-/**
- * Constant-stack check that `value` contains only `[A-Za-z0-9+/=]` (plus
- * optional `\r`/`\n` or arbitrary JS `\s` whitespace).
- */
 export function isLooseBase64Chars(
   value: string,
   options?: { allowEmpty?: boolean; allowWhitespace?: boolean; allowLineBreaks?: boolean },
@@ -182,10 +128,6 @@ export function isLooseBase64Chars(
   return true;
 }
 
-/**
- * Validate that a Base64 payload contains only `A-Za-z0-9+/=` and CR/LF,
- * returning the string with line breaks stripped (or `null` on invalid chars).
- */
 export function normalizeBase64Payload(payload: string): string | null {
   let hasLineBreak = false;
   for (let index = 0; index < payload.length; index += 1) {
@@ -211,7 +153,6 @@ export function normalizeBase64Payload(payload: string): string | null {
   return cleaned;
 }
 
-/** Compute decoded byte length of a Base64 payload ignoring whitespace without decoding. */
 export function base64DecodedByteLength(payload: string): number {
   let chars = 0;
   let padding = 0;
@@ -230,14 +171,14 @@ function findDataPrefix(text: string, from: number, caseInsensitive: boolean): n
   const limit = text.length - 5;
   for (let index = from; index <= limit; index += 1) {
     const c0 = text.charCodeAt(index);
-    if (c0 !== 0x64 && c0 !== 0x44) continue; // d / D
+    if (c0 !== 0x64 && c0 !== 0x44) continue;
     const c1 = text.charCodeAt(index + 1);
-    if (c1 !== 0x61 && c1 !== 0x41) continue; // a / A
+    if (c1 !== 0x61 && c1 !== 0x41) continue;
     const c2 = text.charCodeAt(index + 2);
-    if (c2 !== 0x74 && c2 !== 0x54) continue; // t / T
+    if (c2 !== 0x74 && c2 !== 0x54) continue;
     const c3 = text.charCodeAt(index + 3);
-    if (c3 !== 0x61 && c3 !== 0x41) continue; // a / A
-    if (text.charCodeAt(index + 4) === 0x3a) return index; // :
+    if (c3 !== 0x61 && c3 !== 0x41) continue;
+    if (text.charCodeAt(index + 4) === 0x3a) return index;
   }
   return -1;
 }
@@ -268,10 +209,6 @@ function scanInlineBase64PayloadEnd(
   return index;
 }
 
-/**
- * Visit every embedded `data:<header>;base64,<payload>` span in `text` without
- * running any regex over the Base64 payload.
- */
 export function forEachInlineBase64DataUrl(
   text: string,
   options: InlineBase64DataUrlOptions,
@@ -320,11 +257,6 @@ export function forEachInlineBase64DataUrl(
   }
 }
 
-/**
- * Replace embedded `data:<header>;base64,<payload>` spans in `text` without
- * running regexes over large payloads. Returning `null` from `replace` keeps
- * the original span untouched; if nothing is replaced, returns `text` as-is.
- */
 export function replaceInlineBase64DataUrls(
   text: string,
   options: InlineBase64DataUrlOptions,

@@ -18,11 +18,6 @@ export interface TaskImageReference {
   end: number;
 }
 
-/**
- * Parse Markdown, rather than treating examples in code or HTML as deliveries.
- * Local destinations with bare spaces are not CommonMark images; they are
- * recovered from the inline source, with offsets in the original text.
- */
 export function taskImageReferences(text: string): TaskImageReference[] {
   if (!text.includes('![')) return [];
   const images: TaskImageReference[] = [];
@@ -53,31 +48,24 @@ export function taskImageReferences(text: string): TaskImageReference[] {
   return images.sort((a, b) => a.start - b.start);
 }
 
-/** CommonMark destination for a rewritten reference; bare spaces need `<...>`. */
 export function markdownImageDestination(url: string, alwaysBracket = false): string {
-  // CommonMark treats a backslash before punctuation as an escape (e.g. a Windows dot-directory).
   const destination = url.replace(/[\\<>]/g, '\\$&').replaceAll('&', '&amp;');
   return alwaysBracket || /[\s()]/.test(destination) ? `<${destination}>` : destination;
 }
 
 export function localTaskImagePath(url: string): string | null {
   let value = url;
-  // A model sometimes copies the xdt-file example and substitutes xdt-image.
-  // Only this unambiguous, hostless shape is recoverable; the old protocol stays strict.
   if (value.startsWith('xdt-image:///') || value.startsWith('xdt-file:///')) {
     value = value.slice(value.indexOf('://') + 3);
     try {
-      // A literal '%' must not prevent decoding other escaped path segments.
       value = decodeURIComponent(value.replace(/%(?![\da-f]{2})/gi, '%25'));
     } catch {
-      // Preserve the original payload if an escape contains invalid UTF-8.
     }
     if (/^\/[A-Za-z]:[\\/]/.test(value)) value = value.slice(1);
   }
   return !value.includes('\0') && path.isAbsolute(value) ? value : null;
 }
 
-/** Network and device namespaces must never be touched by failure diagnostics. */
 export function isUnsafeLocalTaskImagePath(value: string): boolean {
   return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(value);
 }
@@ -88,7 +76,6 @@ export function hasLocalTaskImages(text: unknown): text is string {
   );
 }
 
-/** Replace exact AST spans, preserving surrounding formatting and code examples. */
 export function rewriteTaskImageReferences(
   text: string,
   replacements: ReadonlyMap<string, string>,
@@ -114,8 +101,6 @@ export function rewriteTaskImageReferences(
   }
   const tree = parser.parse(text);
   const sharedDefinitions = new Set<string>();
-  // Materialization can inline the image while leaving a shared definition.
-  // Match its managed destination as well when the channel removes the image.
   const seenDefinitions = new Set<string>();
   visit(tree, 'definition', (node) => {
     if (seenDefinitions.has(node.identifier)) return;
@@ -137,7 +122,6 @@ export function rewriteTaskImageReferences(
       sharedDefinitions.add(node.identifier);
       return;
     }
-    // Remove only link delimiters, preserving emphasis and nested image edits.
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     const first = node.children[0]?.position?.start.offset;
@@ -183,9 +167,7 @@ export function isPathWithin(root: string, target: string): boolean {
 }
 
 export interface TaskImageMaterializeDeps {
-  /** Returns a stable managed URL. Validates scope and image bytes before importing. */
   importImage(source: string): Promise<string>;
-  /** Diagnostics only; a failed image still keeps its original reference. */
   onFailure?(source: string, error: unknown): void;
 }
 

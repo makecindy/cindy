@@ -1,10 +1,5 @@
 export const HOME_STARTUP_LOCAL_READ_TIMEOUT_MS = 2_000;
 
-/**
- * Bounds best-effort local reads that must not block the first remote Home sync.
- * The native operation is left alone after timeout and remains available through
- * completion so callers can safely reconcile a late value.
- */
 export function startBoundedStartupRead<T>(
   operation: PromiseLike<T>,
   fallback: T,

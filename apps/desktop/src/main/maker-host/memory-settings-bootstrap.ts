@@ -4,7 +4,6 @@ import type { IpcHandlerRegistry } from '../maker-ipc/ipcHandlerRegistry.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { preserveLegacyMakerMemoryDisabled, readMemorySettings, readMemorySettingsState } from './memory-settings-store.js';
 
-/** Standalone Desktop answers before splashing; a Host client already has the proxy bindings. */
 export function registerDesktopMemoryBootstrap(ipcMain: IpcHandlerRegistry, deps: {
   hostClientMode: boolean;
   getMakerIfReady(): Pick<Maker, 'makerMemory' | 'setAgentMemory'> | null | undefined;
@@ -19,7 +18,6 @@ export function registerDesktopMemoryBootstrap(ipcMain: IpcHandlerRegistry, deps
     const legacy = typeof raw === 'boolean' ? raw : null;
     try {
       const settings = preserveLegacyMakerMemoryDisabled(legacy);
-      // Only synchronize an existing runtime. The early migration never constructs Maker.
       const maker = deps.getMakerIfReady();
       if (!settings.maker && maker?.makerMemory?.isEnabled()) {
         await maker.makerMemory.disable();

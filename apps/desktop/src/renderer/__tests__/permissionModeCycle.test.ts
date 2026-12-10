@@ -7,7 +7,6 @@ function descriptors(ids: string[]): PermissionModeDescriptor[] {
   return ids.map((id) => ({ id, displayName: id }));
 }
 
-// cc 典型模式列表 (capabilities 返回顺序)
 const CC_MODES = descriptors(['ask', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']);
 
 describe('getNextPermissionMode', () => {
@@ -37,7 +36,6 @@ describe('getNextPermissionMode', () => {
     expect(getNextPermissionMode('plan', two)).toBe('acceptEdits');
   });
 
-  // Unit: cross-harness equivalence (ask <-> default) so Shift+Tab advances from index 0 instead of sticking.
   it('recognizes ask and default as equivalent when advancing to the next mode', () => {
     const agyModes = descriptors(['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions']);
     expect(getNextPermissionMode('ask', agyModes)).toBe('acceptEdits');

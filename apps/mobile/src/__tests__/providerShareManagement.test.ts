@@ -1,15 +1,3 @@
-/**
- * 手机经同账号管理通道管理分享(provider-sharing.md §7.6)时的请求与回包解析。
- *
- * 测试价值
- * - 生产入口与可观察结果：`providerShareManagement.ts` 的读写函数(界面只经它们访问供应商所在电脑)与
- *   `providerShareManagementPresentation.ts` 的判定；断言发出的协议结构、解析出的申请/额度，以及错误归类。
- * - 规则依据：协议记录 provider-group-same-account-management.md(动作名、`includeUsage:false`、缺 `linkId` 按需要
- *   更新、`respondedAt` 换算有效期)；provider-sharing.md §4.1 第 4 步(配对码、Claude 邮箱告知)与 §3(逐级开启)。
- * - 现有覆盖缺口：这些协议此前只有 Desktop 控制端在用(`managementClient.test.ts`)，手机是新的调用方，解析独立实现。
- * - 最小失败输入：见各用例(时钟相差一小时的链接回包、配对码不是 4 位数字的申请、旧电脑的 CHANNEL_NOT_ALLOWED 等)。
- * - tier：unit(纯函数与注入的 invoke，无网络、无计时器)。
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers/registry';
 
@@ -69,18 +57,15 @@ describe('reading shares from the provider computer', () => {
       [{ memberId: 'm-1', displayName: 'Bob', avatarUrl: null, region: 'global', status: 'paused', joinedAt: '2026-11-02T00:00:00.000Z', note: 'QA', runningTasks: 2 }],
     ));
     const [share] = await readOwnedShares(invoke, 'host-1');
-    // 协议：沿用 manage-share 的 owned，显式不要用量(手机不显示，不让那台电脑为此查历史)。
     expect(invoke).toHaveBeenCalledWith('host-1', 'provider-group:remote', [
       { action: 'manage-share', command: { action: 'owned', range: '7d', includeUsage: false } },
     ], undefined);
     expect(share.requests.map((entry) => entry.requestId)).toEqual(['req-1', 'late']);
-    // 头像只接受 https：其余按没有头像显示首字。
     expect(share.requests[0]).toMatchObject({ pairingCode: '4821', linkId: LINK_ID, avatarUrl: null });
     expect(share.members).toEqual([{ memberId: 'm-1', displayName: 'Bob', avatarUrl: null, status: 'paused', note: 'QA', runningTasks: 2 }]);
   });
 
   it('accepts rosters as large as the sharing protocol allows', async () => {
-    // 分享人数不限(provider-sharing.md §3)；那台电脑按共享协议最多收 10,000 条，手机不能比它更严，否则整台电脑的名单都读不出来。
     const [share] = await readOwnedShares(replying(owned([request()], people(10_000))), 'host-1');
     expect(share.members).toHaveLength(10_000);
     const shares = Array.from({ length: 300 }, (_, index) => ({
@@ -96,7 +81,6 @@ describe('reading shares from the provider computer', () => {
     ['a reply without the response time', { result: { ready: true, shares: [] } }, 'failed'],
     ['a sharing service that is not ready yet', { result: { ready: false, shares: [] }, respondedAt: 1 }, 'not-ready'],
   ])('rejects the whole snapshot for %s', async (_case, reply, code) => {
-    // 半份名单不能显示：审批依据的是申请人与配对码，解析不了就当作没读到。
     expect(await codeOf(readOwnedShares(replying(reply), 'host-1'))).toBe(code);
   });
 
@@ -117,7 +101,6 @@ describe('reading shares from the provider computer', () => {
 
 describe('creating a share link', () => {
   it('converts the expiry to the phone clock when the two clocks disagree', () => {
-    // 那台电脑的时钟快一小时：直接用它的绝对时间，手机会显示成 65 分钟后过期。
     const hostNow = Date.parse('2026-11-24T09:00:00.000Z');
     const phoneNow = Date.parse('2026-11-24T08:00:00.000Z');
     const created = parseCreatedShareLink({
@@ -128,7 +111,6 @@ describe('creating a share link', () => {
   });
 
   it.each([
-    // 旧电脑或旧分享服务不返回链接标识：认不出哪条申请是这条链接带来的，提示更新，不退回按供应商关注。
     ['no link id', { link: 'https://cindy.example.invalid/share#secret', expiresAt: '2026-11-24T08:05:00.000Z' }, 'needs-update'],
     ['an empty link', { link: '', linkId: LINK_ID, expiresAt: '2026-11-24T08:05:00.000Z' }, 'failed'],
     ['an unreadable expiry', { link: 'https://cindy.example.invalid/share#secret', linkId: LINK_ID, expiresAt: 'soon' }, 'failed'],
@@ -182,7 +164,6 @@ describe('group view and quota', () => {
       ],
     }, 'studio');
     expect(view?.grouped).toBe(true);
-    // 组所在电脑那一台读组所在电脑；其他电脑读各自；别人分享来的电脑不经手机读额度；刚移出组的不列。
     expect(view?.members.map((entry) => [entry.key, entry.quotaTarget])).toEqual([
       ['local', { deviceId: 'studio', providerId: 'anthropic' }],
       ['device:macbook:anthropic-2', { deviceId: 'macbook', providerId: 'anthropic-2' }],
@@ -192,8 +173,6 @@ describe('group view and quota', () => {
   });
 
   it('keeps a shared-in computer the provider computer cannot name, and the rest of the group', () => {
-    // 读不到那条分享(已移除)或到点没读完时，Desktop 给分享来的电脑回 `label: ''`(directory.ts resolveShare /
-    // pendingMember)：界面只用 ownerName 或「分享来的电脑」称呼它，不能因此作废整组。
     const view = parseShareGroupView({
       providerId: 'anthropic',
       config: {
@@ -223,7 +202,6 @@ describe('group view and quota', () => {
       config: { members: [member('local', 'local', null, 'anthropic')] },
       members: [status('local', 'local', { state: 'hibernating' })],
     }, null],
-    // 本账号的电脑总有名字(设备名，读不到时用加入时的名字或设备 ID)：没有名字是回包不符。
     ['a computer of this account without a name', {
       providerId: 'anthropic',
       config: { members: [member('device:macbook:anthropic', 'device', 'macbook', 'anthropic')] },
@@ -241,7 +219,6 @@ describe('group view and quota', () => {
     expect(parseShareQuotaAccounts({ ...account(40), accounts: [account(40), account(140)] })?.map((entry) => entry.windows[0].remainingPercent))
       .toEqual([40, 100]);
     expect(parseShareQuotaAccounts(account(12))).toHaveLength(1);
-    // 没有读数的状态保留状态，不当成零额度。
     expect(parseShareQuotaAccounts({ state: 'offline', updatedAt: null, windows: [], balance: null }))
       .toEqual([{ state: 'offline', windows: [], balance: null }]);
     expect(parseShareQuotaAccounts({ state: 'plenty', windows: [] })).toBeNull();
@@ -294,7 +271,6 @@ describe('what the phone lists and allows', () => {
 
   it('warns about the Claude sign-in email only for Claude subscription logins', () => {
     expect(sharesClaudeLoginEmail(provider())).toBe(true);
-    // 另建的 Claude 订阅连接(id 不是内置的 anthropic)同样会把登录邮箱交给模型。
     expect(sharesClaudeLoginEmail(provider({ id: 'claude-second', auth: { method: 'oauth', native: 'claude' } } as unknown as Partial<ProviderView>))).toBe(true);
     expect(sharesClaudeLoginEmail(provider({ id: 'openai' }))).toBe(false);
     expect(sharesClaudeLoginEmail(provider({ auth: { method: 'apiKey' } } as unknown as Partial<ProviderView>))).toBe(false);
@@ -306,7 +282,6 @@ describe('what the phone lists and allows', () => {
     [{ state: 'available', running: 3 }, { key: 'runningCount', count: 3, tone: 'busy' }],
     [{ state: 'cooling', quotaExhausted: false }, { key: 'status.cooling', tone: 'muted' }],
     [{ state: 'cooling', quotaExhausted: true, quotaResetAtMs: 5_000 }, { key: 'status.quotaExhausted', resetAtMs: 5_000, tone: 'muted' }],
-    // 重置时刻已过而状态还没刷新：只说已用完，不显示过去的时刻。
     [{ state: 'cooling', quotaExhausted: true, quotaResetAtMs: 500 }, { key: 'status.quotaExhausted', tone: 'muted' }],
     [{ state: 'unavailable', reason: 'provider-off' }, { key: 'status.unavailable.provider-off', tone: 'off' }],
   ])('words a computer status %#', (overrides, expected) => {

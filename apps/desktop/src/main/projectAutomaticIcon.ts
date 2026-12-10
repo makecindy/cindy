@@ -20,7 +20,12 @@ import {
   collapseWorktreeDirForGrouping,
   sessionProjectDirectory,
 } from '@cindy/maker-shared/worktree-paths';
-import { isProjectImage, type AutomaticProjectIcon } from '@cindy/maker-shared/project-alias-sync';
+import {
+  isProjectImage,
+  parseProjectIconReadOptions,
+  type AutomaticProjectIcon,
+  type ProjectIconImageOptions,
+} from '@cindy/maker-shared/project-alias-sync';
 import { projectAutomaticIconExpiresAt } from './projectAutomaticIconExpiry.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 import {
@@ -55,7 +60,7 @@ export interface LocalAutomaticProjectIconEntry {
   assertCurrent: () => void;
 }
 interface LocalAutomaticProjectIconResolution extends LocalAutomaticProjectIconEntry {
-  readImage: () => Promise<string | null>;
+  readImage: (options?: ProjectIconImageOptions) => Promise<string | null>;
 }
 const cache = createOverrideSettingsFile<{ entries: Record<string, Entry> }>({
   filePath: () => ownerScopedUserDataPath('project-auto-icons.json'),
@@ -91,11 +96,13 @@ const waiters: (() => void)[] = [];
 const EMPTY: AutomaticProjectIcon = { image: null, source: '', kind: 'none', candidate: false };
 
 export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () => void): Promise<AutomaticProjectIcon> {
-  const resolution = await resolveLocalAutomaticProjectIconEntry(input, preSend);
+  const body = requireObject(input, 'input');
+  const iconOptions = parseProjectIconReadOptions(body);
+  const resolution = await resolveLocalAutomaticProjectIconEntry(body, preSend);
   if (!resolution) return EMPTY;
   const { entry, assertCurrent } = resolution;
   assertCurrent();
-  const image = await resolution.readImage();
+  const image = await resolution.readImage(iconOptions);
   assertCurrent();
   return { image, source: entry.source, kind: entry.kind, candidate: entry.candidate };
 }
@@ -126,17 +133,14 @@ export async function resolveLocalAutomaticProjectIconEntry(
     assertProjectIconOwner(owner);
   };
   assertCurrent();
-  // A guarded lookup must not borrow the authority of another pending caller.
   const id = preSend ? Symbol(key) : `${activeOwnerScopeKey()}:${owner.ownerGeneration}:${key}`;
   if (pending.has(id)) return pending.get(id)!;
   if (pending.size >= 128) return null;
   const run = async () => {
-    // Only projects already belonging to this account can cause file or network reads.
     const separator = key.startsWith('remote:') ? key.indexOf(':', 7) : -1;
     const host = separator >= 0 ? decodeURIComponent(key.slice(7, separator)) : null;
     const directory = host ? key.slice(separator + 1) : key.slice(6);
     const collation = !host && process.platform === 'win32' ? 'NOCASE' : 'BINARY';
-    // Filter in SQL before materializing history; JS below retains the exact grouping check.
     const directorySql = "replace(rtrim(coalesce(project_dir, working_dir), '/\\'), char(92), '/')";
     const prefix = directory.replace(/[\\%_]/g, '\\$&').replace(/\/$/, '') + '/%';
     const rows = await getDbClient().query<{
@@ -184,7 +188,11 @@ export async function resolveLocalAutomaticProjectIconEntry(
       return {
         entry,
         assertCurrent,
-        readImage: () => image ??= entry.icon ? readProjectIconBytes(entry.icon).catch(() => null) : Promise.resolve(null),
+        readImage: (options) => {
+          if (!entry.icon) return Promise.resolve(null);
+          if (options) return readProjectIconBytes(entry.icon, options).catch(() => null);
+          return image ??= readProjectIconBytes(entry.icon).catch(() => null);
+        },
       };
     };
     if (previous && projectAutomaticIconExpiresAt(previous) > Date.now())
@@ -300,7 +308,6 @@ export async function resolveLocalAutomaticProjectIconEntry(
             : {}),
         });
       } catch {
-        /* Keep the last successful cache while offline. */
       }
       assertCurrent();
       return withCrossProcessLock(
@@ -351,11 +358,6 @@ export async function resolveLocalAutomaticProjectIconEntry(
   return promise;
 }
 
-/**
- * Fast local cache peek for Desktop renderer: returns the persisted cindy-media://
- * icon entry with its original check time (24h hit / 1h miss),
- * avoiding SQLite lookup and base64 encoding.
- */
 export function readCachedLocalAutomaticProjectIcon(
   projectKey: string,
 ): LocalAutomaticProjectIconEntry | null {

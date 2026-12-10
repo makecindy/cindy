@@ -179,12 +179,6 @@ import { TRAY_EVENT } from '../../../shared/quotaTray.js';
 import type { MenubarView } from '../../../shared/menubarQuota.js';
 import { WindowsQuotaPanel, widestQuotaPanelTubes } from '../windowsPanel.js';
 
-// Review (#14381): on Linux, opening the quota card via toggle() passes no anchor
-// rectangle; position() must keep the anchor captured at open time across subsequent
-// resize / view-refresh calls until the card is dismissed, then sample fresh on reopen.
-// Gap: existing quota-overview tests only tested pure placeTrayCard geometry.
-// Minimal failing input: toggle() at cursor (1700, 950), move cursor to (300, 200), trigger resize.
-// Tier: unit.
 describe('WindowsQuotaPanel anchor pinning', () => {
   let panel: WindowsQuotaPanel;
 
@@ -209,7 +203,6 @@ describe('WindowsQuotaPanel anchor pinning', () => {
     const openedBounds = { ...win.getBounds() };
     expect(openedBounds.x).toBeGreaterThan(1000);
 
-    // Move cursor to the opposite corner while the card stays open and trigger resize + view refresh.
     mocks.setCursor({ x: 200, y: 150 });
     const onEvent = mocks.listeners.get(TRAY_EVENT)!;
     onEvent({ sender: win.webContents }, 'resize', 420);
@@ -217,7 +210,6 @@ describe('WindowsQuotaPanel anchor pinning', () => {
 
     expect(win.getBounds().x).toBe(openedBounds.x);
 
-    // After dismissing and reopening at the new cursor position, the card re-anchors there.
     panel.dismiss();
     mocks.setCursor({ x: 200, y: 150 });
     panel.toggle();

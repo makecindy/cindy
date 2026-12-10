@@ -21,11 +21,6 @@ export function isFullAccessLeadPermissionMode(
   return leadPermissionMode === 'bypassPermissions';
 }
 
-/**
- * 解析新建 Worker 的默认权限：
- * - Lead 本身已是完全访问（`bypassPermissions`）时，默认给 Worker 完全访问，不因历史上在其它任务记过 `auto` 而降级；
- * - 其余 Lead 沿用已保存的 Worker 创建偏好（无覆盖时按产品默认 `bypassPermissions`）。
- */
 export function resolveDefaultOrcaWorkerPermissionMode(
   savedMode: unknown,
   leadPermissionMode?: unknown,

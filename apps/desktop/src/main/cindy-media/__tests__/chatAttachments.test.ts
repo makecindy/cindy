@@ -1,11 +1,3 @@
-/**
- * chatAttachments.test.ts — 聊天附件媒体总仓写入口单测。
- * 覆盖:草稿入仓(blob+账本行,零引用)、拖拽路径入仓(扩展名判 mime、白名单外拒)、
- * URL 收集(嵌套 JSON 穿透)、发送提交(挂 session-attachment 引用、幂等去重、
- * 非法 URL 跳过)。文件落 os.tmpdir() 并收尾清理(规则 23);账本内存 SQLite +
- * 真实 migration 建表(与 ledger.test.ts 同源)。
- */
-
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -23,6 +15,8 @@ vi.mock('electron', () => ({
 
 const schema = await import('../../localDb/schema');
 const chatAttachments = await import('../chatAttachments');
+const recycler = await import('../recycler');
+const blobStore = await import('../blobStore.desktop');
 
 const MIGRATION_0070 = path.resolve(__dirname, '../../../../drizzle/0070_woozy_harpoon.sql');
 const { default: migration0071 } = (await import('../../../../drizzle/scripts/0071_bright_ultron')) as {
@@ -75,7 +69,7 @@ describe('ingestChatImageBuffer(粘贴草稿入仓)', () => {
 
 describe('ingestChatImageFromPath(拖拽文件入仓)', () => {
   it('按原始文件名扩展名判 mime,读盘入仓', async () => {
-    const src = path.join(tmpUserData, 'dragged.PNG'); // 大写扩展名也要认
+    const src = path.join(tmpUserData, 'dragged.PNG');
     fs.writeFileSync(src, PNG_BYTES);
     const result = await chatAttachments.ingestChatImageFromPath(
       { sourcePath: src, originalName: 'dragged.PNG' },
@@ -129,7 +123,6 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
     expect(refs[0].refId).toBe('sess-1');
     expect(refs[0].originSessionId).toBe('sess-1');
 
-    // 重发同消息 / 插话再次 commit → 不刷重复行
     const again = await chatAttachments.commitChatImageUrls(
       { sessionId: 'sess-1', urls: [PNG_URL] },
       db,
@@ -137,7 +130,6 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
     expect(again).toEqual({ committed: 0, skipped: 1, failed: 0 });
     expect(db.select().from(schema.mediaRefs).all()).toHaveLength(1);
 
-    // 同图发到另一个任务 → 各挂各的引用
     const other = await chatAttachments.commitChatImageUrls(
       { sessionId: 'sess-2', urls: [PNG_URL] },
       db,
@@ -156,34 +148,29 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
 
   it('commitMessageMediaRefs:role 映射 originKind(user→user,其余→tool);无 URL 零 DB 访问', async () => {
     await chatAttachments.ingestChatImageBuffer({ buffer: PNG_BYTES, mimeType: 'image/png' }, db);
-    // assistant/tool 消息(生成产物)→ originKind=tool
     const toolResult = await chatAttachments.commitMessageMediaRefs(
       { sessionId: 'sess-1', role: 'assistant', content: `{"xdt_image_url":"${PNG_URL}"}` },
       db,
     );
     expect(toolResult).toEqual({ committed: 1, skipped: 0, failed: 0 });
     expect(db.select().from(schema.mediaRefs).all()[0].originKind).toBe('tool');
-    // 同图后到的 user 消息:hasRef 幂等跳过,不覆盖 origin
     const userResult = await chatAttachments.commitMessageMediaRefs(
       { sessionId: 'sess-1', role: 'user', content: `text ${PNG_URL}` },
       db,
     );
     expect(userResult).toEqual({ committed: 0, skipped: 1, failed: 0 });
-    // user 消息在新会话 → originKind=user
     await chatAttachments.commitMessageMediaRefs(
       { sessionId: 'sess-2', role: 'user', content: `text ${PNG_URL}` },
       db,
     );
     const sess2 = db.select().from(schema.mediaRefs).all().filter((r) => r.refId === 'sess-2');
     expect(sess2[0].originKind).toBe('user');
-    // 无 blob 地址:返回 null(零 DB 访问的快速路径)
     await expect(
       chatAttachments.commitMessageMediaRefs({ sessionId: 'sess-1', role: 'user', content: 'plain' }, db),
     ).resolves.toBeNull();
   });
 
   it('非 cache 粘性降级:cache 入仓的 blob 被消息引用后 isCache 归 false(review P1)', async () => {
-    // 模拟集成下载先入仓(isCache=true,吃缓存回收策略)
     const { integrationCachePut } = await import('../integrationCache');
     await integrationCachePut(
       { cacheKey: 'jira:att-1', integration: 'jira', buffer: PNG_BYTES, mimeType: 'image/png' },
@@ -191,7 +178,6 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
     );
     expect(db.select().from(schema.mediaBlobs).all()[0].isCache).toBe(true);
 
-    // 同 blob 的地址进了聊天消息 → commit 挂引用并降级(聊天端无重下通道)
     const result = await chatAttachments.commitChatImageUrls(
       { sessionId: 'sess-1', urls: [PNG_URL], originKind: 'tool' },
       db,
@@ -199,8 +185,6 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
     expect(result.committed).toBe(1);
     expect(db.select().from(schema.mediaBlobs).all()[0].isCache).toBe(false);
 
-    // hasRef 幂等跳过路径同样触发降级(首次降级失败的自愈口):手工把 blob
-    // 翻回 cache 再重放同消息,skip 也要降回来
     db.update(schema.mediaBlobs).set({ isCache: true }).run();
     const again = await chatAttachments.commitChatImageUrls(
       { sessionId: 'sess-1', urls: [PNG_URL], originKind: 'tool' },
@@ -212,7 +196,6 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
 
   it('per-URL 故障隔离:本机无账的外来 blob 地址不连坐同消息真实附件(review P1)', async () => {
     await chatAttachments.ingestChatImageBuffer({ buffer: PNG_BYTES, mimeType: 'image/png' }, db);
-    // 形状合法但本机无 blob 行的外来地址(FK 拒):排在真实附件前面
     const foreignUrl = `cindy-media://blobs/${'f'.repeat(64)}.png`;
     const result = await chatAttachments.commitChatImageUrls(
       { sessionId: 'sess-1', urls: [foreignUrl, PNG_URL] },
@@ -223,4 +206,64 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
     expect(refs).toHaveLength(1);
     expect(refs[0].hash).toBe(PNG_HASH);
   });
+});
+
+it('reimporting a sent image as a draft keeps the original session reference through cleanup', async () => {
+  const now = vi.spyOn(Date, 'now');
+  const start = Date.now();
+  try {
+    now.mockReturnValue(start);
+    const sent = await chatAttachments.ingestChatImageBuffer({ buffer: PNG_BYTES, mimeType: 'image/png' }, db);
+    await chatAttachments.commitMessageMediaRefs({ sessionId: 'sent', role: 'user', content: sent.url }, db);
+    const refs = db.select().from(schema.mediaRefs).all();
+    expect(refs).toHaveLength(1);
+    const draft = { buffer: PNG_BYTES, mimeType: 'image/png', sessionId: 'other', lifecycle: 'draft' } as const;
+    expect(await chatAttachments.ingestChatImageBuffer(draft, db)).toEqual(sent);
+    const orphan = await chatAttachments.ingestChatImageBuffer({ ...draft, buffer: Buffer.concat([PNG_BYTES, Buffer.of(9)]) }, db);
+    const orphanHash = blobStore.parseBlobUrl(orphan.url)!.hash;
+    expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toEqual([]);
+    const graceMs = 72 * 60 * 60 * 1000;
+    for (const age of [graceMs - 1, graceMs]) {
+      now.mockReturnValue(start + age);
+      expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toEqual([]);
+      expect((await recycler.deleteZeroRefBlobs({ hashes: [orphanHash], live: new Set() }, db)).deleted).toBe(0);
+    }
+    now.mockReturnValue(start + graceMs + 1);
+    expect((await recycler.scanZeroRef({ live: new Set([orphanHash]) }, db)).hashes).toEqual([]);
+    expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toEqual([orphanHash]);
+    const cleaned = await recycler.deleteZeroRefBlobs({ hashes: [PNG_HASH, orphanHash], live: new Set() }, db);
+    expect(cleaned).toMatchObject({ deleted: 1, skipped: 1 });
+    expect(db.select().from(schema.mediaRefs).all()).toEqual(refs);
+    expect(fs.readFileSync(blobStore.resolveSafe(sent.url).absPath)).toEqual(PNG_BYTES);
+    expect(fs.existsSync(blobStore.resolveSafe(orphan.url).absPath)).toBe(false);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it.each(['last access', 'creation'] as const)('rechecks %s time before deleting a scanned image', async timestamp => {
+  const now = vi.spyOn(Date, 'now');
+  const start = Date.now();
+  const expired = start + 72 * 60 * 60 * 1000 + 1;
+  const image = { buffer: PNG_BYTES, mimeType: 'image/png' };
+  try {
+    now.mockReturnValue(start);
+    const { url } = await chatAttachments.ingestChatImageBuffer(image, db);
+    now.mockReturnValue(expired);
+    const { hashes } = await recycler.scanZeroRef({ live: new Set() }, db);
+    expect(hashes).toEqual([PNG_HASH]);
+    const selection = { hashes, live: new Set<string>() };
+    if (timestamp === 'creation') {
+      expect((await recycler.deleteZeroRefBlobs(selection, db)).deleted).toBe(1);
+      await chatAttachments.ingestChatImageBuffer(image, db);
+      now.mockReturnValue(start);
+    }
+    await chatAttachments.ingestChatImageBuffer(image, db);
+    now.mockReturnValue(expired);
+    expect(await recycler.deleteZeroRefBlobs(selection, db)).toMatchObject({ deleted: 0, skipped: 1 });
+    expect(db.select().from(schema.mediaBlobs).all()).toHaveLength(1);
+    expect(fs.readFileSync(blobStore.resolveSafe(url).absPath)).toEqual(PNG_BYTES);
+  } finally {
+    now.mockRestore();
+  }
 });

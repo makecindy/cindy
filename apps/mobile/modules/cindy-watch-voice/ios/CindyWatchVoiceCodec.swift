@@ -6,8 +6,8 @@ public enum CindyWatchVoiceConstants {
   public static let maxItemIdBytes = 128
   public static let maxPayloadBytes = 16_000
   public static let maxPacketBytes = 16_384
-  public static let magic0: UInt8 = 0x43 // 'C'
-  public static let magic1: UInt8 = 0x57 // 'W'
+  public static let magic0: UInt8 = 0x43
+  public static let magic1: UInt8 = 0x57
 }
 
 public enum CindyWatchAudioDirection: UInt8, Sendable, Equatable {
@@ -54,8 +54,6 @@ public enum CindyWatchFrameError: Error, Equatable {
   case invalidPayloadAlignment
 }
 
-/// Binary audio frame for WatchConnectivity `sendMessageData`, matching
-/// `apps/mobile/src/watch-voice/protocol.ts` byte-for-byte.
 public struct CindyWatchAudioFrame: Sendable, Equatable {
   public let version: UInt8
   public let direction: CindyWatchAudioDirection
@@ -216,7 +214,6 @@ public struct CindyWatchAudioFrame: Sendable, Equatable {
   }
 }
 
-/// Self-contained 4-bit IMA-ADPCM codec matching `apps/mobile/src/watch-voice/codec.ts` bit-for-bit.
 public enum CindyWatchImaAdpcm {
   private static let indexTable: [Int] = [
     -1, -1, -1, -1, 2, 4, 6, 8,

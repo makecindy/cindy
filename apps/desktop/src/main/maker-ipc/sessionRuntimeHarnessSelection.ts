@@ -12,7 +12,6 @@ export function pendingHarnessRuntimeMutation(
   generation: number,
   currentAgentDeviceId?: string | null,
 ): PendingSessionRuntimeMutation | null {
-  // Agents stage built-in selections only; a switch onto a plugin engine is the user's own choice.
   if (intent?.runtimeSource !== 'agent' || intent.targetAgentKind === 'acp') return null;
   return {
     generation,
@@ -30,15 +29,10 @@ export function pendingHarnessRuntimeMutation(
   };
 }
 
-/**
- * The complete selection a task has staged for its next send, whoever staged it. Recovery
- * payloads are internal handoffs, not a choice that can be revised.
- */
 export function stagedSelectionProfile(
   intent: PendingAgentSwitchIntent | undefined,
   currentAgentDeviceId?: string | null,
 ): SessionRuntimeProfile | null {
-  // Runtime controls cover the built-in engines; a pending plugin-engine switch is not projected.
   if (!intent || intent.resumeFallbackRecovery || intent.targetAgentKind === 'acp') return null;
   const agentDeviceId = intent.targetAgentDeviceId === undefined ? currentAgentDeviceId : intent.targetAgentDeviceId;
   return {
@@ -51,11 +45,6 @@ export function stagedSelectionProfile(
   };
 }
 
-/**
- * A picker choice staged for the next send, projected for Agent runtime reads. Agent-staged
- * selections already appear through `pendingHarnessRuntimeMutation`; system follow-ups
- * (`configStaged`) and recovery payloads are not anyone's choice to revise.
- */
 export function userStagedSelectionProjection(
   intent: PendingAgentSwitchIntent | undefined,
   generation: number,
@@ -66,7 +55,6 @@ export function userStagedSelectionProjection(
   return profile ? { generation, source: 'user', profile } : null;
 }
 
-/** A resolved model group replaces a staged route as a whole, even when it picks the live location. */
 export function workerModelGroupRouteAxes(
   target: { agentKind: SessionRuntimeProfile['agentKind']; agentDeviceId: string | null },
   effective: Pick<SessionRuntimeProfile, 'agentKind' | 'agentDeviceId'> | null | undefined,
@@ -99,12 +87,6 @@ export interface HarnessRuntimeSelectionDeps<Kind extends EngineKind = EngineKin
   pending(sessionId: string): PendingAgentSwitchIntent | undefined;
 }
 
-/**
- * Complete selections share the picker/send transaction, never the turn-end override queue.
- * Without `harness`, the patch revises the selection already staged for the next send, like
- * choosing again in the picker: omitted fields keep the staged values. The turn-end queue
- * cannot run ahead of a staged selection, so this is the only way to change it.
- */
 export async function setSessionRuntimeHarness<Kind extends EngineKind>(
   deps: HarnessRuntimeSelectionDeps<Kind>,
   params: {
@@ -170,8 +152,6 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
       }
       const previous = deps.pending(id);
       const staged = !explicitHarness ? stagedSelectionProfile(previous, effective.agentDeviceId) : null;
-      // Revising a picker choice must retain its provenance until send records the
-      // manual-route override, even when the Agent changes only effort or Fast.
       const source = revisingStagedOnly && isUserPendingAgentSwitchIntent(previous) ? 'user' : 'agent';
       if (revisingStagedOnly && !staged) {
         return {
@@ -191,8 +171,6 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
             : {}),
           agentKind: targetHarness,
           model: patch.model?.trim() || base.model,
-          // Never inherit an old harness's or old computer's provider when selecting a new target;
-          // a same-harness, same-location revision keeps the base source unless it names another one.
           providerId: explicitHarness || deviceChanged
             ? (patch.providerId ?? null)
             : (patch.providerId !== undefined ? patch.providerId : base.providerId),

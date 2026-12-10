@@ -1,7 +1,3 @@
-/**
- * Auto-cleanup policy and its Desktop store boundary. The Host shares the cleanup read helpers
- * without loading electron-store or exposing the Desktop's policy.
- */
 import {
   DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
@@ -10,7 +6,6 @@ import {
   type WorktreeAutoCleanupPolicyPatch,
 } from '../../shared/worktreeWorkspaceClutter';
 
-/** The only store shape the policy needs; electron-store satisfies it in the Desktop. */
 export interface WorktreeAutoCleanupPolicyStore {
   get(key: 'overrides', defaultValue: WorktreeAutoCleanupPolicyPatch): WorktreeAutoCleanupPolicyPatch;
   set(key: 'overrides', value: WorktreeAutoCleanupPolicyPatch): void;
@@ -18,7 +13,6 @@ export interface WorktreeAutoCleanupPolicyStore {
 
 let policyStore: WorktreeAutoCleanupPolicyStore | null = null;
 
-/** Bound by the Desktop launcher, which owns policy reads and writes. */
 export function configureWorktreeAutoCleanupPolicyStore(next: WorktreeAutoCleanupPolicyStore | null): void {
   policyStore = next;
 }

@@ -1,12 +1,3 @@
-/**
- * PrDetailsSections — PR 详情浮窗（PrSummaryPopoverContent）的明细区：
- *   - 合并冲突；
- *   - Checks：汇总数 + 逐条 CI（失败置顶 → 运行中实时跳秒 → 排队 → 通过 / 跳过；同仓可点外开）。
- *     读不到明细（GitLab、旧主机、共享任务、读取中、超过 300 条或被截断）时退回原有分类汇总；
- *   - Comments：评论总数与未解决讨论数（`13 · 2 未解决` / `13`；总数未知时按旧版只显示未解决数）；
- *   - Approvals：审核结论 + 每位 Reviewer 的最新表态。
- */
-
 import {
   Check,
   CircleAlert,
@@ -65,7 +56,6 @@ const APPROVAL_CLASS: Readonly<Record<PrApprovalState, string>> = {
   reviewRequired: 'text-[var(--text-secondary)]',
 };
 
-/** 运行中的 Check 每秒刷新用时；没有运行中的就不起计时器。 */
 function useNow(running: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -174,7 +164,6 @@ export function PrDetailsSections({
   status: OkStatus;
   details: PrDetails | null;
   conflicts: boolean;
-  /** 审批只对 GitHub PR 有意义；GitLab MR 不显示该行。 */
   github: boolean;
 }) {
   const { t } = useTranslation();

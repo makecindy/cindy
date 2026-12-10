@@ -53,8 +53,6 @@ describe('shared simulator environment', () => {
       expect(readFileSync(file, 'utf8')).toBe('EXPO_PUBLIC_TEST_VALUE=two\n');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
-  // `--mock` is only a bundle env: a Metro started without it must read as stale,
-  // and leaving it off must keep fingerprints of Metros started before the flag existed.
   it('treats the --mock UI data switch as part of the Metro environment', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cindy-sim-env-'));
     try {

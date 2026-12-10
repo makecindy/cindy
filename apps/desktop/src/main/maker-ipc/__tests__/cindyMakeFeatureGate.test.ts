@@ -41,7 +41,6 @@ describe('disabled Cindy Make execution', () => {
       isFunctionDeclaration(node) && node.name?.text === 'assertReviewExternalInputAllowed' ? node : undefined,
     ), {
       readSessionSource, assertCindyMakeSessionAvailable, assertReviewSessionExternalInputAllowed,
-      // Not moving to another computer; the move fence has its own tests.
       assertTaskAcceptsInput: () => undefined,
     });
     const assertRemoteInputControlBoundary = bind(expressionMatching(node =>

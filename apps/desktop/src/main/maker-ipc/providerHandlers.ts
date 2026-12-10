@@ -19,21 +19,6 @@ import { readProviderConnectionIcons, readProviderPresentation, setProviderConne
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { writeProviderGroup } from '../provider-group/store.js';
-/**
- * provider:* IPC handlers。
- *
- *   - PROVIDER_LIST（只读：目录元数据 + 各供应商实时连接状态）。
- *   - PROVIDER_CUSTOM_CREATE / UPDATE / DELETE（自定义供应商配置 + API key CRUD）。
- *
- * 内置三家（Anthropic / OpenAI / XD）的「连接 / 断开」**复用各 agent 已有的鉴权通道**，不另立通道。
- * 自定义供应商用 CRUD 替代连接/断开。
- *
- * create / update / delete 的密钥与配置在同一 provider mutation queue 内暂存 / 回滚，
- * 避免多个窗口并发编辑时出现“配置 A + 密钥 B”或旧回滚覆盖新写入。
- *
- * 副作用（CRUD 成功后刷新 active-catalog + 广播 PROVIDER_CHANGED）经 deps 注入，
- * handler body 可脱 Electron 用 IpcHarness + 内存 db 直接 invoke 单测（规则 14）。
- */
 
 import type { CodexContextWindowInfo } from '@cindy/maker-core';
 import {
@@ -141,6 +126,8 @@ import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import {
   createProviderMutationCore,
+  parseCustomProviderUpdateOptions,
+  parseRuntimeKeys,
   VALID_AGENTS,
   type ProviderMutationDeps,
   type RuntimeKeys,
@@ -221,123 +208,27 @@ function providerOAuthRendererSender(event: unknown): ProviderOAuthRendererSende
   return sender as ProviderOAuthRendererSender;
 }
 
-function parseRuntimeKeys(input: unknown): RuntimeKeys | null {
-  if (input === undefined) return {};
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([agent, value]) => !VALID_AGENTS.includes(agent) || typeof value !== 'string'))
-    return null;
-  return Object.fromEntries(entries) as RuntimeKeys;
-}
-
-function parseCustomProviderUpdateOptions(input: unknown, creating = false): CustomProviderUpdateOptions | null {
-  if (input === undefined) return {};
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  if ('bindGeminiImages' in input) {
-    return creating && Object.keys(input).length === 1 && input.bindGeminiImages === true ? { bindGeminiImages: true } : null;
-  }
-  const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts'))
-    return null;
-  const source = (input as Record<string, unknown>).source;
-  if (source !== undefined && source !== 'manual-settings') return null;
-  const policy = (input as Record<string, unknown>).codexImageGenerationRestartPolicy;
-  const append = (input as Record<string, unknown>).appendSpeechModelsOnly;
-  const realtime = (input as Record<string, unknown>).appendRealtimeModelsOnly;
-  const refreshAgents = (input as Record<string, unknown>).speechReferenceRefreshAgents;
-  if (refreshAgents !== undefined && (!Array.isArray(refreshAgents) ||
-    refreshAgents.length === 0 || refreshAgents.length > VALID_AGENTS.length ||
-    refreshAgents.some(agent => !VALID_AGENTS.includes(agent)) ||
-    new Set(refreshAgents).size !== refreshAgents.length)) return null;
-  if (append !== undefined && append !== true) return null;
-  if (realtime !== undefined && realtime !== true) return null;
-  if (realtime && entries.length !== 1) return null;
-  if (policy !== undefined && policy !== 'interrupt') return null;
-  if (append && (source || policy || refreshAgents)) return null;
-  const withdrawn = (input as Record<string, unknown>).removeWithdrawnModels;
-  if (withdrawn !== undefined && (!Array.isArray(withdrawn) || withdrawn.length === 0 || withdrawn.length > 8192
-    || withdrawn.some(target => !target || typeof target !== 'object' || Array.isArray(target)
-      || Object.keys(target).some(key => key !== 'agent' && key !== 'modelId')
-      || !VALID_AGENTS.includes((target as { agent?: unknown }).agent as AgentKind)
-      || typeof (target as { modelId?: unknown }).modelId !== 'string'
-      || !(target as { modelId: string }).modelId))) return null;
-  // Any ID the store can persist must be removable; bound the payload as a whole instead.
-  if (withdrawn && (withdrawn as { modelId: string }[]).reduce((sum, target) => sum + target.modelId.length, 0) > 4_000_000) return null;
-  if (withdrawn && (append || refreshAgents)) return null;
-  const receipts = (input as Record<string, unknown>).listingReceipts;
-  if (receipts !== undefined && (!receipts || typeof receipts !== 'object' || Array.isArray(receipts)
-    || Object.entries(receipts).some(([agent, value]) => !VALID_AGENTS.includes(agent as AgentKind)
-      || typeof value !== 'string' || !value || value.length > 128))) return null;
-  return {
-    ...(source === 'manual-settings' ? { source } : {}),
-    ...(policy ? { codexImageGenerationRestartPolicy: policy } : {}),
-    ...(append ? { appendSpeechModelsOnly: true as const } : {}),
-    ...(realtime ? { appendRealtimeModelsOnly: true as const } : {}),
-    ...(refreshAgents ? { speechReferenceRefreshAgents: refreshAgents as AgentKind[] } : {}),
-    ...(withdrawn ? { removeWithdrawnModels: (withdrawn as { agent: AgentKind; modelId: string }[])
-      .map(({ agent, modelId }) => ({ agent, modelId })) } : {}),
-    ...(receipts ? { listingReceipts: { ...(receipts as Partial<Record<AgentKind, string>>) } } : {}),
-  };
-}
-
 export interface ProviderHandlerDeps extends ProviderMutationDeps {
-  /** Test seam: production reads known locations on this desktop, never renderer paths. */
   localProviderSourceContext?: () => LocalSourceContext;
   registerCloudCredentialReplacement?(handler: import('./ipcHandlerRegistry.js').IpcHandler): void;
-  /**
-   * 「模型显示/隐藏」override 快照(renderer → main 镜像,生产 = getModelVisibilityMirrorSnapshot)。
-   * PROVIDER_LIST 附带回传,供 device-link 控制端(手机)按被控端用户开关过滤模型列表;
-   * key = `${agent}:${providerId}:${modelId}`,与 renderer modelVisibilityPrefs.keyOf 一致。
-   */
   getModelVisibilityOverrides(providers: readonly ProviderView[], trusted: boolean, pickerScope?: ProviderPickerVisibilityScope): Record<string, boolean> | Promise<Record<string, boolean>>;
-  /** Current selectable catalog ids, used to validate visible provider order entries. */
   listProviderIds(): string[];
-  /** Merge the currently visible order into the persisted observed-provider order. */
   setProviderOrder(providerIds: readonly string[]): boolean;
-  /** Persisted Settings display order, returned as metadata without reordering ProviderView[]. */
   getProviderOrder(): string[];
-  /** 测试连接（生产 = testProviderConnection；单测注入 stub 不联网）。 */
   testConnection(input: ProviderTestInput, signal?: AbortSignal): Promise<ProviderTestResult>;
-  /** 账户余额查询（生产 = readProviderAccountUsage；单测注入 stub 不联网）。 */
   bailianQuotaConnection?(providerId: string, action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult>;
   accountUsage(input: ProviderAccountUsageRequest, allowLocalBailian?: boolean): Promise<ProviderAccountUsageResult>;
   qianfanQuotaConnection?(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult>;
-  /** 获取模型列表（生产 = fetchProviderModels；单测注入 stub 不联网）。 */
   fetchModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
-  /** Main's native file picker; no renderer-supplied paths or file contents. */
   selectProviderImportFile?(event: unknown): Promise<string | null>;
   confirmLocalProviderDestination?(event: unknown, destination: string): Promise<boolean>;
   detectProvider?(spec: ProviderModelsFetchSpec, signal: AbortSignal): Promise<DeploymentDetectionResult>;
-  /** 内置四家的模型真源刷新；生产按 providerId 分派到既有 discovery 机制。 */
   refreshBuiltinModels(providerId: BuiltinRefreshableProviderId): Promise<void>;
-  /** Renderer 自动刷新提示；Main 侧负责静默失败、冷却和跨窗口去重。 */
   requestModelsAutoRefresh(trigger: ProviderModelAutoRefreshRendererTrigger): Promise<void>;
-  /**
-   * 重新发现某供应商的动态清单（生产 = anthropic 的 refreshAnthropicModelsFromHttp）。
-   * 返回本次结束后的失败归因，成功为 null。不认识的 providerId 直接返回 null（没有
-   * 动态发现通道 = 没什么可重试的），不抛错。
-   */
   rediscoverModels(providerId: string): Promise<ProviderModelDiscoveryFailure | null>;
-  /**
-   * sender 归属校验（生产 = security/trustedAppRenderer 的 assertTrustedAppRendererEvent，
-   * 不通过时抛 PERMISSION_DENIED）。经 deps 注入而非直接 import：本文件的 handler body
-   * 刻意不依赖 Electron，好让内存 registry 直接 invoke 单测（规则 14）。
-   *
-   * 类型上可选、语义上必需：未注入时 rediscover 直接拒绝，而不是放行。
-   */
   assertTrustedSender?(event: unknown): void;
-  /**
-   * sender 是否是本机主页面（生产 = isTrustedAppRendererEvent）。与 assertTrustedSender
-   * 的区别：**不抛**，只用于决定「这次读取要不要放行本机副作用」。device-link 的合成
-   * event 与不受信的子 frame 都会得到 false，于是退化为纯读。缺省视为不可信。
-   */
   isTrustedSender?(event: unknown): boolean;
-  /** Main-owned Device Link context; only same-account linked reads, never mutations. */
   isRemoteContextRead?(): boolean;
-  /**
-   * 通用 OAuth 登录 / 登出 / 取消（生产接 generic-oauth Runner + 目录描述符解析；
-   * login 成功后由生产 deps 负责模型发现与 PROVIDER_CHANGED 广播）。
-   */
   oauthLogin(
     providerId: string,
     isCurrent: () => boolean,
@@ -348,54 +239,28 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
     ok: boolean;
     reason?: string;
     rollbackCredentials?: () => boolean;
-    /** Required account-state commit. False or failure must roll credentials back. */
     commitAccountCapabilities?: () => Promise<boolean>;
-    /** Publish identity/model changes only after the login is accepted, outside rollback. */
     afterCommit?: () => Promise<void>;
   }>;
   oauthLogout(providerId: string): Promise<void>;
-  /** Built-in API-key imports reuse the Settings allowlist, secret store and change broadcast. */
   builtinApiKeyDeps?: BuiltinApiKeyBridgeDeps;
-  /**
-   * 读取已存自定义供应商在该 agent 下的**请求目标端点**(baseUrl + 可选 modelsUrl),
-   * 来自 active-catalog 的 routing。models-fetch 用它把 savedProviderId 请求的目标钉回
-   * 已存端点,确保 main-only 密文头只可能发往该供应商自己的端点——不存在 / 无该 runtime
-   * 返回 null(此时不合并密文头)。安全边界在 main:renderer 传的 baseUrl/modelsUrl 不可信。
-   */
   readSavedProviderRoute(
     providerId: string,
     agent: AgentKind,
   ): { baseUrl: string; modelsUrl: string | null; catalogPresetId?: string } | null;
-  /**
-   * 本机 agent CLI 安装 / 登录态扫描(生产 = scanLocalCliAuth(createLocalCliScanDeps());
-   * 单测注入 stub 不碰真实 home)。只 stat 不读内容(规则 23)。
-   */
   scanLocalCli(): Promise<LocalCliDetection[]>;
-  /**
-   * 「模型 / 供应商停用」override 写入(生产 = model-disable-store 的 setModelsDisabled /
-   * setProviderDisabled)。写成功后由 handler 统一广播 PROVIDER_CHANGED。
-   */
   setModelsDisabled(providerId: string, modelIds: readonly string[], disabled: boolean): void;
   setProviderDisabled(providerId: string, disabled: boolean): void;
   getDisabledProviders?(): Record<string, boolean>;
-  /** 供应商级「在模型选择器中隐藏」(生产 = model-disable-store 的 setProviderHidden)。 */
   setProviderHidden?(providerId: string, hidden: boolean): void;
   getHiddenProviders?(): Record<string, boolean>;
   listRemoteProviders?(deviceId: string): Promise<ProviderView[]>;
   listRemotePluginEngines?(deviceId: string): Promise<readonly { providerId: string }[]>;
-  /** Per-provider opt-in for remote Agent use; absent means disabled. */
   getRemoteProviderInvocationEnabled?(providerId: string): boolean;
   setRemoteProviderInvocationEnabled?(providerId: string, enabled: boolean): void | Promise<void>;
-  /** 供应商「运行于」：用户改选过的电脑(deviceId 或 'local')。 */
   getProviderRunLocation?(providerId: string): string | undefined;
   setProviderRunLocation?(providerId: string, location: string | null): void;
-  /**
-   * 「恢复默认」= 删除该供应商的整组停用 override(供应商级 + 全部逐模型条目,含
-   * 指向已下架模型的陈旧条目)。语义遵循 docs/dev-rules/configuration-and-overrides.md
-   * §4:删 override 跟随默认,不写静态快照。生产 = clearProviderDisableOverrides。
-   */
   clearProviderDisableOverrides?(providerId: string): void;
-  /** Active account ledger currency; used to reject unsupported reverse-FX overrides. */
   getLedgerCurrency(): MoneyCurrency;
   readModelPriceOverride(target: ModelPriceOverrideTarget): ModelPriceOverrideView;
   writeModelPriceOverride(
@@ -403,12 +268,6 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
     desired: ModelPriceOverrideDesiredQuote,
   ): void;
   clearModelPriceOverride(target: ModelPriceOverrideTarget): void;
-  /**
-   * 单模型上下文上限 override。与价格 override 共用 target 形状 (providerId, agent, modelId)。
-   * read 返回 `{ limit, isCustomized }`:limit=null 表示跟随路由窗口;isCustomized 让 UI
-   * 能区分「跟随默认」与「设了一个刚好等于默认的值」。write 传 null = 恢复默认(删 override)。
-   * 可选 —— 未注入(单测最小桩)时对应 handler 报 INTERNAL 而不是静默成功。
-   */
   readCodexContextWindowInfo?(target: ModelPriceOverrideTarget, sessionId?: string): Promise<CodexContextWindowInfo | null>;
   readModelContextLimits?(): Record<string, number>;
   readModelContextLimit?(target: ModelPriceOverrideTarget): ModelContextLimitView;
@@ -420,7 +279,6 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   writeModelCompaction?(targets: readonly ModelPriceOverrideTarget[], pct: number | null): Promise<void>;
 }
 
-/** 上下文上限的读回视图(与写入返回同形，UI 一次拿齐当前值与是否自定义)。 */
 export interface ModelContextLimitView {
   compaction?: import('../../shared/modelContextLimit').ModelContextLimitView['compaction'];
   mixed?: boolean;
@@ -428,7 +286,6 @@ export interface ModelContextLimitView {
   isCustomized: boolean;
 }
 
-/** 校验 PROVIDER_ACCOUNT_USAGE 入参形状（确定性代码校验，非法直接 INVALID_PARAMS）。 */
 function parseAccountUsageInput(input: unknown): ProviderAccountUsageRequest | null {
   if (!input || typeof input !== 'object') return null;
   const i = input as Record<string, unknown>;
@@ -447,7 +304,6 @@ function parseAccountUsageInput(input: unknown): ProviderAccountUsageRequest | n
   };
 }
 
-/** 校验 PROVIDER_TEST_CONNECTION 入参形状（确定性代码校验，非法直接 INVALID_PARAMS）。 */
 function parseTestInput(input: unknown): ProviderTestInput | null {
   if (!input || typeof input !== 'object') return null;
   const i = input as Record<string, unknown>;
@@ -516,7 +372,6 @@ function parseTestInput(input: unknown): ProviderTestInput | null {
   return null;
 }
 
-/** 校验 PROVIDER_MODELS_FETCH 入参形状（确定性代码校验，非法直接 INVALID_PARAMS）。 */
 function parseModelsFetchInput(input: unknown): ProviderModelsFetchSpec | null {
   if (!input || typeof input !== 'object') return null;
   const spec = input as Record<string, unknown>;
@@ -582,17 +437,11 @@ function parseModelsFetchInput(input: unknown): ProviderModelsFetchSpec | null {
   };
 }
 
-/** Marks a create that Main itself started; never reachable from an IPC event. */
 const MAIN_PROCESS_SENDER = Symbol('main-process-provider-mutation');
 let mainProcessProviderCreate:
   | ((input: unknown, keys: unknown) => Promise<CustomProviderUpdateResult>)
   | null = null;
 
-/**
- * New-computer setup (docs/product-rules/new-device-setup-migration.md) creates a connection
- * together with the keys copied from the other computer. Same validation, owner checks, locks
- * and key/header storage as the settings page; the keys never pass through a renderer.
- */
 export function createCustomProviderFromMain(
   input: unknown,
   keys: Record<string, string>,
@@ -605,11 +454,7 @@ export function registerProviderHandlers(
   registry: IpcHandlerRegistry,
   deps: ProviderHandlerDeps,
 ) {
-  // Queue, credential staging, owner checks and the create/update/delete/disconnect
-  // transactions live in the shared core; this module parses IPC input and checks the sender.
   const providerMutations = createProviderMutationCore(deps, {
-    // Ports call the imported functions at call time (as the inline code did), so a
-    // module-level replacement made after registration is still honoured.
     store: {
       customProviderExists: (...args) => customProviderExists(...args),
       createCustomProvider: (...args) => createCustomProvider(...args),
@@ -622,7 +467,6 @@ export function registerProviderHandlers(
     splitCustomProviderHeaders: (...args) => splitCustomProviderHeaders(...args),
     buildModelsFetchRequest: (...args) => buildModelsFetchRequest(...args),
     withAvailabilityPolicyMutation: (providerId, work) => withAvailabilityPolicyMutation(providerId, work),
-    // Defined with the model-disable handlers below; only called once a deletion runs.
     enqueueDisableWrite: run => enqueueDisableWrite(run),
     bindGeminiImageConnection: (...args) => bindGeminiImageConnection(...args),
     geminiImageConnectionId: () => geminiImageConnectionId(),
@@ -760,7 +604,6 @@ export function registerProviderHandlers(
     assertRequestedProviderOwner(scope.dataOwnerId as string | null, scope.ownerGeneration as number);
   };
 
-  // 只读聚合：远端还需等待当前账号的模型开关就绪；失败不可伪装为全部关闭。
   const modelSettingsList = async (trusted: boolean = false): Promise<{
       dataOwnerId: string | null;
       ownerGeneration: number;
@@ -771,8 +614,6 @@ export function registerProviderHandlers(
       hiddenProviders?: Record<string, boolean>;
       deferredProviderIds?: string[];
     }> => {
-      // 只有本机主页面能顺带触发绑定自愈与清单拉取:这条通道也服务 device-link(合成
-      // event)和可能不受信的渲染上下文,它们只该拿到只读快照(PR #548 review)。
       const ownerAtIngress = captureProviderOwnerSession();
       const dataOwnerId = ownerAtIngress?.dataOwnerId ?? null;
       const invokeContext = getDeviceLinkInvokeContext();
@@ -806,10 +647,6 @@ export function registerProviderHandlers(
       const remoteAccess = deps.getRemoteProviderInvocationEnabled
         ? (providerId: string) => deps.getRemoteProviderInvocationEnabled!(providerId)
         : null;
-      // 运行期鉴权请求头(Authorization / x-api-key 等)一律不经 provider:list 下发任何
-      // Renderer——即使本机主页面 trusted:任何 Renderer 注入(XSS)都能读走这些长期凭证
-      // (codex review)。头凭证是 main-only 密文,renderer 从不回读:编辑时未显式改动
-      // 请求头,update 由 main 侧保留旧值(planProviderHeaderMutations 'update' 分支)。
       return {
         dataOwnerId,
         ownerGeneration: ownerAtIngress?.generation ?? 0,
@@ -887,8 +724,6 @@ export function registerProviderHandlers(
   const providerImportScope = (): { dataOwnerId: string | null; generation: number } =>
     captureProviderOwnerSession() ?? { dataOwnerId: null, generation: 0 };
 
-  // Different new IDs can describe the same connection. Only local-import final
-  // comparisons/confirmation share this queue; scans and ordinary CRUD do not.
   let localImportTail: Promise<unknown> = Promise.resolve();
   let destinationConfirmPending = false;
   let retryDestinationAfter = 0;
@@ -901,15 +736,12 @@ export function registerProviderHandlers(
     const draft = localProviderImportDraft(id, providerImportScope());
     for (const stored of await listCustomProviders()) {
       if (stored.auth?.method === 'oauth') continue;
-      // Avoid decrypting unrelated connections while scanning a large saved catalog.
       if (draft.kind !== 'custom' || Object.keys(draft.config.runtimes).sort().join() !== Object.keys(stored.runtimes).sort().join()
         || CUSTOM_PROVIDER_RUNTIME_AGENTS.some(agent => {
           const a = draft.config.runtimes[agent], b = stored.runtimes[agent];
           return a && b && (a.baseUrl !== b.baseUrl || a.wireProtocol !== b.wireProtocol
             || a.requestPath !== b.requestPath || a.modelsUrl !== b.modelsUrl);
         })) continue;
-      // A concurrent settings mutation may have staged keys beside an old config.
-      // Do not classify that transient combination as an existing connection.
       if (providerConfigMutationCounts.has(stored.id)) continue;
       const keys: Partial<Record<AgentKind, string>> = {};
       const config = { ...stored, runtimes: { ...stored.runtimes } };
@@ -947,7 +779,6 @@ export function registerProviderHandlers(
         const added: LocalProviderImportItem[] = [];
         try {
           for (const entry of result.entries) {
-            // Capture the stable reference only, never the whole credential-bearing result.
             const ref = entry.ref;
             const item = createLocalProviderImport(source, entry, owner, async () => {
               const fresh = await readLocalProviderSource(source, snapshot);
@@ -1004,7 +835,6 @@ export function registerProviderHandlers(
       const ids = createProviderImportDraftsFromFile(bytes, owner);
       return ids.length === 1 ? ids[0] : ids;
     } catch {
-      // JSON/schema errors may quote arbitrary secret-bearing input, including field names.
       throwIpcError('PROVIDER_IMPORT_FILE_INVALID', 'invalid provider import configuration');
     }
   });
@@ -1104,7 +934,6 @@ export function registerProviderHandlers(
           if (!deps.builtinApiKeyDeps)
             throwIpcError('INTERNAL', 'built-in API-key bridge unavailable');
           builtinApiKeyStore(deps.builtinApiKeyDeps, draft.provider, draft.apiKey);
-          // Credential commit is final even if display refresh fails or the user cancels.
           finishProviderImportConfirm(importId as string, true);
           const visibleProviderId = builtinApiKeyPresentationId(draft.provider);
           await retainProviderPresentationAfterAuthChange(visibleProviderId);
@@ -1128,7 +957,6 @@ export function registerProviderHandlers(
           const current = await getCustomProvider(id);
           assertProviderMutationOwner(ownerAtIngress);
           if (!current) throwIpcError('NOT_FOUND', 'selected provider no longer exists');
-          // The resolver is Main-only and runs again inside the shared mutation queue.
           const keepLatestConfig = (latest: CustomProviderConfig): CustomProviderConfig => {
             assertProviderMutationOwner(ownerAtIngress);
             importKeysForCurrentConfig(draft, latest);
@@ -1150,8 +978,6 @@ export function registerProviderHandlers(
           };
           const validation = validateCustomProviderConfig(config);
           if (!validation.ok) throwIpcError(validation.code, validation.message);
-          // Discovery is optional enrichment after consent. Failure must not discard the key:
-          // persist a configured connection and let the existing settings page retry discovery.
           for (const agent of VALID_AGENTS as readonly AgentKind[]) {
             const runtime = config.runtimes[agent];
             if (authMethod === 'oauth' || !runtime || runtime.models.length) continue;
@@ -1202,7 +1028,6 @@ export function registerProviderHandlers(
     assertTrustedProviderMutationSender(event);
     if (destinationConfirmPending || performance.now() < retryDestinationAfter)
       throwIpcError('MUTATION_CANCELLED', 'Saved credential confirmation is busy');
-    // Reserve before enqueueing to prevent a burst from replaying after dismissal.
     destinationConfirmPending = true;
     try {
       return await serializeLocalImport(() => confirmProviderImport(event, id, target, interrupt, true));
@@ -1219,8 +1044,6 @@ export function registerProviderHandlers(
     deps.assertTrustedSender(event);
   }
 
-  // 供应商显示顺序是 owner-scoped 设置。Renderer 只提交当前左栏可见项；store 会
-  // 保留曾出现但当前隐藏的项，并把第一次出现的项追加到末尾。
   const modelSettingsPresentation = async (input: unknown) => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throwIpcError('INVALID_PARAMS', 'Invalid presentation');
     const value = input as Record<string, unknown>;
@@ -1323,7 +1146,6 @@ export function registerProviderHandlers(
     ) {
       throwIpcError('INVALID_PARAMS', 'providerIds must be a bounded unique non-empty string[]');
     }
-    // Validate against the refreshed catalog if a deletion is already in progress.
     return enqueueDisableWrite(() => {
       assertRequestedProviderOwner(requestedDataOwnerId as string | null, requestedOwnerGeneration);
       const catalogIds = new Set(deps.listProviderIds());
@@ -1348,25 +1170,9 @@ export function registerProviderHandlers(
     return modelSettingsOrder(input);
   });
 
-  // 「模型 / 供应商停用」override 写入。设置类写操作:仅本机主页面可调(device-link
-  // 合成 event 与不受信 frame 一律拒绝 —— 远程改被控端全局设置越权);守卫缺席按拒绝
-  // 处理(assertTrustedProviderMutationSender)。写的是 main 侧持久化 override,目录
-  // 本身没变,**不**走 refreshCatalog,只广播 PROVIDER_CHANGED 让各端重拉视图。
-  // 入参尺寸上限:本通道会把内容同步序列化落盘(model-disable-prefs.json),sender 守卫
-  // 挡不住 Cindy 自身主页面被 XSS 的情形 —— 超长 id / 超大数组必须在边界拒绝,防止
-  // 拖死 main 或往磁盘灌垃圾、预埋不存在的目录 id(PR #744 review)。上限取目录现实
-  // 规模的宽裕倍数:单 id ≤256 字符(目录 id 实际 <64),一次 ≤512 个模型 id。
   const MAX_DISABLE_ID_LENGTH = 256;
   const MAX_DISABLE_MODEL_IDS = 512;
-  // 写入全局串行队列:成员校验里的 listProviders() 是异步的,并发放行时先到的「停用」
-  // 可能在校验等待期间被后到的「启用」(恢复 = 删条目,无目录校验、不等待)超车,
-  // 落盘顺序反转 = 用户最后一次操作被更早的请求覆盖(PR #744 review 第五轮)。
-  // 同步形状校验留在队列外(到达序执行,非法入参不占队列);写操作稀疏且轻,全局
-  // 单队列足够,不需要 per-provider 粒度。
   let modelDisableMutationTail: Promise<unknown> = Promise.resolve();
-  // 所有 override 写入(停用/启用/删除清理/失败恢复)共用同一串行队列:删除事务的
-  // 清理若绕开队列,在途的停用写(等 listProviders 校验)可能在清理之后落盘,同 id
-  // 重建照旧复活旧停用状态(PR #744 review 第二十一轮)。
   const enqueueDisableWrite = <T>(run: () => T | Promise<T>): Promise<T> => {
     const previous = modelDisableMutationTail;
     const result = previous.catch(() => undefined).then(run);
@@ -1399,7 +1205,6 @@ export function registerProviderHandlers(
     const disableKey = typeof i.remoteDeviceId === 'string'
       ? remoteProviderDisableKey(i.remoteDeviceId, i.providerId as string)
       : i.providerId as string;
-    // reset = 删除整组 override(恢复默认),无 disabled 语义;其余必须显式带方向。
     if (i.kind === 'provider-hidden') {
       if (typeof i.hidden !== 'boolean') throwIpcError('INVALID_PARAMS', 'hidden required');
     } else if (i.kind !== 'reset' && typeof i.disabled !== 'boolean') {
@@ -1416,10 +1221,6 @@ export function registerProviderHandlers(
     ) {
       throwIpcError('INVALID_PARAMS', 'modelIds must be a bounded non-empty string[]');
     }
-    // 目录成员校验(仅 disabled=true 的写入):落盘的是无界 key-value 文件,尺寸校验挡
-    // 不住「合法长度但不存在的 id」被批量预埋。停用必须指向当前目录里真实存在的
-    // provider / model(chat 各 agent 清单 ∪ imageModels ∪ videoModels);恢复启用是
-    // 删条目,故意不校验 —— 目录漂移后用户仍能清掉指向已下架 id 的陈旧 override。
     const requireCatalogProvider = async (providerId: string): Promise<ProviderView> => {
       const catalog = typeof i.remoteDeviceId === 'string'
         ? await deps.listRemoteProviders?.(i.remoteDeviceId) ?? []
@@ -1438,8 +1239,6 @@ export function registerProviderHandlers(
       }
       await requireCatalogProvider(providerId);
     };
-    // 落盘异常统一转结构化 INTERNAL:userData 只读 / 磁盘满等原始 fs 错误可能带内部
-    // 绝对路径,不过 IPC 边界;原文只进 main 日志(PR #744 review 第五轮)。
     const persist = (write: () => void): void => {
       try {
         write();
@@ -1452,9 +1251,6 @@ export function registerProviderHandlers(
         throwIpcError('INTERNAL', 'failed to persist model disable override');
       }
     };
-    // 归属捕获:store 路径按账号分目录且在 run() 执行时才解析,队列排队 + 目录校验
-    // 的 await 窗口内切账号会把 A 的点击写进 B 的偏好 —— 持久化前复核,变了就拒
-    // (PR #744 review 第七轮)。
     const ownerAtIngress = captureProviderOwnerSession();
     const assertSameOwner = (): void => {
       assertProviderMutationOwner(
@@ -1464,9 +1260,6 @@ export function registerProviderHandlers(
     };
     const run = async () => {
       if (i.kind === 'reset') {
-        // 恢复默认 = 删除该供应商整组 override(含指向已下架模型的陈旧条目)。删除
-        // 与「恢复启用」同语义,故意不做目录成员校验 —— 目录漂移后也要能清干净
-        // (configuration-and-overrides.md §4;PR #744 review 第二十四轮)。
         if (!deps.clearProviderDisableOverrides) {
           throwIpcError('INTERNAL', 'disable override reset is not wired');
         }
@@ -1476,8 +1269,6 @@ export function registerProviderHandlers(
         return { ok: true };
       }
       if (i.kind === 'provider-hidden') {
-        // 隐藏只改陈列:与停用同一串行队列、同样的目录成员校验(只在写入方向),
-        // 取消隐藏是删条目,目录漂移后也要能清掉。
         if (!deps.setProviderHidden) throwIpcError('INTERNAL', 'provider visibility is not wired');
         if (i.hidden) await requireCatalogProviderOrRemotePlugin(i.providerId as string);
         assertSameOwner();
@@ -1518,9 +1309,6 @@ export function registerProviderHandlers(
       deps.broadcastChanged();
       return { ok: true };
     };
-    // 隐藏只改陈列,不收窄任何调用权限:不走「先撤销云端备用分享,再确认本机收窄」这一步。
-    // 否则一次纯显示操作会撤掉别人正在用的分享,服务器不可达时隐藏 / 取消隐藏还会直接失败。
-    // 账号复核与串行写入队列照常(都在 run / enqueueDisableWrite 里)。
     if (i.kind === 'provider-hidden') return enqueueDisableWrite(run);
     return withAvailabilityPolicyMutation(disableKey, () => enqueueDisableWrite(run));
   };
@@ -1547,7 +1335,6 @@ export function registerProviderHandlers(
     assertProviderMutationOwner(ownerAtIngress);
     const provider = providers.find((item) => item.id === value.providerId);
     if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${value.providerId}"`);
-    // A connection merged into an account pool follows the pool's switch; a page opened before the merge must refresh.
     if (provider.subscriptionPoolAlias) throwIpcError('PRECONDITION_FAILED', 'provider is merged into an account pool');
     assertProviderMutationOwner(ownerAtIngress, 'active account changed before persisting remote provider access');
     try {
@@ -1739,9 +1526,6 @@ export function registerProviderHandlers(
     return modelSettingsResetPrice(input);
   });
 
-  // ── 单模型上下文上限 ────────────────────────────────────────────────────────
-  // 复用价格 override 的 target 解析与写入串行队列:两者都是 (provider, agent, model)
-  // 粒度的设置类写入,同一把队列避免两种 override 交错落盘。
   const parseContextTargets = (input: unknown): ModelPriceOverrideTarget[] => {
     const target = parsePriceTarget(input);
     const related = (input as { relatedTargets?: unknown }).relatedTargets;
@@ -1806,8 +1590,6 @@ export function registerProviderHandlers(
       throwIpcError('PERMISSION_DENIED', 'Model capabilities are managed by your organization');
     }
     const owner = captureProviderOwnerSession();
-    // Metadata does not mutate credentials or transport. Holding the provider
-    // route gate here would make Pi's refresh preview reject its own provider.
     return enqueuePriceMutation(async () => {
       if (value !== null) for (const target of targets) await requirePriceTargetModel(target);
       assertProviderMutationOwner(owner, 'active account changed before setting image input');
@@ -1825,7 +1607,6 @@ export function registerProviderHandlers(
   const modelSettingsGetContext = async (input: unknown) => {
     const owner = captureProviderOwnerSession();
     const targets = parseContextTargets(input);
-    // 读不做目录成员校验:目录漂移后 UI 仍要能显示并清掉指向已下架 id 的陈旧 override。
     const view = readContextTargets(targets);
     if (targets.length === 1 && targets[0]!.agent === 'codex') {
       const sessionId = (input as { sessionId?: unknown }).sessionId;
@@ -1879,8 +1660,6 @@ export function registerProviderHandlers(
       const targets = parseContextTargets(targetInput);
       const target = targets[0]!;
       const { write } = requireContextLimitDeps();
-      // null = 恢复默认(删 override)。数值只挡「不是可用 token 数」这一类形状错误;
-      // **不 clamp 到模型窗口** —— 路由把窗口配错时用户得能强行往上填(UI 侧给警示)。
       if (
         limitInput !== null &&
         (typeof limitInput !== 'number' || !Number.isSafeInteger(limitInput) || limitInput < 1_000 || limitInput > 100_000_000)
@@ -1891,8 +1670,6 @@ export function registerProviderHandlers(
       const ownerAtIngress = captureProviderOwnerSession();
       return withProviderConfigMutation(target.providerId, () =>
         enqueuePriceMutation(async () => {
-          // 写入才校验目标在目录里:挡「合法长度但不存在的 id」被批量预埋进这份
-          // 无界 key-value 文件(与停用轴同一条防线)。
           if (limit !== null) for (const t of targets) await requirePriceTargetModel(t);
           if (limit !== null) await deps.validateModelContextLimit?.(targets, limit);
           assertProviderMutationOwner(
@@ -1953,7 +1730,6 @@ export function registerProviderHandlers(
     return modelSettingsResetContext(input, ownerInput);
   });
 
-  // One mutation implementation for manual forms and confirmed secret-bearing imports.
   async function createProviderFromInput(
     event: unknown,
     input: unknown,
@@ -1991,7 +1767,6 @@ export function registerProviderHandlers(
     if (!options) throwIpcError('INVALID_PARAMS', 'invalid custom provider update options');
     return providerMutations.updateCustomProvider(input as CustomProviderConfig, keys, options, resolveLatest, assertActionCurrent);
   }
-  // Credential-only cloud edits retain the latest configuration inside the native queue.
   deps.registerCloudCredentialReplacement?.(async (event, providerId, keys) => {
     assertTrustedProviderMutationSender(event);
     const id = storedCustomProviderId(requireProviderId(providerId));
@@ -2020,7 +1795,6 @@ export function registerProviderHandlers(
   registry.handle(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, (event, providerId, ownerScope, options) =>
     deleteProviderFromInput(event, providerId, ownerScope, options));
 
-  // 只读：目录 presets 段（创建对话框「从模板创建」消费）。
   registry.handle(
     MAKER_INVOKE.PROVIDER_PRESETS_LIST,
     async () => ({ presets: deps.listPresets(), modelRegistry: deps.getModelCatalog().modelRegistry }),
@@ -2049,7 +1823,6 @@ export function registerProviderHandlers(
     return deps.qianfanQuotaConnection!(data.providerId, data.action);
   });
 
-  // 账户余额查询：查询型结构化返回（同 test-connection 例外条款）；仅网络/上游失败在结果 error 里，不抛。
   registry.handle(MAKER_INVOKE.PROVIDER_ACCOUNT_USAGE, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
     const parsed = parseAccountUsageInput(input);
@@ -2057,8 +1830,6 @@ export function registerProviderHandlers(
     return deps.accountUsage(parsed, deps.isTrustedSender?.(event) === true);
   });
 
-  // 测试连接：查询型结构化返回（规则 13 例外条款——renderer 需要 code 渲染分类文案）。
-  // 入参非法 / saved 解析失败（供应商不存在等）仍走 throwIpcError。
   const connectionTests = new Map<ProviderOAuthRendererSender, { id: string; controller: AbortController }>();
   registry.handle(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
@@ -2073,7 +1844,6 @@ export function registerProviderHandlers(
     const parsed = parseTestInput(input);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid test-connection input');
     if (parsed.kind === 'saved') assertProviderConfigStable(parsed.providerId);
-    // Old callers retain their single-test contract; new operations are owned by the sender.
     if (!parsed.requestId) {
       try { return await deps.testConnection(parsed); }
       catch { throwIpcError('INVALID_PARAMS', 'invalid saved provider connection'); }
@@ -2097,8 +1867,6 @@ export function registerProviderHandlers(
     }
   });
 
-  // 获取模型列表：查询型结构化返回（同上例外条款）；仅网络/上游失败在结果 code 里，不抛。
-  // Like provider creation, detection is local trusted settings only. Never expose keys via relay.
   const detections = new Map<ProviderOAuthRendererSender, { id: string; controller: AbortController }>();
   registry.handle(MAKER_INVOKE.PROVIDER_DETECT, async (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
@@ -2133,19 +1901,10 @@ export function registerProviderHandlers(
   });
 
   const fetchModelsFromInput = async (event: unknown, input: unknown): Promise<ProviderModelsFetchResult> => {
-    // 这条查询会把 renderer 提供的 API key / 自定义 headers 带到目标 endpoint；
-    // 与重新发现一样，必须先确认调用方是 Cindy 自有顶层页面，避免 WebView / 子 frame
-    // 把 Main 变成可向任意 http(s) 地址发凭证请求的代理。
     assertTrustedProviderMutationSender(event);
     const parsed = parseModelsFetchInput(input);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid models-fetch input');
     if (parsed.savedProviderId) assertProviderConfigStable(parsed.savedProviderId);
-    // 已保存供应商:main 侧按 (id, agent) 并入 main-only 鉴权请求头,无需 renderer 回读
-    // 明文头。安全边界在 main —— renderer 传的 baseUrl/modelsUrl **不可信**(被注入 / 误用
-    // 的顶层 Renderer 只要提交一个已知 savedProviderId + 攻击者控制的 baseUrl,就能把
-    // Authorization 等厂商私密头越过 main-only 边界发到任意地址)。因此先按 savedProviderId
-    // 读已存端点,把请求目标**钉回已存 baseUrl/modelsUrl**(完全从已存配置构造目标),
-    // 再合并密文头;已存路由不存在(供应商已删 / 无该 runtime)则不合并密文头,按无头降级。
     let allowGlmProbe = !parsed.savedProviderId && (!parsed.catalogPresetId || parsed.catalogPresetId === 'zhipu-glm-cn');
     if (parsed.savedProviderId) {
       let savedRoute: { baseUrl: string; modelsUrl: string | null; catalogPresetId?: string } | null = null;
@@ -2165,13 +1924,11 @@ export function registerProviderHandlers(
             parsed.savedProviderId,
             parsed.agent,
           );
-          // 解不开的旧密文头与读失败同样处理：不注入任何已存头。
           storedHeaders = typeof snapshot === 'symbol' ? null : snapshot;
         } catch {
           storedHeaders = null;
         }
         if (storedHeaders && Object.keys(storedHeaders).length > 0) {
-          // renderer 显式头(现状不传)优先于已存头;目标已钉回已存端点,密文头不会外泄。
           parsed.headers = { ...storedHeaders, ...parsed.headers };
         }
       }
@@ -2204,8 +1961,6 @@ export function registerProviderHandlers(
     }
     if (!current() || (id && providerConfigMutationCounts.has(id))) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
     if (id && !result.ok) {
-      // Deliberately omit connection IDs, URLs, headers and raw detail: upstream
-      // errors may echo credentials. The stable classification is enough to triage.
       log.warn('saved provider model refresh failed', {
         agent: parsed.agent,
         code: result.code ?? 'UNKNOWN',
@@ -2219,8 +1974,6 @@ export function registerProviderHandlers(
   };
   registry.handle(MAKER_INVOKE.PROVIDER_MODELS_FETCH, fetchModelsFromInput);
 
-  // 本机 CLI 扫描：查询型；任何失败降级空数组（检测建议是增强,不是功能依赖,
-  // renderer 空列表即不显示建议区,规则 13 例外条款）。
   registry.handle(MAKER_INVOKE.PROVIDER_LOCAL_CLI_SCAN, async () => {
     try {
       return { detections: await deps.scanLocalCli() };
@@ -2229,46 +1982,22 @@ export function registerProviderHandlers(
     }
   });
 
-  // 动态清单重新发现（用户在失败态下点「重试」）：查询型返回,把最新失败归因回给 renderer
-  // 渲染分类文案;成功则 failure 缺席。
-  //
-  // 意外异常转 INTERNAL(规则 13:IPC 错误必须是结构化 IpcErrorCode)。发现流程内部只记账
-  // 不抛穿,但那是多层实现细节共同保证的(缓存写入的 catch、广播收口的 catch);哪天有一层
-  // 变了,裸 Error 会以非结构化形态漏给 renderer —— 在边界上收口一次,代价可忽略。
-  //
-  // **不**在这里广播:发现流程自己已经收口了两条路径 —— 成功经 active-catalog 的
-  // markChanged、失败经 setAnthropicDiscoveryFailureListener,重复广播只会让 renderer 白
-  // refetch 一次。
   const modelSettingsRediscover = async (input: unknown) => {
-    // sender 归属校验:这条通道会用订阅凭证发起真实上游请求并重启退避,不该被子 frame /
-    // WebView 触发。经 deps 注入(生产 = assertTrustedAppRendererEvent),既保住本文件
-    // 「不依赖 Electron、可用内存 registry 直测」的设计,又不让新通道继承既有缺口。
-    //
-    // 守卫缺席按拒绝处理:可选依赖用 `?.()` 调用时,漏接线会静默退化成「无守卫」,而这种
-    // 退化没有任何编译期或运行期信号。宁可在接线回归时把功能打死,也不要让它悄悄敞开
-    // (PR #548 review)。
     const providerId = requireProviderId(input);
     let failure: ProviderModelDiscoveryFailure | null;
     try {
-      // Settings and helper rediscovery must use the same live source. The legacy
-      // discovery hook may be a no-op for SDK-backed subscription providers.
       if (isBuiltinRefreshableProviderId(providerId)) {
         await deps.refreshBuiltinModels(providerId);
         return { ok: true };
       }
       failure = await deps.rediscoverModels(providerId);
     } catch (err) {
-      // 原文只进 Main 日志:凭证读取 / token 刷新等依赖抛出的消息可能含内部路径或上游
-      // 敏感文本,throwIpcError 只加结构化 code、不做脱敏,原样回传等于把它送给 renderer
-      // (以及 device-link 对端)。renderer 只需要知道「失败了」——分类文案走 failure.kind。
       log.warn('rediscover models failed', {
         providerId,
         error: err instanceof Error ? err.message : String(err),
       });
       throwIpcError('INTERNAL', 'rediscover models failed');
     }
-    // 与 buildRegistry 的投影同口径:detail 可能是上游原始响应体,不能过 IPC 边界。
-    // 这是独立于 provider 列表的第二条返回路径,必须各自剥离(PR #548 review)。
     if (!failure) return { ok: true };
     const failureView = { ...failure };
     delete failureView.detail;
@@ -2279,8 +2008,6 @@ export function registerProviderHandlers(
     return modelSettingsRediscover(input);
   });
 
-  // 通用 OAuth 登录 / 登出 / 取消。login 是查询型返回（{ok, reason}——取消/超时是正常流程
-  // 分支不是异常）；描述符缺失等配置错误由生产 deps 抛错 → INVALID_PARAMS。
   function requireProviderId(input: unknown): string {
     if (typeof input !== 'string' || input.length === 0) {
       throwIpcError('INVALID_PARAMS', 'providerId required');
@@ -2297,7 +2024,6 @@ export function registerProviderHandlers(
       }
       const { ownerId, method } = requireProviderOAuthLoginOptions(rawOptions);
       const sender = providerOAuthRendererSender(event);
-      // A cloud settings page shows the device code on the controlling computer instead.
       const management = cloudManagementExecution();
       if (method === 'device' && !ownerId && !management)
         throwIpcError('INVALID_PARAMS', 'device login requires an initiating window');
@@ -2307,8 +2033,6 @@ export function registerProviderHandlers(
       if (ownerId && providerOAuthOwners.has(ownerId)) {
         throwIpcError('INVALID_PARAMS', 'ownerId is already bound to another OAuth operation');
       }
-      // 更新事务从旧配置读取、写库到 refresh 完成前是一个整体。期间拒绝新登录，避免 runner
-      // 读取旧描述符后在新配置生效时写回旧 client / endpoint 签发的 token。
       if (providerConfigMutationCounts.has(id)) {
         return { ok: false, reason: 'provider_update_in_progress' };
       }
@@ -2329,13 +2053,12 @@ export function registerProviderHandlers(
         );
         codexHostPrepared = preparation.prepared;
         const result = await deps.oauthLogin(id, isCurrent, (url) => {
-          // Only the initiating local renderer gets this ephemeral authorization URL.
           if (!ownerId || !sender || !isCurrent()) return;
           try {
             sender.send?.(MAKER_PUSH.PROVIDER_OAUTH_PROGRESS, {
               providerId: id, ownerId, phase: 'browser-url', url,
             });
-          } catch { /* A closed renderer must not interrupt credential cleanup. */ }
+          } catch { }
         }, method, (code) => {
           if (management && isCurrent()) presentManagementDeviceCode(code);
           if (!ownerId || !sender || !isCurrent()) return;
@@ -2343,16 +2066,14 @@ export function registerProviderHandlers(
             sender.send?.(MAKER_PUSH.PROVIDER_OAUTH_PROGRESS, {
               providerId: id, phase: 'device-code', ...code,
             });
-          } catch { /* The login still runs if its initiating window closes. */ }
+          } catch { }
         });
         if (isCurrent()) {
           if (result.ok) {
             if (result.commitAccountCapabilities) {
-              // Credentials are installed: close cancellation before committing their
-              // capabilities so cancellation cannot split the accepted account state.
               acceptingOAuthGenerations.add(generation);
               let committed = false;
-              try { committed = await result.commitAccountCapabilities(); } catch { /* Roll back below. */ }
+              try { committed = await result.commitAccountCapabilities(); } catch { }
               if (!committed) {
                 if (!result.rollbackCredentials?.()) {
                   finishRouteMutation.commit?.();
@@ -2425,14 +2146,10 @@ export function registerProviderHandlers(
           if (preparation.confirmation) return preparation.confirmation;
           generation = beginOAuthMutation(id);
           codexHostPrepared = preparation.prepared;
-          // Do not alter OAuth flow or credential state until the local Codex Host has crossed the
-          // hard-stop boundary. Failed Host retirement must leave the old generation usable.
           deps.oauthCancel(id);
           try {
             await deps.oauthLogout(id);
           } catch (err) {
-            // oauthLogout may have removed the credential before reporting failure. Publish the
-            // uncertain generation and release the stopped Host guard so no old decision can resume.
             commitRouteMutation();
             if (codexHostPrepared) {
               if (!deps.finalizeCodexCustomProviderHostChange) {
@@ -2483,7 +2200,6 @@ export function registerProviderHandlers(
         deps.oauthCancel(id);
         return { ok: true };
       } finally {
-        // Cancel is synchronous; retaining arbitrary renderer-supplied ids here would grow the map forever.
         finishOAuthMutation(id, generation);
       }
     },
@@ -2494,7 +2210,6 @@ export function registerProviderHandlers(
     connections: {
       presets: () => deps.listPresets(),
       get: (id: string) => getCustomProvider(storedCustomProviderId(id)),
-      // Check before asking for a secret; the transaction rechecks after queueing.
       checkHostChange: (next: CustomProviderConfig | null, previous: CustomProviderConfig | null, keysChanged = false) => {
         const before = previous ? deps.codexCustomProviderConfigSignature?.(previous) ?? '' : '';
         const after = next ? deps.codexCustomProviderConfigSignature?.(next) ?? '' : '';
@@ -2512,8 +2227,6 @@ export function registerProviderHandlers(
         deleteProviderFromInput(MAIN_PROCESS_SENDER, config.id, undefined,
           { source: 'manual-settings', ...(interrupt ? { codexImageGenerationRestartPolicy: 'interrupt' } : {}) }, guard, config),
       async fetch(config: CustomProviderConfig, agent: AgentKind) {
-        // No await between this fence, credential reads and dispatch: staged keys must never
-        // be combined with the old active-catalog route during a Settings transaction.
         assertProviderConfigStable(config.id);
         const runtime = config.runtimes[agent];
         if (!runtime) throwIpcError('INVALID_PARAMS', 'runtime unavailable');

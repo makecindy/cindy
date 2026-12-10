@@ -1,16 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useRemoteDeviceUsage / remoteDeviceUsageMirror / useRemoteClaudeSessionRoute 单测。
- *
- * 镜像工厂与 useRemoteClaudeSubscriptionUsage 同语义(owner 栅栏 / CHANNEL_NOT_ALLOWED
- * TTL 已在该 hook 的测试覆盖同款路径),这里覆盖:
- *   - 工厂 push 整帧替换 / null 清空 / invokeArgs 透传 / push-only 镜像不发 invoke;
- *   - selectRemoteCodexAccountUsage 的选槽 / 选桶口径(与本机 useAccountUsage 一致:
- *     bridge → web 槽;app-server 按模型匹配桶,匹配不到不显示;空桶表回退顶层);
- *   - 路由镜像的观察值应用与 push 更新(按 deviceId+sessionId 过滤)。
- */
-
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -108,10 +97,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// PR #11105 r4609961173, unit: a mounted task must not repeatedly invoke the
-// write-through native quota RPC. Existing polling tests cover Settings only.
-// Advance three minutes with a passive task, then attach/remove Settings and
-// explicitly refresh: shared values must update without a task-owned timer.
 it('shares native quota without polling from passive task consumers', async () => {
   const response = (usedPercent: number) => ({ providerId: 'openai', account: { planType: 'pro' },
     rateLimits: { secondary: { usedPercent, windowMinutes: 10080 } } });
@@ -143,9 +128,6 @@ it('shares native quota without polling from passive task consumers', async () =
   expect(task.result.current?.secondary?.usedPercent).toBe(42);
 });
 
-// Issue #11093, unit: real shared reader, with two visible consumers and an old
-// fallback. Existing mirror tests did not cover opening a mounted native reader,
-// its failure indicator, or value/time consistency after recovery.
 it('calibrates shared remote quota on opening and keeps retained observation times honest', async () => {
   const oldTime = Date.now() - 86_400_000;
   const old = { secondary: { usedPercent: 4, windowMinutes: 10080 }, updatedAt: oldTime };
@@ -159,7 +141,7 @@ it('calibrates shared remote quota on opening and keeps retained observation tim
   }));
   const second = renderHook(() => useRemoteCodexAccountUsage('mini', 'openai', { live: true }));
   await flushMicrotasks();
-  expect(mocks.invoke).toHaveBeenCalledTimes(2); // one native read + one fallback, shared
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
   expect(first.result.current.quota?.updatedAt).toBe(oldTime);
   expect(first.result.current.state.failed).toBe(true);
   expect(second.result.current).toBe(first.result.current.quota);
@@ -183,7 +165,7 @@ it('backs off failed remote quota reads and recovers only the visible target', a
   await flushMicrotasks();
   expect(first.result.current.state.failed).toBe(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
-  expect(mocks.invoke).toHaveBeenCalledTimes(4); // next attempt at 60s; then a 120s backoff
+  expect(mocks.invoke).toHaveBeenCalledTimes(4);
   act(() => mocks.reopenedListeners.forEach(cb => cb({ deviceId: 'other' })));
   expect(mocks.invoke).toHaveBeenCalledTimes(4);
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
@@ -198,9 +180,6 @@ it('backs off failed remote quota reads and recovers only the visible target', a
   expect(first.result.current).toEqual({ quota: null, state: { failed: false, refreshing: false } });
 });
 
-// PR #11105 r4599742041, unit: the existing hidden-reconnect case did not cover
-// hiding AFTER recovery queued behind a slow native read. No hidden RPC should
-// start; restoring visibility consumes the queued recovery and updates the quota.
 it.each([true, false])('defers queued quota recovery until visible with polling=%s', async poll => {
   let finish!: (value: unknown) => void;
   mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -223,9 +202,6 @@ it.each([true, false])('defers queued quota recovery until visible with polling=
   expect(view.result.current?.secondary?.usedPercent).toBe(22);
 });
 
-// Unit r4389934308: a live card's owned recovery queue must be discarded by
-// identity clear or owner change even while another ordinary subscriber remains.
-// Previous owner/push tests did not contain a queued live observation-gap read.
 it.each(['clear', 'owner'] as const)('invalidates a queued live mirror reread after %s', async stop => {
   const mirror = createRemoteDeviceUsageMirror<{ remaining: number }>({ invokeChannel: 'usage:test', pushChannel: 'usage:test-changed' });
   let resolve!: (value: { remaining: number }) => void;
@@ -257,7 +233,6 @@ describe('createRemoteDeviceUsageMirror', () => {
     expect(result.current).toEqual({ v: 1 });
     act(() => emitPush({ deviceId: 'device-1', channel: 'test:push-only-changed', payload: null }));
     expect(result.current).toBeNull();
-    // 异常形状保留现值。
     act(() => emitPush({ deviceId: 'device-1', channel: 'test:push-only-changed', payload: { v: 2 } }));
     act(() => emitPush({ deviceId: 'device-1', channel: 'test:push-only-changed', payload: 'junk' }));
     expect(result.current).toEqual({ v: 2 });
@@ -279,7 +254,6 @@ describe('createRemoteDeviceUsageMirror', () => {
     }));
     const chip = renderHook(() => useRemoteCodexAccountUsage('device-1', 'account-2'));
     await flushMicrotasks();
-    // A second consumer (model picker) mounting beside a live consumer reuses its fresh snapshot.
     vi.advanceTimersByTime(59_000);
     const picker = renderHook(() => useRemoteCodexAccountUsage('device-1', 'account-2'));
     await flushMicrotasks();
@@ -295,14 +269,12 @@ describe('createRemoteDeviceUsageMirror', () => {
     );
     expect(chip.result.current).toMatchObject({ primary: { usedPercent: 7 } });
     expect(picker.result.current).toMatchObject({ primary: { usedPercent: 7 } });
-    // Other accounts on the same device keep their own entry and read.
     renderHook(() => useRemoteCodexAccountUsage('device-1', 'account-3'));
     await flushMicrotasks();
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
   });
 
   it('re-reads beside a live consumer once its snapshot is older than the reuse window', async () => {
-    // Pushes are lost while the link is down; a long-lived chip must not pin a stale snapshot.
     mocks.invoke.mockResolvedValue({ primary: { usedPercent: 3 } });
     renderHook(() => useRemoteCodexAccountUsage('device-1'));
     await flushMicrotasks();
@@ -315,7 +287,6 @@ describe('createRemoteDeviceUsageMirror', () => {
   });
 
   it('always re-reads on mount when no consumer was listening for pushes', async () => {
-    // A logout/account-switch clear pushed while nobody listened must not leave the old quota.
     mocks.invoke.mockResolvedValue({ primary: { usedPercent: 3 } });
     renderHook(() => useRemoteCodexAccountUsage('device-1')).unmount();
     await flushMicrotasks();
@@ -339,14 +310,7 @@ describe('createRemoteDeviceUsageMirror', () => {
   });
 });
 
-// Unit regression (provider-groups.md §10): native quota has a richer RPC result
-// than the account push. Existing mirror tests do not cover those different shapes.
-// Minimal inputs: two cards share one pending native read; a clear arrives before it settles.
-// Single-file command wall time: 2.54s (2026-10-22).
 describe('remote native Codex quota', () => {
-  // Unit, #11329: the two production quota views previously shared only within
-  // their own mirrors. A slow group card and a live task for the same account
-  // must share the actual native RPC, while another peer remains independent.
   it('shares a pending native RPC across group cards and live task quota views', async () => {
     let finish!: (value: unknown) => void;
     mocks.invoke.mockImplementation((device) => device === 'slow'
@@ -366,8 +330,6 @@ describe('remote native Codex quota', () => {
     expect(task.result.current?.primary?.usedPercent).toBe(34);
   });
 
-  // Unit, #11329: cross-view sharing must not lend a pre-clear/pre-owner RPC
-  // to a new observation. Existing clear tests exercise only one mirror.
   it.each([
     { boundary: 'clear', providerId: 'openai' },
     { boundary: 'clear', providerId: 'openai-extra' },
@@ -387,15 +349,12 @@ describe('remote native Codex quota', () => {
     await act(async () => finishes[0](response(90)));
     expect(old.result.current).toBeNull();
     expect(current.result.current).toBeNull();
-    // Finishing the retired read cannot evict the newer in-flight request.
     act(() => requestRemoteCodexLiveRefresh('mini', providerId));
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
     await act(async () => finishes[1](response(15)));
     expect(current.result.current?.primary?.usedPercent).toBe(15);
   });
 
-  // Unit, #11329: an unsupported shared native RPC still permits the existing
-  // task-only legacy fallback; sharing its failure must not create extra retries.
   it('settles a shared native failure and preserves the legacy snapshot fallback', async () => {
     let fail!: (error: unknown) => void;
     const old = { primary: { usedPercent: 7 }, updatedAt: Date.now() - 60_000 };
@@ -436,8 +395,6 @@ describe('remote native Codex quota', () => {
   });
 
   it('invalidates cached native quota when a reread cannot establish the named account', async () => {
-    // PR #6752 r4344811616: a rejected/malformed/cleared native reread must not
-    // leave an earlier account cached. Existing coverage started from null.
     const native = { providerId: 'openai-extra', account: { planType: 'plus' }, rateLimits: { primary: { usedPercent: 73 } } };
     mocks.invoke.mockResolvedValue(native);
     const hook = renderHook(() => useRemoteCodexRateLimits('device-1', 'openai-extra'));
@@ -514,7 +471,6 @@ describe('useRemoteClaudeSessionRoute', () => {
     expect(mocks.invoke).toHaveBeenCalledWith('device-1', 'maker:claude-session-route:get', ['sess-1']);
     expect(result.current).toBeNull();
 
-    // 其它会话 / 其它设备的 push 不影响本会话。
     act(() => emitPush({
       deviceId: 'device-1',
       channel: 'maker:claude-session-route-changed',
@@ -537,7 +493,6 @@ describe('useRemoteClaudeSessionRoute', () => {
     expect(result.current).toBe('gateway');
   });
 
-  // MagicLizi P1 (#3789): a warm-start GET that resolves after a newer push must not win.
   it.each([null, 'gateway'])('迟到的 warm-start GET(%s)不覆盖在途期间到达的 push', async (late) => {
     let resolveGet: (v: unknown) => void = () => {};
     mocks.invoke.mockImplementation(() => new Promise((resolve) => { resolveGet = resolve; }));
@@ -588,8 +543,6 @@ describe('remote account parity', () => {
     expect(named.result.current).toBeNull();
   });
 
-  // MagicLizi P1 (#3789): xAI rate-limit mirrors are account-scoped too. An independent
-  // account's record must not land in the builtin mirror and its clear must not empty it.
   it('keeps builtin and independent xAI rate-limit mirrors separate on one device', () => {
     const builtin = renderHook(() => useRemoteXaiRateLimit('device-1'));
     const named = renderHook(() => useRemoteXaiRateLimit('device-1', 'xai-second'));
@@ -602,7 +555,6 @@ describe('remote account parity', () => {
       payload: { providerId: 'xai-second', snapshot: { updatedAt: 2, remainingRequests: 9 } } }));
     expect(named.result.current?.remainingRequests).toBe(9);
     expect(builtin.result.current?.remainingRequests).toBe(5);
-    // Independent account clear leaves the still-logged-in builtin account untouched.
     act(() => emitPush({ deviceId: 'device-1', channel: 'usage:xai-provider-rate-limit-changed',
       payload: { providerId: 'xai-second', snapshot: null } }));
     expect(named.result.current).toBeNull();
@@ -642,8 +594,6 @@ describe('remote account parity', () => {
   });
 });
 
-// Unit: the remote mirror must retain the daily-limit switch on reads and pushes,
-// including a switch-off update without dropping the monthly quota.
 it('mirrors enterprise daily-limit changes through device-link', async () => {
   const quota = { spend: 12, maxBudget: 100, currency: 'CNY', todaySpend: 1, fetchedAt: 1, dailyLimitEnabled: true };
   mocks.invoke.mockResolvedValue(quota);

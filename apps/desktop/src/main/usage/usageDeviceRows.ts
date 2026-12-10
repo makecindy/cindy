@@ -1,21 +1,3 @@
-/**
- * usageDeviceRows — 用量历史跨设备合并的 wire 契约与被控端读取。
- *
- * 设置 → 用量历史默认合并同账号所有电脑的用量。每台电脑的真相只在它自己的
- * daily_spend / daily_model_usage 里,控制端经 device-link 调用
- * `maker:usage:device-rows` 拉取**原始行**(不是聚合后的 payload),在本机与
- * 自己的行合并后重新聚合 —— streak / 订阅估算 / 币种折叠全部沿用本机同一条链路,
- * 不需要拼接两份已聚合的结果。
- *
- * 请求:`[{ sinceDay?: 'YYYY-MM-DD' }]`。给出 sinceDay 时只回该日(含)之后的行,
- * 控制端据此增量同步;缺省回全部历史。
- * 响应:`{ format: 'usage-device-rows-v1', todayKey, sinceDay, rowsGz }`,
- * rowsGz = gzip(JSON({ spendDays, modelRows })) 的 base64 —— 新 channel 两端同代次,
- * 控制端恒可解 gzip(同 git-review:remote-op 的超帧预判口径);压缩后仍超预算回
- * `{ format, oversize: true }`,不裸炸 FRAME_TOO_LARGE。
- * 老被控端没有该 channel → CHANNEL_NOT_ALLOWED,控制端标记「版本过旧」。
- */
-
 import { randomUUID } from 'node:crypto';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -28,9 +10,7 @@ const gzipAsync = promisify(gzipCb);
 const gunzipAsync = promisify(gunzipCb);
 
 export const USAGE_DEVICE_ROWS_FORMAT = 'usage-device-rows-v1';
-/** relay 单帧 2MiB;留出信封与 base64 膨胀余量。 */
 const MAX_ROWS_GZ_BASE64_BYTES = 1_500_000;
-/** 解压后上限:防止损坏或恶意回复在控制端撑爆内存。 */
 const MAX_ROWS_JSON_BYTES = 32 * 1024 * 1024;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -42,9 +22,7 @@ export interface UsageSpendDayRow {
 export interface UsageDeviceRows {
   spendDays: UsageSpendDayRow[];
   modelRows: DailyModelUsageRow[];
-  /** 每日 × 任务 token(「最耗 token 的任务」按范围统计用)。 */
   sessionRows: DailySessionUsageRow[];
-  /** sessionRows 涉及任务的元数据(标题 / 模型等取任务当前值)。 */
   tasks: UsageTaskMeta[];
 }
 
@@ -81,10 +59,6 @@ export interface UsageDeviceRowsReaderDeps {
   getSessionUsageSince(
     sinceDayKey: string,
   ): Promise<{ rows: DailySessionUsageRow[]; tasks: UsageTaskMeta[] }>;
-  /**
-   * 远端可见的任务 id。任务标题等元数据要离开本机,必须经过与会话列表相同的
-   * 远端 Bot 可见性边界(隐藏 / 已停用伙伴的任务不外发)。
-   */
   remoteVisibleTaskIds(sessionIds: readonly string[]): Promise<ReadonlySet<string>>;
   todayKey(): string;
   taskDeltaCache?: UsageTaskDeltaCache;
@@ -97,11 +71,6 @@ function isTaskBaseToken(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 128;
 }
 
-/**
- * 被控端任务元数据增量基准缓存(按账号 scope 严格隔离,有界 LRU):
- * 新控制端带 `tasksBase` 时只回变更/新增的任务元数据与已移除 id,避免每分钟增量同步重传数千条未改动的历史任务元数据;
- * 旧控制端不带 `tasksBase`,或重启/淘汰未命中时回完整集合,保持双向无损兼容。
- */
 export function createUsageTaskDeltaCache(maxSnapshots = MAX_TASK_DELTA_SNAPSHOTS): UsageTaskDeltaCache {
   const limit = Math.max(1, maxSnapshots);
   const entries = new Map<string, { scopeKey: string; token: string; byId: Map<string, string> }>();
@@ -163,7 +132,6 @@ export interface UsageDeviceRowsRequest {
   tasksBase?: string | null;
 }
 
-/** 解析被控端请求参数;非法时返回 null(由 IPC handler 转成 INVALID_PARAMS)。 */
 export function parseUsageDeviceRowsRequest(arg: unknown): UsageDeviceRowsRequest | null {
   if (arg === undefined || arg === null) return { sinceDay: null };
   if (typeof arg !== 'object' || Array.isArray(arg)) return null;
@@ -177,7 +145,6 @@ export function parseUsageDeviceRowsRequest(arg: unknown): UsageDeviceRowsReques
   };
 }
 
-/** 被控端:读本机原始用量行并编码成 wire 响应。 */
 export async function readUsageDeviceRows(
   deps: UsageDeviceRowsReaderDeps,
   request: UsageDeviceRowsRequest,
@@ -218,10 +185,8 @@ export async function readUsageDeviceRows(
   };
 }
 
-/** JavaScript Date 能表示的最大 Unix 毫秒;超出时 toISOString / Intl 格式化会抛 RangeError。 */
 const MAX_DATE_MS = 8.64e15;
 
-/** 跨设备 / 磁盘来的时间戳:只接受 Date 能表示的正 Unix 毫秒。 */
 export function isUnixMs(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_DATE_MS;
 }
@@ -241,7 +206,6 @@ function isAgentKind(value: unknown): value is DailyModelUsageRow['agentKind'] {
   );
 }
 
-/** 控制端和缓存共用的逐行校验:远端 / 磁盘数据一律当不可信输入。 */
 export function sanitizeUsageDeviceRows(value: unknown): UsageDeviceRows | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as {
@@ -314,7 +278,6 @@ function isShortString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 256;
 }
 
-/** 控制端:解码并校验 wire 响应。oversize 返回 'oversize';格式不对返回 null。 */
 export async function decodeUsageDeviceRowsResponse(
   value: unknown,
 ): Promise<

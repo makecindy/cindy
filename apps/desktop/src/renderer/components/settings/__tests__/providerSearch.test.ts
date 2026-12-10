@@ -41,8 +41,6 @@ it('keeps managed llama.cpp separate from the existing-service preset', () => {
   ]);
 });
 
-// #8065 r4430752294: the public search result pairs each managed setup action
-// with its existing install/run description, distinct from server-only presets.
 it.each([
   ['llamacpp', 'llamacpp.subtitle'],
   ['ollama', 'local.subtitle'],
@@ -53,8 +51,6 @@ it.each([
   expect(choices.find(choice => choice.key === `preset:${id}`)!.metaKey).not.toBe(managed.metaKey);
 });
 
-// #8065 r4431159002: search must retain the wizard's subscription/local-service
-// summaries; a generic API-key label hides the Token Plan credential distinction.
 it.each([
   ['xiaomi-mimo-token-plan-cn', 'models.subscriptionProduct', { product: 'MiMo Token Plan' }],
   ['xiaomi-token-plan-ams', 'models.subscriptionProduct', { product: 'MiMo Token Plan' }],
@@ -73,7 +69,6 @@ it.each([
   expect(result.metaValues).toEqual(metaValues);
 });
 
-// #8065 r4431221445: OAuth-only builtins must not advertise an API-key route.
 it.each([
   ['anthropic', true, 'wizard.metaOAuthOrApi'],
   ['openai', true, 'wizard.metaOAuthOrApi'],

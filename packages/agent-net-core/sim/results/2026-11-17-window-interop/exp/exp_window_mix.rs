@@ -1,10 +1,3 @@
-//! 新旧窗口互通：一端是窗口 8192、发包 1317 字节的新版（`wasm/src/lib.rs` 的配置），另一端是 `Config::default()` 的旧版（窗口 128）。
-//! 四种组合（旧→旧、新→旧、旧→新、新→新）在新开的流和默认流上各传 8 MiB（4 个种子平均），再在不丢包的线路上传 20 MiB（种子 1）。
-//! 发送端一直写满，接收端一到就读（`slowread` 一行按每秒 2 MB 读）。打印用时、发送端重传的分片数和发出的包数。
-//! 2026-11-17 复核的实验（复核者的原版在仓库外，这里改成用 `agent_net_sim` 的链路，数字相同）。
-//!
-//! 运行：`cp sim/results/2026-11-17-window-interop/exp/exp_window_mix.rs sim/tests/`，
-//! `cargo test --release -p agent-net-sim --test exp_window_mix -- --nocapture`，跑完删掉。
 use agent_net_sim::{Link, LinkProfile};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -13,7 +6,6 @@ use agent_net_core::{Config, Connection, Priority, StreamEvent};
 fn new_cfg() -> Config { Config { send_window: 8192, recv_window: 8192, send_buffer_bytes: 24 << 20, send_packet_size: 1317, ..Config::default() } }
 fn old_cfg() -> Config { Config::default() }
 
-/// sender writes `bytes` on a non-default stream (or the default one); returns (us, retransmitted, packets_sent, receiver rejected, done)
 fn transfer(a: Config, b: Config, profile: &LinkProfile, bytes: u64, seed: u64, read_bps: u64, default_stream: bool) -> (u64, u64, u64, u64, bool) {
     let mut peers = [Connection::new(a, 0), Connection::new(b, 0)];
     let mut links = [Link::new(profile.clone(), seed), Link::new(profile.clone(), seed ^ 0x5A5A)];

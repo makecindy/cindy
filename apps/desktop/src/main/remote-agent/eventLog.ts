@@ -1,12 +1,4 @@
-/**
- * 远程 Agent 事件流的有界字节日志(被控端)。
- *
- * 每条记录是一行 JSON。控制端按游标(字节偏移)拉取：一次 poll 带的游标就是它已经完整收到的位置，
- * 之前的字节随即丢弃；回包丢失时控制端用同一游标重读，拿到的是同一段数据(幂等)。
- * 未读字节超过上限说明控制端已经跟不上或离开，由调用方结束任务。
- */
 export interface EventLogRead {
-  /** 数据的起始偏移(游标早于已丢弃的位置时，从仍保留的最早位置开始)。 */
   from: number;
   cursor: number;
   data?: Buffer;
@@ -15,7 +7,6 @@ export interface EventLogRead {
 
 export class EventLog {
   private chunks: Buffer[] = [];
-  /** chunks[0] 的起始偏移。 */
   private baseOffset = 0;
   private endOffset = 0;
   private ended = false;
@@ -31,7 +22,6 @@ export class EventLog {
     return this.ended;
   }
 
-  /** 追加一条记录；超出未读上限返回 false(记录不追加)。 */
   append(item: unknown): boolean {
     if (this.ended) return false;
     const line = Buffer.from(`${JSON.stringify(item)}\n`, 'utf8');
@@ -42,33 +32,25 @@ export class EventLog {
     return true;
   }
 
-  /** 结束日志：已有数据仍可读完。 */
   end(): void {
     if (this.ended) return;
     this.ended = true;
     this.wake();
   }
 
-  /** cursor 超出已写范围时为 false(调用方按无效处理)。 */
   isValidCursor(cursor: number): boolean {
     return cursor >= 0 && cursor <= this.endOffset;
   }
 
-  /** cursor 之后有新数据，或日志已结束。 */
   isReady(cursor: number): boolean {
     return cursor < this.endOffset || this.ended;
   }
 
-  /** 订阅「有新数据或结束」。 */
   onChange(listener: () => void): () => void {
     this.waiters.add(listener);
     return () => this.waiters.delete(listener);
   }
 
-  /**
-   * 立即从 cursor 读取最多 maxBytes。cursor 之前的数据视为已确认并丢弃；cursor 早于已丢弃的
-   * 位置(并发 poll 中较旧的那个)时从仍保留的最早位置开始，起点由 from 标明。
-   */
   readNow(cursor: number, maxBytes: number): EventLogRead {
     if (!this.isValidCursor(cursor)) throw new Error('REMOTE_AGENT_INVALID');
     this.acknowledge(cursor);
@@ -93,7 +75,6 @@ export class EventLog {
     };
   }
 
-  /** 读取；没有新数据时最多等 waitMs。 */
   async read(cursor: number, maxBytes: number, waitMs: number, signal?: AbortSignal): Promise<EventLogRead> {
     if (!this.isValidCursor(cursor)) throw new Error('REMOTE_AGENT_INVALID');
     if (!this.isReady(cursor) && waitMs > 0) await waitForAny([this], waitMs, signal);
@@ -122,7 +103,6 @@ export class EventLog {
   }
 }
 
-/** 等任意一个日志有新数据(或结束)，最多 waitMs。 */
 export function waitForAny(logs: readonly EventLog[], waitMs: number, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve) => {
     const unsubscribes: Array<() => void> = [];
@@ -138,7 +118,6 @@ export function waitForAny(logs: readonly EventLog[], waitMs: number, signal?: A
   });
 }
 
-/** 控制端：把按字节到达的事件流切成行(行可能被截在两次 read 之间)。 */
 export class LineSplitter {
   private pending: Buffer[] = [];
   private pendingBytes = 0;

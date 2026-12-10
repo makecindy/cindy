@@ -23,17 +23,10 @@ import { remoteSessionStore } from './remoteSessionStore';
 
 type Reader = Pick<MobileMakerTransport, 'readHistoryView'>;
 
-// Activity version already read ahead, per device and task, valid only while the disk entry it
-// was written to is current (sign-out, account switch and cache clears invalidate it). Memory only.
 const prefetchedAt = new Map<string, { version: string; current(): boolean }>();
 const keyFor = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 const running = new Map<string, { again: boolean; request: HistoryPrefetchRequest }>();
 
-/**
- * After a list read that may follow missed pushes, read the latest history page of recently
- * changed tasks into the disk snapshot a task page restores on open. Sequential and best effort:
- * a failed read stops this run and is retried by the next refresh.
- */
 export async function prefetchRemoteHistories(
   deviceId: string,
   reader: Reader,
@@ -80,9 +73,6 @@ export async function prefetchRemoteHistories(
           let gapFailed = false;
           try {
             page = await reader.readHistoryView(session.id);
-            // Prefetch runs off the visible render path: bridge up to HISTORY_VIEW_GAP_MAX_PAGES
-            // older pages so prior multi-page offline caches stitch seamlessly. If a mid-gap read
-            // fails transiently, skip overwriting the intact disk cache and retry on the next refresh.
             if (page) page = await readContinuousHistoryPage(page, previous,
               (before) => reader.readHistoryView(session.id, before),
               () => isCurrent() && authority.current() && !isRemoteHistoryViewMounted(deviceId, session.id),
@@ -101,7 +91,6 @@ export async function prefetchRemoteHistories(
                 },
               });
           } catch (error) {
-            // A Host without the history view serves tasks the old way; nothing to read ahead.
             if (isHistoryViewUnavailable(error)) return;
             throw error;
           }
@@ -116,7 +105,6 @@ export async function prefetchRemoteHistories(
       }
     }
   } catch {
-    // Offline or slow Host: the page opens through its normal read; the next refresh retries.
   } finally {
     running.delete(deviceId);
   }

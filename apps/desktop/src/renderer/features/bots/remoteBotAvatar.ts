@@ -1,4 +1,3 @@
-/** Gallery or uploaded art, normalised to a small JPEG so it fits the invoke input limit. */
 export async function toRemoteAvatar(base64: string): Promise<string> {
   const image = new Image();
   image.src = `data:image/png;base64,${base64}`;

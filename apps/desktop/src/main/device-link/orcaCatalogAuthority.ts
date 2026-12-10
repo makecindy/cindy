@@ -9,10 +9,8 @@ const CATALOG_CHANGE_CHANNELS = new Set([
 ]);
 const MAX_TRACKED_PEERS = 256;
 
-/** Binds a successful response to the target's current route, or discards it if authority changed during the query. */
 export type BindOrcaCatalogTarget = (deviceId: string) => (() => boolean) | null;
 
-/** Passively fence an Orca lookup by the same account connection and target authority. */
 export function createOrcaCatalogAuthority(ports: {
   readClient(): PeerLinks | null | undefined;
   targetAllowed(deviceId: string): boolean;

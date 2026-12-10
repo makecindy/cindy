@@ -1,5 +1,3 @@
-/** installFlow.test — 用户明确选择本地包后直接安装／更新，不追加权限确认。 */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { toast } from '@/lib/toast';

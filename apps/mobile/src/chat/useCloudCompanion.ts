@@ -13,12 +13,6 @@ const NO_ACTORS: ChatActor[] = [];
 const NO_CINDY_IDS: string[] = [];
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
-/**
- * Whether the account's Chat Server supports main computers (`/me` capabilities.companionHome),
- * and the account's companion actors with their main computers (and those computers' names,
- * best effort, for rows of computers this phone never listed). Read on focus and foreground;
- * an older server, a missing chat endpoint or a failed read leaves the feature off (or the last answer).
- */
 export function useCloudCompanionHome(enabled: boolean) {
   const api = useChatClient();
   const { readDeviceList } = useDeviceLinkActions();
@@ -38,7 +32,6 @@ export function useCloudCompanionHome(enabled: boolean) {
       if (!current()) return;
       const previous = peekCachedCloudHome(api.userId, api.realm);
       const previousNames = previous?.deviceNames ?? [];
-      // A capability/network failure is not a deletion. A successful roster is authoritative.
       if (companionHome) {
         const ids = new Set(actors.map(actor => actor.id));
         await Promise.all((previous?.actors ?? []).filter(actor => !ids.has(actor.id)).map(actor => forgetCloudConversation(actor.id)));
@@ -48,7 +41,6 @@ export function useCloudCompanionHome(enabled: boolean) {
       await cacheCloudHome(api.userId, api.realm, { supported: companionHome, actors, cindyIds, deviceNames: previousNames }, current);
       if (!current()) return;
       setFailure(null);
-      // Neither optional metadata read delays the roster or the other's publication.
       if (companionHome && actors.length) {
         const enrich = (patch: { deviceNames?: Array<[string, string]>; cindyIds?: string[] }) =>
           patchCachedCloudHome(api.userId, api.realm, patch, current);
@@ -71,13 +63,10 @@ export function useCloudCompanionHome(enabled: boolean) {
     const foreground = AppState.addEventListener('change', value => { if (value === 'active') void refresh(); });
     return () => { generation.current += 1; foreground.remove(); };
   }, [api.enabled, enabled, refresh]));
-  // Never move the home before its profile snapshot is in the cloud: the new computer could not
-  // build the companion, and the old one would already be demoted (cloud-companions.md).
   const setHome = useCallback(async (actorId: string, homeDeviceId: string, expected: string | null): Promise<ChatSetHomeResult> => {
     if (!(await api.client.hasProfileSnapshot(actorId))) throw new Error('PROFILE_SNAPSHOT_MISSING');
     return api.client.setHome(actorId, homeDeviceId, expected);
   }, [api]);
-  /** A companion's main computer as the server has it now (not the cached roster); throws when it cannot be read. */
   const readHome = useCallback(async (botId: string): Promise<string | null> => {
     const actor = (await api.client.actors()).find(candidate => candidate.kind === 'bot' && candidate.externalId === botId);
     if (!actor) throw new Error('COMPANION_NOT_FOUND');

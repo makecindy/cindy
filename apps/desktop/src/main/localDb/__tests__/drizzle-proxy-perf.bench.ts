@@ -18,7 +18,6 @@ type DrizzleDb = BetterSQLite3Database<typeof schema>;
 
 const ITERATIONS = 1_000;
 const WARMUP = 100;
-// 全量 vitest 会和大量测试并发，worker 线程尾延迟会被调度噪声放大；严格性能门禁必须通过专用命令独立运行。
 const STRICT_PERF_GATE = process.env.XDT_DB_PROXY_PERF_STRICT === '1';
 
 let workerBundleDir: string | undefined;

@@ -19,7 +19,6 @@ const maxSafeId = BigInt(Number.MAX_SAFE_INTEGER);
 const nsPerSecond = 1_000_000_000n;
 
 function birthtimeMilliseconds(ns: bigint): number {
-  // Use the same conversion as the old Node Stats, including fractional milliseconds.
   return Number(ns / nsPerSecond) * 1000 + Number(ns % nsPerSecond) / 1_000_000;
 }
 
@@ -55,17 +54,11 @@ function parseDirectoryIdentity(value: string): DirectoryIdentityParts | null {
     const birthtimeNs = BigInt(rawBirth);
     return birthtimeNs > 0n ? { dev, ino, birthtimeNs, birthtimeMs: birthtimeMilliseconds(birthtimeNs) } : null;
   }
-  // An old numeric ID outside the safe range cannot prove which directory was recorded.
   if (dev > maxSafeId || ino > maxSafeId) return null;
   const birthtimeMs = Number(rawBirth);
   return Number.isFinite(birthtimeMs) && birthtimeMs > 0 ? { dev, ino, birthtimeMs } : null;
 }
 
-/**
- * Accept a changed `dev` component when APFS / external volumes reassign device IDs across
- * reboots, provided the directory still resides on the same volume as `baseRepo` with the
- * exact same non-zero inode and sub-millisecond birthtime.
- */
 export async function isSameDirectoryIdentity(
   recorded: string,
   current: string,
@@ -105,7 +98,19 @@ export async function assertManagedResourceLocation(meta: WorktreeMeta, register
   if (realParent !== expectedParent) throw new Error('redirected worktree parent');
 }
 
-/** Worktree contains initialized submodule data or files that parent-only snapshots cannot preserve. */
+export const WORKTREE_GIT_LOCK_FILES = ['locked', 'index.lock', 'HEAD.lock'] as const;
+export type WorktreeGitLockName = (typeof WORKTREE_GIT_LOCK_FILES)[number];
+
+export class WorktreeGitLockError extends Error {
+  readonly code = 'WORKTREE_GIT_LOCKED';
+  readonly lockName: WorktreeGitLockName;
+  constructor(lockName: WorktreeGitLockName) {
+    super(`worktree is locked (${lockName})`);
+    this.name = 'WorktreeGitLockError';
+    this.lockName = lockName;
+  }
+}
+
 export class WorktreeSubmoduleError extends Error {
   readonly code = 'WORKTREE_SUBMODULE_UNSUPPORTED';
   constructor(message = 'submodule recovery is not supported; preserving worktree') {
@@ -122,6 +127,87 @@ async function assertAbsent(file: string): Promise<void> {
   throw new Error('worktree is locked or explicitly kept');
 }
 
+async function findWorktreeGitLockInDir(gitDir: string): Promise<WorktreeGitLockName | null> {
+  for (const name of WORKTREE_GIT_LOCK_FILES) {
+    try {
+      await fs.lstat(path.join(gitDir, name), { bigint: true });
+      return name;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+  }
+  return null;
+}
+
+const MAX_GITFILE_BYTES = 16_384n;
+
+export async function detectWorktreeGitLock(
+  meta: Pick<WorktreeMeta, 'path' | 'baseRepo'>,
+): Promise<WorktreeGitLockName | null> {
+  const link = path.join(meta.path, '.git');
+  let linkStat;
+  try {
+    linkStat = await fs.lstat(link, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!linkStat.isFile() || linkStat.isSymbolicLink() || linkStat.size > MAX_GITFILE_BYTES) return null;
+  const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(link, 'utf8'));
+  if (!match) return null;
+  const resolvedGitDir = path.resolve(meta.path, match[1]);
+  let gitDirStat;
+  try {
+    gitDirStat = await fs.lstat(resolvedGitDir, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!gitDirStat.isDirectory() || gitDirStat.isSymbolicLink()) return null;
+  const realGitDir = await physicalWorktreeKey(resolvedGitDir);
+  let commonDirRaw: string;
+  try {
+    const commonDirFile = path.join(resolvedGitDir, 'commondir');
+    const commonDirStat = await fs.lstat(commonDirFile, { bigint: true });
+    if (!commonDirStat.isFile() || commonDirStat.isSymbolicLink() || commonDirStat.size > MAX_GITFILE_BYTES) return null;
+    commonDirRaw = (await fs.readFile(commonDirFile, 'utf8')).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!commonDirRaw) return null;
+  const realCommonDir = await physicalWorktreeKey(path.resolve(resolvedGitDir, commonDirRaw));
+  if (path.dirname(realGitDir) !== path.join(realCommonDir, 'worktrees')) return null;
+  let backLinkRaw: string;
+  try {
+    const backLinkFile = path.join(resolvedGitDir, 'gitdir');
+    const backLinkStat = await fs.lstat(backLinkFile, { bigint: true });
+    if (!backLinkStat.isFile() || backLinkStat.isSymbolicLink() || backLinkStat.size > MAX_GITFILE_BYTES) return null;
+    backLinkRaw = (await fs.readFile(backLinkFile, 'utf8')).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!backLinkRaw) return null;
+  const realBackLink = await physicalWorktreeKey(path.resolve(resolvedGitDir, backLinkRaw));
+  const expectedBackLink = path.join(await physicalWorktreeKey(meta.path), '.git');
+  if (realBackLink !== expectedBackLink) return null;
+  const realBaseRepo = await physicalWorktreeKey(meta.baseRepo);
+  const expectedCommonDirs = [path.join(realBaseRepo, '.git'), realBaseRepo];
+  let baseDotGitReal: string | null = null;
+  try {
+    const baseDotGit = path.join(meta.baseRepo, '.git');
+    const baseDotGitStat = await fs.lstat(baseDotGit, { bigint: true });
+    if (baseDotGitStat.isFile() && !baseDotGitStat.isSymbolicLink() && baseDotGitStat.size <= MAX_GITFILE_BYTES) {
+      const baseMatch = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(baseDotGit, 'utf8'));
+      if (baseMatch) baseDotGitReal = await physicalWorktreeKey(path.resolve(meta.baseRepo, baseMatch[1]));
+    }
+  } catch { }
+  if (!expectedCommonDirs.includes(realCommonDir) && realCommonDir !== baseDotGitReal) return null;
+  return findWorktreeGitLockInDir(resolvedGitDir);
+}
+
 async function assertNoSubmoduleMetadata(gitDir: string): Promise<void> {
   try { await fs.lstat(path.join(gitDir, 'modules')); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
@@ -130,12 +216,6 @@ async function assertNoSubmoduleMetadata(gitDir: string): Promise<void> {
   throw new WorktreeSubmoduleError();
 }
 
-/**
- * Uninitialized submodules leave either no directory (for example under sparse-checkout or after
- * partial removal) or an empty regular placeholder directory, so parent-only snapshots lose no
- * submodule objects, index, or files. Any symlink, non-directory, nested file, or `.git` entry
- * stops recycling immediately.
- */
 async function assertUninitializedSubmodulePath(worktreePath: string, relativePosixPath: string): Promise<void> {
   const segments = relativePosixPath.split('/');
   if (!relativePosixPath || segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.includes('\\'))) {
@@ -167,7 +247,6 @@ async function assertUninitializedSubmodulePath(worktreePath: string, relativePo
   }
 }
 
-/** A `.git` file whose metadata directory was already deleted cannot answer Git queries. */
 export async function gitMetadataUsable(worktreePath: string): Promise<boolean> {
   const link = path.join(worktreePath, '.git');
   let stat;
@@ -175,7 +254,6 @@ export async function gitMetadataUsable(worktreePath: string): Promise<boolean> 
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
-  // Anything but a regular gitfile goes through the identity check, which rejects it.
   if (!stat.isFile()) return true;
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(link, 'utf8'));
   if (!match) return true;
@@ -188,7 +266,6 @@ export async function gitMetadataUsable(worktreePath: string): Promise<boolean> 
   }
 }
 
-/** A regular .git link must resolve to this worktree in the expected repository. */
 export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<void> {
   const link = await fs.lstat(path.join(meta.path, '.git'));
   if (!link.isFile() || link.isSymbolicLink()) throw new Error('missing worktree Git link');
@@ -204,9 +281,8 @@ export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<voi
   const { stdout: gitDir } = await gitExec(['rev-parse', '--path-format=absolute', '--git-dir'], meta.path);
   const metadataRoot = path.join(await physicalWorktreeKey(common.trim()), 'worktrees');
   if (path.dirname(await physicalWorktreeKey(gitDir.trim())) !== metadataRoot) throw new Error('Git worktree metadata mismatch');
-  for (const name of ['locked', 'index.lock', 'HEAD.lock']) await assertAbsent(path.join(gitDir.trim(), name));
-  // A parent snapshot preserves gitlink OIDs, not an initialized submodule's objects, index, or files.
-  // worktree remove --force deletes modules/ too, including child-only commits.
+  const lockName = await findWorktreeGitLockInDir(gitDir.trim());
+  if (lockName) throw new WorktreeGitLockError(lockName);
   await assertNoSubmoduleMetadata(gitDir.trim());
   const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path, { maxBuffer: GIT_LISTING_MAX_BUFFER });
   const submodulePaths = new Set<string>();

@@ -169,14 +169,12 @@ describe('useMobileModelPreferences', () => {
     expect(latest.value.engines).toEqual({ 'openai:gpt-5': 'pi' });
     expect(h.store.has(legacyKey)).toBe(false);
 
-    // Switching to another region after migration must not inherit the migrated legacy key.
     await act(async () => {
       setMobileAuthOwner('u1', 'cn');
     });
     expect(latest.ready).toBe(true);
     expect(latest.value.engines).toEqual({});
 
-    // A legacy key belonging to another account must never be migrated.
     const otherLegacyKey = 'cindy:mobileModelPicker:v1:["u2","devA"]';
     h.store.set(otherLegacyKey, JSON.stringify({ favorites: [], engines: { 'openai:gpt-5': 'codex' } }));
     await act(async () => {
@@ -192,7 +190,6 @@ describe('useMobileModelPreferences', () => {
     const scopedKey = `cindy:mobileModelPicker:v1:${accountKey}:["u1","devA"]`;
     h.store.set(scopedKey, JSON.stringify({ favorites: [], engines: { 'existing:model': 'pi' } }));
 
-    // Initial read transiently fails.
     h.getItem.mockRejectedValueOnce(new Error('transient io failure'));
     await act(async () => {
       root.render(createElement(Probe, { scope: '["u1","devA"]' }));
@@ -201,7 +198,6 @@ describe('useMobileModelPreferences', () => {
     expect(latest.storageError).toBeInstanceOf(Error);
     expect(latest.value.engines).toEqual({});
 
-    // While storage is still unreadable, save() must NOT overwrite the existing disk key.
     h.getItem.mockRejectedValueOnce(new Error('still unreadable'));
     await act(async () => {
       await expect(latest.save({ favorites: [], engines: { 'new:model': 'codex' } })).rejects.toThrow('still unreadable');
@@ -209,7 +205,6 @@ describe('useMobileModelPreferences', () => {
     expect(h.setItem).not.toHaveBeenCalled();
     expect(JSON.parse(h.store.get(scopedKey)!).engines).toEqual({ 'existing:model': 'pi' });
 
-    // Once storage recovers, save() re-reads disk and merges the new choice without losing existing:model.
     await act(async () => {
       await latest.save({ favorites: [], engines: { 'new:model': 'codex' } });
     });
@@ -234,7 +229,6 @@ describe('useMobileModelPreferences', () => {
     expect(latest.ready).toBe(true);
     expect(latest.value.engines).toEqual({});
 
-    // Explicit reset passes empty engines map plus removeEngineKey: must delete reset:model on disk and keep keep:model.
     await act(async () => {
       await latest.save({ favorites: [], engines: {} }, { removeEngineKey: 'reset:model' });
     });

@@ -1,11 +1,5 @@
-/**
- * gatewayKeyRejection 单测:Cindy AI Key 被网关 401 后的统一上报入口(依赖全注入)。
- * 覆盖:各「直接跳过」条件、规则 A(只认当前 Key)、规则 B(每把 Key 只触发一次)、
- * sync 失败不外冒、单例安装/卸载,以及 fetch 包装从 Authorization 头取 Key。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// 单例的默认依赖(仅 singleton 用例经 install 使用;工厂用例全部显式注入)。
 const defaults = vi.hoisted(() => ({
   clearedListeners: new Set<() => void>(),
   providerDisabled: false,
@@ -91,7 +85,6 @@ describe('createGatewayKeyRejectionReporter', () => {
     h.report(KEY_A);
     expect(h.requestSync).toHaveBeenCalledTimes(1);
     expect(h.log.info).toHaveBeenCalledWith('Cindy AI key rejected by gateway, re-syncing credentials');
-    // 日志不得带 Key 本身。
     for (const call of [...h.log.info.mock.calls, ...h.log.warn.mock.calls]) {
       expect(JSON.stringify(call)).not.toContain(KEY_A);
     }
@@ -130,7 +123,6 @@ describe('createGatewayKeyRejectionReporter', () => {
     h.advance(WINDOW - 1);
     h.report(KEY_A);
     expect(h.requestSync).toHaveBeenCalledTimes(1);
-    // 同步失败(failed resolve)或服务端暂时原样返回旧 Key 后,窗口过去即可自行恢复。
     h.advance(1);
     h.report(KEY_A);
     h.report(KEY_A);
@@ -157,7 +149,6 @@ describe('createGatewayKeyRejectionReporter', () => {
     h.report(KEY_B);
     expect(h.requestSync).toHaveBeenCalledTimes(2);
 
-    // 换回旧 Key 时与「上一次」不同,允许再触发。
     h.setCurrentKey(KEY_A);
     h.report(KEY_A);
     expect(h.requestSync).toHaveBeenCalledTimes(3);
@@ -199,7 +190,6 @@ describe('reportCurrentKey (agent turns that do not reveal the key they used)', 
     const h = harness();
     h.reportCurrent();
     expect(h.requestSync).toHaveBeenCalledTimes(1);
-    // 未占用机会:同一把 Key 的准确上报仍可触发一次。
     h.report(KEY_A);
     expect(h.requestSync).toHaveBeenCalledTimes(2);
     for (const call of [...h.log.info.mock.calls, ...h.log.warn.mock.calls]) {
@@ -230,11 +220,11 @@ describe('reportCurrentKey (agent turns that do not reveal the key they used)', 
   it('lets an accurate report re-trigger only after its own window', () => {
     const h = harness();
     h.report(KEY_A);
-    h.reportCurrent(); // 准确上报的窗口内:跳过
+    h.reportCurrent();
     expect(h.requestSync).toHaveBeenCalledTimes(1);
     h.advance(WINDOW);
-    h.reportCurrent(); // 窗口已过:智能体路径可再触发
-    h.report(KEY_A); // 智能体路径没占用准确上报的机会
+    h.reportCurrent();
+    h.report(KEY_A);
     expect(h.requestSync).toHaveBeenCalledTimes(3);
   });
 
@@ -269,17 +259,13 @@ describe('reportCurrentKey (agent turns that do not reveal the key they used)', 
 
   it('never lets stale agent failures consume a new key\'s single accurate trigger', () => {
     const h = harness();
-    // 1. 准确上报 K1,触发同步。
     h.report(KEY_A);
     expect(h.requestSync).toHaveBeenCalledTimes(1);
-    // 2. 同步写入 K2。
     h.setCurrentKey(KEY_B);
-    // 3. 仍带旧 Key 的智能体回合失败若干次:只同步 1 次,且不标记准确上报的 K2 记录。
     h.reportCurrent();
     h.reportCurrent();
     h.reportCurrent();
     expect(h.requestSync).toHaveBeenCalledTimes(2);
-    // 4. K2 真正失效时的准确上报仍触发一次。
     h.report(KEY_B);
     expect(h.requestSync).toHaveBeenCalledTimes(3);
     h.report(KEY_B);
@@ -310,8 +296,6 @@ describe('reportCindyGatewayKeyRejected singleton', () => {
     installCindyGatewayKeyRejectionReporter(null);
   });
 
-  // Unit regression: late 401s must not restart provisioning for a provider the
-  // owner has suspended; both terminal errors and exact-key reports use this gate.
   it('ignores both 401 report entries while disabled and recovers after re-enabling', () => {
     Object.assign(defaults, {
       canUseCindyGateway: true, boundaryPending: false, source: 'server',
@@ -340,7 +324,7 @@ describe('reportCindyGatewayKeyRejected singleton', () => {
 
     reportCindyGatewayKeyRejectedForCurrentKey();
     expect(requestSync).toHaveBeenCalledTimes(1);
-    reportCindyGatewayKeyRejected(KEY_B); // 规则 A:不是当前 Key
+    reportCindyGatewayKeyRejected(KEY_B);
     expect(requestSync).toHaveBeenCalledTimes(1);
     reportCindyGatewayKeyRejected(KEY_A);
     reportCindyGatewayKeyRejected(KEY_A);
@@ -441,8 +425,6 @@ describe('withCindyGatewayKeyRejectionReport', () => {
   });
 });
 
-// Unit regression: the proxy must recognize previous process credentials without
-// retaining plaintext or authorizing an earlier owner's process after handoff.
 describe('replaced gateway key history', () => {
   afterEach(() => {
     defaults.boundaryPending = false;

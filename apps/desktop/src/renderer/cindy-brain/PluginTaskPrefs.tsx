@@ -1,12 +1,4 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
-/**
- * Plugin "Model & tasks" preferences: the plugin's single model field (used by
- * Cindy quick answers and by the tasks the plugin creates) plus the task
- * permission and working-directory rows. Reuses the ordinary model/permission
- * controls; persistence stays in ghost-errand-prefs.json via ghosts:errand-prefs.
- * Plugins that create tasks list the same sources as an ordinary task, including
- * other computers and shares; the chosen run location is saved with the model.
- */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -32,7 +24,6 @@ import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
 import { isPluginTaskPermissionMode, PLUGIN_TASK_PERMISSION_MODES } from '../../shared/pluginTasks.js';
 
-/** Values accepted by the ordinary model picker and Host configuration. */
 const TASK_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
 interface TaskConfig {
@@ -41,7 +32,6 @@ interface TaskConfig {
   effort?: string;
   fastMode?: boolean | 'ultrafast';
   providerId?: string;
-  /** A remote location, or null for an explicit choice of the plugin's computer. */
   agentDeviceId?: string | null;
   modelGroup?: string;
   permissionMode?: GhostErrandPermissionMode;
@@ -57,11 +47,8 @@ export function PluginTaskPrefs({
   disabled = false,
 }: {
   ghostId: string;
-  /** Plugin detail aligns the card with the shared Plugin surface. */
   appearance?: 'settings' | 'plugin';
-  /** Old errand-only plugins retain their original default until the user chooses a mode. */
   legacyDefault?: boolean;
-  /** Plugins that cannot create tasks (quick answers only) show just the model row. */
   showTaskRows?: boolean;
   remote?: {
     deviceId: string;
@@ -78,8 +65,6 @@ export function PluginTaskPrefs({
       : window.electronAPI.ghosts.errandPrefsSync(ghostId),
   );
   const [localConfig, setConfig] = useState<TaskConfig>(() => (initial.config ?? {}) as TaskConfig);
-  // In client mode the mirror answers `{}` only after the Host snapshot landed. Until
-  // then an empty card is unknown, and a whole-card save would erase the saved model.
   const [snapshotReady, setSnapshotReady] = useState(initial.ready !== false);
   const [localAuxiliaryModelLabel, setLocalAuxiliaryModelLabel] = useState<string | null>(
     initial.auxiliaryModelLabel ?? null,
@@ -92,7 +77,6 @@ export function PluginTaskPrefs({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  /** The synchronous mirror is the authoritative read; the receipt of a whole-card save is not. */
   const readMirror = useCallback(() => {
     const next = window.electronAPI.ghosts.errandPrefsSync(ghostId);
     setConfig((next.config ?? {}) as TaskConfig);
@@ -117,9 +101,6 @@ export function PluginTaskPrefs({
         setError(extractIpcError(cause)?.message || t('settings.ghosts.errors.generic'));
         return false;
       } finally {
-        // A notification that arrived during the save may be newer than this receipt,
-        // and a failed save must not leave the optimistic value on screen. Re-read the
-        // authoritative mirror after the receipt (success or failure) before unlocking.
         saveLock.current = false;
         if (!remote) readMirror();
         setSaving(false);
@@ -128,27 +109,19 @@ export function PluginTaskPrefs({
     [disabled, remote, ghostId, snapshotReady, readMirror, t],
   );
 
-  // The mirror may land after this card mounted (cold start, reconnect, boundary end).
-  // Re-read through the same synchronous entry the first render used.
   useEffect(() => {
     if (remote) return undefined;
     const subscribe = window.electronAPI.ghosts.onErrandPrefsChanged;
     if (typeof subscribe !== 'function') return undefined;
     const off = subscribe((payload) => {
       if (payload?.ghostId && payload.ghostId !== ghostId) return;
-      // A save re-reads the mirror after its receipt, so a notification that lands
-      // mid-save is applied then instead of racing the in-flight optimistic value.
       if (saveLock.current) return;
       readMirror();
     });
-    // A snapshot may land between the mount read and the subscription; read once
-    // more so the card cannot miss that notification for the rest of its life.
     if (!saveLock.current) readMirror();
     return () => off();
   }, [ghostId, remote, readMirror]);
 
-  // Explicit model = the complete saved combination. Without one the plugin follows
-  // the system auxiliary model (quick answers) and the originating task (new tasks).
   const customized = [
     config.agentKind,
     config.model,
@@ -190,9 +163,6 @@ export function PluginTaskPrefs({
   const isAcpVendor = vendor === 'acp';
   const builtinVendor = isAcpVendor ? undefined : vendor;
   const agentDeviceId = config.agentDeviceId ?? null;
-  // Same candidates as an ordinary task on this plugin's computer. Quick-answer-only
-  // plugins stay local (one-shot requests cannot run elsewhere); an older controlled
-  // Host that does not save a location keeps its own models only.
   const remoteRoutesSupported = showTaskRows && (!remote || remote.value.remoteRoutes === true);
   const routeDevices = useModelRouteDevices({
     controlledDeviceId: remote ? remote.deviceId : null,
@@ -235,14 +205,10 @@ export function PluginTaskPrefs({
   const modelSource = !showTaskRows
     ? { localOnlyReason: 'one-shot-local-request' as const }
     : { remoteAgent };
-  // The field resolves the saved model on its route's own catalog (another computer or a share),
-  // keyed relative to the plugin's computer like the panel; otherwise a saved remote model reads
-  // "model info unavailable". Without route choices it stays on the plugin computer's catalog.
   const triggerCatalogDeviceId = remoteAgent
     ? modelCatalogKey(agentDeviceId ?? remote?.deviceId, remoteAgent.catalogHostDeviceId)
     : remote?.deviceId;
   const shownModel = config.model ?? '';
-  // Local model memory belongs to this computer's catalog; a remote row shows its saved values.
   const localMemory = !remote && !agentDeviceId;
   const shownEffort = (config.effort ??
     (localMemory ? (getEffortForModel(shownModel) ?? 'high') : '')) as Effort;
@@ -269,10 +235,6 @@ export function PluginTaskPrefs({
   };
 
   const textCls = appearance === 'plugin' ? 'text-13 leading-5' : 'text-12 leading-4';
-  // Label column keeps its own width: a full-width field trigger must never
-  // squeeze the label to zero and cover it (its title tooltip then appeared over
-  // the label text). Controls are at least 200px (MODEL_FIELD_MIN_WIDTH_CLASS);
-  // when the label and a 200px control no longer fit, the control drops under the label.
   const row = (key: string, control: ReactNode): ReactNode => (
     <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2" data-plugin-task-row={key}>
       <span className={cn('w-24 shrink-0 text-[var(--text-secondary)]', textCls)}>
@@ -312,7 +274,6 @@ export function PluginTaskPrefs({
         <>
           <div className="min-w-0 flex-1">
             <ModelSelector
-              // 只有快问快答的插件：一次性请求不拉起引擎，也不读推理强度与速度，只选模型(与辅助模型一致)。
               purpose={showTaskRows ? 'task-config' : 'model-only'}
               {...(showTaskRows ? {} : { configurationEnabled: false })}
               {...modelSource}
@@ -342,7 +303,6 @@ export function PluginTaskPrefs({
                   agentKind: engine,
                   providerId,
                   model: modelId,
-                  // The row's computer is part of the choice; a local row clears the location.
                   agentDeviceId: agentDevice?.deviceId ?? null,
                   effort: TASK_EFFORTS.has(effort ?? '') ? effort : undefined,
                   fastMode: fast,
@@ -358,7 +318,6 @@ export function PluginTaskPrefs({
               popoverSide="bottom"
               dense={appearance !== 'plugin'}
               ariaContext={t('settings.ghosts.detail.errandPrefs.model')}
-              // 首行「跟随系统辅助模型」就是恢复默认的入口(§1.2)，不再另放「恢复默认模型」按钮。
               fallbackOption={{
                 active: !customized,
                 label: followLabel,
@@ -366,7 +325,6 @@ export function PluginTaskPrefs({
                 onSelect: () => (customized ? restoreModel() : undefined),
               }}
               onModelChange={(modelId) => {
-                // 选模型即整组钉住(agent 一起钉);未选过时没有可钉的 agent,交给统一面板。
                 if (!builtinVendor) return false;
                 return save({
                   ...config,
@@ -401,7 +359,6 @@ export function PluginTaskPrefs({
       )}
 
       {agentDeviceId ? (
-        // Quick answers are one-shot requests from this computer; they cannot follow a remote model.
         <p className="text-12 leading-[1.667] text-[var(--text-tertiary)]">
           {t('settings.ghosts.detail.errandPrefs.remoteQuickAnswerHint')}
         </p>

@@ -1,12 +1,3 @@
-/**
- * 连接态读取路径上的 native provider 绑定自愈(anthropic / xai)。
- *
- * 回归的是 #294 同族缺陷的另一半:本机 CLI 凭证的自动继承只在「cloud 模式 + 持有
- * legacy 命名空间认领」时才由一次性迁移建立,local 模式 owner 与没跑到迁移的 cloud
- * owner 永远拿不到 —— 设置页与聊天门禁于是各说各话。anthropic 还多一层:启动期的磁盘
- * 清单加载因未绑定而早退,绑定建立后要补一次,否则只剩 Registry presence。Claude 订阅的
- * 登录态来自内置 CLI(`claude auth status`),Cindy 不读凭证、也不带凭证拉清单。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,14 +53,10 @@ vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => h.dataOwnerId,
   isOwnerBoundaryPending: () => false,
   ownerGeneration: () => h.generation,
-  // model-disable-store(经 createDesktopProviderService 引入)按 owner 定位 override
-  // 文件;指到本用例的临时 userData 即可(store 是惰性读,文件缺席 = 全启用)。
   ownerScopedPath: (...segments: string[]) => path.join(h.userDataDir, ...segments),
   hasCommittedOwner: () => Boolean(h.dataOwnerId),
 }));
 
-// 本机 CLI 登录态:*Unbound 是「CLI 登没登录」,无绑定语义;带绑定的读取叠加 owner 校验,
-// 与真实实现(claude-native-auth / hasGrokOAuthLogin)的分层一致。
 vi.mock('../claude-native-auth.js', () => ({
   hasClaudeNativeLoginUnbound: () => h.claudeCredentialPresent,
   hasClaudeNativeLogin: () => h.claudeCredentialPresent && isBoundToCurrentOwner('anthropic'),
@@ -125,8 +112,6 @@ vi.mock('../active-catalog.js', async () => {
   };
 });
 
-// hasCodexOAuthLogin 在真实实现里会经 getAccessToken 触发 reconcile(建硬链 + 写绑定);
-// ReadOnly 变体是它的纯读同侪。这里用计数区分两条路径分别被谁调用。
 vi.mock('../auth-adapters.js', () => ({
   readClaudeApiKey: () => null,
   desktopCodexAuthAdapter: {
@@ -166,8 +151,6 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
   setProviderSecretsClearedListener: () => {},
   addProviderSecretsClearedListener: () => {},
   readCustomProviderKey: () => null,
-  // builtinApiKeyConnected(gemini)在 listProviders 里读 key 存在性;本测试不关心
-  // 该供应商,恒返回 null = 未配置。
   getProviderSecretStore: () => ({ get: () => null, has: () => h.grokCredentialPresent }),
 }));
 
@@ -256,7 +239,6 @@ describe('native provider connection claim on read', () => {
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);
     expect(isNativeProviderAuthBound('xai')).toBe(false);
     expect(fs.existsSync(path.join(h.userDataDir, 'native-provider-auth.json'))).toBe(false);
-    // A later trusted acquisition of the same singleton still performs migration.
     getDesktopProviderService();
     expect(isNativeProviderAuthBound('anthropic')).toBe(true);
     expect(isNativeProviderAuthBound('xai')).toBe(true);
@@ -277,7 +259,6 @@ describe('native provider connection claim on read', () => {
       source: 'oauth', identity: 'grok@example.test',
     });
     expect(after.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
-    // Snapshot reads used by model-groups resolver still project bound xAI account keys without probing CLI.
     const snap = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true });
     expect(snap.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
     h.dataOwnerId = 'owner-b';
@@ -294,12 +275,9 @@ describe('native provider connection claim on read', () => {
     expect((await connectedMap()).anthropic).toBe(true);
     expect(isNativeProviderAuthBound('anthropic')).toBe(true);
     expect(getNativeProviderAuthSource('anthropic')).toBe('native-harness-inherited');
-    // 启动期那次磁盘清单加载因未绑定而早退了,绑定刚建立时必须补一次(PR #548 review)。
     await vi.waitFor(() => expect(h.loadAnthropicDiskCache).toHaveBeenCalledTimes(1));
-    // 成员只来自 SDK 清单:补载缓存后还要主动读一次最新清单(新账号可能没有缓存)。
     await vi.waitFor(() => expect(h.requestAnthropicModelProbe).toHaveBeenCalledTimes(1));
 
-    // 已绑定后不再重复认领,也不再重复加载。
     await connectedMap();
     expect(h.loadAnthropicDiskCache).toHaveBeenCalledTimes(1);
     expect(h.requestAnthropicModelProbe).toHaveBeenCalledTimes(1);
@@ -453,13 +431,10 @@ describe('native provider connection claim on read', () => {
     expect((await connectedMap()).xai).toBe(true);
     expect(getNativeProviderAuthSource('xai')).toBe('explicit-provider-oauth');
     expect(h.refreshXaiModels).not.toHaveBeenCalled();
-    // Explicit OAuth/login owns discovery refresh. Merely reading connection state after
-    // a durable binding must stay side-effect free and must not re-run media discovery.
     expect(h.refreshXaiMediaModels).not.toHaveBeenCalled();
   });
 
   it('认领成功要广播:其它窗口与 device-link 对端只认这条推送来失效快照', async () => {
-    // Claude 本机凭证自愈后要广播；xAI 不走本机凭证认领。
     h.grokCredentialPresent = false;
     const onClaimed = vi.fn();
     setNativeProviderClaimListener(onClaimed);
@@ -468,7 +443,6 @@ describe('native provider connection claim on read', () => {
       expect(isNativeProviderAuthBound('anthropic')).toBe(true);
       expect(onClaimed).toHaveBeenCalledTimes(1);
 
-      // 已绑定后不再重复广播。
       await connectedMap();
       expect(onClaimed).toHaveBeenCalledTimes(1);
     } finally {
@@ -477,7 +451,7 @@ describe('native provider connection claim on read', () => {
   });
 
   it('认领等待期间 owner generation 切换时不向新 owner 广播旧 claim', async () => {
-    h.grokCredentialPresent = false; // 只观察 Anthropic 的异步认领广播
+    h.grokCredentialPresent = false;
     let releaseCache!: () => void;
     h.loadAnthropicDiskCache.mockImplementationOnce(
       () =>
@@ -512,23 +486,17 @@ describe('native provider connection claim on read', () => {
   });
 
   it('不受信 sender(含 device-link 合成 event)只读,不触发认领与清单拉取', async () => {
-    // 这条通道也服务 device-link 与可能不受信的渲染上下文:它们只该拿到只读快照,
-    // 不该顺带写绑定文件、改动清单(PR #548 review)。
     const connected = await connectedMap(false);
     expect(connected.anthropic).toBe(false);
     expect(connected.xai).toBe(false);
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);
     expect(h.loadAnthropicDiskCache).not.toHaveBeenCalled();
 
-    // 本机主页面读一次即恢复自愈。
     expect((await connectedMap(true)).anthropic).toBe(true);
     await vi.waitFor(() => expect(h.loadAnthropicDiskCache).toHaveBeenCalledTimes(1));
   });
 
   it('openai 同样按 sender 分流:不受信只读,不触发 reconcile 的硬链与绑定写入', async () => {
-    // hasCodexOAuthLogin 会经 getAccessToken 走 reconcileWithSystemCodex —— 建凭证硬链 +
-    // 为首个 owner 补写绑定。判据不是「有没有发上游请求」,而是「不受信 sender 能不能引发
-    // 特权状态变更」(PR #548 review)。
     await connectedMap(false);
     expect(h.codexLoginReadOnly).toHaveBeenCalled();
     expect(h.codexLoginWithSideEffects).not.toHaveBeenCalled();

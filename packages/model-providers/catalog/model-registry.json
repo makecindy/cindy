@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-11-26T04:12:01.000Z",
+  "updatedAt": "2026-11-26T04:12:01.001Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -16221,7 +16221,10 @@
       ],
       "defaults": {
         "name": "Hy4 preview",
-        "defaultEffort": "medium"
+        "efforts": [
+          "high"
+        ],
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16248,7 +16251,11 @@
       "id": "tencent/hy4",
       "aliases": [],
       "defaults": {
-        "name": "Hy4"
+        "name": "Hy4",
+        "efforts": [
+          "high"
+        ],
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16276,6 +16283,10 @@
       "aliases": [],
       "defaults": {
         "name": "Hy4 Flash",
+        "efforts": [
+          "high"
+        ],
+        "defaultEffort": "high",
         "contextWindow": 1000000,
         "maxOutputTokens": 64000,
         "supportsImageInput": true,

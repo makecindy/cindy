@@ -1,6 +1,3 @@
-/** Compatibility view for ghost_forge_guide. Authoring docs live only in the built-in Skill.
- * Raw imports embed the same shipped Markdown in dev, tests and packaged builds.
- */
 import overview from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-overview.md?raw';
 import sourceVerification from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-source-verification.md?raw';
 import routineEvents from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-routine-events.md?raw';
@@ -12,6 +9,7 @@ import toolDiscovery from '../../../resources/system-skills/cindy-plugin-creator
 import manual from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-manual.md?raw';
 import runtime from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-runtime.md?raw';
 import agentModels from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-agent-models.md?raw';
+import decisionsRerank from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-decisions-rerank.md?raw';
 import media from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-media.md?raw';
 import hostContext from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-host-context.md?raw';
 import agentCallContext from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-agent-call-context.md?raw';
@@ -67,6 +65,7 @@ export const FORGE_GUIDE = [
   manual,
   runtime,
   agentModels,
+  decisionsRerank,
   media,
   hostContext,
   agentCallContext,
@@ -110,5 +109,4 @@ export const FORGE_GUIDE = [
   compatibility,
 ].join('\n');
 
-/** ghost_forge_guide section "pages": the same PAGE-GENERATION.md the MCP Apps manual header hashes. */
 export const FORGE_PAGE_MANUAL = pageGeneration;

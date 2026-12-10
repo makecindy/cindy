@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Unit regression: iOS reports the current token on every token read. Mounting
-// the real bridge must settle, and a real rotation must still upload its token.
-// Realm tests cover HTTP/signing; this fixture covers the missing event wiring.
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -135,18 +132,12 @@ it('keeps the native read marker when the echoed callback waits on preferences p
   expect(state.uploads).toEqual(['rotated-token']);
 });
 
-// Unit regression: iOS reports the current token on every native read. A failed
-// registration must keep its dedupe marker so repeated reads of the same token
-// do not each start another network request. Foreground/profile recovery still
-// retries through reconcile(), and a rotated token carries a new value.
 it('does not retry the same failed native token event', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const root = createRoot(document.createElement('div')); roots.push(root);
   state.failSyncAlways = true;
   await act(async () => { root.render(createElement(PushNotificationsBridge)); });
   expect(state.syncAttempts).toEqual([undefined, 'initial-token']);
-  // A new token bypasses the echo fence and reaches the failing registration
-  // inside the token listener, which is the path that must keep its marker.
   await act(async () => { state.listener?.({ type: 'ios', data: 'external-token' }); });
   expect(state.syncAttempts).toEqual([undefined, 'initial-token', 'external-token']);
   for (let event = 0; event < 3; event++) {
@@ -156,8 +147,6 @@ it('does not retry the same failed native token event', async () => {
   expect(state.uploads).toEqual([]);
 });
 
-// Unit regression: refreshing the same signed-in profile must not re-upload
-// its push token. The native-event test above does not rerender the auth context.
 it('keeps the same registration after a profile refresh and resyncs on account switch', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const root = createRoot(document.createElement('div'));
@@ -182,7 +171,6 @@ it('keeps the same registration after a profile refresh and resyncs on account s
   }
 });
 
-// A cached session can render offline and recover without changing its account ID.
 it('recovers a failed initial registration on profile refresh, then stops repeating it', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const root = createRoot(document.createElement('div'));
@@ -206,8 +194,6 @@ it('recovers a failed initial registration on profile refresh, then stops repeat
   }
 });
 
-// Cached sessions must repair both a failed opt-out and a failed token rotation
-// on foreground, even if iOS never emits another token event.
 it.each(['unregister', 'rotation'] as const)('recovers a pending %s on foreground', async (operation) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const root = createRoot(document.createElement('div'));
@@ -238,7 +224,6 @@ it.each(['unregister', 'rotation'] as const)('recovers a pending %s on foregroun
   expect(state.reads).toBe(reads);
 });
 
-// Settings can queue an opt-out after startup has already succeeded.
 it('finds a later offline opt-out on same-account profile recovery', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const root = createRoot(document.createElement('div'));
@@ -261,8 +246,6 @@ it('finds a later offline opt-out on same-account profile recovery', async () =>
   }
 });
 
-// Regression: when Agent-Net push is selected but its trust scope has not booted yet,
-// native token-listener events must wait instead of firing a doomed AGENT_NET_NOT_READY upload.
 it('ignores early native token callbacks until the Agent-Net push scope is ready', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const { installMobileAgentNetPush, publishMobileAgentNetPushScope } = await import('@/device-link/agentNetPushRegistry');

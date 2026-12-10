@@ -1,11 +1,3 @@
-/**
- * slack-hook-protocol 阶段 12(Slack 网关工具帧)测试:
- *   1. tool.request / tool.response 构造 -> 序列化 -> 解析 round-trip
- *   2. tool.response 的 ok/error 字段联动约束(失败必须结构化错误, 成功禁带)
- *   3. tool 名开放集合: 未知工具名通过 parse(业务层负责 UNKNOWN_TOOL)
- *   4. welcome.features 能力标识常量
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -19,7 +11,6 @@ import {
   type ToolResponsePayload,
 } from '../index';
 
-/** 构造 -> 序列化 -> 解析, 断言等价并返回解析结果。 */
 function roundTrip(message: HookMessage): HookMessage {
   const parsed = parseHookMessage(serializeHookMessage(message));
   expect(parsed.ok, parsed.ok ? '' : parsed.error).toBe(true);
@@ -28,7 +19,6 @@ function roundTrip(message: HookMessage): HookMessage {
   return parsed.message;
 }
 
-/** 基于合法消息改坏字段, 断言解析失败且错误信息含关键词。 */
 function expectReject(mutated: unknown, keyword: string): void {
   const parsed = parseHookMessage(mutated);
   expect(parsed.ok).toBe(false);

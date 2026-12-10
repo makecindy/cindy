@@ -329,8 +329,6 @@ it('parses append-only openingGreeting and playInteractionSound flags cleanly an
   expect(olderHost?.playInteractionSound).toBeUndefined();
 });
 
-// Unit: the same full ID must survive a mobile settings response and both
-// global/companion writes; an adjacent variant must not become selected.
 it('matches colon-qualified models in mobile settings and sends their complete Device Link identities', () => {
   const first = { ...cindyStandard, id: 'example/realtime:one', name: 'Voice One' };
   const second = { ...cindyStandard, id: 'example/realtime:two', name: 'Voice Two' };

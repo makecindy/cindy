@@ -1,13 +1,6 @@
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
 import path from 'node:path';
-/**
- * Per-(provider instance, runtime, model id) local reference-price patches.
- *
- * The JSON file is an internal persistence detail. Users edit it only through Settings.
- * Records are sparse and keep the remote reference used when they were saved; if that
- * reference later changes, the local patch wins and the UI exposes a conflict/reset state.
- */
 
 import type { AgentKind, ModelRegistry, Provider } from '@cindy/model-providers';
 
@@ -203,8 +196,6 @@ function comparable(quote: ModelPriceQuote | undefined): ComparablePrice | null 
     outputPerMtok: quote.outputPerMtok,
     cacheReadPerMtok: quote.cacheReadPerMtok ?? null,
     cacheCreatePerMtok: quote.cacheCreatePerMtok ?? null,
-    // 1h 缓存写入价不进入比较：它不是设置里可编辑的字段，参考价新增这一项不能让
-    // 已保存的自定义价变成「参考价已变化」冲突。
     ...(quote.inputTokenPriceBands
       ? {
           inputTokenPriceBands: quote.inputTokenPriceBands.map((band) => {
@@ -229,9 +220,6 @@ function sparseValues(
   const values: ModelPriceOverrideValues = {};
   const currencyChanged = desired.currency !== reference.currency;
   if (currencyChanged) values.currency = desired.currency;
-  // Currency changes cannot reuse any numeric value from the reference quote: doing so would
-  // relabel (for example) USD long-context bands as CNY without an exchange conversion. Persist
-  // the complete user-entered quote so mergedQuote rewrites every inherited band in the new unit.
   if (currencyChanged) {
     values.inputPerMtok = desired.inputPerMtok;
     values.outputPerMtok = desired.outputPerMtok;
@@ -281,13 +269,6 @@ function mergedQuote(
           : {}),
       }
     : undefined;
-  // A same-currency update can drop the long-context bands the patch was saved
-  // against (typical of a fidelity downgrade to a band-less fallback catalog).
-  // Discarding the bands would flatten long-context estimates, but freezing the
-  // whole saved snapshot would also stop un-overridden base prices from following
-  // the remote. Split the difference: base prices keep following the new
-  // reference, while each saved band keeps its relative multiplier and is
-  // re-anchored onto the new baselines.
   const reAnchorBandValue = (
     bandValue: number | undefined,
     savedBaseValue: number | undefined,
@@ -331,10 +312,6 @@ function mergedQuote(
           })),
         }
       : undefined;
-  // A sparse numeric patch was entered in the saved base currency. If the remote
-  // route later changes currency or loses its reference price, merging it into the
-  // new/empty quote would silently relabel or discard the user's number. Keep using
-  // the saved reference as the merge base until the user accepts/reset the conflict.
   const mergeReference =
     bandPreservingReference ??
     (savedBaseQuote &&
@@ -360,16 +337,10 @@ function mergedQuote(
     overrideValue: number,
   ): number | undefined => {
     if (bandValue === undefined) return undefined;
-    // A base-price edit does not erase the provider's long-context pricing curve. Preserve each
-    // inherited tier's relative multiplier for both same-currency edits and currency switches;
-    // otherwise editing the baseline would flatten every tier to the same price.
     return referenceValue !== undefined && referenceValue > 0
       ? (bandValue / referenceValue) * overrideValue
       : overrideValue;
   };
-  // 设置里只有一个「缓存写入」价。改它时 1h 写入价按「该档 1h 价 ÷ 基础 5m 价」跟着
-  // 投影（与分档 5m 价同一个分母，长上下文倍率才不丢）；不改时沿用参考价；清空缓存
-  // 写入价则 1h 一并清空。
   const projectCacheCreate1h = (
     reference1h: number | undefined,
     reference5m: number | undefined,
@@ -436,14 +407,12 @@ function mergedQuote(
     ...(cacheCreatePerMtok !== undefined && cacheCreate1hPerMtok !== undefined
       ? { cacheCreate1hPerMtok }
       : {}),
-    // Standard-price edits do not change the independent Fast tariff or its currency.
     ...(mergeReference?.priority && mergeReference.currency === currency
       ? { priority: mergeReference.priority }
       : {}),
   };
 }
 
-/** Saved sparse patches, not a fresh provider quote or a billing request. */
 export function inspectModelPriceOverrides(root: string) {
   return inspectSettingsJson(path.join(root, 'model-price-overrides.json'), raw => {
     validateOptionalSettingsFields(raw, { version: value => value === STORE_VERSION, entries: isSettingsRecord });
@@ -499,7 +468,6 @@ export function readModelPriceOverrideView(
     override: record?.values ?? null,
     conflict: Boolean(record && !sameComparable(record.baseReference, comparable(reference))),
     registryUpdatedAt: registry?.updatedAt ?? null,
-    // Report the currencies accepted by the price override save handler.
     allowedCurrencies: getHostModelPriceCurrencies(),
   };
 }
@@ -548,7 +516,6 @@ export function clearModelPriceOverride(target: ModelPriceOverrideTarget): void 
 export const getHostModelPriceStore = () => store;
 export const getHostModelPriceCurrencies = (): MoneyCurrency[] =>
   currentLedgerCurrency() === 'USD' ? ['USD'] : ['USD', 'CNY'];
-/** Explicit typed form choices, serialized by the native file lock. */
 export async function commitHostModelPrices(
   entries: Array<ModelPriceOverrideTarget & ModelPriceOverrideDesiredQuote>,
   registry: ModelRegistry | null | undefined,
@@ -564,8 +531,6 @@ export async function commitHostModelPrices(
       const previous = current.value.entries[key];
       const reference = currentConnectionReference(target, registry);
       const effective = previous && mergedQuote(previous, reference, previous.values, previous.baseReference);
-      // An unchanged row retains its sparse patch and original conflict baseline.
-      // Editing another row must not freeze current upstream prices into this one.
       const unchanged = effective && (['currency', 'inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheCreatePerMtok'] as const)
         .every(field => (effective[field] ?? null) === values[field]);
       next[key] = unchanged ? (rawOverrides.entries?.[key] ?? previous) : { ...target,
@@ -575,11 +540,6 @@ export async function commitHostModelPrices(
   }, options);
 }
 
-/**
- * Custom-provider deletion cleanup. The caller serializes this with provider config mutations;
- * the returned closure restores only this provider's removed records while preserving unrelated
- * override writes.
- */
 export function stageProviderModelPriceOverridesClear(providerId: string): () => boolean {
   const entries = readEntries();
   const removed = Object.fromEntries(
@@ -601,23 +561,12 @@ export function stageProviderModelPriceOverridesClear(providerId: string): () =>
   };
 }
 
-/**
- * 覆盖记录的一次性快照。历史用量聚合按 model-day 逐行取价,每行都走
- * `readEntries()` 会重复 stat 覆盖文件(Windows/慢盘上数百上千次同步磁盘访问);
- * 聚合开始时读一次快照、贯穿整轮复用。
- */
 export type ModelPriceOverridesSnapshot = Readonly<Record<string, StoredModelPriceOverride>>;
 
 export function readModelPriceOverridesSnapshot(): ModelPriceOverridesSnapshot {
   return readEntries();
 }
 
-/**
- * 把持久化的稀疏覆盖合并到调用方给定的参考价上（典型:按历史日期 `at` 解析出的
- * 参考价）。目录里烘焙的 user-override 报价是按当前日期合并的,历史估值不能直接
- * 回用——未覆盖字段必须跟随查询时点的参考价。无该目标的覆盖记录时返回 undefined。
- * 批量取价的调用方应传入同一份 `entries` 快照,避免逐行重读覆盖文件。
- */
 export function mergeStoredModelPriceOverride(
   target: ModelPriceOverrideTarget,
   reference: ModelPriceQuote | undefined,
@@ -628,9 +577,6 @@ export function mergeStoredModelPriceOverride(
   return mergedQuote(record, reference, record.values, record.baseReference);
 }
 
-/**
- * `at` 让覆盖的未覆盖字段跟随那一天的参考价(历史用量估价)；批量调用方传同一份 `entries` 快照。
- */
 export function applyModelPriceOverrides(
   pricing: ModelPricingCatalog,
   registry: ModelRegistry | null | undefined,
@@ -645,7 +591,6 @@ export function applyModelPriceOverrides(
   for (const record of Object.values(options.entries ?? readEntries())) {
     if (record.providerId === 'xd') continue;
     const key = modelPricingKey(record.modelId, record.agent);
-    // The projection already checked this engine's endpoint and historical tariff date.
     const reference = pricing[record.providerId]?.[key] ?? providerReferencePriceQuote(
       record.providerId, record.modelId, registry, { agent: record.agent, at: options.at },
     );
@@ -665,5 +610,4 @@ export const __testing = {
   mergedQuote,
 };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const modelPriceOverridePortableSettings = portableOverrideSettings(store);

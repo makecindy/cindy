@@ -1,8 +1,3 @@
-/**
- * Zero-Electron plugin-author handlers shared by the Desktop IPC adapter and the
- * Node Host binding: argument validation, author/picker calls and the redacted
- * error mapping.
- */
 import { z } from 'zod';
 
 import { parseVisibilityAudience, PluginProtocolError } from '@cindy/plugin-protocol';
@@ -13,14 +8,10 @@ import { ServerApiError } from '../serverApiClient.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { PluginAuthorUnsupportedError, type PluginAuthorApi } from './api.js';
 
-/** Maps author/picker failures to stable IPC codes without leaking server details. */
 export function mapPluginAuthorError(error: unknown): never {
-  // Only the list probe decides "no author routes"; it throws this error.
-  // A 404 anywhere else is a business answer (plugin or version not found).
   if (error instanceof PluginAuthorUnsupportedError) {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin author features are not available on this server');
   }
-  // Checked before IPC errors: server codes can look like IPC codes but carry server messages.
   if (error instanceof ServerApiError) {
     if (error.statusCode === 0) throwIpcError('INTERNAL', 'Network unavailable');
     if (isIpcErrorCode(error.code)) throwIpcError(error.code, 'Plugin author request failed');
@@ -35,7 +26,6 @@ export function mapPluginAuthorError(error: unknown): never {
 const departmentId = z.string().min(1).max(191);
 const resourceId = z.string().min(1).max(256);
 
-/** Author management handlers (#1504 permission table); the server enforces creator/maintainer roles. */
 export function createPluginAuthorManagementHandlers(api: () => PluginAuthorApi) {
   return {
     listPlugins: (raw: unknown) => api().listPages(z.string().min(1).max(4096).optional().parse(raw) ?? null),
@@ -55,8 +45,6 @@ export function createPluginAuthorManagementHandlers(api: () => PluginAuthorApi)
         parseVisibilityAudience(audience);
         return api().update(input.pluginId, update);
       }
-      // Same rule as the server: role conditions already on the plugin may stay (even legacy
-      // names); adding one is refused. Read the current audience to know which roles exist.
       return api().detail(input.pluginId).then((current) => {
         const existingRoles = current.visibilityAudience?.type === 'matchAny' ? current.visibilityAudience.roles ?? [] : [];
         parseVisibilityAudience(audience, 'visibilityAudience', { existingRoles });

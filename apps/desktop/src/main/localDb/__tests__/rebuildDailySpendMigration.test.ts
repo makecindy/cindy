@@ -5,7 +5,6 @@ import { runMigrationReplay } from '../migrationRunner';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 
-// Migration companion scripts intentionally use CommonJS so the runtime loader can replay them.
 const { default: migration0085 } = (await import(
   '../../../../drizzle/scripts/0085_skinny_iron_man'
 )) as { default: { run(db: Database.Database): void } };
@@ -74,8 +73,6 @@ function spendRows(db: Database.Database): Array<Record<string, unknown>> {
 
 describe('0085 daily_spend rebuild from message ledger', () => {
   it('restores a day total that the old single-row schema had overwritten', () => {
-    // 复现真实事故:当天先累计了 CNY,账本币种翻成 USD 后旧写入路径用新金额覆盖整行,
-    // 149.13 永久消失、只剩 15.44。消息级 turnCost 从未丢过,据此重建。
     const db = setupDb();
     db.prepare(
       `INSERT INTO daily_spend (day, cost_amount, cost_currency, updated_at) VALUES (?, ?, ?, ?)`,
@@ -94,8 +91,6 @@ describe('0085 daily_spend rebuild from message ledger', () => {
   });
 
   it('never lowers an existing total', () => {
-    // 有些费用不挂在消息上(scheduler 直接归因、历史 legacy 列),重建拿不到它们。
-    // 单调不减:重建只补齐被覆盖掉的部分,不会因为消息侧看不见就抹掉已记的账。
     const db = setupDb();
     db.prepare(
       `INSERT INTO daily_spend (day, cost_amount, cost_currency, updated_at) VALUES (?, ?, ?, ?)`,
@@ -166,8 +161,6 @@ describe('0085 daily_spend rebuild from message ledger', () => {
   });
 });
 
-// Migration tier. Only the runner executes the frozen SQL and companion together.
-// A pre-0085 daily payment can be smaller than the subscription estimate alone.
 it('preserves paid spend across an interrupted upgrade and excludes only subscription value', () => {
   const db = new Database(':memory:');
   const dir = mkdtempSync(path.join(tmpdir(), 'cindy-0085-'));

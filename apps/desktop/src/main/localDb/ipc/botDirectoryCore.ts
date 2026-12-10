@@ -1,4 +1,3 @@
-/** Companion directory projection shared by the Desktop and the Node Host. */
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
@@ -30,7 +29,6 @@ interface BotProfileProjectionPorts {
   readModelChain(config: Record<string, unknown>): Promise<BotModelRoute[]>;
 }
 
-/** How many candidate rows the preview query inspects (see below). */
 const CANONICAL_PREVIEW_SCAN = 100;
 
 type BotModelOverrideProjection = { model: string; providerId: string | null; effort: string; fastMode: boolean | 'ultrafast' };
@@ -46,8 +44,6 @@ function normalizeBotModelOverride(value: unknown): BotModelOverrideProjection |
   };
 }
 
-/** Explicit group deliveries are complete replies independent of the canonical turn.
- * The transcript also accepts persisted usage/cost as a legacy turn seal. */
 export function canonicalReplyCompleted() {
   return sql`(json_extract(${messages.agentMeta}, '$.turnCompleted') = 1
     OR json_extract(${messages.agentMeta}, '$.turnMoney.amount') > 0
@@ -57,22 +53,13 @@ export function canonicalReplyCompleted() {
       AND length(trim(json_extract(${messages.agentMeta}, '$.sourceGroup.groupId'))) > 0))`;
 }
 
-/** Visibility shared by the local unread count and remote reply watermark. */
 export function canonicalReplyVisibility() {
   return [
-    // Failed Codex sampling output is work history, not an addressed reply.
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL)`,
-    // Unconfirmed output remains work history after its native runtime closes.
     sql`(${messages.agentMeta} IS NULL OR COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) = 0)`,
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.assistantPhase') IS NOT 'commentary')`,
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.parentToolUseId') IS NULL)`,
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.parent_tool_use_id') IS NULL)`,
-    // A completed reply remains visible even when the same turn continues with tools.
-    // Only unsealed pre-tool narration is hidden by the companion transcript.
-    // Only the nearest live tool matters: if a new user turn precedes it, every
-    // later tool is also outside this reply's turn. Stop the indexed tool scan at
-    // that first row, then bound the input scan by its time. Searching for the next
-    // input first would rescan the entire tail for each narration in a long turn.
     sql`(${canonicalReplyCompleted()} OR NOT EXISTS (
       SELECT 1 FROM (
         SELECT subsequent_tool.created_at FROM messages AS subsequent_tool
@@ -93,19 +80,6 @@ export function canonicalReplyVisibility() {
   ];
 }
 
-/**
- * Latest visible message of a Bot's canonical chat, for the Bots list rows.
- *
- * Read-only Bot projection with the ordinary preview
- * boundaries plus companion reply visibility: only
- * user / assistant rows, no rewind-truncated rows, no hidden auto-resume
- * prompts, and nothing before the session's `/clear` boundary. Indexed
- * batches skip empty content without hiding a preceding real reply.
- *
- * A small window instead of `LIMIT 1`: `content` is a serialized structure, and
- * rows whose text cannot be extracted (attachment-only sends, synthetic UI
- * triggers) must be skipped rather than shown as an empty preview.
- */
 export async function readBotDirectoryChatPreview(
   db: DbClient['drizzle'],
   canonicalSessionId: string | null,
@@ -129,7 +103,6 @@ export async function readBotDirectoryChatPreview(
           eq(messages.sessionId, canonicalSessionId),
           repliesOnly ? eq(messages.role, 'assistant') : inArray(messages.role, ['user', 'assistant']),
           or(eq(messages.role, 'user'), and(...canonicalReplyVisibility())),
-          // During generation, prose blocks are progress. Only a sealed answer is a reply preview.
           ...(running ? [sql`(${messages.role} != 'assistant' OR ${canonicalReplyCompleted()})`] : []),
           isNull(messages.rewindAt),
           sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.autoResume') IS NOT 1)`,
@@ -141,8 +114,6 @@ export async function readBotDirectoryChatPreview(
       .orderBy(desc(messages.createdAt))
       .limit(CANONICAL_PREVIEW_SCAN).offset(offset);
     for (const row of rows) {
-      // Share the transcript's classifier: legacy imports also used parentUuid
-      // for ordinary message links, so field presence alone would hide replies.
       if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) continue;
       const preview = extractMessagePreview(row.content, row.role);
       if (preview) {
@@ -159,21 +130,8 @@ export async function readBotDirectoryChatPreview(
   return { preview: null, createdAt: null, role: null };
 }
 
-/** Anything above this is rendered as `99+`, so counting further is wasted work. */
 const CANONICAL_UNREAD_SCAN = 100;
 
-/**
- * How many replies landed in a Bot's canonical chat after the user last read it.
- *
- * Read position is renderer state (see `features/bots/botReadState.ts`) and is
- * passed in per request — main never persists it, so this stays a pure read.
- * Only the Bot's own `assistant` output counts: the user's sends and internal
- * Bot-to-Bot conversation traces are never "unread". The remaining visibility
- * rules are exactly the preview's (no rewind-truncated rows, no hidden
- * auto-resume prompts, nothing before the `/clear` boundary). One indexed
- * range scan per Bot on `idx_messages_session_created`, stopping after
- * `CANONICAL_UNREAD_SCAN` visible replies; empty rows cannot consume the cap.
- */
 async function countCanonicalUnread(
   db: DbClient['drizzle'],
   canonicalSessionId: string | null,
@@ -238,9 +196,6 @@ export async function readBotProfileProjection(
         )
     : [];
   const byId = new Map(sessionRows.map((row) => [row.id, row]));
-  // Each batch returns at most one snapshot per linked task. The correlated
-  // lookup uses the session/prepared index inside SQLite; historical capability JSON
-  // stays in the worker instead of crossing one RPC per link (or all at once).
   const runtimeRows: (typeof botRuntimeSnapshots.$inferSelect)[] = [];
   const runtimeSessionIds = [...new Set(links.map(link => link.sessionId))];
   for (let offset = 0; offset < runtimeSessionIds.length; offset += 100) {
@@ -248,8 +203,6 @@ export async function readBotProfileProjection(
     const batch = runtimeSessionIds.slice(offset, offset + 100);
     runtimeRows.push(...await db.select().from(botRuntimeSnapshots)
       .where(inArray(botRuntimeSnapshots.id, db.select({
-        // Keep the outer column qualified: Drizzle strips column qualifiers in
-        // single-table projections, which would otherwise bind to latest.id.
         id: sql<string>`(SELECT latest.id FROM bot_runtime_snapshots AS latest
           WHERE latest.session_id = "sessions"."id"
           ORDER BY latest.prepared_at DESC, latest.applied_at DESC, latest.id DESC LIMIT 1)`,
@@ -301,8 +254,6 @@ export async function readBotProfileProjection(
     identitySource: version?.identitySource ?? '',
     invitation,
     userContextSource: typeof config.userContextSource === 'string' ? config.userContextSource : '',
-    // 与 userContextSource 同款:存在档案 JSON 里,投影成顶层字段。老档案没有这
-    // 个键 → undefined → 界面回落「用名字称呼」,与升级前行为一致。
     ...(readBotGender(config.gender) ? { gender: readBotGender(config.gender) } : {}),
     avatar: profile.avatar,
     avatarColor: profile.avatarColor,
@@ -315,14 +266,6 @@ export async function readBotProfileProjection(
     templateId: typeof config.templateId === 'string' ? config.templateId : inferBotTemplatePresetId(version?.identitySource ?? '') ?? undefined,
     currentVersion: profile.currentVersion,
     canonicalSessionId: canonicalSessionId ?? undefined,
-    /*
-      伙伴的家在磁盘上的位置。文件夹化的全部用户价值就是「能用编辑器改、能备份、
-      能复制一份」—— 而在这之前界面上没有一处告诉用户它在哪。
-
-      Hermes 不需要这个:它是命令行,用户本来就站在文件系统里(`~/.hermes/profiles/<名字>/`,
-      见 bot-mode.md 的 CLI parity 表)。Cindy 是桌面应用,不给入口就等于没有。
-      这一条是 Cindy 自己的产品判断,不是抄来的。
-    */
     homeDir: botProfileDir(owner.userDataDir, profile.id),
     lastMessagePreview: latestMessage.preview,
     lastMessageAt: latestMessage.createdAt,
@@ -338,9 +281,6 @@ export async function readBotProfileProjection(
       model:
         primaryModelRoute?.model ??
         (typeof config.model === 'string' ? config.model : 'claude-sonnet-4-6'),
-      // Renderer treats this as the source-of-truth marker: null means the
-      // concrete model above is only a resolved cache and must follow the
-      // current Gateway/Catalog default.
       modelOverride: normalizeBotModelOverride(config.modelOverride),
       providerId:
         primaryModelRoute?.providerId ??
@@ -359,7 +299,6 @@ export async function readBotProfileProjection(
         ? normalizeBotModelChain(config.modelChainOverride)
         : null,
       skillMode: config.skillMode === 'allowlist' ? 'allowlist' : 'inherit',
-      // 跟随全局时被单独关掉的那几项(见 botProfileRuntime 的 excludedSkills)。
       skillsExcluded: Array.isArray(config.skillsExcluded)
         ? config.skillsExcluded.filter((item): item is string => typeof item === 'string')
         : [],
@@ -376,8 +315,6 @@ export async function readBotProfileProjection(
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
       memory: config.memory !== false,
       permissions: config.permissions === 'trusted' || config.permissions === 'auto' ? config.permissions : 'ask',
-      // Stored and enforced elsewhere (input handoff policy, scheduler follow); the settings page reads them
-      // back from here, so an explicit choice must survive a reload. Absent keeps the defaults.
       ...(config.inputHandoff === false ? { inputHandoff: false } : {}),
       ...(config.allowSchedulerFollow === true ? { allowSchedulerFollow: true } : {}),
       ...(readBotProjectMode(config) ? { projectMode: true } : {}),
@@ -408,9 +345,7 @@ export async function readBotProfileProjection(
           updatedAt: row.updatedAt,
           status: row.status,
           role: link.role,
-          // 群专线没有自己的页面:通知 / 灵动岛入口要据此回到它所在的群。
           ...(groupId ? { groupId } : {}),
-          // 私聊话题没有自己的页面:通知等入口据此打开私聊并展开这个话题。
           ...(threadRoot ? { threadRoot } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)
@@ -435,13 +370,6 @@ export async function readBotProfileProjection(
   };
 }
 
-/**
- * The inbox snooze of a teammate's main conversation, in the Session's own ISO fields so
- * controllers reuse the task rule (new input after `snoozedAt` wakes it). `userSendAt` is the
- * latest input: the Session's own value or the newest visible message, whichever is later. A
- * message another task sends with a tool does not move the Session's `userSendAt`, and a
- * teammate asked to get a decision must not stay hidden behind an earlier snooze.
- */
 export interface BotInboxSnooze {
   snoozedUntil: string | null;
   snoozedAt: string | null;
@@ -453,23 +381,14 @@ export function botInboxSnooze(
   latest: { role: BotChatRole | null; createdAt: number | null },
 ): BotInboxSnooze {
   const iso = (ms: number | null) => ms == null ? null : new Date(ms).toISOString();
-  // Streamed text keeps its start timestamp. Use the terminal timestamp only when
-  // the visible reply belongs to that turn, so old replies cannot wake a later snooze.
   const replyEndedAt = latest.role === 'assistant' && row.activeTurnStartedAt != null
     && (latest.createdAt ?? 0) >= row.activeTurnStartedAt ? row.lastTurnEndedAt ?? 0 : 0;
   const inputAt = Math.max(row.userSendAt ?? 0, latest.createdAt ?? 0, replyEndedAt);
   return { snoozedUntil: iso(row.snoozedUntil), snoozedAt: iso(row.snoozedAt), userSendAt: iso(inputAt || null) };
 }
 
-/** Upper bound on how many Bot read positions one list call may carry. */
 const MAX_READ_STATE_ENTRIES = 500;
 
-/**
- * Parse the optional `{ lastReadAtByBotId }` body of `local-db:bots:list`.
- *
- * Hostile or stale renderer input must never break the Bots list, so anything
- * unparseable is dropped silently instead of failing the whole projection.
- */
 export function readLastReadAtMap(raw: unknown): Map<string, number> {
   const out = new Map<string, number>();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
@@ -484,7 +403,6 @@ export function readLastReadAtMap(raw: unknown): Map<string, number> {
   return out;
 }
 
-/** Explicit acknowledgement can advance an earlier window seed. */
 export function mergeBotReadPositions(
   fromRenderer: Map<string, number>,
   host: Record<string, number>,
@@ -492,8 +410,6 @@ export function mergeBotReadPositions(
 ): Map<string, number> {
   for (const [key, at] of Object.entries(host)) {
     if (key.startsWith('group:') || key.startsWith('thread:')) continue;
-    // A complete window already supplies its earliest seed / explicit ack. Only
-    // real reads from other devices may advance it; a later host seed may not.
     const readAt = fromRenderer.has(key) ? acknowledged[key] ?? 0 : at;
     if (readAt > (fromRenderer.get(key) ?? 0)) fromRenderer.set(key, readAt);
   }

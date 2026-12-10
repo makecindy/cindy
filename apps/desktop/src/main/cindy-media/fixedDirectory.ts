@@ -53,7 +53,6 @@ export async function openOrCreateFixedDirectory(
   return true;
 }
 
-/** Read the size of a fixed cache directory without following symlinks. */
 export async function getFixedDirectoryStats(
   rootDir: string,
   fileSystem: FixedDirectoryStatsFileSystem = fs.promises,
@@ -91,7 +90,6 @@ export async function getFixedDirectoryStats(
   let bytes = 0;
   let fileCount = 0;
   for (const file of files.values()) {
-    // If links also exist outside this cache, its bytes cannot be attributed to it.
     if (file.entries !== file.links) continue;
     bytes += file.size;
     fileCount++;
@@ -99,7 +97,6 @@ export async function getFixedDirectoryStats(
   return { bytes, fileCount };
 }
 
-/** Scope the fixed cache summary to the selected profile, including its intermediate directories. */
 export async function getProfileFixedDirectoryStats(
   profileDir: string,
   rootDir: string,

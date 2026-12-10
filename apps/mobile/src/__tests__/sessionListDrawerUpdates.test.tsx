@@ -71,7 +71,6 @@ vi.mock('@/session/NativeResidentHistory', async () => {
     get NativeHistorySlot() { return native.residentAvailable ? Slot : null; } };
 });
 vi.mock('@/session/SessionPaneDivider', async () => {
-  // Hoisted mock factories run before this test module's React imports initialize.
   const { useRef } = await import('react');
   return { PaneEdgeInsetProvider: ({ children }: { children: ReactNode }) => children, usePaneEdgeInset: () => 0,
     useSessionPaneDivider: (props: Parameters<typeof useSessionPaneDivider>[0]) => {
@@ -109,7 +108,6 @@ vi.mock("react-native", async () => {
     useImperativeHandle(ref, () => Object.assign(element.current!, {
       measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 400, 800),
     }), []);
-    // Native onLayout arrives after parent refs, not during child layout effects.
     useEffect(() => { onLayout?.(); }, [onLayout]);
     return createElement(
       "div",
@@ -185,8 +183,6 @@ vi.mock("@/platform/gestureHandler", async () => {
   return {
   GestureDetector: ({ children, gesture }: { children: ReactNode; gesture: unknown }) => {
     useLayoutEffect(() => {
-      // Native Gesture Handler mutates handlerTag on attachment. Sharing one
-      // gesture between the handoff window and column causes worklet warnings.
       if (native.attachedGestures.has(gesture)) throw new Error('Gesture attached to two containers');
       native.attachedGestures.add(gesture);
       return () => { native.attachedGestures.delete(gesture); };
@@ -198,7 +194,6 @@ vi.mock("@/platform/gestureHandler", async () => {
     return <div data-testid="drawer.window" style={{ width: geometry.width, height: geometry.height }}>{children}</div>;
   },
   Gesture: {
-    // panel: activeOffsetX(-16); dimmed area: activeOffsetX([-16, 16]); task pull-out: activeOffsetX(16).
     Pan: () => {
       const handlers: Record<string, any> = {};
       const chain = {
@@ -260,11 +255,6 @@ describe('shared Home drawer host', () => {
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
-  // #10989, unit: real drawer + resident ownership boundary (with and without
-  // TaskDrawerPresentationProvider). Previous tests replaced LocalHomeList with
-  // a passthrough and mocked presentation to null, missing inline iPad lists
-  // hoisted out of the panel to ResidentHomeListProvider. Minimum failure: wide
-  // iOS window (1194x834), persistent drawer, no retainedHeight.
   it.each([
     { platform: 'ios', retainedHeight: undefined, nativeHost: true, presentation: false, destination: 'panel' },
     { platform: 'ios', retainedHeight: undefined, nativeHost: true, presentation: true, destination: 'panel' },
@@ -294,9 +284,6 @@ describe('shared Home drawer host', () => {
     expect(container.querySelector('[data-testid="home.retainedSearch"]')).toBe(search);
     expect(search.value).toBe('kept filter');
   });
-  // Unit regression: the floating surface must cover the adaptive window on its
-  // first commit, including reopen after rotation; existing tests only checked
-  // that a Modal existed. Native frame timing remains a device-level check.
   it('sizes the first floating frame from the live window, including reopen after rotation', async () => {
     const render = (open: boolean) => root.render(<SessionListDrawer {...props} aboveSystemBar open={open} />);
     await act(async () => render(true));
@@ -307,8 +294,6 @@ describe('shared Home drawer host', () => {
     await act(async () => render(true));
     expect([window().style.width, window().style.height]).toEqual(['951px', '669px']);
   });
-  // Unit regression: publishing the same drawer controls must not rerender all
-  // Home rows. Existing lifetime tests caught remounts, not redundant renders.
   it('does not rerender Home for unchanged drawer controls but applies changed width', async () => {
     const render = (width = 320) => root.render(<SessionListDrawer {...props} width={width} />);
     await act(async () => render());
@@ -378,7 +363,6 @@ describe('shared Home drawer host', () => {
     expect(native.activeEffects).toBe(0);
     await act(async () => render(false, true));
     expect(selectedBy(floatingSelect)).toBe(true);
-    // Rotation completes the old overlay handoff without hiding the list.
     props.onClosed.mockClear();
     await act(async () => render(true, false, true));
     expect(props.onClosed).toHaveBeenCalledTimes(1);
@@ -395,9 +379,6 @@ describe('shared Home drawer host', () => {
     expect(container.querySelectorAll('[data-testid="sessionDrawer.retainedHost"]')).toHaveLength(1);
   });
   it('renders the retained list for its own changes only, not for outer renders or replaced callbacks', async () => {
-    // Regression 2026-11-12 (pulling the floating list out felt slow on a wide portrait window): the task
-    // layout rebuilt the Home element on each of its renders and the route replaced its callbacks on
-    // opening, so the whole list rendered again before the panel could appear and on every layout render.
     const owners = [{ select: vi.fn(), run: vi.fn() }, { select: vi.fn(), run: vi.fn() }];
     const render = (open: boolean, owner = 0) => root.render(
       <SessionTaskDrawerProvider enabled focused windowHeight={900} topInset={0} floatingWidth={400}
@@ -413,7 +394,6 @@ describe('shared Home drawer host', () => {
     await act(async () => render(false));
     expect(native.widths.length).toBe(prepared);
     await act(async () => render(true, 1));
-    // The one render left is Home resuming its own work on becoming visible.
     expect(native.widths.length).toBe(prepared + 1);
     const item = { session: { id: 's9' } } as Parameters<NonNullable<MobileHomeProps['onSelectSession']>>[0], action = () => undefined;
     native.home!.onSelectSession!(item); native.home!.runNavigation!(action);
@@ -448,7 +428,6 @@ describe('shared Home drawer host', () => {
     expect(motion.progress.value).toBe(0);
     expect(motion.tracking.value).toBe(false);
     expect(motion.settling.value).toBe(false);
-    // A late route close update must not replay exit or invoke navigation twice.
     await act(async () => render(true, false));
     await act(async () => vi.advanceTimersByTime(motionDuration.exit + motionDuration.enter));
     expect(props.onClosed).toHaveBeenCalledTimes(1);
@@ -456,8 +435,6 @@ describe('shared Home drawer host', () => {
     expect(container.querySelector('[data-testid="home.retainedSearch"]')).toBe(list);
     expect(native.instances).toBe(1);
     expect(native.unmounts).toBe(0);
-    // Returning quickly to portrait and opening again starts a new handoff,
-    // while keeping the same list and completing each presentation only once.
     await act(async () => render(false, false));
     await act(async () => render(false));
     await act(async () => render(true));
@@ -596,8 +573,6 @@ describe('shared Home drawer host', () => {
     expect(firstCommit).toEqual([true]);
     expect(native.mounts).toBe(1);
   });
-  // Unit, #11621: on platforms without interactive stack pop, a cancelled or
-  // short link-return swipe must leave both the task and the drawer in place.
   it('pops a linked task only on a committed swipe without moving the drawer', async () => {
     const onSwipeBack = vi.fn(), onOpen = vi.fn();
     function Probe() {
@@ -653,7 +628,6 @@ describe('shared Home drawer host', () => {
     const pull = native.pans.open!;
     pull.start!({ translationX: 20 });
     pull.update!({ translationX: 60 });
-    // Last onUpdate is below threshold; the release moved beyond it without a flick.
     pull.end!({ translationX: 256, velocityX: 0 });
     expect(onCancel).not.toHaveBeenCalled();
     expect(motion!.progress.value).toBe(1);
@@ -672,7 +646,6 @@ describe('shared Home drawer host', () => {
     native.gesture.end!({ translationX: -40, velocityX: 0 });
     expect(props.onClose).not.toHaveBeenCalled();
     expect(dragX!.value).toBe(0);
-    // The UI thread is halfway through that return when a second pan activates.
     progress!.value = 0.9;
     native.cancel.mockClear();
     native.gesture.start!();
@@ -702,7 +675,6 @@ describe('shared Home drawer host', () => {
     native.gesture.update!({ translationX: -100 });
     native.gesture.end!({ translationX: -100, velocityX: 0 });
     expect(props.onClose).not.toHaveBeenCalled();
-    // The first 100-point swipe is rebounding and still leaves 80 points hidden.
     progress!.value = 0.75;
     native.gesture.start!();
     native.gesture.update!({ translationX });
@@ -713,9 +685,6 @@ describe('shared Home drawer host', () => {
       expect(dragX!.value).toBe(0);
     }
   });
-  // User request 2026-11-06: the floating drawer's edge drags the shared width like the
-  // side column, without showing a grip. User decision 2026-11-12: its drag band sits
-  // on the overlay above the panel and dimmed area, so taps near the edge reach them.
   it('resizes the floating drawer from its edge and drops the handle when docked or closing', async () => {
     native.reduceMotion = false;
     const onResize = vi.fn();
@@ -727,13 +696,8 @@ describe('shared Home drawer host', () => {
     expect(native.divider).toMatchObject({ enabled: true, width: 320, left: 320, bounds: resize.bounds });
     native.divider.onResize(480);
     expect(onResize).toHaveBeenCalledWith(480);
-    // A coarse move can satisfy every recognizer at once and the deeper one wins:
-    // the close and dimmed-area gestures leave the edge's 24pt band to resizing.
     expect(native.gesture.hitSlop).toEqual({ right: -24 });
     const [progress, dragX] = native.values;
-    // PR #10153 / discussion_r4548014936, unit: the old test only covered fully
-    // open geometry. A half-open rebound must move both resize and scrim gates
-    // without a React render; otherwise visible scrim drags fall into a dead zone.
     progress!.value = 0.75;
     dragX!.value = -20;
     expect(native.divider.getLeft()).toBe(220);
@@ -743,18 +707,14 @@ describe('shared Home drawer host', () => {
     fail.mockClear();
     native.pans.scrim.touchesDown({ allTouches: [{ x: 250 }] }, { fail });
     expect(fail).not.toHaveBeenCalled();
-    // At the original edge there is now scrim, so it must remain draggable.
     native.pans.scrim.touchesDown({ allTouches: [{ x: 320 }] }, { fail });
     expect(fail).not.toHaveBeenCalled();
-    // Mid-exit the drawer is still mounted; its edge must not take a new drag.
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} open={false} />));
     expect(native.divider.enabled).toBe(false);
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} persistent />));
     expect(native.divider.enabled).toBe(false);
     expect(container.querySelector('[data-testid="session.paneDivider"]')).toBeNull();
   });
-  // User request 2026-11-06 (revised): the edge only resizes, elastic past its bounds;
-  // the dimmed area takes the leaving gestures. Right stretches, then becomes Home mid-drag.
   it('stretches elastically from the edge and springs back without leaving', async () => {
     const resize = { bounds: { min: 300, max: 529 }, onResize: vi.fn(), home: { width: 669, open: vi.fn() } };
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} />));
@@ -790,7 +750,6 @@ describe('shared Home drawer host', () => {
     expect(progress!.value).toBe(1);
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} open={false} />));
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
-    // Reopening starts from the stored width and animates normally again.
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} />));
     expect(native.home?.width).toBe(320);
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} open={false} />));
@@ -808,7 +767,6 @@ describe('shared Home drawer host', () => {
     expect(props.onClose).not.toHaveBeenCalled();
     expect(progress!.value).toBe(1);
     expect(dragX!.value).toBe(0);
-    // Starting near the screen edge, Home sits closer: 0.6 of the 69pt of room.
     scrim.start!({ absoluteX: 600, translationX: 0 });
     scrim.update!({ translationX: 30 });
     scrim.end!({ translationX: 30, velocityX: 0 });
@@ -819,9 +777,6 @@ describe('shared Home drawer host', () => {
     scrim.end!({ translationX: -150, velocityX: 0 });
     expect(props.onClose).toHaveBeenCalledOnce();
   });
-  // User request 2026-11-08: selecting a task must visibly slide the floating
-  // list left, just like dismissing it. The old instant-close test missed this
-  // visual lifetime; unit tier uses a real drawer with fake animation timers.
   it('keeps a selected-task exit visible until the slide finishes, then releases navigation once', async () => {
     native.reduceMotion = false;
     const onClosed = vi.fn(() => expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull());
@@ -913,14 +868,10 @@ describe('shared Home drawer host', () => {
     expect(content().getAttribute('data-pointer-events')).toBe('auto');
     await act(async () => root.render(<SessionListDrawer {...props} open={false} />));
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
-    // PR #7079: RN's native input/accessibility contract must stop a second selection during
-    // exit; otherwise it updates lastTeammate while the coordinator retains the first route.
-    // Existing close-settlement coverage only checked eventual unmount. Unit tier, fake clock.
     expect(content().getAttribute('data-pointer-events')).toBe('none');
     expect(content().getAttribute('data-accessibility-hidden')).toBe('true');
     expect(content().getAttribute('data-accessibility-importance')).toBe('no-hide-descendants');
     expect(props.onClosed).not.toHaveBeenCalled();
-    // withTiming deliberately never delivers a completion in this test driver.
     await act(async () => vi.advanceTimersByTime(motionDuration.exit));
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
     expect(native.unmounts).toBe(1);
@@ -970,7 +921,6 @@ describe('shared Home drawer host', () => {
   it('collapses a persistent column without a modal exit or a leftover scrim', async () => {
     await act(async () => root.render(<SessionListDrawer {...props} persistent />));
     await act(async () => root.render(<SessionListDrawer {...props} persistent={false} open={false} width={0} />));
-    // Rotation must remove the column without rendering its Home at 1pt first.
     expect(native.widths.every(width => width >= 320)).toBe(true);
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
     expect(props.onClosed).not.toHaveBeenCalled();
@@ -983,10 +933,6 @@ describe('shared Home drawer host', () => {
     expect(props.onClosed).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
   });
-  // Unit regression (iOS Fabric Modal teardown): closing or docking a floating
-  // drawer previously unmounted <Modal visible> directly while visible=true,
-  // triggering Fabric's snapshot teardown without controlled onDismiss. Keep the
-  // <Modal> mounted after first open and dismiss via visible={false}.
   it('keeps the floating Modal mounted and dismisses via visible=false across close and handoff', async () => {
     native.handoffAvailable = true;
     const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
@@ -1004,7 +950,6 @@ describe('shared Home drawer host', () => {
       expect(native.modalVisible).toBe(true);
       await act(async () => native.modalOnShow?.());
 
-      // Closing transitions visible to false without unmounting the Modal host.
       await act(async () => render(false));
       expect(native.modalMounts).toBe(1);
       expect(native.modalUnmounts).toBe(0);
@@ -1013,7 +958,6 @@ describe('shared Home drawer host', () => {
       expect(props.onClosed).toHaveBeenCalledTimes(1);
       await act(async () => native.modalOnDismiss?.());
 
-      // Rotation handoff keeps the same Modal alive and hides via visible=false after docking.
       await act(async () => render(true, false));
       expect(native.modalMounts).toBe(1);
       expect(native.modalVisible).toBe(true);
@@ -1034,8 +978,6 @@ describe('shared Home drawer host', () => {
   });
 });
 
-// User request 2026-11-06: in floating mode a rightward swipe on the task pulls the
-// list out under the finger instead of going back; too short a pull settles back.
 describe('pulling the floating list out from the task', () => {
   it('follows the finger, opens past a third or a flick, and otherwise cancels', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -1069,7 +1011,6 @@ describe('pulling the floating list out from the task', () => {
     pull.update!({ translationX: 40 });
     pull.end!({ translationX: 40, velocityX: 1200 });
     expect(motion!.progress.value).toBe(1);
-    // A gesture cancelled by the system while pulling lets the list go.
     pull.start!({ translationX: 16 });
     pull.finalize!();
     expect(onCancel).toHaveBeenCalledTimes(2);

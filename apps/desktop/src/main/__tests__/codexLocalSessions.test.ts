@@ -271,8 +271,6 @@ beforeEach(() => {
   electronMock.region = 'global';
   originalCodexHome = process.env.CODEX_HOME;
   originalAppData = process.env.APPDATA;
-  // macOS may spell tmpdir as /var while discovery resolves it to /private/var.
-  // Keep fixtures canonical; individual alias cases opt into differing spellings.
   rootDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-local-sessions-')));
   externalHome = path.join(rootDir, 'external-codex-home');
   targetUserData = path.join(rootDir, 'xdt-user-data');
@@ -306,17 +304,12 @@ afterEach(() => {
 });
 
 describe('Codex local session import', () => {
-  // KFJS unit regression: missing-index discovery must locate the newest exact
-  // thread without blocking on unrelated files or mutating/importing history.
-  // Prior archive tests only used synchronous lookup and indexed state DBs.
   it('async fallback finds the newest matching rollout without stat-ing unrelated history', async () => {
     const home = path.join(targetUserData, 'codex-home');
     const older = path.join(home, 'sessions', `rollout-2026-05-12-${threadId}.jsonl`);
     const newer = path.join(home, 'archived_sessions', `rollout-2026-05-13-${threadId}.jsonl`);
     const unrelated = path.join(home, 'sessions', `rollout-2026-05-13-${execThreadId}.jsonl`);
     const content = JSON.stringify({ type: 'session_meta', payload: { id: threadId, source: 'cli' } }) + '\n';
-    // #11025 unit: the no-index archive fallback reads sqlite_home from native
-    // config. A single BOM previously blocked archive lookup; never rewrite it.
     const sqliteHome = path.join(rootDir, 'custom-state');
     const config = `\uFEFFsqlite_home = ${JSON.stringify(sqliteHome)}\n`;
     fs.mkdirSync(home, { recursive: true });
@@ -414,7 +407,6 @@ describe('Codex local session import', () => {
   });
 
   it('dumps multi-account thread state only from its indexed storage', async () => {
-    // 多账号线程存放在 codex-accounts/<owner>/<账号>/,desktop 与外部 HOME 都找不到它。
     const accountHome = path.join(targetUserData, 'codex-accounts', 'owner', 'openai-a');
     const dbPath = createStateDb(accountHome);
     const rolloutPath = path.join(accountHome, 'sessions', `rollout-2026-09-16-${threadId}.jsonl`);
@@ -441,17 +433,14 @@ describe('Codex local session import', () => {
     fs.mkdirSync(path.dirname(rolloutPath), { recursive: true });
     fs.writeFileSync(rolloutPath, '{"type":"session_meta"}\n');
 
-    // 纯 rollout 的存储(没有状态库)是合法的空 state。
     const rolloutOnly = await dumpCodexThreadStateRows(threadId, { sqliteHome: accountHome, rolloutPath });
     expect(rolloutOnly.threads).toEqual([]);
     expect(rolloutOnly.rolloutPath).toBe(rolloutPath);
 
-    // 状态库损坏:不能当成空 state 带着 rollout 判完整。
     fs.writeFileSync(path.join(accountHome, 'state_5.sqlite'), 'not a sqlite database');
     const corrupt = await dumpCodexThreadStateRows(threadId, { sqliteHome: accountHome, rolloutPath });
     expect(corrupt.rolloutPath).toBeNull();
 
-    // 记录的状态目录不存在同样按读不出处理。
     const missingHome = await dumpCodexThreadStateRows(threadId, {
       sqliteHome: path.join(accountHome, 'gone'),
       rolloutPath,
@@ -504,9 +493,6 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     return { home, sqliteHome, canonical, broken, contents, dbPath, locations, readState };
   }
 
-  // #7436 review: root-only native fixtures missed history_base dependencies.
-  // Unit tier drives the same preparation used by indexed resume, observing
-  // files and pointers on invalid lineage, interrupted publication and retries.
   function ancestorHistory(compressedParent = false) {
     const f = brokenHistory();
     const filename = `rollout-2026-10-13T10-13-41-${execThreadId}.jsonl${compressedParent ? '.zst' : ''}`;
@@ -533,8 +519,6 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     return { ...f, parent, localParent, parentContents, childContents, sourceChild };
   }
 
-  // #7458 review, unit: an existing SQLite pointer can select a custom source
-  // outside discovery. Previously copying the child lost that source on retry.
   it.each([false, true])('imports ancestry from a custom state-pointed root (interrupted: %s)', async interrupted => {
     const f = ancestorHistory();
     const customHome = path.join(rootDir, 'custom-history');
@@ -638,8 +622,6 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     expect(await f.locations.prepareResume(threadId, async () => undefined)).toBe(f.canonical);
     expect(fs.statSync(f.localParent).ino).toBe(inode);
     fs.appendFileSync(f.localParent, 'later local history\n');
-    // Ancestors can already have additional local turns: compare only the
-    // immutable range referenced by the child, never overwrite that live tail.
     expect(await prepareCodexRolloutForResume(threadId, f.canonical, f.sqliteHome, true)).toBe(f.canonical);
     fs.rmSync(externalHome, { recursive: true, force: true });
     expect(await f.locations.prepareResume(threadId, async () => undefined)).toBe(f.canonical);
@@ -698,14 +680,12 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     expect(await f.locations.read(threadId)).toBe(f.broken);
   });
 
-  // Indexed resume used to bypass preparation completely. Cover both the host
-  // storage lookup and direct resume, with separate SQLite ownership and revert IDs.
   it.each(['storage', 'resume'] as const)('repairs indexed reverted history through %s without adopting another home', async entry => {
     const f = brokenHistory(true, entry === 'storage');
     const before = f.readState();
     await f.locations.record(threadId, f.broken, f.sqliteHome);
     expect(await f.locations.readStorage(threadId)).toEqual({ historyHome: f.home, sqliteHome: f.sqliteHome, rolloutPath: f.broken });
-    expect(fs.existsSync(f.canonical)).toBe(false); // archive/export remains read-only
+    expect(fs.existsSync(f.canonical)).toBe(false);
     const legacy = vi.fn(async () => { throw new Error('must not rediscover history'); });
     if (entry === 'storage') {
       expect(await f.locations.readStorage(threadId, { home: externalHome, prepare: legacy })).toEqual({
@@ -760,10 +740,6 @@ describe('paginated Codex rollout adoption (#7436)', () => {
     expect(fs.readFileSync(winner, 'utf8')).toBe('new history');
   });
 
-  // #7458 review, unit: exercise the public importer with a directory alias,
-  // which the Windows namespace cases did not cover. A differing source spelling
-  // takes the existing flat-path fallback but must still preserve native identity,
-  // SQLite ownership, original bytes and repeatable resume.
   it.each(['canonical', 'windows namespace', 'directory alias'] as const)('publishes a native filename and preserves history (%s)', async spelling => {
     const filename = `rollout-2026-10-14T10-13-41-${threadId}.jsonl`;
     const sourcePath = path.join(externalHome, 'sessions', '2026', '10', '14', filename);
@@ -799,10 +775,8 @@ describe('paginated Codex rollout adoption (#7436)', () => {
 });
 
 describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => {
-  // 桌面端 codex-home = app.getPath('userData')/codex-home(见 getDesktopCodexHome)。
   const desktopHome = () => path.join(targetUserData, 'codex-home');
 
-  /** 在桌面端 localDb 插一条 codex 会话(sdk_session_id=threadId)。 */
   function insertLocalCodexSession(
     sessionId: string,
     sdkSessionId: string,
@@ -870,9 +844,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     ) {
       if (path.resolve(directory.toString()) === path.resolve(targetSessionsDir)) {
         targetSessionsScanCount += 1;
-        // The first root scan enforces the grace period. The second belongs to
-        // interrupted-preservation discovery immediately before the state-backed
-        // rescan, which models a writer appearing in that exact preflight gap.
         if (targetSessionsScanCount === 2) {
           materialize();
           materialized = true;
@@ -911,7 +882,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     });
     const targetDbPath = createStateDb(desktopHome());
 
-    // CODEX_HOME 候选故意不存在,证明命中来自品牌身份表里的 legacy userData。
     process.env.CODEX_HOME = path.join(rootDir, 'missing-external-home');
     await prepareExternalCodexSessionForResume(threadId);
 
@@ -927,7 +897,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     );
     expect(fs.readFileSync(adopted.rolloutPath, 'utf-8')).toBe(sourceContents);
 
-    // 接管后不再依赖老目录;重复 prepare 走当前 HOME 热路径且不改写 rollout。
     fs.rmSync(legacyUserData, { recursive: true, force: true });
     await prepareExternalCodexSessionForResume(threadId);
     expect(fs.readFileSync(adopted.rolloutPath, 'utf-8')).toBe(sourceContents);
@@ -1037,9 +1006,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         && path.resolve(file.toString()) === preservedCanonical
       ) {
         preservedLstatCount += 1;
-        // The same preserved inode is guarded once through the canonical plan
-        // and once through interrupted-preservation recovery. Four probes pass
-        // before UPDATE; the fifth begins the post-UPDATE transaction guard.
         if (preservedLstatCount === 5) {
           fs.writeFileSync(preservedCanonical, nativeContents);
           filled = true;
@@ -1202,8 +1168,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         && path.resolve(file.toString()) === path.resolve(secondPreserved)
       ) {
         secondPreservedLstatCount += 1;
-        // Strict planning and snapshot capture use four probes; the native CAS
-        // pre-guard uses two more. The seventh starts its post-UPDATE guard.
         if (secondPreservedLstatCount === 7) {
           fs.writeFileSync(secondPreserved, secondNative);
           filled = true;
@@ -1431,15 +1395,12 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       .prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ?')
       .get(threadId) as { rolloutPath: string };
     targetDb.close();
-    // State-backed copies stay hidden from the canonical scanner until the
-    // transaction selects them, then desktop state points at that private copy.
     expect(targetRow.rolloutPath).not.toBe(preferredRollout);
     expect(path.basename(targetRow.rolloutPath)).toBe(
       `rollout-cindy-adopted-${path.basename(sourceRollout)}`,
     );
     expect(fs.existsSync(preferredRollout)).toBe(false);
     expect(fs.readFileSync(targetRow.rolloutPath, 'utf-8')).toBe('EXTERNAL_ROLLOUT');
-    // 源 rollout 原样不动——不再有任何回写通道。
     expect(fs.readFileSync(sourceRollout, 'utf-8')).toBe('EXTERNAL_ROLLOUT');
   });
 
@@ -1630,7 +1591,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       'state will hydrate on resume',
     ]);
 
-    // Cindy 不伪造版本敏感的 threads 行;它由随后的 app-server thread/resume hydrate。
     const stateDb = new Database(dbPath, { readonly: true });
     const stateCount = stateDb
       .prepare('SELECT count(*) AS count FROM threads WHERE id = ?')
@@ -1638,7 +1598,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     stateDb.close();
     expect(stateCount.count).toBe(0);
 
-    // state 仍缺失时重复 prepare 会发现当前 HOME 已有 rollout,不覆盖恢复文件。
     const originalContents = fs.readFileSync(rolloutPath, 'utf-8');
     await prepareExternalCodexSessionForResume(threadId);
     expect(fs.readFileSync(rolloutPath, 'utf-8')).toBe(originalContents);
@@ -1838,7 +1797,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       '15',
       `rollout-2026-06-15-${threadId}.jsonl`,
     );
-    // threads 行存在、但 rollout 文件不写(孤儿)。
     insertThread(dbPath, threadId, missingRollout, { updatedAt: 2_000 });
 
     const sessionId = `local-orphan-${threadId}`;
@@ -1889,9 +1847,7 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       .trim()
       .split('\n')
       .map((l) => JSON.parse(l));
-    // 第一行 session_meta,id 正确。
     expect(lines[0]).toMatchObject({ type: 'session_meta', payload: { id: threadId } });
-    // 后续仅 user/assistant 的 response_item(thinking 被跳过)。
     const items = lines.slice(1);
     expect(items.every((l) => l.type === 'response_item' && l.payload.type === 'message')).toBe(
       true,
@@ -1902,7 +1858,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       '我没看懂你的意思。',
       '444',
     ]);
-    // user 用 input_text、assistant 用 output_text。
     expect(items[0].payload.content[0].type).toBe('input_text');
     expect(items[1].payload.content[0].type).toBe('output_text');
     const targetDb = new Database(dbPath, { readonly: true });
@@ -1985,14 +1940,11 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
             .prepare('SELECT rollout_path AS rolloutPath FROM threads WHERE id = ?')
             .get(threadId) as { rolloutPath: string };
           probe.close();
-          // A separate connection sees the synthetic pointer only after the
-          // handoff transaction commits, never during its post-inode check.
           if (row.rolloutPath !== missingRollout) {
             fs.writeFileSync(missingRollout, nativeLateContents);
             lateWriterWoke = true;
           }
         } catch {
-          // The writer transaction may still hold the DB; retry on next lstat.
         }
       }
       return realLstat(candidate);
@@ -2141,7 +2093,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     stateDb.close();
     expect(state.rolloutPath).toBe(prepared);
 
-    // 后续终端继续同一任务时复用已发布的恢复文件，不生成新副本。
     expect(await prepareExternalCodexSessionForResume(threadId)).toBe(prepared);
     expect(fs.readFileSync(prepared!, 'utf-8')).toBe(recovered);
   });
@@ -2168,9 +2119,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       1_000,
     );
 
-    // Model a deterministic candidate that resolves to an external file with
-    // exactly the synthetic bytes. stat/open still see those bytes, while lstat
-    // exposes the path as a symlink; this stays portable on Windows CI.
     const externalTarget = path.join(rootDir, 'external-exact-synthetic.jsonl');
     const realLink = fs.promises.link.bind(fs.promises);
     const realLstat = fs.lstatSync.bind(fs);
@@ -2291,9 +2239,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     expect(state.rolloutPath).toBe(emptyRollout);
     expect(fs.readFileSync(emptyRollout, 'utf-8')).toBe('');
 
-    // A later recovery validates the replacement inode itself and may commit
-    // the same deterministic path; the failed transaction left no stale CAS
-    // that can roll this winner back to the empty file.
     expect(await prepareExternalCodexSessionForResume(threadId)).toBe(syntheticCandidate);
     stateDb = new Database(dbPath, { readonly: true });
     state = stateDb
@@ -2396,8 +2341,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
     stateDb.close();
     expect(stateCount.count).toBe(0);
 
-    // A retained native writer may append only after the synthetic handoff.
-    // Its Cindy-only artifact must not shadow the already authoritative canonical.
     const canonicalContents = fs.readFileSync(emptyRollout, 'utf-8');
     const lateNative = `${JSON.stringify({
       type: 'session_meta',
@@ -3523,7 +3466,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
             filledAfterCommit = true;
           }
         } catch {
-          // The IMMEDIATE transaction has not committed yet.
         } finally {
           probe?.close();
         }
@@ -3957,8 +3899,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
         && path.resolve(directory.toString()) === path.resolve(targetSessionsDir)
       ) {
         namespaceScanCount += 1;
-        // The first scan is the pre-UPDATE guard; inject into the second so
-        // throwing from the post-UPDATE guard must roll the transaction back.
         if (namespaceScanCount === 2) {
           fs.writeFileSync(privateCanonical, nativeContents);
           materialized = true;
@@ -4181,7 +4121,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
             materialized = true;
           }
         } catch {
-          // The state handoff transaction may not have committed yet.
         } finally {
           probe?.close();
         }
@@ -5082,7 +5021,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
             disappearedAfterCommit = true;
           }
         } catch {
-          // The IMMEDIATE copy transaction is still uncommitted; retry later.
         }
       }
       return realLstat(file);
@@ -5551,9 +5489,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       title: 'Keep target metadata',
     });
 
-    // Model a final symlink without requiring Windows symlink privileges. The
-    // real file keeps statSync-compatible contents, while lstatSync exposes the
-    // no-follow shape that resume preparation must reject.
     const realLstat = fs.lstatSync.bind(fs);
     const copySpy = vi.spyOn(fs.promises, 'copyFile');
     let copyCalls = 0;
@@ -5743,7 +5678,6 @@ describe('prepareExternalCodexSessionForResume orphan rollout synthesis', () => 
       `rollout-2026-06-15-${threadId}.jsonl`,
     );
     insertThread(dbPath, threadId, missingRollout, { updatedAt: 2_000 });
-    // 有 threads 行,但 localDb 里没有对应会话/消息。
 
     await prepareExternalCodexSessionForResume(threadId);
 

@@ -133,11 +133,6 @@ describe('process monitor IPC authorization', () => {
     expect(sender.send).not.toHaveBeenCalled();
   });
 
-  // Unit regression for slow prewarm: drive the real controller and IPC handlers,
-  // not just a mocked gate. The missing case is subscribe arriving after timeout
-  // but before rendererReady. Verify delivered samples, single ticking and cleanup
-  // through late ready → first snapshot → open → close/reopen → dispose in flight.
-  // Single-file Vitest run: 1.78s (2026-11-10); OS sampling is injected, time is fake.
   it('recovers a timed-out prewarm subscription without duplicate sampling or leaked timers', async () => {
     vi.useFakeTimers();
     let destroyed = false;
@@ -210,7 +205,6 @@ describe('process monitor IPC authorization', () => {
         subscribe();
         subscribe();
         await vi.advanceTimersByTimeAsync(100);
-        // One immediate sample and one interval tick, even with duplicate opens/subscribes.
         expect(sample).toHaveBeenCalledTimes(samplesBeforeOpen + 2);
         expect(deliveredSamples()).toHaveLength(samplesBeforeOpen + 2);
         expect(visible).toBe(true);
@@ -302,11 +296,9 @@ describe('process monitor IPC authorization', () => {
     sender.send.mockClear();
     mocks.isTrustedAppRendererWindow.mockReturnValue(false);
     await handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL)({ sender });
-    // 等一个微任务链走完:采样发生但没有 send。
     await new Promise((r) => setTimeout(r, 0));
     expect(sender.send).not.toHaveBeenCalled();
 
-    // 失信 sender 已从订阅集合移除；恢复可信后会重新登记 destroyed 监听。
     mocks.isTrustedAppRendererWindow.mockReturnValue(true);
     await handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL)({ sender });
     await vi.waitFor(() => expect(sender.once).toHaveBeenCalledTimes(2));
@@ -376,7 +368,6 @@ describe('process monitor IPC authorization', () => {
     });
 
     await handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL)({ sender });
-    // 标题查询在后台缓存,首帧可能还没有;轮询后续帧直到标题出现。
     await vi.waitFor(
       () => {
         const withLabel = sender.send.mock.calls
@@ -644,7 +635,6 @@ describe('terminate ownership validation', () => {
         pid: 900,
         ppid: SELF_PID,
         cmdLineLower: 'claude-marker replacement',
-        // POSIX lstart 只有秒级；故意与旧进程保持相同，证明它不再承担授权身份。
         startIdentity: 'same-second-lstart',
       }),
     ];
@@ -673,15 +663,6 @@ describe('terminate ownership validation', () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：PROCESS_MONITOR_TERMINATE_CHANNEL 放行经 NodeService utility 形态
-  //   与活体 ACP 登记双重核验的任务树终止(含冻结与多级后代清理),同时拒绝未登记的共享插件 worker
-  //   与命令行形态不匹配的假登记。
-  // - Bug／规则依据：electron-security-and-process-boundaries.md §1(不信任 renderer pid)与
-  //   process-monitor 终止安全边界。
-  // - 现有覆盖缺口：ipc.test 此前仅验证带内置二进制 marker 的 claude/codex 终止路径。
-  // - 最小失败输入：同命令行形态的已登记 ACP harness 与未登记共享 worker,及非 utility 命令行的假 ACP 登记。
-  // - tier：unit(同步扫描与 signal 函数注入)。
   it('terminates verified ACP task-host trees and rejects unregistered shared plugin workers or mismatched command lines', () => {
     const nodeServiceCmd =
       '/applications/cindy.app/contents/frameworks/electron helper --type=utility --utility-sub-type=node.mojom.nodeservice';
@@ -689,7 +670,7 @@ describe('terminate ownership validation', () => {
       osRow({ pid: 980, ppid: SELF_PID, cmdLineLower: nodeServiceCmd }),
       osRow({ pid: 981, ppid: 980, cmdLineLower: '/users/me/.local/bin/agy acp' }),
       osRow({ pid: 982, ppid: 981, cmdLineLower: 'node vitest' }),
-      osRow({ pid: 985, ppid: SELF_PID, cmdLineLower: nodeServiceCmd }), // 未登记共享插件 worker
+      osRow({ pid: 985, ppid: SELF_PID, cmdLineLower: nodeServiceCmd }),
       osRow({ pid: 986, ppid: SELF_PID, cmdLineLower: '/usr/bin/not-electron-utility' }),
     ];
     const signal = vi.fn();
@@ -713,11 +694,9 @@ describe('terminate ownership validation', () => {
       signalProcess: signal,
     });
 
-    // 未登记共享插件 worker 必须拒绝
     expect(() =>
       handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)({ sender: fakeSender() }, terminateRequest(985, 'gen:985')),
     ).toThrow('NOT_FOUND');
-    // 命令行不是 NodeService utility 即使有登记也必须拒绝
     expect(() =>
       handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)({ sender: fakeSender() }, terminateRequest(986, 'gen:986')),
     ).toThrow('NOT_FOUND');

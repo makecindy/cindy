@@ -15,9 +15,6 @@ function expectBefore(source: string, registration: string, load: string): void 
 }
 
 describe('utility window appearance bootstrap registration', () => {
-  // Electron security §3.1(6): detached sidebar/tab roots bypass main-entry.
-  // The terminal's real decode/measurement test cannot catch missing root wiring.
-  // Guard tier: both hosts enter this file before createRoot and release on HMR.
   it('detached sidebar roots install the common appearance consumer before rendering', () => {
     const source = readMainSource('../renderer/sidebar-window-entry.tsx');
     expectBefore(source, 'const disposeAppearancePresenter = installAppearancePresenter(', 'createRoot(rootElement).render(');
@@ -43,9 +40,6 @@ describe('utility window appearance bootstrap registration', () => {
     expectBefore(toastFactory, 'markAppearanceSettingsReaderWindow(window)', 'window.loadURL(');
   });
 
-  // Electron security §3.1(6): all utility renderers must enter the shared
-  // appearance consumer before rendering. Presenter behavior tests cover live
-  // settings events and cleanup; this guard checks the bootstrap wiring only.
   it('utility renderer 分流前安装公共外观消费者并保留热更新清理', () => {
     const mainSource = readMainSource('../renderer/main-entry.tsx');
     for (const view of ['isComputerPermissionBackdrop', 'isComputerPermissionGuide']) {

@@ -74,16 +74,13 @@ export default {
       assert.equal(await alert.innerText(), await ui.t('settings.telegramBot.connectTimedOut'));
       assert.equal(await token.inputValue(), '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ');
       assert.equal(await owner.inputValue(), '4242');
-      // Nothing was saved: no "reconnect saved binding" or unbind entry, only the same Connect.
       for (const key of ['settings.imConnection.reconnect', 'settings.telegramBot.disconnectAria']) {
         assert.equal(await page.getByRole('button', { name: await ui.t(key), exact: true }).count(), 0);
       }
       await ui.capture('timed-out');
-      // The published frame is the last one: timeout cases stop here, `-retry` shows the result.
       if (!ui.data.retry) return;
       await connect.click();
       await alert.waitFor({ state: 'hidden' });
-      // 连上后状态与用户 ID 同在一行(「已连接 · 我的用户 ID …」)。
       await page.getByText(await ui.t('settings.telegramBot.status.connected')).first().waitFor();
       await ui.capture('connected');
       return;
