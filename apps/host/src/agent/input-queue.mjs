@@ -29,7 +29,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
-import { bindTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
@@ -37,7 +37,7 @@ import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
-import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -403,7 +403,7 @@ export function createInputQueue(deps) {
       assertCurrent();
       if (!stored?.companionEligible) return snapshot;
       const upgraded = items.map(item => legacyControllerInput(item) ? { ...item, durableDelivery: true } : item);
-      return Array.isArray(snapshot) ? upgraded : { ...snapshot, items: upgraded };
+      return Array.isArray(snapshot) ? upgraded : inheritSnapshotLoadedDbClient({ ...snapshot, items: upgraded }, snapshot);
     });
     function sealDiscardedInput(id, item) {
       if (stateFor(id).deleted || (closing && profileHold && !ownerStopping)) return;
@@ -1709,13 +1709,32 @@ export function createInputQueue(deps) {
           assertEditBoundary(id, boundary);
           assertLearnRevisionAvailable(id);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-            remote ? updated => {
-              const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
-              return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-            } : undefined, sessionRefDevices);
+            (updated, previous) => {
+              const stamped = remote
+                ? stampTrustedDeviceLinkQueuedOrigin(
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    true,
+                    source,
+                  )
+                : updated;
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
+              if (rebind) {
+                const generation = coordinator.getGeneration(id);
+                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
+                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                  }
+                  await rebind();
+                }, rebind));
+              }
+              return stamped;
+            }, sessionRefDevices);
         }, boundary);
       },
       updateContent(id, clientId, item) {
+        const remote = isDeviceLinkInvoke();
+        const source = readDeviceLinkInvokeSourceDevice();
+        const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id);
         return command(id, async (state, admission) => {
           const assertEditAdmitted = () => {
@@ -1737,7 +1756,26 @@ export function createInputQueue(deps) {
           const pausedBeforeWrite = pauseForWrite(id);
           try {
             assertEditAdmitted();
-            const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
+            const result = coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
+              const stamped = remote
+                ? stampTrustedDeviceLinkQueuedOrigin(
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    true,
+                    source,
+                  )
+                : updated;
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
+              if (rebind) {
+                const generation = coordinator.getGeneration(id);
+                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
+                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                  }
+                  await rebind();
+                }, rebind));
+              }
+              return stamped;
+            });
             accepted = result.updated;
             if (accepted) {
               const refs = attachments?.collectRefs(prepared.item) ?? new Set();
