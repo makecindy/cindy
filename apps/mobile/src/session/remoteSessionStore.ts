@@ -47,7 +47,7 @@ import {
   sessionRowMessagePreview,
   type RemoteSessionLiveActivity,
 } from '@cindy/maker-shared/session-list';
-import { SESSION_ERROR_ATTENTION_TTL_MS } from '@cindy/maker-shared/session-activity';
+import { resolveSessionErrorAttentionExpiryMs } from '@cindy/maker-shared/session-activity';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
   isProductTurnDoneEvent,
@@ -4806,6 +4806,7 @@ export const remoteSessionStore = {
       running: boolean;
       activityPhase: string | null;
       activityAttention: unknown;
+      activityLastActivityAtMs: unknown;
       activityCompletionToken: string | null;
     }>();
     for (const item of list) {
@@ -4818,12 +4819,13 @@ export const remoteSessionStore = {
           running: item.isTurnRunning,
           activityPhase: readString(item, 'activityPhase'),
           activityAttention: item.activityAttention,
+          activityLastActivityAtMs: item.worktreeProvisioningStatus === 'failed' ? undefined : item.activityLastActivityAtMs,
           activityCompletionToken: readString(item, 'activityCompletionToken') ?? readString(item, 'completionToken'),
         });
       }
     }
     let changed = false;
-    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken }] of snapshotStates) {
+    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs }] of snapshotStates) {
       const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
@@ -4875,7 +4877,7 @@ export const remoteSessionStore = {
               workingPhase: previous?.phase === activityPhase ? previous.workingPhase : undefined,
               interactionKind: previous?.phase === activityPhase ? previous.interactionKind : undefined,
               attention: activityAttention,
-            });
+            }, activityLastActivityAtMs);
             if (activityChanged) bumpSessionActivityIncomingEpoch(deviceId, sessionId);
             changed = activityChanged || changed;
           }
@@ -5384,7 +5386,7 @@ export const remoteSessionStore = {
             : deleteSessionLiveActivity(sessionId)) || changed;
         } else {
           suppressedSessionActivity.delete(sessionId);
-          changed = writeSessionLiveActivity(sessionId, candidate) || changed;
+          changed = writeSessionLiveActivity(sessionId, candidate, payload.lastActivityAtMs) || changed;
           bumpSessionActivityIncomingEpoch(deviceId, sessionId);
         }
       } else {
@@ -6448,8 +6450,15 @@ function sessionMessageSyncMarkersEqual(
   return marker.messageCount === next.messageCount;
 }
 
-function writeSessionLiveActivity(sessionId: string, next: RemoteSessionLiveActivity): boolean {
+function writeSessionLiveActivity(sessionId: string, next: RemoteSessionLiveActivity, lastActivityAtMs?: unknown): boolean {
   const current = sessionLiveActivity.get(sessionId);
+  if (next.phase === 'error' && next.attention === true) {
+    const errorAttentionExpiresAtMs = resolveSessionErrorAttentionExpiryMs(
+      lastActivityAtMs, next.errorAttentionExpiresAtMs ?? current?.errorAttentionExpiresAtMs,
+    );
+    if (errorAttentionExpiresAtMs <= Date.now()) return deleteSessionLiveActivity(sessionId);
+    next = { ...next, errorAttentionExpiresAtMs };
+  }
   if (current && shallowRecordEqual(
     current as unknown as Record<string, unknown>,
     next as unknown as Record<string, unknown>,
@@ -6457,8 +6466,8 @@ function writeSessionLiveActivity(sessionId: string, next: RemoteSessionLiveActi
     return false;
   }
   sessionLiveActivity.set(sessionId, next);
-  if (next.phase === 'error' && next.attention === true) {
-    errorLiveActivityExpiresAt.set(sessionId, Date.now() + SESSION_ERROR_ATTENTION_TTL_MS);
+  if (next.phase === 'error' && next.attention === true && next.errorAttentionExpiresAtMs !== undefined) {
+    errorLiveActivityExpiresAt.set(sessionId, next.errorAttentionExpiresAtMs);
     scheduleErrorLiveActivityExpiryTimer();
   } else if (errorLiveActivityExpiresAt.delete(sessionId)) {
     scheduleErrorLiveActivityExpiryTimer();

@@ -56,6 +56,7 @@ const MAX_SILENT_STOP_PENDING = 256;
 export interface HostSessionActivitySummary {
   phase: AgentIslandSessionPhase;
   attention: boolean;
+  lastActivityAtMs?: number;
 }
 
 export interface HostSessionActivityTrackerPorts {
@@ -470,7 +471,11 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     if (disposed) return map;
     pruneAgentIslandSessions(state, now());
     for (const snapshot of buildAllSessionActivitySnapshots(state)) {
-      map.set(snapshot.sessionId, { phase: snapshot.phase, attention: snapshot.attention });
+      map.set(snapshot.sessionId, {
+        phase: snapshot.phase,
+        attention: snapshot.attention,
+        ...(snapshot.phase === 'error' && snapshot.attention ? { lastActivityAtMs: snapshot.lastActivityAt } : {}),
+      });
     }
     return map;
   };

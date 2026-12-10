@@ -2,6 +2,17 @@ import type { WorkingPhase } from './workingStatus.js';
 
 export const SESSION_ERROR_ATTENTION_TTL_MS = 4 * 60 * 60 * 1_000;
 
+export function resolveSessionErrorAttentionExpiryMs(
+  occurredAtMs: unknown,
+  previousExpiryMs?: number,
+  nowMs = Date.now(),
+): number {
+  if (typeof occurredAtMs === 'number' && Number.isFinite(occurredAtMs) && occurredAtMs > 0) {
+    return Math.min(occurredAtMs, nowMs) + SESSION_ERROR_ATTENTION_TTL_MS;
+  }
+  return previousExpiryMs ?? nowMs + SESSION_ERROR_ATTENTION_TTL_MS;
+}
+
 export function sessionErrorAttentionCutoffMs(nowMs: number = Date.now()): number {
   return nowMs - SESSION_ERROR_ATTENTION_TTL_MS;
 }

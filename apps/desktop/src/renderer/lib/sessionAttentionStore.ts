@@ -513,7 +513,7 @@ export function addSessionAttention(
   sessionId: string,
   kind: AttentionKind = 'done',
   reply?: GroupReply,
-  options?: { occurredAtMs?: number },
+  options?: { occurredAtMs?: number; expires?: false },
 ): void {
   if (reply && kind === 'done' && readGroupReplies.has(reply)) {
     if (!attentionMap.has(sessionId)) clearSystemAttention(sessionId, 'passive');
@@ -521,7 +521,9 @@ export function addSessionAttention(
   }
   if (reply && kind === 'done' && !attentionMap.has(sessionId)) groupReplyAttention.set(sessionId, reply);
   else if (!reply || groupReplyAttention.get(sessionId) !== reply) groupReplyAttention.delete(sessionId);
-  if (kind === 'error') {
+  if (kind !== 'error' || options?.expires === false) {
+    dropErrorExpiry(sessionId);
+  } else if (attentionMap.get(sessionId) !== 'error' || errorAttentionExpiresAt.has(sessionId)) {
     const now = Date.now();
     if (options?.occurredAtMs !== undefined && Number.isFinite(options.occurredAtMs)) {
       const expiresAt = options.occurredAtMs + SESSION_ERROR_ATTENTION_TTL_MS;
@@ -532,12 +534,10 @@ export function addSessionAttention(
       }
       errorAttentionExpiresAt.set(sessionId, expiresAt);
       scheduleErrorExpiryTimer();
-    } else if (attentionMap.get(sessionId) !== 'error' || !errorAttentionExpiresAt.has(sessionId)) {
+    } else if (attentionMap.get(sessionId) !== 'error') {
       errorAttentionExpiresAt.set(sessionId, now + SESSION_ERROR_ATTENTION_TTL_MS);
       scheduleErrorExpiryTimer();
     }
-  } else {
-    dropErrorExpiry(sessionId);
   }
   if (attentionMap.get(sessionId) === kind) return;
   attentionMap.set(sessionId, kind);

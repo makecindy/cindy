@@ -103,6 +103,7 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  errorAttentionExpiresAtMs?: number;
   completionToken?: string;
   turnInboxPolicy?: 'silent' | 'notify';
   workingPhase?: string;

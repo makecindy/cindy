@@ -7909,24 +7909,39 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     }
   });
 
-  it('auto-expires unread error live activity after 4 hours even without a remote clear push', async () => {
+  it.each(['legacy', 'push', 'snapshot'])('expires remote errors using the %s deadline without a clear push', async (source) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
     try {
       const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+      const remainingMs = source === 'legacy' ? SESSION_ERROR_ATTENTION_TTL_MS : 60_000;
+      const lastActivityAtMs = Date.now() - SESSION_ERROR_ATTENTION_TTL_MS + remainingMs;
       remoteSessionStore.setDeviceSessions('dev-1', 'Host', [session('s-err-ttl')]);
-      remoteSessionStore.applySessionActivity('dev-1', {
+      const activity = {
         sessionId: 's-err-ttl',
         phase: 'error',
         attention: true,
         compactDetail: 'boom',
+      };
+      const snapshot = {
+        sessionId: activity.sessionId,
+        isTurnRunning: false,
+        activityPhase: 'error',
+        activityAttention: true,
+        ...(source === 'snapshot' ? { activityLastActivityAtMs: lastActivityAtMs } : {}),
+      };
+      if (source === 'snapshot') remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
+      else remoteSessionStore.applySessionActivity('dev-1', {
+        ...activity,
+        ...(source === 'push' ? { lastActivityAtMs } : {}),
       });
       expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toMatchObject({
         phase: 'error',
         attention: true,
       });
 
-      vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS - 1);
+      vi.advanceTimersByTime(remainingMs - 1);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
       expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toMatchObject({
         phase: 'error',
         attention: true,
@@ -7934,6 +7949,10 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
 
       vi.advanceTimersByTime(1);
       expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
+      if (source !== 'legacy') {
+        remoteSessionStore.applySessionActivity('dev-1', { ...activity, lastActivityAtMs });
+        expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
+      }
     } finally {
       vi.useRealTimers();
     }

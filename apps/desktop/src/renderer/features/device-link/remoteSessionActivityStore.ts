@@ -3,7 +3,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   isSessionRightStatusWaitingOrError,
   resolveSessionRightStatus,
-  SESSION_ERROR_ATTENTION_TTL_MS,
+  resolveSessionErrorAttentionExpiryMs,
 } from '@cindy/maker-shared/session-activity';
 import {
   createRemoteAttentionSuppression,
@@ -23,6 +23,7 @@ export interface RemoteSessionActivity {
   workingPhase?: string;
   interactionKind?: string;
   attention: boolean;
+  errorAttentionExpiresAtMs?: number;
   completionNotification?: 'pending' | 'teammate' | 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
 }
@@ -86,11 +87,11 @@ function scheduleRemoteErrorExpiryTimer(): void {
 
 function syncRemoteErrorExpiry(deviceId: string, sessionId: string, activity: RemoteSessionActivity | undefined): void {
   const key = remoteActionableActivityKey(sessionId, deviceId);
-  if (activity?.phase === 'error' && activity.attention) {
+  if (activity?.phase === 'error' && activity.attention && activity.errorAttentionExpiresAtMs !== undefined) {
     remoteErrorExpiresAt.set(key, {
       deviceId,
       sessionId,
-      expiresAt: Date.now() + SESSION_ERROR_ATTENTION_TTL_MS,
+      expiresAt: activity.errorAttentionExpiresAtMs,
     });
     scheduleRemoteErrorExpiryTimer();
     return;
@@ -163,6 +164,7 @@ function isPhase(value: unknown): value is RemoteSessionActivityPhase {
 
 function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boolean {
   return (
+    a.errorAttentionExpiresAtMs === b.errorAttentionExpiresAtMs &&
     a.completionToken === b.completionToken &&
     a.turnInboxPolicy === b.turnInboxPolicy &&
     a.phase === b.phase &&
@@ -193,10 +195,7 @@ export function getRemoteSessionActivity(
   if ((activity.phase === 'completed' || activity.phase === 'error') && !activity.attention) {
     return undefined;
   }
-  if (deviceId && activity.phase === 'error' && activity.attention) {
-    const expiry = remoteErrorExpiresAt.get(remoteActionableActivityKey(sessionId, deviceId));
-    if (expiry && expiry.expiresAt <= Date.now()) return undefined;
-  }
+  if (activity.errorAttentionExpiresAtMs !== undefined && activity.errorAttentionExpiresAtMs <= Date.now()) return undefined;
   return activity;
 }
 
@@ -337,10 +336,14 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
   if (!deviceId || !sessionId || !isPhase(p.phase)) return;
   const attention = p.attention === true;
+  const current = activityByDevice.get(deviceId)?.get(sessionId);
+  const errorAttentionExpiresAtMs = p.phase === 'error' && attention
+    ? resolveSessionErrorAttentionExpiryMs(p.lastActivityAtMs, current?.errorAttentionExpiresAtMs)
+    : undefined;
   const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
     ? p.turnInboxPolicy : undefined;
   const keep = p.phase === 'running' || p.phase === 'needs-interaction' || attention || turnInboxPolicy !== undefined;
-  if (!keep) {
+  if (!keep || (errorAttentionExpiresAtMs !== undefined && errorAttentionExpiresAtMs <= Date.now())) {
     removeRemoteSessionActivityEntry(sessionId, deviceId);
     return;
   }
@@ -354,6 +357,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
     workingPhase: typeof p.workingPhase === 'string' ? p.workingPhase : undefined,
     interactionKind: typeof p.interactionKind === 'string' ? p.interactionKind : undefined,
     attention,
+    ...(errorAttentionExpiresAtMs !== undefined ? { errorAttentionExpiresAtMs } : {}),
     turnInboxPolicy,
     completionNotification: p.completionNotification === 'pending' || p.completionNotification === 'teammate' || p.completionNotification === 'silent' ? p.completionNotification : undefined,
   };
@@ -362,7 +366,6 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
     activityMap = new Map();
     activityByDevice.set(deviceId, activityMap);
   }
-  const current = activityMap.get(sessionId);
   const suppression = suppressedByDevice.get(deviceId)?.get(sessionId);
   if (next.phase === 'running' || next.phase === 'needs-interaction' || !next.attention) {
     clearSuppressionEntry(deviceId, sessionId);
