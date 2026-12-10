@@ -10,11 +10,14 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
+  cancelPendingDraftAttachments,
   draftHasContent,
   flushDraft,
   getDraft,
+  hasPendingDraftAttachments,
   plainTextToTiptapDoc,
   saveDraft,
+  waitForComposerDraftHydration,
 } from '@/lib/composerDraftStore';
 import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
@@ -90,9 +93,12 @@ export async function applyAskDeepLink(
     pendingGhostId = storagePart;
   }
 
+  await waitForComposerDraftHydration();
+  if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
+
   flushDraft(NEW_MAKER_DRAFT_KEY);
   const existing = getDraft(NEW_MAKER_DRAFT_KEY);
-  const hasExistingDraft = draftHasContent(existing);
+  const hasExistingDraft = draftHasContent(existing) || hasPendingDraftAttachments(NEW_MAKER_DRAFT_KEY);
   const replacingPrompt = Boolean(payload.prompt);
 
   if (replacingPrompt && hasExistingDraft) {
@@ -110,6 +116,7 @@ export async function applyAskDeepLink(
   if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
 
   if (payload.prompt) {
+    cancelPendingDraftAttachments(NEW_MAKER_DRAFT_KEY);
     saveDraft(NEW_MAKER_DRAFT_KEY, {
       text: plainTextToTiptapDoc(payload.prompt),
       attachments: [],

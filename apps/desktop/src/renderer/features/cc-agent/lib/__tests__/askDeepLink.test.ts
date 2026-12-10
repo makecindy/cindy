@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { COMPOSER_DRAFT_NEW_SESSION_KEY } from '@cindy/device-link';
 import type { GhostSetupStatus, InstalledGhost } from '../../../../../shared/ghost';
 import type { AttachedFile } from '@/lib/fileTypes';
 import {
@@ -13,8 +14,10 @@ import {
   getDraft,
   plainTextToTiptapDoc,
   registerDraftFlush,
+  resetComposerDraftSyncForTest,
   saveDraft,
   setComposerDraftOwner,
+  trackPendingDraftAttachment,
 } from '@/lib/composerDraftStore';
 import { getDraft as getWorkspaceDraft, patchDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 import { applyAskDeepLink, type AskDeepLinkDeps } from '../askDeepLink';
@@ -301,5 +304,79 @@ describe('applyAskDeepLink', () => {
     expect(await pendingConfirm).toBe('stale-owner');
     expect(confirmSwitch.navigate).not.toHaveBeenCalled();
     expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+  });
+
+  it('waits for persisted drafts to hydrate before checking replacement and cancels if owner switches during hydration', async () => {
+    let resolveList: ((value: unknown) => void) | undefined;
+    const list = vi.fn(() => new Promise((resolve) => { resolveList = resolve; }));
+    const mutate = vi.fn(async () => ({ applied: true, draft: null, revision: 1 }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { list, mutate, onChanged: () => () => {} },
+      },
+    });
+    try {
+      resetComposerDraftSyncForTest();
+      setDataOwnerGeneration('hydrate-owner', 10);
+      setComposerDraftOwner('hydrate-owner');
+
+      const cancelled = makeDeps({ confirmReplaceDraft: vi.fn(async () => false) });
+      const pendingAsk = applyAskDeepLink({ type: 'ask', prompt: 'external prompt' }, cancelled.deps);
+
+      expect(cancelled.confirmReplaceDraft).not.toHaveBeenCalled();
+      resolveList?.({
+        drafts: [{
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: 'persisted unsent draft',
+          attachments: [],
+          revision: 1,
+          updatedAt: Date.now(),
+        }],
+        revision: 1,
+        clearedBySessionKey: {},
+      });
+
+      expect(await pendingAsk).toBe('cancelled-draft-replace');
+      expect(cancelled.confirmReplaceDraft).toHaveBeenCalledOnce();
+      expect(cancelled.navigate).not.toHaveBeenCalled();
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('persisted unsent draft'));
+
+      let resolveSecondList: ((value: unknown) => void) | undefined;
+      list.mockImplementationOnce(() => new Promise((resolve) => { resolveSecondList = resolve; }));
+      resetComposerDraftSyncForTest();
+      setDataOwnerGeneration('hydrate-owner-1', 11);
+      setComposerDraftOwner('hydrate-owner-1');
+      const ownerSwitch = makeDeps();
+      const pendingSwitch = applyAskDeepLink({ type: 'ask', prompt: 'owner-1 prompt' }, ownerSwitch.deps);
+      setDataOwnerGeneration('hydrate-owner-2', 12);
+      setComposerDraftOwner('hydrate-owner-2');
+      resolveSecondList?.({ drafts: [], revision: 0, clearedBySessionKey: {} });
+      expect(await pendingSwitch).toBe('stale-owner');
+      expect(ownerSwitch.navigate).not.toHaveBeenCalled();
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      resetComposerDraftSyncForTest();
+      setComposerDraftOwner('owner-a');
+    }
+  });
+
+  it('cancels pending attachment registrations on prompt replacement while preserving them for plugin-only links', async () => {
+    const pendingForPluginOnly = trackPendingDraftAttachment(NEW_MAKER_DRAFT_KEY);
+    const pluginOnly = makeDeps();
+    expect(await applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis' }, pluginOnly.deps)).toBe('opened-new-chat');
+    expect(pluginOnly.confirmReplaceDraft).not.toHaveBeenCalled();
+    expect(pendingForPluginOnly.destination()).toBe(NEW_MAKER_DRAFT_KEY);
+
+    const cancelled = makeDeps({ confirmReplaceDraft: vi.fn(async () => false) });
+    expect(await applyAskDeepLink({ type: 'ask', prompt: 'external prompt' }, cancelled.deps)).toBe('cancelled-draft-replace');
+    expect(cancelled.confirmReplaceDraft).toHaveBeenCalledOnce();
+    expect(pendingForPluginOnly.destination()).toBe(NEW_MAKER_DRAFT_KEY);
+
+    const confirmed = makeDeps({ confirmReplaceDraft: vi.fn(async () => true) });
+    expect(await applyAskDeepLink({ type: 'ask', prompt: 'external prompt' }, confirmed.deps)).toBe('opened-new-chat');
+    expect(confirmed.confirmReplaceDraft).toHaveBeenCalledOnce();
+    expect(pendingForPluginOnly.destination()).toBeUndefined();
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('external prompt'));
   });
 });
