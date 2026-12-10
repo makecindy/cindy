@@ -130,13 +130,16 @@ test('delegated web save commits to Host and session invalidation cancels a save
   t.after(() => { release(); commitVolatileAppSession('signed-out', null, true); fs.rmSync(root, { recursive: true, force: true }); });
   const removeRevocationHook = onAppSessionPreInvalidation(revokeWebPersonalizationGrants);
   t.after(removeRevocationHook);
-  const initial = await client.migrate(owner, 'old');
+  const initial = await client.inspect(owner);
+  assert.equal(initial.initialized, false);
+  assert.equal(fs.existsSync(ownerScopedPath(root, owner.dataOwnerId, 'personalization.json')), false);
   events.length = 0;
   const authority = () => ({ expiresAtMs: Date.now() + 30_000, assertCurrent() {
     assert.deepEqual(getActiveDataOwnerPushStamp(), owner);
   } });
   const saved = await client.save(owner, 'saved by web', initial.revision, authority());
   assert.equal(saved.userPrompt, 'saved by web');
+  assert.equal((await client.migrate(owner, 'old')).userPrompt, 'saved by web');
   assert.equal(store.inspect().value.userPrompt, 'saved by web');
   assert.equal(webReceipts[0].ok, true);
   assert.equal(events.length, 1);

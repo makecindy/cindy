@@ -25,6 +25,7 @@ describe('personalization cache', () => {
     const cache = createPersonalizationCache({ get, migrate: vi.fn(), save: vi.fn(), onChanged: vi.fn() } as PersonalizationBridge, () => '');
     cache.setOwner(owner);
     const first = cache.refresh();
+    await Promise.resolve();
     cache.setOwner({ dataOwnerId: 'b', ownerGeneration: 2 });
     await cache.ready();
     resolve(wire('old'));
@@ -79,7 +80,7 @@ describe('personalization cache', () => {
     expect(cache.getSnapshot().status).toBe('unavailable');
   });
 
-  it('accepts a newer successful refresh when an older read fails later', async () => {
+  it('coalesces invalidations and retries if the in-flight read fails', async () => {
     let failOlder!: (error: Error) => void;
     const get = vi.fn().mockResolvedValueOnce(wire('old'))
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { failOlder = reject; }))
@@ -89,11 +90,37 @@ describe('personalization cache', () => {
     await cache.ready();
     const older = cache.refresh();
     const taskGate = cache.ready();
-    await cache.refresh();
+    await Promise.resolve();
+    const newer = cache.refresh();
+    const burst = cache.refresh();
+    expect(get).toHaveBeenCalledTimes(2);
     failOlder(new Error('outdated read failed'));
-    await expect(older).rejects.toThrow('outdated read failed');
+    await Promise.all([older, newer, burst]);
     await expect(taskGate).resolves.toBeUndefined();
+    expect(get).toHaveBeenCalledTimes(3);
     expect(cache.getSnapshot()).toMatchObject({ status: 'ready', value: 'new' });
+  });
+
+  it('does not publish a stale read while coalescing repeated notifications', async () => {
+    let finishFirst!: (value: PersonalizationWire) => void;
+    let finishSecond!: (value: PersonalizationWire) => void;
+    const get = vi.fn().mockResolvedValueOnce(wire('initial'))
+      .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve; }));
+    const cache = createPersonalizationCache({ get, save: vi.fn(), migrate: vi.fn(), onChanged: vi.fn() } as PersonalizationBridge, () => null);
+    cache.setOwner(owner);
+    await cache.ready();
+    const pending = cache.refresh();
+    await Promise.resolve();
+    const more = [cache.refresh(), cache.refresh(), cache.refresh()];
+    finishFirst(wire('stale'));
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    expect(cache.getSnapshot()).toMatchObject({ value: 'initial' });
+    expect(cache.isReady()).toBe(false);
+    finishSecond(wire('latest'));
+    await Promise.all([pending, ...more]);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(cache.getSnapshot()).toMatchObject({ status: 'ready', value: 'latest' });
   });
 
   it('reports a committed save even if the subsequent read fails', async () => {

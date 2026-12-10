@@ -56,12 +56,10 @@ export async function readPersonalization(): Promise<HostSettingState<Personaliz
     if (delegatedPersonalization) {
       const snapshot = await delegatedPersonalization.inspect(stamp);
       assertCurrent();
-      if (!snapshot.initialized) return { status: 'unreadable', revision: null };
       return state(snapshot.userPrompt, snapshot.revision);
     }
     const snapshot = personalizationService.inspect(owner, assertCurrent);
     if (snapshot.status !== 'ready') return { status: 'unreadable', revision: null };
-    if (!snapshot.value.initialized) return { status: 'unreadable', revision: null };
     assertCurrent();
     return state(snapshot.value.userPrompt, snapshot.revision);
   }

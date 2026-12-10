@@ -85,6 +85,18 @@ afterEach(() => {
 });
 
 describe('真实 Host 领域保存到脱敏快照的集成', () => {
+  it('云实例首次读取空提示词并直接保存，旧值延后到达时不覆盖新值', async () => {
+    const current = await getHostSettings(caller, 'personalization');
+    expect(current).toMatchObject({ status: 'ready' });
+    if (current.status !== 'ready') throw new Error('personalization unavailable');
+    expect(await readPersonalization()).toMatchObject({ status: 'ready', value: { userPrompt: '' } });
+    expect(fs.existsSync(ownerScopedPath(isolated.root, isolated.owner, 'personalization.json'))).toBe(false);
+    const result = await updateHostSettings(caller, { domain: 'personalization', expectedRevision: current.revision,
+      operationId: current.operationId, set: { userPrompt: '云端提示词' } });
+    expect(result).toMatchObject({ saved: true });
+    const migrated = await personalizationService.migrate({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }, '旧提示词', () => {});
+    expect(migrated.value.userPrompt).toBe('云端提示词');
+  });
   it('任务启动期间账户切换立即中止启动，完成后取消监听', () => {
     const lifecycle = createOwnerBoundStartupSignal([]);
     expect(lifecycle.signal.aborted).toBe(false);

@@ -10,6 +10,7 @@ export function createPersonalizationCache(bridge: PersonalizationBridge, legacy
   let sequence = 0;
   let state: PromptSnapshot = { status: 'pending', value: '', revision: null };
   let latestRefresh: Promise<void> | undefined;
+  let refreshAgain = false;
   const listeners = new Set<() => void>();
   const emit = () => { for (const listener of listeners) listener(); };
   const install = (wire: PersonalizationWire, legacyConflict?: string) => {
@@ -23,6 +24,7 @@ export function createPersonalizationCache(bridge: PersonalizationBridge, legacy
     epoch++;
     sequence++;
     latestRefresh = undefined;
+    refreshAgain = false;
     state = { status: 'pending', value: '', revision: null };
     emit();
   }
@@ -51,7 +53,22 @@ export function createPersonalizationCache(bridge: PersonalizationBridge, legacy
     }
   }
   function refresh() {
-    const pending = refreshOnce();
+    if (latestRefresh) {
+      refreshAgain = true;
+      sequence++;
+      return latestRefresh;
+    }
+    const currentEpoch = epoch;
+    const pending = Promise.resolve().then(async () => {
+      if (currentEpoch !== epoch) return;
+      let failure: unknown;
+      do {
+        refreshAgain = false;
+        try { await refreshOnce(); failure = undefined; }
+        catch (error) { failure = error; }
+      } while (currentEpoch === epoch && refreshAgain);
+      if (failure !== undefined) throw failure;
+    });
     latestRefresh = pending;
     void pending.finally(() => { if (latestRefresh === pending) latestRefresh = undefined; }).catch(() => {});
     return pending;

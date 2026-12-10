@@ -11,6 +11,12 @@ afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 describe('personalization storage', () => {
   const create = () => createPersonalizationStore(() => path.join(root, 'prompt.json'), () => 'owner');
 
+  it('imports a late legacy value when no cloud save occurred', async () => {
+    const store = create();
+    expect(store.inspect()).toMatchObject({ status: 'ready', value: { initialized: false } });
+    expect((await store.migrate('legacy')).value.userPrompt).toBe('legacy');
+  });
+
   it('imports legacy content once, including after an explicit empty save', async () => {
     const store = create();
     expect((await store.migrate('legacy')).value.userPrompt).toBe('legacy');
@@ -85,12 +91,14 @@ describe('personalization storage', () => {
     expect(store.inspect()).toMatchObject({ status: 'ready', value: { userPrompt: 'user edit', migrationState: 'modified' } });
   });
 
-  it('refuses to save before legacy migration has completed', async () => {
+  it('preserves a first cloud edit when legacy data arrives and rejects stale writes', async () => {
     const store = create();
     const snapshot = store.inspect();
     if (snapshot.status !== 'ready') throw new Error('unreadable');
-    await expect(store.save('new', { expectedRevision: snapshot.revision })).rejects.toThrow('PERSONALIZATION_NOT_INITIALIZED');
-    expect((await store.migrate('legacy')).value.userPrompt).toBe('legacy');
+    expect(fs.existsSync(path.join(root, 'prompt.json'))).toBe(false);
+    await store.save('new', { expectedRevision: snapshot.revision });
+    expect((await store.migrate('legacy')).value.userPrompt).toBe('new');
+    await expect(store.save('stale', { expectedRevision: snapshot.revision })).rejects.toThrow();
   });
 
   it('rejects saves without a revision at runtime', async () => {
