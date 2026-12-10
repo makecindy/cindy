@@ -1439,9 +1439,21 @@ function translateInputCommand(
         }
         if (!target.dispatchEvent(pasteEvent)) return;
         if (pasteText.length === 0) return;
-        if (targetDoc.execCommand?.('insertText', false, pasteText)) return;
+        if (typeof targetDoc.execCommand === 'function') {
+          targetDoc.execCommand('insertText', false, pasteText);
+          return;
+        }
         const activeEditable = editableElement();
-        if (activeEditable) insertText(activeEditable, pasteText, 'insertFromPaste');
+        if (
+          activeEditable &&
+          !(
+            (activeEditable instanceof view.HTMLInputElement ||
+              activeEditable instanceof view.HTMLTextAreaElement) &&
+            (activeEditable.readOnly || activeEditable.disabled)
+          )
+        ) {
+          insertText(activeEditable, pasteText, 'insertFromPaste');
+        }
         return;
       }
       targetDoc.execCommand?.('paste');
@@ -1472,11 +1484,17 @@ function translateInputCommand(
       resolveObserver = resolve;
     });
     let settled = false;
+    const detachListener = (): void => {
+      try {
+        targetWin.removeEventListener('keydown', onKeyDown, true);
+      } catch {
+      }
+    };
     const settle = (value: { observed: boolean; defaultPrevented: boolean }): void => {
       if (settled) return;
       settled = true;
       resolveObserver(value);
-      targetWin.setTimeout(() => {
+      globalThis.setTimeout(() => {
         if (observers.get(observeKeyId) === pending) {
           observers.delete(observeKeyId);
         }
@@ -1494,14 +1512,14 @@ function translateInputCommand(
       if (event.key.toLowerCase() !== expectedLower && event.code !== expectedCode) {
         return;
       }
-      targetWin.removeEventListener('keydown', onKeyDown, true);
-      targetWin.clearTimeout(timeoutId);
-      targetWin.setTimeout(() => {
+      detachListener();
+      globalThis.clearTimeout(timeoutId);
+      globalThis.setTimeout(() => {
         settle({ observed: true, defaultPrevented: event.defaultPrevented });
       }, 0);
     };
-    const timeoutId = targetWin.setTimeout(() => {
-      targetWin.removeEventListener('keydown', onKeyDown, true);
+    const timeoutId = globalThis.setTimeout(() => {
+      detachListener();
       settle({ observed: false, defaultPrevented: false });
     }, 200);
     observers.set(observeKeyId, pending);
@@ -1801,7 +1819,7 @@ async function dispatchKey(
           { type: 'awaitObserved', key, observeKeyId },
           targetTicket,
         );
-        if (observed.defaultPrevented !== true && observed.observed !== false) {
+        if (observed.observed === true && observed.defaultPrevented !== true) {
           const pasteText =
             macEditCommand === 'paste' ? options?.readClipboardText?.() : undefined;
           await dispatchInput(

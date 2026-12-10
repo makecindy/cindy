@@ -147,7 +147,11 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
   it('forwards platform and clipboard reader for macOS editing shortcuts on native act press', async () => {
     const wc = fakeWc();
     const events: Array<{ type: string; keyCode: string; modifiers?: string[] }> = [];
-    const executeJavaScript = vi.fn(async () => ({ ok: true }));
+    const executeJavaScript = vi.fn(async (source: string) =>
+      source.includes('"type":"awaitObserved"')
+        ? { ok: true, observed: true, defaultPrevented: false }
+        : { ok: true },
+    );
     const readClipboardText = vi.fn(() => 'from-clipboard');
     Object.assign(wc, {
       executeJavaScript,

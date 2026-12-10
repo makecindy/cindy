@@ -412,4 +412,121 @@ describe('native key validation through the actual page translator', () => {
       decoy.remove();
     }
   });
+
+  it('does not mutate readOnly inputs or duplicate insertText when execCommand returns false on Meta+V', async () => {
+    const readOnlyInput = document.createElement('input');
+    readOnlyInput.type = 'text';
+    readOnlyInput.readOnly = true;
+    readOnlyInput.value = 'immutable';
+    document.body.append(readOnlyInput);
+    readOnlyInput.focus();
+
+    const readClipboardText = vi.fn(() => 'injected');
+    const executeJavaScript = vi.fn(async (source: string) => window.eval(source));
+    const nativeKeyDispatch = vi.fn(
+      async (type: 'keyDown' | 'keyUp' | 'char', keyCode: string, modifiers: string[]) => {
+        const active = document.activeElement;
+        if (active) dispatchSyntheticNativeKey(active, type, keyCode, modifiers);
+      },
+    );
+    const wc = {
+      executeJavaScript,
+      debugger: { isAttached: () => true, sendCommand: vi.fn() },
+    } as unknown as WebContents;
+    const automation = new RsbWebviewAutomation({ warn: vi.fn() });
+    const editableInput = document.createElement('textarea');
+    editableInput.value = 'original';
+    const beforeInputEvents: string[] = [];
+    editableInput.addEventListener('beforeinput', (event) => {
+      beforeInputEvents.push((event as InputEvent).inputType ?? event.type);
+    });
+    const originalExecCommand = document.execCommand;
+    try {
+      await automation.act(
+        'anonymous-tab',
+        wc,
+        { kind: 'press', key: 'Meta+V' },
+        { nativeKeyDispatch, platform: 'darwin', readClipboardText },
+      );
+      expect(readOnlyInput.value).toBe('immutable');
+
+      document.body.append(editableInput);
+      editableInput.focus();
+      const execCommand = vi.fn(() => false);
+      Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand });
+
+      await automation.act(
+        'anonymous-tab',
+        wc,
+        { kind: 'press', key: 'Meta+V' },
+        { nativeKeyDispatch, platform: 'darwin', readClipboardText },
+      );
+      expect(execCommand).toHaveBeenCalledWith('insertText', false, 'injected');
+      expect(editableInput.value).toBe('original');
+      expect(beforeInputEvents).toEqual([]);
+    } finally {
+      automation.dispose();
+      if (originalExecCommand === undefined) {
+        Reflect.deleteProperty(document, 'execCommand');
+      } else {
+        Object.defineProperty(document, 'execCommand', {
+          configurable: true,
+          value: originalExecCommand,
+        });
+      }
+      readOnlyInput.remove();
+      editableInput.remove();
+    }
+  });
+
+  it('settles darwin key observation and sends keyUp even when a focused same-origin iframe detaches', async () => {
+    const iframe = document.createElement('iframe');
+    document.body.append(iframe);
+    const frameDoc = iframe.contentDocument!;
+    const frameWin = iframe.contentWindow!;
+    const frameInput = frameDoc.createElement('textarea');
+    frameInput.value = 'inside iframe';
+    frameDoc.body.append(frameInput);
+    frameInput.focus();
+    frameInput.addEventListener('keydown', (event) => {
+      event.preventDefault();
+      iframe.remove();
+    });
+    Object.defineProperty(frameWin, 'setTimeout', {
+      configurable: true,
+      value: () => {
+        throw new Error('detached iframe timer should not be used');
+      },
+    });
+
+    const executeJavaScript = vi.fn(async (source: string) => window.eval(source));
+    const nativeKeyDispatch = vi.fn(
+      async (type: 'keyDown' | 'keyUp' | 'char', keyCode: string, modifiers: string[]) => {
+        if (type === 'keyDown') {
+          dispatchSyntheticNativeKey(frameInput, type, keyCode, modifiers);
+        }
+      },
+    );
+    const wc = {
+      executeJavaScript,
+      debugger: { isAttached: () => true, sendCommand: vi.fn() },
+    } as unknown as WebContents;
+    const automation = new RsbWebviewAutomation({ warn: vi.fn() });
+    try {
+      await automation.act(
+        'anonymous-tab',
+        wc,
+        { kind: 'press', key: 'Meta+A' },
+        { nativeKeyDispatch, platform: 'darwin' },
+      );
+      expect(nativeKeyDispatch.mock.calls).toEqual([
+        ['keyDown', 'A', ['meta']],
+        ['keyUp', 'A', ['meta']],
+      ]);
+      expect(executeJavaScript).toHaveBeenCalledTimes(2);
+    } finally {
+      automation.dispose();
+      iframe.remove();
+    }
+  });
 });
