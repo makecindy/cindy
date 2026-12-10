@@ -415,7 +415,7 @@ export async function authorizeSharedTaskHistory(
         isRestarting: () => isPeerRestarting(agentDeviceId),
         onRecovered: (wake) => onPeerRestartRecovered(agentDeviceId, wake),
         retryOfflineWithoutRestart,
-        deadlineAt: locateDeadlineAt,
+        deadlineAt: retryOfflineWithoutRestart ? locateDeadlineAt : deadlineAt,
         shouldRetryError: (error) => retryOfflineWithoutRestart
           ? locateRelayFailure(sharedTaskLocationCode(error)) !== undefined
           : !isShareStateError(error),

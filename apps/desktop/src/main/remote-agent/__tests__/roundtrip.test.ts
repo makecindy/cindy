@@ -6973,6 +6973,31 @@ describe('shared startup lease budget', () => {
     expect(readStartupReplayScope(error)).toBe('none');
   });
 
+  it('keeps retrying shared history location timeouts beyond two minutes when the peer is restarting', async () => {
+    const f = fixture();
+    vi.mocked(mockIsPeerRestarting).mockImplementation(deviceId => deviceId === f.owner);
+    const recoveryAt = performance.now() + 145_000;
+    historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.op !== 'direct-locate') throw new Error('unexpected operation');
+      if (performance.now() < recoveryAt) {
+        throw Object.assign(new Error('locate timed out'), { code: 'INVOKE_TIMEOUT' });
+      }
+      return { ok: true, result: null };
+    });
+    const settled = vi.fn();
+    void authorizeSharedTaskHistory(f.owner, 'restart-location-deadline', 'codex', 'm')
+      .then(settled, settled);
+
+    try {
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ target: f.owner, direct: false });
+    } finally {
+      vi.mocked(mockIsPeerRestarting).mockReturnValue(false);
+    }
+  });
+
   it.each([
     ['NOT_A_TRANSPORT_CODE', 'unknown'],
     ['ACCESS_REVOKED', 'denied'],
