@@ -1323,6 +1323,17 @@ describe('confirmation sheet wording', () => {
       .toBe('plugins.management.permissions.networkSecretOrganizationIdentity(name=Cindy Identity)');
   });
 
+  it('lists the identity receiving hosts only in the title, while a sender without hosts in the label keeps the detail', () => {
+    const identity = { key: 'network:secret:id:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
+      labelArgs: { name: 'Cindy Identity', hosts: 'a.x.test' }, detailKey: 'networkSecretOrganizationIdentityDetail', detail: 'a.x.test' };
+    const row = (permission: typeof identity) =>
+      pluginConsentPresentation(install({ pluginScope: 'organization' }, [permission]), t, 'Mac').permissions[0]!;
+    expect(row(identity).title).toContain('a.x.test');
+    expect(row(identity).detail).not.toContain('a.x.test');
+    expect(row(identity).detail).toContain('networkSecretOrganizationIdentityDetail');
+    expect(row({ ...identity, labelArgs: { name: 'Cindy Identity' } as typeof identity.labelArgs }).detail).toContain('a.x.test');
+  });
+
   it('shows each page’s compute features from the Host receipt', () => {
     const receipt = confirmation();
     const pages = [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['wasm'] }];

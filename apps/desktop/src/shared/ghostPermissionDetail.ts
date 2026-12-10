@@ -46,13 +46,20 @@ export function installedPluginIdentitySource(ghost: {
     && ghost.publishingSource?.kind === 'local' && ghost.publishingSource.source === 'agent-forge' ? 'public' : 'organization';
 }
 
+export function permissionItemTitleListsHosts(item: GhostPermissionItem): boolean {
+  return item.labelKey === 'networkSecretOrganizationIdentity' && Boolean(item.labelArgs?.hosts);
+}
+
+export function permissionItemDisplayedDetail(item: GhostPermissionItem): string | undefined {
+  return permissionItemTitleListsHosts(item) ? undefined : item.detail;
+}
+
 export function permissionItemTitle(
   item: GhostPermissionItem,
   t: (key: string, args?: Record<string, unknown>) => string,
   identitySource?: PluginIdentitySource,
 ): string {
-  const hasHosts = item.labelKey === 'networkSecretOrganizationIdentity' && Boolean(item.labelArgs?.hosts);
-  const labelKey = !hasHosts ? item.labelKey
+  const labelKey = !permissionItemTitleListsHosts(item) ? item.labelKey
     : identitySource === 'public' ? 'networkSecretPublicIdentity'
     : identitySource === 'organization' ? 'networkSecretOrganizationIdentityHosts'
     : 'networkSecretIdentityHosts';

@@ -254,6 +254,22 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
+  it.each(['organization', 'public', undefined] as const)('lists the identity receiving hosts once in the consent (%s)', identitySource => {
+    const manifest: GhostManifest = { schemaVersion: 3, id: 'identity', name: 'Identity', version: '1', kind: 'chip', entry: 'main.js',
+      network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity', source: 'oidc-token',
+        inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } };
+    const identity = ghostPermissionItems(manifest).find(item => item.key.endsWith(':oidc-token'))!;
+    const before = JSON.stringify(identity);
+    const view = render(<GhostInstallConsentContent identitySource={identitySource}
+      facts={{ kind: 'install', ghostId: 'identity', name: 'Identity', version: '1', permissions: [identity] }} />);
+    openFullPermissions();
+    const text = view.container.textContent ?? '';
+    expect(text.split('api.example.com').length).toBe(text.split('"hosts":"api.example.com"').length);
+    expect(text).toContain('settings.ghosts.perm.networkSecretOrganizationIdentityDetail');
+    expect(JSON.stringify(identity)).toBe(before);
+    expect(identity.detail).toBe('api.example.com');
+  });
+
   it('explains host permissions without exposing or changing approval subjects', () => {
     const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
       tools: [], mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'page.html' }], tools: {} },

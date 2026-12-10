@@ -142,7 +142,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
             defaultValue: "",
           })
         : "",
-      item.detail,
+      identityLabelKey(item, consent) === item.labelKey ? item.detail : "",
       ...pageFeatureLines(item.pageBrowserFeatures),
     ]
       .filter(Boolean)

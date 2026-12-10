@@ -7,6 +7,7 @@ import {
   consentPluginIdentitySource,
   pageBrowserFeatureLines,
   permissionItemDetail,
+  permissionItemDisplayedDetail,
   permissionItemTitle,
   type PluginIdentitySource,
 } from '../../shared/ghostPermissionDetail.js';
@@ -81,8 +82,9 @@ function permissionLine(translate: Translate, item: GhostPermissionItem, identit
     );
   }
   lines.push(...pageBrowserFeatureLines(item.pageBrowserFeatures, (key, args) => interpolate(translate(key), args)));
-  if (item.detail) {
-    for (const detailLine of item.detail.split('\n')) {
+  const detail = permissionItemDisplayedDetail(item);
+  if (detail) {
+    for (const detailLine of detail.split('\n')) {
       lines.push(`  ${detailLine}`);
     }
   }

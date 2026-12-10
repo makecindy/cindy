@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { GhostManifest, GhostPermissionItem } from '../../../shared/ghost';
 import type { GhostInstallUiPresentation } from '../../../shared/ghostInstallConsent';
-import { pageBrowserFeatureLines, pageBrowserFeatureSummary, permissionItemDetail, permissionItemTitle, type PluginIdentitySource } from '../../../shared/ghostPermissionDetail';
+import { pageBrowserFeatureLines, pageBrowserFeatureSummary, permissionItemDetail, permissionItemDisplayedDetail, permissionItemTitle, type PluginIdentitySource } from '../../../shared/ghostPermissionDetail';
 import { permissionItemIcon } from './lib/permissionItemIcon';
 import { usePluginDetailChoice } from './PluginDetailRecord';
 
@@ -196,7 +196,7 @@ function permissionFacts(
       key: item.key,
       title: hosts.length > 1 && host ? t('settings.ghosts.perm.networkHosts') : permissionItemTitle(item, t, identitySource),
       descriptions: overviewOnly ? [] :
-        [hosts.length > 1 && host ? hostText : '', detail, item.detail, ...pageBrowserFeatureLines(item.pageBrowserFeatures, t)].filter((value): value is string => Boolean(value)),
+        [hosts.length > 1 && host ? hostText : '', detail, permissionItemDisplayedDetail(item), ...pageBrowserFeatureLines(item.pageBrowserFeatures, t)].filter((value): value is string => Boolean(value)),
       icon: permissionItemIcon(item),
       highRisk: item.detailKey === 'nodeRuntimeDetail' || item.detailKey === 'nodeMcpDetail' || item.detailKey === 'nodeInheritEnvDetail' ||
         detail?.startsWith('高风险') || detail?.startsWith('高風險') || detail?.startsWith('High risk'),

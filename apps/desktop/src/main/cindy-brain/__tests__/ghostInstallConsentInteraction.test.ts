@@ -141,7 +141,32 @@ describe('plugin install confirmation card', () => {
     });
     const capabilities = JSON.stringify(detail.blocks?.find(block => block.id === 'capabilities')?.data);
     expect(capabilities).toContain(wording);
+    const permissions = (detail.blocks?.find(block => block.id === 'capabilities')?.data as
+      { permissions: { title: string; description: string }[] }).permissions;
+    const identityRow = permissions.find(permission => permission.title.includes(wording));
+    expect(identityRow?.description).toBeTruthy();
+    expect(identityRow?.description).not.toContain('api.example.com');
     expect(capabilities.includes('does not include contact details')).toBe(wording === 'a fixed ID specific to this plugin');
+  });
+
+  it('renders the enterprise identity row as main did plus the receiving hosts, listing the hosts once', () => {
+    const identity: GhostPermissionItem = { key: 'network:secret:cindy_identity:oidc-token', kind: 'network',
+      labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy 身份', hosts: 'a.example.com, b.example.com' },
+      detailKey: 'networkSecretOrganizationIdentityDetail', detail: 'a.example.com\nb.example.com' };
+    const { t } = createMainI18n(() => ['zh-CN']);
+    const text = renderGhostInstallConsentText({ ...INSTALL, pluginScope: 'organization', facts: { ...INSTALL.facts, permissions: [identity] } },
+      key => t(key, 'zh-CN'));
+    expect(text.description).toContain('• 将使用你的 Cindy 企业身份作为凭证「Cindy 身份」，仅发送给 a.example.com, b.example.com\n'
+      + '  Cindy 会按需签发短时身份断言，仅由主机发送给明确列出的服务域名；插件代码无法读取或保存令牌。');
+    expect(text.description.split('a.example.com')).toHaveLength(2);
+    expect(identity.detail).toBe('a.example.com\nb.example.com');
+  });
+
+  it('keeps the detail lines of an identity row from a sender without hosts in the label', () => {
+    const legacy: GhostPermissionItem = { key: 'network:secret:cindy_identity:oidc-token', kind: 'network',
+      labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy 身份' }, detail: 'a.example.com' };
+    const text = renderGhostInstallConsentText({ ...INSTALL, facts: { ...INSTALL.facts, permissions: [legacy] } }, translate);
+    expect(text.description).toContain('settings.ghosts.perm.networkSecretOrganizationIdentity\n  a.example.com');
   });
 
   it('renders host permissions as readable text in task installation confirmation', () => {

@@ -4,6 +4,7 @@ import type { GhostPermissionItem } from '../ghost.js';
 import {
   consentPluginIdentitySource,
   installedPluginIdentitySource,
+  permissionItemDisplayedDetail,
   permissionItemTitle,
 } from '../ghostPermissionDetail.js';
 
@@ -43,6 +44,16 @@ describe('identity permission title by install source', () => {
     expect(permissionItemTitle(other, t, 'public')).toBe('settings.ghosts.perm.fsWrite');
   });
 
+});
+
+describe('receiving hosts of the identity permission', () => {
+  it('shows the hosts only in the title once the title lists them, and keeps them in the item data', () => {
+    expect(permissionItemDisplayedDetail(identity)).toBeUndefined();
+    expect(identity.detail).toBe('a.x.test\nb.x.test');
+    expect(permissionItemDisplayedDetail({ ...identity, labelArgs: { name: 'Cindy Identity' } })).toBe('a.x.test\nb.x.test');
+    const oauth: GhostPermissionItem = { key: 'network:secret:gh', kind: 'network', labelKey: 'networkSecretOauth', detail: 'repo' };
+    expect(permissionItemDisplayedDetail(oauth)).toBe('repo');
+  });
 });
 
 describe('identity source of an install or update confirmation', () => {
