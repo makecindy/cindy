@@ -20,6 +20,27 @@ pnpm --filter desktop portraits:render
 
 第二步用新引擎重新渲染内置形象图（`resources/teammate-portrait-gallery.png` 与各端 `cindy.png`），并刷新形象指纹表。
 
+## 渲染环境
+
+`portraits:render` 需要一个 Chromium 内核浏览器，按以下顺序发现：
+
+1. `PORTRAIT_BROWSER` 环境变量（显式指定时优先；路径不存在会直接报错，不会静默换用别的浏览器）
+2. Playwright 自带 Chromium（`pnpm --filter desktop exec playwright-core install chromium`）
+3. 系统浏览器：macOS 的 Chrome / Edge / Chromium；Windows 在 `Program Files`、`Program Files (x86)`、`LOCALAPPDATA` 下找 Chrome 与 Edge；Linux 找 `google-chrome` / `chromium` 的常见安装路径
+
+只装了系统 Chrome 或 Edge 的机器无需额外配置；想固定浏览器或自动安装 Chromium 时：
+
+```bash
+pnpm --filter desktop exec playwright-core install chromium
+PORTRAIT_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" pnpm --filter desktop portraits:render
+```
+
+脚本先校验两份历史图集、引擎文件与浏览器，再在内存里渲染整组产物，全部成功后才统一写盘；写盘阶段出错会回滚已替换的旧文件，不会留下半更新的图集、预设或指纹表（回滚本身失败会报错并点名待人工处理的文件）。`--dry-run` 完整跑一遍生成（含读取历史提交里的旧图集）但不写文件，适合改完引擎后核对结果：
+
+```bash
+pnpm --filter desktop portraits:render --dry-run
+```
+
 ## 不要直接 import 这个目录
 
 业务方一律走 `@/features/bots/animated-avatar`，它负责按需加载、每位伙伴独立状态、减弱动态效果回退和销毁。

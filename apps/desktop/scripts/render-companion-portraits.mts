@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import sharp from 'sharp';
 import {
@@ -24,6 +24,31 @@ interface LegacyGallery {
   sameIndex: boolean;
 }
 
+export interface PortraitArtifact {
+  readonly path: string;
+  readonly contents: Buffer;
+}
+
+export interface PortraitCliOptions {
+  readonly dryRun: boolean;
+  readonly help: boolean;
+}
+
+export interface BrowserDiscoveryOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly exists?: (candidate: string) => boolean;
+  readonly bundledPath?: () => string | null;
+}
+
+export interface LegacyGalleryGeometry {
+  readonly source: string;
+  readonly columns: number;
+  readonly count: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(desktopRoot, '../..');
 const SDK_PATH = path.join(desktopRoot, 'src/renderer/vendor/cindy-avatars/cindy-avatars.js');
@@ -31,6 +56,32 @@ const GALLERY_PATH = 'apps/desktop/resources/teammate-portrait-gallery.png';
 const CINDY_PATH = 'apps/desktop/src/renderer/assets/bot-presets/cindy.png';
 const CINDY_COPIES = ['apps/desktop/resources/companion-preset-avatars/cindy.png', 'apps/mobile/assets/bot-presets/cindy.png'];
 const FINGERPRINTS_PATH = 'apps/desktop/src/renderer/features/bots/animated-avatar/portraitFingerprints.json';
+const OUTPUT_PATHS = [GALLERY_PATH, CINDY_PATH, ...CINDY_COPIES, FINGERPRINTS_PATH];
+const PORTRAIT_BROWSER_ENV = 'PORTRAIT_BROWSER';
+const WINDOWS_BROWSER_ROOTS: readonly (readonly [string, string | null])[] = [
+  ['PROGRAMFILES', 'C:\\Program Files'],
+  ['PROGRAMFILES(X86)', 'C:\\Program Files (x86)'],
+  ['LOCALAPPDATA', null],
+];
+const WINDOWS_BROWSER_EXECUTABLES = ['Google\\Chrome\\Application\\chrome.exe', 'Microsoft\\Edge\\Application\\msedge.exe'];
+const MACOS_BROWSER_EXECUTABLES = [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+];
+const LINUX_BROWSER_EXECUTABLES = [
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/opt/google/chrome/chrome',
+  '/snap/bin/chromium',
+];
+const USAGE = [
+  'Usage: pnpm --dir apps/desktop portraits:render [--dry-run]',
+  '',
+  '  --dry-run  渲染整组图集、预设与指纹表但不写任何文件',
+].join('\n');
 const PORTRAIT_COUNT = 26;
 const GALLERY_COLUMNS = 5;
 const GALLERY_CELL = 314;
@@ -44,14 +95,172 @@ const LEGACY_GALLERIES: readonly LegacyGallery[] = [
   { source: 'gallery-17', rev: '591145ffc7', columns: 4, count: 17, sameIndex: false },
 ];
 
-function browserPath(): string {
-  const explicit = process.env.PORTRAIT_BROWSER;
-  if (explicit) return explicit;
-  const bundled = chromium.executablePath();
-  if (existsSync(bundled)) return bundled;
-  const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  if (existsSync(chrome)) return chrome;
-  throw new Error('Browser not found: set PORTRAIT_BROWSER');
+function bundledChromiumPath(): string | null {
+  try {
+    return chromium.executablePath();
+  } catch {
+    return null;
+  }
+}
+
+function windowsBrowserCandidates(env: NodeJS.ProcessEnv): string[] {
+  const candidates: string[] = [];
+  for (const [variable, fallback] of WINDOWS_BROWSER_ROOTS) {
+    const root = env[variable] ?? fallback;
+    if (!root) continue;
+    for (const executable of WINDOWS_BROWSER_EXECUTABLES) candidates.push(path.win32.join(root, executable));
+  }
+  return candidates;
+}
+
+function systemBrowserCandidates(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
+  if (platform === 'win32') return windowsBrowserCandidates(env);
+  if (platform === 'linux') return [...LINUX_BROWSER_EXECUTABLES];
+  return [...MACOS_BROWSER_EXECUTABLES];
+}
+
+export function resolveBrowserPath(options: BrowserDiscoveryOptions = {}): string {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const exists = options.exists ?? existsSync;
+  const explicit = env[PORTRAIT_BROWSER_ENV];
+  if (explicit) {
+    if (!exists(explicit)) {
+      throw new Error(`${PORTRAIT_BROWSER_ENV} 指向的浏览器不存在：${explicit}`);
+    }
+    return explicit;
+  }
+  const bundled = (options.bundledPath ?? bundledChromiumPath)();
+  const candidates = [...(bundled ? [bundled] : []), ...systemBrowserCandidates(platform, env)];
+  const found = candidates.find((candidate) => exists(candidate));
+  if (found) return found;
+  throw new Error(
+    [
+      '找不到可用的浏览器，两种配置方式任选其一：',
+      `  - ${PORTRAIT_BROWSER_ENV}=<chrome / msedge / chromium 的可执行文件路径> pnpm --dir apps/desktop portraits:render`,
+      '  - pnpm --dir apps/desktop exec playwright-core install chromium',
+      `已尝试：${candidates.length === 0 ? '(无候选)' : candidates.join(', ')}`,
+    ].join('\n'),
+  );
+}
+
+export function parseCliArgs(argv: readonly string[]): PortraitCliOptions {
+  let dryRun = false;
+  let help = false;
+  for (const arg of argv) {
+    if (arg === '--dry-run') dryRun = true;
+    else if (arg === '--help' || arg === '-h') help = true;
+    else throw new Error(`未知参数：${arg}\n\n${USAGE}`);
+  }
+  return { dryRun, help };
+}
+
+export function assertLegacyGallery(geometry: LegacyGalleryGeometry): void {
+  const { source, columns, count, width, height } = geometry;
+  if (count < 2 || count > PORTRAIT_COUNT) {
+    throw new Error(`${source}: 历史图集应含 2〜${PORTRAIT_COUNT} 个形象，实际 ${count}`);
+  }
+  if (columns < 1) throw new Error(`${source}: 列数必须为正整数，实际 ${columns}`);
+  const rows = Math.ceil((count - 1) / columns);
+  if (rows !== columns) {
+    throw new Error(`${source}: ${count} 个形象按 ${columns} 列切分需要 ${rows} 行，与正方形图集不符`);
+  }
+  if (Math.floor(width / columns) < 1 || Math.floor(height / columns) < 1) {
+    throw new Error(`${source}: ${width}x${height} 放不下 ${columns}x${columns} 个单元`);
+  }
+}
+
+async function imageSize(blob: Buffer, label: string): Promise<{ width: number; height: number }> {
+  try {
+    const metadata = await sharp(blob).metadata();
+    return { width: metadata.width ?? 0, height: metadata.height ?? 0 };
+  } catch (error) {
+    throw new Error(`${label}: 无法解析为图片（${error instanceof Error ? error.message : String(error)}）`);
+  }
+}
+
+async function validateLegacyInputs(): Promise<void> {
+  for (const legacy of LEGACY_GALLERIES) {
+    const cindy = await imageSize(gitBlob(legacy.rev, CINDY_PATH), `${legacy.source}@${legacy.rev} ${CINDY_PATH}`);
+    if (cindy.width <= 0 || cindy.height <= 0) {
+      throw new Error(`${legacy.source}@${legacy.rev}: Cindy 形象尺寸无效 ${cindy.width}x${cindy.height}`);
+    }
+    const gallery = await imageSize(gitBlob(legacy.rev, GALLERY_PATH), `${legacy.source}@${legacy.rev} ${GALLERY_PATH}`);
+    assertLegacyGallery({ source: legacy.source, columns: legacy.columns, count: legacy.count, ...gallery });
+  }
+}
+
+export async function validateInputs(): Promise<void> {
+  const sdk = await readFile(SDK_PATH, 'utf8');
+  if (!sdk.trim()) throw new Error(`头像引擎为空：${SDK_PATH}`);
+  await validateLegacyInputs();
+  for (const target of OUTPUT_PATHS) {
+    const directory = path.dirname(path.join(repoRoot, target));
+    if (!existsSync(directory)) throw new Error(`输出目录不存在：${directory}`);
+  }
+}
+
+async function discardStaged(staged: readonly { readonly temp: string }[]): Promise<void> {
+  await Promise.all(staged.map(({ temp }) => rm(temp, { force: true })));
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function readArtifact(target: string): Promise<Buffer | null> {
+  try {
+    return await readFile(target);
+  } catch {
+    return null;
+  }
+}
+
+async function restoreArtifacts(written: readonly { readonly target: string; readonly previous: Buffer | null }[]): Promise<string[]> {
+  const failures: string[] = [];
+  for (const { target, previous } of [...written].reverse()) {
+    try {
+      if (previous === null) await rm(target, { force: true });
+      else await writeFile(target, previous);
+    } catch (error) {
+      failures.push(`${target}: ${describeError(error)}`);
+    }
+  }
+  return failures;
+}
+
+export async function commitArtifacts(
+  root: string,
+  artifacts: readonly PortraitArtifact[],
+  options: { readonly dryRun: boolean },
+): Promise<void> {
+  if (options.dryRun) return;
+  const staged: { temp: string; target: string }[] = [];
+  try {
+    for (const artifact of artifacts) {
+      const target = path.join(root, artifact.path);
+      const temp = `${target}.staged-${process.pid}`;
+      staged.push({ temp, target });
+      await writeFile(temp, artifact.contents);
+    }
+  } catch (error) {
+    await discardStaged(staged);
+    throw error;
+  }
+  const snapshots = await Promise.all(staged.map(async ({ target }) => ({ target, previous: await readArtifact(target) })));
+  const written: { target: string; previous: Buffer | null }[] = [];
+  for (let index = 0; index < staged.length; index += 1) {
+    const { temp, target } = staged[index];
+    try {
+      await rename(temp, target);
+      written.push(snapshots[index]);
+    } catch (error) {
+      await discardStaged(staged.slice(index));
+      const failures = await restoreArtifacts(written);
+      if (failures.length > 0) throw new Error(`${describeError(error)}\n已写入的产物无法回滚，需人工处理：${failures.join('; ')}`);
+      throw error;
+    }
+  }
 }
 
 function gitBlob(rev: string, file: string): Buffer {
@@ -114,9 +323,9 @@ async function opaquePortrait(portrait: Buffer): Promise<Buffer> {
   return sharp(portrait).flatten({ background: await edgeColor(portrait) }).png().toBuffer();
 }
 
-async function renderPortraits(): Promise<Buffer[]> {
+async function renderPortraits(executable: string): Promise<Buffer[]> {
   const sdk = await readFile(SDK_PATH, 'utf8');
-  const browser = await chromium.launch({ executablePath: browserPath() });
+  const browser = await chromium.launch({ executablePath: executable });
   try {
     const page = await browser.newPage({ viewport: { width: 640, height: 640 }, deviceScaleFactor: RENDER_SCALE });
     await page.setContent(
@@ -146,7 +355,7 @@ async function renderPortraits(): Promise<Buffer[]> {
   }
 }
 
-async function writeGallery(portraits: Buffer[]): Promise<Buffer[]> {
+async function buildGallery(portraits: readonly Buffer[]): Promise<{ gallery: Buffer; cells: Buffer[] }> {
   const cells = await Promise.all(
     portraits.slice(1).map((portrait) =>
       sharp(portrait).resize(GALLERY_CELL, GALLERY_CELL, { kernel: 'lanczos3' }).png().toBuffer(),
@@ -157,14 +366,32 @@ async function writeGallery(portraits: Buffer[]): Promise<Buffer[]> {
     .composite(cells.map((input, cell) => ({ input, left: (cell % GALLERY_COLUMNS) * GALLERY_CELL, top: Math.floor(cell / GALLERY_COLUMNS) * GALLERY_CELL })))
     .png({ compressionLevel: 9, palette: false })
     .toBuffer();
-  await writeFile(path.join(repoRoot, GALLERY_PATH), gallery);
-  return cells;
+  return { gallery, cells };
 }
 
-async function writeCindyPreset(portrait: Buffer): Promise<Buffer> {
-  const preset = await sharp(portrait).resize(PRESET_SIZE, PRESET_SIZE, { kernel: 'lanczos3' }).png({ compressionLevel: 9 }).toBuffer();
-  for (const target of [CINDY_PATH, ...CINDY_COPIES]) await writeFile(path.join(repoRoot, target), preset);
-  return preset;
+async function buildCindyPreset(portrait: Buffer): Promise<Buffer> {
+  return sharp(portrait).resize(PRESET_SIZE, PRESET_SIZE, { kernel: 'lanczos3' }).png({ compressionLevel: 9 }).toBuffer();
+}
+
+async function buildArtifacts(
+  portraits: readonly Buffer[],
+  previous: readonly { index: number; coarse: Uint8Array }[],
+): Promise<{ artifacts: PortraitArtifact[]; entries: PortraitFingerprintEntry[] }> {
+  const { gallery, cells } = await buildGallery(portraits);
+  const preset = await buildCindyPreset(portraits[0]);
+  const rendered = await Promise.all([preset, ...cells].map(fingerprintOf));
+  const entries = rendered.map((sample, index) => portraitEntry(index, 'animated', sample));
+  entries.push(...(await legacyEntries(previous)));
+  const table: PortraitFingerprintTable = { version: PORTRAIT_FINGERPRINT_TABLE_VERSION, entries };
+  return {
+    artifacts: [
+      { path: GALLERY_PATH, contents: gallery },
+      { path: CINDY_PATH, contents: preset },
+      ...CINDY_COPIES.map((target) => ({ path: target, contents: preset })),
+      { path: FINGERPRINTS_PATH, contents: Buffer.from(`${JSON.stringify(table, null, 2)}\n`, 'utf8') },
+    ],
+    entries,
+  };
 }
 
 async function legacyEntries(current: readonly { index: number; coarse: Uint8Array }[]): Promise<PortraitFingerprintEntry[]> {
@@ -195,7 +422,14 @@ function nearestIndex(sample: PortraitFingerprintSample, references: readonly { 
   return ranked[0] && ranked[0].distance <= LEGACY_NEAREST_LIMIT ? ranked[0].index : null;
 }
 
-async function main(): Promise<void> {
+async function main(argv: readonly string[]): Promise<void> {
+  const options = parseCliArgs(argv);
+  if (options.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return;
+  }
+  const executable = resolveBrowserPath();
+  await validateInputs();
   const sameIndexLegacy = LEGACY_GALLERIES.find((legacy) => legacy.sameIndex);
   const previous = sameIndexLegacy
     ? await Promise.all(
@@ -204,15 +438,17 @@ async function main(): Promise<void> {
         ),
       )
     : [];
-  const portraits = await renderPortraits();
-  const cells = await writeGallery(portraits);
-  const preset = await writeCindyPreset(portraits[0]);
-  const rendered = await Promise.all([preset, ...cells].map(fingerprintOf));
-  const entries = rendered.map((sample, index) => portraitEntry(index, 'animated', sample));
-  entries.push(...(await legacyEntries(previous)));
-  const table: PortraitFingerprintTable = { version: PORTRAIT_FINGERPRINT_TABLE_VERSION, entries };
-  await writeFile(path.join(repoRoot, FINGERPRINTS_PATH), `${JSON.stringify(table, null, 2)}\n`);
-  process.stdout.write(`rendered ${portraits.length} portraits, ${entries.length} fingerprints\n`);
+  const portraits = await renderPortraits(executable);
+  const { artifacts, entries } = await buildArtifacts(portraits, previous);
+  await commitArtifacts(repoRoot, artifacts, { dryRun: options.dryRun });
+  process.stdout.write(
+    `rendered ${portraits.length} portraits, ${entries.length} fingerprints; ${options.dryRun ? 'dry run, no files written' : `wrote ${artifacts.length} files`}\n`,
+  );
+  if (options.dryRun) {
+    for (const artifact of artifacts) process.stdout.write(`  ${artifact.path} ${artifact.contents.length} bytes\n`);
+  }
 }
 
-await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  await main(process.argv.slice(2));
+}

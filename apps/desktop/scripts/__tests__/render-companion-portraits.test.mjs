@@ -1,0 +1,214 @@
+import { Buffer } from 'node:buffer';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { assertLegacyGallery, commitArtifacts, parseCliArgs, resolveBrowserPath } from '../render-companion-portraits.mts';
+
+const WINDOWS_ENV = {
+  PROGRAMFILES: 'C:\\Program Files',
+  'PROGRAMFILES(X86)': 'C:\\Program Files (x86)',
+  LOCALAPPDATA: 'C:\\Users\\cindy\\AppData\\Local',
+};
+const WINDOWS_CHROME = path.win32.join(WINDOWS_ENV.PROGRAMFILES, 'Google\\Chrome\\Application\\chrome.exe');
+const WINDOWS_EDGE = path.win32.join(WINDOWS_ENV['PROGRAMFILES(X86)'], 'Microsoft\\Edge\\Application\\msedge.exe');
+const WINDOWS_USER_CHROME = path.win32.join(WINDOWS_ENV.LOCALAPPDATA, 'Google\\Chrome\\Application\\chrome.exe');
+const MACOS_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+const workspaces = [];
+
+afterEach(async () => {
+  await Promise.all(workspaces.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+async function createWorkspace() {
+  const root = await mkdtemp(path.join(tmpdir(), 'portrait-artifacts-'));
+  workspaces.push(root);
+  await mkdir(path.join(root, 'out'), { recursive: true });
+  return root;
+}
+
+function browserProbe(installed) {
+  return (candidate) => installed.includes(candidate);
+}
+
+describe('resolveBrowserPath', () => {
+  it('lets PORTRAIT_BROWSER win over the bundled Chromium and system browsers', () => {
+    const resolved = resolveBrowserPath({
+      platform: 'win32',
+      env: { ...WINDOWS_ENV, PORTRAIT_BROWSER: 'D:\\tools\\chrome.exe' },
+      exists: () => true,
+      bundledPath: () => 'C:\\bundled\\chromium.exe',
+    });
+    expect(resolved).toBe('D:\\tools\\chrome.exe');
+  });
+
+  it('rejects a PORTRAIT_BROWSER that does not exist instead of silently using another browser', () => {
+    expect(() =>
+      resolveBrowserPath({
+        platform: 'darwin',
+        env: { PORTRAIT_BROWSER: '/opt/missing/chrome' },
+        exists: browserProbe([MACOS_CHROME]),
+        bundledPath: () => null,
+      }),
+    ).toThrow(/PORTRAIT_BROWSER 指向的浏览器不存在：\/opt\/missing\/chrome/);
+  });
+
+  it('finds system Chrome and Edge under the Windows Program Files roots', () => {
+    expect(
+      resolveBrowserPath({ platform: 'win32', env: WINDOWS_ENV, exists: browserProbe([WINDOWS_CHROME]), bundledPath: () => null }),
+    ).toBe(WINDOWS_CHROME);
+    expect(
+      resolveBrowserPath({ platform: 'win32', env: WINDOWS_ENV, exists: browserProbe([WINDOWS_EDGE]), bundledPath: () => null }),
+    ).toBe(WINDOWS_EDGE);
+  });
+
+  it('finds a per-user Chrome install under LOCALAPPDATA', () => {
+    expect(
+      resolveBrowserPath({ platform: 'win32', env: WINDOWS_ENV, exists: browserProbe([WINDOWS_USER_CHROME]), bundledPath: () => null }),
+    ).toBe(WINDOWS_USER_CHROME);
+  });
+
+  it('prefers google-chrome over chromium on Linux and falls back to chromium', () => {
+    expect(
+      resolveBrowserPath({
+        platform: 'linux',
+        env: {},
+        exists: browserProbe(['/usr/bin/chromium', '/usr/bin/google-chrome']),
+        bundledPath: () => null,
+      }),
+    ).toBe('/usr/bin/google-chrome');
+    expect(
+      resolveBrowserPath({ platform: 'linux', env: {}, exists: browserProbe(['/usr/bin/chromium']), bundledPath: () => null }),
+    ).toBe('/usr/bin/chromium');
+  });
+
+  it('uses the bundled Playwright Chromium when it is installed', () => {
+    const bundled = '/Users/cindy/Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/chrome';
+    expect(
+      resolveBrowserPath({ platform: 'darwin', env: {}, exists: browserProbe([bundled, MACOS_CHROME]), bundledPath: () => bundled }),
+    ).toBe(bundled);
+  });
+
+  it('falls back to the system browser when no bundled Chromium is available', () => {
+    expect(
+      resolveBrowserPath({ platform: 'darwin', env: {}, exists: browserProbe([MACOS_CHROME]), bundledPath: () => null }),
+    ).toBe(MACOS_CHROME);
+  });
+
+  it('explains both configuration paths when no browser is found', () => {
+    const resolve = () =>
+      resolveBrowserPath({ platform: 'linux', env: {}, exists: () => false, bundledPath: () => '/missing/playwright-chromium' });
+    expect(resolve).toThrow(/PORTRAIT_BROWSER/);
+    expect(resolve).toThrow(/playwright-core install chromium/);
+    expect(resolve).toThrow(/\/usr\/bin\/chromium/);
+  });
+});
+
+describe('parseCliArgs', () => {
+  it('defaults to writing files', () => {
+    expect(parseCliArgs([])).toEqual({ dryRun: false, help: false });
+  });
+
+  it('enables the dry run from --dry-run', () => {
+    expect(parseCliArgs(['--dry-run'])).toEqual({ dryRun: true, help: false });
+  });
+
+  it('answers --help without generating', () => {
+    expect(parseCliArgs(['--help'])).toEqual({ dryRun: false, help: true });
+  });
+
+  it('rejects unknown arguments such as a misspelled --dryrun', () => {
+    expect(() => parseCliArgs(['--dryrun'])).toThrow(/未知参数：--dryrun/);
+  });
+});
+
+describe('assertLegacyGallery', () => {
+  it('accepts the two historical galleries', () => {
+    expect(() => assertLegacyGallery({ source: 'gallery-26', columns: 5, count: 26, width: 1570, height: 1570 })).not.toThrow();
+    expect(() => assertLegacyGallery({ source: 'gallery-17', columns: 4, count: 17, width: 1254, height: 1254 })).not.toThrow();
+  });
+
+  it('names the source when the portraits do not fill a square grid', () => {
+    expect(() => assertLegacyGallery({ source: 'gallery-26', columns: 4, count: 26, width: 1256, height: 1256 })).toThrow(
+      /gallery-26: 26 个形象按 4 列切分需要 7 行/,
+    );
+  });
+
+  it('names the source when the portrait count is outside the animated set', () => {
+    expect(() => assertLegacyGallery({ source: 'gallery-1', columns: 1, count: 1, width: 314, height: 314 })).toThrow(/gallery-1: 历史图集应含 2〜26 个形象/);
+    expect(() => assertLegacyGallery({ source: 'gallery-99', columns: 10, count: 27, width: 3140, height: 3140 })).toThrow(/历史图集应含 2〜26 个形象/);
+  });
+
+  it('names the source when the gallery cannot hold the grid', () => {
+    expect(() => assertLegacyGallery({ source: 'gallery-26', columns: 5, count: 26, width: 4, height: 1570 })).toThrow(
+      /gallery-26: 4x1570 放不下 5x5 个单元/,
+    );
+  });
+});
+
+describe('commitArtifacts', () => {
+  it('writes nothing on a dry run', async () => {
+    const root = await createWorkspace();
+    const target = path.join(root, 'out', 'gallery.png');
+    await writeFile(target, 'original');
+    await commitArtifacts(root, [{ path: 'out/gallery.png', contents: Buffer.from('rendered') }], { dryRun: true });
+    expect(await readFile(target, 'utf8')).toBe('original');
+    expect(await readdir(path.join(root, 'out'))).toEqual(['gallery.png']);
+  });
+
+  it('replaces every target once the whole set is staged', async () => {
+    const root = await createWorkspace();
+    await writeFile(path.join(root, 'out', 'gallery.png'), 'old gallery');
+    await writeFile(path.join(root, 'out', 'preset.png'), 'old preset');
+    await commitArtifacts(
+      root,
+      [
+        { path: 'out/gallery.png', contents: Buffer.from('new gallery') },
+        { path: 'out/preset.png', contents: Buffer.from('new preset') },
+      ],
+      { dryRun: false },
+    );
+    expect(await readFile(path.join(root, 'out', 'gallery.png'), 'utf8')).toBe('new gallery');
+    expect(await readFile(path.join(root, 'out', 'preset.png'), 'utf8')).toBe('new preset');
+    expect((await readdir(path.join(root, 'out'))).sort()).toEqual(['gallery.png', 'preset.png']);
+  });
+
+  it('leaves every target untouched when staging the set fails', async () => {
+    const root = await createWorkspace();
+    const target = path.join(root, 'out', 'gallery.png');
+    await writeFile(target, 'old gallery');
+    await expect(
+      commitArtifacts(
+        root,
+        [
+          { path: 'out/gallery.png', contents: Buffer.from('new gallery') },
+          { path: 'out/missing/preset.png', contents: Buffer.from('new preset') },
+        ],
+        { dryRun: false },
+      ),
+    ).rejects.toThrow();
+    expect(await readFile(target, 'utf8')).toBe('old gallery');
+    expect(await readdir(path.join(root, 'out'))).toEqual(['gallery.png']);
+  });
+
+  it('restores already replaced targets when committing fails midway', async () => {
+    const root = await createWorkspace();
+    await writeFile(path.join(root, 'out', 'gallery.png'), 'old gallery');
+    await mkdir(path.join(root, 'out', 'preset.png'));
+    await writeFile(path.join(root, 'out', 'preset.png', 'keep'), 'keep');
+    await expect(
+      commitArtifacts(
+        root,
+        [
+          { path: 'out/gallery.png', contents: Buffer.from('new gallery') },
+          { path: 'out/preset.png', contents: Buffer.from('new preset') },
+        ],
+        { dryRun: false },
+      ),
+    ).rejects.toThrow();
+    expect(await readFile(path.join(root, 'out', 'gallery.png'), 'utf8')).toBe('old gallery');
+    expect(await readFile(path.join(root, 'out', 'preset.png', 'keep'), 'utf8')).toBe('keep');
+    expect((await readdir(path.join(root, 'out'))).sort()).toEqual(['gallery.png', 'preset.png']);
+  });
+});
