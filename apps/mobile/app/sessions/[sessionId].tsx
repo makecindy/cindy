@@ -6724,14 +6724,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const messageWorkLease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
     const ownerAtSend = getMobileAuthOwner();
     let finishHandoff = !independent && !options.messageEditResend ? beginSendHandoff() : undefined;
+    let releaseEarlyBackgroundSend: (() => void) | undefined;
     let keepScreenForFeedback = false;
     try {
+    const resourceCollectionId = readRouteParam(params.resourceCollectionId);
+    const resourceId = readRouteParam(params.resourceId);
+    const resourceRefAtSend = readRouteParam(params.resourceKind) === 'bot' && resourceCollectionId && resourceId
+      ? { collectionId: resourceCollectionId, kind: 'bot', id: resourceId } : undefined;
     let visibleDocument: ComposerDocument | undefined;
     const inputAtSend = composerInputRef.current;
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && !inputAtSend) {
       keepScreenForFeedback = true;
       Alert.alert(t('session.screen.operationFailed'), t('session.screen.inputSyncFailed'));
       return;
+    }
+    let reservedClientId: string | undefined;
+    if (resourceRefAtSend && finishHandoff && canUseComposer && currentSession && deviceId
+      && status === 'online' && holdBackgroundConnection && !queueEditingRef.current
+      && !attachmentsRef.current.length && !getPendingUploadCount() && !hasPastePlaceholders()) {
+      reservedClientId = createOutboxClientId();
+      releaseEarlyBackgroundSend = beginOutboxBackgroundSend({
+        accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
+      }, holdBackgroundConnection, beginBackgroundWork);
     }
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && inputAtSend?.flushDocument) {
       const queueEditAtFlush = queueEditingRef.current;
@@ -6921,7 +6935,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
-    const outboxClientId = useDurableOutbox ? createOutboxClientId() : undefined;
+    const outboxClientId = useDurableOutbox ? reservedClientId ?? createOutboxClientId() : undefined;
     const planModeAtSend = runtimeOptions?.planModeSupported === true
       ? (readSessionRowNow() ?? currentSession).planModeEnabled === true
       : undefined;
@@ -7031,7 +7045,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
     };
     let scopeExitDraftRecovered = false;
-    const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId && !cancellationPending();
+    const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId
+      && deviceIdRef.current === deviceId && !cancellationPending();
     const recoverCapturedDraftForScopeExit = () => {
       if (independent || scopeExitDraftRecovered || !outboxEligible || useDurableOutbox) return;
       scopeExitDraftRecovered = true;
@@ -7051,10 +7066,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
-    const hydratedDocumentAtSend = await hydrateComposerMessageReferenceBodies(
-      documentAtSend,
-      resolvePastedSessionLinkLabel,
-    );
+    const hydratedDocumentAtSend = needsRemoteReferenceHydration
+      ? await hydrateComposerMessageReferenceBodies(documentAtSend, resolvePastedSessionLinkLabel)
+      : documentAtSend;
     if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
     if (!sendScopeStillAlive()) {
       recoverCapturedDraftForScopeExit();
@@ -7091,7 +7105,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
         }
         if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
-        const handoff = independent ? null : await beginOutboxAttachmentHandoff();
+        const requiresAttachmentHandoff = !independent && (!resourceRefAtSend || willHaveAttachments
+          || attachmentsRef.current.length > 0 || getPendingUploadCount() > 0 || hasPastePlaceholders());
+        const handoff = requiresAttachmentHandoff ? await beginOutboxAttachmentHandoff() : null;
         let record: DurableOutboxRecord | undefined;
         let committed = false;
         try {
@@ -7136,8 +7152,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             version: 1, accountId: ownerAtSend.accountKey, deviceId, item,
             createdAt: clickedAt,
             ...(timelineAnchor ? { timelineAnchor } : {}),
-            ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId)
-              ? { resourceRef: { collectionId: readRouteParam(params.resourceCollectionId)!, kind: 'bot', id: readRouteParam(params.resourceId)! } } : {}),
+            ...(resourceRefAtSend ? { resourceRef: resourceRefAtSend } : {}),
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
@@ -7153,9 +7168,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           noteLocalSend(record.item.clientId);
-          const finishBackgroundSend = status === 'online' && holdBackgroundConnection
-            && isPendingPlainText(record)
-            ? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
+          const finishBackgroundSend = status === 'online' && holdBackgroundConnection && isPendingPlainText(record)
+            ? releaseEarlyBackgroundSend ?? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
+          if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
+          releaseEarlyBackgroundSend = undefined;
           try {
             await mobileDurableOutbox.add(record);
           } catch (error) {
@@ -7569,6 +7585,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setError(formatRemoteError(err));
     }
     } finally {
+      releaseEarlyBackgroundSend?.();
       sendInFlightRef.current = false;
       setSending(false);
       messageWorkLease.release();

@@ -393,6 +393,73 @@ describe('existing task /goal send boundary', () => {
     expect(harness.bindings.Keyboard.dismiss).toHaveBeenCalledOnce();
   });
 
+  it('holds the background connection before the native input read and saves the confirmed companion text before returning', async () => {
+    const h = existingHarness();
+    const draft = textComposerDocument('latest companion message');
+    const end = vi.fn();
+    const flushDocument = vi.fn(async () => {
+      h.bindings.composerDocumentRef.current = draft;
+      return draft;
+    });
+    const replayBack = vi.fn(() => { h.bindings.outboxSessionAliveRef.current = 'another-task'; });
+    const attachmentHandoff = vi.fn(h.bindings.beginOutboxAttachmentHandoff);
+    Object.assign(h.bindings, {
+      params: { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' },
+      offerMobileSessionRebalance: () => undefined,
+      beginSendHandoff: () => () => { replayBack(); return true; },
+      beginOutboxAttachmentHandoff: attachmentHandoff,
+    });
+    Object.assign(h.bindings.composerInputRef.current, { flushDocument });
+    h.bindings.beginOutboxBackgroundSend.mockReturnValue(end);
+    let finishSave!: () => void;
+    const saved = new Promise<void>(resolve => { finishSave = resolve; });
+    let didWrite!: (record: unknown) => void;
+    const writing = new Promise<unknown>(resolve => { didWrite = resolve; });
+    h.bindings.mobileDurableOutbox.add.mockImplementationOnce(async record => { didWrite(record); await saved; });
+
+    const sending = h.run();
+    try {
+      expect(flushDocument).toHaveBeenCalledOnce();
+      expect(h.bindings.beginOutboxBackgroundSend).toHaveBeenCalledOnce();
+      expect(h.bindings.beginOutboxBackgroundSend.mock.invocationCallOrder[0]).toBeLessThan(flushDocument.mock.invocationCallOrder[0]);
+      expect(await Promise.race([writing, sending])).toMatchObject({
+        resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+        item: { text: 'latest companion message', clientId: 'ordinary-message' },
+      });
+      expect(attachmentHandoff).not.toHaveBeenCalled();
+      expect(replayBack).not.toHaveBeenCalled();
+    } finally {
+      finishSave();
+      await sending;
+    }
+    await expect(sending).resolves.toBe(true);
+    expect(replayBack).toHaveBeenCalledOnce();
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('releases the companion background hold and keeps the draft when the outbox write fails', async () => {
+    const h = existingHarness();
+    const draft = textComposerDocument('keep this companion draft');
+    h.bindings.composerDocumentRef.current = draft;
+    const replayBack = vi.fn();
+    const end = vi.fn();
+    Object.assign(h.bindings, {
+      params: { resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'writer' },
+      beginSendHandoff: () => (replay: boolean) => { if (replay) replayBack(); return false; },
+      removeOutboxFiles: vi.fn(async () => {}),
+    });
+    h.bindings.beginOutboxBackgroundSend.mockReturnValue(end);
+    h.bindings.mobileDurableOutbox.add.mockRejectedValueOnce(new Error('outbox write failed'));
+
+    await expect(h.run()).resolves.toBe(false);
+    expect(h.bindings.mobileDurableOutbox.add).toHaveBeenCalledOnce();
+    expect(end).toHaveBeenCalledOnce();
+    expect(h.bindings.applyComposerDocument).not.toHaveBeenCalled();
+    expect(h.bindings.composerDocumentRef.current).toEqual(draft);
+    expect(h.bindings.setError).toHaveBeenLastCalledWith('Error: outbox write failed');
+    expect(replayBack).not.toHaveBeenCalled();
+  });
+
   it('releases the navigation guard before remote rebalance RPCs and cancels the send if the user leaves', async () => {
     const h = existingHarness();
     h.bindings.composerDocumentRef.current = textComposerDocument('ordinary message');
