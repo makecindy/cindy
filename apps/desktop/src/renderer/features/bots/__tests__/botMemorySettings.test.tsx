@@ -198,12 +198,51 @@ describe('BotMemorySettings', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Core/ }));
     await screen.findByTestId('markdown');
     fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }), { target: { value: 'New title' } });
+    const title = screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }) as HTMLInputElement;
+    const body = screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement;
+    fireEvent.change(title, { target: { value: 'New title ' } });
+    fireEvent.change(body, { target: { value: '# Core\n- Fixture\n' } });
     await act(async () => { expect(await leaveRef.current?.()).toBe(true); });
     expect(api.update).toHaveBeenCalledTimes(1);
-    expect((screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement).value).toBe('# New title\n- Fixture');
+    expect(title.value).toBe('New title ');
+    expect(body.value).toBe('# New title\n- Fixture\n');
     expect(screen.getByText('bots.autosave.saved')).toBeTruthy();
     expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live title space and body newline when autosave trims the stored topic', async () => {
+    vi.useFakeTimers();
+    api.update.mockImplementation(async input => ({
+      ...detail, title: input.title.replace(/\s+/g, ' ').trim(), body: input.body.trim(),
+      updatedAt: '2026-09-23T12:00:00.000Z',
+    }));
+    renderMemory();
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    fireEvent.click(screen.getByRole('button', { name: /说结论前核实/ }));
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    const title = screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }) as HTMLInputElement;
+    const body = screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement;
+    fireEvent.change(title, { target: { value: 'Topic ' } });
+    fireEvent.change(body, { target: { value: 'First line\n' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(api.update).toHaveBeenCalledTimes(1);
+    expect(title.value).toBe('Topic ');
+    expect(body.value).toBe('First line\n');
+    fireEvent.change(title, { target: { value: title.value + 'continued' } });
+    fireEvent.change(body, { target: { value: body.value + 'Second line' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(api.update).toHaveBeenCalledTimes(2);
+    expect(api.update).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Topic continued', body: 'First line\nSecond line' }));
+  });
+
+  it('does not rewrite an unchanged memory whose stored body preserves edge whitespace', async () => {
+    api.read.mockResolvedValueOnce({ ...detail, body: `\n${detail.body}\n` });
+    const { leaveRef } = renderMemory();
+    await openDetail();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    await act(async () => { expect(await leaveRef.current?.()).toBe(true); });
+    expect(api.update).not.toHaveBeenCalled();
   });
 
   it('preserves a newer body edit while a core heading rename is in flight', async () => {

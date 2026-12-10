@@ -46,6 +46,18 @@ const isConflict = (error: unknown) => {
   return ipc?.code === 'PRECONDITION_FAILED' && ipc.message.includes(BOT_MEMORY_CHANGED);
 };
 const normalizeTitle = (title: string) => title.replace(/\s+/g, ' ').trim();
+const normalizeBody = (body: string) => body.trim();
+function reconcileSavedText(
+  current: string,
+  submitted: string,
+  saved: string,
+  normalize: (value: string) => string,
+): string {
+  if (current !== submitted || normalize(current) === normalize(saved)) return current;
+  const leading = current.slice(0, current.length - current.trimStart().length);
+  const trailing = current.slice(current.trimEnd().length);
+  return leading + saved.trim() + trailing;
+}
 const bodyTooLong = (body: string) =>
   new TextEncoder().encode(body.trim()).length > BOT_PROJECT_MEMORY_BODY_MAX_BYTES;
 
@@ -482,8 +494,8 @@ function MemoryEditor({
   const bodyMissing = !body.trim();
   const invalid = titleMissing || bodyMissing || bodyTooLong(body);
   const isDirty = () =>
-    normalizeTitle(draft.current.title) !== saved.current.title ||
-    draft.current.body.trim() !== saved.current.body;
+    normalizeTitle(draft.current.title) !== normalizeTitle(saved.current.title) ||
+    normalizeBody(draft.current.body) !== normalizeBody(saved.current.body);
   const isValid = () =>
     Boolean(draft.current.title.trim() && draft.current.body.trim()) &&
     !bodyTooLong(draft.current.body);
@@ -515,8 +527,8 @@ function MemoryEditor({
           });
           saved.current = result;
           const reconcile = (value: typeof next) => ({
-            title: value.title === next.title ? result.title : value.title,
-            body: value.body === next.body ? result.body : value.body,
+            title: reconcileSavedText(value.title, next.title, result.title, normalizeTitle),
+            body: reconcileSavedText(value.body, next.body, result.body, normalizeBody),
           });
           draft.current = reconcile(draft.current);
           const updatedShown = reconcile(shown.current);

@@ -405,7 +405,7 @@ export class MemoryStorage {
             title: changes.title,
             description: changes.description,
             ...(existingData.type !== undefined || !current.freeform ? { type: existingData.type ?? current.frontmatter.type } : {}),
-            updatedAt: nextUpdatedAt,
+            ...(filename !== INDEX_FILENAME ? { updatedAt: nextUpdatedAt } : {}),
             ...(existingData.bodyLength !== undefined ? { bodyLength: changes.body.length } : {}),
           };
           fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
@@ -892,7 +892,7 @@ function parseFreeformShard(
     ? data.description.replace(/[\r\n]+/g, ' ').trim()
     : firstLine.replace(/[\r\n]+/g, ' ').trim();
   const description = rawDescription.slice(0, config.maxDescriptionLen).trim() || title;
-  const updatedAt = typeof data.updatedAt === 'string' && data.updatedAt.trim()
+  const updatedAt = filename !== INDEX_FILENAME && typeof data.updatedAt === 'string' && data.updatedAt.trim()
     ? data.updatedAt.trim()
     : new Date(Number.isFinite(mtimeMs) ? mtimeMs : Date.now()).toISOString();
   return {

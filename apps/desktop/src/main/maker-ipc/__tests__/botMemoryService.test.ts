@@ -570,6 +570,7 @@ describe('cloud companion restore', () => {
       const v2Storage = new MemoryStorage(v2Dir, DEFAULT_MEMORY_CONFIG, undefined, true);
       const v2Store = {
         list: () => v2Storage.list(),
+        readCoreMemory: () => v2Storage.readCoreMemory(),
         read: (filename: string) => v2Storage.read(filename),
         search: vi.fn(async () => []),
         write: (input: Parameters<MemoryStorage['write']>[0]) => v2Storage.write(input),
@@ -638,11 +639,28 @@ describe('cloud companion restore', () => {
       const named = await service.update({ ...edited, botId: 'bot-v2', expectedUpdatedAt: edited.updatedAt, title: 'New heading' });
       expect(named.body).toBe('# New heading\n\n- Edited without a heading');
 
-      await v2Storage.writeRaw('MEMORY.md', '---\ntitle: Existing title\ncustom: keep me\n---\n- Native note\n');
+      const corePath = path.join(v2Dir, 'MEMORY.md');
+      await v2Storage.writeRaw('MEMORY.md', '---\ntitle: Existing title\nupdatedAt: "2099-01-01T00:00:00.000Z"\ncustom: keep me\n---\n- Native note\n');
       const metadata = await service.read('bot-v2', 'MEMORY.md');
+      expect(metadata.updatedAt).toBe(new Date((await fs.stat(corePath)).mtimeMs).toISOString());
       const renamedMetadata = await service.update({ ...metadata, botId: 'bot-v2', expectedUpdatedAt: metadata.updatedAt, title: 'Updated title' });
       expect(renamedMetadata).toMatchObject({ title: 'Updated title', body: '- Native note' });
-      expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toContain('custom: keep me');
+      const savedRaw = await fs.readFile(corePath, 'utf8');
+      expect(savedRaw).toContain('custom: keep me');
+      expect(savedRaw).toContain('2099-01-01T00:00:00.000Z');
+      const externalRaw = savedRaw.replace('- Native note', '- Updated by buddy');
+      await fs.writeFile(corePath, externalRaw);
+      const externalMtime = new Date(Date.parse(renamedMetadata.updatedAt) + 5000);
+      await fs.utimes(corePath, externalMtime, externalMtime);
+      const diskVersion = new Date((await fs.stat(corePath)).mtimeMs).toISOString();
+      expect(diskVersion).not.toBe(renamedMetadata.updatedAt);
+      expect(await service.read('bot-v2', 'MEMORY.md')).toMatchObject({ body: '- Updated by buddy', updatedAt: diskVersion });
+      expect(await service.list('bot-v2')).toContainEqual(expect.objectContaining({ filename: 'MEMORY.md', updatedAt: diskVersion }));
+      await expect(service.update({ ...renamedMetadata, botId: 'bot-v2', expectedUpdatedAt: renamedMetadata.updatedAt, body: '- Stale editor' })).rejects.toThrow(BOT_MEMORY_CHANGED);
+      await expect(service.delete({ botId: 'bot-v2', filename: 'MEMORY.md', expectedUpdatedAt: renamedMetadata.updatedAt })).rejects.toThrow(BOT_MEMORY_CHANGED);
+      await expect(v2Storage.update('MEMORY.md', renamedMetadata.updatedAt, { title: 'Stale editor', description: 'Stale', body: '- Stale editor' })).rejects.toMatchObject({ code: 'version-conflict' });
+      await expect(v2Storage.delete('MEMORY.md', renamedMetadata.updatedAt)).rejects.toMatchObject({ code: 'version-conflict' });
+      expect(await fs.readFile(corePath, 'utf8')).toBe(externalRaw);
     } finally {
       await fs.rm(v2Dir, { recursive: true, force: true });
     }
