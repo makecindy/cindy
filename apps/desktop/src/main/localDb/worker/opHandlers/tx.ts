@@ -13,6 +13,8 @@ import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-co
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
 import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.js';
+import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
+import { runGoalEditTransaction, type GoalEditArgs } from './goalEditTx.js';
 import { runTaskTagsTransaction } from './taskTagsTx.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
@@ -76,12 +78,12 @@ import type {
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000, 30 * 60_000];
 
-export function tx(db: Database.Database, args: unknown): unknown {
+export function tx(db: Database.Database, args: unknown, assertCommit?: () => void): unknown {
   const name = expectString(asRecord(args, 'tx args').name, 'name');
-  return batchAutoReviewProjection(db, name, () => dispatchTransaction(db, args));
+  return batchAutoReviewProjection(db, name, () => dispatchTransaction(db, args, assertCommit));
 }
 
-function dispatchTransaction(db: Database.Database, args: unknown): unknown {
+function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?: () => void): unknown {
   const payload = asRecord(args, 'tx args');
   const name = expectString(payload.name, 'name') as DbTxName;
   const txArgs = payload.args;
@@ -157,6 +159,8 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return updatePluginPage(db, txArgs as unknown as Parameters<typeof updatePluginPage>[1]);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(db, txArgs);
+    case 'goal.edit':
+      return runGoalEditTransaction(db, txArgs as GoalEditArgs, commitGoalEdit, messageInsert, assertCommit);
     case 'message.insert':
       return messageInsert(db, txArgs);
     case 'message.updateContent':
@@ -1707,6 +1711,14 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
       db.exec('CREATE TEMP TABLE IF NOT EXISTS cindy_pending_message_publications (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL)');
     }
     if (payload.publication === 'publish') {
+      if (payload.publicationGuard !== undefined) {
+        const guard = asRecord(payload.publicationGuard, 'publicationGuard');
+        const nativeId = guard.sdkSessionId === null ? null : expectString(guard.sdkSessionId, 'publicationGuard.sdkSessionId');
+        const matches = db.prepare(
+          "SELECT 1 FROM sessions WHERE id = ? AND status NOT IN ('deleted', 'archived') AND sdk_session_id IS ? AND cleared_at IS ?",
+        ).get(sessionId, nativeId, nullableNumber(guard.clearedAt));
+        if (!matches) return { changes: 0 };
+      }
       changes = db.prepare(
         'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) SELECT id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM temp.cindy_pending_message_publications WHERE id = ? AND session_id = ? AND client_id = ?',
       ).run(id, sessionId, clientId).changes;

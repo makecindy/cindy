@@ -14,6 +14,7 @@ import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, isAgentNet
 import { MobileAgentNetEngine } from './agentNetNative';
 import type { createMobileAgentNetWebRtc } from './agentNetWebRtc';
 import { ensureMobileAgentNetIdentity, clearMobileAgentNetIdentity, currentMobileAgentNetIdentity, type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
+import { resetMobileAgentNetMediaRoutes } from './agentNetMediaRouteStore';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption, setMobileAgentNetPreferences, subscribeMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery, refreshMobileAgentNetNotificationPreferences,
   mobileAgentNetNotificationScope, mutateMobileAgentNetNotificationRegistration, updateMobileAgentNetNotificationTrust,
@@ -144,6 +145,8 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
     rememberedDirect.clear();
     lastKnownLocalIp = null;
   }
+  resetMobileAgentNetMediaRoutes();
+  currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
   const socket = live();
   if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
 }

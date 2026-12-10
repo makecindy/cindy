@@ -50,8 +50,9 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
   const cwd = resolve(dirname(runner), '..');
   const inventory = { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` };
   const full = selected(cwd, inventory, '--test', '--test-reporter=tap', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
-  const shards = ['1/2', '2/2'].flatMap(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
-  assert.ok(full.length);
+  const groups = ['1/3', '2/3', '3/3'].map(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
+  assert.ok(groups.every(files => files.length > 0));
+  const shards = groups.flat();
   assert.equal(new Set(shards).size, shards.length);
   assert.deepEqual(shards.sort(), full);
 });
@@ -66,7 +67,7 @@ test('Host shards use measured weights and assign new files deterministically', 
   }
   mkdirSync(join(cwd, 'src/node_modules'));
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
-  for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]]) {
+  for (const [shard, files] of [['1/3', ['src/c.test.ts']], ['2/3', ['src/b.test.mjs']], ['3/3', ['src/a.test.mjs', 'src/d.test.ts']]]) {
     const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap').sort();
     assert.deepEqual(plan(), files);
     assert.deepEqual(plan(), files);

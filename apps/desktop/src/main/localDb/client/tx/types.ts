@@ -41,6 +41,7 @@ export type DbTxName =
   | 'toolResults.compactSession'
   | 'session.agentSwitchFallback'
   | 'context.rebuild'
+  | 'goal.edit'
   | 'message.insert'
   | 'message.updateContent'
   | 'reviewStart.receipt'
@@ -368,6 +369,11 @@ export interface ContextRebuildArgs {
   };
 }
 
+export interface MessagePublicationGuard {
+  sdkSessionId: string | null;
+  clearedAt: number | null;
+}
+
 export interface MessageInsertArgs {
   id: string;
   clientId: string;
@@ -382,6 +388,7 @@ export interface MessageInsertArgs {
   expectedClearBoundaryMs?: number | null;
   requireNoUserMessage?: boolean;
   publication?: 'stage' | 'publish' | 'discard' | 'rollback';
+  publicationGuard?: MessagePublicationGuard;
 }
 
 export interface MessageUpdateContentArgs {
@@ -1276,6 +1283,7 @@ export type DbTxArgsByName = {
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
   'context.rebuild': ContextRebuildArgs;
+  'goal.edit': import('../../worker/opHandlers/goalEditTx.js').GoalEditArgs;
   'message.insert': MessageInsertArgs;
   'message.updateContent': MessageUpdateContentArgs;
   'reviewStart.receipt': ReviewStartTransaction;
@@ -1396,6 +1404,7 @@ export type DbTxResultByName = {
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
   'context.rebuild': undefined;
+  'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
   'reviewStart.receipt': ReviewStartReceipt | null;

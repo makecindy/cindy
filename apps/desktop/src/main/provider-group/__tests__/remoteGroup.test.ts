@@ -1176,4 +1176,34 @@ describe('moving a task into a group on another computer from the model list (20
     await expect(h.service.beforeSend('s1')).resolves.toBeUndefined();
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
+
+  it('clears a stale remote group binding instead of migrating it onto a paused member', async () => {
+    const pausedStudioConfig: ProviderGroupConfig = {
+      strategy: 'expiring',
+      autoSwitch: true,
+      members: [OWNER_LOCAL, { ...STUDIO, paused: true }],
+    };
+    const h = harness({
+      config: pausedStudioConfig,
+      picks: ['unavailable'],
+      row: { agentKind: 'claude-code', model: MODEL, agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId, sdkSessionId: 'native-studio' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: OWNER_LOCAL.key, groupDeviceId: OWNER, at: 1 });
+
+    await expect(h.service.beforeSend('s1')).resolves.toBeUndefined();
+    expect(h.bindings.get('s1')).toBeUndefined();
+    await expect(h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL })).resolves.toBeNull();
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+
+    const boundPaused = harness({
+      config: pausedStudioConfig,
+      picks: ['unavailable'],
+      row: { agentKind: 'claude-code', model: MODEL, agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId, sdkSessionId: 'native-studio' },
+    });
+    boundPaused.bindings.set('s2', { providerId: 'anthropic', memberKey: STUDIO.key, groupDeviceId: OWNER, at: 1 });
+    await expect(boundPaused.service.beforeSend('s2')).rejects.toMatchObject({
+      code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+      reason: 'paused',
+    });
+  });
 });

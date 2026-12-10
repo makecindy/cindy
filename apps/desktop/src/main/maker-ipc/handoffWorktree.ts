@@ -36,6 +36,40 @@ export interface HandoffWorktreeDeps {
     baseRepo: string,
     ref: string,
   ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string }>;
+  getPreferredSourceBranch?: (
+    baseRepo: string,
+  ) => Promise<string | null | undefined> | string | null | undefined;
+  resolvePreferredSource?: (
+    baseRepo: string,
+    preferred: string,
+  ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string } | null>;
+}
+
+export type HandoffSourceResolvers = Required<
+  Pick<
+    HandoffWorktreeDeps,
+    'resolveFreshSource' | 'resolveExplicitSource' | 'getPreferredSourceBranch' | 'resolvePreferredSource'
+  >
+>;
+
+async function resolvePreferredHandoffSource(
+  deps: HandoffWorktreeDeps,
+  baseRepo: string,
+): Promise<{ sourceBranch: string; fetched?: boolean; reason?: string } | null> {
+  if (!deps.getPreferredSourceBranch || !deps.resolvePreferredSource) return null;
+  let preferred: string | null | undefined;
+  try {
+    preferred = await deps.getPreferredSourceBranch(baseRepo);
+  } catch {
+    return null;
+  }
+  const check = checkWorktreeSourceRef(preferred);
+  if (!check.ok) return null;
+  try {
+    return await deps.resolvePreferredSource(baseRepo, check.value);
+  } catch {
+    return null;
+  }
 }
 
 type HandoffBaseRepoFailure = 'git-not-installed' | 'not-git-repo' | 'unregistered-worktree';
@@ -137,6 +171,27 @@ async function raceWithAbort<T>(
   });
 }
 
+async function resolveDefaultHandoffSource(
+  deps: HandoffWorktreeDeps,
+  baseRepo: string,
+  signal: AbortSignal | undefined,
+): Promise<{ aborted: true } | { aborted: false; sourceBranch: string; staleBaseReason?: string }> {
+  const branchStep = await raceWithAbort(deps.listBranches(baseRepo), signal);
+  if (branchStep.aborted) return { aborted: true };
+  const fallback = branchStep.value.current || 'HEAD';
+  if (!deps.resolveFreshSource) return { aborted: false, sourceBranch: fallback };
+  const freshStep = await raceWithAbort(deps.resolveFreshSource(baseRepo, fallback), signal);
+  if (freshStep.aborted) return { aborted: true };
+  const fresh = freshStep.value;
+  return {
+    aborted: false,
+    sourceBranch: fresh.sourceBranch,
+    ...(fresh.fetched === false && fresh.reason !== 'no-remote'
+      ? { staleBaseReason: fresh.reason ?? 'fetch-failed' }
+      : {}),
+  };
+}
+
 export async function prepareHandoffWorktree(
   deps: HandoffWorktreeDeps,
   dispatcherSessionId: string | undefined,
@@ -202,23 +257,20 @@ export async function prepareHandoffWorktree(
       sourceBranch = headSha.value ?? dispatcherWorktree.branch;
     }
   } else {
-    const branchStep = await raceWithAbort(deps.listBranches(baseRepo), options?.signal);
-    if (branchStep.aborted) return { ok: false, message: 'Worktree creation aborted' };
-    const { current } = branchStep.value;
-    const fallback = current || 'HEAD';
-    if (deps.resolveFreshSource) {
-      const freshStep = await raceWithAbort(
-        deps.resolveFreshSource(baseRepo, fallback),
-        options?.signal,
-      );
-      if (freshStep.aborted) return { ok: false, message: 'Worktree creation aborted' };
-      const fresh = freshStep.value;
-      sourceBranch = fresh.sourceBranch;
-      if (fresh.fetched === false && fresh.reason !== 'no-remote') {
-        staleBaseReason = fresh.reason ?? 'fetch-failed';
-      }
+    const preferredStep = await raceWithAbort(
+      resolvePreferredHandoffSource(deps, baseRepo),
+      options?.signal,
+    );
+    if (preferredStep.aborted) return { ok: false, message: 'Worktree creation aborted' };
+    const preferred = preferredStep.value;
+    if (preferred) {
+      sourceBranch = preferred.sourceBranch;
+      if (preferred.fetched === false) staleBaseReason = preferred.reason ?? 'fetch-failed';
     } else {
-      sourceBranch = fallback;
+      const fresh = await resolveDefaultHandoffSource(deps, baseRepo, options?.signal);
+      if (fresh.aborted) return { ok: false, message: 'Worktree creation aborted' };
+      sourceBranch = fresh.sourceBranch;
+      staleBaseReason = fresh.staleBaseReason;
     }
   }
   if (options?.signal?.aborted) {
