@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/b2a68a8bc90ae6f0635b4c985e493696b138256107097a15ccbc05be73edfd75",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/15cb8efc208a90bd34b15fba0a9c0d176fba5954f2d78cf418ab38d93a986984",
   "creationInfo": {
-    "created": "2026-12-10T11:09:54Z",
+    "created": "2026-12-10T16:17:13Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -63,8 +63,8 @@
     },
     {
       "name": "Electron (bundled runtime)",
-      "SPDXID": "SPDXRef-Package-bf1afe61354bc40a",
-      "versionInfo": "42.11.12",
+      "SPDXID": "SPDXRef-Package-d2c9434502be1dbe",
+      "versionInfo": "42.11.16",
       "downloadLocation": "https://github.com/electron/electron",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -193,8 +193,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-47d74db32d1e3e49",
-      "versionInfo": "1.8.0",
+      "SPDXID": "SPDXRef-Package-c1ceca2f2838f34b",
+      "versionInfo": "1.9.0",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -17239,8 +17239,8 @@
     },
     {
       "name": "nanoid",
-      "SPDXID": "SPDXRef-Package-80ad184a0e4c0576",
-      "versionInfo": "3.3.16",
+      "SPDXID": "SPDXRef-Package-f1f7e9b95d53e9e2",
+      "versionInfo": "3.3.18",
       "downloadLocation": "https://github.com/ai/nanoid",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -17250,7 +17250,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/nanoid@3.3.16"
+          "referenceLocator": "pkg:npm/nanoid@3.3.18"
         }
       ]
     },
@@ -18089,8 +18089,8 @@
     },
     {
       "name": "postcss",
-      "SPDXID": "SPDXRef-Package-de2734fc17053fb9",
-      "versionInfo": "8.5.19",
+      "SPDXID": "SPDXRef-Package-1434cfbc120afcc9",
+      "versionInfo": "8.5.28",
       "downloadLocation": "https://github.com/postcss/postcss",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -18100,7 +18100,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/postcss@8.5.19"
+          "referenceLocator": "pkg:npm/postcss@8.5.28"
         }
       ]
     },
@@ -20061,8 +20061,8 @@
     },
     {
       "name": "tar",
-      "SPDXID": "SPDXRef-Package-da81b03287f1279a",
-      "versionInfo": "7.5.22",
+      "SPDXID": "SPDXRef-Package-09075c475bf09a80",
+      "versionInfo": "7.5.24",
       "downloadLocation": "https://github.com/isaacs/node-tar",
       "filesAnalyzed": false,
       "licenseConcluded": "BlueOak-1.0.0",
@@ -20072,7 +20072,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/tar@7.5.22"
+          "referenceLocator": "pkg:npm/tar@7.5.24"
         }
       ]
     },
@@ -20452,8 +20452,8 @@
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-ab79753110170e63",
-      "versionInfo": "6.27.0",
+      "SPDXID": "SPDXRef-Package-e0cb1e98be52cad1",
+      "versionInfo": "6.29.2",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -20463,14 +20463,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@6.27.0"
+          "referenceLocator": "pkg:npm/undici@6.29.2"
         }
       ]
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-8f4c1bd21defbf50",
-      "versionInfo": "7.29.1",
+      "SPDXID": "SPDXRef-Package-cb3e962a6b758754",
+      "versionInfo": "7.30.5",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -20480,14 +20480,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@7.29.1"
+          "referenceLocator": "pkg:npm/undici@7.30.5"
         }
       ]
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-938332292472b8fb",
-      "versionInfo": "8.7.0",
+      "SPDXID": "SPDXRef-Package-c4911ae2f19b2ff2",
+      "versionInfo": "8.14.1",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -20497,7 +20497,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@8.7.0"
+          "referenceLocator": "pkg:npm/undici@8.14.1"
         }
       ]
     },
@@ -21364,7 +21364,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-bf1afe61354bc40a"
+      "relatedSpdxElement": "SPDXRef-Package-d2c9434502be1dbe"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -21429,7 +21429,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-47d74db32d1e3e49"
+      "relatedSpdxElement": "SPDXRef-Package-c1ceca2f2838f34b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26459,7 +26459,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-80ad184a0e4c0576"
+      "relatedSpdxElement": "SPDXRef-Package-f1f7e9b95d53e9e2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26709,7 +26709,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-de2734fc17053fb9"
+      "relatedSpdxElement": "SPDXRef-Package-1434cfbc120afcc9"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27289,7 +27289,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-da81b03287f1279a"
+      "relatedSpdxElement": "SPDXRef-Package-09075c475bf09a80"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27404,17 +27404,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ab79753110170e63"
+      "relatedSpdxElement": "SPDXRef-Package-e0cb1e98be52cad1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8f4c1bd21defbf50"
+      "relatedSpdxElement": "SPDXRef-Package-cb3e962a6b758754"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-938332292472b8fb"
+      "relatedSpdxElement": "SPDXRef-Package-c4911ae2f19b2ff2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

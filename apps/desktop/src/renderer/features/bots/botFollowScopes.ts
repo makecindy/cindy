@@ -296,16 +296,14 @@ export function resolveSessionCreatorKeys(
 ): ReadonlySet<string> | undefined {
   const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
   const createdByBotId = session.createdBySession?.botId;
+  const creatorKeys = (id: string, deviceId?: string) =>
+    index.get(`creator:${taskBotKey({ id, deviceId })}`)
+    ?? (deviceId ? undefined : index.get(`creator-id:${id}`));
   const createdByCreators = createdByBotId
-    ? (index.get(`creator:${taskBotKey({ id: createdByBotId, deviceId: session.createdBySession?.deviceId ?? session.deviceLinkDeviceId })}`)
-      ?? index.get(`creator:${taskBotKey({ id: createdByBotId, deviceId: session.deviceLinkDeviceId })}`)
-      ?? index.get(`creator-id:${createdByBotId}`))
+    ? creatorKeys(createdByBotId, session.createdBySession?.deviceId ?? session.deviceLinkDeviceId)
     : undefined;
   if ((isTeammateTaskSession(session) || isCompanionCollabLead(session)) && session.companion) {
-    return (
-      index.get(`creator:${taskBotKey({ id: session.companion.id, deviceId: session.deviceLinkDeviceId })}`)
-      ?? index.get(`creator-id:${session.companion.id}`)
-    );
+    return creatorKeys(session.companion.id, session.deviceLinkDeviceId);
   }
   if (folder !== null) {
     return index.get(taskCreatorProjectKey(folder, session.deviceLinkDeviceId));
@@ -317,29 +315,35 @@ export function resolveSessionCreatorKeys(
   return directCreators ?? createdByCreators;
 }
 
-export function isSessionOwnedByExplicitPartner(
+function hasPartnerOwnership(
   session: Session,
   index: ReadonlyMap<string, ReadonlySet<string>>,
+  includeDefaultWorkspace: boolean,
 ): boolean {
   if (isTeammateTaskSession(session) || isCompanionCollabLead(session)) return true;
   if (session.createdBySession?.botId) return true;
   const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
-  if (folder !== null && folder !== 'cindy-default') return true;
+  if (folder !== null && (includeDefaultWorkspace || folder !== 'cindy-default')
+    && index.has(taskCreatorProjectKey(folder, session.deviceLinkDeviceId))) return true;
   const direct = index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId));
   return Boolean(direct && direct.size > 0);
+}
+
+export function isSessionOwnedByExplicitPartner(
+  session: Session,
+  index: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  return hasPartnerOwnership(session, index, false);
 }
 
 export function isSessionOwnedByAnyPartner(
   session: Session,
   index: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
-  if (isSessionOwnedByExplicitPartner(session, index)) return true;
+  if (hasPartnerOwnership(session, index, true)) return true;
   if (session.createdBySession?.groupId) return true;
-  if (teammateFolderOfProjectPath(sessionProjectDirectory(session)) !== null) return true;
   const groupAssistant = index.get(groupAssistantSessionIndexKey(session.id, session.deviceLinkDeviceId));
-  if (groupAssistant && groupAssistant.size > 0) return true;
-  const creators = resolveSessionCreatorKeys(session, index);
-  return Boolean(creators && creators.size > 0);
+  return Boolean(groupAssistant && groupAssistant.size > 0);
 }
 
 export function matchesTaskCreators(
@@ -348,10 +352,10 @@ export function matchesTaskCreators(
   index: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
   if (selected === 'all') return true;
-  const creators = resolveSessionCreatorKeys(session, index);
   if (selected === 'none') {
     return !isSessionOwnedByAnyPartner(session, index);
   }
+  const creators = resolveSessionCreatorKeys(session, index);
   return selected.some(key => creators?.has(key));
 }
 
@@ -405,18 +409,55 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
         : profiles.find(bot => bot.id === session.companion!.id && !bot.hiddenAt && bot.status !== 'deleting');
       return owner ? [{ ...owner, taskRelation: 'created' as const }] : [];
     }
+    const findBotById = (id: string, deviceId?: string): TaskBotIdentity | undefined => {
+      if (deviceId) {
+        return remote.find(bot => bot.deviceId === deviceId && bot.id === id);
+      }
+      return profiles.find(bot => bot.id === id && !bot.hiddenAt && bot.status !== 'deleting');
+    };
+    const findBotByFolder = (folder: string, deviceId?: string): TaskBotIdentity | undefined => {
+      if (deviceId) {
+        return remote.find(bot => bot.deviceId === deviceId && teammateFolderName(bot.id) === folder);
+      }
+      return profiles.find(bot => teammateFolderName(bot.id) === folder && !bot.hiddenAt && bot.status !== 'deleting');
+    };
+    const fallbackOriginBot = (): TaskBotIdentity | undefined => {
+      if (session.status !== 'active' && session.status !== 'archived') return undefined;
+      if (session.orcaRole === 'worker') return undefined;
+      const createdByBotId = session.createdBySession?.botId;
+      if (createdByBotId) {
+        return findBotById(createdByBotId, session.createdBySession?.deviceId ?? session.deviceLinkDeviceId);
+      }
+      const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
+      if (folder !== null) {
+        return findBotByFolder(folder, session.deviceLinkDeviceId);
+      }
+      return undefined;
+    };
     if (!session.deviceLinkDeviceId) {
       const identities = new Map<string, TaskBotIdentity>(local.map(bot => [bot.id, bot]));
       for (const bot of localCreators) identities.set(bot.id, { ...bot, taskRelation: 'created' });
+      if (![...identities.values()].some(bot => bot.taskRelation === 'created' || bot.taskRelation === 'owned')) {
+        const origin = fallbackOriginBot();
+        if (origin) identities.set(origin.id, { ...origin, taskRelation: 'created' });
+      }
       return [...identities.values()].sort(order);
     }
     if ((session.status !== 'active' && session.status !== 'archived') || session.source === 'bot' || session.orcaRole === 'worker'
       || !isWorkbenchTaskSource(session.source)) return [];
-    return remote.filter((bot: RemoteBot) => bot.deviceId === session.deviceLinkDeviceId
+    const matchedRemote = remote.filter((bot: RemoteBot) => bot.deviceId === session.deviceLinkDeviceId
       && ((session.status === 'active' && bot.followingSessionIds?.includes(session.id)) || bot.delegatedSessionIds?.includes(session.id)))
-      .map((bot): TaskBotIdentity => ({ ...bot, taskRelation: bot.delegatedSessionIds?.includes(session.id) ? 'created' : undefined }))
-      .sort(order);
-  }, [local, localCreators, remote, profiles, session.companion, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id]);
+      .map((bot): TaskBotIdentity => ({ ...bot, taskRelation: bot.delegatedSessionIds?.includes(session.id) ? 'created' : undefined }));
+    if (!matchedRemote.some(bot => bot.taskRelation === 'created' || bot.taskRelation === 'owned')) {
+      const origin = fallbackOriginBot();
+      if (origin) {
+        const existingIndex = matchedRemote.findIndex(bot => bot.id === origin.id && bot.deviceId === origin.deviceId);
+        if (existingIndex >= 0) matchedRemote[existingIndex] = { ...matchedRemote[existingIndex]!, taskRelation: 'created' };
+        else matchedRemote.push({ ...origin, taskRelation: 'created' });
+      }
+    }
+    return matchedRemote.sort(order);
+  }, [local, localCreators, remote, profiles, session.companion, session.createdBySession, session.projectDir, session.workingDir, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id]);
 }
 
 export function useSessionDelegatingBot(session: Session): BotProfile | null {

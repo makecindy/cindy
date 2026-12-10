@@ -1,3 +1,4 @@
+import { stopRuntimeForUpdate, trackUpdateRelease } from '../pluginUpdateRecoveryCore.js';
 import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
 import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.js';
 import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
@@ -38,6 +39,8 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  stopRuntimeForUpdate,
+  trackUpdateRelease,
   assertConfirmedGhostUninstallOwner,
   ghostUninstallPackageOptions,
   runGhostUninstall,
@@ -48,6 +51,7 @@ const productionIdentityDeps = {
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,
+  desktopPluginHostToolReaders: {},
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,

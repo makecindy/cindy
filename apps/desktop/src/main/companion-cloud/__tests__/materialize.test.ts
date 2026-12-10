@@ -1,12 +1,12 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_MEMORY_CONFIG, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
+import { DEFAULT_MEMORY_CONFIG, MemoryError, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
 import { mergeCompanionWorkbench, readCompanionWorkbench } from '../../maker-ipc/botLinkedProjectStoreCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
-import { materializeCompanion } from '../materialize.js';
+import { CompanionRestoreBlockedError, materializeCompanion } from '../materialize.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
 import { COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState } from './fakes.js';
@@ -353,6 +353,51 @@ describe('materializeCompanion', () => {
     expect(backupHome).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['memory error', new MemoryError('shard-too-large', 'body exceeds the limit')],
+    ['plain memory tag', new Error('memory:shard-too-large body exceeds the limit')],
+    ['serialized IPC wrapper', new Error('[INVALID_PARAMS] memory:shard-too-large body exceeds the limit')],
+  ] as const)('blocks strict restore and protects upload keys for a genuine oversized memory (%s)', async (_shape, oversize) => {
+    const oversizedKey = 'companion.memory.v1:project_big.md';
+    const { api } = cloud([profilePref,
+      { key: 'companion.memory.v1:user_ok.md', value: { filename: 'user_ok.md', content: 'ok' } },
+      { key: oversizedKey, value: { filename: 'project_big.md', content: 'x'.repeat(9032) } }]);
+    const local = fakeLocal();
+    vi.mocked(local.host.restoreMemory).mockImplementation(async (_bot: string, filename: string, raw: string) => {
+      if (filename === 'project_big.md') throw oversize;
+      local.memories.set(filename, raw);
+    });
+    const { state } = memoryState();
+    let caught: unknown;
+    try {
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CompanionRestoreBlockedError);
+    expect((caught as CompanionRestoreBlockedError).versions.get(oversizedKey)).toEqual({ prefRevision: 3, storeRevision: 0 });
+    expect(state.bot('bot_mia')?.demoted).toBe(true);
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(oversizedKey);
+    expect(state.bot('bot_mia')?.prefs['companion.memory.v1:user_ok.md']?.local).toBe(true);
+  });
+
+  it('still throws RESTORE_INCOMPLETE when oversized memory fails alongside a transient failure', async () => {
+    const oversizedKey = 'companion.memory.v1:project_big.md';
+    const { api } = cloud([profilePref,
+      { key: oversizedKey, value: { filename: 'project_big.md', content: 'x'.repeat(9032) } },
+      { key: 'companion.memory.v1:user_busy.md', value: { filename: 'user_busy.md', content: 'busy' } }]);
+    const local = fakeLocal();
+    vi.mocked(local.host.restoreMemory).mockImplementation(async (_bot: string, filename: string, raw: string) => {
+      if (filename === 'project_big.md') throw new Error('[INVALID_PARAMS] memory:shard-too-large body 9032 bytes > 硬上限 8192');
+      if (filename === 'user_busy.md') throw new Error('EBUSY');
+      local.memories.set(filename, raw);
+    });
+    const { state } = memoryState();
+    await expect(materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM })).rejects.toThrow('RESTORE_INCOMPLETE');
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(oversizedKey);
+    expect(state.bot('bot_mia')?.demoted).toBe(true);
+  });
+
   it('stays demoted when the cloud avatar cannot be restored, and backs the copy up only once', async () => {
     const { api } = cloud([profilePref]);
     const backupHome = vi.fn(async () => '/backup');
@@ -409,18 +454,21 @@ describe('materializeCompanion', () => {
     }), expect.anything());
   });
 
-  it('persists applied content, restoreBlockedKeys, and arrivalNotices before ensureCanonicalSession fails on resilient take-over while keeping demoted', async () => {
+  it.each(['transient', 'oversized'] as const)('persists partial restore and upload protection before a resilient session failure (%s memory)', async failure => {
     const okKey = 'companion.memory.v1:user_ok.md';
     const badKey = 'companion.memory.v1:user_bad.md';
+    const content = failure === 'oversized' ? 'x'.repeat(9032) : 'bad';
+    const restoreError = failure === 'oversized'
+      ? new MemoryError('shard-too-large', 'body 9032 bytes exceeds 8192') : new Error('EBUSY');
     const { api } = cloud([
       profilePref,
       { key: okKey, value: { filename: 'user_ok.md', content: 'ok' } },
-      { key: badKey, value: { filename: 'user_bad.md', content: 'bad' } },
+      { key: badKey, value: { filename: 'user_bad.md', content } },
     ]);
     let sessionBroken = true;
     const local = fakeLocal({
       restoreMemory: vi.fn(async (_bot: string, filename: string, raw: string) => {
-        if (filename === 'user_bad.md') throw new Error('EBUSY');
+        if (filename === 'user_bad.md') throw restoreError;
         local.memories.set(filename, raw);
       }),
       ensureCanonicalSession: vi.fn(async () => {

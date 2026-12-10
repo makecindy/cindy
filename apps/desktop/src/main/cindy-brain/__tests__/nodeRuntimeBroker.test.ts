@@ -3617,11 +3617,12 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     return ghost;
   }
 
-  function setupHarness(ghost: InstalledGhost, autoSpawn = true) {
+  function setupHarness(ghost: InstalledGhost, autoSpawn = true, startBlockedReason?: GhostNodeRuntimeBrokerDeps['startBlockedReason']) {
     const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean; overrideEnv?: Readonly<Record<string, string>> }> = [];
     const warn = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
+      startBlockedReason,
       spawnProcess: () => { throw new Error('worker must not start'); },
       spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv, _harnessProxy, _resolveExtraEnv, overrideEnv) => {
         const proc = new FakeHarnessProcess();
@@ -3751,6 +3752,110 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       write.release(); await stopped;
     } finally { broker.destroyAll(); }
   });
+
+  it.each(['exit-first', 'operation-first', 'release-last', 'superseded', 'process-error', 'deadline',
+    'owner', 'approval', 'disabled', 'second-retirement', 'account-teardown'] as const)(
+    'settles a local update timeout against the original process and operation: %s', async scenario => {
+      vi.useFakeTimers();
+      const id = 'node-ghost';
+      let identity = { owner: 'account', revision: 'approved' };
+      let enabled = true;
+      const gate: PluginRetirement = new PluginRetirement({ identity: () => identity, invalidate() {},
+        revoke: (key, reason, wait) => broker.stopAndWait(key, reason, wait) });
+      const { broker, spawned } = setupHarness(harnessGhost(), true, key => gate.admit(key));
+      await broker.spawnHarness(id, 'dsh');
+      const old = gate.begin(id);
+      const release = gate.holdAdmission(id);
+      const mutation = Promise.withResolvers<void>();
+      const resume = vi.fn(() => broker.resumeHarnesses(id));
+      try {
+        const proc = spawned[0]!.proc;
+        vi.spyOn(proc, 'kill').mockReturnValue(true);
+        const update = gate.retireForLocalUpdate(id, () => enabled, mutation.promise, resume)!;
+        const failure = expect(update).rejects.toThrow('停止超时');
+        await vi.advanceTimersByTimeAsync(3000);
+        await failure;
+        expect(old.generationCurrent()).toBe(false);
+        if (scenario !== 'release-last') { release(); mutation.resolve(); }
+        if (scenario === 'superseded') broker.stop(id);
+        if (scenario === 'second-retirement') void gate.retire(id).catch(() => {});
+        const accountClosed = scenario === 'account-teardown'
+          ? expect(gate.retireAllForAccountBoundary()).rejects.toThrow('PLUGIN_ACCOUNT_RETIREMENT_FAILED') : undefined;
+        if (scenario === 'owner') identity = { ...identity, owner: 'other' };
+        if (scenario === 'approval') identity = { ...identity, revision: 'replaced' };
+        if (scenario === 'disabled') enabled = false;
+        if (scenario === 'process-error') proc.emit('error', new Error('exit unknown'));
+        if (scenario === 'deadline') await vi.advanceTimersByTimeAsync(12_000);
+        if (scenario === 'operation-first') old.release();
+        else proc.emit('exit', 0, null);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(gate.admit(id)).not.toBeNull();
+        expect(resume).not.toHaveBeenCalled();
+        if (scenario === 'operation-first') proc.emit('exit', 0, null);
+        else old.release();
+        if (scenario === 'release-last') {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(gate.admit(id)).not.toBeNull();
+          expect(resume).not.toHaveBeenCalled();
+          release();
+          mutation.resolve();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        if (['exit-first', 'operation-first', 'release-last'].includes(scenario)) {
+          expect(resume).toHaveBeenCalledOnce();
+          await expect(broker.spawnHarness(id, 'dsh')).resolves.toBeDefined();
+          const fresh = gate.begin(id);
+          expect(fresh.current()).toBe(true);
+          fresh.release();
+          await gate.retire(id);
+        } else {
+          expect(resume).not.toHaveBeenCalled();
+          expect(gate.admit(id)).not.toBeNull();
+        }
+        expect(old.generationCurrent()).toBe(false);
+        await accountClosed;
+      } finally { old.release(); release(); mutation.resolve(); broker.destroyAll(); vi.useRealTimers(); }
+    });
+
+  it.each(['absent-at-timeout', 'absent-after-timeout', 'unknown'] as const)(
+    'reconciles a missing utility exit only on confirmed OS absence: %s', async scenario => {
+      vi.useFakeTimers();
+      let gone = false;
+      const child = new FakeUtilityProcess();
+      const probe = vi.fn(() => {
+        if (gone) throw Object.assign(new Error('absent'), { code: 'ESRCH' });
+        if (scenario === 'unknown') throw Object.assign(new Error('unknown'), { code: 'EPERM' });
+      });
+      const broker = new GhostNodeRuntimeBroker({ getGhost: () => harnessGhost(),
+        spawnChildProcess: () => {
+          const proc = adaptPluginNodeProcess(child, true, probe, () => true);
+          queueMicrotask(() => child.emit('message', { type: 'ready' }));
+          return proc;
+        } });
+      const gate = new PluginRetirement({ identity: () => ({ owner: 'test', revision: 'r1' }), invalidate() {},
+        revoke: (id, reason, wait) => broker.stopAndWait(id, reason, wait) });
+      const id = 'node-ghost';
+      const resume = vi.fn();
+      try {
+        await broker.spawnHarness(id, 'dsh');
+        const old = gate.begin(id);
+        const failure = expect(gate.retireForLocalUpdate(id, () => true, Promise.resolve(), resume)).rejects.toThrow('停止超时');
+        await vi.advanceTimersByTimeAsync(2_999);
+        gone = scenario === 'absent-at-timeout';
+        await vi.advanceTimersByTimeAsync(1);
+        await failure;
+        expect(resume).not.toHaveBeenCalled();
+        old.release();
+        gone = scenario !== 'unknown';
+        await vi.advanceTimersByTimeAsync(12_001);
+        expect(gate.admit(id) === null).toBe(gone);
+        expect(resume).toHaveBeenCalledTimes(gone ? 1 : 0);
+        expect(old.generationCurrent()).toBe(false);
+        const probes = probe.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(probe).toHaveBeenCalledTimes(probes);
+      } finally { child.emit('exit', 0); broker.destroyAll(); vi.useRealTimers(); }
+    });
 
   async function verifySystemRoutes(proxyUrl: string): Promise<void> {
     const upstream = http.createServer();

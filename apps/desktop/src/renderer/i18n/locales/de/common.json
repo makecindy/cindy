@@ -1373,6 +1373,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "connectionTimeout": "Zeitüberschreitung bei der Verbindung. Prüfe dein Netzwerk und ob der Computer online ist, und verbinde dich erneut.",
+    "lockScreenServiceRequired": "Der Windows-Computer ist gesperrt und die „Steuerung des Sperrbildschirms“ ist nicht aktiv (nach einem Update oder Neustart von Cindy ist eine erneute Autorisierung erforderlich). Entsperre zuerst den Computer, autorisiere „Steuerung des Sperrbildschirms“ in Cindy unter „Einstellungen → Remote-Verbindung → Remotedesktop“ erneut und verbinde dich dann wieder.",
     "connectionBusy": "Ein anderes Gerät ist mit diesem Remotedesktop verbunden. Beende den Remotedesktop auf diesem Gerät und versuche erneut, dich zu verbinden.",
     "takeoverConnection": "Verbindung übernehmen",
     "connectionBusyTakeover": "Ein anderes Gerät ist mit diesem Desktop verbunden. Durch die Übernahme wird das Gerät getrennt.",
@@ -10343,6 +10344,8 @@
         "subscribeToolExecutionDetail": "Empfängt Werkzeugnamen, Eingaben, Ergebnisse und Fehler. Beobachtet, ohne die Ausführung zu ändern.",
         "subscribeNativeRecovery": "Native Wiederherstellungsereignisse",
         "subscribeNativeRecoveryDetail": "Empfängt den Status der Engine bei Wiederholungsversuchen, Kontextkomprimierung und Aufgabenstopps.",
+        "subscribeComposerState": "Eingabeentwurf abonnieren",
+        "subscribeComposerStateDetail": "Empfängt den noch nicht gesendeten Entwurf der geöffneten lokalen Aufgabe, Metadaten zu Anhängen, die nächsten Laufzeiteinstellungen und die Kontext-Tokenzahl.",
         "subscribeTaskState": "Ereignisse zum Aufgabenstatus",
         "subscribeTaskStateDetail": "Empfängt Änderungen bei Ausführung, Warten, Abschluss, Archivierung und ausgeblendeten Aufgaben.",
         "subscribeActivity": "Erkennt, wann die KI nachdenkt und wann sie auf dich wartet",
@@ -10498,6 +10501,7 @@
             "composer_toolbar": "Eingabe-Werkzeugleiste",
             "session_header": "Aufgabenkopf",
             "statusbar": "Statusleiste",
+            "statusbar_trailing": "rechter Bereich der Statusleiste",
             "message_actions": "Nachrichten-Aktionsleiste",
             "message_menu": "Mehr-Menü der Nachricht",
             "turn_footer": "Antwortfuß",
@@ -17538,6 +17542,7 @@
       "inputNotSupported": "Dieser Computer unterstützt diesen Nachrichtentyp für die Aufgabe nicht.",
       "taskClearedBeforeSend": "Die Aufgabe wurde oder wird gerade geleert. Die Nachricht bleibt auf diesem Gerät gespeichert.",
       "invalidInput": "Der Computer hat die Nachricht wegen ungültiger Inhalte abgelehnt.",
+      "maintenanceRetry": "Der Cindy-Hintergrunddienst bereitet die Wartung vor. Dein Entwurf bleibt erhalten. Versuche es später erneut.",
       "profileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
       "other": "Diese Aktion wurde nicht abgeschlossen. Versuche es gleich erneut.",
       "deleteConfirmTitle": "Diese Nachricht löschen?",
@@ -20402,6 +20407,7 @@
         "custom": "Projektzeilen ziehen"
       },
       "filterCreatorsHeading": "Freunde",
+      "showTeammateTasks": "Aufgaben von Freunden anzeigen",
       "filterCreatorsAny": "Alle",
       "hideHeading": "Ausblenden",
       "hideOptions": {
@@ -27161,7 +27167,9 @@
     "invalid": "Diese Cindy-Datei ist ungültig oder beschädigt. Lade sie erneut herunter.",
     "failed": "Diese Datei konnte nicht importiert werden. Versuche es erneut.",
     "themeInstalled": "Theme hinzugefügt. Wähle es in den Darstellungseinstellungen aus.",
-    "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen."
+    "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen.",
+    "installInCindy": "In Cindy installieren",
+    "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
     "title": "Smartes Routing",

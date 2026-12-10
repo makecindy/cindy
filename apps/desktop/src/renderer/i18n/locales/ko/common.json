@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "다시 연결 중…",
     "connectionTimeout": "연결 시간이 초과되었습니다. 네트워크와 컴퓨터의 온라인 상태를 확인한 후 다시 연결하세요.",
+    "lockScreenServiceRequired": "대상 Windows 컴퓨터가 잠겨 있으며 ‘잠금 화면 제어’가 활성화되어 있지 않습니다(Cindy 업데이트 또는 재시작 후 다시 승인해야 합니다). 먼저 컴퓨터의 잠금을 해제한 다음 Cindy의 ‘설정 → 원격 연결 → 원격 데스크톱 → 잠금 화면 제어’에서 다시 승인하고 재연결하세요.",
     "connectionBusy": "다른 기기가 이 원격 데스크톱에 연결되어 있습니다. 해당 기기에서 원격 데스크톱을 종료한 후 다시 연결하세요.",
     "takeoverConnection": "연결 넘겨받기",
     "connectionBusyTakeover": "다른 기기가 연결되어 있습니다. 연결을 넘겨받으면 해당 기기의 연결이 끊어집니다.",
@@ -10281,6 +10282,8 @@
         "subscribeToolExecutionDetail": "도구 이름, 입력, 결과 및 오류를 수신합니다. 실행을 변경하지 않고 관찰만 합니다.",
         "subscribeNativeRecovery": "네이티브 복구 이벤트",
         "subscribeNativeRecoveryDetail": "재시도, 컨텍스트 압축 및 작업 중지에 대한 엔진 상태를 수신합니다.",
+        "subscribeComposerState": "입력창 초안 이벤트",
+        "subscribeComposerStateDetail": "열려 있는 로컬 작업의 미전송 텍스트, 첨부 파일 메타데이터, 다음 실행 설정 및 컨텍스트 토큰 수를 받습니다.",
         "subscribeTaskState": "작업 상태 이벤트",
         "subscribeTaskStateDetail": "작업의 실행, 대기, 완료, 보관 및 숨김 상태 변경을 수신합니다.",
         "subscribeActivity": "AI가 언제 생각하고 언제 사용자를 기다리는지 수신",
@@ -10436,6 +10439,7 @@
             "composer_toolbar": "입력창 도구 모음",
             "session_header": "작업 머리글",
             "statusbar": "상태 표시줄",
+            "statusbar_trailing": "상태 표시줄 오른쪽",
             "message_actions": "메시지 작업 모음",
             "message_menu": "메시지 더보기 메뉴",
             "turn_footer": "답변 하단",
@@ -17452,6 +17456,7 @@
       "inputNotSupported": "이 컴퓨터는 이 작업에 이런 유형의 메시지를 보내는 기능을 지원하지 않습니다.",
       "taskClearedBeforeSend": "작업이 비워졌거나 비워지는 중입니다. 메시지는 이 기기에 저장되어 있습니다.",
       "invalidInput": "내용이 올바르지 않아 컴퓨터에서 메시지를 거부했습니다.",
+      "maintenanceRetry": "호스트가 유지보수를 준비하고 있습니다. 초안은 보관되었습니다. 잠시 후 다시 시도해 주세요.",
       "profileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
       "other": "이 작업이 끝나지 않았습니다. 잠시 후 다시 시도해 주세요.",
       "deleteConfirmTitle": "이 메시지를 삭제할까요?",
@@ -20291,6 +20296,7 @@
         "custom": "프로젝트 행 끌기"
       },
       "filterCreatorsHeading": "동반자",
+      "showTeammateTasks": "동반자 작업 표시",
       "filterCreatorsAny": "전체",
       "hideHeading": "숨기기",
       "hideOptions": {
@@ -27006,7 +27012,9 @@
     "invalid": "이 Cindy 파일이 유효하지 않거나 손상되었습니다. 파일을 다시 받으세요",
     "failed": "파일을 가져오지 못했습니다. 다시 시도하세요",
     "themeInstalled": "테마가 추가되었습니다. 모양 설정에서 선택하세요",
-    "refreshFailed": "테마가 설치되었지만 목록을 새로 고치지 못했습니다. 모양 설정에서 새로 고치세요"
+    "refreshFailed": "테마가 설치되었지만 목록을 새로 고치지 못했습니다. 모양 설정에서 새로 고치세요",
+    "installInCindy": "Cindy에 설치",
+    "packageReadyHint": "Cindy 플러그인 또는 테마 패키지입니다. 바로 설치할 수 있습니다"
   },
   "modelGroups": {
     "title": "스마트 라우팅",

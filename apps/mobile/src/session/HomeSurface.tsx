@@ -118,7 +118,6 @@ import {
   collectMobileOrcaLeadFollowingKeys,
   groupHomeTeammateTasks,
   mobileSessionIdentityKey,
-  omitClaimedTeammateTasks,
 } from './teammateWorkspaceTasks';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
@@ -134,6 +133,7 @@ import { RemoteAccessGuide } from '@/components/RemoteAccessGuide';
 import { DrawerUsage } from '@/widgets/UsageDashboard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
+import { promptTestFlightUpdate } from '@/update/useTestFlightUpdatePrompt';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
 import {
   resolveHomeAvatarConnection,
@@ -3065,11 +3065,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     [contentFilters, filterTick, sharedGroup.home],
   );
   const teammatesSectionVisible = indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived';
-  const dedupeTeammateTasksInHome =
+  const hideTeammatesEmptyState =
     teammatesSectionVisible &&
     !searchQuery.trim() &&
     contentFilterCount === 0 &&
-    effectiveTeammateFilter === 'all' &&
+    effectiveTeammateFilter === 'none' &&
     (visibleTeammateRows.length > 0 || visibleGroupRows.length > 0);
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
@@ -3087,13 +3087,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       return next;
     });
   }, []);
-  const homeForTaskList = useMemo(
-    () =>
-      dedupeTeammateTasksInHome
-        ? omitClaimedTeammateTasks(filteredHome, nestedTaskKeys)
-        : filteredHome,
-    [dedupeTeammateTasksInHome, filteredHome, nestedTaskKeys],
-  );
+  const homeForTaskList = filteredHome;
   useEffect(() => {
     if (!screenFocused) return;
     const now = Date.now();
@@ -4713,7 +4707,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 padding: windowLayout.emptyPadding,
               }}
             />
-          ) : !shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status) && (filteredHome.pinned.length > 0 || hasDeviceSections || (dedupeTeammateTasksInHome && nestedTaskKeys.size > 0)) ? (
+          ) : !shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status) && (filteredHome.pinned.length > 0 || hasDeviceSections || (hideTeammatesEmptyState && nestedTaskKeys.size > 0)) ? (
             null
           ) : showRemoteGuide && home.emptyNoDevice ? (
             <RemoteAccessGuide
@@ -5070,6 +5064,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           pendingMenuActionRef.current = null;
           setChromeMenuOpen(false);
           guardedPush('/settings');
+        }}
+        onOpenTestFlightUpdate={(target) => {
+          pendingMenuActionRef.current = () => promptTestFlightUpdate(target);
+          setChromeMenuOpen(false);
         }}
         hasRunningTasks={hasOwnRunningTasks}
         onLogout={() => void logout()}
@@ -6453,7 +6451,7 @@ function HomeSessionRowInner({
   const showOrcaRemoteOrigin = Boolean(item.session.orcaRemoteLead);
   const showDerivedTaskIcon = Boolean(item.session.createdBySession)
     && rowIdentity.showTaskOriginMark
-    && !(rowIdentity.showTeammate && !group && taskTeammate && item.session.createdBySession?.botId);
+    && !(!group && taskTeammate && item.session.createdBySession?.botId);
   const textMode = (pinnedView ?? viewMode) === 'text';
   const blockMode = asBlock && !!group;
   const preview = group
@@ -6705,7 +6703,7 @@ function HomeSessionRowInner({
                 ) : null}
               </View>
             ) : null}
-            {rowIdentity.showTeammate && !group && taskTeammate ? (
+            {!group && taskTeammate ? (
               <TaskCreatorMark teammate={taskTeammate} deviceId={item.session.deviceLinkDeviceId ?? ''}
                 testID={`home.sessionCreatorMark.${item.session.id}`} />
             ) : rowIdentity.showTeammate && !group && followers[0] ? (

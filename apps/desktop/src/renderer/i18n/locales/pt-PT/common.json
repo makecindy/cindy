@@ -1391,6 +1391,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "A restabelecer a ligação…",
     "connectionTimeout": "A ligação excedeu o tempo limite. Verifique a rede e se o computador está online e volte a ligar.",
+    "lockScreenServiceRequired": "O computador com Windows está bloqueado e «Controlo do ecrã de bloqueio» não está ativo (é necessário voltar a autorizar após atualizar ou reiniciar o Cindy). Desbloqueie primeiro o computador, volte a autorizar «Controlo do ecrã de bloqueio» no Cindy em «Definições → Ligação remota → Ambiente de trabalho remoto» e volte a ligar.",
     "connectionBusy": "Outro dispositivo está ligado a este ambiente de trabalho remoto. Saia do ambiente de trabalho remoto nesse dispositivo e tente ligar novamente.",
     "takeoverConnection": "Assumir a ligação",
     "connectionBusyTakeover": "Outro dispositivo está ligado a este ambiente de trabalho. Assumir a ligação irá desligar esse dispositivo.",
@@ -10443,6 +10444,8 @@
         "subscribeToolExecutionDetail": "Recebe nomes, entradas, resultados e erros das ferramentas. Observa sem alterar a execução.",
         "subscribeNativeRecovery": "Eventos nativos de recuperação",
         "subscribeNativeRecoveryDetail": "Recebe o estado do motor durante novas tentativas, a compactação do contexto e a interrupção de tarefas.",
+        "subscribeComposerState": "Eventos do rascunho",
+        "subscribeComposerStateDetail": "Recebe o texto por enviar, os metadados dos anexos, as definições de execução pendentes e a contagem de tokens de contexto da tarefa local aberta.",
         "subscribeTaskState": "Eventos de estado de tarefas",
         "subscribeTaskStateDetail": "Recebe alterações de execução, espera, conclusão, arquivo e ocultação de tarefas.",
         "subscribeActivity": "Observa quando a IA está a pensar e quando está à sua espera",
@@ -10598,6 +10601,7 @@
             "composer_toolbar": "barra de ferramentas de entrada",
             "session_header": "cabeçalho da tarefa",
             "statusbar": "barra de estado",
+            "statusbar_trailing": "lado direito da barra de estado",
             "message_actions": "barra de ações da mensagem",
             "message_menu": "menu Mais da mensagem",
             "turn_footer": "rodapé da resposta",
@@ -17700,6 +17704,7 @@
       "inputNotSupported": "Este computador não permite enviar este tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está a ser limpa. A mensagem continua guardada neste dispositivo.",
       "invalidInput": "O computador rejeitou a mensagem porque o conteúdo é inválido.",
+      "maintenanceRetry": "O anfitrião está a preparar a manutenção. O rascunho foi guardado. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",
       "other": "Esta ação não foi concluída. Tente novamente dentro de momentos.",
       "deleteConfirmTitle": "Eliminar esta mensagem?",
@@ -20622,6 +20627,7 @@
         "custom": "Arraste as linhas"
       },
       "filterCreatorsHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tarefas de amigos",
       "filterCreatorsAny": "Todas",
       "hideHeading": "Ocultar",
       "hideOptions": {
@@ -27482,7 +27488,9 @@
     "invalid": "Este ficheiro Cindy é inválido ou está danificado. Obtém uma nova cópia.",
     "failed": "Não foi possível importar este ficheiro. Tenta novamente.",
     "themeInstalled": "Tema adicionado. Seleciona-o nas definições de aparência.",
-    "refreshFailed": "O tema foi instalado, mas não foi possível atualizar a lista. Atualiza-a nas definições de aparência."
+    "refreshFailed": "O tema foi instalado, mas não foi possível atualizar a lista. Atualiza-a nas definições de aparência.",
+    "installInCindy": "Instalar no Cindy",
+    "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto a instalar."
   },
   "modelGroups": {
     "title": "Roteamento inteligente",
