@@ -32,6 +32,8 @@ on:
       - 'apps/desktop/scripts/smoke-packaged.mjs'
       - 'apps/desktop/forge.config.ts'
       - 'apps/desktop/src/main/bootstrap-electron.ts'
+      - 'apps/desktop/src/main/nativeAbiSmokeTrace.ts'
+      - 'apps/desktop/src/main/packagedNativeAbiSmoke.ts'
       - 'apps/desktop/src/main/localDb/nativeAbiProbe.ts'
 
 permissions:
