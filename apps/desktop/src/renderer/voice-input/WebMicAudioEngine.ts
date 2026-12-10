@@ -632,25 +632,16 @@ async function getOrCreateKeepAliveSession(
 ): Promise<KeepAliveMicSession> {
   clearKeepAliveIdleDisposeTimer();
   const key = keepAliveKey(options);
-  if (keepAliveSession && keepAliveSession.key === key && !keepAliveSession.isStaleAfterDeviceChange()) {
-    const existing = keepAliveSession;
+  const existing = keepAliveSession;
+  if (existing?.key === key && (keepAliveSessionPromise || !existing.isStaleAfterDeviceChange())) {
     if (reserveForRecording) existing.reserveForRecording();
     try {
-      await existing.start();
+      await (keepAliveSessionPromise ?? existing.start());
     } catch (error) {
       if (reserveForRecording) existing.releaseRecordingReservation();
       throw error;
     }
     return existing;
-  }
-  const joining = keepAliveSession;
-  if (keepAliveSessionPromise && joining && joining.key === key) {
-    if (!reserveForRecording) return keepAliveSessionPromise;
-    joining.reserveForRecording();
-    return keepAliveSessionPromise.catch((error: unknown) => {
-      joining.releaseRecordingReservation();
-      throw error;
-    });
   }
   if (keepAliveSessionPromise) {
     let releasedReason: string | undefined;
@@ -673,9 +664,12 @@ async function getOrCreateKeepAliveSession(
   keepAliveSession = session;
   keepAliveSessionPromise = session.start()
     .then(() => session)
-    .catch((error) => {
-      if (keepAliveSession === session) keepAliveSession = null;
-      if (reserveForRecording) session.releaseRecordingReservation();
+    .catch(async (error: unknown) => {
+      if (keepAliveSession === session) {
+        await disposeKeepAliveVoiceInputMicrophone('startup_failed');
+      } else {
+        await session.dispose('startup_failed');
+      }
       throw error;
     })
     .finally(() => {
