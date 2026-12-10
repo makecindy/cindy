@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/778f346c972858e15000c731c50fab02c730641cdcc1bcac6c456927118a42b5",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/a149a87cfcdf78f81928d6a49de3d1a32a9bba9e954151a77d764b37b9a31a58",
   "creationInfo": {
-    "created": "2026-12-10T16:17:13Z",
+    "created": "2026-12-10T17:48:10Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -7426,8 +7426,8 @@
     },
     {
       "name": "dompurify",
-      "SPDXID": "SPDXRef-Package-fe4205b186c43bb8",
-      "versionInfo": "3.4.12",
+      "SPDXID": "SPDXRef-Package-c582f835482dbc82",
+      "versionInfo": "3.5.1",
       "downloadLocation": "https://github.com/cure53/DOMPurify",
       "filesAnalyzed": false,
       "licenseConcluded": "(MPL-2.0 OR Apache-2.0)",
@@ -7437,7 +7437,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/dompurify@3.4.12"
+          "referenceLocator": "pkg:npm/dompurify@3.5.1"
         }
       ]
     },
@@ -18662,7 +18662,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fe4205b186c43bb8"
+      "relatedSpdxElement": "SPDXRef-Package-c582f835482dbc82"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
