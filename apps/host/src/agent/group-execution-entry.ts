@@ -13,6 +13,10 @@ import type { BotGroupChatServiceDeps } from '../../../desktop/src/main/maker-ip
 import { chatGroupFailure } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatId, type ChatMe, type ChatRequest, type Snapshot, type createChatGroupProjection } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { createGroupProjectFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
+import {
+  createGroupAssistantSessionIdsLookup,
+  findAssistantSessionRoomId,
+} from '../../../desktop/src/main/maker-ipc/groupAssistantSessionIdsCore.js';
 import type { createHostGroupExecutionLocal } from './group-execution-local.js';
 import { createHostGroupExecutor } from './group-executor.js';
 import type { createHostGroupChanges } from './group-changes.js';
@@ -124,6 +128,29 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     groupRoom: controllerRoom, get actors() { return ports.directory.actors; },
   }, executor.core.cancelLocalRun);
   const action = (fn: () => Promise<{ ok: true }>) => fn().catch(error => chatGroupFailure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error));
+  const createAssistantSessionIdsLookup = (getRevision?: () => number): ((roomId: string) => string[]) => {
+    if (!current()) return () => [];
+    let cardsLoaded = false;
+    let cachedCards: ReturnType<typeof local.taskCardStore> | undefined;
+    const taskCards = () => {
+      if (!cardsLoaded) {
+        cardsLoaded = true;
+        cachedCards = local.taskCardStore();
+      }
+      return cachedCards;
+    };
+    const lookup = createGroupAssistantSessionIdsLookup({
+      assistantActorId: assistant,
+      selfDeviceId: deviceId,
+      isLocalBot: (botId) => Boolean(localBot(botId)),
+      readAssistantSessions: () => local.assistantSessionStore().read(),
+      readTaskCards: () => taskCards()?.read() ?? {},
+      readPendingCards: () => taskCards()?.readPendingCards() ?? {},
+      readPrivateOpeners: () => taskCards()?.readPrivateOpeners() ?? {},
+      getRevision,
+    });
+    return (roomId: string) => (current() ? lookup(roomId) : []);
+  };
   return {
     current, refreshOwnership: executor.refreshOwnership,
     sendMessage: send.sendMessage, editMessage: edits.editMessage, cancelMessageEdits: edits.cancelMessage,
@@ -136,13 +163,13 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     settleLaneTurn: executor.core.settleLaneTurn,
     isTaskCardOpener: executor.core.isTaskCardOpener,
     assistantSessions: () => local.assistantSessionStore().read(),
+    createAssistantSessionIdsLookup,
+    assistantSessionIdsForRoom(roomId: string): string[] {
+      return createAssistantSessionIdsLookup()(roomId);
+    },
     defaultGroupForSession(sessionId: string): string | undefined {
-      for (const [key, record] of Object.entries(local.assistantSessionStore().read())) {
-        if (record.sessionId === sessionId) {
-          const roomId = key.split(':thread:')[0] ?? '';
-          if (chatId.safeParse(roomId).success) return roomId;
-        }
-      }
+      const assistantRoomId = findAssistantSessionRoomId(local.assistantSessionStore().read(), sessionId);
+      if (assistantRoomId && chatId.safeParse(assistantRoomId).success) return assistantRoomId;
       const rooms = new Set<string>();
       for (const card of Object.values(local.taskCardStore().read())) {
         if (card.deviceId === null && card.taskId === sessionId && chatId.safeParse(card.roomId).success) {

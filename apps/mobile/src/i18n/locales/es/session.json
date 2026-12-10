@@ -64,7 +64,48 @@
     },
     "urlPlaceholder": "Enlace de PR de GitHub o MR de GitLab",
     "moveUp": "Mover arriba",
-    "strip": "PR vinculados a esta tarea"
+    "strip": "PR vinculados a esta tarea",
+    "capsule": {
+      "short": {
+        "failed": "Comprobaciones fallidas",
+        "conflict": "Tiene conflictos",
+        "pending": "Comprobando",
+        "passed": "Comprobaciones correctas",
+        "open": "Abierto",
+        "draft": "Borrador",
+        "unavailable": "Estado sin cargar",
+        "merged": "Fusionado",
+        "closed": "Cerrado"
+      },
+      "pendingProgress": "Comprobaciones {{completed}}/{{total}}",
+      "all": {
+        "failed": "Todas con errores",
+        "conflict": "Todos con conflictos",
+        "pending": "Comprobando",
+        "passed": "Todas correctas",
+        "open": "Todos abiertos",
+        "draft": "Todos borradores",
+        "unavailable": "El estado aún no se ha cargado",
+        "merged": "Todos fusionados",
+        "closed": "Todos cerrados"
+      },
+      "count": {
+        "failed": "{{count}} con errores",
+        "conflict": "{{count}} con conflictos",
+        "pending": "{{count}} comprobando",
+        "passed": "{{count}} correctas",
+        "open": "{{count}} abiertos",
+        "draft": "{{count}} borradores",
+        "unavailable": "{{count}} sin estado",
+        "merged": "{{count}} fusionados",
+        "closed": "{{count}} cerrados"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_many": "{{count}} PR, {{summary}}",
+      "expandHint": "Expande las tarjetas de PR",
+      "collapse": "Contraer tarjetas de PR"
+    }
   },
   "paneResize": {
     "label": "Ancho de columna",

@@ -3959,6 +3959,7 @@ export class AgentInputCoordinator {
       } else if (usageWait?.recoveryOwner !== 'provider-group') {
         this.ownerManualCompanionFailoverItems.delete(head);
       }
+      if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.add(head);
     }
     if (waitingQueueHead && automaticResumeInfo) {
       state.pendingQueue[0].autoResumeInfo = automaticResumeInfo;
@@ -4040,6 +4041,7 @@ export class AgentInputCoordinator {
       }
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
+      if (!automatic && isManualUiOrigin(item.origin)) this.manualUiInputs.add(item);
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
@@ -6316,7 +6318,8 @@ export class AgentInputCoordinator {
       return true;
     };
     let sharedSessionReconnectUndispatched = false;
-    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume && !head.originalSyntheticTrigger
+    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume
+      && (!head.originalSyntheticTrigger || head.originalSyntheticTrigger === 'continue')
       ? this.captureLiveQuotaRecovery?.(sessionId) : undefined;
     const liveQuotaController = liveQuotaRecovery ? new AbortController() : undefined;
     active.reconnectRecovery = liveQuotaController;

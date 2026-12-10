@@ -405,8 +405,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       ? entries.flatMap(entry => {
           if (entry.kind === 'group') {
             const summary = activeTasksByGroup?.get(entry.row.item.ref.id);
-            return (summary?.sidebarTasks ?? [])
-              .filter(({ session }) => !session.pinnedAt)
+            const owned = [...(summary?.allTasks ?? []), ...(summary?.sidebarTasks ?? [])];
+            return owned
+              .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
               .map(({ session }) => mobileSessionIdentityKey(session));
           }
           const tmKey = teammateKeyForRow(entry.row);

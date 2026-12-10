@@ -1213,7 +1213,7 @@
       "scrollHint": "선택 영역에서 위아래로 스크롤하거나 자동 스크롤을 선택하세요",
       "recordHint": "미리 보기에 그린 주석은 녹화에 포함됩니다.",
       "format": "형식",
-      "videoFormat": "동영상 (WebM)",
+      "videoFormat": "동영상 (MP4)",
       "prepareHint": "시작을 누르면 3초 후 녹화됩니다.",
       "countdown": "{{count}}초 후 녹화 시작",
       "systemAudio": "스피커",
@@ -16214,7 +16214,14 @@
           "earlierSteps_one": "… 이전 {{count}}개 항목은 표시하지 않았습니다",
           "earlierSteps_other": "… 이전 {{count}}개 항목은 표시하지 않았습니다",
           "recordTitle_one": "진행 기록 · {{count}}개 · {{elapsed}}",
-          "recordTitle_other": "진행 기록 · {{count}}개 · {{elapsed}}"
+          "recordTitle_other": "진행 기록 · {{count}}개 · {{elapsed}}",
+          "planOmittedBefore_one": "… 이전 {{count}}개 항목 숨김",
+          "planOmittedBefore_other": "… 이전 {{count}}개 항목 숨김",
+          "planOmittedAfter_one": "… 이후 {{count}}개 항목 숨김",
+          "planOmittedAfter_other": "… 이후 {{count}}개 항목 숨김",
+          "planRecordTitle": "진행 기록 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "진행 기록 · {{completed}}/{{total}} · {{count}}개 · {{elapsed}}",
+          "recordTitleWithPlan_other": "진행 기록 · {{completed}}/{{total}} · {{count}}개 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "이미지 {{count}}개를 첨부 파일로 보내지 못했습니다.",
@@ -20285,6 +20292,7 @@
         "custom": "프로젝트 행 끌기"
       },
       "filterCreatorsHeading": "동반자",
+      "showTeammateTasks": "동반자 작업 표시",
       "filterCreatorsAny": "전체",
       "hideHeading": "숨기기",
       "hideOptions": {
@@ -26816,6 +26824,8 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "readingUsage": "남은 할당량을 읽는 중…",
+    "usageTimedOut": "남은 할당량을 읽는 시간이 초과되었습니다",
     "refreshUsage": "남은 할당량 새로고침",
     "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",

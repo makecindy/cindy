@@ -5045,6 +5045,8 @@ export class PluginMarketService {
             physicalId,
             approval: ghostInstallApprovalToken(installed.approval),
             version: installed.manifest.version,
+            ...(installed.approval?.state === 'invalid' && installed.approval.fingerprint
+              ? { fingerprint: installed.approval.fingerprint } : {}),
           };
           const assertCurrent = () => {
             requireSameMarketOwner(owner);

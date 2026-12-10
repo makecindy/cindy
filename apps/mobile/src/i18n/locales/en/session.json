@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR or GitLab MR URL",
     "moveUp": "Move up",
-    "strip": "PRs linked to this session"
+    "strip": "PRs linked to this session",
+    "capsule": {
+      "short": {
+        "failed": "Checks failed",
+        "conflict": "Has conflicts",
+        "pending": "Checks running",
+        "passed": "Checks passed",
+        "open": "Open",
+        "draft": "Draft",
+        "unavailable": "Status unavailable",
+        "merged": "Merged",
+        "closed": "Closed"
+      },
+      "pendingProgress": "Checks {{completed}}/{{total}}",
+      "all": {
+        "failed": "All checks failed",
+        "conflict": "All have conflicts",
+        "pending": "Checks running",
+        "passed": "All checks passed",
+        "open": "All open",
+        "draft": "All drafts",
+        "unavailable": "Status not loaded yet",
+        "merged": "All merged",
+        "closed": "All closed"
+      },
+      "count": {
+        "failed": "{{count}} failing",
+        "conflict": "{{count}} with conflicts",
+        "pending": "{{count}} checking",
+        "passed": "{{count}} passed",
+        "open": "{{count}} open",
+        "draft": "{{count}} drafts",
+        "unavailable": "{{count}} unavailable",
+        "merged": "{{count}} merged",
+        "closed": "{{count}} closed"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PRs, {{summary}}",
+      "expandHint": "Expands PR cards",
+      "collapse": "Collapse PR cards"
+    }
   },
   "paneResize": {
     "label": "Column width",
