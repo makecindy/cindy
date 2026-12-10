@@ -76,6 +76,21 @@ const PRESIGN_MAX_ATTEMPTS = 2;
 
 export { effectiveUploadMimeType } from '@/session/attachments';
 
+function isLegacyPresignCleanupAllowed(
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  route: number,
+): boolean {
+  if (!isMobileAuthOwnerCurrent(owner) || route !== getSelfHostedRelayRouteGeneration()) {
+    return false;
+  }
+  try {
+    assertMobileLegacyMediaAllowed();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function presignMobileAttachmentUpload(
   candidate: MobileAttachmentUploadCandidate,
   options: { token: string | null; sharedTaskId?: string; deps?: UploadDeps },
@@ -108,7 +123,7 @@ export async function presignMobileAttachmentUpload(
   try {
     guard();
   } catch (error) {
-    if (isMobileAuthOwnerCurrent(owner) && route === getSelfHostedRelayRouteGeneration()) {
+    if (isLegacyPresignCleanupAllowed(owner, route)) {
       await deleteMobileAttachmentUpload(normalized.key, options).catch(() => undefined);
     }
     throw error;
@@ -126,7 +141,7 @@ async function hashAndPresignAttachment(
   onPresignFailure?: () => void,
 ): Promise<[string, MobileAttachmentPresignResult]> {
   const discardKey = async (key: string) => {
-    if (isMobileAuthOwnerCurrent(owner) && route === getSelfHostedRelayRouteGeneration()) {
+    if (isLegacyPresignCleanupAllowed(owner, route)) {
       await deleteMobileAttachmentUpload(key, options).catch(() => undefined);
     }
   };
