@@ -39,6 +39,7 @@ import {
   broadcastSessionCreated,
   bootstrapScheduledSession,
   cancelSchedulerAutoResume,
+  checkHostOutboundConnectivity,
   enqueueSchedulerPrompt,
   ensureSchedulerQueueRestored,
   findSchedulerUsageLimitWait,
@@ -90,7 +91,7 @@ import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } f
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
 import { QUIT_RESWEEP_BUDGET_MS } from './resident-supervisor.js';
-import { observeSleepDecision } from '../sleepAware.js';
+import { createSleepSchedulerGate } from '../sleepAware.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -98,6 +99,7 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
 }
 
 const quietRunLog = createLogger('scheduler-host');
+const sleepAwareLog = createLogger('sleep-aware');
 
 function runDesktopSchedulerInBackground<T>(work: () => T): T {
   return withoutScheduleReplyOrigin(() =>
@@ -301,10 +303,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   ),
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
-  canTick: (due) => {
-    if (due) observeSleepDecision('would-hold', due);
-    return true;
-  },
+  canTick: createSleepSchedulerGate({
+    probeConnectivity: () => checkHostOutboundConnectivity(),
+    log: (message, fields) => sleepAwareLog.info(message, fields),
+  }),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   ensureResidentExecutor: input => residentSupervisor!.ensure(input),
   releaseResidentExecutor: input => residentSupervisor!.release(input),
