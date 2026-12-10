@@ -1756,6 +1756,9 @@ function CCAgentSessionContent({
   const reviewPageRef = useRef({ connected: true });
   const [commandConnection, setCommandConnection] = useState<number>();
   useLayoutEffect(() => {
+    reviewPageRef.current = { connected: reviewPageRef.current.connected };
+  }, [sessionId, dataOwnerGeneration]);
+  useLayoutEffect(() => {
     let previous: number | undefined;
     const stop = window.electronAPI?.hostClientMode && !remoteDeviceId && window.electronAPI.hostConnection?.onStateChanged(state => {
       const connection = state.status === 'connected' ? state.connection : -1;
@@ -1765,7 +1768,7 @@ function CCAgentSessionContent({
       setCommandConnection(connection);
     });
     return () => { reviewPageRef.current = { connected: false }; if (stop) stop(); };
-  }, [sessionId, dataOwnerGeneration, remoteDeviceId]);
+  }, [remoteDeviceId]);
   useEffect(() => {
     let cancelled = false;
     const agentKind = dbToMakerAgentKind(session?.agentKind);

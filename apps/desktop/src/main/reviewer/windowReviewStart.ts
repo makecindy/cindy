@@ -16,10 +16,10 @@ import { reviewTransferDirectory, sendConfirmedReviewArtifacts, verifyReviewTran
 type Document = { id: string; signal: AbortSignal };
 type Call = (request: Record<string, unknown>) => Promise<unknown>;
 type Action = {
-  source: string; doc: Document; check(): void; description: Promise<{ databaseId: string; workingDir: string; sourceStamp: string | null }>;
+  source: string; doc: Document; current(): boolean; check(): void; description: Promise<{ databaseId: string; workingDir: string; sourceStamp: string | null }>;
   digest?: string; result?: Promise<unknown>; observe?: () => Promise<unknown>;
   ownerId: string; generation: number; uncertain?: boolean; admitting?: boolean;
-  operation?: string; child?: string; manifest?: string;
+  operation?: string; child?: string; manifest?: string; handoffPending?: boolean;
   request?: (method: string, payload: unknown) => Promise<unknown>;
   consume?: (operation: string, child: string) => 'consumed' | 'unknown';
 };
@@ -36,8 +36,11 @@ export function requestWindowReview(ticket: string, operation: string, child: st
 export function consumeWindowReview(ticket: string, operation: string, child: string) {
   const action = actions.get(ticket);
   if (!action) return 'never-granted';
-  action.check();
-  return action.consume?.(operation, child) ?? 'never-granted';
+  if (action.operation !== operation || action.child !== child) return 'unknown';
+  if (!action.current()) return action.handoffPending ? 'never-granted' : 'unknown';
+  const result = action.consume?.(operation, child) ?? 'never-granted';
+  if (result === 'consumed') action.handoffPending = false;
+  return result;
 }
 
 export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document, owner: () => HostIpcOwnerStamp | null,
@@ -50,9 +53,9 @@ export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document
   const originalPeer = peer();
   requireArtifact(originalPeer);
   const current = () => {
-    doc.signal.throwIfAborted();
+    if (doc.signal.aborted) return false;
     const now = owner();
-    requireArtifact(peer() === originalPeer && now?.dataOwnerId === ownerId && now.ownerGeneration === stamp.ownerGeneration);
+    return peer() === originalPeer && now?.dataOwnerId === ownerId && now.ownerGeneration === ownerGeneration;
   };
   if (raw.capture === true) {
     requireArtifact(raw.dataOwnerId === ownerId && raw.generation === stamp.ownerGeneration &&
@@ -74,14 +77,15 @@ export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document
     }, { once: true });
     lastSequence.set(doc.signal, raw.sequence);
     for (const [key, prior] of actions) {
-      if ((prior.uncertain || prior.admitting) && prior.doc.signal === doc.signal && prior.source === raw.sourceId && prior.ownerId === ownerId && prior.generation === ownerGeneration) {
+      if ((prior.uncertain || prior.admitting) && prior.doc.signal === doc.signal && prior.source === raw.sourceId && prior.ownerId === ownerId && prior.generation === ownerGeneration && prior.current()) {
         prior.check();
         return key;
       }
     }
-    const check = () => { current(); requireArtifact(actions.has(ticket)); };
+    const check = () => { doc.signal.throwIfAborted(); requireArtifact(current() && actions.has(ticket)); };
     if (actions.size >= 256) {
-      const disposable = [...actions].find(([, a]) => !a.uncertain && !a.admitting);
+      const disposable = [...actions].find(([, candidate]) =>
+        (!candidate.uncertain && !candidate.admitting && !candidate.handoffPending) || !candidate.current());
       requireArtifact(disposable);
       actions.delete(disposable[0]);
     }
@@ -91,7 +95,7 @@ export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document
       requireArtifact(d && typeof d.databaseId === 'string' && typeof d.workingDir === 'string');
       return d;
     });
-    actions.set(ticket, { source: raw.sourceId, doc, description, check, ownerId, generation: ownerGeneration });
+    actions.set(ticket, { source: raw.sourceId, doc, description, current, check, ownerId, generation: ownerGeneration });
     try { await description; return ticket; } catch (error) { actions.delete(ticket); throw error; }
   }
   const ticket = raw.ticket;
@@ -170,6 +174,7 @@ export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document
           finish: async () => {
             action.observe = () => invoke('observe');
             action.admitting = true;
+            action.handoffPending = !!sourceStamp;
             try { return await invoke('start', { focus: request.focus, sourceStamp }); }
             catch (error) {
               action.check();
@@ -179,6 +184,9 @@ export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document
             } finally { action.admitting = false; }
           } };
       } });
+  }).catch(error => {
+    if (!action.uncertain) action.handoffPending = false;
+    throw error;
   });
   return action.result;
 }

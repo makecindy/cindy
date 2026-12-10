@@ -14,7 +14,12 @@ import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../..
 const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
   new URL('../CCAgentSessionView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
+const reviewPageEffects: string[] = [];
 function visit(node: ts.Node) {
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect' &&
+      node.arguments[0]?.getText(source).includes('reviewPageRef')) {
+    reviewPageEffects.push(node.getText(source));
+  }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const call = node.initializer as ts.CallExpression;
     if (call.expression.getText(source) === 'useCallback') {
@@ -260,6 +265,46 @@ it.each([undefined, 'controlled-device'])('resumes directory selection with the 
   expect(h.create.mock.calls[0]).toEqual(remoteDeviceId
     ? [remoteDeviceId, 'maker:session:prewarm', ['cold', createOpts]]
     : ['cold', createOpts]);
+});
+
+it('invalidates a pending review on task or owner change without losing the live Host connection', () => {
+  const effects: { dependencies?: unknown[]; dispose?: () => void }[] = [];
+  const reviewPageRef = { current: { connected: true } };
+  let effectIndex = 0;
+  let reportState: (state: { status: string; connection?: number }) => void = () => {};
+  const stop = vi.fn();
+  const subscribe = vi.fn((listener: typeof reportState) => { reportState = listener; return stop; });
+  const scope = {
+    sessionId: 'first', dataOwnerGeneration: 1, remoteDeviceId: undefined,
+    reviewPageRef, setCommandConnection: vi.fn(),
+    window: { electronAPI: { hostClientMode: true, hostConnection: { onStateChanged: subscribe } } },
+    useLayoutEffect(effect: () => (() => void) | undefined, dependencies: unknown[]) {
+      const index = effectIndex++;
+      const previous = effects[index];
+      if (previous?.dependencies?.every((value, position) => value === dependencies[position])) return;
+      previous?.dispose?.();
+      effects[index] = { dependencies, dispose: effect() };
+    },
+  };
+  const script = ts.transpileModule(reviewPageEffects.join(';'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const render = () => { effectIndex = 0; runInNewContext(script, scope); };
+  render();
+  reportState({ status: 'connected', connection: 1 });
+  const first = reviewPageRef.current;
+  scope.sessionId = 'second';
+  render();
+  expect(reviewPageRef.current).not.toBe(first);
+  const second = reviewPageRef.current;
+  scope.dataOwnerGeneration++;
+  render();
+  expect(reviewPageRef.current).not.toBe(second);
+  expect(reviewPageRef.current.connected).toBe(true);
+  expect(subscribe).toHaveBeenCalledOnce();
+  expect(stop).not.toHaveBeenCalled();
+  reportState({ status: 'reconnecting' });
+  expect(reviewPageRef.current.connected).toBe(false);
 });
 
 it.each([true, false])('routes /review on the same page across Host reconnections (offered=%s)', async offered => {

@@ -41,7 +41,7 @@ export async function disposeWindow() {
   vi.unstubAllGlobals();
   await rm(root, { recursive: true, force: true });
 }
-export async function windowFixture() {
+export async function windowFixture(start?: (request: Record<string, unknown>) => unknown) {
   await import('../preload');
   const api = ipc.expose.mock.calls.find(([name]) => name === 'electronAPI')![1].maker;
   const parent = { isDestroyed: () => false } as BrowserWindow;
@@ -51,22 +51,24 @@ export async function windowFixture() {
   ipc.parent.mockImplementation(sender => sender === event.sender ? parent : null);
   const abort = new AbortController(), doc = { id: crypto.randomUUID(), signal: abort.signal };
   const owner = { dataOwnerId: 'A', ownerGeneration: 7 };
+  const peer = { id: 'peer' };
   const actions: Record<string, unknown>[] = [];
   const file = path.join(root, 'finding.txt'), dir = path.join(root, 'work');
   await mkdir(dir);
   await writeFile(file, 'synthetic review material');
   const call = async (r: Record<string, unknown>) => {
     actions.push(r);
-    if (r.step === 'describe') return { workingDir: dir, databaseId: 'db' };
+    if (r.step === 'describe') return { workingDir: dir, databaseId: 'db', sourceStamp: start ? 'source-live' : null };
     if (r.step === 'resolve') return { absPath: file, managed: false };
+    if (start) return start(r);
     throw new Error('Unexpected material transfer');
   };
-  ipc.invoke.mockImplementation((_channel, value) => windowReviewStart(event, doc, () => owner, value, call, () => 'peer'));
+  ipc.invoke.mockImplementation((_channel, value) => windowReviewStart(event, doc, () => owner, value, call, () => peer.id));
   const click = () => api.captureReviewAction('source', owner.dataOwnerId, owner.ownerGeneration);
   const request = (reviewActionId: string) => ({ reviewActionId, sourceSessionId: 'source',
     attachments: [{ id:'file', name:'finding.txt', ext:'.txt', size:25, mimeType:'text/plain', category:'text' as const, path:file }] });
   const send = (id: string) => api.startReview(request(id));
-  return { api, click, send, request, actions, owner, abort, parent, doc, event };
+  return { api, click, send, request, actions, owner, peer, abort, parent, doc, event };
 }
 
 export async function checkWindowDelivery(click: (f: Awaited<ReturnType<typeof windowFixture>>, submit: (id:string) => Promise<void>) => Promise<void>, onCard: (card: { content: string; agentMeta: { reviewRun: Record<string, unknown> } }) => void, loseFirstObservation = false) {

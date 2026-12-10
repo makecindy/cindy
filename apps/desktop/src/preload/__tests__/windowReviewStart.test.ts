@@ -2,6 +2,7 @@ import path from 'node:path';
 import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setupWindow, disposeWindow, ipc, openedFiles, root, windowFixture, checkWindowDelivery } from './windowReview.fixture';
+import { consumeWindowReview } from '../../main/reviewer/windowReviewStart';
 
 beforeEach(setupWindow);
 afterEach(disposeWindow);
@@ -36,6 +37,35 @@ it('bounds document abort listeners after 300 sequential original-window capture
     await ipc.invoke.mock.results.at(-1)!.value;
   }
   expect(getEventListeners(f.doc.signal, 'abort')).toHaveLength(1);
+});
+
+async function startWindowReview() {
+  ipc.decision.mockResolvedValue(true);
+  const fixture = await windowFixture(request => request.step === 'start' ? { ok: true } : true);
+  await fixture.send(fixture.click());
+  const start = fixture.actions.find(request => request.step === 'start') as {
+    ticket: string; child: string; scope: { operationId: string };
+  };
+  const consume = () => consumeWindowReview(start.ticket, start.scope.operationId, start.child);
+  return { ...fixture, consume };
+}
+
+it('keeps an accepted handoff grant across capture pressure and consumes it only once', async () => {
+  const { click, consume } = await startWindowReview();
+  for (let index = 0; index < 256; index++) {
+    click();
+    await ipc.invoke.mock.results.at(-1)!.value;
+  }
+  expect(consume()).toBe('consumed');
+  expect(consume()).toBe('unknown');
+});
+
+it.each(['owner', 'peer', 'document'])('definitely denies an unused handoff after %s retirement', async mode => {
+  const { owner, peer, abort, consume } = await startWindowReview();
+  if (mode === 'owner') owner.ownerGeneration++;
+  if (mode === 'peer') peer.id = 'replacement';
+  if (mode === 'document') abort.abort();
+  expect(consume()).toBe('never-granted');
 });
 
 it('reuses the original operation when a second click follows a lost observation', async () => {
