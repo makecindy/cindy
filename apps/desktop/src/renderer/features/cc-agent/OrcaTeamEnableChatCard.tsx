@@ -97,7 +97,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
           const device = form.executionDeviceName ?? t('orca.createWorker.thisComputer');
           const model = modelLabel || form.model;
           const engine = form.agent === 'claude-code' ? 'Claude Code' : orcaAgentLabel(form.agent, pluginEngineName);
-          const detail = form.botId && !model
+          const detail = form.botId && !form.model
             ? [device, t('orca.teamChatCard.companionModel')]
             : [device, engine, model].filter(Boolean);
           const Icon = form.botId ? Bot : SquareTerminal;

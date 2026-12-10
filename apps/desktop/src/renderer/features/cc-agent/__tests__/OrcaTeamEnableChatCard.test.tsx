@@ -131,6 +131,34 @@ it('updates the same local card in the background and retries only a definite fa
   expect(persist).not.toHaveBeenCalled();
 });
 
+it.each([false, true])('shows the submitted companion model choice in progress and summary (explicit=%s)', async explicit => {
+  const lead = `companion-model-${explicit}`;
+  const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+  const member: TeamEnableMember = {
+    ...members[1],
+    displayName: '写作伙伴',
+    form: { ...members[1].form, botId: 'writer', model: explicit ? members[1].form.model : '' },
+  };
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: [member], enableFirst: () => receipt.promise,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  const expected = explicit ? 'Windows 工作站 · Claude Code · Sonnet 4.6'
+    : `Windows 工作站 · ${i18n.t('orca.teamChatCard.companionModel')}`;
+  const finishing = run.queue.start();
+  try {
+    render(<LeadTimeline sessionId={lead} />);
+    expect(within(screen.getByRole('listitem')).getByText(expected)).toBeTruthy();
+  } finally {
+    await act(async () => {
+      receipt.resolve(created(lead, 1, false));
+      await finishing;
+    });
+  }
+  const summary = screen.getByRole('region', { name: '团队全部建好' });
+  expect(within(summary).getByText(expected)).toBeTruthy();
+});
+
 it('rebuilds the Lead timeline with the original card after eviction and leaves the run in the menu', async () => {
   const lead = 'evicted-lead';
   const clearSession = vi.fn(async (sessionId: string): Promise<AgentInputProjection> => ({
