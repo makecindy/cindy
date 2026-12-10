@@ -251,6 +251,41 @@ describe('Orca member creation queue', () => {
     expect(append).not.toHaveBeenCalled();
   });
 
+  it('reconciles against the actual companion Lead when stopped during the first write', async () => {
+    const first = gatedWrite();
+    const actualLead = 'new-companion-lead';
+    const observed = worker(created('tester', actualLead));
+    const readRoster = vi.fn(async (id: string) => id === actualLead ? state({ workers: [observed] }) : null);
+    const append = writes();
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId,
+      members: members(undefined, 'office'),
+      readActiveTeamState: async () => state({ teamId: null }),
+      readRoster,
+      enableFirst: request => {
+        first.started.resolve(request);
+        return first.receipt.promise;
+      },
+      append,
+    });
+    const running = queue.start();
+    await first.started.promise;
+    queue.stop();
+    const timeout: OrcaMemberCreationResult = {
+      status: 'uncertain', leadSessionId: actualLead, error: { code: 'OTHER', cause: new Error('lost enable reply') },
+    };
+    first.receipt.resolve(timeout);
+
+    const result = await running;
+    expect(result.leadSessionId).toBe(actualLead);
+    expect(result.members.map(member => member.progress)).toEqual([
+      timeout, { status: 'not-started', reason: 'stopped' },
+    ]);
+    expect(result.reconciliation).toEqual([{ memberId: 'row-1', worker: observed }]);
+    expect(readRoster.mock.calls).toEqual([[actualLead]]);
+    expect(append).not.toHaveBeenCalled();
+  });
+
   it.each([
     [null, 'state-unavailable'],
     [state({ hardLimit: 1, workers: [worker(created('already-active'))] }), 'capacity'],
@@ -362,7 +397,11 @@ describe('Orca member creation queue', () => {
       status: 'uncertain', leadSessionId,
       error: { code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_ACCESS_REVOKED', cause: new Error('access revoked') },
     };
-    const append = writes().mockResolvedValueOnce(failure);
+    const first = gatedWrite();
+    const append = writes().mockImplementationOnce(request => {
+      first.started.resolve(request);
+      return first.receipt.promise;
+    });
     const queue = createOrcaMemberCreationQueue({
       expectedTeamId: 'team-1',
       leadSessionId,
@@ -371,7 +410,11 @@ describe('Orca member creation queue', () => {
       readRoster: async () => state(),
       append,
     });
-    const finished = await queue.start();
+    const running = queue.start();
+    await first.started.promise;
+    revokedDevicesStore.markRevoked('a');
+    first.receipt.resolve(failure);
+    const finished = await running;
     expect(finished.members[2].progress).toEqual({ status: 'not-started', reason: 'device-unavailable' });
     expect(append.mock.calls.map(([request]) => request.form.executionDeviceId)).toEqual(['a', 'a', 'b', 'b', 'b']);
   });
@@ -416,9 +459,14 @@ describe('Orca member creation queue', () => {
     ]);
   });
 
-  it('continues ordinary members on the same execution computer when only a model computer revokes access', async () => {
+  it.each([
+    { leadDeviceId: 'remote-lead', model: { agentDeviceId: 'model-computer' } },
+    { leadDeviceId: undefined, model: { modelGroup: 'group-1' } },
+  ])('continues ordinary members on the same execution computer when only the model computer revokes access (%o)', async ({
+    leadDeviceId, model,
+  }) => {
     const planned = members('execution-computer', 'execution-computer', 'execution-computer');
-    planned[0].form = { ...planned[0].form, agentDeviceId: 'model-computer' };
+    planned[0].form = { ...planned[0].form, ...model };
     const failure: OrcaMemberCreationResult = {
       status: 'uncertain', leadSessionId,
       error: {
@@ -430,7 +478,7 @@ describe('Orca member creation queue', () => {
     const queue = createOrcaMemberCreationQueue({
       expectedTeamId: 'team-1',
       leadSessionId,
-      leadDeviceId: 'remote-lead',
+      leadDeviceId,
       members: planned,
       readActiveTeamState: async () => state(),
       readRoster: async () => state(),

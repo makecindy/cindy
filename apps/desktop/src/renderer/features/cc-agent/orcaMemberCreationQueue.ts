@@ -288,8 +288,9 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
             stop('device-unavailable');
             return;
           }
+          const { agentDeviceId, modelGroup } = members[i].form;
           const affectedDevice = ipcCode === 'DEVICE_LINK_ACCESS_REVOKED'
-            ? members[i].form.agentDeviceId ?? (leadDeviceId ? undefined : device)
+            ? (modelGroup ? undefined : agentDeviceId)
             : device;
           if (affectedDevice) {
             blockedDevices.add(affectedDevice);
@@ -335,18 +336,21 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
 
     if (enableFirst) {
       const first = await send(0, leadSessionId, enableFirst);
+      if (first && isDataOwnerGenerationCurrent(owner)) {
+        if (first.leadSessionId && first.leadSessionId !== leadSessionId) {
+          leadDeviceId = getStickySessionDeviceId(first.leadSessionId);
+        }
+        publish({ leadSessionId: first.leadSessionId });
+      }
       if (!canSend()) return;
       if (!first) {
         skipPending('first-member-failed');
         return;
       }
       if (first.status !== 'created') {
-        publish({ leadSessionId: first.leadSessionId });
         skipPending(first.status === 'uncertain' ? 'first-member-uncertain' : 'first-member-failed');
         return;
       }
-      publish({ leadSessionId: first.leadSessionId });
-      if (first.leadSessionId !== leadSessionId) leadDeviceId = getStickySessionDeviceId(first.leadSessionId);
       if (!snapshot.members.some(member => member.progress.status === 'pending')) return;
       state = await readState(first.leadSessionId);
       if (!canSend()) return;
