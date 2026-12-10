@@ -143,7 +143,7 @@ app.ontoolresult = async result => {
   document.write(html);
   document.close();
 };
-await app.connect();
+await app.connect(undefined, { timeout: 10_000, maxTotalTimeout: 10_000 });
 ```
 
 生成的页面用同一个标准 import，创建自己的 App 并 connect。SDK 由 Cindy 为所有页面
@@ -154,6 +154,16 @@ await app.connect();
 见[页面生命周期](examples/interactive-pages/REFERENCE.md#等待取消与页面生命周期)。
 
 小草稿和浏览位置可使用[内置页面状态辅助模块](#92-内置页面状态辅助模块)，不需要额外安装依赖。
+
+#### 首屏超时与重试
+
+- 先挂载加载状态。`app.connect(undefined, options)` 和 `app.callServerTool(params, options)` 都显式设置
+  `timeout` 与 `maxTotalTimeout`。握手和首屏读取用短而有界的等待，可能等待用户授权的工具调用保留 30 分钟预算。
+- 连接或首屏读取超时、拒绝，以及工具返回 `isError` 时，结束加载并显示可点击的「重试」。重新连接前关闭旧 App，
+  再创建实例并注册回调。读取失败只重试该次读取。写入超时按[表单与写入规则](#7-表单和写操作)先核对结果。
+- 在连接前注册 `onhostcontextchanged`。主题、尺寸和窗口焦点更新只刷新对应界面，保留尚未完成的首次加载。
+  页面卸载或新请求确实替换旧请求时再取消，丢弃已失效请求的回包。
+- 浅色和深色分别核对骨架与页面容器的对比度。连接后应用宿主的主题变量，连接前用页面自己的可读默认色，避免浅色背景上的低透明占位看起来像白屏。
 
 ### 6. 页面读 JSON，只更新需要的部分
 
@@ -425,13 +435,13 @@ if (app.getHostCapabilities()?.experimental?.['cindy/composer-attachment']) {
 
 | 必须做到 | 原因和写法 |
 | --- | --- |
-| 每个页面只创建一个 App | 所有交互共用该实例；替换文档前关闭旧实例 |
+| 每个页面同时只保留一个 App | 所有交互共用该实例，重连或替换文档前先关闭旧实例 |
 | 直接导入 Cindy 提供的 SDK | 写 `import { App } from '@modelcontextprotocol/ext-apps'`；不写 importmap，不从 CDN 或其他地址加载 SDK |
 | 页面不接触凭证 | 经 main.js 的 cindy.fetch 代发，不将 token 放进 HTML、日志或结果 |
 | 表单走桥接 | submit 中先 preventDefault()，再调用工具；不用原生 action |
 | 数据用 textContent | 生成页面的一方（插件、后端或 AI）转义动态值，不把用户数据拼进脚本或事件属性 |
 | 读写分成两个工具 | main.js 固定读写目标（存储或后端地址），按相对路径白名单路由 |
-| 两个超时均设 30 分钟 | timeout 和 maxTotalTimeout 都设 30 * 60 * 1000，允许等待授权 |
+| 连接与工具调用有超时 | 显式设 `timeout` 和 `maxTotalTimeout`，失败可重试。需要等待授权时，两者均可设 `30 * 60 * 1000` |
 | 写入使用请求编号 | 写入方去重；失败保留编号，不自动重试 |
 | 处理取消与卸载 | 用 AbortController 停止等待，关闭后不继续更新 DOM |
 | 支持浅色和深色 | 从 getHostContext 取主题，监听 onhostcontextchanged，不写死白底黑字 |
@@ -445,6 +455,7 @@ if (app.getHostCapabilities()?.experimental?.['cindy/composer-attachment']) {
 打包后实际打开页面：检查首屏只请求一次；查询不清掉表单输入；按 Enter 和点击
 都只保存一次；HTTP 401/500 显示错误；取消后按钮恢复；重复编号不会新增记录；
 浅色、深色和窄屏没有溢出。最后关闭再打开卡片，确认恢复的是哪一屏。
+首次渲染期间切换主题或窗口焦点，验证加载能正常结束。让连接和首屏工具各超时一次，验证点重试能恢复页面。
 另测进程回收后的恢复：对 on-demand Node 进程，等所有请求和宿主代启子进程结束后，
 停止调用并等待超过 `idleTimeoutSeconds`（缺省 120 秒），再翻页、刷新、进详情，并关闭任务后重新打开；
 确认能接回状态，无法恢复时给出可操作的提示，不要把缓存丢失误报成账号或页面契约变化。

@@ -254,6 +254,7 @@ export interface RemoteAgentCaps {
   pluginEngines?: true;
   pluginEngineLocalApplication?: true;
   pluginEngineHostedSkills?: true;
+  pluginEngineSkillPolicy?: true;
   pluginEngineGroupAssigned?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
@@ -890,6 +891,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
     ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.pluginEngineHostedSkills === true ? { pluginEngineHostedSkills: true as const } : {}),
+    ...(v.pluginEngineSkillPolicy === true ? { pluginEngineSkillPolicy: true as const } : {}),
     ...(v.pluginEngineGroupAssigned === true ? { pluginEngineGroupAssigned: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),

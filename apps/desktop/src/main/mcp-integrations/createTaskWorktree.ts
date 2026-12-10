@@ -3,7 +3,8 @@ import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { sessions } from '../localDb/schema.js';
 import { broadcastWorktreeChanged, recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
 import { prepareTaskWorktree } from '../maker-ipc/handoffWorktree.js';
-import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { WorktreeManager } from '../worktree/index.js';
+import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
 import { withLocalProjectContext } from './createProject.js';
 
@@ -20,8 +21,7 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
     listBranches: WorktreeManager.listBranches,
     resolveCommit: WorktreeManager.revParseCommit,
     createWorktree: (req: Parameters<typeof WorktreeManager.createWorktree>[0]) => WorktreeManager.createWorktree(req, { awaitFullCheckout: true }),
-    resolveFreshSource: resolveFreshSourceBranch,
-    resolveExplicitSource: resolveExplicitSourceRef,
+    ...handoffSourceResolvers,
   };
   return ({ callerSessionId, repoDir, baseRef }) => {
     const pending = inFlight.get(callerSessionId);
