@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "メイン会話のプラグイン",
+    "companionDelegationPayloadTitle": "委任タスクのプラグイン",
+    "companionDelegationPayloadDescription": "選択したプラグインが、この仲間が委任したタスクでモデルへのリクエストを読み取り、最適化できるようにします。",
     "companionPayloadDescription": "このコンピューターで対応するモデル接続を使うとき、この仲間のメイン会話のモデルリクエスト本文を、選択したプラグインが読み取り、書き換えることを許可します。",
     "save": "保存",
     "promptUnsupported": "この Pi の実行場所ではシステム指示の追加に対応していません。",
@@ -10704,7 +10706,10 @@
       "modelPicker": {
         "useConfiguration": "この設定を使用",
         "title": "プラグイン「{{name}}」のモデルを選択",
-        "unavailable": "このモデル設定は現在利用できません。選択し直して確定してください。"
+        "unavailable": "このモデル設定は現在利用できません。選択し直して確定してください。",
+        "otherOptions": "その他の選択肢",
+        "loadingRemote": "リモートと共有プロバイダーを読み込み中…",
+        "remoteSearchResults": "リモートと共有プロバイダー"
       },
       "workspace": {
         "dialogTitle": "プロジェクトフォルダを選択",
@@ -17905,7 +17910,16 @@
       "enterAnyway": "このまま入る",
       "enteredExistingToast": "{{branch}} の既存 worktree を選択しました",
       "enteredExistingDirtyToast": "{{branch}} の既存 worktree を選択（未コミット {{count}} 件）",
-      "returnedToMainToast": "メインディレクトリ（{{branch}}）に戻りました"
+      "returnedToMainToast": "メインディレクトリ（{{branch}}）に戻りました",
+      "sparseScopeLabel": "チェックアウト範囲",
+      "sparseScopeFastBadge": "軽量",
+      "sparseScopeFullLabel": "フルワークスペース",
+      "sparseScopeFullDesc": "すべてのファイルとローカルキャッシュをチェックアウト",
+      "sparsePathCount": "{{count}} ディレクトリ",
+      "sparseScopeLoadFailed": "このリポジトリのチェックアウト範囲を読み取れませんでした。再試行するか、フルワークスペースで続行してください。",
+      "sparseScopeRetry": "再試行",
+      "tooltipNewSparse": "軽量 worktree（{{profile}}）を新規作成して開始します",
+      "tooltipOneOffSparse": "今回のみ軽量 worktree（{{profile}}）を作成します（プロジェクト既定は変更されません）"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "未使用の worktree とブランチを整理",
@@ -19625,6 +19639,8 @@
       "retryIn": "{{seconds}} 秒後に自動で再試行"
     },
     "subscriptionAccountError": {
+      "poolCooling": "このモデルのアカウントはクールダウン中です。終了後に再試行してください。",
+      "poolVerification": "タスクを実行しているコンピューターのモデルプロバイダー設定でアカウントの確認を完了してから、再試行してください。",
       "unreachable": "一時的に Codex アカウントサービスに接続できません。",
       "rechecking": "一時的に Codex アカウントサービスに接続できません。{{resetAt}} に再試行します。",
       "poolModelLimited": "このモデルのサブスクリプション利用枠が上限に達しました。別のモデルに切り替えられます。",
@@ -26993,6 +27009,7 @@
       "invalidKey": "API キーが無効です",
       "temporarilyUnavailable": "一時的に利用できません",
       "billingRecovery": "残高不足です。接続テストに成功すると再開します",
+      "quotaResetOn": "利用枠を使い切りました。{{time}} にリセットされます",
       "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
       "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",
       "sources": "使えるソース",
@@ -27081,7 +27098,9 @@
         "paygNote": "従量課金のため、サブスクリプションのクォータはありません",
         "unreadable": "クォータを読み取れません",
         "off": "使用していません",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 無制限"
       },
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",

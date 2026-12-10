@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主對話法器",
+    "companionDelegationPayloadTitle": "所委之事法器",
+    "companionDelegationPayloadDescription": "允所選法器閱優化此同伴所委之事之模型請求。",
     "companionPayloadDescription": "使用本機支援的模型連線時，允許所選法器讀取並改寫此同伴主對話的模型請求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
@@ -10690,7 +10692,10 @@
       "modelPicker": {
         "useConfiguration": "用此設",
         "title": "為法器「{{name}}」擇模型",
-        "unavailable": "此模型之設暫不可用，請重擇後確認。"
+        "unavailable": "此模型之設暫不可用，請重擇後確認。",
+        "otherOptions": "餘項",
+        "loadingRemote": "方取遠端與共契之源…",
+        "remoteSearchResults": "遠端與共契之源"
       },
       "workspace": {
         "dialogTitle": "擇案之卷匣",
@@ -17905,7 +17910,16 @@
       "enterAnyway": "仍徑直進入",
       "enteredExistingToast": "已擇入 {{branch}} 之已有 worktree",
       "enteredExistingDirtyToast": "已擇入 {{branch}} 之已有 worktree（含 {{count}} 處未提交）",
-      "returnedToMainToast": "已歸主目錄（{{branch}}）"
+      "returnedToMainToast": "已歸主目錄（{{branch}}）",
+      "sparseScopeLabel": "檢出所及",
+      "sparseScopeFastBadge": "輕簡",
+      "sparseScopeFullLabel": "全境工作區",
+      "sparseScopeFullDesc": "悉數檢出諸文與本機快取",
+      "sparsePathCount": "{{count}} 目錄",
+      "sparseScopeLoadFailed": "暫未能讀取此倉庫的檢出所及。可重試，或改用全境工作區。",
+      "sparseScopeRetry": "重試",
+      "tooltipNewSparse": "將別闢輕簡 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "唯此役別闢輕簡 worktree（{{profile}}），不改本專案舊制"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理閒置 worktree 與分支",
@@ -19625,6 +19639,8 @@
       "retryIn": "{{seconds}} 秒後自試"
     },
     "subscriptionAccountError": {
+      "poolCooling": "此模型訂閱帳號尚在冷卻，期滿可再試。",
+      "poolVerification": "請於行此任務之機開啟模型供應商設定，驗明訂閱帳號後再試。",
       "unreachable": "Codex 帳號服務暫不可達。",
       "rechecking": "Codex 帳號服務暫不可達，至 {{resetAt}} 將復試。",
       "poolModelLimited": "此模型訂閱之額已盡，可先易模型。",
@@ -26993,6 +27009,7 @@
       "invalidKey": "密鑰已失效",
       "temporarilyUnavailable": "暫不可用",
       "billingRecovery": "餘資不足，驗連通乃復",
+      "quotaResetOn": "額盡，{{time}} 復",
       "quotaResetTime": "額盡，{{time}} 復",
       "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
@@ -27081,7 +27098,9 @@
         "paygNote": "按量計費，無訂閱之餘",
         "unreadable": "餘額不可讀",
         "off": "未用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 無限"
       },
       "recentTitle": "近日所擇",
       "recentEmpty": "尚無差事用過路。",

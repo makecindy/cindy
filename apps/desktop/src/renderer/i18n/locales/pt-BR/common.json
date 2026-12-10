@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins da conversa principal",
+    "companionDelegationPayloadTitle": "Plugins de tarefas delegadas",
+    "companionDelegationPayloadDescription": "Permita que os plugins selecionados leiam e otimizem as solicitações ao modelo nas tarefas delegadas por este amigo.",
     "companionPayloadDescription": "Ao usar uma conexão de modelo compatível neste computador, permita que os plugins selecionados leiam e alterem o conteúdo das solicitações ao modelo na conversa principal deste amigo.",
     "save": "Salvar",
     "promptUnsupported": "Este local de execução do Pi não oferece suporte a trechos de instruções de sistema.",
@@ -10868,7 +10870,10 @@
       "modelPicker": {
         "useConfiguration": "Usar esta configuração",
         "title": "Escolha um modelo para o plugin “{{name}}”",
-        "unavailable": "Esta configuração de modelo está indisponível. Escolha novamente e confirme."
+        "unavailable": "Esta configuração de modelo está indisponível. Escolha novamente e confirme.",
+        "otherOptions": "Outras opções",
+        "loadingRemote": "Carregando provedores remotos e compartilhados…",
+        "remoteSearchResults": "Provedores remotos e compartilhados"
       },
       "workspace": {
         "dialogTitle": "Escolha uma pasta de projeto",
@@ -18169,7 +18174,16 @@
       "enterAnyway": "Entrar mesmo assim",
       "enteredExistingToast": "Worktree existente selecionado para {{branch}}",
       "enteredExistingDirtyToast": "Worktree existente selecionado para {{branch}} ({{count}} não commitadas)",
-      "returnedToMainToast": "De volta à pasta principal ({{branch}})"
+      "returnedToMainToast": "De volta à pasta principal ({{branch}})",
+      "sparseScopeLabel": "Escopo do checkout",
+      "sparseScopeFastBadge": "Leve",
+      "sparseScopeFullLabel": "Workspace completo",
+      "sparseScopeFullDesc": "Fazer checkout de todos os arquivos e caches locais",
+      "sparsePathCount": "{{count}} pastas",
+      "sparseScopeLoadFailed": "Não foi possível ler os escopos de checkout deste repositório. Tente novamente ou continue com o espaço de trabalho completo.",
+      "sparseScopeRetry": "Tentar novamente",
+      "tooltipNewSparse": "Inicia em um worktree leve ({{profile}})",
+      "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) só para esta tarefa; o padrão do projeto não muda"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",
@@ -19948,6 +19962,8 @@
       "retryIn": "Nova tentativa automática em {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "As contas deste modelo estão em período de espera. Tente novamente quando ele terminar.",
+      "poolVerification": "Abra as configurações do provedor de modelos no computador que executa a tarefa, conclua a verificação da conta e tente novamente.",
       "unreachable": "O serviço de contas do Codex está temporariamente inacessível.",
       "rechecking": "O serviço de contas do Codex está temporariamente inacessível. Nova tentativa às {{resetAt}}.",
       "poolModelLimited": "O uso da assinatura para este modelo atingiu o limite. Você pode trocar de modelo.",
@@ -27467,6 +27483,7 @@
       "invalidKey": "Chave de API inválida",
       "temporarilyUnavailable": "Temporariamente indisponível",
       "billingRecovery": "Saldo insuficiente. A distribuição será retomada após um teste de conexão bem-sucedido.",
+      "quotaResetOn": "Cota esgotada, redefinição: {{time}}",
       "quotaResetTime": "Cota esgotada, será redefinida às {{time}}",
       "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que ela pode usar",
@@ -27555,7 +27572,9 @@
         "paygNote": "Cobrança por uso, sem cota de assinatura",
         "unreadable": "Não é possível ler a cota",
         "off": "Fora de uso",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Nenhuma tarefa usou uma rota ainda.",

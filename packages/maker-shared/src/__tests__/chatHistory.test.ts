@@ -41,6 +41,93 @@ it('retains an open topic across a verified peer join and drops it on a reader m
   expect(cache.committedSnapshot('room')).toBeUndefined();
 });
 
+it('inserts message.system.created into cached main pages on a peer join while retaining open topics', async () => {
+  const f = fixture();
+  const cache = f.open('self');
+  const reader = { id: 'self', state: 'joined', accessRevision: 1 };
+  const initialMain = f.message('9');
+  const joinedMessage = { id: '11', seq: '11', revision: 1, deleted: false, origin: 'system', threadRootId: null };
+  const snapshot = { room: { id: 'room' }, messages: [initialMain], members: [reader], cursor: '10' };
+  const mainPage = new URLSearchParams('limit=100');
+  const topicPage = new URLSearchParams('threadRootId=root&before=5');
+  f.api.mockImplementation(async route => {
+    if (route.endsWith('/snapshot')) return snapshot;
+    if (route.includes('threadRootId=root')) return [f.message('2'), f.message('1')];
+    return [initialMain];
+  });
+  const initial = await cache.snapshot('room');
+  expect(await cache.page('room', mainPage)).toEqual([initialMain]);
+  const replies = await cache.page('room', topicPage);
+  const members = [reader, { id: 'peer', state: 'joined' }];
+  f.api.mockResolvedValueOnce({ ...snapshot, members, messages: [joinedMessage, initialMain], cursor: '11' });
+  await cache.receive('room', {
+    cursor: '11',
+    changes: [
+      { type: 'membership.changed', entityId: 'peer' },
+      { type: 'message.system.created', entityId: joinedMessage.id, data: { message: joinedMessage, threadRootId: null } },
+    ],
+  }, '10');
+  expect(cache.committedSnapshot('room')).toMatchObject({ members, cacheGeneration: initial.cacheGeneration });
+  f.api.mockClear();
+  expect((await cache.page('room', mainPage)).map(message => message.id)).toEqual([joinedMessage.id, initialMain.id]);
+  expect(await cache.page('room', topicPage)).toEqual(replies);
+  expect(f.api).not.toHaveBeenCalled();
+});
+
+it('appends a standalone message.system.created batch to both snapshot and cached pages', async () => {
+  const f = fixture();
+  const cache = f.open('self');
+  const initialMain = f.message('9');
+  const joinedMessage = { id: '11', seq: '11', revision: 1, deleted: false, origin: 'system', threadRootId: null };
+  const mainPage = new URLSearchParams('limit=100');
+  f.api.mockImplementation(async route => {
+    if (route.endsWith('/snapshot')) return { room: { id: 'room', kind: 'group' }, messages: [initialMain], cursor: '10' };
+    return [initialMain];
+  });
+  await cache.snapshot('room');
+  await cache.page('room', mainPage);
+  await cache.receive('room', {
+    cursor: '11',
+    changes: [{ type: 'message.system.created', entityId: joinedMessage.id, data: { message: joinedMessage, threadRootId: null } }],
+  }, '10');
+  expect(cache.committedSnapshot('room')?.messages.map(message => message.id)).toEqual([joinedMessage.id, initialMain.id]);
+  f.api.mockClear();
+  expect((await cache.page('room', mainPage)).map(message => message.id)).toEqual([joinedMessage.id, initialMain.id]);
+  expect(f.api).not.toHaveBeenCalled();
+});
+
+it('refreshes a legacy main page outside the snapshot once and retains the cached topic page', async () => {
+  const f = fixture();
+  const initialMain = f.message('9');
+  const joinedMessage = { id: '11', seq: '11', revision: 1, deleted: false, origin: 'system', threadRootId: null };
+  const topic = { ...f.message('10'), threadRootId: initialMain.id };
+  const recent = Array.from({ length: 100 }, (_, i) => f.message(String(111 - i)));
+  const mainQuery = new URLSearchParams('limit=100&before=12');
+  const topicQuery = new URLSearchParams('limit=100&threadRootId=9');
+  f.disk.set('room', {
+    generation: 'gen-1',
+    cursor: '111',
+    snapshot: { room: { id: 'room', kind: 'group' }, cursor: '111', messages: recent },
+    messages: Object.fromEntries([...recent, initialMain, topic].map(message => [message.id, message])),
+    pages: { [mainQuery.toString()]: [initialMain.id], [topicQuery.toString()]: [topic.id] },
+    metadataDirty: false,
+  });
+  f.api.mockImplementation(async route => {
+    if (route.startsWith('/changes?')) return { cursor: '111', changes: [] };
+    if (route.endsWith(`/messages?${mainQuery}`)) return [joinedMessage, initialMain];
+    throw new Error(`Unexpected route: ${route}`);
+  });
+  const cache = f.open('self');
+  expect(await cache.page('room', mainQuery)).toEqual([joinedMessage, initialMain]);
+  expect(await cache.page('room', topicQuery)).toEqual([topic]);
+  const reopened = f.open('self');
+  expect(await reopened.page('room', mainQuery)).toEqual([joinedMessage, initialMain]);
+  expect(await reopened.page('room', topicQuery)).toEqual([topic]);
+  expect(f.api.mock.calls.filter(([route]) => route.includes('/messages?'))).toEqual([
+    [`/conversations/room/messages?${mainQuery}`],
+  ]);
+});
+
 it('invalidates only the unverified room when its join snapshot is throttled', async () => {
   const f = fixture();
   const cache = f.open('self');
@@ -344,8 +431,8 @@ describe('durable chat history', () => {
 
   it('retains the next cached pages during a full scan at capacity after a new message', async () => {
     const f = fixture();
-    const state: ChatHistoryState = { generation: 'saved', snapshot: { room: { id: 'room' }, messages: [], cursor: '10' },
-      cursor: '10', messages: {}, pages: {}, metadataDirty: false };
+    await f.open().snapshot('room');
+    const state = f.disk.get('room')!;
     for (let seq = 500; seq >= 1; seq--) {
       state.messages[String(seq)] = f.message(String(seq));
       state.pages[seq === 500 ? 'limit=1' : `limit=1&before=${seq + 1}`] = [String(seq)];
