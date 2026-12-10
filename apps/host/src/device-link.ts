@@ -290,6 +290,8 @@ export interface HostDeviceLinkPorts {
   atContext: (check: () => void) => Pick<ReturnType<typeof import('./assembly/maker-at-context.js').assembleAtContext>, 'scan' | 'usage'>;
   abortRuntimeSession: HostSessionAbort;
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
+  withInputAttempt?<T>(action: () => Promise<T>): Promise<T>;
+  captureNewInput?: () => () => void;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
   publish?(event: any): void;
@@ -1233,6 +1235,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     reclaimFailedCreate: worktrees.reclaimFailedCreate,
   });
   registerMakerSessionSendHandler(ipcRegistry, {
+    captureNewInput: deps.captureNewInput,
     sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
       refuseWhileHeld();
       if (!sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
@@ -1526,7 +1529,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const invoke = async (channel: string, args: unknown[]) => {
     assertCurrent();
-    const work = registry.dispatch(channel, args);
+    const run = () => registry.dispatch(channel, args);
+    const work = deps.withInputAttempt ? deps.withInputAttempt(run) : run();
     pending.add(work);
     try { const result = await work; assertCurrent(); return result; }
     finally { pending.delete(work); }
@@ -1935,6 +1939,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ...item,
         activityPhase: activity?.phase ?? 'idle',
         activityAttention: activity?.attention ?? false,
+        ...(activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
       };
     });
   };

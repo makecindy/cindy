@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "方重連…",
     "connectionTimeout": "連線逾時。請察網路及機是否在線，而後重連。",
+    "lockScreenServiceRequired": "目標 Windows 機今已鎖屏，且「鎖屏操控」未啟（Cindy 更新或重啟後須重授權）。請先於本機解鎖，並於 Cindy「規制 → 遠端連線 → 遠端桌面 → 鎖屏操控」中重授權後再連。",
     "connectionBusy": "已有他裝置連此遠端桌面。請先於彼裝置退出遠端桌面，再試連之。",
     "takeoverConnection": "接掌連線",
     "connectionBusyTakeover": "已有他裝置連此遠端桌面。接管之後，前一裝置將斷。",
@@ -10273,6 +10274,8 @@
         "subscribeToolExecutionDetail": "收工具之名、輸入、結果與過誤；惟觀之，不改其行。",
         "subscribeNativeRecovery": "原生復行之事",
         "subscribeNativeRecoveryDetail": "收重試、壓縮上下文及任務止息之狀態。",
+        "subscribeComposerState": "受輸入之稿",
+        "subscribeComposerStateDetail": "收當前本機任務未發之稿、所附之目、待行之設與上下文 token 之數。",
         "subscribeTaskState": "差事狀態",
         "subscribeTaskStateDetail": "收差事運行、候答、完畢、歸檔及隱顯之變。",
         "subscribeActivity": "旁聽 AI 何時思之、何時候君",
@@ -10408,6 +10411,7 @@
             "composer_toolbar": "輸入框工具列",
             "session_header": "任務標題列",
             "statusbar": "狀態列",
+            "statusbar_trailing": "狀態欄之右",
             "message_actions": "訊息操作列",
             "message_menu": "訊息更多選單",
             "turn_footer": "回覆底部",
@@ -10601,7 +10605,9 @@
         "browserActivated": "已擇此擴充",
         "browserActivationFailed": "未能擇此擴充，請啟擴充功能並確認切換。",
         "automationHostSelect": "以此機主理「{{name}}」之自動任務乎？",
+        "automationHostSelectOther": "以「{{device}}」主理「{{name}}」之自動任務乎？",
         "automationHostClear": "解此機主理「{{name}}」自動任務之任乎？",
+        "automationHostClearCurrent": "解「{{name}}」今之自動任務主機乎？",
         "browserSwitchTitle": "切換瀏覽器擴充連線？",
         "browserSwitchMessage": "以「{{name}}」承此連線？",
         "browserSwitchDetail": "實例：{{instance}}\n註冊名：{{host}}\n將替今之註冊，擴充功能轉連此法器。",
@@ -14813,12 +14819,7 @@
       },
       "failureHint": {
         "title": "復語未遂",
-        "one": "{{name}} 未克作復",
-        "oneAnonymous": "一語未復",
-        "many_one": "{{count}} 語未復",
-        "many_other": "{{count}} 語未復",
-        "inlineMany": "{{names}} 等 {{count}} 同伴未克作復",
-        "dismissAll": "盡釋"
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作復"
       },
       "topicCard": {
         "replyTopic": "續議此題",
@@ -17458,6 +17459,7 @@
       "inputNotSupported": "此機尚不能向此差事傳此類之訊。",
       "taskClearedBeforeSend": "差事已清或方清，訊猶存於此機。",
       "invalidInput": "此訊有誤，此機未收。",
+      "maintenanceRetry": "Cindy 背景服務將修，稿已留存，請稍後再試。",
       "profileInUseByDesktop": "此資料為獨行之 Cindy 電腦端所用。先退其程，再傳訊。",
       "other": "此操作未畢。請稍後再試。",
       "deleteConfirmTitle": "刪此訊？",
@@ -18820,6 +18822,24 @@
       "zoomIn": "大之",
       "close": "闔"
     },
+    "svg": {
+      "viewSource": "觀原碼",
+      "viewImage": "觀圖",
+      "copy": "錄之",
+      "copied": "已錄",
+      "viewOriginal": "觀原圖",
+      "lossyHint": "間有未顯之效，可觀原圖",
+      "unsupported": "不能示為圖",
+      "background": "底色",
+      "backgroundLight": "素",
+      "backgroundDark": "玄",
+      "backgroundChecker": "棋格",
+      "fit": "合於窗",
+      "actualSize": "1:1",
+      "download": "取之",
+      "zoomIn": "大之",
+      "zoomOut": "小之"
+    },
     "lightbox": {
       "pathCopied": "路徑已錄",
       "copied": "已錄",
@@ -19207,6 +19227,9 @@
         "directory": "目錄：",
         "baseline": "基準分支：",
         "additionalDirectories": "兼有：",
+        "deliverySent": "審議之所得，已達原務。",
+        "deliveryNotSent": "審議之所得，未傳原務。",
+        "deliveryUnknown": "未審其達否。重傳之前，請先察原務。",
         "unverifiedResult": "以下之論已生，然未能驗其是否仍有效。"
       }
     },
@@ -20656,7 +20679,15 @@
       "deepLink": {
         "copied": "連結已錄",
         "copyFailed": "錄之未成，請親手錄之",
-        "projectNotFound": "尋所對之案不得，或已封存，或不在此機"
+        "projectNotFound": "尋所對之案不得，或已封存，或不在此機",
+        "pluginNotFound": "未裝法器「{{plugin}}」，請先往法器頁裝之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有數具，請往法器頁擇其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，請先往法器頁察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未設妥，請先往法器頁設之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事輸入框尚有未發之辭，欲以外部連結之問易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新訊待答",
       "railNav": {
@@ -23917,6 +23948,64 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "協同之式",
+      "single": "單人",
+      "team": "團隊",
+      "newHint": "新用：一舉布眾員於數機"
+    },
+    "teamProgress": {
+      "title": "組隊之進",
+      "summary": "共 {{total}} 員，已置 {{created}} 員",
+      "initialInstructionNotSent": "首務未發",
+      "initialInstructionUnconfirmed": "首務是否已發待核",
+      "rosterCandidate": "名冊中有同名者：{{name}}",
+      "retry": "再試",
+      "retryFailed": "再試未置之員",
+      "reconcile": "核名冊",
+      "edit": "修團隊",
+      "background": "退居背景續辦",
+      "done": "畢",
+      "softLimitExceeded": "員額已逾所薦。",
+      "rosterUnavailable": "暫不能核名冊。",
+      "noCandidates": "名冊無同名者。",
+      "status": {
+        "pending": "候辦",
+        "creating": "正置",
+        "created": "已置",
+        "not-created": "未置",
+        "uncertain": "待核",
+        "not-started": "未始"
+      },
+      "reason": {
+        "owner-changed": "帳號已易。",
+        "team-changed": "當前團隊已易。",
+        "device-unavailable": "機器之存取權限已易。",
+        "stopped": "已停止組隊。",
+        "state-unavailable": "團隊或餘額未能核明。",
+        "capacity": "員額已滿。",
+        "first-member-failed": "首員未置。",
+        "first-member-uncertain": "首員之結果待核。"
+      }
+    },
+    "teamChatCard": {
+      "creating": "正籌團隊",
+      "finished": "團隊盡置",
+      "partial": "團隊已置數員",
+      "incomplete": "團隊未置畢",
+      "count": "{{ready}} / {{total}} 員已置",
+      "readyWaiting": "已置 · 候命",
+      "readyWorking": "已置 · 已任事",
+      "readyQueued": "已置 · 首務已列次",
+      "failed": "未置：{{reason}}",
+      "unconfirmed": "待核：{{reason}}",
+      "notStarted": "未始：{{reason}}",
+      "branchUnavailable": "分支不可用",
+      "companionModel": "同伴自備模型",
+      "leadMemberUpdates": "Lead 此後得悉成員之變，亦可閱全冊",
+      "viewProgress": "觀進度",
+      "retryFailed": "再試未置之員"
+    },
     "teamView": {
       "templates": "通用範式",
       "developmentReview": "營造與審閱",
@@ -23938,6 +24027,7 @@
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暫不可用",
       "invalidMember": "請察所標之成員設定。",
+      "permissionConflict": "此員權限或受同批他員所擇影響，請明擇其權限。",
       "limitsUnavailable": "暫不可知人數之限。",
       "hardLimit": "已至 {{count}} 員之限。",
       "lead": "Lead · {{name}}",
@@ -24238,6 +24328,7 @@
     "toast": {
       "failed": "無從起審",
       "remoteUnsupported": "今版唯能審此機之差事",
+      "acceptanceUnconfirmed": "審閱始否未明。於此頁再試，可察前議。",
       "agentDeviceUnsupported": "Agent 行於他機之差事，暫不可審"
     },
     "externalArtifactConfirm": {
@@ -27013,7 +27104,9 @@
     "invalid": "此 Cindy 卷無效或已損壞，請重新取得",
     "failed": "此卷未能納入，請再試",
     "themeInstalled": "主題已入列，請於外觀規制中選用",
-    "refreshFailed": "主題已裝入，清單未能更新，請於外觀規制中重新整理"
+    "refreshFailed": "主題已裝入，清單未能更新，請於外觀規制中重新整理",
+    "installInCindy": "納於 Cindy",
+    "packageReadyHint": "Cindy 法器或主題卷，可徑直納之"
   },
   "modelGroups": {
     "title": "智慧路由",

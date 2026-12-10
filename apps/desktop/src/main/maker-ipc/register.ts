@@ -117,8 +117,7 @@ import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { sharedNativeSessionNeedsAccountIndexScrub } from '../im/shared/channelSessionLanes.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
-import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
-import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
+import { onBotReadStateChanged } from './botReadStateStore.js';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
@@ -130,6 +129,7 @@ import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type Orca
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
+import { getPluginTaskTeam, openPluginTask } from './pluginTaskCore.js';
 import {
   applyPluginTaskModelRoute,
   normalizeImProjectPermissionMode,
@@ -164,6 +164,7 @@ import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, stopOwnedSessionInput, withdrawOwnedSessionInputs } from './sessionExecutionOwnership.js';
 import {
   showMobilePluginTaskPermission,
+  presentMobilePluginTask,
   setPluginTaskHandler,
   setPluginTargetAdapter,
   setPluginObserveAdapter,
@@ -1983,7 +1984,7 @@ import {
   validateAskUserQuestionAttachments,
 } from './askUserQuestionAttachments.js';
 import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard.js';
-import { requireQueueMoveIndex } from './inputQueueEditCore.js';
+import { requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import { createBusinessSessionId } from '../sessionIds.js';
@@ -2044,6 +2045,7 @@ import {
   getFocusedGhostSessionId,
   notifyGhostSessionEvent,
   getInstalledGhostName,
+  ghostComposerSnapshotDelivery,
 } from '../cindy-brain/index.js';
 import {
   clampPluginTaskPermissionMode,
@@ -12297,7 +12299,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sourceAgentKind: source.agentKind as 'cc' | 'codex' | 'pi' | 'acp',
         prompt: builtPrompt.prompt,
         replyLanguage: builtPrompt.replyLanguage,
-        inputSummary: buildReviewInputSummary({
+        inputSummary: buildReviewInputSummary(t, {
           ...reviewWorkspaceMeta,
           uncoveredWorkingDirs: skippedRepositories.map((repo) => repo.root),
           uncheckedTaskDirs,
@@ -16261,14 +16263,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
     onAccountChangesResumed: (missed) => desktopProviderUseResumed(missed),
-    readGroupFailureAcknowledgements: () => {
-      try { return loadAcknowledgedBotReadState(); } catch { return {}; }
-    },
-    onGroupFailureAcknowledged: (listener) => onBotReadStateChanged((keys) => {
-      const groupIds = new Set(keys.flatMap(key => key.startsWith(GROUP_FAILURE_READ_PREFIX)
-        ? [key.slice(GROUP_FAILURE_READ_PREFIX.length).split('.', 1)[0]] : []));
-      if (groupIds.size) listener([...groupIds]);
-    }),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
@@ -17824,30 +17818,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       }
       case 'getTeam': {
-        const epoch = getCurrentDbClientSnapshot();
-        if (!epoch) throw new PluginTaskError('HOST_NOT_READY', 'Task storage unavailable', true);
-        await service.get(pluginId, request.taskId);
-        await inputCoordinator.ensureQueueRestored(request.taskId);
-        if (!inputCoordinator.isQueueRestored(request.taskId)) throw new PluginTaskError('HOST_NOT_READY', 'Task input queue is unavailable', true);
-        if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-        await service.get(pluginId, request.taskId);
-        const team = await getOrcaWorkspaceInfoReadOnly(createOrcaDiagnosticsDeps(), request.taskId);
-        if (!team.ok) throw new PluginTaskError('HOST_NOT_READY', 'Collaboration state unavailable', true);
-        const workers = await Promise.all(team.workers.map(async worker => {
-          const {row, completedAt, status} = await readPluginWorkerCompletion(epoch, worker.session_id, worker.status);
-          const [firstInput] = await epoch.client.drizzle.select({at:messages.createdAt}).from(messages).where(and(eq(messages.sessionId,worker.session_id),eq(messages.role,'user'),isNull(messages.rewindAt))).orderBy(asc(messages.createdAt)).limit(1);
-          const [firstActivity] = await epoch.client.drizzle.select({at:messages.createdAt}).from(messages).where(and(eq(messages.sessionId,worker.session_id),inArray(messages.role,['assistant','thinking','tool_use']),gte(messages.createdAt,firstInput?.at??row?.createdAt??0),isNull(messages.rewindAt))).orderBy(asc(messages.createdAt)).limit(1);
-          return {...worker, acceptedAt:firstInput?.at, startedAt:firstActivity?.at, timingBasis:'host-message-window', createdAt:row?.createdAt, lastTurnStartedAt:row?.activeTurnStartedAt, lastTurnEndedAt:row?.lastTurnEndedAt, waitingForUser:!!maker.getSession(worker.session_id)?.getTurnControlSnapshot().pendingInteractionCount, usage: {scope:'session-total', tokens:row?.totalTokenUsage ?? null, costUSD:row?.totalCostCurrency === 'USD' && row.totalCostAmount > 0 ? row.totalCostAmount : null, approximate:row?.totalCostIsApproximate ?? false, reason:row?.totalCostCurrency === 'USD' && row.totalCostAmount > 0 ? null : 'No confirmed USD cost; subscription value and other currencies are not a bill'}, status, permissionMode:row?.permissionMode, providerId:row?.providerId, fastMode:row?.fastMode, completedAt};
-        }));
-        if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-        await service.get(pluginId, request.taskId);
-        const [leadRow] = await epoch.client.drizzle.select().from(sessions).where(eq(sessions.id,request.taskId)).limit(1);
-        const reservations = team.workflow ? await epoch.client.drizzle.select({id:orcaWorkerCreationReservations.id}).from(orcaWorkerCreationReservations).where(and(eq(orcaWorkerCreationReservations.teamId,team.workflow.workflow_id),gte(orcaWorkerCreationReservations.expiresAt,Date.now()))) : [];
-        const occupiedSlots=workers.length+reservations.length;
-        if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED','Account changed');
-        await service.get(pluginId,request.taskId);
-        const live = maker.getSession(request.taskId);
-        return {...team, capacity:{...workerCapacitySnapshot(readCollaborationSettings(), occupiedSlots),advisory:true}, coordinatorUsage:{scope:'session-total',tokens:leadRow?.totalTokenUsage ?? null,costUSD:leadRow?.totalCostCurrency==='USD' && leadRow.totalCostAmount>0 ? leadRow.totalCostAmount : null, approximate:leadRow?.totalCostIsApproximate ?? false}, workers, waitingForUser:!!live && live.getTurnControlSnapshot().pendingInteractionCount > 0, leadWorking:(!!live && (live.isTurnRunning() || live.getTurnControlSnapshot().pendingInteractionCount > 0)) || inputCoordinator.getQueueControlSnapshot(request.taskId).pendingQueue.length > 0};
+        return getPluginTaskTeam(pluginId, request.taskId, {
+          getCurrentDbClientSnapshot,
+          getTask: service.get,
+          inputQueue: inputCoordinator,
+          readWorkspace: (taskId) => getOrcaWorkspaceInfoReadOnly(createOrcaDiagnosticsDeps(), taskId),
+          readWorkerCompletion: readPluginWorkerCompletion,
+          getSession: (taskId) => maker.getSession(taskId),
+          readCapacity: (occupiedSlots) => workerCapacitySnapshot(readCollaborationSettings(), occupiedSlots),
+        });
       }
       case 'models': {
         const snapshot = getCurrentDbClientSnapshot();
@@ -17929,6 +17908,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       case 'create': return service.create(pluginId, request);
       case 'get': return service.get(pluginId, request.taskId);
       case 'setHidden': return service.setHidden(pluginId, request);
+      case 'open': return openPluginTask(pluginId, request, {
+        getCurrentDbClientSnapshot,
+        getTask: service.get,
+        assertCallerCurrent,
+        presentMobileTask: presentMobilePluginTask,
+        hasDesktopWindow: () => Boolean(getDeepLinkMainWindow()),
+        openDesktopTask: (taskId) => openMainWindowSession(taskId, { focus: 'if-active' }),
+      });
       case 'archive': return service.archive(pluginId, request);
       case 'list': return service.list(pluginId, request.after, request.limit);
       case 'send': return service.send(pluginId, request);
@@ -20747,6 +20734,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       () => getSessionRowSnapshotStrict(id),
     );
   };
+  const readLiveContextTokens = (sessionId: string) => maker.getSession(sessionId)?.getUsageSnapshot?.().contextTokens;
   const sessionControlService = createSessionControlService({
     readQueueBlock,
     runSessionAction: params => runSessionExecutionAction(params, {
@@ -20842,6 +20830,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...activity,
         permissionMode: toolPolicy ? localAgentPermissionMode : meta?.permissionMode,
         ...(toolPolicy && { localAppToolPolicy: toolPolicy }),
+        contextTokens: readLiveContextTokens(sessionId),
         turnGeneration: turnControl?.turnGeneration ?? null,
         gracefulStopState: turnControl?.gracefulStopState ?? 'none',
         runtimeGeneration: profiles.control.generation,
@@ -21221,6 +21210,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return {
         runtimeGeneration: control.generation,
         fallbackEnabled: !locked && group !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), group.selection),
+        contextTokens: readLiveContextTokens(id),
         lastRouteChange: visibleRouteChange(id, change),
         pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId),
         routeSource: {
@@ -23057,7 +23047,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }, (sessionId, requestId) => {
     const session = pageApprovalSessions.get(requestId);
     if (session?.id === sessionId) allowHostPagePermission(session, requestId);
-  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win));
+  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win), ghostComposerSnapshotDelivery);
   registerMakerSessionSendHandler(
     {
       handle(channel, handler) {
@@ -25855,9 +25845,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_MOVE,
     async (_e, sessionId: unknown, clientId: unknown, targetIndex: unknown, opts?: unknown) => {
       const index = requireQueueMoveIndex(targetIndex);
+      const anchor = requireQueueMoveAnchor(opts);
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-      return inputCoordinator.move(sid, requireClientId(clientId), index);
+      return inputCoordinator.move(sid, requireClientId(clientId), index, anchor);
     },
   );
 
@@ -26013,7 +26004,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   ipcMain.handle(MAKER_INVOKE.LIST_ACTIVE, async (_event, options?: unknown) => {
     const activityService = getAgentIslandService();
-    const activityById = new Map(activityService?.getSessionActivitySnapshots()
+    const activityById = new Map(activityService?.getLocalTaskActivitySnapshots()
       .map((activity) => [activity.sessionId, activity] as const) ?? []);
     const provisioningById = new Map(
       (handoffProvisioningHolder?.listSnapshots() ?? []).map((snap) => [snap.sessionId, snap] as const),
@@ -26023,6 +26014,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       activeIds.add(s.id);
       const activity = activityById.get(s.id);
       const prov = provisioningById.get(s.id);
+      const activityLastActivityAtMs = activity?.errorOccurredAt ?? activity?.lastActivityAt;
       return {
         sessionId: s.id,
         agentKind: s.agentKind,
@@ -26034,8 +26026,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ? (prov.status === 'provisioning' ? 'running' : 'error')
             : (activity?.phase ?? 'idle'),
           activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
-          ...(typeof activity?.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
-          ...(typeof activity?.lastActivityAtMs === 'number' ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+          ...(typeof activity?.startedAt === 'number' ? { activityStartedAtMs: activity.startedAt } : {}),
+          ...(typeof activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs } : {}),
         } : {}),
         ...(prov ? {
           worktreeProvisioningStatus: prov.status,

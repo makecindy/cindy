@@ -133,6 +133,7 @@ import { RemoteAccessGuide } from '@/components/RemoteAccessGuide';
 import { DrawerUsage } from '@/widgets/UsageDashboard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
+import { promptTestFlightUpdate } from '@/update/useTestFlightUpdatePrompt';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
 import {
   resolveHomeAvatarConnection,
@@ -5063,6 +5064,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           pendingMenuActionRef.current = null;
           setChromeMenuOpen(false);
           guardedPush('/settings');
+        }}
+        onOpenTestFlightUpdate={(target) => {
+          pendingMenuActionRef.current = () => promptTestFlightUpdate(target);
+          setChromeMenuOpen(false);
         }}
         hasRunningTasks={hasOwnRunningTasks}
         onLogout={() => void logout()}

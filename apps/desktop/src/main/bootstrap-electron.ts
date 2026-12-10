@@ -7,7 +7,7 @@ import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Po
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
-import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
@@ -500,7 +500,12 @@ import {
 } from './filePathPolicy';
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
-import { resolveLocalOriginalForPluginOpen, resolveShellOpenPathTarget } from './shellOpenPath';
+import {
+  resolveLocalCindyPackageForOpen,
+  resolveLocalOriginalForPluginOpen,
+  resolveShellOpenPathTarget,
+} from './shellOpenPath';
+import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
@@ -1117,6 +1122,7 @@ import {
   createProjectsRootSettingsHandlers,
 } from './createProjectFromTaskHost.js';
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
+import { windowReviewStart } from './reviewer/windowReviewStart.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
 import { registerDesktopMemoryBootstrap } from './maker-host/memory-settings-bootstrap.js';
@@ -1440,6 +1446,7 @@ import {
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
+  onAppSessionStable,
   ownerScopedUserDataPath,
   setAppSessionCommitBoundaryHook,
 } from './appSessionState.js';
@@ -1491,6 +1498,9 @@ import {
   peekLivePluginHarnessPids,
   resolveWindowGhostInstallConsent,
 } from './cindy-brain/index.js';
+import { readDesktopProviderInfo } from './cindy-brain/providerInfoDesktop.js';
+import { readModelPriceOverridesSnapshot } from './usage/modelPriceOverrideStore.js';
+import { displayPricingProvider } from './usage/referenceModelPricing.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
 import { writeTempFile, materializeDirectSendOssAttachments } from './maker-ipc/normalizeAttachments.desktop.js';
@@ -1527,7 +1537,7 @@ import { StableOwnerPostCommitStep } from './stableOwnerPostCommit.js';
 import { registerPluginContributionsIpc } from './plugin-contributions/registerIpc.js';
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
 import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
-import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
+import { attachStartupCindyInstallWindow, notifyPendingCindyInstall, queueOsCindyInstall, queuePendingCindyInstall } from './cindy-brain/openFileInstall.js';
 import { isMainShellWindowUrl } from './cindy-brain/scheduleSlot.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
 import { runPluginStorageSmoke } from './smoke/pluginStorageSmoke.js';
@@ -1578,7 +1588,7 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
+import { delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -1827,6 +1837,11 @@ function installHostClientMode(): boolean {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'maker:review:start') {
+        const peer = platformClient?.id;
+        if (!peer) throw new Error('[PRECONDITION_FAILED] Review window unavailable');
+        return windowReviewStart(event, document, readMemberOwner, args[0], request => ipcProxy.invoke(entry, [{ ...request, peer }], document), () => platformClient?.id);
       }
       if (entry.channel === 'ghosts:handoff-folder') {
         if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
@@ -3654,7 +3669,13 @@ setRemotePluginManagementServices({
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
-registerGhostIpc(() => hostGhostComposerRead, { sessionFocusDelegated: hostClientIpcInstalled, hostClientMode });
+registerGhostIpc(() => hostGhostComposerRead, {
+  sessionFocusDelegated: hostClientIpcInstalled, hostClientMode,
+  hostToolReaders: {
+    modelPriceOverrides: { read: () => readModelPriceOverridesSnapshot(), displayProvider: id => displayPricingProvider(id) },
+    providerInfo: query => readDesktopProviderInfo(query),
+  },
+});
 registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   readSyncGlobalBusy: () =>
@@ -4915,6 +4936,73 @@ function focusMainWindow(): boolean {
   return true;
 }
 
+async function openLocalCindyPackageInMainWindow(
+  filePath: string,
+  requestIsCurrent: () => boolean,
+): Promise<'not-package' | { success: boolean; error?: string }> {
+  if (!isCindyPackageFilePath(filePath)) return 'not-package';
+  const owner = readCindyInstallOwner();
+  if (!owner?.dataOwnerId) return { success: false, error: 'App session not ready' };
+  const resolved = await resolveLocalCindyPackageForOpen(filePath, isPathAllowed);
+  const currentOwner = readCindyInstallOwner();
+  if (!requestIsCurrent() || !currentOwner || !matchesHostIpcOwnerStamp(owner, currentOwner)) {
+    return { success: false, error: 'App session changed' };
+  }
+  if (resolved.kind === 'not-package') return 'not-package';
+  if (resolved.kind === 'blocked') return { success: false, error: 'Failed to open path' };
+  if ((!mainWindowRef || mainWindowRef.isDestroyed()) && startupWindowCreationAllowed) {
+    createWindow();
+  }
+  const targetWindow =
+    mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : null;
+  if (!targetWindow) return { success: false, error: 'Failed to open path' };
+  if (!queuePendingCindyInstall(resolved.targetPath, targetWindow, owner, readCindyInstallOwner)) {
+    return { success: false, error: 'Failed to open path' };
+  }
+  focusMainWindow();
+  return { success: true };
+}
+
+function readHostCindyInstallOwner(): DataOwnerPushStamp | null {
+  const state = delegatedHostAuth.state;
+  if (!state || state.ownerBoundaryPending || state.hostUnavailable || !isDataOwnerPushStamp(state)) return null;
+  return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration };
+}
+
+let lastStableHostCindyInstallOwner = readHostCindyInstallOwner();
+
+function readCindyInstallOwner(): DataOwnerPushStamp | null {
+  if (isAppSessionBoundaryPending()) return null;
+  return hostClientMode ? readHostCindyInstallOwner() : getActiveDataOwnerPushStamp();
+}
+
+onAppSessionStable(() => {
+  if (hostClientMode) queueMicrotask(notifyPendingCindyInstall);
+  else notifyPendingCindyInstall();
+});
+if (hostClientMode) delegatedHostAuth.subscribe(() => {
+  const owner = readHostCindyInstallOwner();
+  if (owner) lastStableHostCindyInstallOwner = owner;
+  notifyPendingCindyInstall();
+});
+
+function openCindyFileFromOs(filePath: string, source: string): void {
+  const owner = hostClientMode ? lastStableHostCindyInstallOwner : getActiveDataOwnerPushStamp();
+  const reveal = startupWindowCreationAllowed;
+  if (reveal && (!mainWindowRef || mainWindowRef.isDestroyed())) createWindow();
+  const targetWindow = mainWindowRef;
+  void queueOsCindyInstall(
+    targetWindow,
+    owner?.dataOwnerId ? owner : null,
+    readCindyInstallOwner,
+    () => resolveLocalCindyPackageForOpen(filePath, isPathAllowed),
+  ).then((queued) => {
+    if (queued && reveal && targetWindow === mainWindowRef) focusMainWindow();
+  }).catch(() => {
+    createLogger('ghosts:open-file').warn('Failed to open Cindy package', { source });
+  });
+}
+
 function roundPageZoomFactor(factor: number): number {
   return Math.round(factor / PAGE_ZOOM_FACTOR_STEP) * PAGE_ZOOM_FACTOR_STEP;
 }
@@ -4941,8 +5029,8 @@ app.on('open-url', (event, url) => {
 
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
-  if (filePath.toLowerCase().endsWith('.cindy')) {
-    void handleIncomingCindyFile(filePath, 'open-file');
+  if (isCindyPackageFilePath(filePath)) {
+    openCindyFileFromOs(filePath, 'open-file');
     return;
   }
   try {
@@ -5037,7 +5125,7 @@ if (
       } else if (launchAction?.type === 'share-file') {
         handleIncomingShareFile(launchAction.filePath, 'second-instance');
       } else if (launchAction?.type === 'cindy-file') {
-        void handleIncomingCindyFile(launchAction.filePath, 'second-instance');
+        openCindyFileFromOs(launchAction.filePath, 'second-instance');
       }
       if (startupWindowCreationAllowed && !focusMainWindow()) {
         createWindow();
@@ -5067,7 +5155,7 @@ if (!singleInstanceRejected && process.platform !== 'darwin') {
   } else if (coldStartAction?.type === 'share-file') {
     handleIncomingShareFile(coldStartAction.filePath, 'cold-start-argv');
   } else if (coldStartAction?.type === 'cindy-file') {
-    void handleIncomingCindyFile(coldStartAction.filePath, 'cold-start-argv');
+    openCindyFileFromOs(coldStartAction.filePath, 'cold-start-argv');
   }
 }
 
@@ -7527,7 +7615,8 @@ const registerIpcHandlers = () => {
       registerAtContextListIpc(() => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
       registerChatDisplayCacheIpc(projectWindowOwnerStamp);
       registerClientDesktopCommands(ipcMain, () =>
-        isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
+        isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(), undefined,
+        () => hostManagementIpcProxy?.supports(findHostIpcEntry('maker:review:start')!) ?? Promise.resolve(null));
       try {
         registerComputerUseIpc();
       } catch (err) {
@@ -8651,6 +8740,11 @@ const registerIpcHandlers = () => {
         if (!isPathAllowed(filePath)) {
           return { success: false, error: '不允许访问该路径' };
         }
+        const cindyResult = await openLocalCindyPackageInMainWindow(
+          filePath,
+          requestIsCurrent,
+        );
+        if (cindyResult !== 'not-package') return cindyResult;
         const pluginPath = await resolveLocalOriginalForPluginOpen(
           filePathOrUrl, filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
         );
@@ -10689,14 +10783,29 @@ app.on('ready', async () => {
     );
   });
   registerGitContextIpc({ readGitlabPluginToken });
+  const openReviewLocalPath = async (target: string): Promise<string> => {
+    const { generation } = getActiveAppSession();
+    const requestIsCurrent = () =>
+      !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
+    if (!requestIsCurrent()) return 'App session changed';
+    const cindyResult = await openLocalCindyPackageInMainWindow(
+      target,
+      requestIsCurrent,
+    );
+    if (cindyResult !== 'not-package') {
+      return cindyResult.success ? '' : (cindyResult.error ?? 'Failed to open path');
+    }
+    return shell.openPath(target);
+  };
   registerGitReviewIpc({
     hostClientMode,
+    openFilePath: openReviewLocalPath,
     hostOpenFile: hostClientMode ? createHostClientOpenFile({
       proxy: () => hostManagementIpcProxy,
       readOwner: projectWindowOwnerStamp,
       boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
       windowOf: sender => BrowserWindow.fromWebContents(sender),
-      openPath: target => shell.openPath(target),
+      openPath: openReviewLocalPath,
     }) : undefined,
     isSessionRunning: (sessionId) => {
       try {
@@ -10767,6 +10876,7 @@ app.on('ready', async () => {
   }
   startupWindowCreationAllowed = true;
   createWindow();
+  if (mainWindowRef) attachStartupCindyInstallWindow(mainWindowRef);
   markStartupMilestone('main-window-created');
   prewarmSessionDragReleaseHelper();
   setTimeout(() => {

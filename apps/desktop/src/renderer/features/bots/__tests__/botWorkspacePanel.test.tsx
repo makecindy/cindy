@@ -7,6 +7,8 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import type { SessionPrRef } from '@cindy/maker-shared';
 import type { HostProjectAliasesSnapshot, ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveScheduleWarning';
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
@@ -41,6 +43,7 @@ const h = vi.hoisted(() => ({
   unarchiveSession: vi.fn(async () => undefined),
   bindingState: vi.fn<() => Promise<'attached' | 'unbound'>>(async () => 'unbound'),
   clearSessionAttention: vi.fn(),
+  clearSessionAttentionMany: vi.fn(),
   runningSnapshot: new Map<string, Record<string, unknown>>(),
   prRefs: [] as SessionPrRef[],
   schedules: [] as Schedule[],
@@ -176,6 +179,7 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   useSessionAttentionKinds: () => h.attention,
   useSessionAttentionKind: (sessionId: string) => h.attention.get(sessionId),
   clearSessionAttention: (...args: unknown[]) => h.clearSessionAttention(...args),
+  clearSessionAttentionMany: (...args: unknown[]) => h.clearSessionAttentionMany(...args),
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => h.islandMap,
@@ -1034,6 +1038,262 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     );
     expect(h.clearSessionAttention).not.toHaveBeenCalled();
   });
+
+  it('renders prominent back, snooze, and complete controls in detail header and returns to overview on settle', async () => {
+    const activeTask = makeSession({
+      id: 't-detail',
+      title: 'Triage partner task',
+      userSendAt: '2026-12-06T09:40:00Z',
+    });
+    const onBack = vi.fn();
+    const patchMeta = vi.spyOn(sessionService, 'patchMeta').mockImplementation(
+      async (_id, meta) => ({ ...activeTask, ...meta } as Session),
+    );
+    try {
+      const taskItem = classifyBotWorkspaceTasks([activeTask], new Set(), new Map(), new Map(), () => null).allTasks[0]!;
+      const view = render(
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Filo' }}
+          selectedTaskId={activeTask.id}
+          selectedTaskDeviceId={null}
+          taskItem={taskItem}
+          allTasks={[taskItem]}
+          viewVisible
+          onBack={onBack}
+          onSelectTask={() => {}}
+        />,
+      );
+
+      const backButton = screen.getByTestId('bot-glance-back');
+      expect(backButton.textContent).toContain('rightSidebar.backgroundTasks.back');
+      fireEvent.click(backButton);
+      expect(onBack).toHaveBeenCalledTimes(1);
+
+      const snoozeButton = screen.getByTestId('bot-glance-task-snooze');
+      expect(snoozeButton.getAttribute('aria-label')).toBe('ccAgent.sidebar.inbox.snooze');
+      expect(snoozeButton.textContent).toContain('ccAgent.sidebar.inbox.snooze');
+      expect(screen.getByTestId('bot-glance-task-header').className).toContain('[container-type:inline-size]');
+      expect(snoozeButton.querySelector('span')?.className).toContain('hidden');
+      expect(snoozeButton.querySelector('span')?.className).toContain('[@container(min-width:440px)]:inline');
+      fireEvent.pointerDown(snoozeButton, { button: 0, ctrlKey: false });
+      fireEvent.click(snoozeButton);
+      const tomorrowItem = await screen.findByRole('menuitem', { name: /ccAgent\.sidebar\.inbox\.tomorrow/ });
+      await act(async () => fireEvent.click(tomorrowItem));
+      await waitFor(() => expect(patchMeta).toHaveBeenCalledWith(
+        activeTask.id,
+        expect.objectContaining({ snoozedUntil: expect.any(String) }),
+        { kind: 'local' },
+      ));
+      await waitFor(() => expect(onBack).toHaveBeenCalledTimes(2));
+
+      const completeButton = screen.getByTestId('bot-glance-task-complete');
+      expect(completeButton.getAttribute('aria-label')).toBe('ccAgent.sidebar.inbox.complete');
+      expect(completeButton.textContent).toContain('ccAgent.sidebar.inbox.complete');
+      expect(completeButton.querySelector('span')?.className).toContain('hidden');
+      expect(completeButton.querySelector('span')?.className).toContain('[@container(min-width:440px)]:inline');
+      h.runSessionAction.mockResolvedValueOnce(false);
+      await act(async () => fireEvent.click(completeButton));
+      await waitFor(() => expect(h.runSessionAction).toHaveBeenCalledTimes(1));
+      expect(onBack).toHaveBeenCalledTimes(2);
+
+      h.runSessionAction.mockResolvedValueOnce(true);
+      await act(async () => fireEvent.click(completeButton));
+      await waitFor(() => expect(h.runSessionAction).toHaveBeenCalledWith(
+        activeTask.id,
+        'archive',
+        expect.objectContaining({ activeSessionId: null }),
+      ));
+      await waitFor(() => expect(onBack).toHaveBeenCalledTimes(3));
+
+      const archivedTask = makeSession({
+        id: 't-archived',
+        title: 'Archived partner task',
+        status: 'archived',
+        userSendAt: '2026-12-06T09:40:00Z',
+      });
+      const archivedItem = classifyBotWorkspaceTasks([archivedTask], new Set(), new Map(), new Map(), () => null).allTasks[0]!;
+      onBack.mockClear();
+      view.rerender(
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Filo' }}
+          selectedTaskId={archivedTask.id}
+          selectedTaskDeviceId={null}
+          taskItem={archivedItem}
+          allTasks={[archivedItem]}
+          viewVisible
+          onBack={onBack}
+          onSelectTask={() => {}}
+        />,
+      );
+      expect(screen.queryByTestId('bot-glance-task-snooze')).toBeNull();
+      const restoreButton = screen.getByTestId('bot-glance-task-complete');
+      expect(restoreButton.textContent).toContain('ccAgent.sidebar.inbox.restore');
+      await act(async () => fireEvent.click(restoreButton));
+      await waitFor(() => expect(h.unarchiveSession).toHaveBeenCalledWith(archivedTask.id, { kind: 'local' }));
+      expect(onBack).not.toHaveBeenCalled();
+
+      const sharedTask = makeSession({
+        id: 't-shared',
+        title: 'Shared task',
+        userSendAt: '2026-12-06T09:40:00Z',
+        deviceLinkDeviceId: sharedTaskGuestPeer('task', 'member', 'peer-1'),
+        deviceLinkConnectionStatus: 'connected',
+      });
+      const sharedItem = classifyBotWorkspaceTasks([sharedTask], new Set(), new Map(), new Map(), () => null).allTasks[0]!;
+      view.rerender(
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Filo' }}
+          selectedTaskId={sharedTask.id}
+          selectedTaskDeviceId={sharedTask.deviceLinkDeviceId ?? null}
+          taskItem={sharedItem}
+          allTasks={[sharedItem]}
+          viewVisible
+          onBack={onBack}
+          onSelectTask={() => {}}
+        />,
+      );
+      expect(screen.queryByTestId('bot-glance-task-snooze')).toBeNull();
+      expect(screen.queryByTestId('bot-glance-task-complete')).toBeNull();
+    } finally {
+      patchMeta.mockRestore();
+    }
+  });
+
+  it('does not call onBack or leak saving state when switching tasks while snooze is pending', async () => {
+    const taskA = makeSession({
+      id: 't-race-a',
+      title: 'Race task A',
+      userSendAt: '2026-12-06T09:40:00Z',
+    });
+    const taskB = makeSession({
+      id: 't-race-b',
+      title: 'Race task B',
+      userSendAt: '2026-12-06T09:50:00Z',
+    });
+    const onBack = vi.fn();
+    let resolveSnooze!: (value: Session) => void;
+    const patchMeta = vi.spyOn(sessionService, 'patchMeta').mockImplementationOnce(
+      () => new Promise<Session>((resolve) => { resolveSnooze = resolve; }),
+    );
+    try {
+      const items = classifyBotWorkspaceTasks([taskA, taskB], new Set(), new Map(), new Map(), () => null).allTasks;
+      const itemA = items.find((item) => item.session.id === taskA.id)!;
+      const itemB = items.find((item) => item.session.id === taskB.id)!;
+      const view = render(
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Filo' }}
+          selectedTaskId={taskA.id}
+          selectedTaskDeviceId={null}
+          taskItem={itemA}
+          allTasks={items}
+          viewVisible
+          onBack={onBack}
+          onSelectTask={() => {}}
+        />,
+      );
+
+      const snoozeButtonA = screen.getByTestId('bot-glance-task-snooze');
+      fireEvent.pointerDown(snoozeButtonA, { button: 0, ctrlKey: false });
+      fireEvent.click(snoozeButtonA);
+      const tomorrowItem = await screen.findByRole('menuitem', { name: /ccAgent\.sidebar\.inbox\.tomorrow/ });
+      fireEvent.click(tomorrowItem);
+      await waitFor(() => expect(patchMeta).toHaveBeenCalledTimes(1));
+      const requestedUntil = patchMeta.mock.calls[0]?.[1]?.snoozedUntil ?? null;
+      expect(requestedUntil).toEqual(expect.any(String));
+
+      view.rerender(
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Filo' }}
+          selectedTaskId={taskB.id}
+          selectedTaskDeviceId={null}
+          taskItem={itemB}
+          allTasks={items}
+          viewVisible
+          onBack={onBack}
+          onSelectTask={() => {}}
+        />,
+      );
+      expect((screen.getByTestId('bot-glance-task-snooze') as HTMLButtonElement).disabled).toBe(false);
+
+      await act(async () => {
+        resolveSnooze({ ...taskA, snoozedUntil: requestedUntil } as Session);
+      });
+      expect(onBack).not.toHaveBeenCalled();
+    } finally {
+      patchMeta.mockRestore();
+    }
+  });
+
+  it.each(['pinned', 'scheduled'] as const)(
+    'marks a %s task handled and returns to overview without archiving when completing from detail header',
+    async (kind) => {
+      setDataOwnerGeneration('fixture-owner', 1);
+      const task = makeSession({
+        id: `t-keep-${kind}`,
+        title: `Keep active ${kind} task`,
+        userSendAt: '2026-12-06T09:40:00Z',
+        lastActivityAt: '2026-12-06T09:45:00Z',
+        inboxHandledAt: null,
+        ...(kind === 'pinned' ? { pinnedAt: '2026-12-06T09:00:00Z' } : {}),
+      });
+      const onBack = vi.fn();
+      const prevElectronApi = (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+      (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+        ...(prevElectronApi ?? {}),
+        localDb: {
+          sessions: {
+            dismissPendingAlerts: vi.fn(async (ids: string[]) => ({ processed: ids, failed: [] })),
+          },
+        },
+      };
+      const scheduleSpy = vi.spyOn(archiveScheduleWarning, 'loadActiveBoundScheduleNames').mockResolvedValue(
+        kind === 'scheduled' ? new Map([[task.id, ['Daily patrol']]]) : new Map(),
+      );
+      const patchMeta = vi.spyOn(sessionService, 'patchMeta').mockResolvedValue({
+        ...task,
+        inboxHandledAt: '2026-12-06T09:45:00Z',
+      });
+      try {
+        const taskItem = classifyBotWorkspaceTasks([task], new Set(), new Map(), new Map(), () => null).allTasks[0]!;
+        render(
+          <BotTaskDetailPane
+            rootSessionId="root-s1"
+            bot={{ id: 'bot-1', name: 'Filo' }}
+            selectedTaskId={task.id}
+            selectedTaskDeviceId={null}
+            taskItem={taskItem}
+            allTasks={[taskItem]}
+            viewVisible
+            onBack={onBack}
+            onSelectTask={() => {}}
+          />,
+        );
+
+        await act(async () => fireEvent.click(screen.getByTestId('bot-glance-task-complete')));
+
+        await waitFor(() => expect(patchMeta).toHaveBeenCalledWith(
+          task.id,
+          { inboxHandled: '2026-12-06T09:45:00Z' },
+          { kind: 'local' },
+        ));
+        expect(h.runSessionAction).not.toHaveBeenCalled();
+        await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1));
+      } finally {
+        patchMeta.mockRestore();
+        scheduleSpy.mockRestore();
+        if (prevElectronApi === undefined) {
+          delete (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+        } else {
+          (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = prevElectronApi;
+        }
+      }
+    },
+  );
 
   it('switches cleanly between the 3 in-panel sub-tabs without a duplicate outputs tab', () => {
     render(

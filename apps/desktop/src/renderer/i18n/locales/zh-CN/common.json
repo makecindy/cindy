@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "正在重新连接…",
     "connectionTimeout": "连接超时。请检查网络和电脑是否在线，然后重新连接。",
+    "lockScreenServiceRequired": "目标 Windows 电脑当前已锁屏，且「锁屏控制」未开启（Cindy 更新或重启后需重新授权）。请先在本机解锁，并在 Cindy「设置 → 远程连接 → 远程桌面 → 锁屏控制」中重新授权后再连接。",
     "connectionBusy": "已有其他设备连接此远程桌面。请先在那台设备上退出远程桌面，再尝试连接。",
     "takeoverConnection": "接管连接",
     "connectionBusyTakeover": "已有其他设备连接此远程桌面。接管连接后，上一台设备会断开。",
@@ -10287,6 +10288,8 @@
         "subscribeToolExecutionDetail": "接收工具名称、输入、结果与错误；只旁听，不改变执行。",
         "subscribeNativeRecovery": "原生恢复事件",
         "subscribeNativeRecoveryDetail": "接收重试、上下文压缩与任务停止的引擎状态。",
+        "subscribeComposerState": "输入区快照",
+        "subscribeComposerStateDetail": "接收当前本机任务的未发送草稿、附件元信息、待生效运行设置和上下文 token 数。",
         "subscribeTaskState": "任务状态事件",
         "subscribeTaskStateDetail": "接收任务的运行、等待、完成、归档与隐藏状态变化。",
         "subscribeActivity": "旁听 AI 何时在思考、何时在等你",
@@ -10442,6 +10445,7 @@
             "composer_toolbar": "输入框工具栏",
             "session_header": "任务标题栏",
             "statusbar": "状态栏",
+            "statusbar_trailing": "状态栏右侧",
             "message_actions": "消息操作栏",
             "message_menu": "消息更多菜单",
             "turn_footer": "回复底部",
@@ -10615,7 +10619,9 @@
         "browserActivated": "已选择此浏览器扩展",
         "browserActivationFailed": "未能选择此扩展，请确认扩展已启用，并完成连接切换确认。",
         "automationHostSelect": "将这台电脑设为「{{name}}」的自动化主机？",
+        "automationHostSelectOther": "将「{{device}}」设为「{{name}}」的自动化主机？",
         "automationHostClear": "取消这台电脑作为「{{name}}」的自动化主机？",
+        "automationHostClearCurrent": "取消「{{name}}」当前的自动化主机？",
         "browserSwitchTitle": "切换浏览器扩展连接？",
         "browserSwitchMessage": "将此浏览器连接交给「{{name}}」？",
         "browserSwitchDetail": "实例：{{instance}}\n注册名：{{host}}\n这会替换当前注册，扩展将连接到此插件。",
@@ -14813,12 +14819,7 @@
       },
       "failureHint": {
         "title": "回复失败",
-        "one": "{{name}} 回复失败",
-        "oneAnonymous": "1 条回复失败",
-        "many_one": "{{count}} 条回复失败",
-        "many_other": "{{count}} 条回复失败",
-        "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
-        "dismissAll": "全部清除"
+        "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复"
       },
       "topicCard": {
         "replyTopic": "回复话题",
@@ -17458,6 +17459,7 @@
       "inputNotSupported": "这台电脑暂不支持向这个任务发送这类消息。",
       "taskClearedBeforeSend": "任务已清空或正在清空，消息仍保存在本机。",
       "invalidInput": "这条消息有无效内容，电脑未接收。",
+      "maintenanceRetry": "Cindy 后台服务正在准备维护。草稿已保留，请稍后重试。",
       "profileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "other": "这个操作没有完成。请稍后重试。",
       "deleteConfirmTitle": "删除这条消息？",
@@ -18829,6 +18831,24 @@
       "zoomIn": "放大",
       "close": "关闭"
     },
+    "svg": {
+      "viewSource": "查看源码",
+      "viewImage": "查看图片",
+      "copy": "复制",
+      "copied": "已复制",
+      "viewOriginal": "查看原图",
+      "lossyHint": "部分效果未显示，可查看原图",
+      "unsupported": "无法显示为图片",
+      "background": "背景",
+      "backgroundLight": "浅色",
+      "backgroundDark": "深色",
+      "backgroundChecker": "棋盘格",
+      "fit": "适应窗口",
+      "actualSize": "1:1",
+      "download": "下载",
+      "zoomIn": "放大",
+      "zoomOut": "缩小"
+    },
     "lightbox": {
       "pathCopied": "路径已复制",
       "copied": "已复制",
@@ -19216,6 +19236,9 @@
         "directory": "目录：",
         "baseline": "基线分支：",
         "additionalDirectories": "另含：",
+        "deliverySent": "审阅结果已送达源任务。",
+        "deliveryNotSent": "审阅结果未转交给源任务。",
+        "deliveryUnknown": "交付情况不明。请先查看源任务，避免重复发送。",
         "unverifiedResult": "以下结论已生成，但未能验证是否仍然有效。"
       }
     },
@@ -20656,7 +20679,15 @@
       "deepLink": {
         "copied": "链接已复制",
         "copyFailed": "复制失败，请手动复制",
-        "projectNotFound": "找不到对应的项目，可能已被归档或不在本机"
+        "projectNotFound": "找不到对应的项目，可能已被归档或不在本机",
+        "pluginNotFound": "未安装插件「{{plugin}}」，请先在插件页安装",
+        "pluginAmbiguous": "存在多个同名插件「{{plugin}}」，请从插件页选择实例",
+        "pluginUnavailable": "插件「{{name}}」当前不可用，请先在插件页检查状态",
+        "pluginNeedsSetup": "插件「{{name}}」尚未完成配置，请先在插件页完成设置",
+        "replaceDraftTitle": "替换当前新任务草稿？",
+        "replaceDraftDescription": "新任务输入框中已有未发送内容，是否替换为来自外部链接的提问？",
+        "replaceDraftConfirm": "替换草稿",
+        "replaceDraftCancel": "保留原草稿"
       },
       "railUnreadHint": "有新消息待回复",
       "railNav": {
@@ -23917,6 +23948,64 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "协同方式",
+      "single": "单个",
+      "team": "团队",
+      "newHint": "新功能：一次编排多个成员，分到多台电脑"
+    },
+    "teamProgress": {
+      "title": "团队创建进度",
+      "summary": "已创建 {{created}} 位，共 {{total}} 位",
+      "initialInstructionNotSent": "首条任务未派发",
+      "initialInstructionUnconfirmed": "首条任务是否派发尚未确认",
+      "rosterCandidate": "名单中有同名成员：{{name}}",
+      "retry": "重试",
+      "retryFailed": "重试未建成的成员",
+      "reconcile": "核对名单",
+      "edit": "编辑团队",
+      "background": "在后台继续",
+      "done": "完成",
+      "softLimitExceeded": "团队人数已超过建议上限。",
+      "rosterUnavailable": "暂时无法核对名单。",
+      "noCandidates": "名单中未找到同名成员。",
+      "status": {
+        "pending": "排队中",
+        "creating": "创建中",
+        "created": "已建好",
+        "not-created": "未建成",
+        "uncertain": "待核实",
+        "not-started": "未开始"
+      },
+      "reason": {
+        "owner-changed": "账号已切换。",
+        "team-changed": "当前团队已变化。",
+        "device-unavailable": "电脑的访问权限已变化。",
+        "stopped": "创建已停止。",
+        "state-unavailable": "无法确认当前团队或剩余名额。",
+        "capacity": "已达到团队人数上限。",
+        "first-member-failed": "第一位成员未建成。",
+        "first-member-uncertain": "第一位成员的创建结果待核实。"
+      }
+    },
+    "teamChatCard": {
+      "creating": "正在创建团队",
+      "finished": "团队全部建好",
+      "partial": "团队建好了一部分",
+      "incomplete": "团队创建未完成",
+      "count": "{{ready}} / {{total}} 就绪",
+      "readyWaiting": "就绪 · 待命",
+      "readyWorking": "就绪 · 已开始干活",
+      "readyQueued": "就绪 · 首条任务已排队",
+      "failed": "没建成：{{reason}}",
+      "unconfirmed": "待核实：{{reason}}",
+      "notStarted": "未开始：{{reason}}",
+      "branchUnavailable": "分支不可用",
+      "companionModel": "伙伴自带模型",
+      "leadMemberUpdates": "Lead 后续会收到成员变化，也能查看完整名单",
+      "viewProgress": "查看进度",
+      "retryFailed": "重试没建成的"
+    },
     "teamView": {
       "templates": "通用模板",
       "developmentReview": "开发 + 审查",
@@ -23938,6 +24027,7 @@
       "startsImmediately": "立即开始",
       "companionUnavailable": "伙伴暂不可用",
       "invalidMember": "请检查标出的成员设置。",
+      "permissionConflict": "这位成员的权限会受同批其他成员的选择影响，请明确选择权限。",
       "limitsUnavailable": "暂时无法读取团队人数上限。",
       "hardLimit": "已达到 {{count}} 人上限。",
       "lead": "Lead · {{name}}",
@@ -24238,6 +24328,7 @@
     "toast": {
       "failed": "无法开始审查",
       "remoteUnsupported": "当前版本只支持审查本机任务",
+      "acceptanceUnconfirmed": "尚未确认审阅是否已开始。在当前页面重试可查询这次审阅。",
       "agentDeviceUnsupported": "Agent 在另一台电脑运行的任务暂不支持审查"
     },
     "externalArtifactConfirm": {
@@ -27013,7 +27104,9 @@
     "invalid": "此 Cindy 文件无效或已损坏，请重新获取文件",
     "failed": "未能导入此文件，请重试",
     "themeInstalled": "主题已加入列表，请在外观设置中选择",
-    "refreshFailed": "主题已装入，但列表未能刷新，请在外观设置中刷新"
+    "refreshFailed": "主题已装入，但列表未能刷新，请在外观设置中刷新",
+    "installInCindy": "在 Cindy 中安装",
+    "packageReadyHint": "Cindy 插件或主题包，可直接安装"
   },
   "modelGroups": {
     "title": "智能路由",
