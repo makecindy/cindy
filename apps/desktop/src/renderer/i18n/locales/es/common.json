@@ -10779,7 +10779,9 @@
         "browserActivated": "Extensión del navegador seleccionada",
         "browserActivationFailed": "No se pudo seleccionar la extensión. Comprueba que esté activada y confirma cualquier cambio de conexión.",
         "automationHostSelect": "¿Usar este equipo para las tareas automáticas de {{name}}?",
+        "automationHostSelectOther": "¿Usar {{device}} para las tareas automáticas de {{name}}?",
         "automationHostClear": "¿Quitar este equipo como principal para las tareas automáticas de {{name}}?",
+        "automationHostClearCurrent": "¿Quitar el equipo principal actual para las tareas automáticas de {{name}}?",
         "browserSwitchTitle": "¿Cambiar la conexión de la extensión?",
         "browserSwitchMessage": "¿Usar «{{name}}» para esta conexión?",
         "browserSwitchDetail": "Instancia: {{instance}}\nRegistro: {{host}}\nEsto sustituye el registro actual. La extensión se conectará a este complemento.",
@@ -15025,13 +15027,7 @@
       },
       "failureHint": {
         "title": "Respuestas fallidas",
-        "one": "{{name}} no pudo responder",
-        "oneAnonymous": "1 respuesta fallida",
-        "many_one": "{{count}} respuesta fallida",
-        "many_many": "{{count}} respuestas fallidas",
-        "many_other": "{{count}} respuestas fallidas",
-        "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
-        "dismissAll": "Borrar todo"
+        "inlineMany": "{{names}} y {{count}} amigos no pudieron responder"
       },
       "topicCard": {
         "replyTopic": "Responder al tema",
@@ -19115,6 +19111,24 @@
       "zoomIn": "Acercar",
       "close": "Cerrar"
     },
+    "svg": {
+      "viewSource": "Ver fuente",
+      "viewImage": "Ver imagen",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "viewOriginal": "Ver original",
+      "lossyHint": "Algunos efectos no se muestran. Ver el original.",
+      "unsupported": "No se puede mostrar como imagen",
+      "background": "Fondo",
+      "backgroundLight": "Claro",
+      "backgroundDark": "Oscuro",
+      "backgroundChecker": "Cuadrícula",
+      "fit": "Ajustar a la ventana",
+      "actualSize": "1:1",
+      "download": "Descargar",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar"
+    },
     "lightbox": {
       "pathCopied": "Ruta copiada",
       "copied": "Copiado",
@@ -21020,7 +21034,15 @@
       "deepLink": {
         "copied": "Enlace copiado",
         "copyFailed": "No se pudo copiar; copia manualmente",
-        "projectNotFound": "No se encontró el proyecto: puede que se haya archivado o que no exista en este dispositivo"
+        "projectNotFound": "No se encontró el proyecto: puede que se haya archivado o que no exista en este dispositivo",
+        "pluginNotFound": "El complemento «{{plugin}}» no está instalado. Instálalo primero desde Complementos.",
+        "pluginAmbiguous": "Hay varias instancias del complemento «{{plugin}}». Elige una en Complementos.",
+        "pluginUnavailable": "El complemento «{{name}}» no está disponible ahora. Revisa su estado en Complementos.",
+        "pluginNeedsSetup": "El complemento «{{name}}» requiere configuración antes de usarlo. Complétala en Complementos.",
+        "replaceDraftTitle": "¿Reemplazar el borrador actual?",
+        "replaceDraftDescription": "Ya tienes un borrador sin enviar en la nueva tarea. ¿Quieres reemplazarlo por la pregunta de este enlace?",
+        "replaceDraftConfirm": "Reemplazar borrador",
+        "replaceDraftCancel": "Conservar borrador"
       },
       "railUnreadHint": "Nuevo mensaje pendiente de respuesta",
       "railNav": {

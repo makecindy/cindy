@@ -2325,6 +2325,26 @@ test('updateText and move modify pending queue entries', async () => {
   assert.deepEqual(proj2.pendingQueue.map((item) => item.clientId), ['c', 'b']);
 });
 
+test('move resolves a neighbour anchor against the current queue and rejects a vanished one', async () => {
+  const h = createHarness();
+  await enqueue(h, 'task-anchor', { clientId: 'a', text: 'running' });
+  for (const clientId of ['b', 'c', 'd', 'e']) await enqueue(h, 'task-anchor', { clientId, text: clientId });
+  await h.queue.remove('task-anchor', 'b');
+
+  const anchored = await h.queue.move('task-anchor', 'e', 2, { beforeClientId: 'd', expectedClearBoundaryMs: null });
+  assert.deepEqual(anchored.pendingQueue.map((item) => item.clientId), ['c', 'e', 'd']);
+
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'b' }), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'c', afterClientId: 'e' }), { code: 'INVALID_PARAMS' });
+  await assert.rejects(h.queue.move('task-anchor', 'd', 0, { beforeClientId: 'c', expectedClearBoundaryMs: 12345 }),
+    { code: 'PRECONDITION_FAILED', message: /REMOTE_OPTIMISTIC_INPUT_CLEARED/ });
+  const unchanged = await h.queue.move('task-anchor', 'c', 1);
+  assert.deepEqual(unchanged.pendingQueue.map((item) => item.clientId), ['c', 'e', 'd']);
+
+  const legacy = await h.queue.move('task-anchor', 'd', 0);
+  assert.deepEqual(legacy.pendingQueue.map((item) => item.clientId), ['d', 'c', 'e']);
+});
+
 test('editing a local task action preserves the full delivery guard', async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());

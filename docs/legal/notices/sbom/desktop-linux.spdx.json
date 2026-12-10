@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-linux",
-  "documentNamespace": "https://cindy.app/spdx/desktop-linux/0fdd83364b19e56af532121d7b81fa74cf3e2d57da297e6c207e0d1da8827a6b",
+  "documentNamespace": "https://cindy.app/spdx/desktop-linux/aa3fe6e3a1572155ab5be8f4f4c407b1f9da2e9334abceb44a9503cf467b67e1",
   "creationInfo": {
-    "created": "2026-12-10T16:17:13Z",
+    "created": "2026-12-10T19:35:53Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -7396,8 +7396,8 @@
     },
     {
       "name": "dompurify",
-      "SPDXID": "SPDXRef-Package-fe4205b186c43bb8",
-      "versionInfo": "3.4.12",
+      "SPDXID": "SPDXRef-Package-c582f835482dbc82",
+      "versionInfo": "3.5.1",
       "downloadLocation": "https://github.com/cure53/DOMPurify",
       "filesAnalyzed": false,
       "licenseConcluded": "(MPL-2.0 OR Apache-2.0)",
@@ -7407,7 +7407,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/dompurify@3.4.12"
+          "referenceLocator": "pkg:npm/dompurify@3.5.1"
         }
       ]
     },
@@ -10031,8 +10031,8 @@
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-98f88ff4e5a3d486",
-      "versionInfo": "3.15.0",
+      "SPDXID": "SPDXRef-Package-acb55ba1018e8549",
+      "versionInfo": "3.15.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10042,14 +10042,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@3.15.0"
+          "referenceLocator": "pkg:npm/js-yaml@3.15.3"
         }
       ]
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-8ff1ec13f286f8b7",
-      "versionInfo": "4.3.0",
+      "SPDXID": "SPDXRef-Package-474aade1ac197e42",
+      "versionInfo": "4.3.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10059,7 +10059,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@4.3.0"
+          "referenceLocator": "pkg:npm/js-yaml@4.3.3"
         }
       ]
     },
@@ -13720,8 +13720,8 @@
     },
     {
       "name": "react-router",
-      "SPDXID": "SPDXRef-Package-7b28c672d1016067",
-      "versionInfo": "7.18.1",
+      "SPDXID": "SPDXRef-Package-d6034ec302194691",
+      "versionInfo": "7.18.7",
       "downloadLocation": "https://github.com/remix-run/react-router",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -13731,14 +13731,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/react-router@7.18.1"
+          "referenceLocator": "pkg:npm/react-router@7.18.7"
         }
       ]
     },
     {
       "name": "react-router-dom",
-      "SPDXID": "SPDXRef-Package-f129e9834d8d50ad",
-      "versionInfo": "7.18.1",
+      "SPDXID": "SPDXRef-Package-56406a24ba1b49b3",
+      "versionInfo": "7.18.7",
       "downloadLocation": "https://github.com/remix-run/react-router",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -13748,7 +13748,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/react-router-dom@7.18.1"
+          "referenceLocator": "pkg:npm/react-router-dom@7.18.7"
         }
       ]
     },
@@ -18617,7 +18617,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fe4205b186c43bb8"
+      "relatedSpdxElement": "SPDXRef-Package-c582f835482dbc82"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19392,12 +19392,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-98f88ff4e5a3d486"
+      "relatedSpdxElement": "SPDXRef-Package-acb55ba1018e8549"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8ff1ec13f286f8b7"
+      "relatedSpdxElement": "SPDXRef-Package-474aade1ac197e42"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20477,12 +20477,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-7b28c672d1016067"
+      "relatedSpdxElement": "SPDXRef-Package-d6034ec302194691"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f129e9834d8d50ad"
+      "relatedSpdxElement": "SPDXRef-Package-56406a24ba1b49b3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

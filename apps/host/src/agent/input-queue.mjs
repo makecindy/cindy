@@ -45,6 +45,7 @@ import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { requireQueueMoveAnchor } from '../../../desktop/src/main/maker-ipc/inputQueueEditCore.ts';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
@@ -1888,7 +1889,10 @@ export function createInputQueue(deps) {
           return coordinator.move(id, clientId, index);
         }, boundary, true);
       },
-      move: (id, clientId, index) => mutate(id, () => coordinator.move(id, clientId, index)),
+      async move(id, clientId, index, options) {
+        const anchor = requireQueueMoveAnchor(options);
+        return mutate(id, () => coordinator.move(id, clientId, index, anchor), parseControlBoundary(id, options));
+      },
       async setHold(id, clientId, options) {
         const expected = readExpectedClearBoundary(options);
         const assertAuthorized = options?.assertAuthorized;

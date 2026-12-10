@@ -14815,6 +14815,65 @@ describe('AgentInputCoordinator queue mutations', () => {
     ]);
   });
 
+  it('places an anchored move beside the named row after the queue shifted under a remote client', async () => {
+    const h = createHarness();
+    const sid = 'move-anchor';
+    h.coordinator.enqueue(sid, makeItem('q-1', 'running'));
+    await flush();
+    for (const id of ['q-2', 'q-3', 'q-4', 'q-5']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    const ids = () => latestProjection(h.projections).pendingQueue.map((q) => q.clientId);
+    expect(ids()).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
+
+    h.coordinator.remove(sid, 'q-2');
+    h.coordinator.move(sid, 'q-5', 2, { beforeClientId: 'q-4' });
+    expect(ids()).toEqual(['q-3', 'q-5', 'q-4']);
+
+    h.coordinator.enqueue(sid, makeItem('q-6', 'q-6'));
+    h.coordinator.move(sid, 'q-3', 2, { afterClientId: 'q-4' });
+    expect(ids()).toEqual(['q-5', 'q-4', 'q-3', 'q-6']);
+  });
+
+  it('rejects an anchored move whose neighbour left the queue and keeps the order', async () => {
+    const h = createHarness();
+    const sid = 'move-anchor-missing';
+    h.coordinator.enqueue(sid, makeItem('q-1', 'running'));
+    await flush();
+    for (const id of ['q-2', 'q-3', 'q-4']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    h.coordinator.remove(sid, 'q-2');
+
+    expect(() => h.coordinator.move(sid, 'q-4', 0, { beforeClientId: 'q-2' }))
+      .toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
+    expect(() => h.coordinator.move(sid, 'q-4', 0, { afterClientId: 'q-4' }))
+      .toThrow(/INVALID_PARAMS/);
+    expect(latestProjection(h.projections).pendingQueue.map((q) => q.clientId)).toEqual(['q-3', 'q-4']);
+
+    h.coordinator.move(sid, 'q-4', 0);
+    expect(latestProjection(h.projections).pendingQueue.map((q) => q.clientId)).toEqual(['q-4', 'q-3']);
+  });
+
+  it('rejects an anchored move that a newly held row now blocks instead of clamping it beside the hold', async () => {
+    const h = createHarness();
+    const sid = 'move-anchor-hold';
+    h.coordinator.enqueue(sid, makeItem('q-1', 'running'));
+    await flush();
+    for (const id of ['q-2', 'q-3', 'q-4', 'q-5']) h.coordinator.enqueue(sid, makeItem(id, id));
+    await flush();
+    h.coordinator.hold(sid, 'q-4');
+    const ids = () => latestProjection(h.projections).pendingQueue.map((q) => q.clientId);
+    expect(ids()).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
+
+    expect(() => h.coordinator.move(sid, 'q-2', 4, { afterClientId: 'q-5' }))
+      .toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
+    expect(() => h.coordinator.move(sid, 'q-5', 0, { beforeClientId: 'q-2' }))
+      .toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
+    expect(ids()).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
+
+    h.coordinator.move(sid, 'q-2', 4);
+    expect(ids()).toEqual(['q-3', 'q-2', 'q-4', 'q-5']);
+  });
+
   it('updates pending row text and clears stale quote metadata before acceptance', async () => {
     const h = createHarness();
     const sid = 'edit-text';

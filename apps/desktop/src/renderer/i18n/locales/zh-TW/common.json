@@ -10615,7 +10615,9 @@
         "browserActivated": "已選擇此瀏覽器擴充功能",
         "browserActivationFailed": "無法選擇此擴充功能，請確認擴充功能已啟用，並完成連線切換確認。",
         "automationHostSelect": "要將這台電腦設為「{{name}}」的自動化主機嗎？",
+        "automationHostSelectOther": "要將「{{device}}」設為「{{name}}」的自動化主機嗎？",
         "automationHostClear": "要取消這台電腦作為「{{name}}」的自動化主機嗎？",
+        "automationHostClearCurrent": "要取消「{{name}}」目前的自動化主機嗎？",
         "browserSwitchTitle": "切換瀏覽器擴充功能連線？",
         "browserSwitchMessage": "將此瀏覽器連線交給「{{name}}」？",
         "browserSwitchDetail": "實例：{{instance}}\n註冊名稱：{{host}}\n這會取代目前的註冊，擴充功能將連線到此插件。",
@@ -14822,12 +14824,7 @@
       },
       "failureHint": {
         "title": "回覆失敗",
-        "one": "{{name}} 回覆失敗",
-        "oneAnonymous": "1 則回覆失敗",
-        "many_one": "{{count}} 則回覆失敗",
-        "many_other": "{{count}} 則回覆失敗",
-        "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
-        "dismissAll": "全部清除"
+        "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆"
       },
       "topicCard": {
         "replyTopic": "回覆話題",
@@ -18852,6 +18849,24 @@
       "zoomIn": "放大",
       "close": "關閉"
     },
+    "svg": {
+      "viewSource": "檢視原始碼",
+      "viewImage": "檢視圖片",
+      "copy": "複製",
+      "copied": "已複製",
+      "viewOriginal": "查看原圖",
+      "lossyHint": "部分效果未顯示，可查看原圖",
+      "unsupported": "無法顯示為圖片",
+      "background": "背景",
+      "backgroundLight": "淺色",
+      "backgroundDark": "深色",
+      "backgroundChecker": "棋盤格",
+      "fit": "符合視窗",
+      "actualSize": "1:1",
+      "download": "下載",
+      "zoomIn": "放大",
+      "zoomOut": "縮小"
+    },
     "lightbox": {
       "pathCopied": "路徑已複製",
       "copied": "已複製",
@@ -20680,7 +20695,15 @@
       "deepLink": {
         "copied": "連結已複製",
         "copyFailed": "複製失敗，請手動複製",
-        "projectNotFound": "找不到對應的專案，可能已被歸檔或不在本機"
+        "projectNotFound": "找不到對應的專案，可能已被歸檔或不在本機",
+        "pluginNotFound": "尚未安裝插件「{{plugin}}」，請先在插件頁安裝",
+        "pluginAmbiguous": "存在多個同名插件「{{plugin}}」，請從插件頁選擇實例",
+        "pluginUnavailable": "插件「{{name}}」目前無法使用，請先在插件頁檢查狀態",
+        "pluginNeedsSetup": "插件「{{name}}」尚未完成設定，請先在插件頁完成配置",
+        "replaceDraftTitle": "替換目前新任務草稿？",
+        "replaceDraftDescription": "新任務輸入框中已有未送出內容，是否替換為來自外部連結的提問？",
+        "replaceDraftConfirm": "替換草稿",
+        "replaceDraftCancel": "保留原草稿"
       },
       "railUnreadHint": "有新訊息待回覆",
       "railNav": {
