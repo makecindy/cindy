@@ -222,6 +222,7 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 
 	for (const file of [
 		"packages/lizi-mcps/src/browser/result-cache.ts",
+		"apps/host/scripts/host-package-inputs.ts",
 		"apps/desktop/scripts/dev-remote-env.mjs",
 		"apps/desktop/scripts/lib/migration-freeze.mjs",
 		"apps/desktop/scripts/typecheck-shard.mjs",
@@ -289,6 +290,13 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	const hostBuild = classifyCiChanges(["apps/host/scripts/build.mjs"]);
 	assert.equal(hostBuild.host, true);
 	assert.equal(hostBuild.desktop_unit_mode, "full");
+
+	for (const file of [
+		"apps/host/scripts/host-package-background.ts",
+		"apps/host/scripts/host-package-ci.ts",
+		"apps/host/scripts/host-package-inputs.ts",
+		"apps/host/scripts/host-package-launch.ts",
+	]) assert.equal(classifyCiChanges([file]).host, true, file);
 
 	const hostE2eScript = classifyCiChanges(["apps/host/scripts/scheduler-runtime.e2e.mjs"]);
 	assert.equal(hostE2eScript.host, true);

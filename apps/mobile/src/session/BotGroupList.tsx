@@ -1,6 +1,6 @@
-import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { resolveTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
-import { useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
@@ -8,6 +8,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { isRemoteResourceUnread, subscribeRemoteResourceCache, remoteResourceCacheRevision } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
+import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { botGroupMemberLinks } from './botGroupRemote';
 import { CompanionListRow } from './CompanionListRow';
@@ -15,8 +16,8 @@ import { parseMobileMarkdownInlines } from './messageMarkdown';
 
 export const OFFLINE_AVATAR_OPACITY = 0.45;
 
-export function BotGroupListRow({ row, online, last = false, onPress }: {
-  row: HostedRemoteCollectionItem; online: boolean; last?: boolean; onPress(): void;
+export function BotGroupListRow({ row, online, last = false, statusOverride, trailingAction, onPress }: {
+  row: HostedRemoteCollectionItem; online: boolean; last?: boolean; statusOverride?: TeammateStatus; trailingAction?: ReactNode; onPress(): void;
 }) {
   const { t, i18n } = useTranslation();
   const identityFor = useBotGroupIdentities(row.host.deviceId);
@@ -32,7 +33,8 @@ export function BotGroupListRow({ row, online, last = false, onPress }: {
     .map((inline) => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim() : '';
   const summary = preview || t(!row.host.deviceId && display.preview === undefined ? 'groupChat.server.previewUnavailable' : 'groupChat.list.noMessages');
   const activity = display.teammateActivity?.phase === 'running' ? undefined : display.teammateActivity;
-  const status = resolveTeammateStatus({ online, unread, activities: [activity] });
+  const baseStatus = resolveTeammateStatus({ online, unread, activities: [activity] });
+  const status = statusOverride ?? baseStatus;
   const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>
     identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)));
   const timestamp = display.timestamp;
@@ -44,13 +46,14 @@ export function BotGroupListRow({ row, online, last = false, onPress }: {
       .filter(Boolean).join(', ')}
     avatar={<View>
       <View style={offline ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
-      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} />
+      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} picture={{ name: title, url: botGroupPictureFromAvatar(display.avatar) }} />
       </View>
       <TeammateStatusDot status={status} />
     </View>}
     title={title}
     titleBadge={isExternal ? <BotGroupExternalBadge /> : undefined}
     trailing={{ kind: 'time', timestamp }}
+    trailingAction={trailingAction}
     preview={offline ? `${offline} · ${summary}` : summary}
     previewTone={offline ? 'tertiary' : 'secondary'}
     unread={unread && unreadCount !== undefined}

@@ -11,6 +11,7 @@ import {
   type PluginMarketInstallationRecord,
 } from '../ledger';
 import { loadGhostFirstPartyFactsLoader } from '../../cindy-brain/ghostFirstPartyFacts';
+import { pluginLedgerRecordKey } from '../../../shared/pluginIdentity';
 import { authorizeGhostTokenBroker } from '../../cindy-brain/ghostFirstPartyPrivilege';
 import { loadConnectionAudienceResolver } from '../../cindy-brain/connectionAudienceResolver';
 import type { GhostManifest } from '../../../shared/ghost';
@@ -1063,6 +1064,38 @@ it('reuses content-verified parsed ledger files without skipping disk reads and 
     parseSpy.mockRestore();
     readSpy.mockRestore();
   }
+});
+
+it('stores the organization-adopted mark on public server records only and still reads records written before it existed', () => {
+  const { ledger, filePath } = harness();
+  const old = record({ namespace: null });
+  ledger.upsertInstallation(old);
+  expect(JSON.parse(fs.readFileSync(filePath, 'utf8')).installations).not.toHaveProperty([pluginLedgerRecordKey(old), 'organizationAdopted']);
+  expect(ledger.updateOrganizationAdopted(old, false)).toBe(false);
+  expect(ledger.updateOrganizationAdopted(old, true)).toBe(true);
+  const adopted = { ...old, organizationAdopted: true as const };
+  expect(ledger.installationForGhost(old.ghostId)).toEqual(adopted);
+  expect(ledger.lookupInstallationForAuthorization({ ghostId: old.ghostId, namespace: null }))
+    .toEqual({ kind: 'found', record: adopted });
+  expect(ledger.updateOrganizationAdopted(old, true)).toBe(false);
+  expect(ledger.updateOrganizationAdopted(adopted, true)).toBe(false);
+  expect(ledger.updateDefaultInstall(adopted, true)).toBe(true);
+  const current = { ...adopted, defaultInstall: true };
+  expect(ledger.updateOrganizationAdopted(current, false)).toBe(true);
+  expect(ledger.installationForGhost(old.ghostId)).toEqual({ ...old, defaultInstall: true });
+  expect(JSON.parse(fs.readFileSync(filePath, 'utf8')).installations[pluginLedgerRecordKey(old)]).not.toHaveProperty('organizationAdopted');
+
+  expect(ledger.updateOrganizationAdopted({ ...old, defaultInstall: true }, true)).toBe(true);
+  expect(ledger.markRemovedRecordIfUnchanged({ ...old, defaultInstall: true }, 'account')).toBe(true);
+  expect(ledger.installationForPlugin(old)).toMatchObject({ installed: false });
+
+  const organization = record({ ghostId: 'team-helper', pluginId: `c${'b'.repeat(24)}`, namespace: 'acme', scope: 'organization', organizationId: 'org_1' });
+  ledger.upsertInstallation(organization);
+  expect(ledger.updateOrganizationAdopted(organization, true)).toBe(false);
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  raw.installations[pluginLedgerRecordKey(old)].organizationAdopted = 'yes';
+  fs.writeFileSync(filePath, JSON.stringify(raw));
+  expect(ledger.lookupInstallationForAuthorization({ ghostId: old.ghostId, namespace: null }).kind).not.toBe('found');
 });
 
 it('persists default-install changes without changing release identity and snapshots account opt-outs', () => {

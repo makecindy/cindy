@@ -1,4 +1,4 @@
-import { pluginHasToolUi } from '@cindy/plugin-protocol';
+import { pluginHasToolUi, type PluginIconMetadata } from '@cindy/plugin-protocol';
 export interface ManagedPluginManifest {
   [key: string]: unknown;
   schemaVersion: 2 | 3;
@@ -10,7 +10,8 @@ export interface ManagedPluginManifest {
 }
 export type PluginApproval =
   | { state: 'approved'; revision: string }
-  | { state: 'legacy-unapproved' | 'invalid' };
+  | { state: 'legacy-unapproved' }
+  | { state: 'invalid'; fingerprint?: string };
 export interface ManagedPlugin {
   instanceKey: string;
   namespace?: string | null;
@@ -38,7 +39,7 @@ export interface ManagedMarketItem {
   releaseId: string;
   version: string;
   publishedAt: string;
-  icon: { mimeType: string; sha256: string; sizeBytes: number; url: string; expiresAt: string } | null;
+  icon: PluginIconMetadata | null;
   installState: 'not-installed' | 'installed' | 'update-available' | 'conflict';
   enabled: boolean | null;
   sourceType: 'server' | 'git-market' | 'local-market';
@@ -99,7 +100,9 @@ export interface PluginManagementSnapshot {
 }
 export interface PluginUiConsentItem { instanceKey: string; name: string; approvalToken: string; }
 export interface PluginUiConsentSnapshot { version: 1; uiCapabilityApproval?: true; item?: PluginUiConsentItem; }
+type PageBrowserFeatures = { uri: string; features: string[] }[];
 export interface PluginPermissionItem {
+  pageBrowserFeatures?: PageBrowserFeatures;
   key: string;
   kind: string;
   labelKey: string;
@@ -113,7 +116,7 @@ export type PluginConsentFacts = {
 } & (
   | { kind: 'install'; permissions: PluginPermissionItem[] }
   | { kind: 'update'; previousVersion: string; added: PluginPermissionItem[];
-      removed: PluginPermissionItem[]; unchangedCount: number; builtinOauthClientChanged: boolean }
+      removed: PluginPermissionItem[]; unchangedPageBrowserFeatures?: PageBrowserFeatures; unchangedCount: number; builtinOauthClientChanged: boolean }
 );
 export interface PluginManagementReceipt {
   operationId: string;
@@ -169,7 +172,10 @@ const revision = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f
 function installed(v: unknown): v is ManagedPlugin {
   return record(v) && str(v.instanceKey) && namespace(v) && manifest(v.manifest) && typeof v.enabled === 'boolean'
     && (v.namespaceState === undefined || oneOf(v.namespaceState, ['confirmed', 'unconfirmed', 'pending']))
-    && record(v.approval) && (v.approval.state === 'approved' ? revision(v.approval.revision) : oneOf(v.approval.state, ['legacy-unapproved', 'invalid']))
+    && record(v.approval) && (v.approval.state === 'approved' ? revision(v.approval.revision)
+      : v.approval.state === 'invalid' && (v.approval.fingerprint === undefined ||
+        (typeof v.approval.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(v.approval.fingerprint)))
+      || v.approval.state === 'legacy-unapproved')
     && (v.uiCapabilityApproved === undefined || v.uiCapabilityApproved === true)
     && (v.uiPromptSuppressed === undefined || v.uiPromptSuppressed === true)
     && optionalString(v.iconDataUrl) && (v.builtin === undefined || typeof v.builtin === 'boolean');
@@ -234,9 +240,13 @@ export function parsePluginManagementDetail(value: unknown): ManagedMarketDetail
   if (detail.manifest.id !== detail.ghostId || detail.manifest.version !== detail.version) return invalid();
   return safeMarketItem(detail);
 }
+function optionalPageBrowserFeatures(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(page =>
+    record(page) && str(page.uri) && Array.isArray(page.features) && page.features.every(feature => str(feature))));
+}
 function permission(v: unknown): boolean {
   if (!record(v) || !str(v.key) || !str(v.kind) || !str(v.labelKey) || !optionalString(v.detail) || !optionalString(v.detailKey)) return false;
-  return [v.labelArgs, v.detailArgs].every((args) => args === undefined || (record(args) && Object.values(args).every((value) => typeof value === 'string')));
+  return optionalPageBrowserFeatures(v.pageBrowserFeatures) && [v.labelArgs, v.detailArgs].every((args) => args === undefined || (record(args) && Object.values(args).every((value) => typeof value === 'string')));
 }
 export function parsePluginManagementReceipt(value: unknown, operationId: string): PluginManagementReceipt {
   if (!isBoundedPluginResponse(value) || !record(value) || value.operationId !== operationId
@@ -254,7 +264,7 @@ export function parsePluginManagementReceipt(value: unknown, operationId: string
     const permissions = (v: unknown) => Array.isArray(v) && v.every(permission);
     if (!str(f.ghostId) || !str(f.name) || !str(f.version) || (f.kind === 'install' ? !permissions(f.permissions)
       : f.kind !== 'update' || !str(f.previousVersion) || !permissions(f.added) || !permissions(f.removed)
-      || !Number.isSafeInteger(f.unchangedCount) || (f.unchangedCount as number) < 0 || typeof f.builtinOauthClientChanged !== 'boolean')) return invalid();
+      || !optionalPageBrowserFeatures(f.unchangedPageBrowserFeatures) || !Number.isSafeInteger(f.unchangedCount) || (f.unchangedCount as number) < 0 || typeof f.builtinOauthClientChanged !== 'boolean')) return invalid();
   }
   if (value.phase === 'confirmation' && !value.consent) {
     const { consent: _withdrawn, ...rest } = value as Record<string, unknown>;
@@ -263,7 +273,9 @@ export function parsePluginManagementReceipt(value: unknown, operationId: string
   return value as unknown as PluginManagementReceipt;
 }
 export function pluginApprovalToken(plugin: ManagedPlugin): string {
-  return plugin.approval.state === 'approved' ? `approved:${plugin.approval.revision}` : plugin.approval.state;
+  return plugin.approval.state === 'approved' ? `approved:${plugin.approval.revision}`
+    : plugin.approval.state === 'invalid' && plugin.approval.fingerprint
+      ? `invalid:${plugin.approval.fingerprint}` : plugin.approval.state;
 }
 export function marketItemMatchesPlugin(item: Pick<ManagedMarketItem, 'ghostId' | 'namespace'>, plugin: ManagedPlugin): boolean {
   return item.ghostId === plugin.manifest.id && (item.namespace !== undefined && plugin.namespace !== undefined

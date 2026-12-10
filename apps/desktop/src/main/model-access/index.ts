@@ -12,6 +12,7 @@ import { isProviderDisabled } from '@cindy/model-providers';
 import { createLogger } from '../logger.js';
 import * as authManager from '../authManager.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { runByokAction } from './byokAction.js';
 import { isExternalOrganizationByokUser } from './organizationManaged.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -29,7 +30,10 @@ import {
   markXdGatewayModelAccessUnknown,
   setXdGatewayModels,
 } from '../maker-host/active-catalog.js';
-import { clearOpeningGreetingAudioCache } from '../voice-conversation/realtimeSession.js';
+import {
+  clearOpeningGreetingAudioCache,
+  syncOpeningGreetingAudioCacheSignature,
+} from '../voice-conversation/realtimeSession.js';
 import {
   migrateLegacyNamespacedModelDisableOverrides,
   onProviderDisableChange,
@@ -228,7 +232,14 @@ function applyGatewayModels(
   }
   resetExecutableMediaModelCache();
   if (prevRealtimeSig !== nextRealtimeSig) {
-    clearOpeningGreetingAudioCache();
+    const hasRealtimeModels = models.some(
+      (model) => model.mode === 'realtime' && model.availability === 'available',
+    );
+    if (hasRealtimeModels) {
+      syncOpeningGreetingAudioCacheSignature(nextRealtimeSig);
+    } else {
+      clearOpeningGreetingAudioCache({ includeDisk: false });
+    }
   }
   setXdGatewayModels(models, {
     authoritative: options.authoritative ?? false,
@@ -268,7 +279,7 @@ async function runModelsSync(
           realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
           realtimeGatewaySnapshotSignature(filtered, null)
         ) {
-          clearOpeningGreetingAudioCache();
+          clearOpeningGreetingAudioCache({ includeDisk: false });
         }
         setXdGatewayModels(filtered, {
           authoritative: false,
@@ -293,7 +304,7 @@ async function runModelsSync(
         realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
         realtimeGatewaySnapshotSignature(filtered, null)
       ) {
-        clearOpeningGreetingAudioCache();
+        clearOpeningGreetingAudioCache({ includeDisk: false });
       }
       setXdGatewayModels(filtered, {
         authoritative: false,
@@ -627,10 +638,7 @@ export function initModelAccess(): void {
     retry,
     rotate,
     byokStatus: byokControl.getStatus,
-    byokRetry: async () => {
-      await byokControl.sync();
-      return byokControl.getStatus();
-    },
+    byokRetry: () => runByokAction(byokControl, 'retry'),
   };
 }
 

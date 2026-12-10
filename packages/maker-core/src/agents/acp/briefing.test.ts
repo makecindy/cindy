@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ACP_SAFE_PROMPT_TEXT_UTF8_BYTES,
+  defusePluginEngineWireEnvelope,
   fitAcpPromptBlocksToUtf8Budget,
 } from './briefing.js';
 
@@ -82,5 +83,24 @@ describe('fitAcpPromptBlocksToUtf8Budget', () => {
     const result = fitAcpPromptBlocksToUtf8Budget(blocks, 4_000);
     expect(result.trimmed).toBe(false);
     expect(result.blocks).toBe(blocks);
+  });
+
+  it('trims V2 prior_task_context handoffs cleanly and defuses slash mentions appended below a leading slash command', () => {
+    const v2Handoff =
+      `<prior_task_context mode="full" from="Codex" to="Antigravity">\n${'历史记录'.repeat(3_000)}\n</prior_task_context>\n\n` +
+      "== End of handoff note; the user's new message follows ==";
+    const result = fitAcpPromptBlocksToUtf8Budget(
+      [{ type: 'text', text: v2Handoff }, { type: 'text', text: '继续' }],
+      6_000,
+    );
+    expect(result.trimmed).toBe(true);
+    expect(result.afterBytes).toBeLessThanOrEqual(6_000);
+    expect(result.blocks[0]!.text!.startsWith('<prior_task_context mode="full"')).toBe(true);
+    expect(result.blocks[0]!.text!.endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
+
+    const userCmd = '/review check auth.ts';
+    const wired = `${userCmd}\n\nEarlier turn used /plan and /learn.`;
+    const defused = defusePluginEngineWireEnvelope(wired, userCmd);
+    expect(defused).toBe('/review check auth.ts\n\nEarlier turn used plan and learn.');
   });
 });

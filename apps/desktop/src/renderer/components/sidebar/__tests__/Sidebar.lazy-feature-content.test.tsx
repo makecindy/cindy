@@ -119,6 +119,63 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(screen.getByTestId('sidebar-upper')).toBeTruthy();
   });
 
+  it('contains upper-slot render crashes inside Sidebar and recovers on retry or reset key change', () => {
+    const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.isSecondaryWindow = false;
+    let shouldCrash = true;
+    let parentMounts = 0;
+
+    function VolatileUpper({ version }: { version: number }) {
+      void version;
+      if (shouldCrash) throw new Error('sidebar row crash');
+      return <div data-testid="recovered-upper" />;
+    }
+
+    function RegisterVolatileUpper({ version }: { version: number }) {
+      const upper = useMemo(() => <VolatileUpper version={version} />, [version]);
+      useRegisterSidebarUpper(upper);
+      return null;
+    }
+
+    function Shell({ resetKey, version }: { resetKey: string; version: number }) {
+      useMemo(() => {
+        parentMounts += 1;
+      }, []);
+      return (
+        <FeatureSidebarSlotProvider isCollapsed={false}>
+          <RegisterVolatileUpper version={version} />
+          <div data-testid="shell-sibling">alive</div>
+          <Sidebar isCollapsed={false} contentErrorResetKey={resetKey} />
+        </FeatureSidebarSlotProvider>
+      );
+    }
+
+    try {
+      const view = render(<Shell resetKey="/cc-agent/a" version={1} />);
+      expect(parentMounts).toBe(1);
+      expect(screen.getByTestId('shell-sibling')).toBeTruthy();
+      expect(screen.getByTestId('sidebar-top-nav')).toBeTruthy();
+      expect(screen.getByText('appError.title')).toBeTruthy();
+
+      shouldCrash = false;
+      fireEvent.click(screen.getByRole('button', { name: 'appError.reload' }));
+      expect(screen.getByTestId('recovered-upper')).toBeTruthy();
+      expect(parentMounts).toBe(1);
+
+      shouldCrash = true;
+      view.rerender(<Shell resetKey="/cc-agent/b" version={2} />);
+      expect(screen.getByText('appError.title')).toBeTruthy();
+      expect(screen.getByTestId('shell-sibling')).toBeTruthy();
+
+      shouldCrash = false;
+      view.rerender(<Shell resetKey="/cc-agent/c" version={3} />);
+      expect(screen.getByTestId('recovered-upper')).toBeTruthy();
+      expect(parentMounts).toBe(1);
+    } finally {
+      silence.mockRestore();
+    }
+  });
+
   it('keeps feature content mounted in a secondary rail sidebar', () => {
     render(<Harness isCollapsed={false} isRail />);
 

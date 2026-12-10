@@ -4,7 +4,8 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
-import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import { orcaWorkflowsFor } from '@/lib/makerTransport';
+import { invokeCreateOrcaMember } from '../orcaMemberCreation';
 import { assertRemoteWorkerCreationSupported } from '../remoteCollabHandoff';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -311,31 +312,7 @@ export function useOrcaWorkerSelection({
         const label = createWorkerLabel(form.role, allocatedLabels);
         try {
           if (deviceId && attempt === 0) await assertRemoteWorkerCreationSupported(deviceId, form);
-          const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId);
-          await workflows.createWorker({
-            leadSessionId,
-            role: form.role,
-            ...(form.botId ? { botId: form.botId } : {}),
-            agent: form.agent,
-            model: form.model,
-            ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
-            effort: form.effort,
-            fast: form.fast,
-            providerId: form.providerId ?? undefined,
-            workerPermissionMode: form.workerPermissionMode,
-            ...(form.executionDeviceId
-              ? {
-                  executionDeviceId: form.executionDeviceId,
-                }
-              : {}),
-            ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
-            ...(form.worktree ? {worktree: form.worktree} : {}),
-            ...(form.projectPath ? {projectPath: form.projectPath} : {}),
-            ...(form.workerDialogue === true ? { workerDialogue: true as const } : {}),
-            ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
-            label,
-            initialTask: form.initialTask || undefined,
-          });
+          await invokeCreateOrcaMember({ leadSessionId, deviceId, form, label }, 'single');
           setCreateOpen(false);
           void refresh().catch(() => undefined);
           return;

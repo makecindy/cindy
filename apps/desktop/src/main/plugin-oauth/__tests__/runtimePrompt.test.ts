@@ -27,6 +27,7 @@ it('includes device-bound settings guidance in Claude, Codex and Pi', () => {
       endpoint: () => 'https://model.example', remoteEndpoint: () => 'https://model.example' }),
   ];
   for (const config of configs) {
+    expect(config.systemPrompt?.split(ownership.trim())).toHaveLength(2);
     expect(config.systemPrompt?.match(/host-generated settings link from get_settings_link/g)).toHaveLength(1);
     expect(config.systemPrompt).toContain('use connect_account with the discovered plugin identity to present its native connection button');
     expect(config.systemPrompt).toContain('use a settings link only if the Host reports no supported setup action');

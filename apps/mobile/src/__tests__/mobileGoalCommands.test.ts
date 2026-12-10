@@ -10,6 +10,8 @@ import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, t
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
 import { isPendingPlainText } from '@/session/outboxBackgroundSend';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
@@ -20,6 +22,7 @@ import {
   applyHostModelGroupResult, applyHostModelGroupRoute, buildHostModelGroupRouteNote, hostModelGroupUnavailableText, resolveHostModelGroup,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
+import { replaceCreatedSessionRoute } from '@/session/sessionDrawerNavigation';
 
 function callback(path: string, name: string) {
   const source = ts.createSourceFile(path, readFileSync(resolve(process.cwd(), path), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -79,6 +82,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     isDefaultDraftSessionTitle: () => false, waitForPendingUploads: noop,
     setAttachments: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop, composerAnnotationsRef: { current: null },
     patchDraft: vi.fn(), router: { replace: vi.fn() }, humanizeRemoteError,
+    navigation: { isFocused: () => true }, replaceCreatedSessionRoute,
     modelGroupDraftEffort: null,
     effectiveModelGroupId: null as string | null,
     effectiveModelGroupName: null as string | null,
@@ -110,13 +114,20 @@ function existingHarness(args = 'target') {
     params: {} as Record<string, string | string[] | undefined>,
     outboxSessionAliveRef: { current: 'existing-task' }, getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true,
     maker: { goal: { set: vi.fn(async () => {}), clear: vi.fn(async () => {}), getStatus: vi.fn(async () => ({ status: 'active', objective: 'target' })) } },
-    remoteSessionStore: { setGoalStatus: vi.fn(), acquireSessionMessageWork: vi.fn(() => ({ release })), getSessionDeviceId: () => 'host' }, setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(),
+    remoteSessionStore: {
+      setGoalStatus: vi.fn(), acquireSessionMessageWork: vi.fn(() => ({ release })), getSessionDeviceId: () => 'host',
+      getInputProjection: () => ({ pendingQueue: [], steeringQueueClientIds: [], queueAbortPending: false }),
+      isSessionRunning: () => false, getPendingInteractions: () => [], isCurrentReplyStreaming: () => false,
+    }, setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(),
+    getCurrentMobileOutboxRecords: () => [], isDurableOutboxHandedOff, sideChatBoundary: null, messageHandoffActive: false,
+    captureOutboxTimelineAnchor, latestMessagesRef: { current: [] }, historyView: { view: { getSnapshot: () => null } },
     setGoalRestore: vi.fn(), router: { setParams: vi.fn() }, composerDocumentRef: { current: initial },
     composerInputRef: { current: { blur: vi.fn() } },
     setComposerVoiceHoldArmed: vi.fn(),
     Keyboard: { dismiss: vi.fn() },
     composerDocumentsEqual: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
     applyComposerDocument: vi.fn(), normalizeComposerDocument, humanizeRemoteError,
+    voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'existing-task',
     composerDraftHydrated: true, voiceState: 'idle', slashCommandsRef: { current: [] }, queueEditingRef: { current: null }, messageEditingRef: { current: null }, messageEditSubmittingRef: { current: false },
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
@@ -160,6 +171,30 @@ describe('new task /goal page callback', () => {
     expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'new-goal-task', objective: 'target' });
     expect(h.bindings.router.replace).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: 'new-goal-task' }) }));
     expect(h.bindings.createMessageSession).not.toHaveBeenCalled();
+  });
+  it('preserves the diagnostic source when handing off a Goal task', async () => {
+    const dispatch = vi.fn();
+    const h = newHarness('/goal target', (bindings) => {
+      bindings.navigation = {
+        isFocused: () => true,
+        dispatch,
+        getState: () => ({
+          type: 'stack',
+          index: 2,
+          routes: [
+            { key: 'home', name: 'index' },
+            { key: 'source', name: 'sessions/[sessionId]' },
+            { key: 'editor', name: 'sessions/new', params: { sessionEntry: 'drillDown' } },
+          ],
+        }),
+      };
+    });
+    await h.run();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(h.bindings.router.replace).toHaveBeenCalledExactlyOnceWith({
+      pathname: '/sessions/[sessionId]',
+      params: { sessionId: 'new-goal-task', deviceId: 'host', deviceName: 'Host', sessionEntry: 'drillDown' },
+    });
   });
   it('lets a selected mode create the goal on its own source when the draft\'s agent is signed out', async () => {
     const h = newHarness('/goal target', (bindings) => {

@@ -7,10 +7,13 @@ import {
 } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { RemoteAgentRunClient, remoteAgentInvoker } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
+import { inspectModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
+import type { GhostNewTaskReadScope } from '../../../desktop/src/main/cindy-brain/ghostNewTaskRouteCore.js';
 import type { createHostDeviceLink } from '../device-link.js';
 
 type AgentDeviceLink = Pick<ReturnType<typeof createHostDeviceLink>,
-  'listAccountDevices' | 'captureRemoteAgentAccess' | 'invokeRemoteAgent'>;
+  'listAccountDevices' | 'captureRemoteAgentAccess' | 'invokeRemoteAgent' | 'invokeGuardedProviderCatalog'>;
 
 export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink | null) {
   const link = () => {
@@ -19,10 +22,18 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
     return current;
   };
 
-  async function readDevice(deviceId: string) {
+  async function readDevice(deviceId: string, scope?: GhostNewTaskReadScope) {
     const current = link();
-    const assertAccess = current.captureRemoteAgentAccess(deviceId);
-    const { devices } = await current.listAccountDevices();
+    const assertDeviceAccess = current.captureRemoteAgentAccess(deviceId, !!scope);
+    const assertAccess = () => {
+      assertDeviceAccess();
+      if (!scope) return;
+      scope.signal.throwIfAborted();
+      if (getLink() !== current || !scope.isCurrent())
+        throwIpcError('PERMISSION_DENIED', 'The execution computer request is no longer current');
+    };
+    const guard = scope && { signal: scope.signal, assertCurrent: assertAccess };
+    const { devices } = await current.listAccountDevices(guard);
     assertAccess();
     const device = devices.find(device => device.deviceId === deviceId && !device.isSelf);
     if (!device || !device.controlEnabled || !device.remoteControlEnabled)
@@ -32,14 +43,24 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
       beforeDispatch?: () => void;
       cancelBeforeWrite?: AbortSignal;
       liveProviderMetadata?: true;
-    }) => current.invokeRemoteAgent(peer, channel, args, {
-      beforeDispatch: () => {
+      preSend?: () => void;
+    }) => {
+      const beforeDispatch = () => {
         assertAccess();
+        options?.preSend?.();
         options?.beforeDispatch?.();
-      },
-      noResultCache: options?.liveProviderMetadata,
-      cancelBeforeWrite: options?.cancelBeforeWrite,
-    });
+      };
+      if (guard) {
+        if (peer !== deviceId || channel !== 'maker:provider:list' || !options?.preSend)
+          throwIpcError('PERMISSION_DENIED', 'Only the selected computer’s provider catalog can be read');
+        return current.invokeGuardedProviderCatalog(peer, args, { signal: guard.signal, assertCurrent: options.preSend });
+      }
+      return current.invokeRemoteAgent(peer, channel, args, {
+        beforeDispatch,
+        noResultCache: options?.liveProviderMetadata,
+        cancelBeforeWrite: options?.cancelBeforeWrite,
+      });
+    };
     return { invoke, assertAccess };
   }
 
@@ -68,6 +89,23 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
         throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The execution computer does not offer this model and provider');
       }
       return catalog;
+    },
+    async readGuardedProviderCatalog(deviceId: string, scope: GhostNewTaskReadScope) {
+      const { invoke, assertAccess } = await readDevice(deviceId, scope);
+      assertAccess();
+      const catalog = await readDeviceProviderCatalog(invoke, deviceId, {
+        live: true,
+        preSend: assertAccess,
+        readDisableOverrides: () => {
+          assertAccess();
+          const overrides = inspectModelDisableOverrides(ownerScopedPath());
+          if (overrides.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'Model access settings are unavailable');
+          return overrides.value;
+        },
+      });
+      assertAccess();
+      if (catalog.stale) throwIpcError('PRECONDITION_FAILED', 'Live model permissions are unavailable');
+      return catalog.views;
     },
     async locations() {
       const { devices } = await link().listAccountDevices();

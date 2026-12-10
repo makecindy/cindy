@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { TFunction } from 'i18next';
 import { Monitor, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { earliestExpiringPerAccount, windowsRemainingPercent } from '@cindy/maker-shared/mixed-balance';
+import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { earliestExpiringPerAccount, windowsRemainingPercent, type PluginWindowMatchOptions } from '@cindy/maker-shared/mixed-balance';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import {
   computeWeightedQuotaPool,
   memberRecoveryTargetPercent,
@@ -15,6 +17,7 @@ import {
 import { capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
+import { creditsBackupOf, mergeCreditsBackups, type CreditsBackup } from './creditsBackup';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
@@ -25,7 +28,6 @@ import {
   accountResetSoon,
   accountUsageCard,
   remoteAccountPoolKey,
-  shareAccountLeftPercent,
   shareAccountQuotaWindows,
   shareAccountUsageCard,
   useProviderAccountPools,
@@ -40,7 +42,7 @@ import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { useProviders } from '@/hooks/useProviders';
 import { createLogger } from '@/lib/logger';
 import { averageRemainingPercent, tightestRemainingPercent } from '@/lib/quotaHeadline';
-import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import { parsePluginQuotaWindowLabel, selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 
 import type { ModelGroupDecision } from '../../../shared/modelGroupDecisions';
 import {
@@ -98,12 +100,14 @@ export interface MapNode {
   detail?: string;
   provider?: boolean;
   quotaModels?: { id: string; displayName: string }[];
+  geminiScope?: boolean;
   scopedLeft?: Record<string, number>;
   icon?: ReactNode;
   usageCard?: UsageCardAccount | null;
   resetSoon?: ResetSoonAccount[];
   scopedResetSoon?: ResetSoonAccount[];
   sameAs?: string;
+  credits?: CreditsBackup | null;
 }
 export type ResetSoonAccount = UsageCardExpiring;
 export interface StandaloneProvider {
@@ -129,11 +133,56 @@ export const mapMemberKey = (item: { agentDeviceId?: string; providerId: string;
   return accounts ? `${base}\u0001${[...accounts].sort(([a], [b]) => a.localeCompare(b)).map(([id, off]) => `${id}:${off ? 1 : 0}`).join('\u0001')}` : base;
 };
 
+function isGoogleGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
+  const id = model.id?.trim() ?? '';
+  if (id) {
+    const brand = modelBrand({ id });
+    if (brand) return brand.key === 'google';
+    if (/^gemini(?:-|$)/i.test(id)) return true;
+  }
+  return /\bgemini\b/i.test(model.displayName ?? '');
+}
+
+function geminiModelsFromWindows(
+  windows: readonly { label?: string | null; models?: readonly string[] }[] | null | undefined,
+): { id: string; displayName: string }[] {
+  const seen = new Set<string>();
+  const models: { id: string; displayName: string }[] = [];
+  for (const window of windows ?? []) {
+    if (!Array.isArray(window.models)) continue;
+    const geminiGroup = /\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? '');
+    for (const rawId of window.models) {
+      const id = rawId.trim();
+      if (!id || seen.has(id)) continue;
+      if (!geminiGroup && !isGoogleGeminiModel({ id })) continue;
+      seen.add(id);
+      models.push({ id, displayName: id });
+    }
+  }
+  return models.length > 0 ? models : [{ id: 'gemini', displayName: 'Gemini' }];
+}
+
+function isGeminiProviderRoute(
+  route: ModelGroupSourceRoute,
+  isAntigravity: (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId'>) => boolean,
+): boolean {
+  if (route.id === 'auto:antigravity') return true;
+  const merged = route.sources.filter((source) => !source.off && !source.sameModelsOnly);
+  return merged.length > 0 && merged.some(isAntigravity) && merged.every((source) => isAntigravity(source) || source.providerId === 'google');
+}
+
 export function quotaProbes(userRoutes: readonly ModelGroupRoute[], providerRoutes: readonly ProviderRouteView[]): ModelGroupRoute[] {
   const probes = [...userRoutes];
-  for (const { children } of providerRoutes) {
+  for (const { route, children } of providerRoutes) {
+    const geminiRoute = isGeminiProviderRoute(route, (source) => isAntigravityProviderId(source.providerId));
+    const ordered = geminiRoute
+      ? [
+          ...children.filter((child) => child.candidates.some((candidate) => isGoogleGeminiModel({ id: candidate.model, displayName: child.name }))),
+          ...children.filter((child) => !child.candidates.some((candidate) => isGoogleGeminiModel({ id: candidate.model, displayName: child.name }))),
+        ]
+      : children;
     const covered = new Set<string>();
-    for (const child of children) {
+    for (const child of ordered) {
       const fresh = child.candidates.filter((candidate) => !covered.has(memberKey(candidate)));
       if (fresh.length === 0) continue;
       for (const candidate of child.candidates) covered.add(memberKey(candidate));
@@ -246,7 +295,7 @@ export function relatedGraph(id: string, edges: readonly MapEdge[]): { nodes: Se
   return { nodes, edges: activeEdges };
 }
 
-export function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): Map<string, number> {
+export function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): Map<string, number | null> {
   const next = new Map<string, MapEdge[]>();
   for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
   const reached = new Map<string, { scopes: Set<string>; whole: boolean }>();
@@ -270,13 +319,40 @@ export function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: 
     }
   };
   walk(id, null, null);
-  const out = new Map<string, number>();
+  const out = new Map<string, number | null>();
   for (const [account, entry] of reached) {
     if (entry.whole) continue;
     const left = tightestRemainingPercent([...entry.scopes].map((scope) => nodes.get(scope)?.scopedLeft?.[account]));
-    if (left != null) out.set(account, left);
+    out.set(account, left);
   }
   return out;
+}
+
+export function reachableCredits(edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): (id: string) => CreditsBackup | null {
+  const next = new Map<string, MapEdge[]>();
+  for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
+  const cache = new Map<string, CreditsBackup | null>();
+  return (id) => {
+    const cached = cache.get(id);
+    if (cached !== undefined) return cached;
+    const found = new Map<string, CreditsBackup>();
+    const visited = new Set<string>();
+    const walk = (at: string, scope: EdgeScope | null) => {
+      const key = `${at}\u0000${scope?.key ?? ''}`;
+      if (visited.has(key)) return;
+      visited.add(key);
+      const own = nodes.get(at)?.credits;
+      if (own) found.set(at, own);
+      for (const edge of next.get(at) ?? []) {
+        if (edge.off || edge.unavailable || !forwardAllowed(edge, scope)) continue;
+        walk(edge.to, scopeFromEdge(edge) ?? scope);
+      }
+    };
+    walk(id, null);
+    const merged = mergeCreditsBackups(found.values());
+    cache.set(id, merged);
+    return merged;
+  };
 }
 
 
@@ -488,8 +564,9 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     type Landing = { drawn: boolean; read: boolean };
     const resetSoonOf = (
       account: SubscriptionAccountView | undefined, name: string, model: PluginQuotaModelRef | null = scopedModel,
+      options?: PluginWindowMatchOptions,
     ): Pick<MapNode, 'resetSoon'> => {
-      const soon = account && !account.paused ? accountResetSoon(account, now, model) : null;
+      const soon = account && !account.paused ? accountResetSoon(account, now, model, options) : null;
       return soon ? { resetSoon: [{ key: '', name, ...soon }] } : {};
     };
     const leaf = (from: string, key: string, make: () => Omit<MapNode, 'id' | 'kind'>, paused: boolean, unavailable?: string): MapNode => {
@@ -524,13 +601,35 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       account.usage?.claude ? 'claude'
         : account.usage?.codex ? 'codex'
           : providerId;
-    const tightestModelOf = (account: SubscriptionAccountView, models: readonly PluginQuotaModelRef[]) => {
-      let tightest: { model: PluginQuotaModelRef; left: number } | null = null;
-      for (const model of models) {
-        const left = accountLeftPercent(account, t, now, model);
-        if (left !== null && (!tightest || left < tightest.left)) tightest = { model, left };
-      }
-      return tightest;
+    const isAntigravitySource = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId'>, fallbackName?: string | null): boolean => {
+      if (isAntigravityProviderId(source.providerId, fallbackName ?? providerName(source.providerId) ?? undefined)) return true;
+      const engine = namesOf({
+        agentKind: 'acp',
+        providerId: source.providerId,
+        model: '',
+        ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
+      }).pluginEngine;
+      return engine ? isAntigravityEngine(engine) : false;
+    };
+    const matchOptionsFor = (knownMultiPool: boolean): PluginWindowMatchOptions | undefined =>
+      (knownMultiPool ? { strictModelMatch: true, knownMultiPool: true } : undefined);
+    const tightestModelOf = (
+      account: SubscriptionAccountView,
+      models: readonly PluginQuotaModelRef[],
+      options?: { knownMultiPool?: boolean; geminiFallback?: boolean },
+    ) => {
+      const matchOptions = matchOptionsFor(Boolean(options?.knownMultiPool));
+      const pickFrom = (list: readonly PluginQuotaModelRef[]) => {
+        let tightest: { model: PluginQuotaModelRef; left: number } | null = null;
+        for (const model of list) {
+          const left = accountLeftPercent(account, t, now, model, matchOptions);
+          if (left !== null && (!tightest || left < tightest.left)) tightest = { model, left };
+        }
+        return tightest;
+      };
+      const hit = pickFrom(models);
+      if (hit || !options?.geminiFallback) return hit;
+      return pickFrom(geminiModelsFromWindows(account.usage?.plugin?.windows));
     };
     const poolMemberForAccount = (
       id: string,
@@ -538,9 +637,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       account: SubscriptionAccountView,
       label: string,
       model?: PluginQuotaModelRef | null,
+      options?: PluginWindowMatchOptions,
     ): QuotaPoolMemberInput => ({
       id,
-      dedupeKey: verifiedQuotaMember(account, model, now) ?? account.accountKey ?? null,
+      dedupeKey: verifiedQuotaMember(account, model, now, options) ?? account.accountKey ?? null,
       name: label,
       family: accountFamilyOf(providerId, account),
       plan: capacityPlanLabel(accountFamilyOf(providerId, account), account),
@@ -551,39 +651,54 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       payAsYouGo: Boolean(account.apiKey),
       hasCreditsBackup: Boolean(account.usage?.codex?.credits?.hasCredits || account.usage?.codex?.credits?.unlimited),
     });
-    const shareWindowsOf = (account: ShareQuotaView['accounts'][number], models: readonly PluginQuotaModelRef[]): QuotaPoolWindow[] =>
-      shareAccountQuotaWindows(account, now, models)
-        .map((w) => ({
-          remainingPercent: w.remainingPercent,
-          resetsAtMs: w.resetsAt,
-          windowMinutes: w.windowMinutes && w.windowMinutes > 0 ? w.windowMinutes : w.kind === 'session' ? 300 : 10_080,
-          kind: w.kind,
-          label: w.label,
-          groupKey: models.length === 1 ? '' : undefined,
-        }));
-    const poolMemberForShare = (
-      id: string,
-      family: string,
-      name: string,
+    const readShareQuota = (
       account: ShareQuotaView['accounts'][number],
       models: readonly PluginQuotaModelRef[],
-    ) => ({ id, name, family, windows: shareWindowsOf(account, models) });
+      geminiFallback = false,
+    ) => {
+      let effectiveModels = models;
+      let windows = shareAccountQuotaWindows(account, now, effectiveModels);
+      if (windows.length === 0 && geminiFallback) {
+        effectiveModels = geminiModelsFromWindows(account.windows);
+        windows = shareAccountQuotaWindows(account, now, effectiveModels);
+      }
+      const poolWindows: QuotaPoolWindow[] = windows.map((window) => ({
+        remainingPercent: window.remainingPercent,
+        resetsAtMs: window.resetsAt,
+        windowMinutes: window.windowMinutes && window.windowMinutes > 0 ? window.windowMinutes : window.kind === 'session' ? 300 : 10_080,
+        kind: window.kind,
+        label: window.label,
+        groupKey: effectiveModels.length === 1 ? '' : undefined,
+      }));
+      return { account: { ...account, windows }, poolWindows };
+    };
+    const scopedAccountCard = (account: SubscriptionAccountView, cardOptions: Parameters<typeof accountUsageCard>[1], options?: PluginWindowMatchOptions): UsageCardAccount | null => {
+      const model = cardOptions.model;
+      if (!model || !options?.knownMultiPool || !account.usage?.plugin) return accountUsageCard(account, cardOptions);
+      const plugin = account.usage.plugin;
+      const { windows } = selectPluginWindowsForModel(plugin.windows, model, now, { ...options, includeExpired: false });
+      const scopedWindows = windows.map((window) => ({ ...window, ...(window.models ? { models: [...window.models] } : { models: undefined }) }));
+      const card = accountUsageCard({ ...account, usage: { ...account.usage, plugin: { ...plugin, windows: scopedWindows } } }, cardOptions);
+      return card && windows.length === 0 ? { ...card, emptyText: t('modelGroups.overview.balance.unreadable') } : card;
+    };
 
     const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'> }>();
     const accountCell = (providerId: string, providerLabel: string, account: SubscriptionAccountView, index: number,
       where?: { agentDeviceId: string; location?: string; iconDataUrl?: string }) => () => {
       const label = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
-      const left = accountLeftPercent(account, t, now, scopedModel);
-      const key = verifiedQuotaMember(account, scopedModel, now);
+      const matchOptions = matchOptionsFor(isAntigravitySource({ providerId, ...(where ? { agentDeviceId: where.agentDeviceId } : {}) }, providerLabel));
+      const left = accountLeftPercent(account, t, now, scopedModel, matchOptions);
+      const key = verifiedQuotaMember(account, scopedModel, now, matchOptions);
       const memberId = `${where?.agentDeviceId ?? 'local'}\u0000${providerId}\u0000${account.id}`;
       return {
         name: label,
         ...(where?.location ? { detail: where.location } : {}),
         left,
         ...(key && left != null ? { quotaParts: new Map([[key, left]]) } : {}),
-        poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel)],
-        usageCard: accountUsageCard(account, { providerName: providerLabel, label, t, nowMs: now, locale }),
-        ...resetSoonOf(account, label),
+        poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel, matchOptions)],
+        usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }, matchOptions),
+        ...resetSoonOf(account, label, scopedModel, matchOptions),
+        ...(where ? {} : { credits: creditsBackupOf(account) }),
         icon: providerIcon(providerId, where?.iconDataUrl),
         ...(where ? openProvider({ providerId, agentDeviceId: where.agentDeviceId }, providerLabel) : openAccounts(providerId, providerLabel)),
       };
@@ -624,14 +739,15 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       view.accounts.slice(0, SHARE_ACCOUNT_CELLS).forEach((account, index) => {
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
-        const member = poolMemberForShare(shareMemberId, candidate.providerId, label, account, scopedModel ? [scopedModel] : []);
+        const reading = readShareQuota(account, scopedModel ? [scopedModel] : []);
+        const member = { id: shareMemberId, family: candidate.providerId, name: label, windows: reading.poolWindows };
         const shareLeft = windowsRemainingPercent(member.windows);
         const node = leaf(from, shareMemberId, () => ({
           name: label,
           ...(location ? { detail: location } : {}),
           left: shareLeft,
           poolMembers: [member],
-          usageCard: shareAccountUsageCard(account, { title: `${providerLabel} · ${label}`, t }),
+          usageCard: shareAccountUsageCard(scopedModel ? reading.account : account, { title: `${providerLabel} · ${label}`, t }),
           ...openProvider(candidate, providerLabel),
         }), false);
         if (node.left != null) read = true;
@@ -665,6 +781,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: groupName, label, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, label),
+            credits: creditsBackupOf(only),
             icon: (member.kind === 'local' ? providerIcon(member.providerId) : null) ?? providerIcon(groupId), ...openAccounts(groupId, groupName),
           };
         }, member.paused);
@@ -701,6 +818,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: name, label: only.identity || where, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, only?.identity || where),
+            credits: creditsBackupOf(only),
             icon: <Monitor size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />, ...openAccounts(providerId, name),
           }), off);
           landed = { drawn: true, read: node.left != null };
@@ -776,6 +894,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     const providerNodes: MapNode[] = [];
     for (const { route, children } of providerRoutes) {
       const id = nodeId('route', route.id);
+      const geminiRoute = isGeminiProviderRoute(route, (source) => isAntigravitySource(source, route.name));
       const off = new Set(route.sources.filter((item) => item.off).map(memberKey));
       const sameOnly = new Set(route.sources.filter((item) => item.sameModelsOnly).map(memberKey));
       const routeCandidates = children.flatMap((child) => child.candidates);
@@ -821,18 +940,35 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (existing) {
           existing.payg = existing.payg === true && metered;
         } else {
-          const readings = cellCandidates
+          const geminiScoped = !same && !scopedModel && geminiRoute && whole.agentKind === 'acp' && isAntigravitySource(whole, route.name);
+          const geminiEntries = geminiScoped
+            ? children.flatMap((child) => child.candidates
+                .filter((item) => inCell(item) && isGoogleGeminiModel({ id: item.model, displayName: child.name }))
+                .map((item) => ({ candidate: item, displayName: child.name })))
+            : [];
+          const readingCandidates = geminiScoped ? geminiEntries.map((entry) => entry.candidate) : cellCandidates;
+          const readings = readingCandidates
             .map((item) => leftOf(liveQuota.get(modelGroupCandidateKey(item)), now))
             .filter((value): value is number => value !== null);
           const label = named(whole);
           const used = same ? children.filter((child) => child.candidates.some((item) => memberKey(item) === sourceKey)) : [];
+          const geminiModels: { id: string; displayName: string }[] = [];
+          if (geminiScoped) {
+            const seenGemini = new Set<string>();
+            for (const entry of geminiEntries) {
+              if (seenGemini.has(entry.candidate.model)) continue;
+              seenGemini.add(entry.candidate.model);
+              geminiModels.push({ id: entry.candidate.model, displayName: entry.displayName });
+            }
+            if (geminiModels.length === 0) geminiModels.push({ id: 'gemini', displayName: 'Gemini' });
+          }
           const memberModels = same
             ? used.flatMap((child) => child.candidates.filter((item) => memberKey(item) === sourceKey)
               .map((item) => ({ id: item.model, displayName: child.name })))
             : scopedModel && whole.agentKind === 'acp'
               ? children.flatMap((child) => child.candidates.filter(inCell)
                 .map((item) => ({ id: item.model, displayName: scopedModel.displayName ?? child.name })))
-              : [];
+              : geminiModels;
           members.set(key, {
             id: memberId, kind: 'source', ...label, candidate: whole, provider: true, payg: metered,
             left: readings.length > 0 ? Math.min(...readings) : null,
@@ -840,6 +976,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               detail: [label.detail, t('modelGroups.sources.sameModelsCount', { count: used.length })].filter(Boolean).join(' · '),
             } : {}),
             ...(memberModels.length > 0 ? { quotaModels: memberModels } : {}),
+            ...(geminiScoped ? { geminiScope: true } : {}),
           });
         }
         list.push({ from: id, to: members.get(key)!.id, off: off.has(sourceKey), unavailable: off.has(sourceKey) ? undefined : input.availability?.source(candidate) || undefined });
@@ -864,6 +1001,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       if (picked) addAccounts(node.id, candidate.providerId, node.name, picked);
       else addLanding(node.id, candidate.providerId, node.name);
     }
+    const standaloneGeminiShares: Array<{ id: string; item: StandaloneProvider; view: ShareQuotaView }> = [];
+    const standaloneGeminiLocals: Array<{ id: string; item: StandaloneProvider }> = [];
     for (const item of standalone) {
       if (item.agentDeviceId) {
         const id = nodeId('route', `standalone\u0000${item.agentDeviceId}\u0000${item.providerId}`);
@@ -884,13 +1023,24 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           if (landed.drawn) {
             members.set(via, { id: via, kind: 'via', name: '' });
             list.push({ from: id, to: via });
+            if (!scopedModel && isAntigravitySource({ providerId: item.providerId, agentDeviceId: item.agentDeviceId }, item.name)) {
+              standaloneGeminiShares.push({ id, item, view });
+            }
           }
         } else if (view && view.accounts.length === 1) {
           const only = view.accounts[0]!;
-          singleLeft = shareAccountLeftPercent(only, now, scopedModel);
-          singleMember = poolMemberForShare(id, item.providerId, item.name, only, scopedModel ? [scopedModel] : []);
+          const geminiModels = !scopedModel && isAntigravitySource({ providerId: item.providerId, agentDeviceId: item.agentDeviceId }, item.name)
+            ? geminiModelsFromWindows(only.windows)
+            : [];
+          const effectiveModels = scopedModel
+            ? [scopedModel]
+            : geminiModels;
+          const reading = readShareQuota(only, effectiveModels);
+          const matchedWindows = reading.poolWindows;
+          singleLeft = windowsRemainingPercent(matchedWindows);
+          singleMember = { id, name: item.name, family: item.providerId, windows: matchedWindows };
           if (singleLeft != null || only.windows.length > 0) {
-            singleCard = shareAccountUsageCard(only, {
+            singleCard = shareAccountUsageCard(reading.account, {
               title: item.location ? `${item.name} · ${item.location}` : item.name,
               t,
             });
@@ -923,6 +1073,9 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       providerNodes.push({ id, kind: 'route', name: item.name, provider: true, icon: providerIcon(item.providerId), ...openAccounts(item.providerId, item.name) });
       members.set(via, { id: via, kind: 'via', name: '' });
       list.push({ from: id, to: via });
+      if (!scopedModel && !providerGroups[item.providerId] && isAntigravitySource({ providerId: item.providerId }, item.name)) {
+        standaloneGeminiLocals.push({ id, item });
+      }
     }
     const unique = new Map<string, MapEdge>();
     for (const edge of list) {
@@ -1036,13 +1189,16 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             : scopedModel
               ? [{ id: candidate.model || scopedModel.id, displayName: scopedModel.displayName }]
               : []);
-        const left = models.length > 0
-          ? tightestRemainingPercent(models.map((model) => shareAccountLeftPercent(only, now, model)))
-          : shareAccountLeftPercent(only, now, null);
+        const reading = readShareQuota(only, models, node.geminiScope);
+        const matchedWindows = reading.poolWindows;
+        const left = windowsRemainingPercent(matchedWindows);
         if (left != null) node.left = left;
-        node.poolMembers = [poolMemberForShare(node.id, candidate.providerId, node.name, only, models)];
+        else if (models.length > 0) node.left = null;
+        node.poolMembers = matchedWindows.length > 0
+          ? [{ id: node.id, name: node.name, family: candidate.providerId, windows: matchedWindows }]
+          : [];
         if (left != null || only.windows.length > 0) {
-          node.usageCard = shareAccountUsageCard(only, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
+          node.usageCard = shareAccountUsageCard(reading.account, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
         }
         continue;
       }
@@ -1051,22 +1207,30 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         : pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
       if (!only) continue;
       const providerLabel = providerName(candidate.providerId) ?? node.name;
-      const model = !node.provider
-        ? { id: candidate.model, displayName: namesOf(candidate).modelName }
-        : scopedModel
-          ? { id: candidate.model || scopedModel.id, displayName: scopedModel.displayName }
-          : null;
-      node.left = accountLeftPercent(only, t, now, model);
-      const quotaKey = verifiedQuotaMember(only, model, now);
+      const knownMultiPool = isAntigravitySource(candidate, providerLabel);
+      const matchOptions = matchOptionsFor(knownMultiPool);
+      const model = node.quotaModels?.length
+        ? tightestModelOf(only, node.quotaModels, { knownMultiPool, geminiFallback: node.geminiScope })?.model ?? node.quotaModels[0]!
+        : !node.provider
+          ? { id: candidate.model, displayName: namesOf(candidate).modelName }
+          : scopedModel
+            ? { id: candidate.model || scopedModel.id, displayName: scopedModel.displayName }
+            : null;
+      node.left = accountLeftPercent(only, t, now, model, matchOptions);
+      const quotaKey = verifiedQuotaMember(only, model, now, matchOptions);
       if (quotaKey && node.left != null && !only.paused) node.quotaParts = new Map([[quotaKey, node.left]]);
-      node.poolMembers = [poolMemberForAccount(node.id, candidate.providerId, only, only.identity || providerLabel, model)];
-      node.usageCard = accountUsageCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale });
-      Object.assign(node, resetSoonOf(only, only.identity || providerLabel, model));
+      node.poolMembers = node.left != null
+        ? [poolMemberForAccount(node.id, candidate.providerId, only, only.identity || providerLabel, model, matchOptions)]
+        : [];
+      node.usageCard = scopedAccountCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale, model }, matchOptions);
+      Object.assign(node, resetSoonOf(only, only.identity || providerLabel, model, matchOptions));
+      node.credits = creditsBackupOf(only);
     }
     for (const node of [...sources.values(), ...members.values()]) {
       const candidate = node.candidate;
       if (!candidate) continue;
       const hasChildren = (below.get(node.id)?.length ?? 0) > 0;
+      if (!hasChildren) continue;
       const pool = candidate.agentDeviceId
         ? remotePools.get(remoteAccountPoolKey({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId }))
         : pools.get(candidate.providerId);
@@ -1077,6 +1241,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             ? [scopedModel ?? { id: null }]
             : []);
       if (models.length === 0) continue;
+      const knownMultiPool = isAntigravitySource(candidate, node.name);
+      const matchOptions = matchOptionsFor(knownMultiPool);
+      const settleEmptyScope = (title: string) => {
+        node.scopedLeft = {};
+        settledMembers.set(node.id, []);
+        settled.set(node.id, node.left ?? null);
+        node.scopedResetSoon = [];
+        if (node.left == null) {
+          node.usageCard = { title, windows: [], emptyText: t('modelGroups.overview.balance.unreadable') };
+        }
+      };
       if (candidate.agentDeviceId) {
         const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
         if (shareId) {
@@ -1084,7 +1259,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           if (!view || view.accounts.length < 2) continue;
           const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
             .map((account, index) => {
-              const windows = shareWindowsOf(account, models);
+              const windows = readShareQuota(account, models, node.geminiScope).poolWindows;
               return {
                 key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
                 id: `#${index}`,
@@ -1094,7 +1269,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               };
             })
             .filter((row) => row.left != null);
-          if (rows.length === 0) continue;
+          if (rows.length === 0) {
+            settleEmptyScope(node.detail ? `${node.name} · ${node.detail}` : node.name);
+            continue;
+          }
           node.scopedLeft = Object.fromEntries(rows.map((row) => [row.key, row.left!]));
           const shareScopedMembers: QuotaPoolMemberInput[] = rows.map((row) => ({
             id: row.key,
@@ -1122,29 +1300,40 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
             const key = nodeId('account', (account.accountKey ? sameLogin.get(account.accountKey)?.key : undefined)
               ?? `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000${account.id}`);
-            const tightest = tightestModelOf(account, models);
+            const tightest = tightestModelOf(account, models, { knownMultiPool, geminiFallback: node.geminiScope });
             const left = tightest?.left ?? null;
+            const resetModels = tightest ? [tightest.model, ...models] : models;
             const soon = account.paused
               ? null
-              : models
-                .map((model) => accountResetSoon(account, now, model))
+              : resetModels
+                .map((model) => accountResetSoon(account, now, model, matchOptions))
                 .filter((item): item is NonNullable<typeof item> => item !== null)
                 .sort((a, b) => a.resetsAt - b.resetsAt)[0] ?? null;
             return { account, key, name, left, soon, quotaModel: tightest?.model };
           })
           .filter((row) => row.left != null);
-        if (remote.length === 0) continue;
+        if (remote.length === 0) {
+          settleEmptyScope(node.detail ? `${node.name} · ${node.detail}` : node.name);
+          continue;
+        }
         node.scopedLeft = Object.fromEntries(remote.map((row) => [row.key, row.left!]));
         const rows = remote.filter((row) => !row.account.paused);
         if (rows.length === 0) {
+          settledMembers.set(node.id, []);
           settled.set(node.id, null);
+          node.scopedResetSoon = [];
+          node.usageCard = {
+            title: node.detail ? `${node.name} · ${node.detail}` : node.name,
+            windows: [],
+            emptyText: t('modelGroups.overview.balance.unreadable'),
+          };
           continue;
         }
         if (models.length === 1 && rows.some((row) => row.account.usage?.codex && row.account.accountKey)) {
-          node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0], now) ?? row.key, row.left!]));
+          node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0], now, matchOptions) ?? row.key, row.left!]));
         }
         const scopedMembers = rows.map((row) =>
-          poolMemberForAccount(row.key, candidate.providerId, row.account, row.name, row.quotaModel),
+          poolMemberForAccount(row.key, candidate.providerId, row.account, row.name, row.quotaModel, matchOptions),
         );
         const scopedPool = computeWeightedQuotaPool(scopedMembers, now);
         settledMembers.set(node.id, scopedMembers);
@@ -1153,10 +1342,26 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const value = scopedPool.usableNowPercent ?? averageRemainingPercent(node.quotaParts ? [...node.quotaParts.values()] : rows.map((row) => row.left));
         settled.set(node.id, value);
         node.scopedResetSoon = rows.flatMap((row) => (row.soon ? [{ key: row.key, name: row.name, ...row.soon }] : []));
+        const remoteMemberById = new Map(scopedPool.members.map((member) => [member.id, member]));
         node.usageCard = {
           title: node.detail ? `${node.name} · ${node.detail}` : node.name,
           ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
-          windows: rows.map((row) => ({ key: row.account.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
+          windows: rows.map((row) => {
+            const poolMember = remoteMemberById.get(row.key);
+            const memberRecovery = row.left === 0 && poolMember && poolMember.lockedByShortPercent > 0
+              ? memberRecoveryTargetPercent(poolMember, now)
+              : null;
+            return {
+              key: row.account.id,
+              title: row.name,
+              showRemaining: true,
+              window: { utilization: 100 - row.left! },
+              ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
+              ...(scopedPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
+                ? { sharePercent: poolMember.sharePercent }
+                : {}),
+            };
+          }),
         };
         continue;
       }
@@ -1165,21 +1370,32 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         .flatMap((account, index) => {
           if (picked ? !picked.has(account.id) : candidate.accountId && account.id !== candidate.accountId) return [];
           const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
-          const tightest = tightestModelOf(account, models);
+          const tightest = tightestModelOf(account, models, { knownMultiPool, geminiFallback: node.geminiScope });
           const left = tightest?.left ?? null;
+          const resetModels = tightest ? [tightest.model, ...models] : models;
           const soon = account.paused
             ? null
-            : models
-              .map((model) => accountResetSoon(account, now, model))
+            : resetModels
+              .map((model) => accountResetSoon(account, now, model, matchOptions))
               .filter((item): item is NonNullable<typeof item> => item !== null)
               .sort((a, b) => a.resetsAt - b.resetsAt)[0] ?? null;
           return left == null ? [] : [{ account, name, left, soon, quotaModel: tightest?.model }];
         });
       node.scopedLeft = Object.fromEntries(every.map((row) => [nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
       const rows = every.filter((row) => !row.account.paused && picked?.get(row.account.id) !== true);
-      if (rows.length === 0 && !picked) continue;
+      if (rows.length === 0) {
+        if (picked) {
+          settledMembers.set(node.id, []);
+          settled.set(node.id, null);
+          node.scopedResetSoon = [];
+          node.usageCard = { title: node.name, windows: [], emptyText: t('modelGroups.overview.balance.unreadable') };
+        } else {
+          settleEmptyScope(node.name);
+        }
+        continue;
+      }
       if (models.length === 1 && rows.some((row) => row.account.usage?.codex && row.account.accountKey)) {
-        node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0], now) ?? nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
+        node.quotaParts = new Map(rows.map((row) => [verifiedQuotaMember(row.account, models[0], now, matchOptions) ?? nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
       }
       const scopedLocalMembers = rows.map((row) =>
         poolMemberForAccount(
@@ -1188,6 +1404,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           row.account,
           row.name,
           row.quotaModel,
+          matchOptions,
         ),
       );
       const scopedLocalPool = computeWeightedQuotaPool(scopedLocalMembers, now);
@@ -1216,6 +1433,107 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             window: { utilization: 100 - row.left! },
             ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
             ...(scopedLocalPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
+              ? { sharePercent: poolMember.sharePercent }
+              : {}),
+          };
+        }),
+      };
+    }
+    for (const { id, item, view } of standaloneGeminiShares) {
+      const node = all.get(id);
+      if (!node) continue;
+      const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
+        .map((account, index) => {
+          const windows = readShareQuota(account, geminiModelsFromWindows(account.windows)).poolWindows;
+          return {
+            key: nodeId('account', `${item.agentDeviceId}\u0000${item.providerId}\u0000#${index}`),
+            id: `#${index}`,
+            name: t('providerShare.insights.account', { number: index + 1 }),
+            windows,
+            left: windowsRemainingPercent(windows),
+          };
+        })
+        .filter((row) => row.left != null);
+      node.scopedLeft = Object.fromEntries(rows.map((row) => [row.key, row.left!]));
+      const shareMembers: QuotaPoolMemberInput[] = rows.map((row) => ({
+        id: row.key,
+        name: row.name,
+        family: item.providerId,
+        windows: row.windows,
+      }));
+      const sharePool = computeWeightedQuotaPool(shareMembers, now);
+      settledMembers.set(node.id, shareMembers);
+      settledPool.set(node.id, sharePool);
+      node.poolSummary = sharePool;
+      const value = sharePool.usableNowPercent ?? averageRemainingPercent(rows.map((row) => row.left));
+      settled.set(node.id, value);
+      node.scopedResetSoon = [];
+      node.usageCard = {
+        title: item.location ? `${item.name} · ${item.location}` : item.name,
+        ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
+        windows: rows.map((row) => ({ key: row.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
+        ...(rows.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),
+      };
+    }
+    for (const { id, item } of standaloneGeminiLocals) {
+      const node = all.get(id);
+      if (!node) continue;
+      const picked = item.pickedAccounts;
+      const matchOptions = matchOptionsFor(true);
+      const every = (pools.get(item.providerId)?.accounts ?? [])
+        .flatMap((account, index) => {
+          if (picked && !picked.has(account.id)) return [];
+          const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
+          const geminiModels = geminiModelsFromWindows(account.usage?.plugin?.windows);
+          const tightest = tightestModelOf(account, geminiModels, { knownMultiPool: true });
+          const left = tightest?.left ?? null;
+          const soon = account.paused
+            ? null
+            : geminiModels
+              .map((model) => accountResetSoon(account, now, model, matchOptions))
+              .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+              .sort((a, b) => a.resetsAt - b.resetsAt)[0] ?? null;
+          return left == null ? [] : [{ account, name, left, soon, quotaModel: tightest?.model }];
+        });
+      const rows = every.filter((row) => !row.account.paused && picked?.get(row.account.id) !== true);
+      node.scopedLeft = Object.fromEntries(every.map((row) => [nodeId('account', `${item.providerId}\u0000${row.account.id}`), row.left!]));
+      const localMembers = rows.map((row) =>
+        poolMemberForAccount(
+          nodeId('account', `${item.providerId}\u0000${row.account.id}`),
+          item.providerId,
+          row.account,
+          row.name,
+          row.quotaModel,
+          matchOptions,
+        ),
+      );
+      const localPool = computeWeightedQuotaPool(localMembers, now);
+      settledMembers.set(node.id, localMembers);
+      settledPool.set(node.id, localPool);
+      node.poolSummary = localPool;
+      const value = localPool.usableNowPercent ?? averageRemainingPercent(rows.map((row) => row.left));
+      settled.set(node.id, value);
+      node.scopedResetSoon = rows.flatMap((row) => (row.soon
+        ? [{ key: nodeId('account', `${item.providerId}\u0000${row.account.id}`), name: row.name, ...row.soon }]
+        : []));
+      const memberById = new Map(localPool.members.map((member) => [member.id, member]));
+      node.usageCard = {
+        title: node.name,
+        ...(rows.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),
+        ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
+        windows: rows.map((row) => {
+          const memberId = nodeId('account', `${item.providerId}\u0000${row.account.id}`);
+          const poolMember = memberById.get(memberId);
+          const memberRecovery = row.left === 0 && poolMember && poolMember.lockedByShortPercent > 0
+            ? memberRecoveryTargetPercent(poolMember, now)
+            : null;
+          return {
+            key: row.account.id,
+            title: row.name,
+            showRemaining: true,
+            window: { utilization: 100 - row.left! },
+            ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
+            ...(localPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
               ? { sharePercent: poolMember.sharePercent }
               : {}),
           };
@@ -1279,7 +1597,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             if (account.left != null) refScopedLeft[account.id] = account.left;
           }
           Object.assign(refScopedLeft, memberScopedLeft);
-          if (Object.keys(refScopedLeft).length > 0) node.scopedLeft = refScopedLeft;
+          node.scopedLeft = refScopedLeft;
           continue;
         }
       }
@@ -1586,6 +1904,7 @@ const NO_OPEN = () => {};
 const EMPTY_CONFIG: ModelGroupsConfig = { routes: [] };
 
 export const routeBalanceKey = (routeId: string): string => nodeId('route', routeId);
+export const referenceBalanceKey = (candidate: CandidateRef): string => nodeId('source', modelGroupCandidateKey(candidate));
 export const standaloneBalanceKey = (providerId: string): string => nodeId('route', `standalone\u0000${providerId}`);
 
 export function useRouteBalances(
@@ -1618,6 +1937,16 @@ export function useRouteBalances(
     });
     for (const group of graph.groups) {
       for (const node of group.routes) {
+        out.set(node.id, {
+          name: node.name,
+          left: node.left ?? null,
+          usageCard: node.usageCard ?? null,
+          resetSoon: node.resetSoon ?? [],
+          ...(node.poolSummary ? { pool: node.poolSummary } : {}),
+        });
+      }
+      for (const node of group.sources) {
+        if (!node.sameAs) continue;
         out.set(node.id, {
           name: node.name,
           left: node.left ?? null,

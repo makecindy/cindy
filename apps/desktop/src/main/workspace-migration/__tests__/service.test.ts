@@ -10,6 +10,8 @@ import {
   recoverWorkspaceMovesAtStartup,
   requestWorkspaceMove,
   workspaceMoveStatus,
+  withWorkspaceMoveDeletion,
+  withWorkspaceMaintenanceReceipt,
 } from '../service.js';
 import { copyTree, directoryIdentity, inspectTree } from '../tree.js';
 import {
@@ -64,6 +66,122 @@ async function previousProcess(update: Record<string, unknown> = {}) {
 }
 
 describe('offline workspace relocation', () => {
+  it('publishes a managed receipt only after pairing and checks it under the writer lock before every recovery mutation', async () => {
+    await expect(requestWorkspaceMove(owner, bot, target, current, undefined, async () => {
+      throw new Error('lost coverage');
+    })).rejects.toThrow('lost coverage');
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('none');
+    let registered = '';
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async identity => {
+      registered = identity.id;
+      expect(identity.processIdentity?.executablePath).toBe(process.execPath);
+    });
+    const saved = await receipt();
+    expect(saved.value.id).toBe(registered);
+    await expect(withWorkspaceMaintenanceReceipt(owner, bot, 'different', async () => null)).rejects.toThrow();
+    const status = await withWorkspaceMaintenanceReceipt(owner, bot, registered, async (identity, phase) => ({
+      id: identity.id, phase,
+    }));
+    expect(status).toEqual({ id: registered, phase: 'pending' });
+    saved.value.pid = 2147483000;
+    saved.value.processToken = saved.value.processToken.replace(/:[^:]+$/, ':previous-process');
+    await fs.writeFile(saved.file, JSON.stringify(saved.value));
+    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
+      throw new Error('stale proof');
+    })).rejects.toThrow('stale proof');
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    const checked: string[] = [];
+    const verify = async (r: { id: string }) => { checked.push(r.id); };
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, verify);
+    expect(checked).toEqual([registered]);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    const done = await receipt();
+    await fs.writeFile(done.file, JSON.stringify({ ...done.value, backupRemaining: true }));
+    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    expect((await receipt()).value.backupRemaining).toBe(true);
+  });
+
+  it('cancels only a provably deleted, untouched orphan and remains cancelled on restart', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess({ processIdentity: undefined });
+    await fs.rm(path.dirname(source), { recursive: true });
+    const deleted = vi.fn(async () => true);
+    await recoverWorkspaceMovesAtStartup(owner, true, deleted);
+    await recoverWorkspaceMovesAtStartup(owner, true, deleted);
+    expect(deleted).toHaveBeenCalledExactlyOnceWith(bot);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('cancelled');
+    await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['profile-present', 'unknown-profile', 'home', 'backup', 'target', 'target-parent',
+    'previousTarget', 'targetIdentity', 'digest', 'backupRemaining', 'sourceIdentity'])(
+    'preserves recovery protection for an ambiguous pending move: %s', async (scenario) => {
+      await requestWorkspaceMove(owner, bot, target, current);
+      const initial = await workspaceMoveStatus(owner, bot);
+      const updates: Record<string, unknown> = { processIdentity: undefined };
+      if (scenario === 'previousTarget') updates.previousTarget = path.join(temporary, 'old-external');
+      if (scenario === 'targetIdentity') updates.targetIdentity = '1:2:3';
+      if (scenario === 'digest') updates.digest = 'already-inspected';
+      if (scenario === 'backupRemaining') updates.backupRemaining = false;
+      if (scenario === 'sourceIdentity') updates.sourceIdentity = '';
+      await previousProcess(updates);
+      if (scenario === 'home') await fs.rm(source, { recursive: true });
+      else if (scenario === 'backup') await fs.rename(source, initial.backup!);
+      else await fs.rm(path.dirname(source), { recursive: true });
+      if (scenario === 'target') {
+        await fs.mkdir(target);
+        await fs.writeFile(path.join(target, 'keep.txt'), 'external-data');
+      }
+      if (scenario === 'target-parent') await fs.rename(path.dirname(target), `${path.dirname(target)}-unmounted`);
+      const deleted = async () => {
+        if (scenario === 'unknown-profile') throw new Error('catalog unavailable');
+        return scenario !== 'profile-present';
+      };
+      await recoverWorkspaceMovesAtStartup(owner, true, deleted).catch(() => undefined);
+      expect((await receipt()).value.phase).not.toBe('cancelled');
+      if (scenario === 'backup') expect(await fs.readFile(path.join(initial.backup!, 'script.js'), 'utf8')).toBe('original-script');
+      if (scenario === 'target') expect(await fs.readFile(path.join(target, 'keep.txt'), 'utf8')).toBe('external-data');
+    },
+  );
+
+  it('does not probe orphan ownership for live requesters or nonexclusive startup', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await fs.rm(path.dirname(source), { recursive: true });
+    const deleted = vi.fn(async () => true);
+    await recoverWorkspaceMovesAtStartup(owner, true, deleted);
+    expect(deleted).not.toHaveBeenCalled();
+    await previousProcess();
+    await expect(recoverWorkspaceMovesAtStartup(owner, false, deleted)).rejects.toThrow();
+    expect(deleted).not.toHaveBeenCalled();
+    expect((await receipt()).value.phase).toBe('pending');
+  });
+
+  it('keeps the original migration when deletion fails, cancelling only after its commit', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    const original = (await receipt()).value;
+    await expect(withWorkspaceMoveDeletion(owner, bot, current, async () => {
+      throw new Error('deletion rolled back');
+    })).rejects.toThrow('deletion rolled back');
+    expect((await receipt()).value).toEqual(original);
+    await withWorkspaceMoveDeletion(owner, bot, current, async cancel => {
+      expect((await receipt()).value.phase).toBe('pending');
+      await cancel();
+    });
+    expect((await receipt()).value.phase).toBe('cancelled');
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+  });
+
+  it('refuses deletion during an incomplete cutover', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess({ phase: 'switching' });
+    const remove = vi.fn();
+    await expect(withWorkspaceMoveDeletion(owner, bot, current, remove)).rejects.toThrow('WORKSPACE_MOVE_IN_PROGRESS');
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it.each(['reused', 'same', 'unknown', 'legacy'] as const)(
     'uses recorded OS birth identity before deciding a live requester PID is %s',
     async (scenario) => {

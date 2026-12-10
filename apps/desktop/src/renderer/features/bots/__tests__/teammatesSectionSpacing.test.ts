@@ -15,7 +15,9 @@ const code = source
 
 const ROW_BUTTON_CLASS =
   'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left';
-const ROW_CONTAINER_CLASS = 'group relative flex w-full items-center rounded-lg transition-colors';
+const ROW_CONTAINER_CLASS = 'group relative flex w-full min-w-0 items-center rounded-lg transition-colors';
+const ROW_CONTENT_GRID = 'grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5';
+const ROW_TIMESTAMP_CLASS = 'min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums';
 
 describe('伙伴行的间距基线', () => {
   it('行容器不带内边距,也不再给行尾留占位列', () => {
@@ -38,27 +40,26 @@ describe('伙伴行的间距基线', () => {
   });
 
   it('两行之间 2px,行内元素之间 8px', () => {
-    expect(source).toContain('<span className="flex min-w-0 flex-1 flex-col gap-0.5">');
-    expect(source).toContain('<span className="flex items-baseline gap-2">');
-    expect(source).toContain('<span className="flex min-w-0 items-center gap-2">');
+    expect(code.split(`<span className="${ROW_CONTENT_GRID}">`)).toHaveLength(3);
+    expect(code.split('<span className="flex min-w-0 items-baseline gap-2">')).toHaveLength(3);
   });
 
   it('五要素的字号与固定尺寸不漂', () => {
     expect(source).toContain("'min-w-0 flex-1 truncate text-14 leading-5',");
-    expect(source).toContain("cn('min-h-4 text-11 tabular-nums', mutedClass)");
-    expect(source).toContain("'min-w-0 flex-1 truncate text-12 leading-4',");
+    expect(source).toContain("'min-w-0 truncate text-12 leading-4',");
     expect(source).toContain('<BotAvatar bot={bot} size="row" />');
   });
 
-  it('时间保留 main 的右列布局，较长的相对时间不折行', () => {
-    const start = source.indexOf(
-      '<span className="flex min-w-10 shrink-0 self-stretch flex-col items-end justify-between whitespace-nowrap py-0.5">',
-    );
-    const metaColumn = source.slice(start, source.indexOf('</button>', start));
-    expect(metaColumn).toContain('flex min-h-4 items-center justify-end');
-    const subtitle = source.slice(source.indexOf('{showRunning ? <TeammateRunningPreview>{subtitleText}'), start);
-    expect(subtitle).toContain('<TeammateRowStatus status={status} />');
-    expect(metaColumn).toContain("cn('min-h-4 text-11 tabular-nums', mutedClass)");
+  it.each([
+    ['remote', 'remoteMutedClass', 'remoteKey'],
+    ['local', 'mutedClass', 'localRowKey'],
+  ])('%s 行时间靠右不折行，折叠按钮只在第二行预留空间', (kind, mutedClass, rowKey) => {
+    const timestamp = `<span data-teammate-timestamp className={cn('${ROW_TIMESTAMP_CLASS}', ${mutedClass})}>`;
+    expect(code).toContain(timestamp);
+    const secondLine = code.slice(code.indexOf(timestamp), code.indexOf('</button>', code.indexOf(timestamp)));
+    expect(secondLine).toContain(`'flex min-h-4 items-center justify-end gap-1', ${kind}HasNested && 'pr-5'`);
+    expect(secondLine).toContain('<TeammateRowStatus');
+    expect(code).toContain(`<span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(${rowKey})}</span>`);
   });
 
   it('管理菜单不再占据消息行宽度', () => {

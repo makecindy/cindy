@@ -1304,6 +1304,18 @@ test("devEnvPrefix forwards only the requested local relay override and unsets s
 	assert.ok(darwinStaleDevEnvUnset({}).includes("XDT_DEVICE_LINK_GLOBAL_LOCAL_URL"));
 });
 
+test("devEnvPrefix turns provider sync on in the dev instance only when it is asked for with 1", () => {
+	const on = { CINDY_PROVIDER_SYNC: "1" };
+	assert.ok(devEnvPrefix(on, "darwin").includes("CINDY_PROVIDER_SYNC='1'"));
+	assert.ok(devEnvPrefix(on, "win32").includes('set "CINDY_PROVIDER_SYNC=1"'));
+	assert.ok(!darwinStaleDevEnvUnset(on).includes("CINDY_PROVIDER_SYNC"));
+	for (const env of [{}, { CINDY_PROVIDER_SYNC: "0" }, { CINDY_PROVIDER_SYNC: "true" }, { CINDY_PROVIDER_SYNC: "" }]) {
+		assert.ok(!devEnvPrefix(env, "darwin").includes("CINDY_PROVIDER_SYNC"));
+		assert.ok(!devEnvPrefix(env, "win32").includes("CINDY_PROVIDER_SYNC"));
+		assert.ok(darwinStaleDevEnvUnset(env).includes("CINDY_PROVIDER_SYNC"));
+	}
+});
+
 test("devEnvPrefix carries the Cindy Make test-window marker through restart", () => {
 	assert.equal(
 		devEnvPrefix({ XDT_CINDY_MAKE_TEST: "1" }, "darwin"),

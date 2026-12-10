@@ -279,3 +279,15 @@ describe('loadAllCommands deviceId', () => {
     expect(onPiRuntimeStatus).toHaveBeenCalledWith('loaded');
   });
 });
+
+it('lists the official Learn Skill only when the connected Host serves its runtime', async () => {
+  const { listAgentSkills } = stubElectron();
+  window.electronAPI.hostClientMode = true;
+  const skills = [{ ...c('learn', 'agent-skill'), builtIn: true }];
+  listAgentSkills.mockResolvedValueOnce({ success: true, skills });
+  const oldHost = await loadAllCommands('claude-code', '/fixture/learn-old');
+  expect(oldHost.some(item => item.name === 'learn' && item.kind === 'agent-skill')).toBe(false);
+  listAgentSkills.mockImplementationOnce(async () => ({ success: true, skills, learnRuntime: true }));
+  const newHost = await loadAllCommands('claude-code', '/fixture/learn-new');
+  expect(newHost.some(item => item.name === 'learn' && item.kind === 'agent-skill')).toBe(true);
+});

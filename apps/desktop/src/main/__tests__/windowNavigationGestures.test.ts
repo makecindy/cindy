@@ -135,6 +135,8 @@ describe('windowNavigationGestures', () => {
     guest.emit('input-event', {}, { type: 'gestureScrollBegin' });
     guest.emit('input-event', {}, { type: 'gestureScrollEnd' });
     expect(guest.send.mock.calls).toEqual([
+      [GUEST_SCROLL_LIFECYCLE_CHANNEL, { type: 'interrupt' }],
+      [GUEST_SCROLL_LIFECYCLE_CHANNEL, { type: 'interrupt' }],
       [GUEST_SCROLL_LIFECYCLE_CHANNEL, { type: 'scroll-begin' }],
       [GUEST_SCROLL_LIFECYCLE_CHANNEL, { type: 'scroll-end', reason: 'end' }],
     ]);

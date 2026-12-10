@@ -1,8 +1,10 @@
+import { assertViewPackageActive, waitForViewPackagePressure } from './viewPackageTransfer.js';
 import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
   bypassInvokeScheduling,
   resolveInvokePriority,
+  isViewPackageBlockRequest,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
@@ -330,6 +332,7 @@ export interface DeviceLinkClientOptions {
   reliablePeerTransport?: () => boolean;
   peerResetReadRetry?: boolean;
   backoffOfflineLinkOpen?: boolean;
+  shouldCloseRevokedLinkAccept?(accepted: LinkAcceptPayload | undefined): boolean;
   transferCodec?: DeviceLinkTransferCodec;
   invokeMetrics?: {
     enabled(): boolean;
@@ -623,6 +626,7 @@ interface PeerTransportState {
   explicitlyClosed: boolean;
   linkAcceptedInbound: boolean;
   supportsGithubRead?: boolean;
+  supportsViewPackages?: boolean;
   outboundExplicitlyClosed: boolean;
   supportsTransportTimeoutClose: boolean;
   acceptsPushDeflate?: boolean;
@@ -988,16 +992,19 @@ export class DeviceLinkClient {
     if (!options?.keepPrimary) this.restartConnection(reason);
   }
 
-  suspendConnectionsForSystemSleep(reason?: string): void {
-    this.suspendForSystemSleep(reason);
+  suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
+    this.suspendForSystemSleep(reason, onHoldExpired);
   }
 
-  suspendForSystemSleep(reason = 'system-suspend'): void {
+  suspendForSystemSleep(reason = 'system-suspend', onHoldExpired?: () => void): void {
     if (this.stopped) return;
     this.clearSystemSuspendHold();
     this.systemSuspendHoldTimer = setTimeout(() => {
       this.systemSuspendHoldTimer = null;
       if (this.stopped) return;
+      try {
+        onHoldExpired?.();
+      } catch {}
       this.log.info('system suspend hold expired without resume; reconnecting');
       this.connectNow('system-suspend-expired');
     }, SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
@@ -1209,6 +1216,7 @@ export class DeviceLinkClient {
   canSendPush(dst: string, hasStagedPush?: () => boolean): boolean {
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return false;
     const peer = this.peerTransport.get(dst);
+    if (peer?.explicitlyClosed && !this.isPeerSendReady(peer)) return false;
     if (hasStagedPush && peer?.reliable && peer.linkAcceptedInbound && !this.isPeerSendReady(peer)
       && (peer.stalledRecovery?.resets ?? 0) < STALLED_PEER_RESET_LIMIT && hasStagedPush()) {
       const recovery = peer.stalledRecovery ??= { resets: 0 };
@@ -1734,6 +1742,10 @@ export class DeviceLinkClient {
       }
     }
     this.detachDirectPath(dst, 'link-closed');
+    this.notifyLinkClosed(dst, reason);
+  }
+
+  private notifyLinkClosed(dst: string, reason: LinkCloseReason, sendGuard?: OutboundSendGuard): void {
     if (this.status !== 'online') return;
     try {
       this.sendBestEffortRoutedEnvelope({
@@ -1741,7 +1753,7 @@ export class DeviceLinkClient {
         kind: 'link-close',
         dst,
         payload: { reason } satisfies LinkClosePayload,
-      });
+      }, undefined, sendGuard);
     } catch (err) {
       this.log.debug(`link-close notification failed for ${shortDeviceRef(dst)}`, err);
     }
@@ -1758,12 +1770,13 @@ export class DeviceLinkClient {
       skipScheduledModelRetry?: true;
       allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
-    options?.cancelBeforeWrite?.throwIfAborted();
+    assertViewPackageActive(options?.cancelBeforeWrite);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
     }
     this.admitPeerRequest(dst);
-    const priority = resolveInvokePriority(payload.channel, options?.background, payload.args);
+    const packageBlock = isViewPackageBlockRequest(payload.channel, payload.args);
+    const priority = resolveInvokePriority(payload.channel, packageBlock || options?.background, payload.args);
     const effectiveTimeoutMs = timeoutMs ?? this.effectiveRequestTimeoutMs(dst);
     const queuedAt = this.monotonicNow();
     const slotBudgetMs = Math.min(effectiveTimeoutMs, 30_000);
@@ -1781,13 +1794,18 @@ export class DeviceLinkClient {
     ): Promise<InvokeResultPayload> => {
       const requestId = createRequestId();
       const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.effectiveRequestTimeoutMs(dst), 30_000);
+      const remainingPackageMs = () => Math.floor(effectiveSlotBudgetMs - (this.monotonicNow() - queuedAt));
+      if (packageBlock) {
+        await waitForViewPackagePressure(() => this.hasBackgroundTransferPressure(dst), remainingPackageMs,
+          options?.cancelBeforeWrite ?? new AbortController().signal);
+      }
       const admissionMs = Math.round(this.monotonicNow() - queuedAt);
       hooks.checkBeforeSend();
       if (hooks.checkBeforeSendAsync) {
         await hooks.checkBeforeSendAsync();
         hooks.checkBeforeSend();
       }
-      options?.cancelBeforeWrite?.throwIfAborted();
+      assertViewPackageActive(options?.cancelBeforeWrite);
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }
@@ -1823,7 +1841,7 @@ export class DeviceLinkClient {
         const reuse = this.messageReuse.prepare(dst, wirePayload);
         const delta = isScopedPeer(dst) ? null : this.historyViewDelta.prepare(dst, reuse.payload, fullHistory);
         const tagged = requestSessionTagCatalog(delta?.payload ?? reuse.payload);
-        const transfer = isScopedPeer(dst) ? null : this.invokeResultCache.prepare(dst, tagged, options?.noResultCache);
+        const transfer = isScopedPeer(dst) ? null : this.invokeResultCache.prepare(dst, tagged, packageBlock || options?.noResultCache);
         const retired = isScopedPeer(dst) ? undefined : this.retiredReadInvokes.peek(dst);
         let outboundPayload = transfer?.payload ?? tagged;
         if (retired && retired.length > 0) {
@@ -1844,7 +1862,7 @@ export class DeviceLinkClient {
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
             cancelBeforeWrite: options?.cancelBeforeWrite,
-            ...(options?.preSend ? { preSend: hooks.checkBeforeSend } : {}),
+            ...(options?.preSend || packageBlock ? { preSend: hooks.checkBeforeSend } : {}),
             ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
             beforeFirstWrite: id === requestId ? scheduledGuard : scheduledGuard && checkModelRetry,
             allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
@@ -1868,7 +1886,10 @@ export class DeviceLinkClient {
       };
       let outcome: InvokeAttempt;
       try {
-        outcome = await attempt(requestId, false, wireTimeoutMs);
+        const attemptTimeout = packageBlock ? remainingPackageMs() : wireTimeoutMs;
+        if (packageBlock && attemptTimeout !== undefined && attemptTimeout <= 0)
+          throw new DeviceLinkError('BACKPRESSURE', 'view package block expired before write');
+        outcome = await attempt(requestId, false, attemptTimeout);
       } catch (error) {
         if (!(error instanceof RetiredUnwrittenRequest) || !scheduledGuard || options?.skipScheduledModelRetry) throw error;
         await new Promise<void>(resolve => setTimeout(resolve, SCHEDULED_MODEL_RETRY_DELAY_MS));
@@ -1933,6 +1954,8 @@ export class DeviceLinkClient {
       if (coalesced) return coalesced.catch(logAdmissionError);
     }
     const directGuards = () => {
+      if (packageBlock && this.hasBackgroundTransferPressure(dst))
+        throw new DeviceLinkError('BACKPRESSURE', 'view package block deferred for foreground traffic');
       options?.preSend?.();
       options?.beforeDispatch?.();
     };
@@ -2081,6 +2104,7 @@ export class DeviceLinkClient {
       );
       if (peerSupportsReliable) this.issueProviderShareDirectLease(dst);
     } else {
+      peer.explicitlyClosed = false;
       this.setPeerPushDeflate(dst, peer, []);
     }
     peer.linkAcceptedInbound = true;
@@ -2137,12 +2161,35 @@ export class DeviceLinkClient {
     );
   }
 
+  hasBackgroundTransferPressure(dst: string): boolean {
+    const direct = this.directPaths.get(dst);
+    return Math.max(direct?.bufferedAmount ?? 0, this.ws?.bufferedAmount ?? 0) >= 64 * 1024 ||
+      (this.peerTransport.get(dst)?.pendingBytes ?? 0) >= 64 * 1024 ||
+      this.invokeScheduler.hasForegroundBacklog(dst);
+  }
+
+  hasPeerViewPackageSupport(dst: string): boolean {
+    return this.isLinkReady(dst) && this.peerTransport.get(dst)?.supportsViewPackages === true;
+  }
+
+  hasPendingInvokeResult(dst: string, requestId: string): boolean {
+    const peer = this.peerTransport.get(dst);
+    if (!peer) return false;
+    for (const { envelope } of peer.pending.values()) {
+      if (envelope.kind === 'invoke-result' && envelope.id === requestId &&
+          !isTransportSkipPayload(envelope.payload)) return true;
+    }
+    return false;
+  }
+
   getReliableSendQueueDepth(dst: string): number {
     return this.peerTransport.get(dst)?.pending.size ?? 0;
   }
 
-  hasReliableSendProgress(_dst: string): boolean {
-    return true;
+  hasReliableSendProgress(dst: string): boolean {
+    if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return true;
+    const peer = this.peerTransport.get(dst);
+    return !!peer && (peer.reliable || peer.explicitlyClosed);
   }
 
   onPeerSendProgress(cb: (peer: string) => void): () => void {
@@ -3484,6 +3531,11 @@ export class DeviceLinkClient {
         if (p && p.expectKind === env.kind) {
           if (env.kind === 'link-accept' && env.src) {
             const accepted = env.payload as LinkAcceptPayload | undefined;
+            try { p.preSend?.(); } catch (error) {
+              this.rejectPendingPreSend(env.src, env.id!, p, error);
+              if (this.opts.shouldCloseRevokedLinkAccept?.(accepted)) this.notifyAbandonedLinkAccept(env.src);
+              return true;
+            }
             this.setPeerCapabilities(
               env.src,
               accepted?.capabilities,
@@ -5103,6 +5155,25 @@ export class DeviceLinkClient {
     this.rejectedSignatureCount = 0;
   }
 
+  private notifyAbandonedLinkAccept(dst: string): void {
+    const isUnclaimed = () => !this.isPeerLinkHeld(dst);
+    if (isUnclaimed()) this.notifyLinkClosed(dst, 'user', { isAuthorized: isUnclaimed });
+  }
+
+  private isPeerLinkHeld(dst: string): boolean {
+    if (this.pendingInboundLinkOffers.has(dst) || this.hasPendingRequestsTo(dst)) return true;
+    for (const pending of this.pending.values()) {
+      if (pending.dst === dst && pending.expectKind === 'link-accept') return true;
+    }
+    const peer = this.peerTransport.get(dst);
+    if (!peer || peer.explicitlyClosed || peer.linkGeneration === 0) return false;
+    if (peer.reliable) {
+      return peer.sendPhase !== 'down' || peer.receiveReady || peer.linkAcceptedInbound
+        || peer.pendingLinkConfirmation !== null || peer.pending.size > 0;
+    }
+    return this.peerOfflineNotifiedGeneration.get(dst)?.linkGeneration !== peer.linkGeneration;
+  }
+
   private rejectPendingPreSend(dst: string, id: string, pending: PendingRequest, error: unknown): void {
     if (this.pending.get(id) !== pending) return;
     this.pending.delete(id);
@@ -6043,7 +6114,12 @@ export class DeviceLinkClient {
   ): void {
     const peer = this.getPeerTransport(dst);
     this.clearSameAccountDirectGrace(dst);
-    if (source === 'outbound-accept') peer.supportsGithubRead = capabilities?.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1) === true;
+    if (source === 'outbound-accept') {
+      peer.supportsGithubRead = capabilities?.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1) === true;
+      peer.supportsViewPackages = capabilities?.includes('view-package-v1') === true;
+    } else if (remoteStreamId && remoteStreamId !== peer.remoteStreamId) {
+      peer.supportsViewPackages = false;
+    }
     if (this.directNegotiator && this.opts.directRuntimeEnabled?.() !== false && capabilities?.includes(DIRECT_LINK_CAPABILITY)
       && (!isScopedPeer(dst) || (isProviderSharePeer(dst)
         && capabilities.includes(PROVIDER_SHARE_DIRECT_CAPABILITY)))) {

@@ -85,6 +85,7 @@
   "connecting": "连接中…",
   "reconnecting": "正在重新连接…",
   "connectionTimeout": "连接超时。请检查网络和电脑是否在线，然后重新连接。",
+  "lockScreenServiceRequired": "目标 Windows 电脑当前已锁屏，且「锁屏控制」未开启（Cindy 更新或重启后需重新授权）。请先在本机解锁，并在 Cindy「设置 → 远程连接 → 远程桌面 → 锁屏控制」中重新授权后再连接。",
   "screenNotRunning": "设备已关闭。请在电脑上启动它，然后重新连接。",
   "liveScreenTitle": "设备画面",
   "liveScreenConnecting": "正在连接设备画面…",

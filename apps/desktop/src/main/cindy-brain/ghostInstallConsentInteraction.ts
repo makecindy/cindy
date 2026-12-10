@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 
 import type { GhostPermissionItem } from '../../shared/ghost.js';
-import { permissionItemDetail } from '../../shared/ghostPermissionDetail.js';
+import { pageBrowserFeatureLines, permissionItemDetail } from '../../shared/ghostPermissionDetail.js';
 import { isPluginMarketSourceIdentity } from '../../shared/pluginMarket.js';
 import {
   GHOST_INSTALL_CONSENT_TOOL_NAME,
@@ -74,6 +74,7 @@ function permissionLine(translate: Translate, item: GhostPermissionItem): string
       `  ${permissionItemDetail(item, (key, args) => interpolate(translate(key), args))}`,
     );
   }
+  lines.push(...pageBrowserFeatureLines(item.pageBrowserFeatures, (key, args) => interpolate(translate(key), args)));
   if (item.detail) {
     for (const detailLine of item.detail.split('\n')) {
       lines.push(`  ${detailLine}`);
@@ -132,6 +133,7 @@ export function renderGhostInstallConsentText(
     lines.push(consentText(translate, 'removedTitle'));
     for (const item of facts.removed) lines.push(permissionLine(translate, item));
   }
+  lines.push(...pageBrowserFeatureLines(facts.unchangedPageBrowserFeatures, (key, args) => interpolate(translate(key), args)));
   if (facts.unchangedCount > 0) {
     lines.push(consentText(translate, 'unchangedCount', { count: String(facts.unchangedCount) }));
   }

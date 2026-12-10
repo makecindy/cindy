@@ -53,4 +53,48 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
 
     expect(store.isSessionCompletionHeldByAgentIsland('paused', true)).toBe(false);
   });
+
+  it('keeps actionable waiting/error activity map stable across running updates and updates on waiting/error transitions', async () => {
+    const { renderHook, act } = await import('@testing-library/react');
+    const store = await import('../agentIslandActivity');
+    const { result } = renderHook(() => store.useActionableAgentIslandActivities());
+
+    expect(result.current.size).toBe(0);
+    const initial = result.current;
+
+    act(() => {
+      pushActivity?.([
+        { sessionId: 'run-1', phase: 'running', attention: false, currentActionSummary: 'Step 1' } as AgentIslandSessionActivity,
+        { sessionId: 'stale-err', phase: 'error', attention: false } as AgentIslandSessionActivity,
+      ]);
+    });
+    expect(result.current).toBe(initial);
+
+    act(() => {
+      pushActivity?.([
+        { sessionId: 'run-1', phase: 'running', attention: false, currentActionSummary: 'Step 2' } as AgentIslandSessionActivity,
+        { sessionId: 'wait-1', phase: 'needs-interaction', attention: true } as AgentIslandSessionActivity,
+        { sessionId: 'err-1', phase: 'error', attention: true } as AgentIslandSessionActivity,
+      ]);
+    });
+    const withActionable = result.current;
+    expect([...withActionable.keys()].sort()).toEqual(['err-1', 'wait-1']);
+
+    act(() => {
+      pushActivity?.([
+        { sessionId: 'run-1', phase: 'running', attention: false, currentActionSummary: 'Step 3' } as AgentIslandSessionActivity,
+        { sessionId: 'wait-1', phase: 'needs-interaction', attention: true } as AgentIslandSessionActivity,
+        { sessionId: 'err-1', phase: 'error', attention: true } as AgentIslandSessionActivity,
+      ]);
+    });
+    expect(result.current).toBe(withActionable);
+
+    act(() => {
+      pushActivity?.([
+        { sessionId: 'wait-1', phase: 'completed', attention: true } as AgentIslandSessionActivity,
+        { sessionId: 'err-1', phase: 'error', attention: false } as AgentIslandSessionActivity,
+      ]);
+    });
+    expect(result.current.size).toBe(0);
+  });
 });
