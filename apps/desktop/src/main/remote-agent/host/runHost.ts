@@ -172,6 +172,7 @@ const MAX_REMEMBERED_CALLS = 256;
 export type PluginEngineHostedStartInput = Omit<HostedStartInput, 'kind'>;
 
 export interface HostedStartInput {
+  assertStartupCurrent?: () => void;
   confirmRuntimeSelection?: true;
   localApplicationStorage?: string;
   groupProviderId?: string;
@@ -543,6 +544,10 @@ async function mergeLocalPermissions(
   }
   await fsp.mkdir(path.dirname(file), { recursive: true });
   await fsp.writeFile(file, JSON.stringify({ permissions: merged }, null, 2));
+}
+
+function isStoppedAgentStartup(error: unknown): error is AgentStartupStoppedError | AgentNotAuthenticatedError {
+  return error instanceof AgentStartupStoppedError || error instanceof AgentNotAuthenticatedError;
 }
 
 function fail(code: string, message: string): never {
@@ -1917,7 +1922,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return null;
   }
 
-  async function startRun(run: Run, payload: RemoteAgentOpenPayload, assertRelayResumeCurrent?: () => void): Promise<void> {
+  async function startRun(run: Run, payload: RemoteAgentOpenPayload, assertRelayResumeAuthority?: () => void): Promise<void> {
+    const assertRelayResumeCurrent = assertRelayResumeAuthority && (() => {
+      if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'the task has ended');
+      assertRelayResumeAuthority();
+    });
     const applicationMcp = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? payload.options.localApplication?.mcpName : undefined;
     run.imageDeliveryEpoch = payload.imageDeliveryEpoch;
     const timing = remoteAgentStartupTiming(deps.log, {
@@ -2160,6 +2169,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         startHostedRun(run, {
           ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
           ...(run.groupProviderId ? { groupProviderId: run.groupProviderId } : {}),
+          ...(assertRelayResumeCurrent ? { assertStartupCurrent: assertRelayResumeCurrent } : {}),
           requireGroupFastPolicy: payload.groupAssigned === true || !!payload.relay
             || !!deps.directGuestExecution?.sessionDelegated(run.controller, payload.sessionId),
           hostSessionId,
@@ -2262,6 +2272,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         throw new Error(reply.type === 'error' ? reply.error.message : 'interaction failed');
       });
+      assertRelayResumeCurrent?.();
       append(run, { t: 'started', handle: {
         ...describeHandle(handle, shadowDir, mirrorRoot, extraDirs, writableDirs, payload.virtualWorkspace === true, previousMirrorRoots),
         ...(runtimeSelectionReceipt ? { runtimeSelectionReceipt } : {}),
@@ -2274,7 +2285,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       void pumpEvents(run, handle);
       status = 'ok';
     } catch (error) {
-      if (assertRelayResumeCurrent && run.providerId && !run.closing && error instanceof AgentStartupStoppedError) {
+      if (assertRelayResumeCurrent && run.providerId && !run.closing && isStoppedAgentStartup(error)) {
         noteRelayResumeTargetFailure(assertRelayResumeCurrent, run.providerId, localGroupMember(run.providerId), error, payload.options.model);
       }
       if (!isRemoteExecMcpUnreadyError(error)) {
@@ -2302,7 +2313,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   async function offerSwitchAfterResumeFailure(run: Run, member: GroupRelayMember, error: unknown, model: string): Promise<void> {
     if ((!run.acceptsGroupSwitch && !run.pluginAccountSwitch) || run.closing) return;
-    const stopped = error instanceof AgentStartupStoppedError || error instanceof AgentNotAuthenticatedError;
+    const stopped = isStoppedAgentStartup(error);
     const failureInput = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? pluginEngineFailureCause(error) : error;
     const relayedQuotaError = run.groupResumed && run.kind === 'claude-code' && member.sameAccount
       && deps.groupRelay?.canSwitchMemberAccount && run.resumeSessionId && run.providerId && run.hostSessionId
@@ -2910,11 +2921,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const exclude = new Set(groupSwitchRounds.get(roundKey)?.tried ?? offer.exclude);
     const candidate = await planGroupReplacement(deps.groupRelay, { kind: 'claude-code', model, providerId, exclude, reserve: true },
       { controller, isCurrent, sameDevice: relayedAccountReplacement(controller, sessionId, replacement.member, model) });
-    if (!isCurrent()) {
-      if (candidate?.kind === 'member' || candidate?.kind === 'local') candidate.load?.release();
-      fail('REMOTE_AGENT_INVALID', 'the shared task handoff is no longer authorized');
+    if (!candidate || candidate.kind === 'unavailable') {
+      assertCurrent();
+      throw new RemoteAgentRemoteError(replacement.failure, 'start');
     }
-    if (!candidate || candidate.kind === 'unavailable') throw new RemoteAgentRemoteError(replacement.failure, 'start');
     const target = candidate.kind === 'member' ? { ...candidate } : localGroupMember(providerId);
     const reshareKey = reshareKeyForGuest(controller);
     const assertTargetCurrent = () => {
