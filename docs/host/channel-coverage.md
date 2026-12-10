@@ -76,6 +76,7 @@
 | C-设备互联（两半已接通） | 当前主力按 botId 刷写源伙伴副本（apps/host/src/agent/companion-runtime.ts:937） | `invoke:^maker:companion-cloud:flush$` | — |
 | C-设备互联（两半已接通） | 设备端按 sessionKey 读取当前账号的草稿和修订（apps/host/src/device-link.ts:727） | `invoke:^maker:composer-draft:get$` | — |
 | W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
+| W | 当前可信窗口的浏览器标签与桌面窗口目录 | `^maker:at-context:list$` | — |
 | W | 可信窗口按账号和端点读写对话展示缓存 | `^maker:chat:display-cache$` | — |
 | C-两段式（窗口半段） | 窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道 | `^ghosts:take-pending-install$` | — |
 | W | 窗口读取本机外观设置，并向本机窗口广播当前外观 | `^appearance-settings:get$` | — |
@@ -681,7 +682,7 @@
 | `local-agent:set-create-visible-sessions` | invoke | A（设备互联与远程执行） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:bots:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:choose-avatar-source` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:create` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:create` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:create-canonical-session` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:dm-thread:ensure` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:dm-thread:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
@@ -703,6 +704,7 @@
 | `local-db:bots:projects:set` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:read-state:get` | invoke | contract | — | 1 | `maker-ipc/botReadStateIpc.ts` 等 2 个文件 |
 | `local-db:bots:read-state:update` | invoke | contract | — | 6 | `maker-ipc/botReadStateIpc.ts` 等 2 个文件 |
+| `local-db:bots:retry-invitation` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:search-history` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:skills:core` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` 等 2 个文件 |
 | `local-db:bots:skills:delete` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` 等 2 个文件 |
@@ -827,7 +829,7 @@
 | `maker:apply-new-maker-draft-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:apply-new-maker-worktree-branch-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/newMakerWorktreeBranchPreferenceHandler.ts` |
 | `maker:apply-new-maker-worktree-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/newMakerWorktreePreferenceHandler.ts` |
-| `maker:at-context:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:at-context:list` | invoke | W（当前可信窗口的浏览器标签与桌面窗口目录） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `maker-ipc/atContextListIpc.ts` |
 | `maker:auth:cancel-login` | invoke | contract | — | 0 | `maker-ipc/authHandlers.ts` |
 | `maker:auth:get-state` | invoke | contract | — | 1 | `maker-ipc/authHandlers.ts` |
 | `maker:auth:logout` | invoke | contract | — | 0 | `maker-ipc/authHandlers.ts` |
@@ -965,7 +967,7 @@
 | `maker:generate-title` | invoke | contract | — | 0 | `maker-ipc/title.ts` 等 2 个文件 |
 | `maker:get-capabilities` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
 | `maker:get-context-breakdown` | invoke | contract | — | 0 | `maker-ipc/contextBreakdown.ts` 等 2 个文件 |
-| `maker:get-context-usage` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:get-context-usage` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:get-context-window-bounds` | invoke | contract | — | 16 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:get-new-maker-defaults` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-new-maker-worktree-branch-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/newMakerWorktreeBranchPreferenceHandler.ts` |
@@ -1235,7 +1237,7 @@
 | `maker:rsb-window:set-detached` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |
 | `maker:run` | invoke | legacy（预留的 MetaAgent 入口固定返回错误） | — | 0 | `maker-ipc/register.ts` |
 | `maker:runtime-plugins` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
-| `maker:scan-at-resources` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:scan-at-resources` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:schedule:create` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |
 | `maker:schedule:create-from-template` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:create:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |

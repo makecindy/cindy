@@ -17699,6 +17699,7 @@
         "openSettings": "Apri le Impostazioni"
       },
       "permissionSwitchFailed": "Modifica della modalità di autorizzazione non riuscita; è stata mantenuta l'impostazione precedente",
+      "permissionSwitched": "Modalità di autorizzazione impostata su “{{mode}}”",
       "retryPluginWriteAccess": "Conferma di nuovo il permesso di scrittura del plugin",
       "fullAccessConfirmation": {
         "title": "Abilitare l’accesso completo?",
