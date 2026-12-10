@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { GhostNetworkNeeds, InstalledGhost } from '../../../shared/ghost.js';
 import { GhostNetworkSlot, type NetworkSlotDeps } from '../networkSlot.js';
-import { ConnectionTokenError, PLUGIN_IDENTITY_REJECTED_BY_PLUGIN } from '../connectionTokenProvider.js';
+import { ConnectionTokenError } from '../connectionTokenProvider.js';
 
 const URL = 'https://service-a.x.test/whoami';
 const INPUT = {
@@ -431,13 +431,17 @@ describe('networkSlot Cindy public and debug identity', () => {
     expect(JSON.stringify(result)).not.toContain('安装后再使用');
   });
 
-  it('says the plugin service keeps rejecting the identity after a 401 storm', async () => {
+  it('replays an idempotent request once with a fresh token after the plugin backend rejects it, then returns its 401', async () => {
     const h = publicSlot();
-    h.getToken.mockRejectedValue(new ConnectionTokenError('unauthorized', PLUGIN_IDENTITY_REJECTED_BY_PLUGIN, 'public', true));
+    h.getToken.mockResolvedValueOnce('first.jwt.value').mockResolvedValueOnce('second.jwt.value');
+    h.fetchImpl.mockResolvedValue(response(401));
     const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
-    expect(result.ok).toBe(false);
-    expect(JSON.stringify(result)).toContain('插件服务多次拒绝了你的 Cindy 身份');
-    expect(JSON.stringify(result)).not.toContain('登录状态');
+    expect(result).toMatchObject({ ok: true, status: 401 });
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(h.fetchImpl.mock.calls[0]?.[1].headers).toMatchObject({ Authorization: 'Bearer first.jwt.value' });
+    expect(h.fetchImpl.mock.calls[1]?.[1].headers).toMatchObject({ Authorization: 'Bearer second.jwt.value' });
+    expect(h.getToken).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(result)).not.toContain('Cindy 身份');
   });
 
   it('says issuance is paused when the identity service is switched off', async () => {

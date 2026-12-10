@@ -1,13 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  BACKOFF_INITIAL_MS,
-  BACKOFF_MAX_MS,
   ConnectionTokenError,
   ConnectionTokenProvider,
   DENIAL_CACHE_MS,
-  INVALIDATION_STORM_LIMIT,
   PLUGIN_IDENTITY_DENIAL_CODES,
-  PLUGIN_IDENTITY_REJECTED_BY_PLUGIN,
   connectionTokenRequestFor,
 } from '../connectionTokenProvider.js';
 
@@ -261,135 +257,51 @@ describe('ConnectionTokenProvider public and debug identity', () => {
   });
 
   it.each([
-    ['PERMISSION_DENIED', new IssueFailure('PERMISSION_DENIED', 403), 'PERMISSION_DENIED'],
-    ['MEMBERSHIP_DISABLED', new IssueFailure('MEMBERSHIP_DISABLED', 403), 'MEMBERSHIP_DISABLED'],
-    ['an unknown code', new IssueFailure('SOMETHING_ELSE', 403), 'SOMETHING_ELSE'],
-    ['a gateway 403 without a code', Object.assign(new Error('forbidden'), { statusCode: 403 }), 'FORBIDDEN'],
-  ])('does not cache %s as an identity denial and retries after the normal backoff', async (_name, failure, code) => {
+    ['PERMISSION_DENIED', new IssueFailure('PERMISSION_DENIED', 403), 'denied', 'PERMISSION_DENIED'],
+    ['MEMBERSHIP_DISABLED', new IssueFailure('MEMBERSHIP_DISABLED', 403), 'denied', 'MEMBERSHIP_DISABLED'],
+    ['an unknown 403 code', new IssueFailure('SOMETHING_ELSE', 403), 'denied', 'SOMETHING_ELSE'],
+    ['a gateway 403 without a code', Object.assign(new Error('forbidden'), { statusCode: 403 }), 'denied', 'FORBIDDEN'],
+    ['503', new IssueFailure('PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE', 503), 'unavailable', 'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE'],
+    ['key not ready 503', new IssueFailure('PLUGIN_IDENTITY_KEY_NOT_READY', 503), 'unavailable', 'PLUGIN_IDENTITY_KEY_NOT_READY'],
+    ['issuance paused 503', new IssueFailure('PLUGIN_IDENTITY_DISABLED', 503), 'unavailable', 'PLUGIN_IDENTITY_DISABLED'],
+    ['429 with a retry hint', new IssueFailure('RATE_LIMITED', 429, 10_000_000 + 30_000), 'rate-limited', 'RATE_LIMITED'],
+    ['network', new Error('fetch failed'), 'unavailable', 'NETWORK'],
+    ['401', new IssueFailure('UNAUTHORIZED', 401), 'unauthorized', 'UNAUTHORIZED'],
+  ])('does not remember %s and asks the server again on the next request', async (_name, failure, kind, code) => {
     let fail = true;
-    const { provider, issue, advance } = publicProvider(async (audience) => {
+    const { provider, issue } = publicProvider(async (audience) => {
       if (fail) throw failure;
       return { token: 'ok', expiresIn: 600, audience };
     });
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ failure: 'denied', code, cached: false });
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ failure: 'denied', code, cached: true });
-    expect(issue).toHaveBeenCalledTimes(1);
-    fail = false;
-    advance(BACKOFF_INITIAL_MS + 1);
-    await expect(provider.getToken(PUBLIC_INPUT)).resolves.toBe('ok');
+    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ failure: kind, code, cached: false });
+    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ failure: kind, code, cached: false });
     expect(issue).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps a non-identity 403 to its audience backoff and does not block another host after the backoff', async () => {
-    let fail = true;
-    const { provider, issue, advance } = publicProvider(async (audience) => {
-      if (fail) throw new IssueFailure('PERMISSION_DENIED', 403);
-      return { token: 'ok', expiresIn: 600, audience };
-    });
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toBeInstanceOf(ConnectionTokenError);
     fail = false;
-    advance(BACKOFF_INITIAL_MS + 1);
-    await expect(provider.getToken({ ...PUBLIC_INPUT, hostname: 'other.example.com' })).resolves.toBe('ok');
     await expect(provider.getToken(PUBLIC_INPUT)).resolves.toBe('ok');
     expect(issue).toHaveBeenCalledTimes(3);
   });
 
-  it.each([
-    ['503', new IssueFailure('PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE', 503), 'unavailable', 'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE'],
-    ['key not ready 503', new IssueFailure('PLUGIN_IDENTITY_KEY_NOT_READY', 503), 'unavailable', 'PLUGIN_IDENTITY_KEY_NOT_READY'],
-    ['issuance paused 503', new IssueFailure('PLUGIN_IDENTITY_DISABLED', 503), 'unavailable', 'PLUGIN_IDENTITY_DISABLED'],
-    ['eligibility quota 429', new IssueFailure('RATE_LIMITED', 429, undefined), 'rate-limited', 'RATE_LIMITED'],
-    ['429', new IssueFailure('RATE_LIMITED', 429), 'rate-limited', 'RATE_LIMITED'],
-    ['network', new Error('fetch failed'), 'unavailable', 'NETWORK'],
-    ['401', new IssueFailure('UNAUTHORIZED', 401), 'unauthorized', 'UNAUTHORIZED'],
-  ])('treats %s as a backoff and not as a denial', async (_name, failure, kind, code) => {
-    let fail = true;
-    const { provider, issue, advance } = publicProvider(async (audience) => {
-      if (fail) throw failure;
-      return { token: 'ok', expiresIn: 600, audience };
-    });
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ failure: kind, code });
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ failure: kind, cached: true });
-    expect(issue).toHaveBeenCalledTimes(1);
-    fail = false;
-    advance(BACKOFF_INITIAL_MS + 1);
-    await expect(provider.getToken(PUBLIC_INPUT)).resolves.toBe('ok');
-    expect(issue).toHaveBeenCalledTimes(2);
+  it('fetches a fresh token after every rejection by the plugin backend without pausing the audience', async () => {
+    const { provider, issue } = publicProvider();
+    for (let round = 1; round <= 6; round += 1) {
+      await expect(provider.getToken(PUBLIC_INPUT)).resolves.toContain('token-');
+      expect(issue).toHaveBeenCalledTimes(round);
+      provider.invalidate(PUBLIC_INPUT);
+    }
+    await expect(provider.getToken(PUBLIC_INPUT)).resolves.toContain('token-');
+    expect(issue).toHaveBeenCalledTimes(7);
   });
 
-  it('backs off per audience: another audience and another host of a healthy audience keep working', async () => {
+  it('does not let a failure on one audience block another audience or host', async () => {
     const { provider } = publicProvider(async (audience) => {
       if (audience === 'cindy:public:plugin-a') throw new IssueFailure('RATE_LIMITED', 429);
       return { token: 'ok', expiresIn: 600, audience };
     });
     await expect(provider.getToken(PUBLIC_INPUT)).rejects.toBeInstanceOf(ConnectionTokenError);
-    await expect(provider.getToken({ ...PUBLIC_INPUT, hostname: 'other.example.com' })).rejects.toMatchObject({ cached: true });
     await expect(provider.getToken({ ...PUBLIC_INPUT, audience: 'cindy:public:plugin-b' })).resolves.toBe('ok');
   });
 
-  it('doubles the backoff on repeated failures and caps it', async () => {
-    const { provider, issue, advance } = publicProvider(async () => {
-      throw new IssueFailure('PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE', 503);
-    });
-    let expected = BACKOFF_INITIAL_MS;
-    for (let attempt = 1; attempt <= 12; attempt += 1) {
-      await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ cached: false });
-      expect(issue).toHaveBeenCalledTimes(attempt);
-      advance(expected - 1);
-      await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ cached: true });
-      advance(2);
-      expected = Math.min(BACKOFF_MAX_MS, expected * 2);
-    }
-    expect(expected).toBe(BACKOFF_MAX_MS);
-  });
-
-  it('honors a retry-at hint longer than the computed backoff', async () => {
-    const { provider, issue, advance, clock } = publicProvider();
-    issue.mockRejectedValueOnce(new IssueFailure('RATE_LIMITED', 429, clock() + 30_000));
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toBeInstanceOf(ConnectionTokenError);
-    advance(20_000);
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({ cached: true });
-    advance(11_000);
-    await expect(provider.getToken(PUBLIC_INPUT)).resolves.toContain('token-');
-  });
-
-  it('resets the backoff after a success', async () => {
-    const { provider, issue, advance } = publicProvider();
-    issue.mockRejectedValueOnce(new IssueFailure('RATE_LIMITED', 429));
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toBeInstanceOf(ConnectionTokenError);
-    advance(BACKOFF_INITIAL_MS + 1);
-    await provider.getToken(PUBLIC_INPUT);
-    provider.invalidate(PUBLIC_INPUT);
-    issue.mockRejectedValueOnce(new IssueFailure('RATE_LIMITED', 429));
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toBeInstanceOf(ConnectionTokenError);
-    advance(BACKOFF_INITIAL_MS + 1);
-    await expect(provider.getToken(PUBLIC_INPUT)).resolves.toContain('token-');
-  });
-
-  it('backs off an audience whose plugin backend keeps rejecting fresh tokens', async () => {
-    const { provider, issue } = publicProvider();
-    for (let round = 0; round < INVALIDATION_STORM_LIMIT; round += 1) {
-      await provider.getToken(PUBLIC_INPUT);
-      provider.invalidate(PUBLIC_INPUT);
-    }
-    await provider.getToken(PUBLIC_INPUT);
-    provider.invalidate(PUBLIC_INPUT);
-    expect(issue).toHaveBeenCalledTimes(INVALIDATION_STORM_LIMIT + 1);
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toMatchObject({
-      failure: 'unauthorized', code: PLUGIN_IDENTITY_REJECTED_BY_PLUGIN, cached: true,
-    });
-    expect(issue).toHaveBeenCalledTimes(INVALIDATION_STORM_LIMIT + 1);
-  });
-
-  it('clearAll resets backoff so a new account is not blocked by the old one', async () => {
-    const { provider, issue } = publicProvider();
-    issue.mockRejectedValueOnce(new IssueFailure('RATE_LIMITED', 429));
-    await expect(provider.getToken(PUBLIC_INPUT)).rejects.toBeInstanceOf(ConnectionTokenError);
-    provider.clearAll();
-    await expect(provider.getToken({ ...PUBLIC_INPUT, membershipId: 'membership-2' })).resolves.toContain('token-');
-  });
-
-  it('leaves organization errors untouched and never caches them as denials or backoff', async () => {
+  it('leaves organization errors untouched and never caches them as denials', async () => {
     const failure = new IssueFailure('PERMISSION_DENIED', 403);
     const issue = vi.fn().mockRejectedValue(failure);
     const provider = new ConnectionTokenProvider({ issue });

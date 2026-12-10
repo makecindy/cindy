@@ -63,8 +63,6 @@ export const PLUGIN_IDENTITY_ERROR_CODES = Object.freeze([
   'PLUGIN_IDENTITY_DISABLED',
 ] as const);
 
-export const PLUGIN_IDENTITY_REJECTED_BY_PLUGIN = 'REJECTED_BY_PLUGIN';
-
 function isCachedIdentityDenial(code: string | null): code is string {
   return code !== null && (PLUGIN_IDENTITY_DENIAL_CODES as readonly string[]).includes(code);
 }
@@ -106,26 +104,10 @@ interface DenialEntry {
   until: number;
 }
 
-interface BackoffEntry {
-  failure: ConnectionTokenFailureKind;
-  code: string;
-  attempts: number;
-  until: number;
-}
-
-interface InvalidationWindow {
-  count: number;
-  startedAt: number;
-}
-
 const EXPIRY_MARGIN_MS = 60_000;
 const MAX_TOKEN_CHARS = 32 * 1024;
 const MAX_EXPIRES_IN_SECONDS = 1_800;
 export const DENIAL_CACHE_MS = 5 * 60_000;
-export const BACKOFF_INITIAL_MS = 5_000;
-export const BACKOFF_MAX_MS = 5 * 60_000;
-export const INVALIDATION_STORM_LIMIT = 3;
-export const INVALIDATION_WINDOW_MS = 60_000;
 
 function kindOf(input: { kind?: ConnectionTokenKind }): ConnectionTokenKind {
   return input.kind ?? 'organization';
@@ -141,13 +123,12 @@ function denialKey(input: ConnectionTokenRequest): string {
   return [input.membershipId, input.audience, input.hostname ?? ''].join('\u0000');
 }
 
-function readFailure(error: unknown): { status: number | null; code: string | null; retryAt: number | null } {
-  if (!error || typeof error !== 'object') return { status: null, code: null, retryAt: null };
-  const candidate = error as { statusCode?: unknown; code?: unknown; retryAt?: unknown };
+function readFailure(error: unknown): { status: number | null; code: string | null } {
+  if (!error || typeof error !== 'object') return { status: null, code: null };
+  const candidate = error as { statusCode?: unknown; code?: unknown };
   return {
     status: typeof candidate.statusCode === 'number' ? candidate.statusCode : null,
     code: typeof candidate.code === 'string' ? candidate.code : null,
-    retryAt: typeof candidate.retryAt === 'number' ? candidate.retryAt : null,
   };
 }
 
@@ -155,8 +136,6 @@ export class ConnectionTokenProvider {
   private readonly cache = new Map<string, CachedConnectionToken>();
   private readonly inflight = new Map<string, { generation: number; promise: Promise<string> }>();
   private readonly denials = new Map<string, DenialEntry>();
-  private readonly backoffs = new Map<string, BackoffEntry>();
-  private readonly invalidations = new Map<string, InvalidationWindow>();
   private readonly now: () => number;
   private generation = 0;
 
@@ -171,7 +150,7 @@ export class ConnectionTokenProvider {
     if (cached) this.cache.delete(key);
 
     const kind = kindOf(input);
-    if (kind !== 'organization') this.assertNotBlocked(input, kind);
+    if (kind !== 'organization') this.assertNotDenied(input, kind);
 
     const generation = this.generation;
     let entry = this.inflight.get(key);
@@ -187,18 +166,6 @@ export class ConnectionTokenProvider {
 
   invalidate(input: ConnectionTokenRequest): void {
     this.cache.delete(cacheKey(input));
-    if (kindOf(input) === 'organization') return;
-    const now = this.now();
-    const window = this.invalidations.get(input.audience);
-    if (!window || now - window.startedAt > INVALIDATION_WINDOW_MS) {
-      this.invalidations.set(input.audience, { count: 1, startedAt: now });
-      return;
-    }
-    window.count += 1;
-    if (window.count > INVALIDATION_STORM_LIMIT) {
-      this.recordFailure(input.audience, 'unauthorized', PLUGIN_IDENTITY_REJECTED_BY_PLUGIN, null);
-      this.invalidations.delete(input.audience);
-    }
   }
 
   clearAll(): void {
@@ -206,11 +173,9 @@ export class ConnectionTokenProvider {
     this.cache.clear();
     this.inflight.clear();
     this.denials.clear();
-    this.backoffs.clear();
-    this.invalidations.clear();
   }
 
-  private assertNotBlocked(input: ConnectionTokenRequest, kind: ConnectionTokenKind): void {
+  private assertNotDenied(input: ConnectionTokenRequest, kind: ConnectionTokenKind): void {
     const now = this.now();
     const key = denialKey(input);
     const denial = this.denials.get(key);
@@ -225,28 +190,6 @@ export class ConnectionTokenProvider {
         throw new ConnectionTokenError('denied', denial.code, kind, true);
       }
     }
-    const backoff = this.backoffs.get(input.audience);
-    if (backoff && now < backoff.until) {
-      throw new ConnectionTokenError(backoff.failure, backoff.code, kind, true);
-    }
-  }
-
-  private recordFailure(
-    audience: string,
-    failure: ConnectionTokenFailureKind,
-    code: string,
-    retryAt: number | null,
-  ): void {
-    const now = this.now();
-    const attempts = (this.backoffs.get(audience)?.attempts ?? 0) + 1;
-    const exponential = Math.min(BACKOFF_MAX_MS, BACKOFF_INITIAL_MS * 2 ** (attempts - 1));
-    const requested = retryAt !== null ? Math.min(BACKOFF_MAX_MS, Math.max(0, retryAt - now)) : 0;
-    this.backoffs.set(audience, {
-      failure,
-      code,
-      attempts,
-      until: now + Math.max(exponential, requested),
-    });
   }
 
   private classifyFailure(
@@ -254,7 +197,7 @@ export class ConnectionTokenProvider {
     kind: ConnectionTokenKind,
     error: unknown,
   ): ConnectionTokenError {
-    const { status, code, retryAt } = readFailure(error);
+    const { status, code } = readFailure(error);
     if (status === 403 && isCachedIdentityDenial(code)) {
       this.denials.set(denialKey(input), {
         code,
@@ -264,22 +207,12 @@ export class ConnectionTokenProvider {
       });
       return new ConnectionTokenError('denied', code, kind);
     }
-    if (status === 403) {
-      this.recordFailure(input.audience, 'denied', code ?? 'FORBIDDEN', retryAt);
-      return new ConnectionTokenError('denied', code ?? 'FORBIDDEN', kind);
-    }
-    if (status === 401) {
-      this.recordFailure(input.audience, 'unauthorized', code ?? 'UNAUTHORIZED', retryAt);
-      return new ConnectionTokenError('unauthorized', code ?? 'UNAUTHORIZED', kind);
-    }
-    if (status === 429) {
-      this.recordFailure(input.audience, 'rate-limited', code ?? 'RATE_LIMITED', retryAt);
-      return new ConnectionTokenError('rate-limited', code ?? 'RATE_LIMITED', kind);
-    }
+    if (status === 403) return new ConnectionTokenError('denied', code ?? 'FORBIDDEN', kind);
+    if (status === 401) return new ConnectionTokenError('unauthorized', code ?? 'UNAUTHORIZED', kind);
+    if (status === 429) return new ConnectionTokenError('rate-limited', code ?? 'RATE_LIMITED', kind);
     const reason = status === 503
       ? (code ?? 'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE')
       : (code ?? 'NETWORK');
-    this.recordFailure(input.audience, 'unavailable', reason, retryAt);
     return new ConnectionTokenError('unavailable', reason, kind);
   }
 
@@ -317,7 +250,6 @@ export class ConnectionTokenProvider {
     if (generation !== this.generation) {
       throw new Error('Connection token request was superseded by an account change');
     }
-    this.backoffs.delete(audience);
     this.cache.set(key, {
       token: issued.token,
       usableUntil: this.now() + Math.max(0, issued.expiresIn * 1_000 - EXPIRY_MARGIN_MS),
