@@ -23892,7 +23892,8 @@
         "state-unavailable": "团队或余额未能核明。",
         "capacity": "员额已满。",
         "first-member-failed": "首员未置。",
-        "first-member-uncertain": "首员之结果待核。"
+        "first-member-uncertain": "首员之结果待核。",
+        "permission-conflict": "此批或变默认权限。请择此员权限后再试。"
       }
     },
     "teamView": {

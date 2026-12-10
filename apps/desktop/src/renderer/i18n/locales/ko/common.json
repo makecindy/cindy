@@ -23892,7 +23892,8 @@
         "state-unavailable": "활성 팀 또는 남은 자리를 확인할 수 없습니다.",
         "capacity": "팀이 멤버 수 한도에 도달했습니다.",
         "first-member-failed": "첫 번째 멤버를 생성하지 못했습니다.",
-        "first-member-uncertain": "첫 번째 멤버의 결과를 확인할 수 없습니다."
+        "first-member-uncertain": "첫 번째 멤버의 결과를 확인할 수 없습니다.",
+        "permission-conflict": "이번 일괄 생성으로 기본 권한이 바뀔 수 있습니다. 이 멤버의 권한을 선택한 후 다시 시도하세요."
       }
     },
     "teamView": {

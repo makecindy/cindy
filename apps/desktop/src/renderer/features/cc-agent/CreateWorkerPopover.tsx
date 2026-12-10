@@ -240,6 +240,7 @@ interface PreparedTeamMember {
   values: WorkerDraftValues;
   modelLabel?: string;
   effectiveLocalWorkingDir?: string;
+  sharedDefaultPermission?: OrcaWorkerPermissionMode;
   makeRequest: (initialTask: string) => CreateWorkerForm;
   remember: (initialTask: string) => void;
   fingerprint: string;
@@ -1858,15 +1859,18 @@ function CreateWorkerPopoverForm({
   const preparedMemberId = teamMember?.member.id;
   const reportTeamMember = teamMember?.context.report;
   const effectiveLocalWorkingDir = projectEnabled && !project.dialogueSelected ? project.context?.selected.directory : undefined;
+  const sharedDefaultPermission = supportsWorkerPermissionModeSelection && followingPermission && !leadDefaultsFullAccess
+    ? effectivePermission : undefined;
   useLayoutEffect(() => {
     if (!preparedMemberId || !reportTeamMember) return;
     reportTeamMember(preparedMemberId, canCreate ? {
       values: draft,
       modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName ?? (model || undefined),
       effectiveLocalWorkingDir,
+      sharedDefaultPermission,
       makeRequest: makeWorkerRequest,
       remember: rememberSubmission,
-      fingerprint: JSON.stringify([makeWorkerRequest(initialTask), effectiveLocalWorkingDir]),
+      fingerprint: JSON.stringify([makeWorkerRequest(initialTask), effectiveLocalWorkingDir, sharedDefaultPermission]),
     } : null);
   });
   useEffect(() => () => {
@@ -2345,17 +2349,31 @@ function CreateWorkerPopoverForm({
             if (prepared.some(({ entry }) => !entry)) return;
             const requests = prepared.flatMap(({ id, values, entry }) => entry ? [{
               id, form: entry.makeRequest(values.initialTask), effectiveLocalWorkingDir: entry.effectiveLocalWorkingDir,
+              sharedDefaultPermission: entry.sharedDefaultPermission, permissionChosen: values.permissionChosen,
             }] : []);
+            const originalPermission = permissionState ? permissionState.override : workerPermissionOverride(prefs, owner.dataOwnerId);
+            const permissionWrites = requests.flatMap(({ form }) => form.workerPermissionMode ? [form.workerPermissionMode] : []);
+            const chosenPermissions = requests.flatMap(({ form, permissionChosen }) =>
+              permissionChosen && form.workerPermissionMode ? [form.workerPermissionMode] : []);
             const first = requests[0]?.form;
             const companionLeadDirectory = companionLaunchContext && !first?.executionDeviceId ? first?.workingDir : undefined;
-            const queued = requests.map(({ id, form, effectiveLocalWorkingDir }, index) => {
+            const queued: OrcaQueuedMember[] = requests.map(({ id, form, effectiveLocalWorkingDir, sharedDefaultPermission }, index) => {
               const needsOriginalDirectory = index > 0 && companionLeadDirectory && effectiveLocalWorkingDir
                 && effectiveLocalWorkingDir !== companionLeadDirectory
                 && form.workingDir === undefined && !form.workerDialogue && !form.executionDeviceId;
-              return { id, form: needsOriginalDirectory ? { ...form, workingDir: effectiveLocalWorkingDir } : form };
+              const request = needsOriginalDirectory ? { ...form, workingDir: effectiveLocalWorkingDir } : form;
+              if (!sharedDefaultPermission || !permissionWrites.some(mode => mode !== sharedDefaultPermission)) {
+                return { id, form: request };
+              }
+              if (sharedDefaultPermission !== originalPermission && !chosenPermissions.includes(sharedDefaultPermission)) {
+                return { id, form: request, permissionConflict: true };
+              }
+              return { id, form: { ...request, workerPermissionMode: sharedDefaultPermission } };
             });
-            if (teamEnable.onSubmit(queued, { ...teamDraft, members })) {
-              for (const { entry, values } of prepared) entry?.remember(values.initialTask);
+            if (teamEnable.onSubmit(queued, { ...teamDraft, members }) && !queued[0]?.permissionConflict) {
+              for (const [index, { entry, values }] of prepared.entries()) {
+                if (!queued[index]?.permissionConflict) entry?.remember(values.initialTask);
+              }
             }
           }}
         />

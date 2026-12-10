@@ -23892,7 +23892,8 @@
         "state-unavailable": "无法确认当前团队或剩余名额。",
         "capacity": "已达到团队人数上限。",
         "first-member-failed": "第一位成员未建成。",
-        "first-member-uncertain": "第一位成员的创建结果待核实。"
+        "first-member-uncertain": "第一位成员的创建结果待核实。",
+        "permission-conflict": "本批创建可能更改默认权限。请为这位成员选择权限后重试。"
       }
     },
     "teamView": {

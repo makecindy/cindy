@@ -24303,7 +24303,8 @@
         "state-unavailable": "L’équipe active ou les places restantes n’ont pas pu être confirmées.",
         "capacity": "L’équipe a atteint le nombre maximal de membres.",
         "first-member-failed": "Le premier membre n’a pas été créé.",
-        "first-member-uncertain": "Le résultat du premier membre est incertain."
+        "first-member-uncertain": "Le résultat du premier membre est incertain.",
+        "permission-conflict": "Ce lot peut modifier l’autorisation par défaut. Choisissez une autorisation pour ce membre et réessayez."
       }
     },
     "teamView": {

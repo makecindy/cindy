@@ -24028,7 +24028,8 @@
         "state-unavailable": "The active team or capacity could not be confirmed.",
         "capacity": "The team reached its member limit.",
         "first-member-failed": "The first member was not created.",
-        "first-member-uncertain": "The first member’s result is uncertain."
+        "first-member-uncertain": "The first member’s result is uncertain.",
+        "permission-conflict": "This batch can change the default permission. Choose a permission for this member and try again."
       }
     },
     "teamView": {

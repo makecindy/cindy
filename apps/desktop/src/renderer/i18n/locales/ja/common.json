@@ -23892,7 +23892,8 @@
         "state-unavailable": "アクティブなチームまたは空き枠を確認できませんでした。",
         "capacity": "メンバー数の上限に達しました。",
         "first-member-failed": "最初のメンバーは作成されませんでした。",
-        "first-member-uncertain": "最初のメンバーの結果を確認できません。"
+        "first-member-uncertain": "最初のメンバーの結果を確認できません。",
+        "permission-conflict": "この一括作成で既定の権限が変わることがあります。このメンバーの権限を選んでから、もう一度作成してください。"
       }
     },
     "teamView": {

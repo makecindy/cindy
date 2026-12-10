@@ -24303,7 +24303,8 @@
         "state-unavailable": "Não foi possível confirmar a equipa ativa ou as vagas restantes.",
         "capacity": "A equipa atingiu o limite de membros.",
         "first-member-failed": "O primeiro membro não foi criado.",
-        "first-member-uncertain": "O resultado do primeiro membro é incerto."
+        "first-member-uncertain": "O resultado do primeiro membro é incerto.",
+        "permission-conflict": "Este lote pode alterar a permissão predefinida. Escolha uma permissão para este membro e tente novamente."
       }
     },
     "teamView": {

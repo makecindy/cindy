@@ -24030,7 +24030,8 @@
         "state-unavailable": "Aktives Team oder freie Plätze konnten nicht bestätigt werden.",
         "capacity": "Das Team hat die maximale Mitgliederzahl erreicht.",
         "first-member-failed": "Das erste Mitglied wurde nicht erstellt.",
-        "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss."
+        "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss.",
+        "permission-conflict": "Dieser Auftrag kann die Standardberechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus und versuche es erneut."
       }
     },
     "teamView": {

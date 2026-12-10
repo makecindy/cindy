@@ -3,6 +3,7 @@ import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 // @vitest-environment jsdom
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
+import { resolveDefaultOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
@@ -19,6 +20,7 @@ import {
   readWorkerRolePrefs,
   setWorkerPermissionModePreference,
   toRemoteWorkerRoles,
+  workerPermissionOverride,
   workerRoleOwnerKey,
   writeWorkerCreationPrefs,
   type WorkerCreationPrefs,
@@ -686,6 +688,137 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getAllByText('orca.teamProgress.status.created')).toHaveLength(2);
     expect(enableOrca).toHaveBeenCalledTimes(1);
     expect(onCreateSingle).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'all follow', 'all follow a Full access Lead', 'mixed with a Full access Lead',
+    'snapshot on enable', 'snapshot on append', 'block append', 'block enable and edit',
+  ] as const)('preserves the permissions shown in team setup (%s)', async scenario => {
+    const owner = 'team-permission-owner';
+    setDataOwnerGeneration(owner);
+    onTestFinished(() => {
+      setDataOwnerGeneration(null);
+      clearWorkerProjectionStore();
+    });
+    const fullAccessLead = scenario.includes('Full access Lead');
+    const leadMode = fullAccessLead ? 'bypassPermissions' : 'auto';
+    const originalPreference = fullAccessLead ? 'auto' : null;
+    setWorkerPermissionModePreference(originalPreference, owner);
+    const currentPreference = () => workerPermissionOverride(readWorkerCreationPrefs(), owner);
+    type Request = { label: string; workerPermissionMode?: OrcaWorkerPermissionMode; followsWorkerPermissionDefault?: true };
+    const created: { label: string; actual: OrcaWorkerPermissionMode }[] = [];
+    const workers: { id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }[] = [];
+    const add = (request: Request) => {
+      const mode = request.workerPermissionMode;
+      const actual = mode ?? resolveDefaultOrcaWorkerPermissionMode(currentPreference(), leadMode);
+      if (mode) setWorkerPermissionModePreference(mode, owner);
+      created.push({ label: request.label, actual });
+      const workerId = `worker-${request.label}`;
+      const workerSessionId = `session-${request.label}`;
+      workers.push({ id: workerId, sessionId: workerSessionId, teamId: 'team', leadSessionId: 'lead', label: request.label, status: 'idle' });
+      return { workerId, workerSessionId, dispatched: false };
+    };
+    const enableOrca = vi.fn(async (_lead: string, request: Request) => add(request));
+    const createWorker = vi.fn(async (request: Request) => add(request));
+    const preference = vi.fn(async () => ({ defaultMode: 'bypassPermissions', override: currentPreference(), followsLeadPermissionDefault: true }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      workerPermissionPreference: preference,
+      maker: { enableOrca, listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+        listWorkersByLeads: async () => ({ lead: [...workers] }),
+        getByLeadSession: async () => null,
+        createWorker,
+      } },
+    };
+    const enable = createOrcaEnableRequest();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return <OrcaTeamEnableDialog
+        viewId="lead-permission-view"
+        leadSessionId="lead"
+        leadName="Task"
+        leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+        leadPermissionMode={leadMode}
+        open={open}
+        onClose={() => setOpen(false)}
+        onCreate={vi.fn()}
+        projectSelectionEnabled={false}
+        enableFirst={enable}
+        onFirstCreated={vi.fn()}
+        eligible
+      />;
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    const selectMember = (role: string) => user.click(screen.getByRole('button', { name: `orca.createWorker.templates.${role}.name` }));
+    const permission = () => screen.getByTestId('permission-selector');
+    const selectAuto = async (role: string) => {
+      await selectMember(role);
+      expect(permission().dataset.mode).toBe('bypassPermissions');
+      await user.click(permission());
+      expect(permission().dataset.mode).toBe('auto');
+    };
+    if (scenario === 'snapshot on enable' || scenario === 'block enable and edit') {
+      await selectAuto('reviewer');
+    } else if (!scenario.startsWith('all follow')) {
+      await selectAuto('developer');
+    }
+    if (scenario.startsWith('snapshot')) {
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.addMember' }));
+      await user.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+      expect(permission().dataset.mode).toBe('bypassPermissions');
+      await user.click(permission());
+      await user.click(permission());
+      expect(permission().dataset.mode).toBe('bypassPermissions');
+    }
+    const submit = async () => {
+      const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+      await waitFor(() => expect(start.disabled).toBe(false));
+      await user.click(start);
+      await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+    };
+    await submit();
+
+    if (scenario.startsWith('block')) {
+      expect(screen.getByText('orca.teamProgress.reason.permission-conflict')).toBeTruthy();
+      expect(createWorker).not.toHaveBeenCalled();
+      if (scenario === 'block append') {
+        expect(created).toEqual([{ label: 'developer', actual: 'auto' }]);
+        expect(currentPreference()).toBe('auto');
+      } else {
+        expect(enableOrca).not.toHaveBeenCalled();
+        expect(currentPreference()).toBeNull();
+        await user.click(screen.getByRole('button', { name: 'orca.teamProgress.edit' }));
+        await selectAuto('developer');
+        await submit();
+        expect(created).toEqual([{ label: 'developer', actual: 'auto' }, { label: 'reviewer', actual: 'auto' }]);
+      }
+      return;
+    }
+
+    const enableOptions = enableOrca.mock.calls[0]?.[1];
+    const reviewerOptions = createWorker.mock.calls.find(([request]) => request.label === 'reviewer')?.[0];
+    expect(enableOptions?.workerPermissionMode).toBe(scenario === 'snapshot on enable' ? 'bypassPermissions'
+      : scenario.startsWith('all follow') ? undefined : 'auto');
+    expect(reviewerOptions?.workerPermissionMode).toBe(scenario === 'snapshot on append' ? 'bypassPermissions'
+      : scenario === 'snapshot on enable' ? 'auto' : undefined);
+    if (scenario !== 'snapshot on enable') expect(reviewerOptions?.followsWorkerPermissionDefault).toBe(true);
+    expect(created).toEqual(expect.arrayContaining([
+      { label: 'developer', actual: scenario.startsWith('all follow') || scenario === 'snapshot on enable' ? 'bypassPermissions' : 'auto' },
+      { label: 'reviewer', actual: scenario === 'snapshot on enable' ? 'auto' : 'bypassPermissions' },
+    ]));
+    if (scenario.startsWith('snapshot')) {
+      expect(created).toHaveLength(3);
+      expect(created).toContainEqual({ label: 'developer-2', actual: 'bypassPermissions' });
+      expect(['auto', 'bypassPermissions']).toContain(currentPreference());
+    } else {
+      expect(created).toHaveLength(2);
+      expect(currentPreference()).toBe(scenario.startsWith('all follow') ? originalPreference : 'auto');
+    }
   });
 
   it.each([
