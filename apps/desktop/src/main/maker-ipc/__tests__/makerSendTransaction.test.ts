@@ -2383,6 +2383,7 @@ describe('maker SEND transaction', () => {
     const { deps } = createDeps({
       applyPendingAgentSwitch: async id => {
         await runModelGroupBeforeSend({
+          commitRoutePick: () => {},
           readSession: async () => ({ ...profile, source: 'bot', scheduledModelBaseline: null }),
           readDeferredChoice: store.read,
           evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
@@ -2861,7 +2862,7 @@ describe('maker SEND transaction', () => {
     onTestFinished(() => factory.mockRestore());
     const normalizer = createAttachmentNormalizer({
       getTempDir: () => root, getTaskLocation: async () => 'local', imageCacheStore: createImageCacheStore(() => root),
-      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn(), deleteZeroRefBlobRecord: vi.fn() },
+      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn() },
       ingestMedia: vi.fn(), isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: fetchFile, removeRemote: release,
     });
     const { deps, session } = createDeps({ materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,

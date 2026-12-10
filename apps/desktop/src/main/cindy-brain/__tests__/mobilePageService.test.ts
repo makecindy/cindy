@@ -368,6 +368,21 @@ describe('mobile plugin pages', () => {
     await h.invoke('seen', { pageId: page.pageId, seenAt: 99 });
     expect(h.clearUnread).toHaveBeenLastCalledWith('practice', 99);
   });
+  it('retires only the selected instance confirmation without a user decline', async () => {
+    const h = setup();
+    const page = await h.open();
+    const pending = h.service.confirm(page.pageId, {
+      ghostId: 'practice', ghostName: 'Practice', body: 'Anonymous',
+      confirmText: null, cancelText: null, danger: false,
+    });
+    const rejected = expect(pending).rejects.toThrow('PLUGIN_LIFECYCLE_INVALIDATED');
+    h.service.invalidateConfirmations('other');
+    expect((await h.invoke('poll', { pageId: page.pageId, after: 0 })).result).toMatchObject({ confirms: [expect.anything()] });
+    h.service.invalidateConfirmations('practice');
+    await rejected;
+    expect((await h.invoke('poll', { pageId: page.pageId, after: 0 })).result).toMatchObject({ confirms: [] });
+  });
+
   it('isolates two controllers and routes confirmations only to their originating page', async () => {
     const h = setup();
     const a = await h.open(),

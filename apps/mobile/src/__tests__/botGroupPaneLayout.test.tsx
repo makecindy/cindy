@@ -67,6 +67,11 @@ it('places the routed group chat beside a persistent sidebar and keeps it mounte
   state.width = 430; state.drawer = null; render();
   expect(pane().getAttribute('data-margin-left')).toBe('0');
   expect(state.drawer).toMatchObject({ persistent: false, open: false });
+  expect(state.drawer.retainedHeight).toBeUndefined();
+
+  state.width = 669; state.drawer = null; render();
+  expect(state.drawer).toMatchObject({ persistent: false, open: false });
+  expect(state.drawer.retainedHeight).toBeGreaterThan(0);
 
   state.width = 1000; render();
   expect(Number(pane().getAttribute('data-margin-left'))).toBe(wide.detail.x);

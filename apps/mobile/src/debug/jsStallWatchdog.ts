@@ -45,3 +45,51 @@ export function startJsStallWatchdog(
     clearInterval(timer);
   };
 }
+
+export const SEVERE_JS_STALL_THRESHOLD_MS = 5_000;
+
+export const SEVERE_JS_STALL_COOLDOWN_MS = 60_000;
+
+export function createSevereJsStallMonitor(deps: {
+  now(): number;
+  isActive(): boolean;
+  report(stalledMs: number): void;
+  thresholdMs?: number;
+  cooldownMs?: number;
+}) {
+  const threshold = deps.thresholdMs ?? SEVERE_JS_STALL_THRESHOLD_MS;
+  const cooldown = deps.cooldownMs ?? SEVERE_JS_STALL_COOLDOWN_MS;
+  let prevTickAt = deps.now();
+  let lastReportAt = -Infinity;
+  return {
+    resetBaseline(): void {
+      prevTickAt = deps.now();
+    },
+    tick(): void {
+      const now = deps.now();
+      const stalledMs = deps.isActive() ? evaluateJsStallTick(prevTickAt, now) : null;
+      prevTickAt = now;
+      if (stalledMs === null || stalledMs < threshold) return;
+      if (classifyJsStallGap(stalledMs) === 'suspend-suspect') return;
+      if (now - lastReportAt < cooldown) return;
+      lastReportAt = now;
+      deps.report(stalledMs);
+    },
+  };
+}
+
+export function startSevereJsStallMonitor(report: (stalledMs: number) => void): () => void {
+  const monitor = createSevereJsStallMonitor({
+    now: monotonicNow,
+    isActive: () => AppState.currentState === 'active',
+    report,
+  });
+  const sub = AppState.addEventListener('change', (next) => {
+    if (next === 'active') monitor.resetBaseline();
+  });
+  const timer = setInterval(monitor.tick, JS_STALL_TICK_MS);
+  return () => {
+    sub.remove();
+    clearInterval(timer);
+  };
+}

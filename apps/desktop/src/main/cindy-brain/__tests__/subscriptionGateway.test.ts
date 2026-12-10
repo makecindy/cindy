@@ -2225,7 +2225,10 @@ describe('control points', () => {
     expect(await invalid).toMatchObject({ action: 'skip', failure: true });
   });
 
-  it('checks companion scope before payload delivery and again before accepting a transform', async () => {
+  it.each([
+    { agentKind: 'pi', model: 'm1', providerId: 'p' },
+    { agentKind: 'acp', harnessId: 'engine:dsh', model: 'm1', providerId: 'p' },
+  ] as const)('checks the companion grant before delivery and transform on $agentKind', async route => {
     const point = 'will-model-request' as const;
     const { gw, sent, running } = makeGateway({
       listGhosts: () => [{ ...ghost('r1', { hooks: [point] }), approvedControlPoints: [point] }],
@@ -2234,7 +2237,7 @@ describe('control points', () => {
     const data = {
       sessionId: 'companion-chat',
       phase: 'payload' as const,
-      route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' },
+      route,
       request: { model: 'm1', input: '__cindy_retained__:aaaaaaaaaaaaaaaa' },
       retained: [{ token: 'aaaaaaaaaaaaaaaa', chars: 6, preview: 'marker' }],
     };

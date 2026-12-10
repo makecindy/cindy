@@ -233,6 +233,7 @@ export interface HostRuntimeSelectionDeps {
     readBeforeSendSessionRow(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
     evaluateTurnRouting: RunModelGroupBeforeSendPorts['evaluateTurnRouting'];
     describeTurnSwitchCause: NonNullable<RunModelGroupBeforeSendPorts['describeCause']>;
+    commitTurnRoutePick: RunModelGroupBeforeSendPorts['commitRoutePick'];
   };
   log: Logger;
 }
@@ -922,6 +923,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionRuntimeProjection,
     agentSwitchDeps,
     performSessionAgentSwitch,
+    releaseProviderGroup: undefined,
     runtimeSelectionRequiresModelWindowConfirmation: result =>
       result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
     log: deps.log,
@@ -1211,7 +1213,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             agentMeta: { pluginModelRoute: note },
           });
         },
-        describeCause: (cause) => modelGroups.describeTurnSwitchCause(cause),
+        describeCause: (cause, detail) => modelGroups.describeTurnSwitchCause(cause, detail),
+        commitRoutePick: (decisionId) => modelGroups.commitTurnRoutePick(decisionId),
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
       },
       sessionId,
