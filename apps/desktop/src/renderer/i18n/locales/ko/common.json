@@ -27551,6 +27551,7 @@
       "footerOpenProject": "작업 보기",
       "footerBack": "뒤로",
       "footerClose": "닫기",
+      "footerSwitchStatus": "전환",
       "sections": {
         "projects": "프로젝트",
         "tasks": "작업",

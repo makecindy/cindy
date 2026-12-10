@@ -27551,6 +27551,7 @@
       "footerOpenProject": "閱差事",
       "footerBack": "返",
       "footerClose": "闔",
+      "footerSwitchStatus": "切",
       "sections": {
         "projects": "諸案",
         "tasks": "差事",

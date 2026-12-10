@@ -27546,6 +27546,7 @@
       "footerOpenProject": "查看任務",
       "footerBack": "返回",
       "footerClose": "關閉",
+      "footerSwitchStatus": "切換",
       "sections": {
         "projects": "專案",
         "tasks": "任務",

@@ -27709,6 +27709,7 @@
       "footerOpenProject": "Aufgaben anzeigen",
       "footerBack": "Zurück",
       "footerClose": "Schließen",
+      "footerSwitchStatus": "Umschalten",
       "sections": {
         "projects": "Projekte",
         "tasks": "Aufgaben",

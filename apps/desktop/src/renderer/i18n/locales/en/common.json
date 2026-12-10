@@ -27707,6 +27707,7 @@
       "footerOpenProject": "Show sessions",
       "footerBack": "Back",
       "footerClose": "Close",
+      "footerSwitchStatus": "Switch",
       "sections": {
         "projects": "Projects",
         "tasks": "Sessions",

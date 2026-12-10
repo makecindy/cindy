@@ -27671,6 +27671,7 @@
       "footerOpenProject": "Lihat Tugas",
       "footerBack": "Kembali",
       "footerClose": "Tutup",
+      "footerSwitchStatus": "Ganti",
       "sections": {
         "projects": "Proyek",
         "tasks": "Tugas",

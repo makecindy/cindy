@@ -27551,6 +27551,7 @@
       "footerOpenProject": "タスクを表示",
       "footerBack": "戻る",
       "footerClose": "閉じる",
+      "footerSwitchStatus": "切替",
       "sections": {
         "projects": "プロジェクト",
         "tasks": "タスク",

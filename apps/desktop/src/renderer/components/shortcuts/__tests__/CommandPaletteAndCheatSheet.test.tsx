@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   dispatchCommand: vi.fn(() => true),
   dispatchInput: vi.fn(),
   taskListMode: 'tasks' as 'tasks' | 'inbox',
+  remoteSessions: [] as unknown[],
+  requestRemoteSessionStatus: vi.fn(),
   sessions: [
     {
       id: 'sess-alpha',
@@ -35,6 +37,39 @@ const mocks = vi.hoisted(() => ({
       _count: { messages: 2 },
       workingDir: '/Users/dev/project-alpha',
       updatedAt: '2026-12-01T08:00:00.000Z',
+    },
+    {
+      id: 'sess-delta-arch',
+      title: 'Login cleanup notes',
+      status: 'archived',
+      _count: { messages: 1 },
+      workingDir: '/Users/dev/project-alpha',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+    },
+    {
+      id: 'sess-only-arch',
+      title: 'Only archived project task',
+      status: 'archived',
+      _count: { messages: 1 },
+      workingDir: '/Users/dev/only-archived-proj',
+      updatedAt: '2026-11-10T10:00:00.000Z',
+    },
+    {
+      id: 'sess-deleted',
+      title: 'Deleted login task',
+      status: 'deleted',
+      _count: { messages: 1 },
+      workingDir: '/Users/dev/project-alpha',
+      updatedAt: '2026-12-02T10:00:00.000Z',
+    },
+    {
+      id: 'sess-orca-arch',
+      title: 'Orca login archived worker',
+      status: 'archived',
+      orcaRole: 'worker',
+      _count: { messages: 1 },
+      workingDir: '/Users/dev/project-alpha',
+      updatedAt: '2026-12-01T12:00:00.000Z',
     },
   ],
 }));
@@ -73,7 +108,8 @@ vi.mock('@/hooks/useCCSessions', () => ({
 }));
 
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  useRemoteProjectSessions: () => [],
+  useRemoteProjectSessions: () => mocks.remoteSessions,
+  requestRemoteSessionStatus: mocks.requestRemoteSessionStatus,
 }));
 
 vi.mock('@/hooks/useTaskListMode', () => ({
@@ -108,10 +144,42 @@ function optionLabels(): string[] {
   return screen.getAllByRole('option').map((option) => option.querySelector('.font-medium')?.textContent ?? '');
 }
 
+const REMOTE_ACTIVE_SESSION = {
+  id: 'sess-remote-active',
+  title: 'Login remote active',
+  status: 'active',
+  _count: { messages: 3 },
+  workingDir: '/remote/proj-x',
+  updatedAt: '2026-12-01T11:00:00.000Z',
+  deviceLinkDeviceId: 'dev-remote-1',
+  deviceLinkDeviceName: 'Remote Mac',
+};
+
+const REMOTE_ARCHIVED_SESSION = {
+  id: 'sess-remote-arch',
+  title: 'Login remote archived',
+  status: 'archived',
+  _count: { messages: 1 },
+  workingDir: '/remote/proj-x',
+  updatedAt: '2026-11-25T10:00:00.000Z',
+  deviceLinkDeviceId: 'dev-remote-1',
+  deviceLinkDeviceName: 'Remote Mac',
+};
+
+function optionIconClass(label: string): string {
+  const option = screen.getAllByRole('option').find((item) => item.textContent?.includes(label));
+  return option?.querySelector('svg')?.getAttribute('class') ?? '';
+}
+
+function statusTab(name: RegExp): HTMLElement {
+  return screen.getByRole('tab', { name });
+}
+
 describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.taskListMode = 'tasks';
+    mocks.remoteSessions = [];
     Element.prototype.scrollIntoView = vi.fn();
     (window as unknown as { electronAPI: unknown }).electronAPI = { platform: 'darwin' };
   });
@@ -159,6 +227,8 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     await user.tab();
     expect(document.activeElement).toBe(input);
 
+    await user.tab();
+    expect(document.activeElement?.textContent).toContain('ccAgent.sidebar.filterStatus.active');
     await user.tab();
     await user.keyboard('{ArrowDown}{Enter}');
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -278,6 +348,294 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
       workingDir: expect.stringMatching(/project-alpha$/),
       sessionId: 'sess-gamma',
     });
+  });
+
+  it('defaults to the active tab, keeps archived tasks of every device out, and resets on reopen', () => {
+    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION];
+    const onClose = vi.fn();
+    const tree = (open: boolean) => (
+      <MemoryRouter>
+        <CommandPaletteDialog open={open} mode="all" activeSessionId={null} onClose={onClose} />
+      </MemoryRouter>
+    );
+    const view = render(tree(true));
+
+    expect(statusTab(/filterStatus\.active/).getAttribute('aria-selected')).toBe('true');
+    expect(statusTab(/filterStatus\.archived/).getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByText('Login remote active')).toBeTruthy();
+    expect(screen.queryByText('Login cleanup notes')).toBeNull();
+    expect(screen.queryByText('Login remote archived')).toBeNull();
+    expect(screen.queryByText('Deleted login task')).toBeNull();
+    expect(screen.queryByText('Orca login archived worker')).toBeNull();
+    expect(screen.getByRole('tablist').querySelector('.tabular-nums')).toBeNull();
+
+    fireEvent.click(statusTab(/filterStatus\.archived/));
+    expect(screen.getByText('Login cleanup notes')).toBeTruthy();
+
+    view.rerender(tree(false));
+    view.rerender(tree(true));
+    expect(statusTab(/filterStatus\.active/).getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByText('Login cleanup notes')).toBeNull();
+  });
+
+  it('switches status tabs with meta+arrows clamped at both ends, by mouse, and resets selection', () => {
+    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION];
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={onClose} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+    const metaRight = () => fireEvent.keyDown(input, { key: 'ArrowRight', metaKey: true });
+    const metaLeft = () => fireEvent.keyDown(input, { key: 'ArrowLeft', metaKey: true });
+
+    expect(mocks.requestRemoteSessionStatus).not.toHaveBeenCalled();
+
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+          isComposing: true,
+        }),
+      );
+    });
+    expect(statusTab(/filterStatus\.active/).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.change(input, { target: { value: 'alpha' } });
+    expect(optionLabels()[0]).toBe('project-alpha');
+    metaRight();
+    expect(screen.queryByRole('button', { name: 'shortcuts.palette.exitProject' })).toBeNull();
+    expect(statusTab(/filterStatus\.archived/).getAttribute('aria-selected')).toBe('true');
+    expect(mocks.requestRemoteSessionStatus).toHaveBeenCalledWith('dev-remote-1', 'archived');
+    expect(optionLabels()).toEqual(['Login cleanup notes']);
+
+    metaRight();
+    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+    metaRight();
+    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(screen.getAllByRole('option')[1].getAttribute('aria-selected')).toBe('true');
+    metaLeft();
+    expect(screen.getAllByRole('option')[0].getAttribute('aria-selected')).toBe('true');
+
+    metaLeft();
+    metaLeft();
+    expect(statusTab(/filterStatus\.active/).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.click(statusTab(/filterStatus\.all/));
+    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+
+    const allTab = statusTab(/filterStatus\.all/);
+    allTab.focus();
+    fireEvent.keyDown(allTab, { key: 'ArrowRight', metaKey: true });
+    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('shows per-tab matching counts only while a query is typed', () => {
+    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION];
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+    expect(screen.getByRole('tablist').querySelector('.tabular-nums')).toBeNull();
+
+    fireEvent.change(input, { target: { value: 'login' } });
+    const counts = [...screen.getByRole('tablist').querySelectorAll('.tabular-nums')].map(
+      (el) => el.textContent,
+    );
+    expect(counts).toEqual(['2', '2', '4']);
+
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.getByRole('tablist').querySelector('.tabular-nums')).toBeNull();
+  });
+
+  it('mixes archived tasks into all, keeps archived tab to tasks only, and locates only the project when opening one', async () => {
+    mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION];
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={onClose} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+
+    fireEvent.click(statusTab(/filterStatus\.all/));
+    expect(optionLabels().slice(0, 6)).toEqual([
+      'Login remote active',
+      'Fix login redirect',
+      'Draft release notes',
+      'Tidy auth helpers',
+      'Login remote archived',
+      'Login cleanup notes',
+    ]);
+    expect(optionIconClass('Login remote archived')).toContain('archive');
+    expect(optionIconClass('Fix login redirect')).toContain('message-square');
+    const deltaOption = screen
+      .getAllByRole('option')
+      .find((item) => item.textContent?.includes('Login cleanup notes'));
+    expect(deltaOption?.textContent).toContain('project-alpha');
+
+    fireEvent.click(statusTab(/filterStatus\.archived/));
+    expect(optionLabels()).toEqual([
+      'Login remote archived',
+      'Login cleanup notes',
+      'Only archived project task',
+    ]);
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await vi.waitFor(() =>
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/sess-delta-arch'),
+    );
+    await vi.waitFor(() =>
+      expect(getPendingProjectFocus()).toMatchObject({
+        workingDir: expect.stringMatching(/project-alpha$/),
+      }),
+    );
+    expect(getPendingProjectFocus()?.sessionId).toBeUndefined();
+    consumePendingProjectFocus();
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/sess-only-arch'));
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('does not surface a project that only has archived tasks', () => {
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+
+    fireEvent.change(input, { target: { value: '@only' } });
+    expect(screen.queryByText('only-archived-proj')).toBeNull();
+
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(statusTab(/filterStatus\.all/));
+    fireEvent.change(input, { target: { value: 'Only archived' } });
+    expect(optionLabels()).toContain('Only archived project task');
+    expect(optionLabels()).not.toContain('only-archived-proj');
+  });
+
+  it('filters archived tasks inside a project scope with scoped counts', () => {
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+
+    fireEvent.change(input, { target: { value: '@alpha' } });
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(optionLabels()).toEqual(['Fix login redirect', 'Tidy auth helpers']);
+
+    fireEvent.keyDown(input, { key: 'ArrowRight', metaKey: true });
+    expect(optionLabels()).toEqual(['Login cleanup notes']);
+
+    fireEvent.change(input, { target: { value: 'login' } });
+    const counts = [...screen.getByRole('tablist').querySelectorAll('.tabular-nums')].map(
+      (el) => el.textContent,
+    );
+    expect(counts).toEqual(['1', '1', '2']);
+
+    fireEvent.keyDown(input, { key: 'ArrowLeft', metaKey: true });
+    expect(optionLabels()).toEqual(['Fix login redirect']);
+    fireEvent.keyDown(input, { key: 'ArrowRight', metaKey: true });
+    fireEvent.keyDown(input, { key: 'ArrowRight', metaKey: true });
+    expect(optionLabels()).toEqual(['Fix login redirect', 'Login cleanup notes']);
+  });
+
+  it('hides status tabs for command and project prefix modes', () => {
+    const view = render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+    expect(screen.getByRole('tablist')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: '>x' } });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    fireEvent.change(input, { target: { value: '@alpha' } });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.getByRole('tablist')).toBeTruthy();
+
+    view.unmount();
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="commands" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(optionLabels()).toContain('settings.shortcuts.items.new-maker.label');
+  });
+
+  it('lists commands in > mode from archived and all tabs, then returns to the same tab', () => {
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+
+    fireEvent.click(statusTab(/filterStatus\.archived/));
+    fireEvent.change(input, { target: { value: '>' } });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(optionLabels()).toContain('settings.shortcuts.items.new-maker.label');
+    expect(screen.queryByText('Login cleanup notes')).toBeNull();
+
+    fireEvent.change(input, { target: { value: '' } });
+    expect(statusTab(/filterStatus\.archived/).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('Login cleanup notes')).toBeTruthy();
+
+    fireEvent.click(statusTab(/filterStatus\.all/));
+    fireEvent.change(input, { target: { value: '>' } });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(optionLabels()).toContain('settings.shortcuts.items.new-maker.label');
+
+    fireEvent.change(input, { target: { value: '' } });
+    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('lists commands when switched straight into commands mode from the archived tab', () => {
+    const onClose = vi.fn();
+    const tree = (mode: 'all' | 'commands') => (
+      <MemoryRouter>
+        <CommandPaletteDialog open mode={mode} activeSessionId={null} onClose={onClose} />
+      </MemoryRouter>
+    );
+    const view = render(tree('all'));
+    fireEvent.click(statusTab(/filterStatus\.archived/));
+
+    view.rerender(tree('commands'));
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(optionLabels()).toContain('settings.shortcuts.items.new-maker.label');
+  });
+
+  it('uses inbox wording and a check icon for archived tasks in inbox mode', () => {
+    mocks.taskListMode = 'inbox';
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(statusTab(/inbox\.archived/)).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: /filterStatus\.archived/ })).toBeNull();
+
+    fireEvent.click(statusTab(/inbox\.archived/));
+    expect(optionLabels()).toContain('Login cleanup notes');
+    expect(optionIconClass('Login cleanup notes')).toContain('circle-check');
+    expect(optionIconClass('Login cleanup notes')).not.toContain('archive');
   });
 
   it('renders ShortcutCheatSheetDialog groups and navigates to shortcut settings on customize click', () => {

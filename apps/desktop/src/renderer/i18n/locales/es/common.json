@@ -28041,6 +28041,7 @@
       "footerOpenProject": "Ver tareas",
       "footerBack": "Volver",
       "footerClose": "Cerrar",
+      "footerSwitchStatus": "Cambiar",
       "sections": {
         "projects": "Proyectos",
         "tasks": "Tareas",
