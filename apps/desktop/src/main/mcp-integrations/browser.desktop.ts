@@ -2,6 +2,7 @@ import './browser-runtime-env.js';
 import nodePath from 'node:path';
 import { app, ipcMain } from 'electron';
 import { createBrowserRuntime } from './browser.js';
+import type { BrowserControlRuntime } from '@cindy/browser-control-runtime';
 import { genericOAuthSecretIo } from '../secrets/providerSecretStore.js';
 import * as settings from '../browser-backend-settings-store.desktop.js';
 import * as loader from '../browser-recipes/loader.desktop.js';
@@ -36,9 +37,11 @@ const createDesktopRuntime = () => createBrowserRuntime({ tempDir: () => app.get
 });
 type DesktopRuntime = ReturnType<typeof createDesktopRuntime>;
 let runtime: DesktopRuntime | undefined;
+let disposed = false;
 let uploadResolver: Parameters<DesktopRuntime['setBrowserSessionUploadRootResolver']>[0] | undefined;
 let userControl: Parameters<DesktopRuntime['setUserBrowserPageControlProvider']> | undefined;
 function getRuntime(): DesktopRuntime {
+  if (disposed) throw new Error('browser runtime is shutting down');
   if (runtime) return runtime;
   const created = createDesktopRuntime();
   if (uploadResolver) created.setBrowserSessionUploadRootResolver(uploadResolver);
@@ -54,12 +57,27 @@ export const setUserBrowserPageControlProvider: DesktopRuntime['setUserBrowserPa
   runtime?.setUserBrowserPageControlProvider(...args);
 };
 export const clearUserBrowserMarksForSession: DesktopRuntime['clearUserBrowserMarksForSession'] = id => runtime?.clearUserBrowserMarksForSession(id);
-export const disposeBrowserRuntime = () => runtime?.disposeBrowserRuntime() ?? Promise.resolve();
+export const disposeBrowserRuntime = () => {
+  disposed = true;
+  return runtime?.disposeBrowserRuntime() ?? Promise.resolve();
+};
 export const setActiveBrowserBackendKind: DesktopRuntime['setActiveBrowserBackendKind'] = (...args) => getRuntime().setActiveBrowserBackendKind(...args);
 export const setBrowserUseRealProfile: DesktopRuntime['setBrowserUseRealProfile'] = (...args) => getRuntime().setBrowserUseRealProfile(...args);
 export function getBrowserMcpDeps(): ReturnType<DesktopRuntime['getBrowserMcpDeps']> {
   let deps: ReturnType<DesktopRuntime['getBrowserMcpDeps']> | undefined;
-  const active = () => deps ??= getRuntime().getBrowserMcpDeps();
+  const active = () => {
+    const current = getRuntime();
+    return deps ??= current.getBrowserMcpDeps();
+  };
+  const control: BrowserControlRuntime = {
+    async call(request, options) {
+      if (disposed) return {
+        ok: false, action: request.action, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+        message: 'managed browser is shutting down; new calls are not accepted',
+      };
+      return active().getRuntime().call(request, options);
+    },
+  };
   return {
     experienceStore: browserExperienceStore(loader.userRecipesDir()),
     logger,
@@ -67,7 +85,7 @@ export function getBrowserMcpDeps(): ReturnType<DesktopRuntime['getBrowserMcpDep
     saveUserRecipe: writer.writeUserRecipe,
     recipeSecrets: { read: key => active().recipeSecrets.read(key), write: (key, value) => active().recipeSecrets.write(key, value) },
     recipeFiles: sessionId => active().recipeFiles(sessionId),
-    getRuntime: () => active().getRuntime(),
+    getRuntime: () => control,
     resolveProfile: profile => active().resolveProfile(profile),
     getBackendScope: () => active().getBackendScope(),
     getBackendKind: () => active().getBackendKind(),
@@ -94,7 +112,10 @@ export function registerBrowserBackendIpc() {
   if (registered) return;
   registered = true;
   let registeredHandlers: ReturnType<typeof createBrowserSettingsHandlers<Electron.IpcMainInvokeEvent>> | undefined;
-  const handlers = () => registeredHandlers ??= createBrowserSettingsHandlers(assertTrustedAppRendererEvent);
+  const handlers = () => {
+    const current = getRuntime();
+    return registeredHandlers ??= current.createBrowserSettingsHandlers(assertTrustedAppRendererEvent);
+  };
   ipcMain.handle('browser-backend:get-state', (event) => handlers().getState(event));
   ipcMain.handle('browser-backend:set-kind', (event, payload) => handlers().setKind(event, payload));
   ipcMain.handle('browser-backend:set-use-real-profile', (event, payload) => handlers().setUseRealProfile(event, payload));
