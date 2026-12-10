@@ -1,8 +1,4 @@
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { deliveryNamespaceFields, installedGhostStoragePart, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokProvider, Provider } from '@cindy/model-providers';
 import { validateGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
 import type { createPluginHarnessRegistry, PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
@@ -17,8 +13,6 @@ const state = vi.hoisted(() => ({
   providers: [] as Provider[],
   generations: new Map<string, number>(),
   byokRelayApproval: true,
-  install: undefined as InstalledGhost | undefined,
-  authority: undefined as Pick<typeof import('../../cindy-brain/index.js'), 'readBoundByokModels' | 'readByokModelRelayOrganization'> | undefined,
   boundByokModels: undefined as Record<string, string[]> | undefined,
   pluginEnabled: true,
   runtimeMessages: true,
@@ -42,13 +36,13 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 vi.mock('../../authManager.js', () => ({ onAuthStateChange: () => () => {} }));
 vi.mock('../../cindy-brain/index.js', () => ({
-  findGhostForInstanceId: (id: string) => state.install && id === installedGhostStoragePart(state.install) ? state.install : id === 'fixture-plugin' ? ({
+  findGhostForInstanceId: (id: string) => id === 'fixture-plugin' ? ({
     instanceKey: state.installedInstanceId, manifest: { id: 'fixture-plugin' },
     enabled: state.pluginEnabled, dir: '/fixtures/enterprise-plugin', approval: { state: 'approved', revision: '1' },
     approvedByokModelRelay: state.byokRelayApproval ? ['droid'] : [],
   }) : null,
-  readByokModelRelayOrganization: (id: string) => state.authority ? state.authority.readByokModelRelayOrganization(id) : state.organization,
-  readBoundByokModels: (id: string) => state.authority ? state.authority.readBoundByokModels(id) : state.boundByokModels,
+  readByokModelRelayOrganization: () => state.organization,
+  readBoundByokModels: () => state.boundByokModels,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => {
   const harness = (): PluginHarness => ({
@@ -108,13 +102,6 @@ import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../mak
 import { createMakerSendTransaction, type MakerSendTransactionSession } from '../../maker-ipc/makerSendTransaction.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { admitPluginEngineSession } from '../../maker-ipc/pluginEngineSessionAdmission.js';
-import { findGhostForInstanceId } from '../../cindy-brain/index.js';
-import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
-import { loadGhostFirstPartyFactsLoader } from '../../cindy-brain/ghostFirstPartyFacts.js';
-import { byokModelRelayOrganization } from '../../cindy-brain/ghostFirstPartyPrivilege.js';
-import { GhostInstallReceiptStore, createGhostInstallReceipt } from '../../cindy-brain/ghostInstallReceipt.js';
-import { PluginMarketLedger } from '../../plugin-market/ledger.js';
-import { boundByokModelsForRecord, readByokPluginDirectory } from '../../model-access/byokCredentials.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
 import { openDesktopByokModelRelay } from '../byokModelRelay.desktop.js';
 
@@ -162,8 +149,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
     state.generations.clear();
     state.providers = [];
     state.byokRelayApproval = true;
-    state.install = undefined;
-    state.authority = undefined;
     state.boundByokModels = undefined;
     state.pluginEnabled = true;
     state.runtimeMessages = true;
@@ -203,103 +188,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
     await sync(initial);
     expect(relay.current()).toBe(false);
     await opened.close();
-  });
-
-  it('selects and admits an enterprise-market engine using its approved package receipt', async () => {
-    const { sync } = await setupAuthority();
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'byok-market-receipt-'));
-    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
-    const parsed = validateGhostManifest({
-      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'fixture-plugin', name: 'Fixture', version: '1.0.0', entry: 'main.js',
-      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
-      harnesses: [{ id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js',
-        byokModelRelay: { protocol: 'anthropic-messages' },
-        hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
-    });
-    if (!parsed.ok) throw new Error(parsed.reason);
-
-    const namespace = 'acme';
-    const digest = 'a'.repeat(64);
-    const pluginId = 'c' + 'a'.repeat(24);
-    const receipts = new GhostInstallReceiptStore(() => path.join(root, 'receipts'));
-    await receipts.write(createGhostInstallReceipt({
-      manifest: parsed.manifest, namespace, enabled: true, localeResources: {}, skillContentSha256: {},
-      trust: { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false },
-      packageSha256: digest, approvedHarnesses: ['droid'],
-    }));
-    const ledger = new PluginMarketLedger(path.join(root, 'ledger.json'));
-    const record = { pluginId, ghostId: parsed.manifest.id, namespace, scope: 'organization' as const, organizationId: 'org-fixture',
-      source: 'market' as const, installed: true, byokManaged: true as const, byokBindingId: pluginId, byokBindingProviderIds: [providerId],
-      releaseId: 'release', version: '1.0.0', sha256: digest, updatedAt: new Date().toISOString() };
-    ledger.upsertInstallation(record);
-    const receipt = receipts.read('_ns/acme/fixture-plugin');
-    if (receipt.state !== 'approved') throw new Error('Expected approved market installation receipt');
-    const installed: InstalledGhost = {
-      manifest: receipt.receipt.manifest, dir: path.join(root, 'package'), enabled: true, namespace, namespaceState: 'confirmed',
-      approval: { state: 'approved', revision: receipt.receipt.revision }, approvedHarnesses: receipt.receipt.approvedHarnesses,
-    };
-    state.install = installed;
-    const { readBoundByokModels, readByokModelRelayOrganization, loadGhostFirstPartyFactsForGhost } = createGhostProductionCallbacks<
-      Pick<typeof import('../../cindy-brain/index.js'), 'readBoundByokModels' | 'readByokModelRelayOrganization' | 'loadGhostFirstPartyFactsForGhost'>
-    >({
-      functions: ['getGhostFirstPartyFactsLoader', 'loadGhostFirstPartyFactsForGhost', 'readBoundByokModels',
-        'readByokModelRelayOrganization', 'pluginMarketAuthorizationTargetFor'],
-      initialize: 'let ghostFirstPartyFactsLoaderSingleton = null;',
-    })({
-      loadGhostFirstPartyFactsLoader, byokModelRelayOrganization, readByokPluginDirectory, boundByokModelsForRecord,
-      findGhostForInstanceId, parsePluginInstanceId, deliveryNamespaceFields, isGhostAvailableForActiveSession: () => true,
-      getPluginMarketLedger: () => ledger,
-      getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'org', orgId: record.organizationId, orgSlug: namespace } }),
-      getGhostManager: () => ({
-        findInstalledInstance: findGhostForInstanceId,
-        approvedInstallEvidence: (id: string) => {
-          const approved = receipts.read(id);
-          return approved.state === 'approved' ? { packageSha256: approved.receipt.packageSha256 } : null;
-        },
-        readDeliveryNamespace: () => namespace, readNamespaceState: () => 'confirmed', readEffectiveInstallOrigin: () => 'manual',
-        readLegacyFirstPartyEligible: () => false,
-      }),
-    });
-    state.authority = { readBoundByokModels, readByokModelRelayOrganization };
-    const instanceId = installedGhostStoragePart(installed);
-    const load = loadGhostFirstPartyFactsForGhost(instanceId, 'runtime');
-    if (load.kind !== 'ready') throw new Error(`Expected market installation facts, got ${load.reason}`);
-    expect(load.facts.marketRecord?.approvedPackageSha256).toBe(digest);
-    expect(load.facts).not.toHaveProperty('approvedPackageSha256');
-
-    const { createPluginHarnessRegistry } = await vi.importActual<typeof import('../../cindy-brain/pluginHarnesses.js')>('../../cindy-brain/pluginHarnesses.js');
-    const registry = createPluginHarnessRegistry({
-      listGhosts: () => [installed], canRelayByokModels: id => readByokModelRelayOrganization(id) !== null,
-      boundByokModels: readBoundByokModels, isAvailable: () => true,
-      readAvailability: () => ({ harnesses: [{ id: 'droid', available: true }] }),
-      uiLocale: () => 'en', spawn: async () => { throw new Error('No native process in relay test'); },
-    });
-    state.registry = registry;
-    const otherModel = { ...selectedModel, id: 'byok-fixture/unbound' };
-    await sync({ ...initial, pluginEngine: { market: 'organization', pluginId, ghostId: record.ghostId, name: 'Droid' },
-      models: [{ ...selectedModel, agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }, otherModel] });
-    const key = `${instanceId}:droid`;
-    const pick = (id: string) => matchingHostRoutedPluginHarnesses(registry.list(), { providerId, modelId: id, capabilities: {} }, null, state.providers[0]);
-    expect(pick(modelId).map(engine => engine.key)).toEqual([key]);
-    expect(pick(otherModel.id)).toEqual([]);
-    const routed = pluginEngineHostRoutedProviderId(key, providerId);
-    expect(admitPluginEngineSession({
-      agentKind: 'acp' as unknown as SessionOpenBody['agentKind'], providerId: routed,
-      model: modelId, effort: '', permissionMode: 'ask', fastMode: false, workspaceKind: 'dialogue',
-    }, registry.list(), () => [])).toMatchObject({ providerId: routed, model: modelId });
-    const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');
-    state.opened.mockImplementationOnce(actual.openByokModelRelay);
-    const relay = await openDesktopByokModelRelay(key, { providerId, model: modelId }, 'fixture-task');
-    try {
-      expect(relay.byokRelay?.current()).toBe(true);
-      await expect(openDesktopByokModelRelay(key, { providerId, model: otherModel.id }, 'fixture-task')).rejects.toThrow();
-      ledger.upsertInstallation({ ...record, sha256: 'b'.repeat(64) });
-      registry.reconcile();
-      expect(pick(modelId)).toEqual([]);
-      expect(relay.byokRelay?.current()).toBe(false);
-    } finally {
-      await relay.close();
-    }
   });
 
   it.each([

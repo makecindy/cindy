@@ -654,6 +654,7 @@ let registryDeps: PluginHarnessRegistryDeps = UNCONFIGURED;
 const registry = createPluginHarnessRegistry({
   listGhosts: () => registryDeps.listGhosts(),
   canRelayByokModels: (ghostId) => registryDeps.canRelayByokModels?.(ghostId) === true,
+  boundByokModels: (ghostId) => registryDeps.boundByokModels?.(ghostId),
   isAvailable: (ghostId) => registryDeps.isAvailable(ghostId),
   readAvailability: (ghostId) => registryDeps.readAvailability(ghostId),
   uiLocale: () => registryDeps.uiLocale(),
