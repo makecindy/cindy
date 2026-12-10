@@ -1427,7 +1427,13 @@ describe('TerminalTabBody remote ownership', () => {
     expect(api.describeRemote).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])('handles a preparation reply after hiding (user submitted=%s)', async (userInitiated) => {
+  it.each([
+    { userInitiated: false, handoff: 'none', collapsed: false },
+    { userInitiated: true, handoff: 'none', collapsed: false },
+    { userInitiated: true, handoff: 'before-connect', collapsed: false },
+    { userInitiated: true, handoff: 'before-connect', collapsed: true },
+    { userInitiated: true, handoff: 'while-preparing', collapsed: true },
+  ])('handles a preparation reply after hiding ($userInitiated, $handoff, collapsed=$collapsed)', async ({ userInitiated, handoff, collapsed }) => {
     const api = window.electronAPI.terminal;
     const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
     const state = { created: false, exited: null, title: '', shellId: '', shellDisplayName: '' };
@@ -1440,14 +1446,21 @@ describe('TerminalTabBody remote ownership', () => {
     if (userInitiated) describeRemote.mockResolvedValueOnce({ ...description, ticket: undefined });
     describeRemote.mockReturnValueOnce(new Promise(resolve => { resolvePreparation = resolve; }));
 
+    if (handoff === 'before-connect') markPtyDetached(ctx.tabId);
     const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
     if (userInitiated) fireEvent.click(await screen.findByText('rightSidebar.terminal.remote.connect'));
     const preparations = userInitiated ? 2 : 1;
     await waitFor(() => expect(describeRemote).toHaveBeenCalledTimes(preparations));
-    view.rerender(<TerminalTabBody state={state} ctx={ctx} active={false} />);
+    if (handoff === 'while-preparing') markPtyDetached(ctx.tabId);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active={collapsed} shellVisible={!collapsed} />);
     await act(async () => resolvePreparation(description));
 
     expect(describeRemote).toHaveBeenCalledTimes(preparations);
+    if (handoff === 'while-preparing') {
+      expect(api.create).toHaveBeenCalledTimes(1);
+      expect(api.create).not.toHaveBeenCalledWith(expect.objectContaining({ remote: expect.objectContaining({ ticket: 'prepared-ticket' }) }));
+      return;
+    }
     if (userInitiated) {
       expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({
         remote: expect.objectContaining({ ticket: 'prepared-ticket' }),

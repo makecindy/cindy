@@ -79,14 +79,19 @@ function RemoteTerminalUnavailable() {
   );
 }
 
+export interface TerminalLaunchOrigin {
+  entry: XtermEntry;
+  revision: XtermEntry['ptyAttachmentRevision'];
+}
+
 /** Local and SSH shells share the same xterm pool, IPC and tab lifecycle. */
-export function TerminalSessionBody({ state, ctx, active, shellVisible = true, remote, allowHiddenLaunch = false, onConnectionDisposed, onEditConnection, onPrepare, onTicketUsed }: Props & {
+export function TerminalSessionBody({ state, ctx, active, shellVisible = true, remote, launchOrigin, onConnectionDisposed, onEditConnection, onPrepare, onClearTicket }: Props & {
   remote?: RemoteTerminalContext & { ticket?: string };
-  allowHiddenLaunch?: boolean;
+  launchOrigin?: TerminalLaunchOrigin;
   onConnectionDisposed?: () => void;
   onEditConnection?: () => void;
   onPrepare?: () => void;
-  onTicketUsed?: (ticket: string) => void;
+  onClearTicket?: (ticket: string) => void;
 }) {
   const { tabId, workdir, patchState } = ctx;
   const isRemote = Boolean(remote);
@@ -229,7 +234,11 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       if (cancelled || entry.closing || restartingRef.current) return;
       const revision = entry.ptyAttachmentRevision;
       const hidden = activeRef.current === false || !shellVisibleRef.current;
-      if (hidden && (!remote?.ticket || !allowHiddenLaunch || revision !== undefined)) return;
+      if (remote?.ticket && launchOrigin && (launchOrigin.entry !== entry || launchOrigin.revision !== revision)) {
+        if (!hidden) onClearTicket?.(remote.ticket);
+        return;
+      }
+      if (hidden && (!remote?.ticket || !launchOrigin)) return;
       if ((pending && pending.revision === revision) || (settled && settled.revision === revision)) return;
       if (entry.ptyAttached && attachedEntryRef.current === entry) {
         setAttachmentPending(false);
@@ -263,7 +272,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         ...(remote ? { remote } : {}),
       }).then((result) => {
         const applied = finish();
-        if (remote?.ticket) onTicketUsed?.(remote.ticket);
+        if (remote?.ticket) onClearTicket?.(remote.ticket);
         if (!applied) return;
         entry.ptyAttached = true;
         attachedEntryRef.current = entry;
@@ -319,7 +328,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       attachWhenVisibleRef.current = null;
       entry.closeCancelledListeners.delete(attach);
     };
-  }, [state.created, suspended, tabId, workdir, patchState, remote, isRemote, allowHiddenLaunch, onPrepare, onTicketUsed]);
+  }, [state.created, suspended, tabId, workdir, patchState, remote, isRemote, launchOrigin, onPrepare, onClearTicket]);
 
   useEffect(() => {
     if (visible && !restarting) attachWhenVisibleRef.current?.();
