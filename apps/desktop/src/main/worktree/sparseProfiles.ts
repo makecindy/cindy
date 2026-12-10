@@ -389,6 +389,43 @@ export async function requireWorktreeSparseProfile(
   return profile;
 }
 
+function collapseConeSparsePaths(sparsePaths: readonly string[]): string[] {
+  const unique = [...new Set(sparsePaths.map((item) => item.replace(/^\/+|\/+$/g, '')).filter(Boolean))].sort(
+    (left, right) => left.split('/').length - right.split('/').length || left.localeCompare(right),
+  );
+  const kept: string[] = [];
+  for (const candidate of unique) {
+    if (kept.some((ancestor) => candidate === ancestor || candidate.startsWith(ancestor + '/'))) continue;
+    kept.push(candidate);
+  }
+  return kept;
+}
+
+export function expectedConeSparseCheckoutLines(sparsePaths: readonly string[]): Set<string> {
+  const expected = new Set<string>(['/*', '!/*/']);
+  for (const dir of collapseConeSparsePaths(sparsePaths)) {
+    const segments = dir.split('/');
+    for (let index = 1; index < segments.length; index += 1) {
+      const prefix = segments.slice(0, index).join('/');
+      expected.add('/' + prefix + '/');
+      expected.add('!/' + prefix + '/*/');
+    }
+    expected.add('/' + dir + '/');
+  }
+  return expected;
+}
+
+export function isPathCoveredByConeSparsePaths(relPath: string, sparsePaths: readonly string[]): boolean {
+  const normalized = relPath.replace(/^\/+/, '');
+  if (!normalized.includes('/')) return true;
+  for (const dir of sparsePaths) {
+    const cleanDir = dir.replace(/^\/+|\/+$/g, '');
+    if (!cleanDir) continue;
+    if (normalized === cleanDir || normalized.startsWith(cleanDir + '/')) return true;
+  }
+  return false;
+}
+
 export function shouldSkipLfsSmudgeForSparseProfile(
   profile: Pick<ResolvedWorktreeSparseProfile, 'lfsInclude' | 'lfsExclude'>,
 ): boolean {
