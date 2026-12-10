@@ -33,9 +33,9 @@ export function UserPromptSection() {
     {legacyConflict !== undefined && (
       <SettingsCard>
         <SettingsField title={t('settings.personalization.legacyConflictTitle')} hint={t('settings.personalization.legacyConflictDescription')}>
-          <textarea aria-label={t('settings.personalization.legacyConflictTitle')} readOnly value={legacyConflict}
+          <textarea data-settings-search-action="Inspect the preserved legacy prompt during migration conflict resolution" aria-label={t('settings.personalization.legacyConflictTitle')} readOnly value={legacyConflict}
             className="min-h-[132px] w-full resize-y rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-13 leading-[1.6] text-[var(--settings-input-text)]" />
-          <Button variant="secondary" onClick={() => void keepCurrentUserPrompt().catch(() => toast.error(t('hostSettings.saveFailed')))}>
+          <Button data-settings-search-action="Keep the current prompt and acknowledge the legacy conflict" variant="secondary" onClick={() => void keepCurrentUserPrompt().catch(() => toast.error(t('hostSettings.saveFailed')))}>
             {t('settings.personalization.legacyConflictKeep')}
           </Button>
         </SettingsField>
@@ -227,7 +227,7 @@ export function UserPromptEditor({
             {t(unavailable ? 'hostSettings.loadFailed' : 'hostSettings.changed')}
           </p>
         )}
-        {unavailable && retryValue && <Button variant="secondary" size="sm" onClick={() => { void retryValue().catch(() => {}); }}>
+        {unavailable && retryValue && <Button data-settings-search-action="Retry loading an unavailable prompt" variant="secondary" size="sm" onClick={() => { void retryValue().catch(() => {}); }}>
           {t('commonUi.retry')}
         </Button>}
         {conflicted && ready && revision && (
@@ -235,11 +235,11 @@ export function UserPromptEditor({
             <p className="text-13 text-[var(--settings-section-desc)]">{t('settings.personalization.conflictCurrent')}</p>
             <div className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-13 text-[var(--settings-input-text)]">{value || '—'}</div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" size="sm" disabled={busy || voice.isBusy}
+              <Button data-settings-search-action="Replace the prompt draft with the latest saved value" variant="secondary" size="sm" disabled={busy || voice.isBusy}
                 onClick={() => setDraft(current => current.ownerKey === ownerKey ? { value, revision, ownerKey } : current)}>
                 {t('settings.personalization.conflictUseLatest')}
               </Button>
-              <Button variant="secondary" size="sm" disabled={busy || voice.isBusy}
+              <Button data-settings-search-action="Keep the prompt draft when the saved value changed" variant="secondary" size="sm" disabled={busy || voice.isBusy}
                 onClick={() => setDraft(current => current.ownerKey === ownerKey ? { ...current, revision } : current)}>
                 {t('settings.personalization.conflictKeepMine')}
               </Button>
