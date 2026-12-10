@@ -293,15 +293,19 @@ it.each([
       expect(fs.readFileSync(manifestFile)).toEqual(originalManifest);
       expect(fs.readFileSync(receipt, 'utf8')).toBe(replacement);
       expect(receipts.readPendingMutationSync(relId).state).toBe('missing');
+    } else if (scenario === 'legacy-confirmation') {
+      await expect(removal).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(uninstallTasks).not.toHaveBeenCalled();
+      expect(invalidatePlugin).not.toHaveBeenCalled();
+      expect(fs.readFileSync(manifestFile)).toEqual(originalManifest);
+      expect(fs.readFileSync(receipt, 'utf8')).toBe(replacement);
+      expect(receipts.readPendingMutationSync(relId).state).toBe('missing');
     } else {
       await expect(removal).resolves.toEqual({ ok: true });
       expect(uninstallTasks).toHaveBeenCalledOnce();
       expect(invalidatePlugin).toHaveBeenCalledOnce();
       expect(fs.existsSync(ghost.dir)).toBe(false);
-      if (scenario === 'legacy-confirmation') {
-        expect(fs.readFileSync(receipt, 'utf8')).toBe(replacement);
-        expect(receipts.readPendingMutationSync(relId).state).toBe('valid');
-      } else {
+      if (scenario === 'corrupt-unchanged') {
         expect(fs.existsSync(receipt)).toBe(false);
         expect(receipts.readPendingMutationSync(relId).state).toBe('missing');
       }

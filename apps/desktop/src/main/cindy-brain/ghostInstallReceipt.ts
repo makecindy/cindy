@@ -237,6 +237,14 @@ export type GhostInstallReceiptRecoveryReadResult =
   | Extract<GhostInstallReceiptReadResult, { state: 'invalid' }>
   | { state: 'unreadable'; reason: string };
 
+export function matchesUninstallApproval(
+  current: GhostInstallReceiptRecoveryReadResult, approval?: string, fingerprint?: string, allowMissing = true,
+): boolean {
+  if (current.state === 'missing') return allowMissing;
+  if (current.state === 'approved') return approval === 'approved:' + current.receipt.revision;
+  return current.state === 'invalid' && approval === 'invalid' && fingerprint !== undefined && current.fingerprint === fingerprint;
+}
+
 export interface GhostLegacyMigrationLedger {
   version: 1;
   migratedAt: string;
@@ -264,7 +272,11 @@ export type GhostPendingMutation =
       sourceStateArchiveId?: string;
       simulatorPreviousRelId?: string;
     }
-  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string; approval?: string };
+  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string; approval?: string; approvalFingerprint?: string };
+
+function validUninstallApprovalFingerprint(approval: unknown, fingerprint: unknown): fingerprint is string {
+  return approval === 'invalid' && typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint);
+}
 
 function validUninstallStoragePart(id: string, value: unknown): value is string {
   const target = parsePluginInstallRelId(id);
@@ -403,6 +415,12 @@ export class GhostInstallReceiptStore {
       if (!this.assertPathParentSync(receiptPath, false, root)) {
         return { state: 'missing' };
       }
+      if (fingerprintInvalid) {
+        const kind = classifyCleanupEntrySync(receiptPath);
+        if (kind !== 'file' && kind !== 'missing') {
+          return { state: 'unreadable', reason: 'receipt path is not a regular file' };
+        }
+      }
       const realRoot = fs.realpathSync(root);
       cacheKey = `${realRoot}\0${id}`;
       const read = readBoundedFileNoFollowSyncWithStat(receiptPath, MAX_RECEIPT_BYTES, {
@@ -537,24 +555,30 @@ export class GhostInstallReceiptStore {
   }
 
   async remove(id: string, expectedApproval?: string, fingerprint?: string): Promise<void> {
+    if (expectedApproval !== undefined) {
+      const root = this.rootDir();
+      return withApprovalLock(root, id, async () => {
+        const readCurrent = () => {
+          if (this.rootDir() !== root) throw new Error('Plugin approval root changed');
+          const current = this.readForRecovery(id, undefined, true);
+          const confirmed = expectedApproval.startsWith('approved:') || expectedApproval === 'invalid';
+          if (!matchesUninstallApproval(current, expectedApproval, fingerprint, !confirmed)) {
+            throw new Error('Cannot identify the installed approval');
+          }
+          return current;
+        };
+        const current = readCurrent();
+        if (current.state === 'missing') return;
+        const assertCurrent = () => { readCurrent(); };
+        await this.removeSkillSnapshots(id, current.state === 'approved' ? current.receipt.revision : undefined, assertCurrent);
+        assertCurrent();
+        this.removeSync(id);
+      });
+    }
     const receiptPath = this.receiptPath(id);
     if (!this.assertPathParentSync(receiptPath)) return;
     const receiptKind = await classifyCleanupEntry(receiptPath);
-    let revision: string | undefined;
-    if (expectedApproval !== undefined) {
-      using lock = acquireApprovalLockSync(this.rootDir(), id);
-      if (fingerprint && !['file', 'missing'].includes(classifyCleanupEntrySync(receiptPath))) {
-        throw new Error('Cannot identify the installed approval');
-      }
-      const current = this.readForRecovery(id, undefined, fingerprint !== undefined);
-      if (expectedApproval === 'invalid' && current.state === 'invalid' && fingerprint && current.fingerprint === fingerprint) {
-        return this.removeSync(id);
-      }
-      if (current.state === 'unreadable' || current.state === 'invalid') throw new Error('Cannot identify the installed approval');
-      if (current.state !== 'approved' || 'approved:' + current.receipt.revision !== expectedApproval) return;
-      revision = current.receipt.revision;
-      this.removeSync(id);
-    } else if (receiptKind === 'missing') {
+    if (receiptKind === 'missing') {
     } else if (receiptKind !== 'file') {
       throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
     } else {
@@ -564,7 +588,11 @@ export class GhostInstallReceiptStore {
       } catch {
       }
     }
-    const snapshotPath = await this.assertManagedSnapshotParent(id, { createMissing: false });
+    await this.removeSkillSnapshots(id);
+  }
+
+  private async removeSkillSnapshots(id: string, revision?: string, assertCurrent?: () => void): Promise<void> {
+    const snapshotPath = await this.assertManagedSnapshotParent(id, { createMissing: false, assertCurrent });
     if (!snapshotPath) return;
     if (revision && await classifyCleanupEntry(path.join(snapshotPath, revision)) === 'missing') return;
     const parentDir = revision ? snapshotPath : path.dirname(snapshotPath);
@@ -578,7 +606,7 @@ export class GhostInstallReceiptStore {
       },
       operation: 'remove',
       targetName: revision ?? id.split('/').at(-1)!,
-    });
+    }, assertCurrent);
   }
 
   removeSync(id: string): void {
@@ -842,6 +870,10 @@ export class GhostInstallReceiptStore {
   }
 
   async writePendingMutation(id: string, entry: GhostPendingMutation): Promise<void> {
+    if (entry.kind === 'uninstall' && entry.approvalFingerprint !== undefined &&
+        !validUninstallApprovalFingerprint(entry.approval, entry.approvalFingerprint)) {
+      throw new Error('journal uninstall approval fingerprint is invalid');
+    }
     if (entry.kind === 'uninstall' && entry.trashId !== undefined && !isRevision(entry.trashId)) {
       throw new Error('journal uninstall trash identity is invalid');
     }
@@ -863,8 +895,10 @@ export class GhostInstallReceiptStore {
       `.pending-${id.replaceAll('/', '.')}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`,
     );
     if (entry.kind === 'uninstall' && entry.approval === undefined) {
-      const current = this.read(id);
-      entry = { ...entry, approval: current.state === 'approved' ? 'approved:' + current.receipt.revision : current.state };
+      const current = this.readForRecovery(id, undefined, true);
+      if (current.state === 'unreadable') throw new Error('Cannot identify the installed approval');
+      entry = { ...entry, approval: current.state === 'approved' ? 'approved:' + current.receipt.revision :
+        current.state === 'missing' ? 'legacy-unapproved' : current.state };
     }
     const version = entry.kind === 'uninstall' && entry.trashId !== undefined ? 2 : 1;
     try {
@@ -937,6 +971,10 @@ export class GhostInstallReceiptStore {
       if (raw.approval !== undefined && !isGhostInstallApprovalToken(raw.approval)) {
         return { state: 'invalid', reason: 'journal uninstall approval is invalid' };
       }
+      const fingerprint = raw.approvalFingerprint;
+      if (fingerprint !== undefined && !validUninstallApprovalFingerprint(raw.approval, fingerprint)) {
+        return { state: 'invalid', reason: 'journal uninstall approval fingerprint is invalid' };
+      }
       const part = raw.privateStateStoragePart;
       if (part !== undefined && !validUninstallStoragePart(id, part)) {
         return { state: 'invalid', reason: 'journal uninstall storage identity is invalid' };
@@ -949,6 +987,7 @@ export class GhostInstallReceiptStore {
           ...(part !== undefined ? { privateStateStoragePart: part } : {}),
           ...(detachedUninstall ? { trashId } : {}),
           ...(typeof raw.approval === 'string' ? { approval: raw.approval } : {}),
+          ...(fingerprint !== undefined ? { approvalFingerprint: fingerprint } : {}),
         },
       };
     }

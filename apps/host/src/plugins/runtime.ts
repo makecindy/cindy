@@ -1241,8 +1241,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (!ghost || installedGhostStoragePart(ghost) !== id ||
         (lockedTargetDir !== undefined && ghost.dir !== lockedTargetDir) ||
         ghostInstallApprovalToken(ghost.approval) !== approval ||
-        (approval === 'invalid' && fingerprint !== undefined &&
-          (ghost.approval.state !== 'invalid' || ghost.approval.fingerprint !== fingerprint)))
+        (approval === 'invalid' &&
+          (fingerprint === undefined || ghost.approval.state !== 'invalid' || ghost.approval.fingerprint !== fingerprint)))
       throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
     return ghost;
   }

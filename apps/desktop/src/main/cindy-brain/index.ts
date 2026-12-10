@@ -8993,8 +8993,8 @@ function matchesConfirmedGhost(current: InstalledGhost | undefined, confirmed: C
     installedGhostPhysicalRelId(current) === confirmed.physicalId &&
     current.manifest.version === confirmed.version &&
     ghostInstallApprovalToken(current.approval) === confirmed.approval &&
-    (confirmed.approval !== 'invalid' || confirmed.fingerprint === undefined ||
-      (current.approval.state === 'invalid' && current.approval.fingerprint === confirmed.fingerprint));
+    (confirmed.approval !== 'invalid' || (confirmed.fingerprint !== undefined &&
+      current.approval.state === 'invalid' && current.approval.fingerprint === confirmed.fingerprint));
 }
 
 export async function uninstallGhostAndCleanup(

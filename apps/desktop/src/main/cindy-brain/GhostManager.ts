@@ -140,6 +140,7 @@ import {
   GhostInstallReceiptStore,
   hashApprovedSkillContent,
   isValidGhostSourceStateArchiveId,
+  matchesUninstallApproval,
   readLegacyInstallTrust,
   type GhostInstallReceipt,
   type GhostInstallReceiptReadResult,
@@ -1534,32 +1535,31 @@ export class GhostManager {
           const trashDir = marker.trashId && uninstallTrashPath(finalDir, marker.trashId);
           const packageDir = trashDir || finalDir;
           const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(finalDir) !== 'missing';
-          const current = this.receiptStore.readForRecovery(id);
-          const legacyComplete = marker.approval === undefined && current.state === 'missing' &&
-            this.recoveryEntryKind(finalDir) === 'missing';
-          const removePackage = (legacy = legacyComplete) => {
-            const target = legacy ? trashDir : packageDir;
+          const current = this.receiptStore.readForRecovery(id, undefined, true);
+          const isLegacyJournal = marker.approval === undefined;
+          const removePackage = () => {
+            const target = isLegacyJournal ? trashDir : packageDir;
             if (target && this.recoveryEntryKind(target) === 'directory') {
               fs.rmSync(target, { recursive: true, force: true });
             }
           };
-          if ((marker.approval === undefined && !legacyComplete) || (current.state !== 'missing' &&
-              marker.approval !== approvalTokenFor(this.receiptStore.read(id)))) {
+          if (isLegacyJournal ? this.recoveryEntryKind(finalDir) !== 'missing' || current.state !== 'missing' :
+              !matchesUninstallApproval(current, marker.approval, marker.approvalFingerprint)) {
             blockedMutationIds.add(id);
-            if (trashDir) removePackage();
             this.contendedUninstalls.set(this.isolationKey(id), id);
             continue;
           }
-          if (replacementPresent()) {
+          if (replacementPresent() && !isLegacyJournal) {
             removePackage();
             this.receiptStore.clearPendingMutationSync(id);
             this.contendedUninstalls.delete(this.isolationKey(id));
             this.untrustedApprovals.delete(this.isolationKey(id));
             continue;
           }
-          const fromPart = this.prepareInterruptedUninstall(id, marker);
-          if (!legacyComplete) this.receiptStore.removeSync(id);
-          if (fromPart !== undefined) {
+          const revokeCorrupt = current.state === 'invalid';
+          const fromPart = revokeCorrupt ? undefined : this.prepareInterruptedUninstall(id, marker);
+          if (current.state === 'approved') this.receiptStore.removeSync(id);
+          if (revokeCorrupt || fromPart !== undefined) {
             const recoveryKey = this.isolationKey(id);
             if (!this.pendingMutationRecoveries.has(recoveryKey)) {
               const recoveryOwner = this.currentOwnerContextKey();
@@ -1569,18 +1569,31 @@ export class GhostManager {
                     JSON.stringify(this.receiptStore.readPendingMutationSync(id)) !== JSON.stringify(markerResult)) {
                   throw new Error('uninstall recovery transaction superseded');
                 }
-                const isLegacyJournal = marker.approval === undefined;
-                const assertNoReplacement = () => {
+                const assertPackage = () => {
                   if (replacementPresent() ||
-                      (isLegacyJournal && (this.recoveryEntryKind(finalDir) !== 'missing' ||
-                        this.receiptStore.readForRecovery(id).state !== 'missing'))) {
+                      (isLegacyJournal && this.recoveryEntryKind(finalDir) !== 'missing')) {
                     throw new Error('plugin installation replaced during uninstall recovery');
                   }
                 };
+                assertPackage();
+                let recoveryPart = fromPart;
+                if (revokeCorrupt) {
+                  if (!matchesUninstallApproval(this.receiptStore.readForRecovery(id, undefined, true),
+                    marker.approval, marker.approvalFingerprint)) throw new Error('uninstall approval changed');
+                  recoveryPart = this.prepareInterruptedUninstall(id, marker);
+                  await this.receiptStore.remove(id, marker.approval, marker.approvalFingerprint);
+                }
+                const assertNoReplacement = () => {
+                  assertPackage();
+                  if (this.receiptStore.readForRecovery(id, undefined, true).state !== 'missing') {
+                    throw new Error('uninstall approval changed');
+                  }
+                };
                 assertNoReplacement();
-                const cleanupComplete = await this.cleanupUninstallSourceState(id, fromPart, assertNoReplacement);
+                const cleanupComplete = recoveryPart === undefined ||
+                  await this.cleanupUninstallSourceState(id, recoveryPart, assertNoReplacement);
                 assertNoReplacement();
-                removePackage(isLegacyJournal);
+                removePackage();
                 if (!cleanupComplete) {
                   this.options.log?.warn('ghost uninstall left journal for private state cleanup', { id });
                   return;
@@ -5511,12 +5524,12 @@ export class GhostManager {
     };
     try {
       assertCurrent();
-      const legacyComplete = marker.approval === undefined;
-      if (legacyComplete && this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
+      const current = this.receiptStore.readForRecovery(relId, undefined, true);
+      if (!matchesUninstallApproval(current, marker.approval, marker.approvalFingerprint)) return false;
       this.untrustedApprovals.add(this.isolationKey(relId));
       const fromPart = this.prepareInterruptedUninstall(relId, marker);
       assertCurrent();
-      if (!legacyComplete) await this.receiptStore.remove(relId, marker.approval);
+      if (current.state !== 'missing') await this.receiptStore.remove(relId, marker.approval, marker.approvalFingerprint);
       assertCurrent();
       if (this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
       if (fromPart !== undefined && !await this.cleanupUninstallSourceState(relId, fromPart, assertPackageAbsent)) {
@@ -5575,6 +5588,19 @@ export class GhostManager {
     }
     const confirmed = options.confirmedPackage;
     const relId = confirmed ? id : this.resolvePhysicalRelId(id) ?? pluginInstallRelId(identity);
+    const owner = this.currentOwnerContextKey();
+    return this.withInstallApprovalLock(relId, async () => {
+      if (this.currentOwnerContextKey() !== owner) {
+        return { rejection: { code: 'approval-required', reason: 'The confirmed plugin installation changed' } };
+      }
+      return this.uninstallWithApprovalLock(relId, identity, options);
+    });
+  }
+
+  private async uninstallWithApprovalLock(
+    relId: string, identity: PluginLogicalIdentity, options: GhostUninstallOptions,
+  ): Promise<UninstallResult> {
+    const confirmed = options.confirmedPackage;
     const dir = this.contentPath(relId);
     const pending = this.receiptStore.readPendingMutationSync(relId);
     const existingUninstall = pending.state === 'valid' && pending.mutation.kind === 'uninstall'
@@ -5597,45 +5623,48 @@ export class GhostManager {
       (this.options.onUninstallSourceState ? this.storageKeyForContent(relId) : '');
     options.assertCurrent?.();
     const previouslyQuarantined = this.untrustedApprovals.has(this.isolationKey(relId));
-    if (existingUninstall && (existingUninstall.approval === undefined ||
-        (this.receiptStore.readForRecovery(relId).state !== 'missing' &&
-          existingUninstall.approval !== approvalTokenFor(this.receiptStore.read(relId))))) {
-      return { rejection: { code: 'io', reason: 'Uninstall intent no longer identifies this installation' } };
-    }
-    const observed = existingUninstall || confirmed ? undefined : this.receiptStore.read(relId);
-    const approval = existingUninstall?.approval ?? confirmed?.approval ?? approvalTokenFor(observed!);
-    const fingerprint = confirmed?.fingerprint ?? (observed?.state === 'invalid' ? observed.fingerprint : undefined);
+    const changed = { rejection: { code: 'approval-required' as const, reason: 'The confirmed plugin installation changed' } };
+    const observed = this.receiptStore.readForRecovery(relId, undefined, true);
+    if (observed.state === 'unreadable' || (existingUninstall && existingUninstall.approval === undefined)) return changed;
+    const approval = existingUninstall?.approval ?? confirmed?.approval ??
+      (observed.state === 'missing' ? 'legacy-unapproved' : approvalTokenFor(observed));
+    const fingerprint = existingUninstall ? existingUninstall.approvalFingerprint : confirmed ? confirmed.fingerprint :
+      observed.state === 'invalid' ? observed.fingerprint : undefined;
+    if (approval === 'invalid' && fingerprint === undefined) return changed;
+    const allowMissingReceipt = Boolean(existingUninstall) || approval === 'legacy-unapproved';
+    const currentMatches = () => matchesUninstallApproval(
+      this.receiptStore.readForRecovery(relId, undefined, true), approval, fingerprint, allowMissingReceipt);
+    if (!matchesUninstallApproval(observed, approval, fingerprint, allowMissingReceipt)) return changed;
     const trashId = confirmed && crypto.randomUUID();
     const trashDir = trashId && uninstallTrashPath(dir, trashId);
     if (!existingUninstall || (cleanupPrivateState && existingUninstall.privateStateStoragePart === undefined)) {
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'uninstall', approval,
+        ...(fingerprint !== undefined ? { approvalFingerprint: fingerprint } : {}),
         ...(builtinTombstone ? { builtinTombstone: true } : {}),
         ...(cleanupPrivateState ? { privateStateStoragePart: fromPart } : {}),
         ...(trashId ? { trashId } : {}),
       });
     }
-    if (confirmed && trashDir) {
-      let detached = false;
+    const abandonClaim = async () => {
+      if (!existingUninstall) await this.receiptStore.clearPendingMutation(relId).catch(() => undefined);
+    };
+    try {
+      confirmed?.assertCurrent();
+    } catch {
+      await abandonClaim();
+      return changed;
+    }
+    if (!this.isRealDirChildRel(relId) || !currentMatches()) {
+      await abandonClaim();
+      return changed;
+    }
+    if (trashDir) {
       try {
-        using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), relId);
-        const current = this.readApproval(relId);
-        if (!this.isRealDirChildRel(relId) || approvalTokenFor(current) !== confirmed.approval ||
-            (confirmed.approval === 'invalid' && confirmed.fingerprint !== undefined &&
-              (current.state !== 'invalid' || current.fingerprint !== confirmed.fingerprint))) {
-          return { rejection: { code: 'approval-required', reason: 'The confirmed plugin installation changed' } };
-        }
-        confirmed.assertCurrent();
-        try {
-          fs.renameSync(dir, trashDir);
-          detached = true;
-        } catch (error) {
-          return { rejection: { code: 'io', reason: error instanceof Error ? error.message : String(error) } };
-        }
-      } finally {
-        if (!detached) await this.receiptStore.clearPendingMutation(relId).catch(error => {
-          this.options.log?.warn('could not clear uncommitted plugin removal', { id: relId, code: ghostUninstallStorageErrorCode(error) });
-        });
+        fs.renameSync(dir, trashDir);
+      } catch (error) {
+        if (!existingUninstall) await this.receiptStore.clearPendingMutation(relId).catch(() => undefined);
+        return { rejection: { code: 'io', reason: error instanceof Error ? error.message : String(error) } };
       }
     }
     this.untrustedApprovals.add(this.isolationKey(relId));
@@ -5662,7 +5691,13 @@ export class GhostManager {
         };
       }
     }
-    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId, approval, fingerprint);
+    const approvalRemoved = existingUninstall && observed.state === 'missing'
+      ? true : await this.removeInstallApprovalUnlocked(relId, approval, fingerprint);
+    if (!approvalRemoved && (approval === 'invalid' || !currentMatches())) {
+      if (!trashDir) return { rejection: { code: 'io', reason: 'Plugin approval cleanup did not finish' } };
+      if (options.notify !== false) this.notifyRosterChanged();
+      return { ok: true };
+    }
     if (this.options.onUninstallSourceState) this.untrustedApprovals.add(this.isolationKey(relId));
     const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(dir) !== 'missing';
     let cleanupComplete = true;

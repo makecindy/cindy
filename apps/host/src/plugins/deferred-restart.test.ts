@@ -1014,7 +1014,7 @@ for (const scenario of ['before-start', 'before-lock', 'unchanged', 'legacy'] as
     if (scenario === 'before-start' || scenario === 'legacy') await fs.writeFile(receipt, replacement);
     const removal = f.runtime.uninstall(f.id, 'invalid', () => {}, scenario === 'legacy' ? undefined : approval.fingerprint);
 
-    if (scenario === 'before-start' || scenario === 'before-lock') {
+    if (scenario === 'before-start' || scenario === 'before-lock' || scenario === 'legacy') {
       await assert.rejects(removal, { code: 'PRECONDITION_FAILED' });
       assert.equal(lock.mock.callCount(), scenario === 'before-lock' ? 1 : 0);
       assert.equal(stops.mock.callCount(), 0);
@@ -1031,10 +1031,7 @@ for (const scenario of ['before-start', 'before-lock', 'unchanged', 'legacy'] as
         { payload: '{"ownershipRevoked":true}', revision: 2 },
       ]);
       await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
-      if (scenario === 'legacy') {
-        assert.equal(await fs.readFile(receipt, 'utf8'), replacement);
-        assert.equal(receipts.readPendingMutationSync(relId).state, 'valid');
-      } else {
+      if (scenario === 'unchanged') {
         await assert.rejects(fs.stat(receipt), { code: 'ENOENT' });
         assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
       }
@@ -1130,7 +1127,7 @@ test('remote uninstall rejects a confirmed corrupt receipt whose bytes changed',
   assert.ok((await f.manager.list()).some(ghost => ghost.dir === f.current().dir));
 });
 
-test('remote uninstall from a client without a receipt fingerprint keeps the corrupt receipt', bounded, async t => {
+test('remote uninstall without a fingerprint preserves the package and corrupt receipt', bounded, async t => {
   const f = await fixture(t);
   const boot = f.current();
   const { receiptPath, remote, invoke } = remoteUninstallFixture(t, f);
@@ -1141,9 +1138,9 @@ test('remote uninstall from a client without a receipt fingerprint keeps the cor
   }) as { operationId: string };
   await remote.drain();
   const settled = await invoke('management:operation', { operationId: response.operationId }) as { phase?: string };
-  assert.equal(settled.phase, 'succeeded');
+  assert.equal(settled.phase, 'failed');
   assert.equal(await fs.readFile(receiptPath, 'utf8'), '{invalid');
-  await assert.rejects(fs.stat(boot.dir), { code: 'ENOENT' });
+  assert.ok((await fs.stat(boot.dir)).isDirectory());
 });
 
 test('an approved legacy market installation keeps its worker, receipt and settings after a sibling uninstall', bounded, async t => {
