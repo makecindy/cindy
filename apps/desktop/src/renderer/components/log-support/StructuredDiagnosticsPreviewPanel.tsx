@@ -122,7 +122,7 @@ export function StructuredDiagnosticsPreviewPanel({ active }: { active: boolean 
             return (
               <div key={`${event.ts}-${event.code ?? event.category}-${index}`} className="flex flex-col gap-1 px-3 py-2">
                 <div className="flex flex-wrap items-center gap-1.5 text-11 text-[var(--text-tertiary)]">
-                  <span className="font-mono">{formatEventTime(event.ts)}</span>
+                  <span className="tabular-nums">{formatEventTime(event.ts)}</span>
                   <Badge tone="neutral" size="xs" mono>
                     {event.level}
                   </Badge>
