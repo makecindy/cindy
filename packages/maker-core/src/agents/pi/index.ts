@@ -2873,9 +2873,19 @@ export class PiAgent extends BaseAgent {
       : joinRemotePosixPath(agentHome, 'run-tmp', localConfigHomeRuntimeId!);
     let configHomeCleaned = false;
     let configHomeCleanupPromise: Promise<void> | undefined;
+    let copiedNativeAuthFile: string | undefined;
+    const persistNativeAuth = () => {
+      if (!copiedNativeAuthFile) return;
+      try {
+        startupNativeAuth?.persistSessionAuth?.(copiedNativeAuthFile);
+      } catch {
+        this.deps.logger.debug('pi session credentials could not be persisted');
+      }
+    };
     const cleanupConfigHome = (): Promise<void> => {
       if (configHomeCleaned) return Promise.resolve();
       if (configHomeCleanupPromise) return configHomeCleanupPromise;
+      persistNativeAuth();
       if (!remote) unregisterLocalConfigHome(configHome);
       const pending = (async () => {
         if (remote) {
@@ -2906,7 +2916,13 @@ export class PiAgent extends BaseAgent {
         localConfigHomeCreated = true;
         if (startupNativeAuth) {
           startupNativeAuth.assertCurrent();
-          await fs.symlink(startupNativeAuth.file, path.join(configHome, 'auth.json'), 'file');
+          const sessionAuthFile = path.join(configHome, 'auth.json');
+          if (startupNativeAuth.persistSessionAuth) {
+            await fs.copyFile(startupNativeAuth.file, sessionAuthFile, fsConstants.COPYFILE_EXCL);
+            copiedNativeAuthFile = sessionAuthFile;
+          } else {
+            await fs.symlink(startupNativeAuth.file, sessionAuthFile, 'file');
+          }
         }
         await registerLocalConfigHome(
           configHome,
@@ -5360,6 +5376,7 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'agent_settled' || (event.type === 'auto_retry_end' && event.success !== true)) {
+            persistNativeAuth();
             clearActiveTurnPermissionPolicy('turn_terminal', {
               dismissPending: true,
             });

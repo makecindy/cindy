@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({
   root: '',
   owner: 'first',
+  generation: 1,
   boundary: false,
   openExternal: vi.fn(async () => undefined),
   terminal: null as null | {
@@ -18,9 +19,9 @@ const fixture = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({ shell: { openExternal: fixture.openExternal } }));
 vi.mock('../../appSessionState.js', () => ({
-  getActiveAppSession: () => ({ dataOwnerId: fixture.owner }),
+  getActiveAppSession: () => ({ dataOwnerId: fixture.owner, generation: fixture.generation }),
   isAppSessionBoundaryPending: () => fixture.boundary,
-  onAppSessionInvalidated: () => undefined,
+  onAppSessionInvalidated: () => () => undefined,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(fixture.root, fixture.owner, ...parts),
 }));
 vi.mock('../../agent-binaries/index.js', () => ({ getReadyBinaryPath: () => '/fixture/pi' }));
@@ -52,6 +53,12 @@ import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogle
 
 const consentUrl = 'https://accounts.google.com/o/oauth2/v2/auth?state=fixture';
 
+const ultraCredential = {
+  type: 'oauth', access: 'fixture-access', refresh: 'fixture-refresh', expires: Date.now() + 300_000,
+  dpopKey: { kty: 'EC', crv: 'P-256', x: 'fixture-x', y: 'fixture-y', d: 'fixture-d' },
+  dpopNonce: 'fixture-nonce',
+};
+
 async function openLogin(isCurrent = () => true) {
   fixture.terminal = null;
   const present = vi.fn();
@@ -68,7 +75,7 @@ async function openLogin(isCurrent = () => true) {
 
 function saveFixture(dir: string) {
   fs.writeFileSync(path.join(dir, 'auth.json'), JSON.stringify({
-    'google-ai-ultra': { type: 'oauth', refresh: 'fixture-refresh' },
+    'google-ai-ultra': ultraCredential,
   }), { mode: 0o600 });
 }
 
@@ -76,11 +83,13 @@ describe('Pi Google AI Ultra', () => {
   beforeEach(() => {
     fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-google-ultra-test-'));
     fixture.owner = 'first';
+    fixture.generation = 1;
     fixture.boundary = false;
     fixture.openExternal.mockClear();
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     cancelPiGoogleAiUltraLogin();
     fs.rmSync(fixture.root, { recursive: true, force: true });
@@ -133,11 +142,7 @@ describe('Pi Google AI Ultra', () => {
     vi.stubEnv('PI_CODING_AGENT_DIR', source);
     fixture.terminal = null;
     expect(hasLocalPiGoogleAiUltraLogin()).toBe(false);
-    const entry = {
-      type: 'oauth', access: 'fixture-access', refresh: 'fixture-refresh', expires: Date.now() + 300_000,
-      dpopKey: { kty: 'EC', crv: 'P-256', x: 'fixture-x', y: 'fixture-y', d: 'fixture-d' },
-      dpopNonce: 'fixture-nonce',
-    };
+    const entry = ultraCredential;
     const sourceFile = path.join(source, 'auth.json');
     const original = JSON.stringify({ 'google-ai-ultra': entry, other: { type: 'api_key', key: 'other-key' } });
     fs.writeFileSync(sourceFile, original, { mode: 0o600 });
@@ -160,6 +165,36 @@ describe('Pi Google AI Ultra', () => {
     fs.writeFileSync(sourceFile, original);
     logoutPiGoogleAiUltra();
     expect(fs.readFileSync(sourceFile, 'utf8')).toBe(original);
+  });
+
+  it('persists Windows session refreshes only for the current login and without rolling back newer tokens', async () => {
+    vi.spyOn(os, 'platform').mockReturnValue('win32');
+    const { pending, terminal } = await openLogin();
+    saveFixture(terminal.cwd);
+    terminal.end(0);
+    expect(await pending).toMatchObject({ ok: true });
+    const binding = resolvePiGoogleAiUltraAuth()!;
+    const authFile = binding.file;
+    const persisted = () => JSON.parse(fs.readFileSync(authFile, 'utf8'))['google-ai-ultra'];
+    const sessionFile = path.join(fixture.root, 'session-auth.json');
+    const writeSessionAuth = (entry: typeof ultraCredential) => {
+      fs.writeFileSync(sessionFile, JSON.stringify({ 'google-ai-ultra': entry }), { mode: 0o600 });
+      binding.persistSessionAuth!(sessionFile);
+    };
+    const newer = { ...ultraCredential, access: 'refreshed-access', expires: ultraCredential.expires + 300_000 };
+    writeSessionAuth(newer);
+    expect(persisted()).toEqual(newer);
+    writeSessionAuth(ultraCredential);
+    expect(persisted()).toEqual(newer);
+    const newest = { ...newer, expires: newer.expires + 300_000 };
+    writeSessionAuth({ ...newest, refresh: 'other-account' });
+    expect(persisted()).toEqual(newer);
+    fixture.generation++;
+    writeSessionAuth(newest);
+    expect(persisted()).toEqual(newer);
+    logoutPiGoogleAiUltra();
+    writeSessionAuth(newest);
+    expect(fs.existsSync(authFile)).toBe(false);
   });
 
   it('preserves the previous login when an account switch is cancelled', async () => {

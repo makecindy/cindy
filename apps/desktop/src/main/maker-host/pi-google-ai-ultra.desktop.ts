@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { homedir } from 'node:os';
+import os from 'node:os';
 import { shell } from 'electron';
 import { getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
 import { isBinaryVersionNotOlder, probeBinaryVersion } from '../agent-binaries/binary-version-probe.js';
 import { defaultPtySpawn } from '../terminal/ptyFactory.js';
+import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
@@ -49,11 +50,15 @@ function hasCredential(file: string): boolean {
   }
 }
 
-function readLocalPiGoogleAiUltraLogin(): Record<string, unknown> | undefined {
-  const home = homedir();
-  const override = process.env.PI_CODING_AGENT_DIR?.trim();
-  const dir = override ? path.resolve(override.replace(/^~(?=$|[\\/])/, () => home)) : path.join(home, '.pi', 'agent');
-  const file = path.join(dir, 'auth.json');
+interface UltraCredential extends Record<string, unknown> {
+  type: 'oauth';
+  access: string;
+  refresh: string;
+  expires: number;
+  dpopKey: { kty: 'EC'; crv: 'P-256'; x: string; y: string; d: string };
+}
+
+function readUltraCredential(file: string): UltraCredential | undefined {
   try {
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     try {
@@ -75,6 +80,13 @@ function readLocalPiGoogleAiUltraLogin(): Record<string, unknown> | undefined {
   }
 }
 
+function readLocalPiGoogleAiUltraLogin(): UltraCredential | undefined {
+  const home = os.homedir();
+  const override = process.env.PI_CODING_AGENT_DIR?.trim();
+  const dir = override ? path.resolve(override.replace(/^~(?=$|[\\/])/, () => home)) : path.join(home, '.pi', 'agent');
+  return readUltraCredential(path.join(dir, 'auth.json'));
+}
+
 export function hasLocalPiGoogleAiUltraLogin(): boolean {
   return !!ownerDirectory() && !!readLocalPiGoogleAiUltraLogin();
 }
@@ -91,21 +103,29 @@ export function resolvePiGoogleAiUltraAuth() {
   const file = piGoogleAiUltraAuthFile();
   if (!file) return undefined;
   const generation = getActiveAppSession().generation;
+  const isCurrent = () => getActiveAppSession().generation === generation && piGoogleAiUltraAuthFile() === file;
   return {
     file,
     assertCurrent: () => {
-      if (getActiveAppSession().generation !== generation || piGoogleAiUltraAuthFile() !== file) {
+      if (!isCurrent()) {
         throw new Error('Pi Google AI Ultra credentials changed while starting the session');
       }
     },
+    persistSessionAuth: os.platform() === 'win32' ? (sessionFile: string) => {
+      if (!isCurrent()) return;
+      const current = readUltraCredential(file);
+      const refreshed = readUltraCredential(sessionFile);
+      if (!current || !refreshed || refreshed.expires <= current.expires ||
+          refreshed.refresh !== current.refresh || refreshed.dpopKey.d !== current.dpopKey.d ||
+          refreshed.dpopKey.x !== current.dpopKey.x || refreshed.dpopKey.y !== current.dpopKey.y) return;
+      atomicWriteFileSync(file, JSON.stringify({ [PI_GOOGLE_AI_ULTRA_PROVIDER]: refreshed }));
+    } : undefined,
   };
 }
 
 export function cancelPiGoogleAiUltraLogin(): void {
   activeLogin?.abort();
 }
-
-onAppSessionInvalidated(cancelPiGoogleAiUltraLogin);
 
 export function logoutPiGoogleAiUltra(): void {
   cancelPiGoogleAiUltraLogin();
@@ -177,7 +197,9 @@ export async function loginPiGoogleAiUltra(
   activeLogin = controller;
   let directory: string | undefined;
   let committed = false;
+  let stopObservingSession: (() => void) | undefined;
   try {
+    stopObservingSession = onAppSessionInvalidated(cancelPiGoogleAiUltraLogin);
     const version = await probeBinaryVersion(binary, signal);
     if (!version || !isBinaryVersionNotOlder(version, MINIMUM_VERSION)) return { ok: false, reason: 'pi_upgrade_required' };
     const proxy = method === 'browser' ? await ensureCliProxyBridge(resolveDesktopOutboundProxy) : undefined;
@@ -213,6 +235,7 @@ export async function loginPiGoogleAiUltra(
   } catch {
     return { ok: false, reason: 'pi_login_failed' };
   } finally {
+    stopObservingSession?.();
     activeLogin = undefined;
     if (directory && !committed) await fs.promises.rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }

@@ -2057,7 +2057,8 @@ export function AddProviderWizard({
                     )}
                     {!setupSource && sel.provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER
                       && cliDetections.some(item => item.cli === 'pi-cli' && item.providerId === sel.provider.id && item.loggedIn) && (
-                        <Button variant="secondary" size="lg" type="button" onClick={() => void handleAuthorize('local')}>
+                        <Button data-settings-search-action="Import the local Pi Google AI Ultra login into the provider draft"
+                          variant="secondary" size="lg" type="button" onClick={() => void handleAuthorize('local')}>
                           {t('settings.providers.localAccount.usePi')}
                         </Button>
                       )}
