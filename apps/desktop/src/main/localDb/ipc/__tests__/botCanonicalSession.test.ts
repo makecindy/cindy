@@ -5002,6 +5002,8 @@ describe('Bot canonical Session lifecycle', () => {
       expectedProfileVersion: 1,
     });
 
+    const profile = await invoke('local-db:bots:get', 'bot-1');
+    expect(profile.sessions).toContainEqual(expect.objectContaining({ id: 'session-1', role: 'history', privateChatOrigin: true }));
     expect(recovered).toMatchObject({ created: true, canonicalSessionId: 'session-2' });
     expect(
       h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('session-1'),

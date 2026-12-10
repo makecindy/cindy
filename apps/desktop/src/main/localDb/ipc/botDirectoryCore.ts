@@ -13,7 +13,7 @@ import { botProfileDir } from '../../maker-ipc/botProfileFolder.js';
 import { collectTaskResponsibilityScopes, readBotResponsibilityScope } from '../../maker-ipc/botTaskResponsibility.js';
 import type { DbClient } from '../client/DbClient.js';
 import { extractMessagePreview } from '../mapper.js';
-import { botProfiles, botProfileVersions, botRuntimeSnapshots, botSessionLinks, messages, sessions } from '../schema.js';
+import { botLifecycleEvents, botProfiles, botProfileVersions, botRuntimeSnapshots, botSessionLinks, messages, sessions } from '../schema.js';
 import { parseJson, readBotGender } from './botProfileWriterCore.js';
 
 export type BotChatRole = 'user' | 'assistant';
@@ -184,6 +184,12 @@ export async function readBotProfileProjection(
     .from(botSessionLinks)
     .where(eq(botSessionLinks.botId, botId))
     .orderBy(desc(botSessionLinks.createdAt));
+  const previousChats = new Set(links.some(link => link.role === 'history')
+    ? (await db.select({ id: botLifecycleEvents.sessionId }).from(botLifecycleEvents).where(and(
+        eq(botLifecycleEvents.botId, botId),
+        inArray(botLifecycleEvents.eventType, ['canonical-created', 'canonical-recovered', 'archived']),
+      ))).map(event => event.id)
+    : []);
   const sessionRows = links.length
     ? await db
         .select()
@@ -345,6 +351,8 @@ export async function readBotProfileProjection(
           updatedAt: row.updatedAt,
           status: row.status,
           role: link.role,
+          ...(link.role === 'history' && (previousChats.has(row.id) || parseBotDmThreadRouteKey(link.routeKey))
+            ? { privateChatOrigin: true } : {}),
           ...(groupId ? { groupId } : {}),
           ...(threadRoot ? { threadRoot } : {}),
           profileVersion: link.profileVersion,

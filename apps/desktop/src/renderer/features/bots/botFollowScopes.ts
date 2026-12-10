@@ -217,7 +217,7 @@ export function useTaskCreatorIndex(localDeviceId?: string | null): ReadonlyMap<
     for (const bot of profiles) {
       const owner = new Set([filterKey(bot)]);
       for (const chat of bot.sessions ?? []) {
-        if (chat.role !== 'canonical' && chat.role !== 'thread') continue;
+        if (chat.role !== 'canonical' && chat.role !== 'thread' && !chat.privateChatOrigin) continue;
         index.set(partnerChatOriginKey(bot.id, chat.id), owner);
         if (localDeviceId) index.set(partnerChatOriginKey(bot.id, chat.id, localDeviceId), owner);
       }

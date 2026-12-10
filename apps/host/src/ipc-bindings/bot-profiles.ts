@@ -69,7 +69,7 @@ export const BOT_PROFILES_RESULT_FIELDS = {
     'result[].capabilities.modelChainOverride[]': MODEL_ROUTE_FIELDS,
     'result[].sessions[]': {
       id: 'required', title: 'required', kind: 'required', updatedAt: 'required', status: 'required',
-      role: 'required', groupId: 'optional', threadRoot: 'optional', profileVersion: 'required', runtimeSnapshot: 'optional',
+      role: 'required', groupId: 'optional', privateChatOrigin: 'optional', threadRoot: 'optional', profileVersion: 'required', runtimeSnapshot: 'optional',
     } satisfies WireFields<Session>,
     'result[].sessions[].threadRoot': {
       rootSessionId: 'required', rootClientId: 'required',
