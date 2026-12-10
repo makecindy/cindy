@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { downloadFromCdn } from './agent-binary-cdn-fallback.mjs';
-import { verifyDirDistManifest, writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
+import { missingDirDistFile, verifyDirDistManifest, writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
@@ -34,7 +34,6 @@ const KINDS = {
     base: 'pi',
     module: '../tools/pi/update.mjs',
     dirDist: true,
-    requiredDirDistFiles: ['theme/dark.json', 'theme/light.json', 'theme/theme-schema.json'],
   },
 };
 
@@ -101,17 +100,9 @@ export function isValidBinary(absPath) {
 }
 
 export function isValidDirDist(binDirPath, binPath, requiredFiles = []) {
-  if (!isValidBinary(binPath) || !verifyDirDistManifest(binDirPath)) return false;
-  const root = path.resolve(binDirPath);
-  return requiredFiles.every((relativePath) => {
-    const filePath = path.resolve(root, relativePath);
-    if (filePath !== root && !filePath.startsWith(`${root}${path.sep}`)) return false;
-    try {
-      return fs.statSync(filePath).isFile();
-    } catch {
-      return false;
-    }
-  });
+  return isValidBinary(binPath)
+    && missingDirDistFile(binDirPath, requiredFiles) === undefined
+    && verifyDirDistManifest(binDirPath);
 }
 
 export function listSiblingWorktreeRoots(rootDir) {
@@ -252,6 +243,7 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
   const updateScript = updateScriptForKind(kind);
 
   const mod = await import(cfg.module);
+  const requiredFiles = mod.requiredDirDistFiles ?? requiredDirDistFilesFor(cfg, platformKey);
   const version = mod.readPinnedVersion();
   if (!version) {
     throw new Error(
@@ -261,12 +253,16 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
   }
 
   const presentAndValid = cfg.dirDist
-    ? isValidDirDist(binDirPath, binPath, requiredDirDistFilesFor(cfg, platformKey))
+    ? isValidDirDist(binDirPath, binPath, requiredFiles)
     : isValidBinary(binPath);
   if (!force && presentAndValid && readInstalledVersion(markerPath) === version) {
     if (kind === 'codex') ensureCodexPackageLauncher(binDirPath, platformKey);
     log(`${kind} ${platformKey}: already present @ ${version}, skip`);
     return binPath;
+  }
+  if (!presentAndValid && cfg.dirDist && fs.existsSync(binPath)) {
+    const missing = missingDirDistFile(binDirPath, requiredFiles);
+    if (missing) warn(`${kind} ${platformKey}: missing required file: ${path.join(binDirPath, missing)}; repairing`);
   }
 
   let reusedFrom = null;
@@ -283,7 +279,7 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
       ? tryReuseDirDistFromSiblingWorktree({
         ...reuseOptions,
         binaryRelativePath,
-        requiredFiles: requiredDirDistFilesFor(cfg, platformKey),
+        requiredFiles,
       })
       : tryReuseFromSiblingWorktree(reuseOptions);
     if (reusedFrom) {
@@ -321,7 +317,7 @@ export async function ensureBinary(kind, platformKey = currentPlatformKey(), { f
 
   const installed = readInstalledVersion(markerPath);
   const finalValid = cfg.dirDist
-    ? isValidDirDist(binDirPath, binPath, requiredDirDistFilesFor(cfg, platformKey))
+    ? isValidDirDist(binDirPath, binPath, requiredFiles)
     : isValidBinary(binPath);
   if (!finalValid || installed !== version) {
     throw new Error(
