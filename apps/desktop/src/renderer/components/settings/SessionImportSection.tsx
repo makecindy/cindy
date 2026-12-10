@@ -1042,7 +1042,9 @@ function JobRow({
         : t('settings.sessionImport.progress.messages', { count: item.messagesWritten });
   } else if (item.status === 'action') {
     icon = <TriangleAlert size={14} className="text-[var(--warning-fg)]" aria-hidden />;
-    line = t('settings.sessionImport.result.missingDir');
+    line = item.issue === 'directory-unconfirmed'
+      ? t('settings.sessionImport.directoryUnconfirmed')
+      : t('settings.sessionImport.result.missingDir');
   } else if (item.status === 'failed') {
     icon = <CircleX size={14} className="text-[var(--error-fg)]" aria-hidden />;
     line = t(`settings.sessionImport.failure.${item.issue ?? 'read-failed'}`);

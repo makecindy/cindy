@@ -1287,6 +1287,7 @@
       "disk-full": "Import fehlgeschlagen: nicht genug Speicherplatz",
       "native-unloadable": "Import fehlgeschlagen: Originalverlauf kann nicht geladen werden"
     },
+    "folderUnconfirmed": "Ordnerstatus noch unbestätigt",
     "folderMissing": "Ordner fehlt",
     "retry": "Erneut versuchen",
     "done": "Fertig",

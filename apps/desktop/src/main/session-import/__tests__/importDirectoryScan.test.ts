@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
+import { withDirectoryProbe } from '../directoryProbe';
 import { gitMarkers, inspectDirectory } from '../importDirectoryProcess';
 import { invalidateImportScan, scanImportSources } from '../scan';
 import type { SourceSession } from '../types';
@@ -117,6 +118,7 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
 });
 
 it('retains confirmed existence when Git lookup stalls and gives an unresolved forced probe a bounded second deadline', async () => {
+  vi.useFakeTimers();
   const roots = ['slow', 'git-stalled', 'offline', 'gone'];
   fixtures.sessions = roots.map(cwd => ({
     source: 'codex', sourceSessionId: cwd, cwd, title: cwd, createdAt: 0, updatedAt: 0,
@@ -139,7 +141,6 @@ it('retains confirmed existence when Git lookup stalls and gives an unresolved f
     }
   }
   vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
-  vi.useFakeTimers();
   const initial = scanImportSources();
   const forced = scanImportSources(true);
   const secondForced = scanImportSources(true);
@@ -154,4 +155,20 @@ it('retains confirmed existence when Git lookup stalls and gives an unresolved f
   expect(await secondForced).toBe(await forced);
   expect(lifetimes.filter(([cwd]) => cwd === 'git-stalled')).toEqual([['git-stalled', 2000], ['git-stalled', 2000]]);
   expect(lifetimes.filter(([cwd]) => cwd === 'offline')).toEqual([['offline', 2000], ['offline', 5000]]);
+});
+
+it('releases an active existence check on cancellation and skips further checks for that job', async () => {
+  const child = Object.assign(new EventEmitter(), { kill: vi.fn(), postMessage: vi.fn() });
+  const fork = vi.spyOn(utilityProcess, 'fork').mockReturnValue(child as unknown as Electron.UtilityProcess);
+  const controller = new AbortController();
+  await withDirectoryProbe<{ directory: string }, void>(async probe => {
+    const pending = probe({ directory: 'disconnected' });
+    expect(child.postMessage).toHaveBeenCalledOnce();
+    controller.abort();
+    expect(await pending).toBeNull();
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(child.listenerCount('message')).toBe(0);
+    expect(await probe({ directory: 'next' })).toBeNull();
+    expect(fork).toHaveBeenCalledOnce();
+  }, true, controller.signal);
 });

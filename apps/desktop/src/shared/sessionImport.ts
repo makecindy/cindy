@@ -64,10 +64,15 @@ export interface ImportScanResult {
   scannedAt: number;
 }
 
+export function canQuickImport(candidate: ImportCandidate): boolean {
+  return !candidate.hidden && !candidate.unsupportedVersion && candidate.missingDir === false;
+}
+
 export type ImportItemStatus = 'queued' | 'running' | 'ready' | 'action' | 'failed' | 'cancelled';
 
 export type ImportItemIssue =
   | 'missing-dir'
+  | 'directory-unconfirmed'
   | 'read-failed'
   | 'native-unloadable'
   | 'unsupported-version'
