@@ -116,7 +116,8 @@ export function OrcaTeamEnableDialog({
           key={run.sourceSessionId}
           run={run}
           onBackground={() => orcaTeamEnableRuns.background(run)}
-          onDone={() => orcaTeamEnableRuns.dismiss(run)}
+          onDismiss={() => orcaTeamEnableRuns.dismiss(run)}
+          onDone={() => orcaTeamEnableRuns.complete(run)}
           onEdit={eligible && leadSessionId === run.sourceSessionId ? () => {
             if (!run.queue.canEditFailedEnable()) return;
             orcaTeamEnableRuns.dismiss(run);

@@ -479,9 +479,15 @@ describe('CreateWorkerPopover', () => {
     expect(Boolean(screen.queryByRole('radio', { name: 'orca.teamMode.team' }))).toBe(available);
   });
 
-  it.each(['background', 'uncertain', 'first rejected', 'capacity', 'state unavailable'] as const)('keeps the team draft across modes and handles the real queue (%s)', async scenario => {
+  it.each([
+    'background', 'first rejected', 'capacity', 'state unavailable',
+    'uncertain ended here', 'uncertain ended elsewhere', 'uncertain still active', 'uncertain lookup failed',
+    'uncertain wrong team', 'uncertain wrong Lead', 'uncertain first member',
+  ] as const)('keeps the team draft across modes and handles the real queue (%s)', async scenario => {
     let workers: { id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }[] = [];
     let blockBeforeWrite = false;
+    const uncertain = scenario.startsWith('uncertain');
+    const firstUncertain = scenario === 'uncertain first member';
     const firstWrite = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
     const add = (label: string) => {
@@ -496,11 +502,20 @@ describe('CreateWorkerPopover', () => {
       if (scenario === 'first rejected' && enableOrca.mock.calls.length === 1) {
         throw new Error('[WORKER_LIMIT_HARD_EXCEEDED] Member limit reached');
       }
+      if (firstUncertain) throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
       return add(label);
     });
     const createWorker = vi.fn(async ({ label }: { label: string }) => {
-      if (scenario === 'uncertain') throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
+      if (uncertain) throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
       return add(label);
+    });
+    const getByWorkerSession = vi.fn(async (_workerSessionId: string) => {
+      if (scenario === 'uncertain lookup failed') throw new Error('Team read failed');
+      return {
+        id: scenario === 'uncertain wrong team' ? 'another-team' : 'team',
+        leadSessionId: scenario === 'uncertain wrong Lead' ? 'another-lead' : 'lead',
+        status: scenario === 'uncertain still active' ? 'active' : 'completed',
+      };
     });
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       workerPrefsOwnerScopeKey,
@@ -512,6 +527,7 @@ describe('CreateWorkerPopover', () => {
         },
         listWorkersByLeads: async () => ({ lead: workers }),
         getByLeadSession: async () => null,
+        getByWorkerSession,
         createWorker,
       } },
     };
@@ -597,18 +613,39 @@ describe('CreateWorkerPopover', () => {
     await user.click(screen.getByRole('button', { name: 'orca.teamProgress.background' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     await act(async () => { releaseFirst.resolve(); });
-    await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: 'lead', label: 'reviewer' })));
-    if (scenario === 'uncertain') {
+    if (!firstUncertain) {
+      await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: 'lead', label: 'reviewer' })));
+    }
+    if (uncertain) {
       await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
       await screen.findByRole('button', { name: 'orca.teamProgress.done' });
       expect(screen.queryByRole('button', { name: 'orca.teamProgress.edit' })).toBeNull();
       expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
-      await act(async () => { expect(await stopFromOtherView()).toBe(true); });
-      await user.click(screen.getByRole('button', { name: 'orca.teamProgress.done' }));
+      const endedHere = scenario === 'uncertain ended here';
+      const endedElsewhere = scenario === 'uncertain ended elsewhere';
+      if (endedHere) await act(async () => { expect(await stopFromOtherView()).toBe(true); });
+      if (endedElsewhere) workers = [];
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(getByWorkerSession).not.toHaveBeenCalled();
       await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+      await user.click(screen.getByRole('button', { name: 'orca.teamProgress.done' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      if (endedHere || firstUncertain) expect(getByWorkerSession).not.toHaveBeenCalled();
+      else expect(getByWorkerSession).toHaveBeenCalledExactlyOnceWith('session-developer');
+
+      await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+      if (endedHere || endedElsewhere) {
+        expect(screen.getByRole('radio', { name: 'orca.teamMode.team' })).toBeTruthy();
+        await user.keyboard('{Escape}');
+        await user.click(screen.getByRole('button', { name: 'View progress' }));
+        await user.click(screen.getByRole('button', { name: 'orca.teamProgress.done' }));
+        await user.click(screen.getByRole('button', { name: 'View progress' }));
+      }
       expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
       expect(enableOrca).toHaveBeenCalledTimes(1);
-      expect(createWorker).toHaveBeenCalledTimes(1);
+      expect(createWorker).toHaveBeenCalledTimes(firstUncertain ? 0 : 1);
+      expect(getByWorkerSession).toHaveBeenCalledTimes(endedHere || firstUncertain ? 0 : 1);
       return;
     }
     workers = [];

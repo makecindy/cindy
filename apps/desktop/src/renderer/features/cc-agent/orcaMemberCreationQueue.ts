@@ -7,6 +7,7 @@ import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import {
+  isOrcaCreationTeamEnded,
   readOrcaActiveTeamCreationState,
   readOrcaCreationRoster,
   type OrcaActiveTeamCreationState,
@@ -478,5 +479,11 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     },
     stop,
     reconcileUncertain,
+    async confirmTeamEnded() {
+      const first = snapshot.members[0]?.progress;
+      if (!isDataOwnerGenerationCurrent(owner) || !teamId || first?.status !== 'created'
+        || snapshot.leadSessionId !== first.leadSessionId) return false;
+      return isOrcaCreationTeamEnded(first.leadSessionId, first.workerSessionId, teamId, leadDeviceId ?? null);
+    },
   };
 }

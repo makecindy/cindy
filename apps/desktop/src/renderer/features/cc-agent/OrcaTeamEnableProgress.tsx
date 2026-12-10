@@ -8,10 +8,11 @@ import { getWorkerCreationErrorMessage } from './collaborationErrors';
 import type { TeamEnableRun } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
-export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
+export function OrcaTeamEnableProgress({ run, onBackground, onDismiss, onDone, onEdit }: {
   run: TeamEnableRun;
   onBackground: () => void;
-  onDone: () => void;
+  onDismiss: () => void;
+  onDone: () => Promise<void>;
   onEdit?: () => void;
 }) {
   const { t } = useTranslation();
@@ -20,6 +21,7 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
   useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState(false);
+  const [completing, setCompleting] = useState(false);
   const running = snapshot.status !== 'finished';
   const canRetry = isOrcaTeamModeEnabled();
   const uncertain = snapshot.members.some(({ progress }) => progress.status === 'uncertain');
@@ -28,7 +30,7 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
   const retryable = snapshot.members.filter(({ id }) => canRetry && queue.canRetry(id));
 
   return (
-    <Dialog.Root open onOpenChange={(next) => { if (!next) (running ? onBackground : onDone)(); }}>
+    <Dialog.Root open onOpenChange={(next) => { if (!next) (running ? onBackground : onDismiss)(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal flex items-center justify-center" style={WINDOW_NO_DRAG_STYLE}>
           <Dialog.Content
@@ -84,7 +86,7 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
                     <div className="flex flex-wrap items-center justify-end gap-2">
                       <span className="text-12 text-[var(--text-secondary)]">{t(`orca.teamProgress.status.${progress.status}`)}</span>
                       {retryable.some(member => member.id === id) && (
-                        <Button variant="secondary" size="sm" onClick={() => void queue.retry([id])}>
+                        <Button variant="secondary" size="sm" disabled={completing} onClick={() => void queue.retry([id])}>
                           {t('orca.teamProgress.retry')}
                         </Button>
                       )}
@@ -111,11 +113,14 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
                 <Button variant="secondary" size="sm" onClick={onEdit}>{t('orca.teamProgress.edit')}</Button>
               )}
               {retryable.length > 1 && (
-                <Button variant="secondary" size="sm" onClick={() => void queue.retry()}>
+                <Button variant="secondary" size="sm" disabled={completing} onClick={() => void queue.retry()}>
                   {t('orca.teamProgress.retryFailed')}
                 </Button>
               )}
-              <Button variant="cta" palette="confirmation" size="sm" onClick={running ? onBackground : onDone}>
+              <Button variant="cta" palette="confirmation" size="sm" loading={completing} onClick={running ? onBackground : () => {
+                setCompleting(true);
+                void onDone().finally(() => setCompleting(false));
+              }}>
                 {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
               </Button>
             </footer>
