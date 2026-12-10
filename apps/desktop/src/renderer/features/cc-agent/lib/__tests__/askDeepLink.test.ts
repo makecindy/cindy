@@ -201,6 +201,16 @@ describe('applyAskDeepLink', () => {
     expect(await applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis' }, noCommand.deps)).toBe('plugin-unavailable');
     expect(noCommand.navigate).toHaveBeenCalledExactlyOnceWith('/plugins?ghost=_ns__xd__workforce-ai-analysis');
 
+    const excludedFromComposer = makeDeps({
+      getInstalledGhosts: () => [
+        makeGhost({ id: 'cindy-mivo', namespace: null, name: 'Cindy Mivo' }),
+        makeGhost({ id: 'xd-mivo', namespace: 'xd', name: 'XD Mivo' }),
+      ],
+    });
+    expect(await applyAskDeepLink({ type: 'ask', plugin: 'cindy-mivo', prompt: 'hi' }, excludedFromComposer.deps)).toBe('plugin-unavailable');
+    expect(excludedFromComposer.navigate).toHaveBeenCalledExactlyOnceWith('/plugins?ghost=cindy-mivo');
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+
     const needsSetup = makeDeps({
       getSetupStatus: async () => ({ ready: false } as GhostSetupStatus),
     });

@@ -1,5 +1,6 @@
 import type { DeepLinkAskPayload } from '../../../../shared/askDeepLink';
 import type { GhostSetupStatus, InstalledGhost } from '../../../../shared/ghost';
+import { projectGhostComposerEntries } from '../../../../shared/ghostComposer';
 import {
   installedGhostStoragePart,
   resolveInstalledGhost,
@@ -74,8 +75,9 @@ async function runAskDeepLink(
   let pendingGhostId: string | undefined;
 
   if (payload.plugin) {
+    const installedGhosts = deps.getInstalledGhosts();
     const resolved = resolveInstalledGhost(
-      deps.getInstalledGhosts(),
+      installedGhosts,
       payload.plugin,
       payload.namespace,
     );
@@ -93,7 +95,10 @@ async function runAskDeepLink(
     const ghost = resolved.ghost;
     const storagePart = installedGhostStoragePart(ghost);
     const displayName = ghost.manifest.name || ghost.manifest.id;
-    if (!ghost.enabled || Boolean(ghost.retirement) || !ghost.manifest.command) {
+    const composerEligible = projectGhostComposerEntries(installedGhosts).some(
+      (entry) => entry.instanceKey === storagePart && entry.enabled && Boolean(entry.manifest.command),
+    );
+    if (!composerEligible) {
       deps.notifyError(deps.t('ccAgent.sidebar.deepLink.pluginUnavailable', { name: displayName }));
       deps.navigate(`/plugins?ghost=${encodeURIComponent(storagePart)}`);
       return 'plugin-unavailable';
