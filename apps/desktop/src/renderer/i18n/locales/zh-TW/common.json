@@ -23658,6 +23658,7 @@
       "turnFailed": "任務執行失敗（模型未返回錯誤詳情），請重試。",
       "sessionInterrupted": "任務意外中斷，本輪未確認完成，請先核對已有結果。",
       "sessionClosedMidTurn": "任務已關閉，本輪未確認完成，請先核對已有結果。",
+      "orcaWorkerArchivedMidTurn": "Orca Lead 在本輪結束前要求封存此 Worker，請核對已完成的工作。",
       "sendFailed": "傳送失敗：{{message}}",
       "steerNoActiveTurn": "當前沒有正在執行的任務，無法插話",
       "steerRequiresRestart": "插話功能需要重啟桌面端後生效；這條訊息未被清空",

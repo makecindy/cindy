@@ -663,7 +663,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.equal((await call(desktop, ORCA_REMOTE_WORKER_OPEN_CHANNEL, { ...request, sessionId: unknownId })).sessionId, unknownId);
     assert.equal(sql.prepare('SELECT count(*) AS count FROM sessions WHERE id = ?').get(unknownId).count, 1);
     await call(desktop, ORCA_REMOTE_WORKER_RELEASE_CHANNEL, { sessionId: unknownId });
+    const close = t.mock.method(runtime.maker, 'closeSession');
     assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId }), { runtimeClosed: true });
+    assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId }), { runtimeClosed: true });
+    assert.deepEqual(close.mock.calls.map(call => call.arguments), [[sessionId, 'orca-archive']]);
+    close.mock.restore();
     assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_RELEASE_CHANNEL, { sessionId }), { released: true });
     assert.equal((await getRemoteOrcaSession(sessionId)).orcaRemoteLead.runtimeClosed, true);
     assert.equal(runtime.maker.getSession(sessionId), null);

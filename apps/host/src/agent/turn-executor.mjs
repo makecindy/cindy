@@ -962,13 +962,13 @@ export function createTurnExecutor(deps) {
     wireNotes.reset(id);
   }
 
-  async function closeRuntime(id, onlyIfCurrent = false) {
+  async function closeRuntime(id, onlyIfCurrent = false, reason = 'requested') {
     const maker = deps.getMaker();
     const session = maker.getSession(id);
     const turn = turns.get(id);
     releaseRuntimeBinding(id);
     if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
-    else await maker.closeSession(id);
+    else await maker.closeSession(id, reason);
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
   }
 
@@ -1440,7 +1440,7 @@ export function createTurnExecutor(deps) {
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
-    closeRuntime: id => closeRuntime(id),
+    closeRuntime: (id, reason = 'requested') => closeRuntime(id, false, reason),
     refreshRuntimeIfIdle,
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,

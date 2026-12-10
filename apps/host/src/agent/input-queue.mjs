@@ -947,7 +947,7 @@ export function createInputQueue(deps) {
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
-      closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      closeRuntime: (id, reason = 'requested') => { assertCurrent(); return executor.closeRuntime(id, reason); },
       refreshCompanionResources(id) {
         assertCurrent();
         companionResourceRefreshes.set(id, {});
