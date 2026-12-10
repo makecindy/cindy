@@ -13,6 +13,7 @@ import {
   isUnpublishedRemoteDraftDefaults,
   reconcileRemoteDraftPermissionBatch,
   rememberRemoteDraftDefaults,
+  subscribeRemoteDraftPermissionRollback,
 } from './remoteDraftDefaultsCache';
 import { isRemoteDraftEngineManuallySelected } from './remoteDraftEngineFollow';
 import { resolveDeviceLinkDraftDefaults, shouldReseedDeviceLinkDraftDefaults, type RemoteDraftDefaults, type DeviceLinkDraftSelection } from './deviceLinkDraftDefaults';
@@ -158,6 +159,16 @@ export function useRemoteDraftDefaults({
     dataOwnerId,
     dataOwnerGeneration,
   ]);
+
+  useEffect(() => {
+    if (!isDeviceLinkDraft || !effectiveDeviceLinkDeviceId) return;
+    return subscribeRemoteDraftPermissionRollback((deviceId) => {
+      if (deviceId !== effectiveDeviceLinkDeviceId) return;
+      remoteDraftRevisionRef.current += 1;
+      setRemoteDraftState((previous) => ({ status: 'loading', value: previous.value }));
+      setRemoteDraftRetryEpoch((value) => value + 1);
+    });
+  }, [isDeviceLinkDraft, effectiveDeviceLinkDeviceId]);
 
   return {
     confirmedEngineRef,
@@ -360,7 +371,6 @@ export function useRemoteDraftPush({
           value,
           wtPreferenceTransactionRef.current,
           slotKey === engineSlot ? 'all' : 'slot',
-          { skipPermissionConfirm: true },
         );
         if (slotKey === engineSlot && remembered) {
           const confirmed = getRemoteDraftEngineConfirmation(effectiveDeviceLinkDeviceId, value);

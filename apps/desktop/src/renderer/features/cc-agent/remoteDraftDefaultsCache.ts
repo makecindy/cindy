@@ -15,6 +15,8 @@ const pendingPermissionWrites = new Map<
   string,
   { token: number; permissionMode: PermissionMode; expiresAt: number }
 >();
+const permissionRollbackListeners = new Set<(deviceId: string) => void>();
+const PERMISSION_BATCH_AGENTS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
 
 function currentCache() {
   if (!isDataOwnerGenerationCurrent(owner)) {
@@ -129,6 +131,14 @@ export function rollbackRemoteDraftPermission(deviceId: string, token: number | 
   if (!pending || pending.token !== token) return;
   pendingPermissionWrites.delete(deviceId);
   forgetRemoteDraftDefaults(deviceId);
+  for (const listener of permissionRollbackListeners) listener(deviceId);
+}
+
+export function subscribeRemoteDraftPermissionRollback(listener: (deviceId: string) => void): () => void {
+  permissionRollbackListeners.add(listener);
+  return () => {
+    permissionRollbackListeners.delete(listener);
+  };
 }
 
 export function reconcileRemoteDraftPermissionBatch(
@@ -138,10 +148,11 @@ export function reconcileRemoteDraftPermissionBatch(
 ): void {
   const pending = readActivePendingPermission(deviceId);
   if (!pending) return;
+  if (!PERMISSION_BATCH_AGENTS.every((agent) => entries.some(([entryAgent]) => entryAgent === agent))) return;
   let hasConfirmingSlot = false;
   for (const [agent, value] of entries) {
     if (isRejectedByTransaction(deviceId, value, transaction)) return;
-    if (isUnpublishedRemoteDraftDefaults(value) || value === null) continue;
+    if (isUnpublishedRemoteDraftDefaults(value) || value === null) return;
     const { matches, canConfirm } = slotPendingConfirmation(agent, value, pending.permissionMode);
     if (!matches) return;
     if (canConfirm) hasConfirmingSlot = true;
@@ -189,7 +200,6 @@ export function rememberRemoteDraftDefaults(
   value: RemoteDraftDefaults | null,
   transaction?: { deviceId: string; status: string; enabled?: boolean } | null,
   scope: 'all' | 'slot' | 'engine' = 'all',
-  options?: { skipPermissionConfirm?: boolean },
 ): boolean {
   if (isRejectedByTransaction(deviceId, value, transaction)) return false;
   if (isUnpublishedRemoteDraftDefaults(value)) return false;
@@ -198,18 +208,7 @@ export function rememberRemoteDraftDefaults(
   if (scope !== 'engine') {
     const pending = readActivePendingPermission(deviceId);
     if (pending) {
-      const confirmed =
-        !options?.skipPermissionConfirm
-        && value !== null
-        && (() => {
-          const check = slotPendingConfirmation(agent, value, pending.permissionMode);
-          return check.canConfirm && check.matches;
-        })();
-      if (confirmed) {
-        pendingPermissionWrites.delete(deviceId);
-      } else {
-        stored = overlayPendingPermission(agent, value, pending.permissionMode);
-      }
+      stored = overlayPendingPermission(agent, value, pending.permissionMode);
     }
     const { selectedAgentKind, ...slot } = stored ?? {};
     defaults.set(`${deviceId}:${agent}`, selectedAgentKind === undefined ? stored : slot);

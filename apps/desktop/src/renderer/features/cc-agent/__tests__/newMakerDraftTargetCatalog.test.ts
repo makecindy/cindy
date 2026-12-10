@@ -1034,6 +1034,32 @@ describe('new task model falls back when the seeded model is empty', () => {
   });
 });
 
+describe('agent-device draft permission', () => {
+  it('uses the capability-aligned device-link selection before the raw remote permission', () => {
+    const value = compile<string>(
+      'chatInitialPermissionMode',
+      (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === 'chatInitialPermissionMode'
+        ? node.initializer
+        : undefined,
+      {
+        isDeviceLinkDraft: true,
+        draft: { vendor: 'codex' },
+        remoteDraftPermissionForDevice: null,
+        remoteFixedPermission: null,
+        effectiveAgentDeviceId: 'agent-1',
+        remoteDraftState: { value: { permissionMode: 'ask' } },
+        deviceLinkInitial: { permissionMode: 'bypassPermissions' },
+        chatPrefs: { permissionMode: 'ask' },
+        capabilities: {
+          permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }],
+        },
+        resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
+      },
+    );
+    expect(value).toBe('bypassPermissions');
+  });
+});
+
 describe('the source follows the final model', () => {
   function sourceProvider(id: string, modelId: string): ProviderView {
     return {

@@ -2858,10 +2858,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         draft.vendor,
         (remoteDraftPermissionForDevice ??
           remoteFixedPermission ??
-          (effectiveAgentDeviceId
-            ? (remoteDraftState.value?.permissionMode as PermissionMode | undefined)
-            : (deviceLinkInitial?.permissionMode ??
-              (remoteDraftState.value?.permissionMode as PermissionMode | undefined))) ??
+          (deviceLinkInitial?.permissionMode ??
+            (remoteDraftState.value?.permissionMode as PermissionMode | undefined)) ??
           chatPrefs.permissionMode),
         capabilities?.permissionModes?.map((mode) => mode.id),
       )

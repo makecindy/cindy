@@ -13,6 +13,7 @@ import {
   getCachedRemoteSelectedAgentKind,
   getRemoteDraftDefaults,
   getRemoteDraftEngineConfirmation,
+  reconcileRemoteDraftPermissionBatch,
   rememberRemoteDraftDefaults,
   rememberRemoteDraftPermission,
   rollbackRemoteDraftPermission,
@@ -371,13 +372,30 @@ it('holds a just-written remote permission against stale reads/pushes until conf
   });
   expect(page.state.dlSel?.permissionMode).toBe('bypassPermissions');
 
-  page.push({
-    ...defaults('chosen'),
-    permissionMode: 'auto',
-    selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', permissionMode: 'auto' },
+  page.pushAll({
+    claudeCode: { ...defaults('chosen'), permissionMode: 'bypassPermissions', selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', permissionMode: 'bypassPermissions' } },
+    codex: { ...defaults('chosen'), permissionMode: 'bypassPermissions', selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', permissionMode: 'bypassPermissions' } },
+    pi: { ...defaults('chosen'), permissionMode: 'bypassPermissions', selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', permissionMode: 'bypassPermissions' } },
+  });
+  page.pushAll({
+    claudeCode: { ...defaults('chosen'), permissionMode: 'auto', selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', permissionMode: 'auto' } },
+    codex: { ...defaults('chosen'), permissionMode: 'auto', selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', permissionMode: 'auto' } },
+    pi: { ...defaults('chosen'), permissionMode: 'auto', selectedPluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', permissionMode: 'auto' } },
   });
   expect(page.state.remoteDraftState.value?.permissionMode).toBe('auto');
   expect(page.state.dlSel?.permissionMode).toBe('auto');
+});
+
+it('holds a partial remote permission push until all agent slots agree', () => {
+  const page = mount('partial-push-host', 'codex');
+  rememberRemoteDraftPermission('partial-push-host', 'bypassPermissions');
+  page.push({
+    ...defaults('chosen'),
+    permissionMode: 'bypassPermissions',
+  });
+  expect(
+    applyPendingRemoteDraftPermission('partial-push-host', 'codex', { ...defaults('chosen'), permissionMode: 'ask' })?.permissionMode,
+  ).toBe('bypassPermissions');
 });
 
 it('keeps pending permission active across multi-slot stale pushes, engine-only reads, and rolls back rejected writes by token', async () => {
@@ -439,4 +457,47 @@ it('keeps pending permission active across multi-slot stale pushes, engine-only 
   expect(
     applyPendingRemoteDraftPermission('rollback-host', 'codex', { ...defaults('chosen'), permissionMode: 'ask' })?.permissionMode,
   ).toBe('ask');
+});
+
+it('confirms a pending permission only after every agent slot reports it', () => {
+  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+    rememberRemoteDraftDefaults('batch-host', agent, { ...defaults('chosen'), permissionMode: 'ask' });
+  }
+  rememberRemoteDraftPermission('batch-host', 'bypassPermissions');
+
+  reconcileRemoteDraftPermissionBatch('batch-host', [
+    ['codex', { ...defaults('chosen'), permissionMode: 'bypassPermissions' }],
+  ]);
+  expect(
+    applyPendingRemoteDraftPermission('batch-host', 'codex', { ...defaults('chosen'), permissionMode: 'ask' })?.permissionMode,
+  ).toBe('bypassPermissions');
+
+  reconcileRemoteDraftPermissionBatch('batch-host', [
+    ['claude-code', { ...defaults('chosen'), permissionMode: 'bypassPermissions' }],
+    ['codex', { ...defaults('chosen'), permissionMode: 'bypassPermissions' }],
+    ['pi', { ...defaults('chosen'), permissionMode: 'bypassPermissions' }],
+  ]);
+  expect(
+    applyPendingRemoteDraftPermission('batch-host', 'codex', { ...defaults('chosen'), permissionMode: 'ask' })?.permissionMode,
+  ).toBe('ask');
+});
+
+it('keeps a pending permission over a single-slot read', () => {
+  rememberRemoteDraftDefaults('single-read-host', 'codex', { ...defaults('chosen'), permissionMode: 'ask' });
+  rememberRemoteDraftPermission('single-read-host', 'bypassPermissions');
+  rememberRemoteDraftDefaults('single-read-host', 'codex', { ...defaults('chosen'), permissionMode: 'bypassPermissions' });
+  expect(
+    applyPendingRemoteDraftPermission('single-read-host', 'codex', { ...defaults('chosen'), permissionMode: 'ask' })?.permissionMode,
+  ).toBe('bypassPermissions');
+});
+
+it('reloads an open draft after a rejected permission write-back', async () => {
+  const page = mount('rollback-refresh-host', 'codex');
+  await act(async () => page.resolveRead({ ...defaults('chosen'), permissionMode: 'ask' }));
+  const token = rememberRemoteDraftPermission('rollback-refresh-host', 'bypassPermissions');
+  const readsBeforeRollback = page.invoke.mock.calls.length;
+  act(() => rollbackRemoteDraftPermission('rollback-refresh-host', token));
+  await act(async () => {});
+  expect(page.invoke.mock.calls.length).toBe(readsBeforeRollback + 1);
+  expect(page.state.remoteDraftState.value?.permissionMode).toBe('ask');
 });
