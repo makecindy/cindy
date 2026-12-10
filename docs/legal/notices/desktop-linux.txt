@@ -2153,7 +2153,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (949 packages)
+SECTION 2: npm packages (947 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -2929,9 +2929,7 @@ SECTION 2: npm packages (949 packages)
 - prosemirror-schema-list@1.5.1 — MIT — https://github.com/prosemirror/prosemirror-schema-list
 - prosemirror-state@1.4.4 — MIT — https://github.com/prosemirror/prosemirror-state
 - prosemirror-tables@1.8.5 — MIT — https://github.com/ProseMirror/prosemirror-tables
-- prosemirror-transform@1.12.0 — MIT — https://github.com/prosemirror/prosemirror-transform
 - prosemirror-transform@1.12.8 — MIT — https://code.haverbeke.berlin/prosemirror/prosemirror-transform
-- prosemirror-view@1.42.1 — MIT — https://code.haverbeke.berlin/prosemirror/prosemirror-view
 - prosemirror-view@1.44.2 — MIT — https://code.haverbeke.berlin/prosemirror/prosemirror-view
 - protobufjs@7.6.5 — BSD-3-Clause — https://github.com/protobufjs/protobuf.js
 - proxy-addr@2.0.8 — MIT — https://github.com/jshttp/proxy-addr
@@ -17586,7 +17584,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[348] Applies to: npm:prosemirror-commands@1.7.2, npm:prosemirror-dropcursor@1.8.4, npm:prosemirror-gapcursor@1.4.1, npm:prosemirror-history@1.5.3, npm:prosemirror-inputrules@1.5.1, npm:prosemirror-keymap@1.2.3, npm:prosemirror-model@1.25.13, npm:prosemirror-schema-list@1.5.1, npm:prosemirror-state@1.4.4, npm:prosemirror-transform@1.12.0, npm:prosemirror-transform@1.12.8, npm:prosemirror-view@1.42.1, npm:prosemirror-view@1.44.2
+[348] Applies to: npm:prosemirror-commands@1.7.2, npm:prosemirror-dropcursor@1.8.4, npm:prosemirror-gapcursor@1.4.1, npm:prosemirror-history@1.5.3, npm:prosemirror-inputrules@1.5.1, npm:prosemirror-keymap@1.2.3, npm:prosemirror-model@1.25.13, npm:prosemirror-schema-list@1.5.1, npm:prosemirror-state@1.4.4, npm:prosemirror-transform@1.12.8, npm:prosemirror-view@1.44.2
 ------------------------------------------------------------------------------
 Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 
