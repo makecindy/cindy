@@ -90,13 +90,13 @@ export async function sendConfirmedReviewArtifacts<T>(input: {
     for (const [index, value] of data.entries()) {
       const stride = typeof value === 'string' ? inlineChunkChars : managedChunkBytes;
       for (let offset = 0; offset < value.length; offset += stride) {
-        await recheck();
+        await wait(recheck);
         const part = value.slice(offset, offset + stride);
         await wait(() => sink.append(scope, encodeArtifactEnvelope({ scope, step: 'chunk', index, offset,
           data: typeof part === 'string' ? part : part.toString('base64'), digest: artifactDigest(part) })));
       }
     }
-    await recheck();
+    await wait(recheck);
     const result = await wait(() => sink.finish(scope));
     await wait(recheck);
     check();

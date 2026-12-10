@@ -245,8 +245,8 @@ test('sender rejects an assembled receipt when the Desktop operation expires wit
   assert.equal(signal.aborted, false);
 });
 
-for (const scenario of ['document switch', 'abort before stat succeeds', 'abort before stat fails'] as const) {
-  test(`final directory check handles ${scenario} before material delivery`, async t => {
+for (const scenario of ['document switch', 'abort before stat succeeds', 'abort before stat fails', 'abort before chunk', 'abort before finish'] as const) {
+  test(`directory check handles ${scenario} before material delivery`, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-delivery-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const attachments = [{ name: 'approved', base64: 'YQ' }];
@@ -255,18 +255,23 @@ for (const scenario of ['document switch', 'abort before stat succeeds', 'abort 
     const controller = new AbortController();
     const statStarted = Promise.withResolvers<void>(), releaseStat = Promise.withResolvers<void>();
     const checked = Promise.withResolvers<void>();
-    let documentId = scope.documentId, finished = false, statCompleted = false;
+    let documentId = scope.documentId, interceptStat = false, statCompleted = false;
+    const statSettled = Promise.withResolvers<void>();
+    let assembly!: ReturnType<typeof openReviewArtifactAssembly>;
     let lifetime!: AbortSignal;
     const originalStat = fs.stat;
     const mockStat = t.mock.method(fs, 'stat', async (...args: Parameters<typeof fs.stat>) => {
-      if (finished) {
-        statStarted.resolve();
-        await releaseStat.promise;
-        if (scenario === 'abort before stat fails') throw Object.assign(new Error('stat failed'), { code: 'EIO' });
+      if (!interceptStat) return originalStat(...args);
+      statStarted.resolve();
+      await releaseStat.promise;
+      try {
+        if (scenario === 'abort before stat fails' || scenario === 'abort before finish') throw Object.assign(new Error('stat failed'), { code: 'EIO' });
+        const result = await originalStat(...args);
+        statCompleted = true;
+        return result;
+      } finally {
+        statSettled.resolve();
       }
-      const result = await originalStat(...args);
-      if (finished) statCompleted = true;
-      return result;
     });
     syncBuiltinESMExports();
     t.after(() => { mockStat.mock.restore(); syncBuiltinESMExports(); });
@@ -279,10 +284,14 @@ for (const scenario of ['document switch', 'abort before stat succeeds', 'abort 
       resolveGrantedPath: async () => assert.fail(),
       open(peer, wire, digest, signal) {
         lifetime = signal;
-        const assembly = openReviewArtifactAssembly(peer, () => {}, signal, wire, digest);
-        return { append: assembly.append, finish(caller) {
+        assembly = openReviewArtifactAssembly(peer, () => {}, signal, wire, digest);
+        interceptStat = scenario === 'abort before chunk';
+        return { append(caller, frame) {
+          assembly.append(caller, frame);
+          interceptStat = scenario === 'abort before finish';
+        }, finish(caller) {
           const result = assembly.finish(caller);
-          finished = true;
+          interceptStat = true;
           return result;
         } };
       } });
@@ -298,6 +307,11 @@ for (const scenario of ['document switch', 'abort before stat succeeds', 'abort 
       } else {
         controller.abort();
         await Promise.race([rejected, new Promise<void>((_, reject) => setImmediate(() => reject(new Error('Still waiting for stat'))))]);
+        assert.equal(lifetime.aborted, true);
+        assert.throws(() => assembly.append(scope, chunk()));
+        releaseStat.resolve();
+        await statSettled.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
       }
       assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
       assert.equal(getEventListeners(lifetime, 'abort').length, 0);
