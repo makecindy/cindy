@@ -10,6 +10,8 @@ import { createLogger } from '../../logger';
 import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
 import { normalizeWorkingDirForGrouping } from '../../../shared/workingDir';
 import { emitProjectCatalogChanged } from '../../projectCatalogEvents';
+import { loadSidebarSettingsSnapshot } from '../../sidebarSettingsStoreCore.js';
+import { projectKeyComparisonKey } from '../../../shared/projectKeys.js';
 
 const log = createLogger('recentWorkdirs');
 
@@ -111,6 +113,8 @@ function recentWorkdirProjectIdentity(path: string, localPlatform: NodeJS.Platfo
 }
 
 export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
+  const hiddenProjects = new Set(loadSidebarSettingsSnapshot().hiddenProjectKeys
+    .map(key => projectKeyComparisonKey(key, process.platform)));
   const db = client.drizzle;
   const rows = await db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));
   const sessionRows = await db
@@ -147,6 +151,8 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
       path: r.path,
       lastUsedAt: new Date(r.lastUsedAt).toISOString(),
       exists: exists[i],
+      ...(hiddenProjects.has(projectKeyComparisonKey(`local:${r.path}`, process.platform))
+        ? { hidden: true as const } : {}),
       knownAgentKinds: Array.from((identity && knownKindsByPath.get(identity)) ?? []).sort(),
     };
   });

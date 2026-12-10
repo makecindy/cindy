@@ -18,7 +18,7 @@ import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 
 import { sessions } from '../localDb/schema';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
-import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure, formatSpawnCwdError } from './pre-run-hook';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, killProcessTree } from './proc-util';
@@ -331,7 +331,7 @@ export class ScriptScheduleRunner {
         detached: process.platform !== 'win32',
       });
     } catch (error) {
-      throw new Error(`script spawn failed: ${safeError(error).message}`);
+      throw new Error(`script spawn failed: ${await formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal })}`);
     }
     child.stdin?.on('error', () => {});
 
@@ -549,8 +549,16 @@ export class ScriptScheduleRunner {
         );
         timer.unref?.();
       };
-      child.on('error', (error) => settle({ code: null, spawnError: error.message }));
-      child.on('close', (code) => settle({ code }));
+      let spawnErrorPending = false;
+      child.on('error', (error) => {
+        spawnErrorPending = true;
+        void formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal }).then((spawnError) =>
+          settle({ code: null, spawnError }),
+        );
+      });
+      child.on('close', (code) => {
+        if (!spawnErrorPending) settle({ code });
+      });
     });
 
     const onAbort = (): void => {

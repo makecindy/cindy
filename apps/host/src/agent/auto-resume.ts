@@ -67,13 +67,8 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     guardLog: { debug: ports.log.debug, warn: ports.log.warn },
     bookkeeping: explicitPorts<AutoResumeRuntimePorts['bookkeeping']>({
       persistSuppressedError: (sessionId, detail) => {
-        const persisted = ports.history(sessionId).onTurnErrorEvent(sessionId, detail, null);
-        const persistId = typeof persisted === 'string' && persisted ? persisted : undefined;
-        if (persistId && typeof detail.message === 'string' && detail.message) {
-          ports.coordinator().bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
-        }
+        ports.history(sessionId).onTurnErrorEvent(sessionId, detail, null);
         ports.onTakeoverReleased?.(sessionId, 'error-surfaced');
-        return persistId;
       },
       surfaceSuppressedError: (sessionId, detail) => { ports.productTurn?.()?.settleDeferred(sessionId); ports.onSuppressedErrorSurfaced?.(sessionId, detail); },
       finalizeOrcaSuppressedTerminal: (sessionId, payload: OrcaSuppressedTerminal, restoredRecovery = false) => {
@@ -95,8 +90,8 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
       },
       finalizeBotGroupSuppressedTerminal: undefined,
       markOutcome: (sessionId, clientId, outcome) => { void ports.history(sessionId).markAutoResumeOutcome(sessionId, clientId, outcome); },
-      abandonTakeover: (sessionId, message, attemptToken, persistId) => {
-        ports.coordinator().abandonAutoResume(sessionId, message, attemptToken, persistId);
+      abandonTakeover: (sessionId, message, attemptToken, persistId, errorInstanceId) => {
+        ports.coordinator().abandonAutoResume(sessionId, message, attemptToken, persistId, errorInstanceId);
         ports.onTakeoverReleased?.(sessionId, 'abandoned');
       },
       onAutoResumeFailed: undefined,

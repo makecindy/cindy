@@ -1,0 +1,389 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
+import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
+import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { createHibernateTaskWorktreeService } from '../../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { readRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
+import * as store from '../../../desktop/src/main/worktree/worktreeStore.js';
+import { createHostScheduler } from '../agent/scheduler.js';
+import { createHostToolService } from '../agent/host-tools.js';
+import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from '../agent/working-directory.js';
+import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+
+const OWNER = 'host-hibernate-owner';
+
+async function createHostFixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-hibernate-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const profile = path.join(root, 'profile');
+  const appData = path.join(root, 'app-data');
+  const repo = path.join(root, 'repo');
+  const gitconfig = path.join(root, 'gitconfig');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.mkdirSync(appData, { recursive: true });
+  fs.mkdirSync(repo, { recursive: true });
+  fs.writeFileSync(gitconfig, '');
+  fs.writeFileSync(
+    path.join(profile, 'ghost-skill-projection-boundary.json'),
+    JSON.stringify({ version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'host-hib', updatedAt: Date.now() }),
+  );
+
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevNoSys = process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_GLOBAL = gitconfig;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  t.after(() => {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevNoSys === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = prevNoSys;
+  });
+
+  configureUserDataDir(profile);
+  configureAppDataDir(appData);
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => commitVolatileAppSession('signed-out', null, true));
+
+  const dbPath = path.join(profile, `cindy-${OWNER}.db`);
+  const drizzleDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../desktop/drizzle');
+  const vecExt = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
+  configureSqliteVecExtPath(
+    path.resolve(drizzleDir, `../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${vecExt}`),
+  );
+  configureMigrationRuntime({ drizzleDir, isPackaged: false });
+  const sqlite = new Database(dbPath);
+  loadSqliteVec(sqlite);
+  await runMigrations(sqlite, dbPath);
+  const db = drizzle(sqlite, { schema });
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  setCurrentDbClient(client, OWNER);
+  t.after(() => {
+    clearCurrentDbClient(client);
+    sqlite.close();
+  });
+
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Host Test', '-c', 'user.email=host@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ).trim();
+
+  git(repo, 'init', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'hello.txt'), 'host-base\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'init');
+
+  const worktreeName = 'host-wt-1';
+  const branch = `cindy/${worktreeName}`;
+  const worktreePath = path.join(repo, '.cindy-worktrees', worktreeName);
+  fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+  git(repo, 'worktree', 'add', '-b', branch, worktreePath, 'main');
+  fs.writeFileSync(path.join(worktreePath, 'feature.txt'), 'host-feature\n');
+  git(worktreePath, 'add', 'feature.txt');
+  git(worktreePath, 'commit', '-m', 'feature commit');
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  await db.insert(schema.sessions).values([
+    {
+      id: 'caller-host',
+      title: 'caller',
+      agentKind: 'claude-code',
+      workingDir: repo,
+      projectDir: repo,
+      status: 'active',
+      source: 'desktop',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    },
+    {
+      id: 'target-host',
+      title: 'target',
+      agentKind: 'claude-code',
+      workingDir: worktreePath,
+      projectDir: repo,
+      worktreePath,
+      status: 'active',
+      source: 'desktop',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    },
+  ]);
+
+  const lifecycle = createHostWorktreeLifecycle(profile);
+  const meta: WorktreeMeta = {
+    sessionId: 'target-host',
+    name: worktreeName,
+    path: worktreePath,
+    baseRepo: repo,
+    branch,
+    sourceBranch: 'main',
+    createdAt: nowIso,
+    generation: randomUUID(),
+    ownerStamp: { dataOwnerId: OWNER },
+  };
+  await store.set('target-host', meta, undefined, { syncDb: false });
+
+  return { root, profile, repo, worktreePath, branch, sqlite, db, client, lifecycle, git };
+}
+
+test('Node Host hibernates managed worktree, blocks under profileHold, and auto-restores on send, scheduled pre-run hook, and scheduled script', async (t) => {
+  const f = await createHostFixture(t);
+  let held = false;
+  let holdGen = 0;
+
+  const ensureReady = (sessionId: string, workingDir: string) =>
+    f.lifecycle.ensureReadyForSend(sessionId, workingDir, {
+      owner: { dataOwnerId: OWNER, ownerGeneration: 1 },
+      client: getCurrentDbClientSnapshot(),
+      assertWritable: () => {
+        if (held) throw new Error('held');
+      },
+      profileHoldGeneration: () => holdGen,
+    });
+
+  const workingDirectory = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [f.worktreePath],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: ensureReady,
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  const enqueuedPrompts: Array<{ sessionId: string; prompt: string }> = [];
+  const hostScheduler = createHostScheduler({
+    readyWaitMs: 50,
+    profileHold: () => (held ? 'desktop-active' : null),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
+    listProviders: async () => [],
+    agents: () => ['claude-code'],
+    bootstrapSession: async () => {
+      throw new Error('unexpected bootstrap');
+    },
+    onSessionCreated: () => {},
+    broadcastSessionPatched: () => {},
+    publish: () => {},
+    logger: {},
+    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: () => {} },
+    schedulerQueue: () => ({
+      isSessionBusy: () => false,
+      hasQueuedPrompt: () => false,
+      removeQueuedPrompt: () => {},
+      isPromptTracked: () => false,
+      enqueuePrompt: async (req) => {
+        enqueuedPrompts.push({ sessionId: req.sessionId, prompt: req.text });
+        return { clientId: 'client-1' };
+      },
+    }),
+    modelGroupStart: {
+      prepare: async () => {
+        throw new Error('unused');
+      },
+      canRoute: async () => true,
+      exists: async () => true,
+    },
+    applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
+    readAutoReviewHistory: async () => [],
+    scriptBroker: {
+      call: async () => ({ ok: true, data: {} }),
+    } as never,
+    restoreArchivedSessionForSend: async () => {},
+    getManagedWorktreeReadinessForSession: ensureReady,
+    createMessage: async () => {
+      throw new Error('unused');
+    },
+    rewindPersistedUserMessageAfterClear: async () => {},
+    touchUserSendInDb: async () => {},
+    wireSessionToIpc: () => {},
+    isSessionInTurn: () => false,
+    noteSilentStopUserSend: () => {},
+    onSilentStopSettled: () => () => {},
+    agentHandoffPending: { peek: async () => null, consume: async () => {} },
+  });
+  await hostScheduler.start({
+    maker: { getSession: () => undefined, getSessionMeta: async () => null, listActiveSessions: () => [] } as never,
+    getDb: () => f.db,
+  });
+  t.after(async () => {
+    await hostScheduler.stop();
+  });
+
+  const hibernateService = createHibernateTaskWorktreeService({
+    fsOps: fsp,
+    withAccountContext: async (_callerId, run) =>
+      run({
+        client: f.client,
+        ownerId: OWNER,
+        assertCurrent: () => {
+          if (held) throw new Error('held');
+        },
+      }),
+    getScheduler: () => hostScheduler.getSchedulerIfInitialized(),
+    getWorktreeForSession: (id) =>
+      f.lifecycle.getForSession(id, { dataOwnerId: OWNER, ownerGeneration: 1 }, getCurrentDbClientSnapshot()),
+    isSessionBusy: () => false,
+    isSessionWaitingOrPending: async () => false,
+    isSessionSharedTaskActive: () => false,
+    hasLiveRuntime: () => false,
+    quiesceIdleRuntime: async () => {},
+    hibernateWorktree: (meta, params) => f.lifecycle.hibernate(meta, params),
+    onWorktreeChanged: () => {},
+  });
+
+  const toolService = createHostToolService({
+    profileDir: f.profile,
+    ownerId: OWNER,
+    owner: () => ({ dataOwnerId: OWNER, ownerGeneration: 1 }),
+    current: () => true,
+    profileHold: () => (held ? 'desktop-active' : null),
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations: createHostConfirmations({ current: () => true }),
+    taskActions: { input: () => ({ key: 'input', ownerInput: true, boundary: 'input' }) },
+    hibernateTaskWorktree: hibernateService,
+    t: (k) => k,
+  });
+  t.after(() => toolService.close());
+
+  const helperProvider = toolService.providers.find((p) => p.name === 'cindy_helper');
+  assert.ok(helperProvider?.toHostTools);
+  const helperRuntime = helperProvider.toHostTools({
+    sessionId: 'caller-host',
+    agentKind: 'claude-code',
+    workingDir: f.repo,
+  });
+  t.after(() => helperRuntime.close());
+
+  const callHelper = async (args: Record<string, unknown>) => {
+    const res = await helperRuntime.call('hibernate_task_worktree', args);
+    return JSON.parse((res.content.find((item) => item.type === 'text') as { text: string }).text);
+  };
+
+  held = true;
+  holdGen += 1;
+  const heldResult = await callHelper({ session_id: 'target-host' });
+  assert.equal(heldResult.ok, false);
+  assert.equal(fs.existsSync(f.worktreePath), true);
+  held = false;
+  holdGen += 1;
+
+  fs.writeFileSync(path.join(f.worktreePath, 'uncommitted.txt'), 'host-dirty-payload\n');
+  const hib1 = await callHelper({ session_id: 'target-host' });
+  assert.equal(hib1.ok, true, JSON.stringify(hib1));
+  assert.equal(hib1.dirty_archived, true);
+  assert.equal(hib1.restorable, true);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+
+  const readyForSend = await workingDirectory.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
+  assert.equal(readyForSend, true);
+  assert.equal(fs.readFileSync(path.join(f.worktreePath, 'uncommitted.txt'), 'utf8'), 'host-dirty-payload\n');
+  assert.equal(f.git(f.worktreePath, 'symbolic-ref', '--short', 'HEAD'), f.branch);
+
+  const hib2 = await hibernateService({ callerSessionId: 'caller-host', sessionId: 'target-host' });
+  assert.equal(hib2.ok, true);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+
+  const hookMarker = path.join(f.root, 'hook-saw-file.txt');
+  const hookScriptPath = path.join(f.root, 'hook-check.mjs');
+  fs.writeFileSync(
+    hookScriptPath,
+    [
+      "import fs from 'node:fs';",
+      "if (!fs.existsSync('feature.txt')) process.exit(3);",
+      `fs.writeFileSync(${JSON.stringify(hookMarker)}, fs.readFileSync('uncommitted.txt', 'utf8'));`,
+      'process.exit(2);',
+    ].join('\n'),
+  );
+  const engine = hostScheduler.mcp.getScheduler();
+  const hookSched = await engine.create({
+    name: 'Host Hook Auto Restore',
+    prompt: 'run after hook',
+    kind: 'cron',
+    cronExpr: '0 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    agentKind: 'claude-code',
+    useWorktree: false,
+    targetSessionId: 'target-host',
+    workingDir: f.worktreePath,
+    preRunHook: {
+      command: `${JSON.stringify(process.execPath)} ${JSON.stringify(hookScriptPath)}`,
+      timeoutMs: 10_000,
+    },
+    notify: { desktop: false, feishu: false },
+  });
+  await engine.runNow(hookSched.id);
+  const [hookRun] = await engine.listRuns(hookSched.id, 1);
+  assert.equal(fs.existsSync(f.worktreePath), true, JSON.stringify(hookRun));
+  assert.equal(hookRun?.status, 'skipped', JSON.stringify(hookRun));
+  assert.equal(fs.readFileSync(hookMarker, 'utf8'), 'host-dirty-payload\n');
+
+  const hib3 = await hibernateService({ callerSessionId: 'caller-host', sessionId: 'target-host' });
+  assert.equal(hib3.ok, true);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+
+  const scriptMarker = path.join(f.root, 'script-saw-file.txt');
+  const scriptFilePath = path.join(f.root, 'script-check.mjs');
+  fs.writeFileSync(
+    scriptFilePath,
+    [
+      "import fs from 'node:fs';",
+      "if (!fs.existsSync('feature.txt')) process.exit(3);",
+      `fs.writeFileSync(${JSON.stringify(scriptMarker)}, fs.readFileSync('uncommitted.txt', 'utf8'));`,
+      `process.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText: 'ok' }) + '\\n');`,
+    ].join('\n'),
+  );
+  const scriptSched = await engine.create({
+    name: 'Host Script Auto Restore',
+    prompt: '',
+    executionMode: 'script',
+    scriptConfig: {
+      command: `${JSON.stringify(process.execPath)} ${JSON.stringify(scriptFilePath)}`,
+      timeoutMs: 10_000,
+      capabilities: [],
+    },
+    kind: 'cron',
+    cronExpr: '0 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    agentKind: 'claude-code',
+    useWorktree: false,
+    targetSessionId: 'target-host',
+    workingDir: f.worktreePath,
+    notify: { desktop: false, feishu: false },
+  });
+  await engine.runNow(scriptSched.id);
+  const [scriptRun] = await engine.listRuns(scriptSched.id, 1);
+  assert.equal(fs.existsSync(f.worktreePath), true, JSON.stringify(scriptRun));
+  assert.equal(scriptRun?.status, 'success', JSON.stringify(scriptRun));
+  assert.equal(fs.readFileSync(scriptMarker, 'utf8'), 'host-dirty-payload\n');
+
+  const hib4 = await hibernateService({ callerSessionId: 'caller-host', sessionId: 'target-host' });
+  assert.equal(hib4.ok, true);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+  const abandonedRecord = await readRecycleRecord(f.worktreePath, 'target-host');
+  assert.ok(abandonedRecord);
+  await writeRecycleRecord({ ...abandonedRecord, phase: 'restoring', directoryIdentity: null });
+  const resumedAfterCrash = await workingDirectory.checkWorkDirExists('target-host', f.worktreePath, 'claude-code');
+  assert.equal(resumedAfterCrash, true);
+  assert.equal(fs.readFileSync(path.join(f.worktreePath, 'uncommitted.txt'), 'utf8'), 'host-dirty-payload\n');
+});
