@@ -762,6 +762,10 @@ export function startHostCompanionRuntime(ports: {
 
   return {
     captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    shadowCheck(): ((botId: string) => boolean) | null {
+      const active = runtime;
+      return active ? botId => active.isShadowed(botId) : null;
+    },
     runCloudAction<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions) => T | Promise<T>) {
       check();
       const active = runtime;

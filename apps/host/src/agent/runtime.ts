@@ -63,7 +63,7 @@ import { spawnHostPiSubagentRunner } from './pi-subagent-runner.js';
 import { createHostPiPackages } from './pi-packages.js';
 import { createHostPiKernelManager } from './pi-kernel.js';
 import { deriveAvailableModels, refreshCatalogDerivedModels, resolveModelContextProviderId, resolvePiGatewayDescriptorProviderId, resolvePiRuntimeModelDescriptor } from '../../../desktop/src/main/maker-host/catalog-to-descriptors.js';
-import { DESKTOP_CAPABILITY_ROUTING_POLICY, withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.js';
+import { desktopCapabilityRoutingPolicyFor, withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.js';
 import { createCodexCapabilityRouting } from '../../../desktop/src/main/maker-host/codexCapabilityRouting.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { createClaudeModelResolvers, createCodexModelResolvers, createPiModelResolvers } from '../../../desktop/src/main/maker-host/engineModelResolvers.js';
@@ -141,6 +141,7 @@ export interface HostAgentGraphOptions {
   wakeSession?: (id: string, reason: string) => void;
   ensureProviderCatalog?: () => Promise<unknown>;
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
+  readInstalledPlugins?: () => readonly { id: string; enabled: boolean }[];
   toolLifecycleControl?: AgentDeps['toolLifecycleControl'];
   getManagedSkills?: AgentDeps['getManagedSkills'];
   harnessRoot?: string;
@@ -705,7 +706,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     nativeRecoveryObserver: undefined,
     getGhostRosterPrompt: options.getGhostRosterPrompt,
     getManagedSkills: options.getManagedSkills,
-    capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
+    get capabilityRouting() { return desktopCapabilityRoutingPolicyFor(options.readInstalledPlugins?.() ?? []); },
     capabilityAdditions: availableModels('claude-code'),
     toolLifecycleControl: options.toolLifecycleControl,
     turnChangeCapture: { beforeKnownFileWrite: captureKnownFileBefore, noteOpaqueWrite: noteOpaqueTurnChange },
@@ -1101,7 +1102,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }
     }
   };
-  return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
+  return { getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
     codexCustomProviderHostChange: codexDeferred.customProviderHostChange,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,

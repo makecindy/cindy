@@ -89,7 +89,14 @@
     "placeholderPlanProposed": "Per cambiare chi fa cosa, basta dirlo…",
     "placeholderPlanWaiting": "Vuoi che {{name}} cambi qualcosa? Basta dirlo…",
     "placeholderPlanRunning": "Quello che dici viene inviato a {{name}}, che ci sta lavorando…",
-    "send": "Invia"
+    "send": "Invia",
+    "topicPlaceholder": "Avvia un nuovo argomento…",
+    "titlePlaceholder": "Aggiungi un titolo (facoltativo)",
+    "addTitle": "Aggiungi titolo",
+    "removeTitle": "Rimuovi titolo",
+    "managersOnlyTopicNotice": "Solo il titolare del gruppo e gli amministratori possono avviare nuovi argomenti. Apri un argomento esistente per rispondere.",
+    "newTopic": "Nuovo argomento",
+    "closeNewTopic": "Chiudi l’editor dell’argomento"
   },
   "timeline": {
     "newMessages_one": "{{count}} nuovo messaggio",
@@ -211,6 +218,16 @@
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "Scegli il computer che deve gestire questa richiesta per {{name}}.",
       "GROUP_ASSISTANT_DEVICE_OFFLINE": "Il computer {{name}} selezionato per questo gruppo è offline.",
       "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} non può rispondere qui: il modello in uso non può aprire il progetto in sola lettura. Chi gestisce il compagno può selezionare un modello Codex, Claude Code o Pi sul proprio computer per questo gruppo."
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Controlla il computer di esecuzione dell’assistente del gruppo nelle impostazioni del gruppo.",
+        "details": "Se hai inviato tu la richiesta, controlla il computer di esecuzione nelle impostazioni del gruppo. Su quel computer scegli un modello o un percorso intelligente disponibile in Nuova sessione, poi prova ad avviare un nuovo argomento."
+      },
+      "unknown": {
+        "advice": "Controlla quale membro stava rispondendo.",
+        "details": "Individua il membro che stava rispondendo e verifica che il suo modello sia disponibile prima di inviare di nuovo il messaggio."
+      }
     }
   },
   "plan": {
@@ -361,7 +378,17 @@
     "allowMemberMentionAll": "Consenti a tutti i membri di usare @everyone",
     "allowMemberMentionAllHint": "Quando questa opzione è attiva, tutti i membri possono usare @everyone; quando è disattivata, possono farlo solo il proprietario del gruppo e gli amministratori. Solo il proprietario del gruppo e gli amministratori possono modificarla.",
     "allowMentionAllBots": "Consenti @all per gli amici",
-    "allowMentionAllBotsHint": "Solo il proprietario del gruppo può modificare questa opzione. Tutti gli amici potrebbero rispondere; usala con cautela nei gruppi numerosi. Le risposte dell'AI a tuo nome sono indipendenti."
+    "allowMentionAllBotsHint": "Solo il proprietario del gruppo può modificare questa opzione. Tutti gli amici potrebbero rispondere; usala con cautela nei gruppi numerosi. Le risposte dell'AI a tuo nome sono indipendenti.",
+    "topicModeSection": "Modalità argomenti",
+    "topicMode": "Modalità argomenti",
+    "topicModeHint": "Organizza la cronologia del gruppo per argomento. Le risposte rimangono nell’argomento e non possono essere condivise nella cronologia principale.",
+    "topicModeSwitchTitle": "Attivare la modalità argomenti?",
+    "topicModeSwitchMessage": "La risposta automatica è impostata su “Rispondono tutti gli amici”. Attivando la modalità argomenti passerà a “Rispondono solo gli amici menzionati con @”, per mantenere le discussioni focalizzate.",
+    "topicModeSwitchConfirm": "Attiva la modalità argomenti",
+    "topicPostPermission": "Chi può avviare nuovi argomenti",
+    "topicPostPermissionAll": "Tutti",
+    "topicPostPermissionManagers": "Solo il titolare del gruppo e gli amministratori",
+    "replyModeTopicAllNote": "In modalità argomenti, le risposte automatiche si applicano solo ai nuovi argomenti nella cronologia principale. All’interno di un argomento serve ancora una menzione con @ o una citazione."
   },
   "errors": {
     "memberLimit": "Una chat di gruppo richiede 2–6 amici",
@@ -391,7 +418,11 @@
     "allHumansMentionForbidden": "Solo il proprietario del gruppo e gli amministratori possono usare @everyone.",
     "turnAlreadyStarted": "Questo amico ha già iniziato e non può essere saltato",
     "stopOwnershipUnknown": "Impossibile interrompere parte del lavoro perché non è stato possibile verificare chi l'ha richiesto.",
-    "nothingToStop": "Non ci sono attività in corso da interrompere."
+    "nothingToStop": "Non ci sono attività in corso da interrompere.",
+    "topicPostForbidden": "Solo il titolare del gruppo e gli amministratori possono avviare nuovi argomenti.",
+    "threadShareForbidden": "In modalità argomenti non è possibile condividere le risposte nella cronologia principale.",
+    "topicRootDeleted": "Questo argomento è stato eliminato e non accetta più risposte.",
+    "messageDeleteForbidden": "Non hai il permesso di eliminare questo messaggio."
   },
   "followUp": {
     "next": "Piano · Prossimo passaggio",
@@ -516,7 +547,14 @@
       "card": "Scheda"
     },
     "selectText": "Seleziona testo",
-    "repliedToTopic": "Ha risposto all'argomento"
+    "repliedToTopic": "Ha risposto all'argomento",
+    "rootDeletedReadOnly": "L’argomento originale è stato eliminato. Le risposte precedenti restano in sola lettura.",
+    "deleteMessage": "Elimina messaggio",
+    "deleteMessageTitle": "Eliminare questo messaggio?",
+    "deleteMessageBody": "Il messaggio verrà rimosso definitivamente per tutti i membri del gruppo.",
+    "deleteTopicTitle": "Eliminare questo argomento?",
+    "deleteTopicMessage": "L’argomento originale verrà rimosso definitivamente. Le risposte esistenti resteranno in sola lettura.",
+    "deleteMessageConfirm": "Elimina"
   },
   "mask": {
     "toolAccess": "Accesso agli strumenti",
@@ -781,5 +819,10 @@
     "many_many": "{{count}} risposte non riuscite",
     "inlineMany": "Non hanno risposto: {{names}} e altri {{count}} compagni",
     "dismissAll": "Cancella tutto"
+  },
+  "topicCard": {
+    "replyTopic": "Rispondi all’argomento",
+    "expand": "Espandi",
+    "collapse": "Comprimi"
   }
 }

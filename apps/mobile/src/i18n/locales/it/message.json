@@ -431,7 +431,8 @@
     "retryImage": "Carica di nuovo questa immagine",
     "waitingMessage": "In attesa di invio: {{text}}",
     "networkRecoveryAutoContinue": "Prosegue automaticamente quando torna la connessione",
-    "networkRecoveryRemoteDeviceAutoContinue": "Prosegue automaticamente quando il dispositivo si riconnette"
+    "networkRecoveryRemoteDeviceAutoContinue": "Prosegue automaticamente quando il dispositivo si riconnette",
+    "piRestoreTimeoutQueued": "Il tempo a disposizione di Pi per riprendere questa sessione è scaduto. Il messaggio non è stato inviato ed è ancora in coda."
   },
   "systemCard": {
     "pluginModelRoute": {
@@ -606,7 +607,15 @@
     "memoryReads_other": "{{count}} ricordi letti",
     "memoryReads_many": "{{count}} ricordi letti",
     "memoryScopeUser": "Su di te",
-    "memoryScopeProject": "Progetto"
+    "memoryScopeProject": "Progetto",
+    "memoryHostUnsupported": "Cindy su questo computer non supporta ancora la visualizzazione remota delle memorie salvate. Aggiorna Cindy su quel computer per visualizzare e modificare le memorie da qui.",
+    "memoryDeleteTitle": "Eliminare questa memoria?",
+    "memoryDeleteConfirm": "Cindy non farà più riferimento a “{{title}}”.",
+    "memoryTitleLabel": "Titolo",
+    "memoryBodyLabel": "Contenuto",
+    "memoryTypeFeedback": "Le tue preferenze",
+    "memoryTypeProject": "Progetti",
+    "memoryTypeReference": "Riferimenti"
   },
   "richAnswer": {
     "send": "Invia messaggio",

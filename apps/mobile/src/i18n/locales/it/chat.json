@@ -256,7 +256,10 @@
     "licenseRequired": "L'account Google usato da questa attività non ha una licenza per questo servizio. Se usi un account aziendale o scolastico, chiedi all'amministratore di assegnarti una licenza. Se usi un account personale, aggiorna Antigravity all'ultima versione, accedi di nuovo e riprova. Puoi anche passare a un altro account nelle Impostazioni del fornitore del modello.",
     "signingIn": "L'account in abbonamento usato da questa attività sta effettuando l'accesso. Riprova al termine dell'accesso.",
     "unavailable": "L'account in abbonamento assegnato a questa attività non è disponibile per questa richiesta. Controlla l'account nelle Impostazioni del fornitore del modello sul computer che esegue l'attività, oppure scegli un'altra origine del modello.",
-    "legacy": "L'account in abbonamento assegnato a questa attività non è disponibile. Controlla lo stato dell'accesso e dell'utilizzo sul computer che esegue l'attività, oppure scegli un'altra origine del modello. Questa attività non cambia account automaticamente."
+    "legacy": "L'account in abbonamento assegnato a questa attività non è disponibile. Controlla lo stato dell'accesso e dell'utilizzo sul computer che esegue l'attività, oppure scegli un'altra origine del modello. Questa attività non cambia account automaticamente.",
+    "providerGroupMemberPaused": "Il computer assegnato a questa sessione è in pausa nel suo gruppo di computer e non è disponibile un sostituto. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli.",
+    "providerGroupMemberRemoved": "Il computer assegnato a questa sessione è stato rimosso dal suo gruppo di computer e non è disponibile un sostituto. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli.",
+    "providerGroupMemberUnavailable": "Il computer assegnato a questa sessione è in pausa o non è più disponibile nel suo gruppo di computer. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli."
   },
   "routeRecovery": {
     "retrying": "Nuovo tentativo automatico",

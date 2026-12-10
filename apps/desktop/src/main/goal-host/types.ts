@@ -125,6 +125,8 @@ export type GoalTurnEventObserver = (event: AgentEvent, phase?: 'segment' | 'set
 
 export interface GoalControllerDeps {
   storage: GoalStorageLike;
+  commitEdit?: (edit: import('./goalEditCore.js').GoalEdit, assertCurrent: () => void, noteCommitted: () => void) =>
+    Promise<import('./goalEditCore.js').CommittedGoalEdit>;
   pendingHandoff?: Pick<ReturnType<typeof import('../maker-ipc/agentHandoffPending').createAgentHandoffPending>, 'peek' | 'consume'>;
   onIntervention?: (listener: (sessionId: string) => void) => () => void;
   withGoalTurn?: (
@@ -144,6 +146,7 @@ export interface GoalControllerDeps {
   isSessionInTurn(sessionId: string): boolean;
   ensureInputReady?: (sessionId: string) => Promise<boolean>;
   isInputBlocked?: (sessionId: string) => boolean;
+  shouldAutoResumeDormantGoal?: (sessionId: string) => boolean | Promise<boolean>;
   stopActiveGoalTurn(sessionId: string): void;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;

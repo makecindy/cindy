@@ -244,7 +244,10 @@
     "liveActivityHint": "Affiche les tâches en cours sur l’écran verrouillé et dans la Dynamic Island. Ce réglage est distinct des notifications : désactiver l’un n’affecte pas l’autre.",
     "liveActivitySystemOff": "Les Activités en direct de {{appName}} sont désactivées dans les Réglages iOS. Activez-les pour voir les tâches.",
     "liveActivityOpenSystem": "Ouvrir les Réglages",
-    "liveActivitySaveFailed": "Le réglage s’applique pour l’instant, mais n’a pas pu être enregistré."
+    "liveActivitySaveFailed": "Le réglage s’applique pour l’instant, mais n’a pas pu être enregistré.",
+    "liveUpdates": "Mises à jour en direct",
+    "liveUpdatesHint": "Affiche les tâches en cours sur l’écran verrouillé et dans la barre d’état. Ce réglage est distinct des notifications : désactiver l’un n’affecte pas l’autre.",
+    "liveUpdatesSystemOff": "Les Mises à jour en direct de {{appName}} sont désactivées dans les Paramètres Android. Activez-les pour voir les tâches."
   },
   "about": {
     "sectionTitle": "À propos de ce téléphone",
@@ -258,8 +261,8 @@
     "connecting": "Connexion au relais",
     "stopped": "Relais non connecté",
     "lastSynced": "Dernière synchronisation : {{time}}",
-    "canSync": "Les sessions distantes peuvent se synchroniser.",
-    "reconnectHint": "Les sessions distantes se réabonneront automatiquement au rétablissement du réseau.",
+    "canSync": "Les tâches distantes peuvent se synchroniser.",
+    "reconnectHint": "Les tâches distantes se réabonneront automatiquement au rétablissement du réseau.",
     "resumeHint": "La connexion reprend lorsque vous revenez dans l'application ou vous reconnectez."
   },
   "header": {
@@ -323,8 +326,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Se déconnecter ?",
-    "logoutConfirmRunning": "Certaines sessions sont encore en cours d'exécution. Elles continuent sur votre ordinateur, mais ce téléphone cesse de les recevoir et de les contrôler, et tous les comptes et miroirs locaux enregistrés sur ce téléphone sont effacés.",
-    "logoutHint": "Efface tous les comptes et le miroir distant de ce téléphone. Les sessions sur votre ordinateur ne sont pas affectées.",
+    "logoutConfirmRunning": "Certaines tâches sont encore en cours d'exécution. Elles continuent sur votre ordinateur, mais ce téléphone cesse de les recevoir et de les contrôler, et tous les comptes et miroirs locaux enregistrés sur ce téléphone sont effacés.",
+    "logoutHint": "Efface tous les comptes et le miroir distant de ce téléphone. Les tâches sur votre ordinateur ne sont pas affectées.",
     "logout": "Se déconnecter",
     "loggingOut": "Déconnexion",
     "loggingOutAccessibility": "Déconnexion en cours"
@@ -519,7 +522,7 @@
       "triggerScrollKeys": "L2 / R2 + croix haut/bas",
       "triggerScroll": "Faire défiler le contenu visible",
       "sendText": "Envoyer le texte saisi",
-      "taskHint": "Ces raccourcis fonctionnent dans les pages de session. Un bouton affecté à la voix conserve cette priorité ; le relâcher laisse le texte dans la zone de message."
+      "taskHint": "Ces raccourcis fonctionnent dans les pages de tâche. Un bouton affecté à la voix conserve cette priorité ; le relâcher laisse le texte dans la zone de message."
     }
   },
   "projectInfo": {
@@ -691,5 +694,10 @@
   },
   "sharing": {
     "title": "Partage et cartes cadeaux"
+  },
+  "community": {
+    "sectionTitle": "Communauté",
+    "officialGroupLabel": "Communauté Cindy",
+    "officialGroupHint": "Rejoignez le groupe officiel dans Cindy pour partager vos retours et astuces avec l’équipe et d’autres utilisateurs."
   }
 }

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 
-import { shellQuotePath } from '../hookCommandCore';
+import { isCwdIndependentPrGateCommand, shellQuotePath } from '../hookCommandCore';
 
 import {
   buildHookCommand,
@@ -106,6 +106,31 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
     expect(
       stabilizeHookCommand('node scripts/schedule-checks/check.mjs', wd, (p) => p === script),
     ).toBe(`node ${shellQuote(script)}`);
+  });
+
+  it('按任务目录固化直接执行的 POSIX 模块路径，保留 shell 的执行方式', () => {
+    const wd = path.join(tmpdir(), "user's project");
+    for (const [command, filename] of [
+      ['./check.mjs', 'check.mjs'],
+      ["'./my checks/检查.mjs'", 'my checks/检查.mjs'],
+      ['"./my checks/检查.mjs"', 'my checks/检查.mjs'],
+    ]) {
+      const file = path.join(wd, filename);
+      expect(stabilizeHookCommand(command, wd, candidate => candidate === file))
+        .toBe(process.platform === 'win32' ? command : shellQuotePath(file));
+    }
+  });
+
+  it('保留依赖 shell、工作目录或尚未落盘的直接命令', () => {
+    const wd = tmpdir();
+    for (const command of [
+      'check.mjs', './check.mjs --verbose', './*.mjs', './check.mjs||./other.mjs',
+      '"./$CHECK.mjs"', './check.mjs\u00a0', 'pnpm check', shellQuotePath(path.join(wd, 'check.mjs')),
+    ]) {
+      expect(stabilizeHookCommand(command, wd, () => true)).toBe(command);
+    }
+    expect(stabilizeHookCommand('./check.mjs', undefined, () => true)).toBe('./check.mjs');
+    expect(stabilizeHookCommand('./check.mjs', wd, () => false)).toBe('./check.mjs');
   });
 
   it('stabilizeHookCommand 把 Claude 临时技能链接换成技能的稳定 .active 路径', () => {
@@ -644,5 +669,122 @@ describe('运行时探测:缺少 Node 时保留原脚本', () => {
       },
     )).rejects.toThrow('Node.js is required');
     expect(readFileSync(old, 'utf8')).toBe('process.exit(0)\n');
+  });
+});
+
+describe('isCwdIndependentPrGateCommand', () => {
+  it('accepts absolute pr-node.cjs / pr-heartbeat-gate.mjs invocations with safe args and env', () => {
+    const wrapper = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const direct = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+    const stateDir = path.join(tmpdir(), 'pr-state');
+    expect(isCwdIndependentPrGateCommand(
+      `node ${shellQuote(wrapper)} pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `xdt-node ${shellQuote(direct)} --repo makecindy/cindy 17287 --rule final --json --triggered --no-pacing --state-dir ${shellQuote(stateDir)} --max-snapshot-failures 3`,
+      { CINDY_PR_STATE_DIR: stateDir },
+    )).toBe(true);
+  });
+
+  it('rejects relative scripts, shell composition/expansion, cwd-dependent flags, and unsafe env overrides', () => {
+    const wrapper = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const direct = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+    const valid = `node ${shellQuote(wrapper)} pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`;
+    expect(isCwdIndependentPrGateCommand('node scripts/pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287', {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node ${shellQuote(wrapper)} other-script.mjs https://github.com/makecindy/cindy/pull/17287`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} && echo hi`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid}; echo hi`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node "${wrapper}" pr-heartbeat-gate.mjs "https://github.com/makecindy/cindy/pull/$(cat id)"`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node "${wrapper}" pr-heartbeat-gate.mjs "https://github.com/makecindy/cindy/pull/\`cat id\`"`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --snapshot ./snap.json`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --rule-file ./rule.json`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --state-dir ./pr-state`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node ${shellQuote(direct)} 17287`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { PR_SNAPSHOT_SCRIPT: './custom-snapshot.mjs' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { CINDY_PR_STATE_DIR: './relative-state' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { NODE_OPTIONS: '--require ./preload.cjs' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { NODE_OPTIONS: '--max-old-space-size=8192' })).toBe(false);
+
+    expect(isCwdIndependentPrGateCommand(
+      `node 'C:\\skills\\pr-node.cjs' pr-heartbeat-gate.mjs 'https://github.com/makecindy/cindy/pull/17287&whoami'`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node 'C:\\skills\\pr-node.cjs' pr-heartbeat-gate.mjs 'https://github.com/makecindy/cindy/pull/17287>out.txt'`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs\\" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { node_options: '--require ./preload.cjs' },
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "/skills/pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287 --state-dir "\\pr-state"`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { CINDY_PR_STATE_DIR: '\\pr-state' },
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\\\server\\share\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\\\?\\C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "%CD%\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287 --state-dir "%CD%\\pr-state"`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'darwin',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node '/skills/pr-node.cjs' pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { CINDY_PR_STATE_DIR: 'C:\\pr-state' },
+      'darwin',
+    )).toBe(false);
   });
 });

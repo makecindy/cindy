@@ -194,6 +194,7 @@ const settingsHost = createBotRemoteSettingsHost({
     lifecycle: (request, guard) => runRegisteredBotLifecycleAction(request, guard),
     defaultModelChain: () => readEffectiveBotModelChain({}),
     defaultModelGroups: listBotModelGroupsForRemote,
+    fillModelGroups: fillBotModelGroupRoutes,
     async setDefaultModelChain(chain, assertCurrent) {
       const filled = await fillBotModelGroupRoutes(chain);
       await validateModelChain(filled);

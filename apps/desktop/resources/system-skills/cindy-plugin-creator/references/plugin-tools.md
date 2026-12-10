@@ -27,7 +27,7 @@ AI 会照做。直接声明工具时,工具/参数 description 是单工具局�
 当前类别内、随实时工具集合与参数变化的规则走 §3.5 的类目 RULES。多工具或跨类别的完整
 工作流与长期稳定共同原则走 §3.6 的 Manual。都不要塞进 `whenToUse`,也不要重复维护。
 
-交互页面工具结果的接收方由调用方决定：AI 经 `ghost_call` 调用时，`content` / `structuredContent`
+插件交互视图关联的工具结果会按调用方分发。AI 经 `ghost_call` 调用时，`content` / `structuredContent`
 进入模型，根 `_meta` 只给页面；页面经 `app.callServerTool` 调用时，整个结果只回页面。
 页面要告知 AI，用 `updateModelContext` 更新精简上下文（不触发回复），或在用户明确点击时用
 `sendMessage` 让 AI 继续。双向可见工具仍把只供页面的数据放根 `_meta`；凭证不交给页面。

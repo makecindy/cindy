@@ -79,7 +79,7 @@ describe('plugin install confirmation card', () => {
     const expected = [
       ['Panel “Board” · shown in the sidebar', ''],
       ["Can add a “Board” entry to Cindy's left navigation", 'Opening it displays the main view in the plugin sandbox and does not grant file, network, or credential access.'],
-      ["Task page “Board” · opens in the task's sidebar", 'The tab follows the task and opens in the plugin sandbox; it does not grant file, network, or credential access.'],
+      ["Session page “Board” · opens in the session's sidebar", 'The tab follows the session and opens in the plugin sandbox; it does not grant file, network, or credential access.'],
       ['Can show system tips (light banner at the top of the screen)', 'Tip text is provided by this plugin and labeled with its name; tips fade automatically and never block your work.'],
     ];
     const capabilities = detail.blocks?.find(block => block.id === 'capabilities')?.data;

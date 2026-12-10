@@ -1,3 +1,4 @@
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -143,6 +144,7 @@ export function SplashScreen() {
   );
   const [dbMigrationProgress, setDbMigrationProgress] =
     useState<DbMigrationStartupProgress | null>(null);
+  const [hostOpening, setHostOpening] = useState(() => !!window.electronAPI?.localDb?.migration?.observeHost);
   const [dbMigrationRevealedFor, setDbMigrationRevealedFor] = useState<number | null>(null);
   const [workspaceMigrationProgress, setWorkspaceMigrationProgress] =
     useState<WorkspaceMigrationStartupProgress | null>(null);
@@ -190,6 +192,29 @@ export function SplashScreen() {
 
   useEffect(() => {
     const dbMigration = window.electronAPI?.localDb?.migration;
+    if (dbMigration?.observeHost) {
+      let off: (() => void) | undefined;
+      let generation = 0;
+      const bind = () => {
+        const subscription = ++generation;
+        off?.();
+        const owner = getDataOwnerGeneration();
+        let seq = -1;
+        let done = false;
+        setDbMigrationProgress(null);
+        setHostOpening(true);
+        off = dbMigration.observeHost!(frame => {
+          if (subscription !== generation || owner !== getDataOwnerGeneration() || done || frame.seq <= seq) return;
+          seq = frame.seq;
+          done = frame.done || !!frame.unavailable;
+          setHostOpening(!done && !frame.waiting);
+          setDbMigrationProgress(done ? null : frame.progress);
+        });
+      };
+      bind();
+      const unlisten = subscribeDataOwnerGeneration(bind);
+      return () => { generation++; unlisten(); off?.(); };
+    }
     if (!dbMigration?.onStartupProgress || !dbMigration.getStartupProgress) return;
     let disposed = false;
     let receivedPush = false;
@@ -305,22 +330,24 @@ export function SplashScreen() {
     (dbMigrationProgress.totalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES ||
       dbMigrationRevealedFor === dbMigrationProgress.startedAt);
   const activeDbMigrationProgress =
-    !dbMigrationVisible || localDbGateStatus === 'ready' || localDbGateStatus === 'fatal'
+    !dbMigrationVisible || (!hostOpening && localDbGateStatus === 'ready') || localDbGateStatus === 'fatal'
       ? null
       : dbMigrationProgress;
+  const holdForHost = hostOpening && localDbGateStatus !== 'fatal';
   const startupMaintenanceActive = Boolean(
     workspaceMigrationProgress || dbCleanupProgress || activeDbMigrationProgress,
   );
   const splashCanUnmount =
     !fixture &&
     (realPhase === 'splash_done' || realPhase === 'splash_skipped') &&
+    !holdForHost &&
     !shellCoverVisible &&
     !shellCoverFadePending &&
     !startupMaintenanceActive;
 
   useEffect(() => {
     const root = document.documentElement;
-    if (splashLifecycleActive || shellCoverVisible || startupMaintenanceActive) {
+    if (splashLifecycleActive || shellCoverVisible || startupMaintenanceActive || holdForHost) {
       root.setAttribute('data-splash-active', '1');
     } else {
       root.removeAttribute('data-splash-active');
@@ -328,11 +355,11 @@ export function SplashScreen() {
     return () => {
       root.removeAttribute('data-splash-active');
     };
-  }, [shellCoverVisible, splashLifecycleActive, startupMaintenanceActive]);
+  }, [shellCoverVisible, splashLifecycleActive, startupMaintenanceActive, holdForHost]);
 
   const splashExitReportedRef = useRef(false);
   useEffect(() => {
-    if (splashExitReportedRef.current) return;
+    if (splashExitReportedRef.current || holdForHost) return;
     if (
       realPhase === 'fading_out' ||
       realPhase === 'splash_done' ||
@@ -341,7 +368,7 @@ export function SplashScreen() {
       splashExitReportedRef.current = true;
       handoff.reportSplashExited();
     }
-  }, [realPhase, handoff]);
+  }, [realPhase, handoff, holdForHost]);
 
   const splashExitCompletedRef = useRef(false);
   useEffect(() => {
@@ -454,7 +481,7 @@ export function SplashScreen() {
     <div
       className={cn(
         'fixed inset-0 z-fullscreen overflow-hidden',
-        (realPhase === 'fading_out' || shellCoverFading) && !fixture && !startupMaintenanceActive
+        (realPhase === 'fading_out' || shellCoverFading) && !fixture && !startupMaintenanceActive && !holdForHost
           ? 'pointer-events-none opacity-0'
           : 'opacity-100',
       )}

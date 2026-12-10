@@ -29,7 +29,8 @@
     "fastTag": "Veloce",
     "hiddenModels": "Nascosti ({{count}})",
     "nativePermissions": "App locale · Accesso completo",
-    "clientPermissions": "App locale · Solo strumenti dell’app"
+    "clientPermissions": "App locale · Solo strumenti dell’app",
+    "windowUnverified": "Finestra di contesto non verificata"
   },
   "options": {
     "speed": {

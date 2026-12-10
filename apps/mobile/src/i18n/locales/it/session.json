@@ -868,7 +868,8 @@
     "REMOTE_AGENT_SHARE_PAUSED": "Il proprietario ha sospeso questa condivisione per te, quindi non puoi usare questi modelli finché non viene ripresa. Passa a un altro modello per continuare.",
     "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "Questa condivisione usa il sistema precedente e non può essere utilizzata mentre “Usa solo Agent-Net” è attivo. Disattiva l'opzione per continuare o passa a un altro modello.",
     "REMOTE_AGENT_SHARE_REMOVED": "Questa condivisione non è più disponibile (il proprietario l'ha rimossa o l'hai abbandonata). Passa a un altro modello per continuare.",
-    "REMOTE_AGENT_SHARE_UNAVAILABLE": "Il fornitore condiviso è temporaneamente non disponibile. Il computer del proprietario potrebbe essere offline oppure la condivisione è al momento disattivata. Riprova più tardi o passa a un altro modello per continuare."
+    "REMOTE_AGENT_SHARE_UNAVAILABLE": "Il fornitore condiviso è temporaneamente non disponibile. Il computer del proprietario potrebbe essere offline oppure la condivisione è al momento disattivata. Riprova più tardi o passa a un altro modello per continuare.",
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Scegli un modello con una finestra di contesto nota oppure imposta la finestra di questo modello sul computer che esegue la sessione e selezionalo di nuovo. Poi invia di nuovo il messaggio."
   },
   "collab": {
     "modeLabel": "Modalità collaborazione",
@@ -1051,7 +1052,9 @@
     "cancel": "Annulla",
     "disable": "Non cambiare automaticamente (questa attività)",
     "disableFailed": "Impossibile confermare se la tua scelta è stata salvata. Controlla la connessione e assicurati che Cindy sul computer dell'attività sia aggiornato, poi riprova. Questo messaggio verrà comunque inviato come di consueto.",
-    "moreOptions": "Altre opzioni"
+    "moreOptions": "Altre opzioni",
+    "pluginSwitchContinue": "Passa a {{label}} e continua",
+    "pluginSwitchUnavailable": "Questo computer non è più disponibile. Riprova."
   },
   "messageEdit": {
     "editing": "Modifica del messaggio",
@@ -1095,7 +1098,8 @@
       "gone": "Il branch di ripristino non esiste più, quindi non è possibile ripristinarlo nell'app",
       "noWorktree": "Questa sessione non ha un worktree ripristinabile",
       "gitError": "Git non è riuscito a ricreare questo worktree",
-      "unknown": "Errore sconosciuto"
+      "unknown": "Errore sconosciuto",
+      "referencesUnverified": "Impossibile verificare se un’altra sessione usa ancora questo worktree"
     },
     "dismissTitle": "Non ora"
   },

@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, linkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,11 @@ import { MakerMemoryManager } from './manager.js';
 import { loadMemoryContext } from './context.js';
 import { buildBotMemoryScopeKey, memoryScopeDirName, USER_MEMORY_SCOPE_KEY } from './storage.js';
 import type { Logger } from '../interfaces/logger.js';
+
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, linkSync: vi.fn(fs.linkSync) };
+});
 
 const noopLogger: Logger = {
   trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {},
@@ -992,6 +997,43 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     }
     expect(existsSync(path.join(rootA, 'user-memory'))).toBe(false);
     expect(await manager.listScopes()).toEqual([{ scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: 0 }]);
+  });
+
+  it('preserves concurrent winners and linked destinations and reuses an identical shard on retry', async () => {
+    const legacy = new MakerMemoryManager({
+      basePath: rootA, sqliteFactory: trackingSqlite().factory, agents: {}, logger: noopLogger, initialEnabled: true,
+    });
+    try {
+      await legacy.write(DIALOGUE_DIR, record('project', 'from-dialogue'));
+    } finally {
+      legacy.dispose();
+    }
+    const src = path.join(rootA, 'maker-memory', memoryScopeDirName(DIALOGUE_DIR));
+    const original = await readFile(path.join(src, 'project_from-dialogue.md'));
+    const account = path.join(rootA, 'user-memory');
+    await mkdir(account);
+    const external = path.join(rootA, 'link-target');
+    await mkdir(external);
+    await writeFile(path.join(external, 'keep'), 'unchanged');
+    await symlink(external, path.join(account, 'project_from-dialogue-2.md'), process.platform === 'win32' ? 'junction' : 'dir');
+    const { linkSync: publish } = await vi.importActual<typeof import('node:fs')>('node:fs');
+    vi.mocked(linkSync).mockImplementationOnce((staged, destination) => {
+      writeFileSync(destination, 'another writer', { flag: 'wx' });
+      publish(staged, destination);
+    });
+    await manager.getPromptIndex(DIALOGUE_DIR);
+    const receipt = path.join(src, '.cindy-memory-merged-v1.json');
+    expect(JSON.parse(await readFile(receipt, 'utf8')).mergedInto).toBe(USER_MEMORY_SCOPE_KEY);
+    expect(await readFile(path.join(account, 'project_from-dialogue.md'), 'utf8')).toBe('another writer');
+    expect(await readFile(path.join(account, 'project_from-dialogue-3.md'))).toEqual(original);
+    expect(await readFile(path.join(src, 'project_from-dialogue.md'))).toEqual(original);
+    expect(await readFile(path.join(external, 'keep'), 'utf8')).toBe('unchanged');
+    await rm(receipt);
+    manager.dispose();
+    manager = createManager();
+    await manager.getPromptIndex(DIALOGUE_DIR);
+    expect(existsSync(receipt)).toBe(true);
+    expect(existsSync(path.join(account, 'project_from-dialogue-4.md'))).toBe(false);
   });
 
   it('同名分片的后缀 -2…-99 都被占用时继续找空名, 不丢分片也不提前写回执', async () => {

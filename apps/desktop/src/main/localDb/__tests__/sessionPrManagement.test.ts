@@ -320,6 +320,89 @@ describe('manual PR management', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it('puts new mentions and manual adds ahead of the reordered unpinned group', async () => {
+    await add(1);
+    await add(2);
+    await add(3);
+    const refs = await listPrRefs('s');
+    const idFor = (number: number) => refs.find(ref => ref.prNumber === number)!.id;
+    await managePrRefs('s', { action: 'pin', id: idFor(1) }, verify);
+    await managePrRefs('s', { action: 'reorder', ids: [idFor(2), idFor(3)] }, verify);
+
+    const mention = async (number: number, at: number) => {
+      const url = `https://github.com/example/repo/pull/${number}`;
+      const id = `mention-${at}`;
+      db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'assistant', content: JSON.stringify(url), createdAt: at }).run();
+      await recordPrRefsForMessage({ id, sessionId: 's', role: 'assistant', content: url, createdAt: at });
+    };
+    const order = async () => (await listPrRefs('s')).map(ref => [ref.prNumber, ref.priority]);
+    await mention(4, 100);
+    expect(await order()).toEqual([[1, 0], [4, 3], [2, 2], [3, 1]]);
+    await add(5);
+    expect(await order()).toEqual([[1, 0], [5, 4], [4, 3], [2, 2], [3, 1]]);
+    await mention(3, 200);
+    await add(3);
+    await add(4);
+    expect(await order()).toEqual([[1, 0], [5, 4], [4, 3], [2, 2], [3, 1]]);
+    await managePrRefs('s', { action: 'remove', id: idFor(2) }, verify);
+    await mention(2, 300);
+    await expect(add(2)).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+    expect(await order()).toEqual([[1, 0], [5, 4], [4, 3], [3, 1]]);
+    await managePrRefs('s', { action: 'restore', id: idFor(2) }, verify);
+    expect(await order()).toEqual([[1, 0], [5, 4], [4, 3], [2, 2], [3, 1]]);
+  });
+
+  it('ignores pinned, removed, legacy timestamp and other task priorities for new unpinned links', async () => {
+    await add(1);
+    await add(2);
+    await add(3);
+    const refs = await listPrRefs('s');
+    const idFor = (number: number) => refs.find(ref => ref.prNumber === number)!.id;
+    await managePrRefs('s', { action: 'pin', id: idFor(1) }, verify);
+    await managePrRefs('s', { action: 'reorder', ids: [idFor(1)] }, verify);
+    await managePrRefs('s', { action: 'remove', id: idFor(2) }, verify);
+    db.update(sessionPrRefs).set({ priority: 50 }).where(eq(sessionPrRefs.id, idFor(2))).run();
+    db.update(sessionPrRefs).set({ priority: 1_800_000_000_000 }).where(eq(sessionPrRefs.id, idFor(3))).run();
+    db.insert(sessions).values({ id: 'other', title: 'other', workingDir: '/fixture', source: 'desktop', createdAt: 1, updatedAt: 1 }).run();
+    const [foreign] = await managePrRefs('other', { action: 'add', url: 'https://github.com/example/repo/pull/6' }, verify);
+    await managePrRefs('other', { action: 'reorder', ids: [foreign.id] }, verify);
+    await add(4);
+    expect((await listPrRefs('s')).find(ref => ref.prNumber === 4)?.priority).toBe(0);
+    await managePrRefs('s', { action: 'reorder', ids: [idFor(3), (await listPrRefs('s')).find(ref => ref.prNumber === 4)!.id] }, verify);
+    await add(5);
+    expect((await listPrRefs('s')).map(ref => [ref.prNumber, ref.priority])).toEqual([[1, 1], [5, 3], [3, 2], [4, 1]]);
+  });
+
+  it('preserves reordered links and stable priority across repeated import and rollback recomputes', async () => {
+    await add(1);
+    await add(2);
+    const refs = await listPrRefs('s');
+    await managePrRefs('s', { action: 'reorder', ids: [refs.find(ref => ref.prNumber === 1)!.id, refs.find(ref => ref.prNumber === 2)!.id] }, verify);
+    for (const number of [3, 4]) {
+      const id = `history-${number}`;
+      db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'assistant',
+        content: JSON.stringify(`https://github.com/example/repo/pull/${number}`), createdAt: number * 100 }).run();
+    }
+    const state = async () => (await listPrRefs('s')).map(ref => [ref.prNumber, ref.priority, ref.manuallyAdded]);
+    const expected = [[4, 4, false], [3, 3, false], [1, 2, true], [2, 1, true]];
+    await recordPrRefsForImportedMessages('s');
+    expect(await state()).toEqual(expected);
+    await recordPrRefsForImportedMessages('s');
+    expect(await state()).toEqual(expected);
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual(expected);
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual(expected);
+    db.update(messages).set({ rewindAt: 500 }).where(eq(messages.sessionId, 's')).run();
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual([[1, 2, true], [2, 1, true]]);
+    db.update(messages).set({ rewindAt: null }).where(eq(messages.sessionId, 's')).run();
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual(expected);
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual(expected);
+  });
+
   it('keeps removed links out of active reads until explicit restore', async () => {
     const [ref] = await add(1);
     await managePrRefs('s', { action: 'remove', id: ref.id }, verify);

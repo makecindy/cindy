@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  readAgentInputTailRecovery,
+  readExpectedTailRecoveryId,
   AGENT_MESSAGE_REFERENCE_MAX_CHARS,
   CODEX_RESUME_NOT_READY_MARKER,
   CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
@@ -54,6 +56,13 @@ describe('Codex resume projection marker', () => {
 });
 
 describe('send_to_session visibility projection', () => {
+  it('requires both accepted helper and actual send discovery for local ACP', () => {
+    expect(resolveAgentSendToSessionHint({ agentKind: 'acp', hasHelperMcp: true, hasSendToSession: true }))
+      .toEqual({ agentKind: 'acp', supportsRemote: false });
+    for (const overrides of [{ hasHelperMcp: false }, { hasSendToSession: false }, { reviewMode: true }, { remoteHostId: 'ssh' }]) {
+      expect(resolveAgentSendToSessionHint({ agentKind: 'acp', hasHelperMcp: true, hasSendToSession: true, ...overrides })).toBeUndefined();
+    }
+  });
   it('keeps the helper available for an Orca Lead and takes remote support separately', () => {
     expect(resolveAgentSendToSessionHint({
       agentKind: 'claude-code', supportsRemote: true,
@@ -417,7 +426,7 @@ describe('agent-facing Composer projection', () => {
     expect(parseBotReferenceHref('cindy://bot/a/b')).toBeNull();
   });
 
-  it.each(['pi', 'codex', 'claude-code'] as const)('routes buddy contact through the %s helper bridge', (agentKind) => {
+  it.each(['pi', 'codex', 'claude-code', 'acp'] as const)('routes buddy contact through the %s helper bridge', (agentKind) => {
     const href = buildBotReferenceHref('selected-buddy');
     const wire = `[Buddy](${href})`;
     const projected = projectAgentFacingText({
@@ -814,5 +823,27 @@ describe('agent-facing Composer projection', () => {
     expect(buildLateSessionReferenceReadNote([open, complete].join('\n'), hint)).toBeNull();
     const text = [open, 'cindy://session/visible?device=remote', complete].join('\n');
     expect(buildLateSessionReferenceReadNote(text, hint)).toContain('<deviceId>::<id>');
+  });
+});
+
+describe('tail recovery', () => {
+  it('reads the host tail recovery and drops malformed or unknown shapes', () => {
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'retry', targetClientId: 'c1', extra: 1 }))
+      .toEqual({ id: 't1', action: 'retry', targetClientId: 'c1' });
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'continue', targetClientId: 'c1' })).toEqual({ id: 't1', action: 'continue' });
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'dismiss' })).toEqual({ id: 't1', action: 'dismiss' });
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'retry' })).toBeNull();
+    expect(readAgentInputTailRecovery({ id: 't1', action: 'auto' })).toBeNull();
+    expect(readAgentInputTailRecovery({ id: '', action: 'dismiss' })).toBeNull();
+    expect(readAgentInputTailRecovery(undefined)).toBeNull();
+  });
+
+  it('separates an absent tail guard from a malformed one', () => {
+    expect(readExpectedTailRecoveryId(undefined)).toBeUndefined();
+    expect(readExpectedTailRecoveryId({ ownerConfirmed: true })).toBeUndefined();
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: 't1' })).toBe('t1');
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: ' t1' })).toBeNull();
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: 1 })).toBeNull();
+    expect(readExpectedTailRecoveryId({ expectedTailRecoveryId: 'x'.repeat(129) })).toBeNull();
   });
 });

@@ -244,7 +244,10 @@
     "liveActivityHint": "Mostra le attività in corso sulla schermata di blocco e nella Dynamic Island. Questa opzione è indipendente dalle notifiche: disattivarne una non influisce sull’altra.",
     "liveActivitySystemOff": "Le attività in tempo reale di {{appName}} sono disattivate nelle impostazioni di iOS. Attivale lì per vedere le attività.",
     "liveActivityOpenSystem": "Apri impostazioni",
-    "liveActivitySaveFailed": "Modifica applicata per ora, ma non è stato possibile salvarla."
+    "liveActivitySaveFailed": "Modifica applicata per ora, ma non è stato possibile salvarla.",
+    "liveUpdates": "Aggiornamenti in tempo reale",
+    "liveUpdatesHint": "Mostra le sessioni in corso sulla schermata di blocco e nella barra di stato. Questa opzione è indipendente dalle notifiche: disattivarne una non influisce sull’altra.",
+    "liveUpdatesSystemOff": "Gli aggiornamenti in tempo reale per {{appName}} sono disattivati nelle impostazioni di Android. Attivali lì per vedere le sessioni."
   },
   "about": {
     "sectionTitle": "Informazioni su questo telefono",
@@ -691,5 +694,10 @@
   },
   "sharing": {
     "title": "Condivisione e carte regalo"
+  },
+  "community": {
+    "sectionTitle": "Community",
+    "officialGroupLabel": "Community di Cindy",
+    "officialGroupHint": "Unisciti alla chat di gruppo ufficiale per condividere feedback e consigli con il team e gli altri utenti."
   }
 }

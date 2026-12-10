@@ -70,7 +70,10 @@
     "deepSeek": {
       "balanceLine": "Saldo {{total}} (ricaricato {{toppedUp}} / assegnato {{granted}})",
       "chipBalance": "Saldo {{balance}}",
-      "unavailable": "Questo account DeepSeek al momento non può essere usato per effettuare spese. Apri la dashboard di utilizzo per controllare l'account."
+      "unavailable": "Questo account DeepSeek al momento non può essere usato per effettuare spese. Apri la dashboard di utilizzo per controllare l'account.",
+      "refresh": "Aggiorna saldo",
+      "lastSuccessfulRead": "Ultima verifica riuscita: {{time}}",
+      "refreshFailed": "Aggiornamento non riuscito. È visualizzato il saldo precedente."
     },
     "zhipuCodingPlan": {
       "usage": "Visualizza l'utilizzo del piano Zhipu",
@@ -262,7 +265,8 @@
     "uploaded": "Log caricati. Codice di caricamento: {{code}}. Includi questo codice quando segnali il problema.",
     "close": "Chiudi",
     "uploadDescription": "Includi il codice di caricamento quando segnali il problema.",
-    "uploadDetails": "Cosa viene caricato"
+    "uploadDetails": "Cosa viene caricato",
+    "openOfficialGroup": "Apri la community di Cindy"
   },
   "taskMove": {
     "sourceProjects": "Progetti sul computer dell’attività",
@@ -470,7 +474,6 @@
     "offlineAutoClose": "La condivisione termina automaticamente se il computer host rimane offline.",
     "inviteBoxHint": "Invia il link al tuo collaboratore. Potrà aprirlo per partecipare o incollarlo in Partecipa a un'attività condivisa in Cindy.",
     "invitationMessage": "Hai un invito a partecipare a “{{title}}”\n{{link}}\nApri il link per partecipare. Se Cindy non si apre, scegli Partecipa all’attività condivisa in Cindy e incolla questo link.",
-    "membersWithLimit": "Membri · {{count}} (fino a 2 ospiti)",
     "me": "Io",
     "thisDevice": "Questo dispositivo",
     "roleHost": "Host",
@@ -505,7 +508,8 @@
     "managementIntro": "Gestisci le attività che condividi e a cui partecipi.",
     "returnToTasks": "Torna alle attività",
     "closeAllLabel": "Interrompi tutte le condivisioni",
-    "closeAllDescription": "Gli ospiti perderanno l'accesso. La cronologia delle attività viene conservata."
+    "closeAllDescription": "Gli ospiti perderanno l'accesso. La cronologia delle attività viene conservata.",
+    "members": "Membri · {{count}}"
   },
   "providerShare": {
     "officialRelayNote": "Le condivisioni Agent-Net usano il relay specificato nell'invito; le condivisioni precedenti usano ancora il relay di Cindy.",
@@ -1108,7 +1112,9 @@
       "addedAccounts_many": "Aggiunti {{count}} account al gruppo di account {{provider}}",
       "removed": "Rimosso {{name}} dal gruppo di computer",
       "deleted": "Eliminato il gruppo di computer di {{provider}}"
-    }
+    },
+    "pluginSwitchContinue": "Passa a {{label}} e continua",
+    "pluginSwitchUnavailable": "Questo computer non è più disponibile. Riprova."
   },
   "regionScreenshot": {
     "editor": {
@@ -1565,7 +1571,8 @@
     "SSH_HOST_KEY_MISMATCH": "Chiave host SSH modificata",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy non riesce a leggere l'allegato originale; il messaggio non è stato inviato. Salva una copia in Download o in un'altra cartella accessibile, rimuovi l'allegato originale e aggiungi la copia usando il pulsante degli allegati prima di inviare di nuovo.",
     "DEVICE_LINK_NOT_CONNECTED": "La connessione remota non è pronta. Controlla la rete e riprova.",
-    "TERMINAL_JOB_LIMIT": "Hai raggiunto il limite dei terminali in esecuzione. Chiudi un terminale aperto e riprova."
+    "TERMINAL_JOB_LIMIT": "Hai raggiunto il limite dei terminali in esecuzione. Chiudi un terminale aperto e riprova.",
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "Una versione precedente ha salvato la disattivazione senza associarla a un account. Disconnettiti dal servizio Cindy in background, poi usa lo stesso account per ripristinare l’impostazione predefinita nell’app desktop mentre ha accesso esclusivo a questo profilo."
   },
   "providerError": {
     "AUTH_INVALID": "Autenticazione non riuscita per questa interfaccia. Controlla l'indirizzo, la chiave e il metodo di autenticazione.",
@@ -2863,7 +2870,16 @@
         "hintLinux": "Quando questa opzione è attiva, questo computer non spegne lo schermo e non si blocca automaticamente. Una schermata per la privacy lo copre quando sei assente, così l’AI può lavorare dietro di essa in qualsiasi momento. Premendo un tasto o facendo clic, il computer si blocca subito; sbloccalo con la tua password. La schermata per la privacy protegge questo computer anche dopo la fine di una sessione remota.",
         "permissionMissing": "La schermata privacy è disattivata. Cindy ha bisogno dell'autorizzazione per bloccare il Mac quando qualcuno fa clic o preme un tasto.",
         "checkFailed": "Cindy non è riuscita a controllare le autorizzazioni dello schermo privacy su questo computer.",
-        "saveFailed": "Impossibile salvare l'impostazione della schermata per la privacy."
+        "saveFailed": "Impossibile salvare l'impostazione della schermata per la privacy.",
+        "shortcut": {
+          "label": "Scorciatoia della schermata privacy",
+          "hint": "Anche il tasto Touch ID e ⌃⌘Q aprono prima la schermata privacy. Premi di nuovo per bloccare lo schermo.",
+          "change": "Cambia",
+          "set": "Imposta scorciatoia",
+          "permissionMissing": "La schermata privacy richiede il permesso di accessibilità.",
+          "grant": "Concedi l’accesso",
+          "inactive": "Funziona quando è attiva l’opzione “Usa la schermata privacy invece di bloccare lo schermo”."
+        }
       },
       "linuxTrayCard": {
         "label": "Scheda della quota nell'area di notifica",
@@ -3165,7 +3181,10 @@
       "panelAriaLabel": "Pannello dell'assistente di supporto",
       "newSession": "Nuova sessione",
       "threadEmptyTitle": "Chiedimi qualsiasi cosa",
-      "threadEmptyHint": "Dimmi cosa vuoi fare. Puoi fare altre domande."
+      "threadEmptyHint": "Dimmi cosa vuoi fare. Puoi fare altre domande.",
+      "communityTitle": "Community di Cindy",
+      "communityDescription": "Unisciti alla chat di gruppo ufficiale per segnalare problemi, condividere suggerimenti e scambiare consigli con il team e gli altri utenti.",
+      "joinCommunity": "Unisciti al gruppo"
     },
     "about": {
       "title": "Informazioni",
@@ -3269,13 +3288,13 @@
       },
       "social": {
         "title": "Collegati con Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Unisciti alla community",
         "xLabel": "X",
         "xDescription": "Segui gli aggiornamenti",
         "xiaohongshuLabel": "Xiaohongshu",
         "xiaohongshuDescription": "Segui i contenuti in cinese",
-        "openFailed": "Impossibile aprire il link. Controlla le impostazioni del browser di sistema."
+        "openFailed": "Impossibile aprire il link. Controlla le impostazioni del browser di sistema.",
+        "officialGroupLabel": "Community di Cindy",
+        "officialGroupDescription": "Unisciti al gruppo ufficiale per i feedback"
       },
       "version": {
         "loading": "Rilevamento…",
@@ -3478,7 +3497,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Usa l'ora locale ({{timeZone}}). Gli aggiornamenti vengono applicati solo durante questa fascia oraria, quando il computer è inattivo e non ci sono attività in esecuzione.",
       "autoUpdateWindowAnytime": "In qualsiasi momento di inattività",
       "autoUpdateWindowDailyRange": "Ogni giorno {{range}}",
-      "autoUpdateWindowSavedToast": "Finestra di aggiornamento automatico salvata"
+      "autoUpdateWindowSavedToast": "Finestra di aggiornamento automatico salvata",
+      "scheduledRelaunchConfirm": "Attiva",
+      "scheduledRelaunchLabel": "Forza l’installazione degli aggiornamenti a orari programmati",
+      "scheduledRelaunchDescription": "All’ora impostata, se è stato scaricato un aggiornamento, riavvia per installarlo con un preavviso di 1 minuto, senza attendere che il computer sia inattivo o che le sessioni terminino.",
+      "scheduledRelaunchEnabledToast": "Installazione forzata programmata attivata",
+      "scheduledRelaunchDisabledToast": "Installazione forzata programmata disattivata",
+      "scheduledRelaunchConfirmTitle": "Forzare l’installazione degli aggiornamenti a orari programmati?",
+      "scheduledRelaunchConfirmDescription": "All’ora impostata (per impostazione predefinita ogni giorno alle {{time}}), se è stato scaricato un aggiornamento, {{appName}} si riavvia per installarlo con un preavviso di 1 minuto, anche se stai usando il computer o ci sono sessioni in corso. Dall’avviso puoi saltare l’installazione per quel giorno. Le sessioni in corso riprendono automaticamente dopo il riavvio, ma i comandi in background e la generazione di contenuti vengono interrotti. Puoi disattivare questa opzione solo nelle impostazioni di questo computer.",
+      "scheduledRelaunchTimeLabel": "Ora di installazione",
+      "scheduledRelaunchTimeSavedToast": "Ora di installazione salvata",
+      "scheduledRelaunchDaysLabel": "Ripeti",
+      "scheduledRelaunchDaysDescription": "Scegli almeno un giorno.",
+      "scheduledRelaunchDaysSavedToast": "Giorni di ripetizione salvati",
+      "scheduledRelaunchTimeDescription": "Usa l’ora locale. Scegli almeno un giorno. Se l’orario viene saltato, ad esempio perché il computer è in stop, l’aggiornamento attende il giorno selezionato successivo.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa l’ora locale ({{timeZone}}). Scegli almeno un giorno. Se l’orario viene saltato, ad esempio perché il computer è in stop, l’aggiornamento attende il giorno selezionato successivo."
     },
     "apiKey": {
       "showKey": "Mostra la chiave",
@@ -6136,7 +6169,11 @@
         "userScope": "Su di te",
         "userScopeNote": "Vale per tutti i progetti",
         "deleteConfirm": "Cindy non farà più riferimento a “{{title}}”.",
-        "changed": "Cindy ha appena aggiornato questo ricordo"
+        "changed": "Cindy ha appena aggiornato questo ricordo",
+        "openInSettings": "Mostra nelle memorie salvate",
+        "missing": "Questa memoria è stata eliminata o non esiste più.",
+        "remoteUnsupported": "Cindy su questo computer non supporta ancora la visualizzazione remota delle memorie salvate. Aggiornalo per visualizzare e modificare le memorie da qui.",
+        "remoteScopeNote": "Salvata su un altro computer"
       }
     },
     "subagentModels": {
@@ -6466,7 +6503,8 @@
     "chatEmbedding": {
       "cell": {
         "label": "Abilita l’indicizzazione semantica delle chat",
-        "description": "I nuovi messaggi e le query di ricerca semantica vengono inviati al modello vettoriale (voyage-4) per creare vettori. I vettori dei messaggi vengono archiviati in un indice locale. Vengono indicizzati solo i messaggi creati dopo l'attivazione di questa impostazione; la cronologia chat esistente non viene indicizzata retroattivamente."
+        "description": "I nuovi messaggi e le query di ricerca semantica vengono inviati al modello vettoriale (voyage-4) per creare vettori. I vettori dei messaggi vengono archiviati in un indice locale. Vengono indicizzati solo i messaggi creati dopo l'attivazione di questa impostazione; la cronologia chat esistente non viene indicizzata retroattivamente.",
+        "runtimeUnavailable": "L’indicizzazione semantica delle chat non è disponibile in questa modalità. La tua preferenza è stata salvata."
       },
       "toggleAria": "Attiva o disattiva l'indicizzazione semantica delle chat",
       "toast": {
@@ -6692,7 +6730,8 @@
         "openForLogin": "Apri il browser dell'Agent",
         "openForLoginHint": "Questo è un browser dedicato agli Agent: usa il Chrome installato sul tuo dispositivo, ma con un profilo separato (visualizzato come “Cindy”), quindi non tocca mai le schede, i preferiti o gli accessi del Chrome che usi ogni giorno. Qui gli Agent aprono pagine, leggono, fanno clic e acquisiscono screenshot per tuo conto. Per i siti che richiedono l'accesso, fai clic su “Apri browser Agent” qui sopra e accedi una volta: la tua sessione viene mantenuta, così l'Agent può continuare ad agire per tuo conto.",
         "snapDetected": "Rilevato {{browser}} installato come pacchetto Snap. La sandbox di Snap impedisce al browser autonomo di accedere alla cartella del profilo di Cindy; passa al browser della barra laterale o installa un pacchetto nativo (come Google Chrome .deb).",
-        "switchToSidebarBrowser": "Usa il browser della barra laterale"
+        "switchToSidebarBrowser": "Usa il browser della barra laterale",
+        "userDefaultScopeHint": "Questa modifica vale come impostazione predefinita per questo computer. Per cambiare l’impostazione di un progetto remoto, apri le Impostazioni sul computer in cui viene eseguito il progetto."
       },
       "realProfile": {
         "title": "Usa i miei accessi del browser",
@@ -8257,7 +8296,6 @@
       "allowControl": "Consenti ai dispositivi dello stesso account di controllare questo computer",
       "allowControlHint": "Quando l'opzione è abilitata, gli altri dispositivi che hanno effettuato l'accesso con lo stesso account possono controllare questo computer senza richiedere l'approvazione per ogni connessione. Durante il controllo viene mostrato un indicatore visibile e puoi disconnetterti in qualsiasi momento.",
       "keepAwake": "Mantieni il computer attivo",
-      "keepAwakeHint": "Quando l'opzione è abilitata, questo computer non entra in sospensione, così gli Agent in background e le attività pianificate continuano a essere eseguiti (puoi comunque spegnere il display o bloccare lo schermo).",
       "linkStatus": {
         "stopped": "Non connesso",
         "connecting": "Connessione in corso…",
@@ -8346,7 +8384,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Amico Cindy"
       },
-      "keepAwakeIncluded": "Incluso nella schermata privacy: questo computer non entrerà in stop.",
       "localNetwork": {
         "label": "Rete locale",
         "deniedHint": "Senza questa autorizzazione, i computer e i telefoni sulla stessa rete non possono connettersi direttamente a questo computer. Passano attraverso il relay, che è più lento.",
@@ -11123,7 +11160,10 @@
           "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "Impossibile verificare la visibilità al momento. Riprova più tardi.",
           "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "Impossibile confermare il membro al momento. Riprova più tardi.",
           "PLUGIN_MAINTAINER_EXISTS": "Questo membro è già un responsabile della manutenzione.",
-          "COMMON_PLUGIN_MANAGED": "Questo plugin è gestito dai tuoi amministratori e non può essere pubblicato o modificato qui."
+          "COMMON_PLUGIN_MANAGED": "Questo plugin è gestito dai tuoi amministratori e non può essere pubblicato o modificato qui.",
+          "PLUGIN_GHOST_ID_RESERVED": "Questo ID del plugin è riservato. Scegli un ID senza il prefisso cindy- in ghost.json, poi reinstalla il plugin dal pacchetto aggiornato.",
+          "PUBLISH_GHOST_ID_INVALID": "L’ID di un nuovo plugin deve iniziare con una lettera. Aggiorna l’ID in ghost.json e reinstalla il plugin dal pacchetto aggiornato.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "L’autore del plugin non è stato verificato. Contatta un amministratore prima di inviarlo."
         },
         "installForAccount": "Non è stato possibile trovare l'installazione del plugin selezionata inizialmente. Seleziona di nuovo il plugin nell'account attuale e controllalo prima di inviarlo per la revisione.",
         "releaseSha": "SHA-256 del pacchetto della versione",
@@ -11523,7 +11563,8 @@
         "submodule": "Contiene sottomoduli Git inizializzati",
         "failed": "Impossibile completare la pulizia",
         "pending": "In coda",
-        "missing": "Mancano i dati Git"
+        "missing": "Mancano i dati Git",
+        "locked": "Bloccato da un file di lock di Git"
       },
       "remote": {
         "title": "Worktree remoti in sospeso",
@@ -11570,7 +11611,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Quando non ci sei"
+      "title": "Quando non ci sei",
+      "mode": {
+        "system": {
+          "label": "Segui il sistema",
+          "hint": "Lo schermo si spegne e si blocca e il computer entra in stop secondo le impostazioni di sistema. Le sessioni AI si mettono in pausa mentre il computer è in stop."
+        },
+        "awake": {
+          "label": "Schermo spento, computer attivo",
+          "hint": "Il computer non entra in stop, quindi l’AI continua a lavorare in background. Lo schermo si spegne e si blocca comunque e l’AI non può usarlo mentre è bloccato."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Impossibile aprire le Impostazioni sul computer di destinazione. Verifica che sia online e consenta il controllo remoto; aggiorna Cindy se la versione installata è obsoleta."
@@ -11598,7 +11649,9 @@
       "cleanedToast": "Puliti {{count}} worktree, liberati ~{{size}}",
       "nothingCleanedToast": "Nessun worktree eliminabile in sicurezza",
       "cleanFailed": "Impossibile pulire i worktree",
-      "policySaveFailed": "Impossibile salvare i criteri di pulizia automatica"
+      "policySaveFailed": "Impossibile salvare i criteri di pulizia automatica",
+      "cleanFailedFileLocked": "Impossibile pulire il worktree: alcuni file sono in uso da un’altra app. Chiudila e riprova.",
+      "cleanFailedBusy": "La pulizia di questo worktree è già in corso in background. Riprova tra poco."
     }
   },
   "remoteDevice": {
@@ -12039,7 +12092,10 @@
       "createDescEmail": "Registrati con questa email",
       "createDescPhone": "Registrati con questo numero di telefono",
       "createDescSocial": "Registrati con questo account {{provider}}"
-    }
+    },
+    "recoveringTitle": "Ripristino dell’accesso",
+    "recoveringSubtitle": "L’accesso salvato viene mantenuto e riprenderà automaticamente una volta ristabilita la connessione",
+    "signInAnotherWay": "Usa un altro account"
   },
   "legalTermsUpdate": {
     "title": "Termini aggiornati",
@@ -12470,7 +12526,8 @@
         "web-search": "Ricerca sul web",
         "provider-probe": "Test di connessione",
         "vision-bridge": "Ponte visivo",
-        "auxiliary": "Altre richieste ausiliarie"
+        "auxiliary": "Altre richieste ausiliarie",
+        "decisions": "Modelli decisionali"
       }
     }
   },
@@ -13050,7 +13107,11 @@
       "touchCountAria_other": "Modificato {{count}} volte",
       "touchCountAria_many": "Modificato {{count}} volte",
       "expandAllAria": "Espandi tutti i file",
-      "collapseAllAria": "Comprimi tutti i file"
+      "collapseAllAria": "Comprimi tutti i file",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "L’impronta digitale di questo server non è ancora stata confermata. Connettiti al server dalle impostazioni di connessione remota e conferma l’impronta, poi torna qui per rivedere le modifiche.",
+        "SSH_PASSPHRASE_REQUIRED": "La chiave di questo server richiede una passphrase. Connettiti al server dalle impostazioni di connessione remota e inserisci la passphrase, poi torna qui per rivedere le modifiche."
+      }
     },
     "subagents": {
       "running": "In esecuzione",
@@ -13293,7 +13354,9 @@
       "confirmAria": "Riavvia comunque e applica l'aggiornamento, interrompendo l'attività in corso",
       "cancelAria": "Annulla aggiornamento",
       "dismiss": "Più tardi",
-      "dismissAria": "Chiudi il banner di aggiornamento per ora"
+      "dismissAria": "Chiudi il banner di aggiornamento per ora",
+      "confirmBusyResumable": "Dopo il riavvio, il lavoro supportato riprende automaticamente: {{activities}}.",
+      "confirmBusyMixed": "Dopo il riavvio, il lavoro supportato riprende automaticamente: {{resumable}}. Il riavvio interrompe {{nonResumable}}."
     },
     "notice": {
       "title": "Novità",
@@ -13367,6 +13430,12 @@
       "enableDescription": "Al termine del download di un aggiornamento, {{appName}} si riavvia per installarlo quando questo computer è rimasto inattivo per 10 minuti e non ci sono attività in esecuzione.",
       "disableDescription": "Gli aggiornamenti scaricati resteranno in attesa finché non riavvierai manualmente.",
       "settingsHint": "Puoi modificare questa opzione in qualsiasi momento in Impostazioni → Informazioni."
+    },
+    "scheduledRelaunch": {
+      "title": "Riavvio per installare l’aggiornamento",
+      "message": "{{appName}} si riavvierà tra 1 minuto per installare un aggiornamento. Le sessioni in corso riprenderanno automaticamente dopo il riavvio.",
+      "restartNow": "Riavvia ora",
+      "skipToday": "Salta per oggi"
     }
   },
   "sidebar": {
@@ -14095,7 +14164,15 @@
         "placeholderQueueRunning": "Quello che dici viene inviato a {{name}}, che sta parlando…",
         "tooManyAttachments": "Troppi allegati. Il limite è di {{max}} per messaggio.",
         "attachmentsFailed": "Allegati non inviati. Verifica che i file esistano ancora oppure rimuovili e riprova.",
-        "folderNotSupported": "Non puoi allegare cartelle. Scegli invece i file al loro interno."
+        "folderNotSupported": "Non puoi allegare cartelle. Scegli invece i file al loro interno.",
+        "topicPlaceholder": "Avvia un nuovo argomento…",
+        "topicTitlePlaceholder": "Titolo dell’argomento (facoltativo)",
+        "topicTitleLabel": "Titolo dell’argomento",
+        "addTopicTitle": "Aggiungi un titolo all’argomento",
+        "removeTopicTitle": "Rimuovi il titolo dell’argomento",
+        "topicPostManagersOnly": "Solo il titolare del gruppo e gli amministratori possono avviare nuovi argomenti. Apri un argomento esistente per partecipare alla discussione.",
+        "newTopic": "Nuovo argomento",
+        "closeNewTopic": "Chiudi l’editor dell’argomento"
       },
       "outbox": {
         "sending": "Invio…",
@@ -14134,7 +14211,11 @@
         "planDone_other": "Tutti i {{count}} passaggi sono completati",
         "planDone_many": "Tutti i {{count}} passaggi sono completati",
         "planDoneGeneric": "Suddivisione del lavoro completata",
-        "endTalk": "Termina"
+        "endTalk": "Termina",
+        "deleteMessage": "Elimina",
+        "deleteMessageTitle": "Eliminare questo messaggio?",
+        "deleteMessageHint": "Il messaggio verrà rimosso per tutti i membri del gruppo.",
+        "deleteMessageFailed": "Impossibile eliminare il messaggio."
       },
       "notice": {
         "memberJoined": "{{name}} si è unito al gruppo",
@@ -14182,6 +14263,11 @@
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "Scegli il computer che deve gestire questa richiesta per {{name}}.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "Il computer {{name}} selezionato per questo gruppo è offline.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} non può rispondere qui: il modello in uso non può aprire il progetto in sola lettura. Chi gestisce il compagno può selezionare un modello Codex, Claude Code o Pi sul proprio computer per questo gruppo."
+        },
+        "modelUnavailableRecovery": {
+          "assistant": "Se hai inviato tu la richiesta, controlla il computer di esecuzione nelle impostazioni del gruppo. Su quel computer scegli un modello o un percorso intelligente disponibile in Nuova sessione, poi prova ad avviare un nuovo argomento.",
+          "buddy": "Scegli un modello connesso e disponibile nelle impostazioni dell’amico, poi invia di nuovo il messaggio.",
+          "unknown": "Individua il membro che stava rispondendo e verifica che il suo modello sia disponibile prima di inviare di nuovo il messaggio."
         }
       },
       "settings": {
@@ -14259,7 +14345,11 @@
         "lastOwner": "Trasferisci la proprietà o sciogli questo gruppo prima di uscire.",
         "allBotsMentionDisabled": "Il proprietario del gruppo non ha abilitato @all per gli amici.",
         "allHumansMentionForbidden": "Solo il proprietario del gruppo e gli amministratori possono usare @everyone.",
-        "turnAlreadyStarted": "Questo amico ha già iniziato e non può essere saltato"
+        "turnAlreadyStarted": "Questo amico ha già iniziato e non può essere saltato",
+        "topicPostForbidden": "Solo il titolare del gruppo e gli amministratori possono avviare nuovi argomenti.",
+        "threadShareForbidden": "In modalità argomenti non è possibile condividere le risposte nella cronologia principale.",
+        "topicRootDeleted": "Questo argomento è stato eliminato. Non è più possibile rispondere.",
+        "messageDeleteForbidden": "Non puoi eliminare questo messaggio."
       },
       "organizer": "Organizzatore",
       "plan": {
@@ -14741,7 +14831,19 @@
           },
           "groupPicture": "Foto del gruppo",
           "changeGroupPicture": "Cambia foto del gruppo",
-          "groupPictureHint": "La foto è visibile a tutto il gruppo. Ripristina la foto predefinita per mostrare quelle dei membri."
+          "groupPictureHint": "La foto è visibile a tutto il gruppo. Ripristina la foto predefinita per mostrare quelle dei membri.",
+          "topicModeSection": "Modalità argomenti",
+          "topicMode": "Modalità argomenti",
+          "topicModeHint": "Ogni messaggio principale avvia un argomento e le risposte rimangono al suo interno. Il titolare del gruppo e gli amministratori possono cambiare modalità in qualsiasi momento.",
+          "topicModeSwitchTitle": "Passare alla modalità argomenti?",
+          "topicModeSwitchHint": "Per evitare risposte automatiche indesiderate nei gruppi numerosi, le risposte senza menzione verranno disattivate: resteranno attive solo in caso di menzione con @. Puoi cambiare questa opzione in qualsiasi momento nelle impostazioni del gruppo.",
+          "topicModeSwitchConfirm": "Passa alla modalità argomenti",
+          "topicPostPermission": "Chi può avviare nuovi argomenti",
+          "topicPostPermissionAll": "Tutti i membri",
+          "topicPostPermissionManagers": "Solo il titolare e gli amministratori",
+          "topicPostPermissionAllHint": "Tutti i membri del gruppo possono avviare nuovi argomenti.",
+          "topicPostPermissionManagersHint": "Solo il titolare del gruppo e gli amministratori possono avviare nuovi argomenti. Gli altri membri possono comunque rispondere negli argomenti esistenti.",
+          "replyModeTopicAllNote": "In modalità argomenti, le risposte automatiche senza menzione si applicano solo ai messaggi che avviano un argomento. All’interno di un argomento serve ancora una menzione con @ o una citazione."
         }
       },
       "lifecycle": {
@@ -14757,7 +14859,9 @@
         "lastOwner": "Trasferisci la proprietà o sciogli questo gruppo prima di uscire.",
         "hiddenGroups": "Chat di gruppo nascoste",
         "hiddenGroupsEmpty": "Nessuna chat di gruppo nascosta",
-        "unhide": "Mostra di nuovo"
+        "unhide": "Mostra di nuovo",
+        "checkingRestore": "La chat di gruppo potrebbe essere già stata ripristinata. Verifica dell’elenco aggiornato…",
+        "restoreUnverified": "Non è stato possibile verificare il ripristino della chat di gruppo. Riprova per aggiornare l’elenco."
       },
       "externalBadge": "Esterno",
       "links": {
@@ -14781,6 +14885,11 @@
         "many_many": "{{count}} risposte non riuscite",
         "inlineMany": "Non hanno risposto: {{names}} e altri {{count}} compagni",
         "dismissAll": "Cancella tutto"
+      },
+      "topicCard": {
+        "replyTopic": "Rispondi all’argomento",
+        "expand": "Espandi",
+        "collapse": "Comprimi"
       }
     },
     "joined": {
@@ -15519,7 +15628,10 @@
         "speech": "Impossibile leggere la risposta ad alta voce. La risposta testuale rimane nella conversazione.",
         "speechTimeout": "Tempo di attesa per la risposta vocale scaduto",
         "quota": "Quota o saldo esauriti. Controlla il tuo account presso il fornitore o passa a un altro modello.",
-        "guideOutdated": "Le impostazioni vocali del modello sono cambiate. Apri le impostazioni della voce e riprova."
+        "guideOutdated": "Le impostazioni vocali del modello sono cambiate. Apri le impostazioni della voce e riprova.",
+        "modelUnavailable": "Sul computer remoto non è configurato alcun modello vocale. Controlla Impostazioni → Voce su quel computer.",
+        "unsupportedHost": "Il computer remoto non supporta le chiamate vocali a distanza. Aggiornalo e riprova.",
+        "hostOffline": "Il computer remoto è offline o disconnesso. Riconnettilo e riprova."
       },
       "voiceIdHint": "Inserisci l’ID di una voce disponibile per questo account del fornitore.",
       "speed": "Velocità della voce",
@@ -15587,7 +15699,8 @@
       "you": "Tu",
       "rootNotLoaded": "Il messaggio originale non è nella cronologia caricata",
       "rootUnavailable": "Il messaggio originale non è più in questa chat, quindi non puoi avviare una discussione qui",
-      "openFailed": "La discussione non si è aperta. Riprova."
+      "openFailed": "La discussione non si è aperta. Riprova.",
+      "clientUnavailable": "Le discussioni nelle chat con gli amici non sono disponibili in modalità client."
     },
     "projects": {
       "title": "Progetti collegati",
@@ -16195,7 +16308,8 @@
           "groupApprovalOwnerDm": "🔐 Un'attività in una chat di gruppo richiede la tua approvazione. La scheda di approvazione non viene pubblicata nel gruppo — confermala qui.",
           "agentStartFailed": "❌ Impossibile avviare l'Agent: {{reason}}",
           "personalBotLabel": "{{channel}}: bot personale",
-          "error": "❌ Errore: {{message}}"
+          "error": "❌ Errore: {{message}}",
+          "dispatchFailed": "Impossibile avviare l’Agent ({{reason}}). Prova a inviare di nuovo il messaggio. Se succede ancora, apri la sessione originale in Cindy per controllare l’errore."
         },
         "activity": {
           "working": "⚙️ In corso · {{elapsed}}{{rate}}",
@@ -16260,7 +16374,9 @@
           "telegramOfficialBot": "Bot ufficiale di Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "La directory di questa attività non appartiene più ad alcun progetto, quindi questo messaggio non è stato eseguito. Aggiungi la sua directory come progetto nella barra laterale, poi invialo di nuovo."
+          "dirUnmapped": "La directory di questa attività non appartiene più ad alcun progetto, quindi questo messaggio non è stato eseguito. Aggiungi la sua directory come progetto nella barra laterale, poi invialo di nuovo.",
+          "preparingWorktree": "Preparazione del worktree…",
+          "preparingWorktreeProgress": "Preparazione del worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -18751,7 +18867,8 @@
         "gone": "Il branch da ripristinare non esiste più, quindi non può essere ripristinato nell'app",
         "noWorktree": "Questa sessione non ha un worktree ripristinabile",
         "gitError": "Git non ha potuto ricreare questo worktree",
-        "unknown": "Errore sconosciuto"
+        "unknown": "Errore sconosciuto",
+        "referencesUnverified": "Impossibile verificare se un’altra sessione usa ancora questo worktree"
       },
       "dismissTitle": "Non ora"
     },
@@ -19794,7 +19911,10 @@
       "licenseRequired": "L'account Google usato da questa attività non ha una licenza per questo servizio. Se è un account aziendale o scolastico, chiedi al tuo amministratore di assegnare una licenza. Se è un account personale, aggiorna Antigravity all'ultima versione, accedi di nuovo e riprova. Puoi anche passare a un altro account nelle impostazioni del fornitore di modelli.",
       "signingIn": "L'account in abbonamento usato da questa attività sta effettuando l'accesso. Riprova al termine dell'accesso.",
       "unavailable": "L'account in abbonamento assegnato a questa attività non è disponibile per questa richiesta. Controlla l'account nelle Impostazioni del fornitore del modello sul computer che esegue l'attività oppure scegli un'altra sorgente di modelli.",
-      "legacy": "L'account in abbonamento assegnato a questa attività non è disponibile. Controlla il suo stato di accesso e di utilizzo sul computer che esegue l'attività oppure scegli un'altra sorgente di modelli. Questa attività non cambia account automaticamente."
+      "legacy": "L'account in abbonamento assegnato a questa attività non è disponibile. Controlla il suo stato di accesso e di utilizzo sul computer che esegue l'attività oppure scegli un'altra sorgente di modelli. Questa attività non cambia account automaticamente.",
+      "providerGroupMemberPaused": "Il computer assegnato a questa sessione è in pausa nel suo gruppo di computer e non è disponibile un sostituto. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli.",
+      "providerGroupMemberRemoved": "Il computer assegnato a questa sessione è stato rimosso dal suo gruppo di computer e non è disponibile un sostituto. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli.",
+      "providerGroupMemberUnavailable": "Il computer assegnato a questa sessione è in pausa o non è più disponibile nel suo gruppo di computer. Controlla le impostazioni del gruppo o scegli un’altra fonte di modelli."
     },
     "forkRecovery": {
       "choose": "Scegli un altro fornitore per continuare",
@@ -20912,7 +21032,8 @@
           "automationMultiModelUnavailableTitle_many": "I percorsi dei modelli non sono disponibili per {{count}} automazioni",
           "automationMultiSessionRebuildTitle_many": "Occorre ricreare le sessioni per {{count}} automazioni",
           "automationMultiPluginEngineTitle_many": "{{count}} automazioni non possono essere eseguite su motori forniti da plugin",
-          "automationMultiAuthExpiredTitle_many": "{{count}} automazioni richiedono di autorizzare di nuovo le azioni"
+          "automationMultiAuthExpiredTitle_many": "{{count}} automazioni richiedono di autorizzare di nuovo le azioni",
+          "worktreeRecycleLockedDesc": "Un file di lock di Git, ad esempio index.lock o locked, ha interrotto la pulizia automatica. Verifica che non ci siano processi Git in esecuzione, rimuovi il file di lock residuo e riprova, oppure conserva la cartella."
         },
         "completeFailed": "Impossibile salvare “Completata”. Controlla la connessione e riprova."
       },
@@ -21450,6 +21571,102 @@
         "help": "Scegli Tutte le parole chiave e separa le parole chiave con spazi per richiederle in un unico messaggio. Usa “frase esatta” per il testo consecutivo. I titoli vengono confrontati separatamente.",
         "partial": "I risultati potrebbero essere incompleti. Usa parole chiave più specifiche o cerca in un progetto specifico."
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "Mostra lo spazio occupato dai worktree",
+      "currentSummary": "{{name}} attuale occupa {{size}}",
+      "repoCountSummary": "{{count}} worktree in totale",
+      "openDir": "Apri cartella",
+      "tabInUse": "In uso ({{count}})",
+      "tabReclaimable": "Recuperabili ({{count}})",
+      "currentBadge": "Attuale",
+      "cleanOne": "Pulisci",
+      "emptyReclaimable": "Nessun worktree recuperabile",
+      "emptyInUse": "Nessun worktree attivo",
+      "archiveRelease": "Archivia e pulisci il worktree",
+      "cleanedDone": "Worktree puliti: {{count}}. Spazio liberato: {{size}}.",
+      "archivedDone": "Archiviato. Pulizia di {{size}} programmata; la chat è conservata.",
+      "reasonMerged": "Unito",
+      "reasonPushed": "Inviato",
+      "reasonClean": "Archiviato",
+      "reasonResidual": "Pulizia in attesa",
+      "daysAgo": "{{days}} g fa",
+      "inactiveDays": "Inattivo da {{days}} g",
+      "activeRecently": "Oggi",
+      "statusRunning": "In esecuzione",
+      "lockRunning": "Protetto mentre la sessione è in esecuzione",
+      "lockDirty": "Protetto: modifiche non salvate in un commit ({{count}})",
+      "lockUnpushed": "Protetto: commit locali non inviati ({{count}})",
+      "lockLocked": "Worktree bloccato, escluso dalla pulizia",
+      "lockKeep": "Contrassegnato da conservare, escluso dalla pulizia",
+      "lockUnmanaged": "Worktree esterno, protetto",
+      "lockUnavailable": "Stato illeggibile, protetto",
+      "autoCleanPrefix": "Pulisci automaticamente dopo",
+      "autoCleanSuffix": "di inattività",
+      "infoAria": "Dettagli su spazio e pulizia",
+      "infoMultibox": "Compatibile con git multibox (usa multibox remove). Lo spazio delle cache condivise è stimato. La pulizia automatica rimuove solo i worktree inattivi e senza modifiche locali, già uniti o inviati.",
+      "infoGit": "Rimuove solo i worktree inattivi e senza modifiche locali, già uniti o inviati. Le sessioni attive e le modifiche locali restano protette.",
+      "infoMacOsNote": "Su macOS APFS, le dimensioni sono stime per eccesso a causa dei blocchi condivisi.",
+      "loadingTip": "Verifica dello spazio occupato dai worktree…",
+      "diskLowSummary": "Spazio libero: {{free}} ({{percent}}%)",
+      "shortDirty": "Modifiche non salvate in un commit: {{count}}",
+      "shortUnpushed": "Commit locali non inviati: {{count}}",
+      "shortLocked": "Bloccato",
+      "shortKeep": "Da conservare",
+      "shortUnmanaged": "Worktree esterno",
+      "shortUnavailable": "Stato illeggibile",
+      "confirmUnpushedSingle": "{{name}} contiene commit locali non ancora inviati. Puoi eliminarlo senza rischi se è già stato unito. Prima della rimozione viene salvata automaticamente una copia di backup.",
+      "confirmUnpushedBatch": "Queste {{count}} vecchie copie non hanno sessioni in corso né modifiche ai file non salvate: contengono solo commit locali non ancora inviati, come spesso accade dopo l’unione. Prima di liberare {{size}}, viene salvata automaticamente una copia di backup.",
+      "confirmUnpushedAction": "Pulisci comunque",
+      "tipCurrent": "Worktree attuale: {{size}}",
+      "tipProjectTotal": "Worktree in uso: {{size}} ({{count}})",
+      "tipReclaimable": "Recuperabili: {{size}} ({{count}})",
+      "tipDiskLow": "Spazio libero: {{free}} ({{percent}}%)",
+      "riskLinkedTask": "Collegato alla sessione {{title}}",
+      "lockClickForceHint": "Fai clic per forzare l’eliminazione",
+      "forceConfirmTitle": "Forza eliminazione · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}. L’eliminazione forzata rimuove questa cartella. Prima si tenta di salvarne una copia di backup e i branch locali restano intatti.",
+      "forceConfirmWarningNote": "{{reasons}}. L’eliminazione forzata rimuove questa cartella e non può essere annullata.",
+      "forceDeleteAction": "Forza eliminazione",
+      "runningBlockedNotice": "{{name}} è in esecuzione. Interrompi la sessione prima di eliminare la cartella.",
+      "cleanUnpushedTip": "Pulisci il worktree (richiede conferma)",
+      "confirmUnpushedTitleSingle": "Pulizia del worktree · {{name}}",
+      "confirmUnpushedTitleBatch": "Pulisci le vecchie copie ({{count}})",
+      "runningBlockedTitle": "La sessione è in esecuzione",
+      "jumpSessionTip": "Fai clic per aprire questa sessione",
+      "jumpSessionTitle": "Passa alla sessione · {{title}}",
+      "jumpSessionDesc": "Aprire la sessione {{title}} con questo worktree?",
+      "jumpSessionAction": "Apri sessione",
+      "batchSafeSummary": "Pulisci tutto · {{size}}",
+      "cleanAllTip": "Pulisci tutte le copie inattive",
+      "confirmSafeBatchTitle": "Pulisci i worktree inattivi ({{count}})",
+      "confirmSafeBatchDesc": "Rimuovere queste {{count}} vecchie copie inutilizzate e liberare {{size}}?",
+      "confirmMixedBatchDesc": "Rimuovere queste {{count}} copie inutilizzate e liberare {{size}}? Di queste, {{unpushedCount}} contengono commit locali non ancora inviati. Prima della rimozione viene salvata automaticamente una copia di backup.",
+      "cleaning": "Pulizia in corso…",
+      "archiveCurrentTip": "Archivia la sessione corrente e pulisci il worktree",
+      "archiveReleaseConfirmDesc": "Questa sessione verrà rimossa dall’elenco e il relativo worktree verrà pulito automaticamente, liberando {{size}}.",
+      "archiveReleaseConfirmDescPlain": "Questa sessione verrà rimossa dall’elenco e il relativo worktree verrà pulito automaticamente.",
+      "openMultiboxUiTip": "Apri la finestra di Multibox",
+      "openMultiboxUiMissing": "La finestra di Multibox non è ancora installata. Aggiorna Multibox e riprova.",
+      "openMultiboxUiFailed": "Impossibile aprire la finestra di Multibox",
+      "mainBranchSummary": "Cartella principale su {{branch}}",
+      "cleanResidualTip": "Pulisci la copia residua (richiede conferma)",
+      "confirmResidualTitleSingle": "Pulizia della copia residua · {{name}}",
+      "confirmResidualSingle": "{{name}} è una cartella rimasta da un’archiviazione precedente. La copia di backup esistente viene conservata e prima della rimozione si prova a crearne un’altra. Conferma per eliminare la cartella.",
+      "confirmResidualBatchDesc": "Queste {{count}} cartelle sono rimaste da archiviazioni precedenti. Prima della rimozione si tenta di crearne una copia di backup. Conferma per eliminarle e liberare {{size}}.",
+      "confirmMixedResidualBatchDesc": "Rimuovere queste {{count}} copie inutilizzate e liberare {{size}}? Tra queste ci sono {{residualCount}} copie residue da archiviazioni precedenti. Prima della rimozione si tenta di salvarne una copia di backup.",
+      "archiveMainBranchTip": "Archivia la sessione corrente e torna a {{branch}}",
+      "archiveMainAutoDesc": "Questa sessione verrà rimossa dall’elenco e la cartella principale passerà da {{current}} a {{branch}}.",
+      "archiveMainOptionalCarryDesc": "Nella cartella principale ci sono modifiche non salvate in un commit ({{count}}). Per impostazione predefinita, il branch non cambia e viene archiviata solo la sessione.",
+      "archiveMainCarrySwitchCheckbox": "Conserva queste modifiche e passa a {{branch}}",
+      "archiveMainCarrySwitchDesc": "Conserva queste {{count}} modifiche non salvate in un commit, passa a {{branch}} nella cartella principale e archivia la sessione.",
+      "archiveMainBlockedSessionsDesc": "Un’altra sessione non archiviata usa ancora la cartella principale. Il branch non cambia e viene archiviata solo questa sessione.",
+      "archiveMainBlockedOccupiedDesc": "{{branch}} è aperto in un altro worktree, quindi la cartella principale non può cambiare branch automaticamente. Verrà archiviata solo questa sessione.",
+      "archiveMainBlockedDirtyDesc": "Nella cartella principale ci sono modifiche non salvate in un commit ({{count}}) in conflitto con {{branch}}. Il branch non cambia e viene archiviata solo questa sessione.",
+      "archiveMainBlockedOtherDesc": "La cartella principale non può tornare a {{branch}} in questo momento. Il branch non cambia e viene archiviata solo questa sessione.",
+      "archiveMainConfirmSwitch": "Archivia e passa a {{branch}}",
+      "archiveMainConfirmOnly": "Archivia solo la sessione",
+      "archiveMainSwitchFallback": "Sessione archiviata, ma la cartella principale non è tornata a {{branch}}"
     }
   },
   "effortLevels": {

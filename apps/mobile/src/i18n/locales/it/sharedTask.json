@@ -63,7 +63,6 @@
   "offlineAutoClose": "La condivisione termina automaticamente quando chi ospita l'attività va offline.",
   "inviteBoxHint": "Invia il link alla persona con cui collabori. Può aprirlo per partecipare oppure incollarlo in Partecipa a un'attività condivisa in Cindy.",
   "invitationMessage": "Ti invitiamo a partecipare a “{{title}}”\n{{link}}\nApri il link per partecipare. Se Cindy non si apre, scegli Partecipa a un'attività condivisa in Cindy e incolla questo link.",
-  "membersWithLimit": "Membri · {{count}} (fino a 2 ospiti)",
   "me": "Io",
   "thisDevice": "Questo dispositivo",
   "roleHost": "Proprietario",
@@ -105,5 +104,14 @@
   "returnToTasks": "Torna alle attività",
   "closeAllLabel": "Interrompi tutte le condivisioni",
   "closeAllDescription": "Gli ospiti perderanno l’accesso. La cronologia dell’attività viene conservata.",
-  "joinedManageIntro": "Se abbandoni, perdi l’accesso. Il proprietario e gli altri membri non subiranno alcuna modifica."
+  "joinedManageIntro": "Se abbandoni, perdi l’accesso. Il proprietario e gli altri membri non subiranno alcuna modifica.",
+  "agentNetRequired": "Questa sessione condivisa usa Agent-Net, che è disattivato su questo telefono. Attiva Agent-Net in Impostazioni → Connessione, poi riprova.",
+  "agentNetUpdateRequired": "Questa sessione condivisa usa Agent-Net. Aggiorna l’app per accedere alla sessione.",
+  "agentNetIdentityRequired": "La connessione Agent-Net di questo telefono non è pronta. Controllala o riconnettiti ad Agent-Net in Impostazioni → Connessione, poi riprova.",
+  "onlyEncryptedBlocksLegacy": "Questa sessione condivisa usa il canale precedente, bloccato quando è attiva l’opzione “Usa solo connessioni crittografate”. Disattiva l’opzione o chiedi a chi ospita la sessione di attivare Agent-Net, poi riprova.",
+  "relayBlocksLegacy": "Questa sessione condivisa usa il canale precedente, bloccato perché il relay attuale richiede connessioni Agent-Net crittografate. Cambia relay in Impostazioni → Connessione o chiedi a chi ospita la sessione di attivare Agent-Net, poi riprova.",
+  "legacyChannelBlocked": "Questa sessione condivisa usa il canale precedente, bloccato dalle impostazioni attuali del relay o della crittografia. Controlla Impostazioni → Connessione o chiedi a chi ospita la sessione di attivare Agent-Net, poi riprova.",
+  "hostOffline": "Il computer che ospita la sessione è offline. Riprova quando torna online.",
+  "hostRemoteDisabled": "Il controllo remoto è disattivato sul computer che ospita la sessione, quindi non è possibile aprirla in questo momento.",
+  "openConnectionSettings": "Apri le impostazioni di connessione"
 }

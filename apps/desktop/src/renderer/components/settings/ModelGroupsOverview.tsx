@@ -390,7 +390,7 @@ function RelationMap({ availability, userRoutes, providerRoutes, standalone, poo
           <MapNodeButton
             key={node.id}
             node={node}
-            left={scoped?.get(node.id) ?? node.left}
+            left={scoped?.has(node.id) ? scoped.get(node.id) : node.left}
             active={!!related?.nodes.has(node.id)}
             off={!enabledNodes.has(node.id)} reason={reasons.get(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}

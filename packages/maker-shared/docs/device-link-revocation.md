@@ -34,12 +34,17 @@ ID 必须是 1–256 字符、首尾无空白的字符串，否则返回 `null` 
    - owner 不一致时返回 `unknown/owner-changed`；
    - profile 不一致时返回 `unknown/profile-changed`；
    - 已提交关闭时返回 `closed`，`closedBy` 指明生效的设置目标；
-   - 其余情况返回 `unknown/evidence-unavailable`。
-3. 首发、重送、续发前和消费结果前，用当前权威状态调用 `assertRevocationCurrent(capture, settings, scope)`。
-   任何非 `current` 的捕获都抛 `DeviceLinkRevocationError`。重新读到关闭时，错误优先携带关闭捕获。
+   - 设置带 `evidence.format === 'revocation-counts-v1'` 的权威计数时返回 `current`，`stamp` 绑定 owner、profile、目标和下列计数：
+     同账号设备读 `['owner']`、`['device', id]`；分享读 `['owner']`、`['device', hostDeviceId]`（物理映射）、`['share', shareId]`，
+     另加调用方传入的 `closeEpochs` 中该 `share-peer` 的内存关闭代次；
+   - 该格式下缺键按 0 计；计数不是非负安全整数或 `counts` 不是对象时返回 `unknown/evidence-invalid`；
+   - 其余情况（含旧格式与未知格式）返回 `unknown/evidence-unavailable`。
+3. 首发、重送、续发前和消费结果前，用当前权威状态调用 `assertRevocationCurrent(capture, settings, scope, closeEpochs)`。
+   任何非 `current` 的捕获、或 `stamp` 变化（关→开推进了计数、降级到旧格式、scoped close）都抛 `DeviceLinkRevocationError`。
+   重新读到关闭时，错误优先携带关闭捕获。
 
-阶段 4 不持久化撤销证据。开启值无法证明捕获之后没有发生过关→开，因此从不返回 `current`，
-`current` 变体只作为后续包的合同保留。
+阶段 4 生产不提供权威计数。开启值无法证明捕获之后没有发生过关→开，因此生产从不返回 `current`；
+测试装配经 Host 的 `revocationEvidence` 端口注入计数，验证 `current` 路径。
 
 ## Host 消费方式
 
@@ -55,3 +60,24 @@ ID 必须是 1–256 字符、首尾无空白的字符串，否则返回 `null` 
   设置存储的写方法同样拒绝。
 
 生产 Host 暂不启用 `'desktop'`。
+
+## Host 出站读取
+
+`invokeGuardedDeviceRead({ peer, channel, args, flightKey, revocationStamp, signal, assertCurrent })` 是 B/G 共用的受守卫读取：
+
+- 首次发送、SDK 重送和消费结果前都调用 `signal.throwIfAborted()` 与调用方的同步 `assertCurrent`；
+- 冷链路按 `[owner, hold 代次, 关闭代次, revocationStamp, flightKey]` 划分单飞，`revocationStamp` 精确比较，
+  权限世代不同的请求即使 `flightKey` 相同也不合并；建链至少需要一名仍有效的等待者；
+- 关闭代次对同账号设备取已鉴权 `link-close` 计数，对分享 host peer 取 `share-peer` 内存关闭代次；
+- 通道白名单、参数与结果校验、成员授权和失败刷新归调用方。
+
+同账号目录沿用 `invokeGuardedProviderCatalog`，传入键仍为 `JSON.stringify([peer, holdGeneration, deviceAccessGeneration, linkCloseEpoch ?? 0])`，
+缺省 hold 代次编码为 `null`。`'desktop'` 模式下额外要求设备捕获为 `current`，并以其 `stamp` 作为 `revocationStamp`；缺省模式传空串。
+
+`invokeGuardedAgentStatus` 只在 `'desktop'` 模式、捕获为 `current`、且本次接受的链路（同一连接、连接代次与链路代次）声明
+`agent-status-binary-only-v1` 时发送 `maker:agent:status` 的 `[agentKind, { binaryOnly: true }]`；其余情况不发状态查询。
+
+关闭登记：来自 scoped peer 的 `link-close` 只有在来源解码为分享 host peer、该 peer 此前在本实例接受过链路、
+且 `receivedShareHost(shareId)` 返回相同的 `hostDeviceId` 时，才调用 `recordAuthenticatedSharePeerClose`；
+`transport-timeout`、guest 角色、未接受过链路或主机不符的帧不登记。scoped peer 的通用 push 仍不分发。
+生产 Host 不装配 `revocationEvidence` 与 `receivedShareHost`。

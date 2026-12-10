@@ -1,4 +1,6 @@
 import { McpAppViewSlots } from '@cindy/maker-shared/mcp-app-controller';
+import { DeviceLinkError } from '@cindy/device-link';
+import { localPluginEnvironment } from './pluginWindowContext.desktop.js';
 import { createMcpAppsService } from './service.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { pagePermissionGrants, onPagePermissionSessionChanged } from './pagePermissions.js';
@@ -39,8 +41,8 @@ import { createLogger } from '../logger.js';
 import { getMcpAppRevisionKey } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { assertSharedTaskPluginPageInvoke } from '../device-link/sharedTaskDispatch.js';
-import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
-import { getRemoteLinkCloseEpoch, onRemoteLinkClosed, remoteInvoke } from '../device-link/index.js';
+import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
+import { canReadRemoteViewPackage, getRemoteLinkCloseEpoch, onRemoteLinkClosed, prepareRemoteViewPackages, remoteInvoke } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { McpAppsHost, appServerRevision, validateComposerAttachment, type McpAppsHostDeps } from './host.js';
 import { readAppServer, setMcpAppsHost } from './runtime.js';
@@ -48,6 +50,7 @@ import { MCP_APPS_INVOKE, MCP_APP_COMPOSER_ATTACHMENT_EVENT, parseMcpAppRecord, 
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from './operations.js';
 import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
+import { viewPackagesEnabled } from './viewPackage.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
 import {
@@ -118,6 +121,7 @@ export function registerMcpAppsIpc(
         saving = false;
       }
     },
+    localPluginEnvironment: caller => localPluginEnvironment(caller),
     composerDrag: supportsComposerDrag(process.platform, process.versions.electron),
     composerCaller: (caller) => {
       const match = /^renderer:(\d+)$/.exec(caller);
@@ -179,10 +183,15 @@ export function registerMcpAppsIpc(
     released: (owner, caller, peer, window) => slots.released(owner, caller, peer, window),
     owner: currentOwner,
     closeEpoch: getRemoteLinkCloseEpoch,
+    viewPackages: viewPackagesEnabled() ? {
+      prepare: prepareRemoteViewPackages, readable: canReadRemoteViewPackage, onClose: onRemoteLinkClosed,
+    } : undefined,
     invoke: async (deviceId, sessionId, input, preSend, options) => {
       if (!getAppCapabilities().canUseDeviceLink) throw new Error('MCP_APP_OWNER_ONLY');
       const result = await remoteInvoke(deviceId, MCP_APPS_INVOKE, [sessionId, input], { ...options, preSend });
       if (result.ok) return result.result;
+      if ((input.op === 'package-read' || input.op === 'package-ready') && result.error.code !== 'IPC_ERROR')
+        throw new DeviceLinkError(result.error.code, result.error.message);
       if (result.error.code === 'CHANNEL_NOT_ALLOWED')
         throw new Error('MCP_APP_CHANNEL_NOT_ALLOWED');
       throw new Error(result.error.message);
@@ -425,6 +434,7 @@ export function registerMcpAppsIpc(
               } } : {}) });
           },
           shared ? undefined : parseMcpAppCindyLink,
+          readDeviceLinkModelSelectionOrigin() === 'owner',
         );
       };
       if (remote || !raw || typeof raw !== 'object') return await dispatch();
@@ -437,7 +447,8 @@ export function registerMcpAppsIpc(
           const unwatch = onRemoteLinkClosed(peer, closed);
           if (getRemoteLinkCloseEpoch(peer) !== linkEpoch) closed();
           return unwatch;
-        } : undefined);
+        } : !('deviceId' in input) && input.yieldRetainedPluginView === true
+          ? () => host.requestRetainedViewSlot(caller) : undefined);
     } catch (error) {
       const message = error instanceof Error
         ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';

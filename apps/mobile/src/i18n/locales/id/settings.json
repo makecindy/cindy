@@ -86,8 +86,8 @@
         "cindy-prism": "Cahaya Prisma"
       },
       "followApp": "Ikuti aplikasi",
-      "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat teman ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
-      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat teman ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
+      "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
+      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
     },
     "userBubble": {
       "title": "Warna balon pesanmu",
@@ -244,7 +244,10 @@
     "liveActivityHint": "Menampilkan tugas yang sedang berjalan di Layar Terkunci dan Dynamic Island. Diatur terpisah dari notifikasi; mematikan salah satunya tidak memengaruhi yang lain.",
     "liveActivitySystemOff": "Aktivitas Langsung untuk {{appName}} dimatikan di Pengaturan iOS. Nyalakan di sana untuk melihat tugas.",
     "liveActivityOpenSystem": "Buka Pengaturan",
-    "liveActivitySaveFailed": "Pengaturan berlaku untuk sementara, tetapi tidak dapat disimpan."
+    "liveActivitySaveFailed": "Pengaturan berlaku untuk sementara, tetapi tidak dapat disimpan.",
+    "liveUpdates": "Pembaruan Langsung",
+    "liveUpdatesHint": "Menampilkan tugas yang sedang berjalan di Layar Terkunci dan bilah status. Diatur terpisah dari notifikasi; mematikan salah satunya tidak memengaruhi yang lain.",
+    "liveUpdatesSystemOff": "Pembaruan Langsung untuk {{appName}} dimatikan di Pengaturan Android. Nyalakan di sana untuk melihat tugas."
   },
   "about": {
     "sectionTitle": "Tentang ponsel ini",
@@ -259,7 +262,7 @@
     "stopped": "Relay tidak terhubung",
     "lastSynced": "Terakhir disinkronkan {{time}}",
     "canSync": "Tugas jarak jauh bisa disinkronkan.",
-    "reconnectHint": "Sesi jarak jauh akan berlangganan ulang otomatis saat jaringan pulih.",
+    "reconnectHint": "Tugas jarak jauh akan berlangganan ulang otomatis saat jaringan pulih.",
     "resumeHint": "Koneksi pulih saat kamu kembali ke aplikasi atau masuk lagi."
   },
   "header": {
@@ -519,7 +522,7 @@
       "triggerScrollKeys": "L2 / R2 + D-pad atas/bawah",
       "triggerScroll": "Gulir konten yang terlihat",
       "sendText": "Kirim teks yang sudah diketik",
-      "taskHint": "Kombinasi tombol dan Start hanya berlaku di halaman sesi. Bila diatur sebagai tombol suara, tahan untuk bicara lebih diutamakan; setelah dilepas, teksnya tetap di kotak pesan."
+      "taskHint": "Kombinasi tombol dan Start hanya berlaku di halaman tugas. Bila diatur sebagai tombol suara, tahan untuk bicara lebih diutamakan; setelah dilepas, teksnya tetap di kotak pesan."
     }
   },
   "projectInfo": {
@@ -691,5 +694,10 @@
   },
   "sharing": {
     "title": "Berbagi & Kartu Hadiah"
+  },
+  "community": {
+    "sectionTitle": "Komunitas",
+    "officialGroupLabel": "Komunitas Cindy",
+    "officialGroupHint": "Gabung grup obrolan resmi di Cindy untuk berbagi masukan dan tips bersama tim serta pengguna lain."
   }
 }

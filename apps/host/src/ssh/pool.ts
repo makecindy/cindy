@@ -203,6 +203,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     }
   }
 
+  const catalogConnections = new Map<string, SharedAction<RemoteHost>>();
   const explicitConnections = new Map<string, SharedAction<RemoteHost>>();
   return {
     get: (id: string) => pool.get(id),
@@ -217,7 +218,17 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     async connect(id: string, requestSignal?: AbortSignal) {
       return (await open(id, true, requestSignal)).snapshot();
     },
-    connectForCatalog: (id: string, signal?: AbortSignal) => catalogProbe.run(true, () => open(id, false, signal)),
+    async connectForCatalog(id: string, signal?: AbortSignal) {
+      const assertAdmitted = captureDialAdmission();
+      const host = await waitForAction(catalogConnections, id, signal, shared =>
+        catalogProbe.run(true, () => open(id, false, shared)));
+      assertAdmitted();
+      signal?.throwIfAborted();
+      if (pool.get(id) !== host || host.getStatus() !== 'ready') {
+        throw createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed');
+      }
+      return host;
+    },
     connectForExplicitAction: (id: string, signal?: AbortSignal) =>
       waitForAction(explicitConnections, id, signal, shared => open(id, true, shared)),
     captureActionTarget: (config: HostConfig) => captureConfiguredTarget(config.id, targetChanged, config),
@@ -228,6 +239,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
         captureDialAdmission()();
       } finally {
         const previous = connecting.get(id);
+        catalogConnections.delete(id);
         connecting.delete(id);
         previous?.abort.abort(createIpcError('CONNECTION_CANCELLED', 'SSH connection cancelled by disconnect'));
         await pool.disconnect(id);

@@ -121,6 +121,7 @@ import { BotConnectionStatus } from '../BotConnectionStatus';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { sessionsStore } from '@/lib/sessionsStore';
 
 interface BotFixture {
   id: string;
@@ -220,6 +221,7 @@ it('starts a task-style window drag from the companion name', async () => {
 
 afterEach(() => {
   cleanup();
+  sessionsStore.reset();
   vi.useRealTimers();
 });
 
@@ -892,6 +894,47 @@ describe('TeammatesSection rows', () => {
     id: 'remote-bot', deviceId: 'studio', deviceName: 'Studio', name: 'Remote steward',
     avatar: '🤖', avatarColor: 'violet', description: '', preview: 'Remote reply',
     activityAt: 1, sessionId: 'remote-session', online: true, ...extra,
+  });
+
+  it.each([
+    ['local-bot', 'local-bot-chat', undefined, 'Local reply'],
+    ['remote-bot', 'remote-session', 'studio', 'Remote reply'],
+    ['cindy-default', 'cindy-default-chat', undefined, 'Cindy reply'],
+  ] as const)('keeps the conversation preview with an inbox task for %s', async (botId, sessionId, deviceId, preview) => {
+    mocks.profiles = [
+      bot({ id: 'local-bot', name: 'Local steward', lastMessagePreview: 'Local reply' }),
+      bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Cindy reply' }),
+    ];
+    mocks.remoteBots = [remoteRow(), remoteRow({ id: 'cindy-default', name: 'Cindy', sessionId: 'remote-cindy-chat' })];
+    const task = {
+      id: 'waiting-task', title: 'Review the report', status: 'active',
+      agentKind: 'codex', workingDir: '/project',
+      createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z',
+      createdBySession: { kind: 'session', botId, sessionId, deviceId },
+    };
+    (window.electronAPI.localDb as Record<string, unknown>).sessions = {
+      list: vi.fn(async () => [task]),
+    };
+    mocks.islandActivity.set(task.id, { sessionId: task.id, phase: 'needs-interaction' });
+
+    await renderSidebar();
+
+    const toggle = await screen.findByTestId('bot-nested-toggle');
+    expect(screen.queryByText('ccAgent.sidebar.inbox.inbox 1')).toBeNull();
+    expect(screen.getByText(preview)).toBeTruthy();
+    const taskButton = { name: (name: string) => name.includes(task.title) };
+    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', taskButton)).toBeNull();
+    expect(screen.getByText(preview)).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   it('uses the start-chat prompt when a remote preview is only whitespace', async () => {
