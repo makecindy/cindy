@@ -469,7 +469,11 @@ export function useSyncedComposerDraft(
     const scopeKey = localDraftScopeKey(targetDeviceId, targetSessionKey);
     const scope = localDraftScopes.get(scopeKey);
     const pending = getPendingText(targetDeviceId, targetSessionKey);
-    if (!scope || !pending || scope.pending) return;
+    if (!scope || !pending) return;
+    if (scope.pending) {
+      scope.handoffEdit = pending;
+      return;
+    }
     if (!optionsRef.current.connected || optionsRef.current.paused) return;
     if (scope.submittedEdit || scope.submittedText !== undefined) {
       scope.handoffEdit = pending;
@@ -786,6 +790,7 @@ export function useSyncedComposerDraft(
       let completedRevision: number | undefined;
       let submittedPending: typeof pendingTextRef.current | null = null;
       let retryAfterLocalClear = false;
+      let writeOutcomeUncertain = false;
       textFlushRef.current = 'running';
       try {
         const pendingClearResult = await flushPendingClearOnHost(
@@ -826,6 +831,7 @@ export function useSyncedComposerDraft(
           updatedAt,
         });
         delete writeScope.submittedText;
+        if (!res) writeOutcomeUncertain = !unsupportedDraftSyncDevices.has(targetDeviceId);
         if (res?.applied || res?.draft) completedRevision = res.revision;
         const sharedWrite = localDraftScopes.get(scopeKey);
         if (res && scopeEpochRef.current !== epoch && sharedWrite
@@ -933,6 +939,7 @@ export function useSyncedComposerDraft(
           applyRecord(targetDeviceId, targetSessionKey, res.draft, 'setText', { persist, acknowledgedEdit: submittedPending });
         }
       } catch {
+        writeOutcomeUncertain = !unsupportedDraftSyncDevices.has(targetDeviceId);
       } finally {
         if (writeScope) {
           if (writeScope.submittedEdit === submittedPending) delete writeScope.submittedEdit;
@@ -943,6 +950,7 @@ export function useSyncedComposerDraft(
               type: 'text-write-finished', owner, deviceId: targetDeviceId, sessionKey: targetSessionKey,
               ...(scopeEpochRef.current === epoch ? { initiator: composerInstanceRef.current } : {}),
               ...(completedRevision !== undefined ? { revision: completedRevision } : {}),
+              ...(writeOutcomeUncertain ? { forceTextFlush: true } : {}),
             });
           }
         }
@@ -1652,6 +1660,8 @@ export function useSyncedComposerDraft(
         || (localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey))?.outstanding ?? 0) > 0;
       forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
       pendingTextRef.current = null;
+      const clearScope = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey));
+      if (clearScope) delete clearScope.handoffEdit;
       deferredRemoteTextRef.current = null;
       syncedAttachmentIdsRef.current = new Set();
       cachedHostAttachmentsRef.current = [];

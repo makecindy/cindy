@@ -452,6 +452,104 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
 
+
+  it('carries an unmounted queued edit across a pending clear', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'handoff-during-clear';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let hostDraft: ReturnType<typeof draft> | null = draft('sent message', 1);
+    const writes: Array<{ op: string; text?: string; baseRevision?: number }> = [];
+    let resolveClear!: (value: unknown) => void;
+    const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
+    function Composer({ index }: { index: number }) {
+      const state = composers[index];
+      const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft?.revision ?? 2, draft: hostDraft };
+        const mut = args[0] as { op: string; text?: string; baseRevision?: number };
+        writes.push({ op: mut.op, text: mut.text, baseRevision: mut.baseRevision });
+        if (mut.op === 'clear') return new Promise(resolve => { resolveClear = resolve; });
+        hostDraft = draft(mut.text ?? '', (mut.baseRevision ?? 0) + 1);
+        return { applied: true, revision: hostDraft.revision, draft: hostDraft };
+      };
+      state.result = useSyncedComposerDraft({
+        deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => state.text, getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { state.text = text; },
+        onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
+      });
+      return null;
+    }
+    const render = (showSender: boolean) => act(() => root.render(<>
+      {showSender && <Composer key="sender" index={0} />}
+      <Composer key="surviving" index={1} />
+    </>));
+
+    render(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    composers[0].text = '';
+    composers[0].result!.clearSyncedDraft('sent');
+    composers[0].text = 'NEXT';
+    composers[0].result!.syncText('NEXT');
+    render(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    await act(async () => { resolveClear({ applied: true, revision: 2, draft: null, clearedAt: 2000 }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect(writes.filter(write => write.op === 'setText').map(write => write.text)).toEqual(['NEXT']);
+    expect(hostDraft?.text).toBe('NEXT');
+  });
+
+  it('flushes a waiting edit after an uncertain writer failure', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'handoff-after-ambiguous-failure';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let hostDraft = draft('initial', 1);
+    const writes: Array<{ text: string; baseRevision?: number }> = [];
+    let resolveFirstWrite!: (value: unknown) => void;
+    const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
+    function Composer({ index }: { index: number }) {
+      const state = composers[index];
+      const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft.revision, draft: hostDraft };
+        const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
+        writes.push({ text, baseRevision });
+        if (text === 'A') return new Promise(resolve => { resolveFirstWrite = resolve; });
+        hostDraft = draft(text, (baseRevision ?? 0) + 1);
+        return { applied: true, revision: hostDraft.revision, draft: hostDraft };
+      };
+      state.result = useSyncedComposerDraft({
+        deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => state.text, getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { state.text = text; },
+        onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
+      });
+      return null;
+    }
+    const render = () => act(() => root.render(<>
+      <Composer key="writer" index={0} />
+      <Composer key="waiting" index={1} />
+    </>));
+
+    render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    composers[0].text = 'A';
+    composers[0].result!.syncText('A');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes.map(write => write.text)).toEqual(['A']);
+
+    composers[1].text = 'B';
+    composers[1].result!.syncText('B');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes.map(write => write.text)).toEqual(['A']);
+
+    await act(async () => { resolveFirstWrite(null); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect(writes.map(write => write.text)).toEqual(['A', 'B']);
+    expect(hostDraft.text).toBe('B');
+  });
+
   it.each(['ack-first', 'push-first'] as const)('writes only the latest queued edit across retained composers (%s)', async order => {
     const deviceId = 'mac-mini';
     const sessionKey = 'ordered-retained-writes';
