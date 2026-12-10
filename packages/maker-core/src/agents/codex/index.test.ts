@@ -38709,4 +38709,124 @@ describe('Codex native subagent idle wake continuation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not attach an untracked grandchild or block idle release when a nested sendInput fails', async () => {
+    vi.useFakeTimers();
+    const { agent, host, handle, events } = await setupWakeSession();
+    try {
+      await handle.send({ type: 'user', content: 'Spawn child that fails nested sendInput' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-parent-child',
+          kind: 'started',
+          agentThreadId: 'child-lead',
+          agentPath: '/root/lead',
+        } as never,
+      });
+      h.descendantNotification!('child-lead', 'item/started', {
+        turnId: 'child-turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'nested-send-fail',
+          tool: 'sendInput',
+          status: 'inProgress',
+          senderThreadId: 'child-lead',
+          receiverThreadIds: ['closed-grandchild'],
+          prompt: 'Follow up closed grandchild',
+          agentsStates: {},
+        },
+      });
+      h.descendantNotification!('child-lead', 'item/completed', {
+        turnId: 'child-turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'nested-send-fail',
+          tool: 'sendInput',
+          status: 'failed',
+          senderThreadId: 'child-lead',
+          receiverThreadIds: ['closed-grandchild'],
+          prompt: 'Follow up closed grandchild',
+          agentsStates: {},
+        },
+      });
+      h.descendantNotification!('child-lead', 'turn/completed', {
+        turn: { id: 'child-turn-1', status: 'completed' },
+      });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(300);
+
+      const finalCard = [...events]
+        .reverse()
+        .find((event) => event.type === 'agent_task_update');
+      expect(finalCard).toMatchObject({
+        type: 'agent_task_update',
+        data: { taskId: 'spawn-parent-child', status: 'completed' },
+      });
+      await expect(handle.hasLiveBackgroundWork!()).resolves.toBe(false);
+      expect(turnStartInputs(host)).toHaveLength(1);
+    } finally {
+      await handle.close();
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes parent and clears wake watcher when a late V1 spawn itemCompleted settles the child via agentsStates', async () => {
+    vi.useFakeTimers();
+    const { agent, host, handle } = await setupWakeSession();
+    try {
+      await handle.send({ type: 'user', content: 'Spawn V1 child that settles via late collab itemCompleted' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'v1-spawn-late',
+          tool: 'spawnAgent',
+          status: 'inProgress',
+          senderThreadId: handle.id,
+          receiverThreadIds: ['v1-child'],
+          prompt: 'Run late test',
+          agentsStates: {},
+        },
+      });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      await expect(handle.hasLiveBackgroundWork!()).resolves.toBe(true);
+
+      h.itemCompleted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'v1-spawn-late',
+          tool: 'spawnAgent',
+          status: 'completed',
+          senderThreadId: handle.id,
+          receiverThreadIds: ['v1-child'],
+          prompt: 'Run late test',
+          agentsStates: { 'v1-child': { status: 'completed' } },
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(turnStartInputs(host)).toHaveLength(2);
+      expect(turnStartInputs(host)[1]).toContain('v1-child: completed');
+
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-2', status: 'inProgress' } });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-2', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(handle.hasLiveBackgroundWork!()).resolves.toBe(false);
+    } finally {
+      await handle.close();
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

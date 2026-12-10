@@ -1398,4 +1398,47 @@ describe('createSubagentLiveCardTracker', () => {
       usageDelta: { totalTokens: 0, toolUses: 0, durationMs: 500 },
     });
   });
+
+  it('attaches nested followup targets only after confirmed completion and tracks thread status', () => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card-parent', 't-child', '/root/lead'));
+    expect(tracker.getThreadStatus('t-child')).toBe('running');
+    expect(tracker.getThreadStatus('t-missing')).toBeUndefined();
+
+    expect(tracker.noteNestedFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'nested-fail',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-grandchild-closed'],
+    }, 't-child', 'started')).toEqual([]);
+    expect(tracker.getCardThreadIds('card-parent')).toEqual(['t-child']);
+
+    expect(tracker.noteNestedFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'nested-fail',
+      tool: 'sendInput',
+      status: 'failed',
+      receiverThreadIds: ['t-grandchild-closed'],
+    }, 't-child', 'completed')).toEqual([]);
+    expect(tracker.getCardThreadIds('card-parent')).toEqual(['t-child']);
+    expect(tracker.getThreadStatus('t-grandchild-closed')).toBeUndefined();
+
+    tracker.handleDescendantNotification('t-grandchild-live', 'item/started', toolItem('gc-tool-1'));
+    const attached = tracker.noteNestedFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'nested-ok',
+      tool: 'sendInput',
+      status: 'completed',
+      receiverThreadIds: ['t-grandchild-live'],
+      agentsStates: { 't-grandchild-live': { status: 'completed' } },
+    }, 't-child', 'completed');
+    expect(attached).toHaveLength(1);
+    expect(attached[0]).toMatchObject({ taskId: 'card-parent', toolUses: 1 });
+    expect(tracker.getThreadStatus('t-grandchild-live')).toBe('completed');
+
+    tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { status: 'completed' } });
+    expect(tracker.getThreadStatus('t-child')).toBe('completed');
+    expect(tracker.hasRunning).toBe(false);
+  });
 });

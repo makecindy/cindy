@@ -5892,6 +5892,28 @@ assertRouteCurrent();
       (wake.debounceTimer as unknown as { unref?: () => void }).unref?.();
     };
 
+    const reconcilePendingSubagentWake = (): void => {
+      const wake = pendingSubagentWake;
+      if (!wake) return;
+      for (const childThreadId of [...wake.watchedThreadIds]) {
+        const status = subagentLiveCards.getThreadStatus(childThreadId);
+        if (status === undefined) {
+          wake.watchedThreadIds.delete(childThreadId);
+          continue;
+        }
+        if (status !== 'running') {
+          noteWatchedSubagentTerminal(childThreadId, status);
+        }
+      }
+      if (
+        pendingSubagentWake === wake
+        && wake.watchedThreadIds.size === 0
+        && wake.completedChildren.size === 0
+      ) {
+        cancelPendingSubagentWake('watched_threads_disappeared');
+      }
+    };
+
     const registerDescendantThreadRouting = (
       childThreadId: string,
       parentThreadId: string,
@@ -5964,7 +5986,9 @@ assertRouteCurrent();
       for (const childThreadId of followup.childThreadIds) {
         registerDescendantThreadRouting(childThreadId, threadId, rootTurnId);
       }
-      return subagentLiveCards.noteFollowupItem(item, phase);
+      const updates = subagentLiveCards.noteFollowupItem(item, phase);
+      if (phase === 'completed') reconcilePendingSubagentWake();
+      return updates;
     };
 
     const pendingSpawnLineageByTurn = new Map<string, Set<string>>();
@@ -6040,24 +6064,28 @@ assertRouteCurrent();
               );
             }
           }
+          if (nested.failed) reconcilePendingSubagentWake();
         } else {
           const nestedFollowup = readCodexSubagentFollowupTargets(record?.item);
           if (nestedFollowup && !nestedFollowup.failed) {
             for (const grandChildThreadId of nestedFollowup.childThreadIds) {
               registerDescendantThreadRouting(grandChildThreadId, childThreadId);
-              const replayedNested = subagentLiveCards.noteDescendantThread(
-                grandChildThreadId,
+            }
+            if (method === 'item/completed') {
+              const nestedUpdates = subagentLiveCards.noteNestedFollowupItem(
+                record?.item,
                 childThreadId,
-                undefined,
-                false,
-                true,
+                'completed',
               );
-              if (replayedNested) {
+              for (const nestedUpdate of nestedUpdates) {
+                const lifecycleThreadId = subagentLiveCards.getCardThreadIds(nestedUpdate.taskId)[0]
+                  ?? childThreadId;
                 emitSubagentCardUpdate(
-                  replayedNested,
-                  descendantUpdateLifecycle(grandChildThreadId),
+                  nestedUpdate,
+                  descendantUpdateLifecycle(lifecycleThreadId),
                 );
               }
+              reconcilePendingSubagentWake();
             }
           }
         }
@@ -6267,7 +6295,9 @@ assertRouteCurrent();
       phase: SubagentSpawnItemPhase,
     ): SubagentLiveCardUpdate | null => {
       if (!registerSubagentSpawnLineage(item, rootTurnId)) return null;
-      return subagentLiveCards.noteSpawnItem(item, undefined, phase);
+      const update = subagentLiveCards.noteSpawnItem(item, undefined, phase);
+      if (phase === 'completed') reconcilePendingSubagentWake();
+      return update;
     };
     const terminateHandleAfterThreadCleanupFailure = (reason: string): void => {
       if (closed) return;
