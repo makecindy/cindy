@@ -1364,7 +1364,8 @@ function applyDeviceSessionPhase(
       session.activityLines = [];
       mirrorDeviceSessionSummary(session, input, state.strings.done);
       session.completionAllowedAfterTerminalError = true;
-      completeAgentIslandSession(state, session, now, observed && !silent
+      const reveal = observed && !silent && !input.recovered;
+      completeAgentIslandSession(state, session, now, reveal
         ? { suppressAttention: false, preserveAttention: false }
         : { suppressAttention: true, preserveAttention: true });
       session.recoveredTerminal = authoritative ? undefined : true;

@@ -264,7 +264,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     sync();
     expect(events).toEqual([]);
     expect(getRemoteSessionActivity('a-1', 'device-a')).toMatchObject({ phase: 'completed', attention: true, recovered: true });
-    expect(state.sessions.get('a-1')).toMatchObject({ phase: 'completed', unread: true });
+    expect(state.sessions.get('a-1')).toMatchObject({ phase: 'completed', unread: true, revealUntil: null, completedUntil: null });
     clearRemoteSessionActivity();
   });
 

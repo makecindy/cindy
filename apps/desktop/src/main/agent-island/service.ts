@@ -2079,7 +2079,7 @@ export class AgentIslandService {
   }
 
   getSessionActivitySnapshots(): SessionActivitySnapshot[] {
-    return this.buildSessionActivityPayload().map(canonicalSessionActivity);
+    return this.silencedRelayHolds.apply(this.buildSessionActivityPayload()).map(canonicalSessionActivity);
   }
 
   getSessionActivityFlags(ids: Iterable<string>) {

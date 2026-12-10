@@ -4946,6 +4946,28 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('reports the held running phase to activity consumers during a silenced run settle', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    try {
+      syncEnabledForTest(service, publish);
+      const meta = { sessionId: 's-quiet-probe', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-probe', runId: 'run-probe', sessionId: meta.sessionId });
+      service.handleUserPrompt(meta, 'Quiet check');
+      service.handleAgentEvent(meta, doneEvent());
+
+      const snapshot = service.getSessionActivitySnapshots()
+        .find((item) => item.sessionId === meta.sessionId);
+      expect(snapshot).toMatchObject({ phase: 'running', attention: false });
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
   it('keeps a silenced run quiet across intermediate agent dones without scheduler completed', async () => {
     vi.useFakeTimers();
     try {
