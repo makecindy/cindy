@@ -463,6 +463,8 @@
     "connectionFailed": "Impossible de se connecter au service de partage ou à l'ordinateur de l'hôte. Vérifiez votre réseau et réessayez.",
     "requestTimedOut": "La requête a expiré. Vérifiez votre réseau et la connexion de l'ordinateur de l'hôte, puis réessayez.",
     "retry": "Impossible d'effectuer l'action. Réessayez plus tard, ou rouvrez la tâche partagée si l'échec persiste.",
+    "hostRemoteControlOff": "Le contrôle à distance est désactivé sur l'ordinateur de l'hôte, cette tâche partagée ne peut donc pas être ouverte pour le moment. Activez le contrôle à distance dans Paramètres > Connexion à distance sur cet ordinateur, puis réessayez.",
+    "hostControlOffHere": "Le contrôle de l'ordinateur de l'hôte est désactivé sur cet ordinateur. Autorisez-le à nouveau dans Paramètres > Connexion à distance, puis réessayez.",
     "upgrade": "Le partage nécessite des clients et un serveur à jour.",
     "open": "Démarrer le partage",
     "host": "Hôte",
@@ -511,7 +513,11 @@
     "managementIntro": "Gérez les tâches que vous partagez et celles que vous rejoignez.",
     "returnToTasks": "Retour aux tâches",
     "closeAllLabel": "Arrêter tous les partages",
-    "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé."
+    "closeAllDescription": "Les invités perdront l'accès. L'historique des tâches est conservé.",
+    "guestDelegation": "Autoriser les invités à déléguer du travail à d'autres tâches",
+    "guestDelegationHint": "Si cette option est activée, en traitant les messages envoyés par des invités dans une tâche partagée, l'Agent peut aussi créer des tâches sur cet ordinateur ou envoyer des messages à vos tâches existantes sur cet ordinateur et vos autres appareils. S'applique uniquement aux tâches partagées depuis cet ordinateur. Vos propres messages et les tâches planifiées ne sont pas concernés.",
+    "guestDelegationSaveError": "Échec de l'enregistrement. Réessayez.",
+    "guestDelegationLoadError": "Impossible de charger ce réglage. Réessayez."
   },
   "providerShare": {
     "officialRelayNote": "Les partages Agent-Net utilisent le relais de l’invitation ; les anciens partages utilisent toujours le relais Cindy.",
@@ -5154,7 +5160,14 @@
           "writeFailed": "Impossible d’enregistrer l’emplacement d’exécution. Veuillez réessayer."
         },
         "sameAccountConnections": "Connexions enregistrées pour ce compte",
-        "sameAccountConnectionsHint": "Ce compte apparaît une seule fois. Choisir une connexion change uniquement les réglages à gérer ; les tâches existantes conservent leur connexion."
+        "sameAccountConnectionsHint": "Ce compte apparaît une seule fois. Choisir une connexion change uniquement les réglages à gérer ; les tâches existantes conservent leur connexion.",
+        "googleAiPlan": {
+          "title": "Crédits API mensuels Google AI Pro / Ultra",
+          "description": "Réclamez 10 $/mois (Pro) ou 40–100 $/mois (Ultra) dans AI Studio pour vos clés API Gemini payantes ; consultez le solde restant dans Google Cloud Billing.",
+          "viewBilling": "Facturation et solde",
+          "openAntigravity": "Ouvrir Antigravity",
+          "connectAntigravity": "Connecter l’abonnement Antigravity"
+        }
       },
       "detect": {
         "groupLabel": "Détecté sur cet appareil",
@@ -5263,7 +5276,48 @@
           "signInWithGoogle": "Se connecter avec Google",
           "addAnotherAccount": "Connecter un autre compte Google",
           "signingInHint": "Terminez la connexion Google dans la fenêtre du navigateur.",
-          "cliSetupHint": "Installez la CLI locale Antigravity ci-dessous pour passer automatiquement à la connexion Google."
+          "cliSetupHint": "Installez la CLI locale Antigravity ci-dessous pour passer automatiquement à la connexion Google.",
+          "planSubtitle": "Choisissez comment connecter votre abonnement Google AI Pro ou Ultra.",
+          "pathGroupLabel": "Mode de connexion de l’abonnement Google AI",
+          "recommendedBadge": "Recommandé",
+          "perMonth": "/ mois",
+          "pathAntigravity": {
+            "title": "Plugin Antigravity",
+            "desc": "Utilisez directement le quota hebdomadaire de votre abonnement Google AI avec gestion multi-compte.",
+            "point1": "Quota hebdomadaire supérieur · Sans reconnexion à 7 jours",
+            "point2": "Recherche web et génération d’images incluses"
+          },
+          "pathApiCredits": {
+            "title": "Crédits API mensuels",
+            "desc": "Réclamez les crédits mensuels Google Cloud inclus dans Pro ou Ultra avec une clé API payante.",
+            "point1": "Pro 10 $ · Ultra 40 $ / 100 $ par mois",
+            "point2": "Sans CLI · Compatible avec tous les moteurs intégrés"
+          },
+          "setupSteps": {
+            "plugin": "Installer le plugin officiel",
+            "cli": "Vérifier la CLI locale",
+            "signIn": "Connexion Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Réclamer vos crédits mensuels Google Cloud dans AI Studio",
+            "claimDesc": "Associez un compte Cloud Billing (prépayé dès 5 $ ; chaque crédit mensuel est valable 12 mois et consommé en premier).",
+            "keyTitle": "Créer ou copier une clé API Gemini payante",
+            "keyDesc": "Utilisez une clé issue du projet lié à ce compte de facturation.",
+            "connectTitle": "Coller votre clé API dans Cindy",
+            "connectDesc": "Utilisez Gemini 4 dans Pi, Claude Code et Codex avec recherche web et génération d’images."
+          },
+          "claimCreditsAction": "Réclamer les crédits mensuels",
+          "continueApiKey": "Continuer vers la clé API"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Vous avez un abonnement Google AI Pro ou Ultra ?",
+          "planHintDesc": "Les offres personnelles incluent 10 $/mois (Pro) ou 40 $/100 $/mois (Ultra) de crédits API Gemini (valables 12 mois). Saisissez une clé API payante pour tous les moteurs intégrés.",
+          "switchToAntigravity": "Utiliser le plugin Antigravity"
         }
       },
       "local": {
@@ -22853,6 +22907,9 @@
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
     },
+    "groupRunPending": "Exécution réussie. L’envoi au groupe attend une confirmation. Ouvrez l’automatisation sur l’ordinateur qui l’a exécutée.",
+    "groupRunHistory": "Un résultat est resté dans l’historique en attente de confirmation de l’envoi au groupe. La confirmation vaut pour les prochaines exécutions.",
+    "groupConfirmOnDevice": "Ouvrez cette automatisation sur {{device}} pour vérifier le groupe et l’expéditeur.",
     "groupConfirm": "Envoyer les prochains résultats à {{name}}",
     "groupUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion au groupe et les droits d’accès.",
     "groupConfirmChanged": "L’automatisation ou son groupe a changé. Rouvrez les détails pour confirmer l’envoi.",
@@ -27434,7 +27491,7 @@
       },
       "rotate": {
         "title": "À tour de rôle",
-        "hint": "Chaque nouvelle tâche passe à la source suivante et répartit la charge."
+        "hint": "Chaque tâche passe à la source suivante et répartit la charge."
       },
       "cheapest": {
         "title": "Le moins cher",
@@ -27450,7 +27507,7 @@
       },
       "weighted": {
         "title": "Répartir par ratio",
-        "hint": "Répartit les nouvelles tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
+        "hint": "Répartit les tâches en alternance selon le ratio de chaque source ; les sources indisponibles passent leur tour."
       }
     },
     "picker": {
@@ -27555,7 +27612,7 @@
       "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
       "quotaResetOn": "Quota épuisé, réinitialisation le {{time}}",
       "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
-      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
+      "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de tâches. 1–1000.",
       "sources": "Sources utilisables",
       "sourcesEmpty": "Des modèles différents peuvent cohabiter · La tâche indique lequel a été utilisé · Ajoutez ci-dessous un modèle connecté",
       "sourcesEmptyMerged": "Aucune source pour l'instant. Ajoutez ci-dessous un fournisseur connecté.",
@@ -27569,6 +27626,8 @@
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
       "useSource": "Autoriser cette route à utiliser {{name}}",
+      "sourceOffHint": "Une fois désactivée, les nouvelles tâches ne l’utilisent plus. Les tâches qui l’utilisent ne sont pas interrompues et passent automatiquement à une autre source dès leur prochain message.",
+      "sourceOffHintNoAlternative": "Aucune autre source ne peut la remplacer pour l’instant. Une fois désactivée, les tâches qui l’utilisent continuent avec elle pour le moment et changent automatiquement dès qu’une autre source est disponible ; les nouvelles tâches utilisent le modèle que vous aviez choisi.",
       "try": {
         "title": "Essayer",
         "hint": "Voyez quelle source une nouvelle tâche utiliserait maintenant. Rien n'est envoyé et aucun quota n'est consommé.",
@@ -27590,7 +27649,7 @@
       "exceptions": {
         "title": "Exceptions",
         "hint": "Vérifiées avant la règle de choix, de haut en bas.",
-        "empty": "Aucune exception pour l'instant. Chaque nouvelle tâche suit la règle de choix ci-dessus.",
+        "empty": "Aucune exception pour l'instant. Chaque tâche suit la règle de choix ci-dessus.",
         "imageRule": "Quand le message contient des images, n'utiliser que les sources capables de les voir",
         "hoursRule": "{{from}}–{{to}} : utiliser « {{name}} » à la place",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} : utiliser « {{name}} » à la place",
@@ -27719,6 +27778,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
+      "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     },

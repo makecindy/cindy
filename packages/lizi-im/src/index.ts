@@ -62,6 +62,7 @@ export type {
 } from './types.js';
 
 export { FeishuIM, createFeishuIM } from './feishu/index.js';
+export { rewriteCindySessionUrl, rewriteFeishuSessionLinks } from './feishu/sessionLinks.js';
 export { startFeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuStreamingDeps, FeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuIMOptions } from './feishu/index.js';

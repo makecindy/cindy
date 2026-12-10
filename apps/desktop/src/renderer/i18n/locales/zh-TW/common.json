@@ -457,6 +457,8 @@
     "connectionFailed": "無法連接共享服務或房主電腦，請檢查網路後重試",
     "requestTimedOut": "請求逾時，請檢查網路和房主電腦的連線後重試",
     "retry": "操作未完成，請稍後重試；若仍失敗，請重新開啟共享任務",
+    "hostRemoteControlOff": "房主電腦已關閉遠端控制，暫時打不開這個共享任務。請在房主電腦的「設定 → 遠端連線」中開啟遠端控制後再試。",
+    "hostControlOffHere": "這台電腦已關閉對房主電腦的控制。請在「設定 → 遠端連線」中重新允許控制這台房主電腦後再試。",
     "upgrade": "共享任務需要更新客戶端與伺服器。",
     "open": "開啟共享",
     "host": "房主",
@@ -505,7 +507,11 @@
     "managementIntro": "管理你發起和加入的共享。",
     "returnToTasks": "返回任務清單",
     "closeAllLabel": "取消全部共享",
-    "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。"
+    "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。",
+    "guestDelegation": "允許訪客委派工作到其他任務",
+    "guestDelegationHint": "開啟後，處理訪客在共享任務裡傳的訊息時，Agent 也能在這台電腦上新建任務，或傳訊息給你在這台電腦和其他裝置上的既有任務。只對這台電腦上發起的共享生效；你自己傳的訊息和排程任務不受影響。",
+    "guestDelegationSaveError": "儲存失敗，請重試。",
+    "guestDelegationLoadError": "無法讀取這項設定，請重試。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享使用邀請指定的中繼；舊版分享仍經 Cindy 官方中繼。",
@@ -5015,7 +5021,14 @@
           "writeFailed": "「執行於」未能儲存，請重試"
         },
         "sameAccountConnections": "此帳號的已儲存連線",
-        "sameAccountConnectionsHint": "同一帳號只顯示一項。選擇連線僅切換要管理的設定，既有任務維持原連線。"
+        "sameAccountConnectionsHint": "同一帳號只顯示一項。選擇連線僅切換要管理的設定，既有任務維持原連線。",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 每月 API credits",
+          "description": "個人訂閱每月可在 AI Studio 領取 $10（Pro）或 $40–$100（Ultra）API credits，剩餘餘額可在 Google Cloud Billing 檢視。",
+          "viewBilling": "檢視帳單與餘額",
+          "openAntigravity": "檢視 Antigravity",
+          "connectAntigravity": "連線 Antigravity 訂閱"
+        }
       },
       "detect": {
         "groupLabel": "偵測到本機 CLI",
@@ -5124,7 +5137,48 @@
           "signInWithGoogle": "使用 Google 帳號登入",
           "addAnotherAccount": "登入其他 Google 帳號",
           "signingInHint": "請在開啟的瀏覽器視窗中完成 Google 登入。",
-          "cliSetupHint": "在下方安裝本機 Antigravity CLI 後，將自動進入 Google 登入。"
+          "cliSetupHint": "在下方安裝本機 Antigravity CLI 後，將自動進入 Google 登入。",
+          "planSubtitle": "選擇適合您 Google AI Pro / Ultra 訂閱的連線方式。",
+          "pathGroupLabel": "Google AI 訂閱連線方式",
+          "recommendedBadge": "推薦",
+          "perMonth": "/ 月",
+          "pathAntigravity": {
+            "title": "Antigravity 插件",
+            "desc": "直接使用 Google AI 訂閱每週配額，支援多帳號池排程。",
+            "point1": "更高每週配額 · 無需 7 天重連",
+            "point2": "支援聯網搜尋與圖片生成"
+          },
+          "pathApiCredits": {
+            "title": "每月 API credits",
+            "desc": "領取 Pro / Ultra 內含的每月 credits，使用付費 API key 直連內建引擎。",
+            "point1": "Pro $10 · Ultra $40 / $100 每月",
+            "point2": "無需安裝 CLI · 支援全部內建引擎"
+          },
+          "setupSteps": {
+            "plugin": "安裝官方插件",
+            "cli": "偵測本機 CLI",
+            "signIn": "Google 帳號登入"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "在 Google AI Studio 領取每月 credits",
+            "claimDesc": "連結 Cloud Billing 結算帳戶（Prepay 最低 $5 啟用，每筆有效期 12 個月並優先折抵）。",
+            "keyTitle": "建立或複製付費 Gemini API key",
+            "keyDesc": "使用已連結該結算帳戶之同一專案下的 API key。",
+            "connectTitle": "回到 Cindy 填入 API key",
+            "connectDesc": "即可在 Pi、Claude Code、Codex 中使用 Gemini 4，並支援圖片生成與搜尋。"
+          },
+          "claimCreditsAction": "領取每月 credits",
+          "continueApiKey": "繼續填入 API key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "已有 Google AI Pro / Ultra 訂閱？",
+          "planHintDesc": "個人 Pro 每月含 $10、Ultra 每月含 $40 / $100 Gemini API credits（每筆有效期 12 個月）；填入付費 API key 即可直連所有內建引擎。",
+          "switchToAntigravity": "改用 Antigravity 插件"
         }
       },
       "local": {
@@ -22460,6 +22514,9 @@
       "singlePrompt": "請幫我排查下面這條執行受阻的自動化，查明完整原因與目前可用的解決選項：\n\n自動化：{{name}}\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。",
       "multiPrompt_other": "請幫我排查下面這 {{count}} 項執行受阻的自動化，彙整共同原因與各自狀態，並查明目前可用的解決選項：\n\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。"
     },
+    "groupRunPending": "計畫已執行成功，群組傳送待確認。請在執行電腦的自動化詳情中查看。",
+    "groupRunHistory": "有一次執行的結果因等待群組傳送確認而保留在紀錄中。確認僅適用於之後的執行。",
+    "groupConfirmOnDevice": "請在「{{device}}」上開啟此計畫的自動化詳情，核對群組和傳送身分。",
     "groupConfirm": "確認後，將此計畫的結果發到群組「{{name}}」",
     "groupUnavailable": "結果保留在這台電腦。請檢查群組連線、群內身分與成員狀態。",
     "groupConfirmChanged": "計畫或連結的群組已變更，請重新開啟詳情確認。",
@@ -26959,7 +27016,7 @@
       },
       "rotate": {
         "title": "輪流",
-        "hint": "每個新任務換下一個來源，平均分擔。"
+        "hint": "每個任務換下一個來源，平均分擔。"
       },
       "cheapest": {
         "title": "最省錢",
@@ -26975,7 +27032,7 @@
       },
       "weighted": {
         "title": "按比例分配",
-        "hint": "新任務按各來源設定的比例交錯分配；用不了的來源這次不參與。"
+        "hint": "任務按各來源設定的比例交錯分配；用不了的來源這次不參與。"
       }
     },
     "picker": {
@@ -27078,7 +27135,7 @@
       "billingRecovery": "餘額不足，測試連線成功後恢復",
       "quotaResetOn": "配額用完，{{time}} 重設",
       "quotaResetTime": "配額用完，{{time}} 重設",
-      "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
+      "weightHint": "按比例分配時，比例數值越大分到的任務越多，1–1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",
       "sourcesEmptyMerged": "還沒有來源。從下面加入已經連線的供應商。",
@@ -27092,6 +27149,8 @@
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
+      "sourceOffHint": "關掉後，新任務不再用它；正在用它的任務不會被打斷，從下一則訊息起自動換到別的來源。",
+      "sourceOffHintNoAlternative": "現在沒有別的來源能接替它。關掉後，正在用它的任務會先繼續用它，等有別的來源可用了再自動換走；新任務會用你原來選的模型。",
       "try": {
         "title": "試一下",
         "hint": "看看現在開新任務會用誰。不傳訊息，不花配額。",
@@ -27113,7 +27172,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "按選法挑之前先看這些情況，從上到下。",
-        "empty": "還沒有例外，每個新任務都按上面的選法挑。",
+        "empty": "還沒有例外，每個任務都按上面的選法挑。",
         "imageRule": "訊息裡有圖片時，只用能看圖的來源",
         "hoursRule": "{{from}}–{{to}} 改走「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改走「{{name}}」",
@@ -27230,6 +27289,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
+      "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     },

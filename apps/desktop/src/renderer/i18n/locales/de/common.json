@@ -457,6 +457,8 @@
     "connectionFailed": "Keine Verbindung zum Freigabedienst oder zum Computer des Hosts möglich. Prüfe dein Netzwerk und versuche es erneut.",
     "requestTimedOut": "Zeitüberschreitung bei der Anfrage. Prüfe dein Netzwerk und die Verbindung des Host-Computers und versuche es erneut.",
     "retry": "Die Aktion konnte nicht abgeschlossen werden. Versuche es später erneut oder öffne die geteilte Aufgabe erneut, falls der Fehler weiterhin auftritt.",
+    "hostRemoteControlOff": "Auf dem Computer, auf dem diese geteilte Aufgabe läuft, ist die Fernsteuerung ausgeschaltet, daher lässt sie sich gerade nicht öffnen. Schalte die Fernsteuerung dort unter Einstellungen > Remote-Verbindung ein und versuche es dann erneut.",
+    "hostControlOffHere": "Die Steuerung des Computers, auf dem diese geteilte Aufgabe läuft, ist auf diesem Computer deaktiviert. Erlaube sie unter Einstellungen > Remote-Verbindung wieder und versuche es dann erneut.",
     "upgrade": "Zum Teilen müssen Clients und Server aktualisiert sein.",
     "open": "Freigabe starten",
     "host": "Host",
@@ -505,7 +507,11 @@
     "managementIntro": "Verwalte Aufgaben, die du teilst und denen du beitrittst.",
     "returnToTasks": "Zurück zu Aufgaben",
     "closeAllLabel": "Alle Freigaben beenden",
-    "closeAllDescription": "Gäste verlieren den Zugriff. Der Aufgabenverlauf bleibt erhalten."
+    "closeAllDescription": "Gäste verlieren den Zugriff. Der Aufgabenverlauf bleibt erhalten.",
+    "guestDelegation": "Gästen erlauben, Arbeit an andere Aufgaben zu delegieren",
+    "guestDelegationHint": "Wenn aktiviert, kann der Agent bei Nachrichten, die Gäste in einer geteilten Aufgabe senden, auch auf diesem Computer neue Aufgaben erstellen oder deinen bestehenden Aufgaben auf diesem Computer und deinen anderen Geräten Nachrichten senden. Gilt nur für Aufgaben, die von diesem Computer aus geteilt werden. Deine eigenen Nachrichten und geplanten Aufgaben sind nicht betroffen.",
+    "guestDelegationSaveError": "Speichern fehlgeschlagen. Versuche es erneut.",
+    "guestDelegationLoadError": "Einstellung konnte nicht geladen werden. Versuche es erneut."
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net-Freigaben verwenden das Relay der Einladung; ältere Freigaben verwenden weiterhin das Cindy-Relay.",
@@ -5077,7 +5083,14 @@
           "writeFailed": "Der Ausführungsort konnte nicht gespeichert werden. Bitte versuche es erneut."
         },
         "sameAccountConnections": "Gespeicherte Verbindungen für dieses Konto",
-        "sameAccountConnectionsHint": "Dieses Konto wird nur einmal angezeigt. Die Auswahl einer Verbindung ändert nur die verwalteten Einstellungen; bestehende Aufgaben behalten ihre Verbindung."
+        "sameAccountConnectionsHint": "Dieses Konto wird nur einmal angezeigt. Die Auswahl einer Verbindung ändert nur die verwalteten Einstellungen; bestehende Aufgaben behalten ihre Verbindung.",
+        "googleAiPlan": {
+          "title": "Monatliche API-Credits für Google AI Pro / Ultra",
+          "description": "Löse $10/Monat (Pro) oder $40–$100/Monat (Ultra) in AI Studio für kostenpflichtige Gemini API-Keys ein; Guthaben findest du in Google Cloud Billing.",
+          "viewBilling": "Abrechnung & Guthaben",
+          "openAntigravity": "Antigravity öffnen",
+          "connectAntigravity": "Antigravity-Abo verbinden"
+        }
       },
       "detect": {
         "groupLabel": "Auf diesem Gerät erkannt",
@@ -5186,7 +5199,48 @@
           "signInWithGoogle": "Mit Google anmelden",
           "addAnotherAccount": "Weiteres Google-Konto anmelden",
           "signingInHint": "Schließe die Google-Anmeldung im geöffneten Browserfenster ab.",
-          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen."
+          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen.",
+          "planSubtitle": "Wähle aus, wie dein Google AI Pro- oder Ultra-Abo verbunden werden soll.",
+          "pathGroupLabel": "Verbindungsmethode für Google AI-Abo",
+          "recommendedBadge": "Empfohlen",
+          "perMonth": "/ Mon.",
+          "pathAntigravity": {
+            "title": "Antigravity-Plugin",
+            "desc": "Nutze das wöchentliche Kontingent deines Google AI-Abos direkt mit Multi-Account-Pools.",
+            "point1": "Höheres Wochenkontingent · Kein 7-Tage-Reconnect",
+            "point2": "Inklusive Websuche und Bilderzeugung"
+          },
+          "pathApiCredits": {
+            "title": "Monatliche API-Credits",
+            "desc": "Löse monatliche Pro- oder Ultra-Credits mit einem kostenpflichtigen API-Key für alle integrierten Engines ein.",
+            "point1": "Pro $10 · Ultra $40 / $100 pro Monat",
+            "point2": "Keine CLI nötig · Für alle integrierten Engines"
+          },
+          "setupSteps": {
+            "plugin": "Offizielles Plugin installieren",
+            "cli": "Lokale CLI prüfen",
+            "signIn": "Mit Google anmelden"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Monatliche Google Cloud Credits in AI Studio einlösen",
+            "claimDesc": "Verknüpfe ein Cloud-Rechnungskonto (Prepay ab $5; monatliche Gutschriften gelten 12 Monate und werden zuerst verbraucht).",
+            "keyTitle": "Kostenpflichtigen Gemini API-Key erstellen oder kopieren",
+            "keyDesc": "Nutze einen Key aus demselben Projekt, das mit diesem Rechnungskonto verknüpft ist.",
+            "connectTitle": "API-Key in Cindy einfügen",
+            "connectDesc": "Nutze Gemini 4 in Pi, Claude Code und Codex inklusive Bilderzeugung und Suche."
+          },
+          "claimCreditsAction": "Monatliche Credits einlösen",
+          "continueApiKey": "Weiter zum API-Key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Du hast ein Google AI Pro- oder Ultra-Abo?",
+          "planHintDesc": "Persönliche Pro-Abos enthalten $10/Monat und Ultra-Abos $40 oder $100/Monat an Gemini API-Credits (jeweils 12 Monate gültig). Mit einem kostenpflichtigen API-Key direkt in allen integrierten Engines nutzbar.",
+          "switchToAntigravity": "Stattdessen Antigravity-Plugin nutzen"
         }
       },
       "local": {
@@ -22597,6 +22651,9 @@
       "multiPrompt_one": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_other": "Untersuche diese {{count}} blockierten Automatisierungen, fasse gemeinsame sowie einzelne Ursachen zusammen und ermittle verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder sie neu startest."
     },
+    "groupRunPending": "Ausführung erfolgreich. Der Gruppenversand muss bestätigt werden. Öffne die Automatisierung auf dem ausführenden Computer.",
+    "groupRunHistory": "Ein Ergebnis blieb im Verlauf, weil der Gruppenversand bestätigt werden musste. Die Bestätigung gilt für künftige Ausführungen.",
+    "groupConfirmOnDevice": "Öffne diese Automatisierung auf {{device}}, um Gruppe und Absender zu prüfen.",
     "groupConfirm": "Künftige Ergebnisse an {{name}} senden",
     "groupUnavailable": "Die Ergebnisse bleiben auf diesem Computer. Prüfe die Gruppenverbindung und den Mitgliederzugriff.",
     "groupConfirmChanged": "Die Automatisierung oder ihre Gruppenverknüpfung wurde geändert. Öffne die Details erneut, um sie zu bestätigen.",
@@ -27115,7 +27172,7 @@
       },
       "rotate": {
         "title": "Abwechselnd",
-        "hint": "Jede neue Aufgabe geht an die nächste Quelle und verteilt die Last gleichmäßig."
+        "hint": "Jede Aufgabe geht an die nächste Quelle und verteilt die Last gleichmäßig."
       },
       "cheapest": {
         "title": "Am günstigsten",
@@ -27131,7 +27188,7 @@
       },
       "weighted": {
         "title": "Nach Verhältnis aufteilen",
-        "hint": "Verteilt neue Aufgaben anteilig und abwechselnd nach Verhältnis; nicht nutzbare Quellen setzen diesmal aus."
+        "hint": "Verteilt Aufgaben anteilig und abwechselnd nach Verhältnis; nicht nutzbare Quellen setzen diesmal aus."
       }
     },
     "picker": {
@@ -27235,7 +27292,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
@@ -27249,6 +27306,8 @@
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
+      "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
+      "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",
       "try": {
         "title": "Ausprobieren",
         "hint": "Sieh nach, welche Quelle eine neue Aufgabe jetzt verwenden würde. Es wird nichts gesendet und kein Kontingent verbraucht.",
@@ -27270,7 +27329,7 @@
       "exceptions": {
         "title": "Ausnahmen",
         "hint": "Werden vor der Auswahlregel geprüft, von oben nach unten.",
-        "empty": "Noch keine Ausnahmen. Jede neue Aufgabe folgt der Auswahlregel oben.",
+        "empty": "Noch keine Ausnahmen. Jede Aufgabe folgt der Auswahlregel oben.",
         "imageRule": "Wenn die Nachricht Bilder enthält, nur Quellen verwenden, die Bilder sehen können",
         "hoursRule": "{{from}}–{{to}}: stattdessen „{{name}}“ verwenden",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: stattdessen „{{name}}“ verwenden",
@@ -27393,6 +27452,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
+      "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     },
