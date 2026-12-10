@@ -955,6 +955,22 @@ function scanDesktopFixture(body, filename = 'review.ts') {
   return { ...result, rows: summarize({ ...result, contract: new Set() }).rows };
 }
 
+test('structural IPC receivers resolve when source path separators differ', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, main('separator-fixture.ts'));
+  const source = `
+    import { ipcMain } from 'electron';
+    interface Registry { handle(channel: string, cb: () => void): void }
+    function install(registry: Registry) { registry.handle('fixture:structural', () => {}); }
+    install(ipcMain);
+  `;
+  const { service, program, sources } = virtualService(ts, root, { [file]: source });
+  const result = scanIpcRegistrations(program, service, sources.map(name => name.replaceAll('/', '\\')));
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.registrations.map(({ channel }) => channel), ['fixture:structural']);
+});
+
 test('dynamic event-only registration is unresolved only for methods that could register IPC', () => {
   const result = scanDesktopFixture(`
     import type { IpcMain } from 'electron';

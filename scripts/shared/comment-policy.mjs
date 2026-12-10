@@ -20,6 +20,7 @@ const SKIP_PREFIXES = [
   'apps/desktop/public/',
   'apps/desktop/src/renderer/vendor/',
   'apps/android-platform-tools-bin/',
+  'apps/pi-bin/',
   'packages/opencli-vendor/',
   'dependency-patches/',
   'prototypes/',

@@ -462,6 +462,9 @@ const IPC_PROXY_INPUTS = new Map([
 
 export function scanIpcRegistrations(program, service, sources) {
   const checker = program.getTypeChecker();
+  sources = sources.map(file => file.replaceAll('\\', '/'));
+  const sourceFiles = new Set(sources);
+  const isMainSource = file => sourceFiles.has(file.replaceAll('\\', '/'));
   const unresolved = [];
   const registrations = [];
 
@@ -626,7 +629,7 @@ export function scanIpcRegistrations(program, service, sources) {
     if (!target) return false;
     const type = checker.getNonNullableType(target);
     const members = [...REGISTER_METHODS.keys()].flatMap(key => type.getProperty(key)?.declarations ?? []);
-    if (!carriesRegistrar(type) && (!members.length || members.some(decl => !sources.includes(decl.getSourceFile().fileName)))) return false;
+    if (!carriesRegistrar(type) && (!members.length || members.some(decl => !isMainSource(decl.getSourceFile().fileName)))) return false;
     const scope = windowReceiver(source) ? 'window' : 'global';
     if (destination && injectedScopes.get(destination) !== scope && injectedScopes.get(destination) !== 'global') {
       injectedScopes.set(destination, scope);
@@ -648,7 +651,7 @@ export function scanIpcRegistrations(program, service, sources) {
     if (!containerUses.has(decl)) {
       const sf = decl.getSourceFile();
       const refs = service.getReferencesAtPosition(sf.fileName, decl.name.getStart()) ?? [];
-      containerUses.set(decl, refs.filter(ref => sources.includes(ref.fileName))
+      containerUses.set(decl, refs.filter(ref => isMainSource(ref.fileName))
         .map(ref => findNode(program.getSourceFile(ref.fileName), ref.textSpan.start)).filter(use => use && use !== decl.name));
     }
     return containerUses.get(decl).every(use => {
@@ -1130,7 +1133,7 @@ export function scanIpcRegistrations(program, service, sources) {
       const sf = decl.getSourceFile();
       const refs = service.getReferencesAtPosition(sf.fileName, decl.name.getStart()) ?? [];
       const safe = refs.every(ref => {
-        if (!sources.includes(ref.fileName)) return true;
+        if (!isMainSource(ref.fileName)) return true;
         const use = findNode(program.getSourceFile(ref.fileName), ref.textSpan.start);
         if (!use || use === decl.name || ts.isImportSpecifier(use.parent) || ts.isExportSpecifier(use.parent)) return true;
         let expr = use;
@@ -1214,7 +1217,7 @@ export function scanIpcRegistrations(program, service, sources) {
     for (const [decl, mode] of proxyInputs) {
       if (mode === 'observe') continue;
       for (const ref of service.getReferencesAtPosition(decl.getSourceFile().fileName, decl.name.getStart()) ?? []) {
-        if (!sources.includes(ref.fileName)) continue;
+        if (!isMainSource(ref.fileName)) continue;
         const node = findNode(program.getSourceFile(ref.fileName), ref.textSpan.start);
         if (node === decl.name || ts.isImportSpecifier(node.parent) || ts.isExportSpecifier(node.parent)) continue;
         const callee = member(node.parent) && node.parent.name === node ? node.parent : node;
@@ -1235,7 +1238,7 @@ export function scanIpcRegistrations(program, service, sources) {
     for (const [decl, recognized] of inputUses) {
       const sf = decl.getSourceFile();
       for (const ref of service.getReferencesAtPosition(sf.fileName, decl.name.getStart()) ?? []) {
-        if (!sources.includes(ref.fileName)) continue;
+        if (!isMainSource(ref.fileName)) continue;
         const use = findNode(program.getSourceFile(ref.fileName), ref.textSpan.start);
         if (use === decl.name || recognized.has(use)) continue;
         if (use && ts.isImportSpecifier(use.parent)) continue;
