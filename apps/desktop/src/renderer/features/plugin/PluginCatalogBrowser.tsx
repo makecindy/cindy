@@ -357,9 +357,15 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     if (!visible && !prewarm) return () => { alive.current = false; };
     if (!cacheRef.current.metadata) {
       countListener.current?.(cacheRef.current.counts);
-      const timer = setTimeout(() => {
+      const start = () => {
         if (!cacheRef.current.metadata) { void read(0); rerender(); }
-      }, query.trim() ? 250 : 0);
+      };
+      if (!visible && prewarm && !query.trim() && typeof requestIdleCallback === 'function') {
+        const idle = requestIdleCallback(start, { timeout: 500 });
+        return () => { cancelIdleCallback(idle); alive.current = false; };
+      }
+      const delay = query.trim() ? 250 : !visible && prewarm ? 300 : 0;
+      const timer = setTimeout(start, delay);
       return () => { clearTimeout(timer); alive.current = false; };
     }
     countListener.current?.(cacheRef.current.counts);

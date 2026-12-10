@@ -4148,9 +4148,13 @@ ipcMain.handle('app-locale:set-classical-style', (_event, style: unknown): { ok:
 ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } => {
   const previousLocale = currentApplicationMenuLocale;
   const previousResolvedLocale = getResolvedMainLocale();
-  currentApplicationMenuLocale = resolveApplicationMenuLocale(
+  const nextLocale = resolveApplicationMenuLocale(
     typeof locale === 'string' ? locale : null,
   );
+  if (previousLocale === nextLocale && previousResolvedLocale === nextLocale) {
+    return { ok: true };
+  }
+  currentApplicationMenuLocale = nextLocale;
   setSelectionContextMenuLocale(currentApplicationMenuLocale);
   setMainLocale(currentApplicationMenuLocale);
   setRegionScreenshotLocale(currentApplicationMenuLocale);
