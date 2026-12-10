@@ -57,7 +57,8 @@ const providerIdPart = /^[a-z0-9][a-z0-9._:~-]{0,255}$/i;
 export function isGhostProviderId(value: string): boolean {
   if (providerIdPart.test(value)) return true;
   const [engine, provider, ...rest] = value.split('@');
-  return engine.startsWith('acp-plugin:') && !!provider && rest.length === 0
+  const routedEngine = /^device:[^:]+:(.+)$/.exec(engine)?.[1] ?? engine;
+  return routedEngine.startsWith('acp-plugin:') && !!provider && rest.length === 0
     && providerIdPart.test(engine) && providerIdPart.test(provider);
 }
 
