@@ -1462,6 +1462,19 @@ describe('subscription accounts that can go on with credits', () => {
     expect(pickModelGroupCandidate(weighted, facts, { now: NOW }).weightStep).toBeDefined();
   });
 
+  it('picks among credit accounts inside a combined source by that source\'s own rule', () => {
+    const combined = (accountId: string): ModelGroupRoute['candidates'][number] =>
+      ({ ...acct(accountId), via: { key: 'combined', name: 'Combined', strategy: 'rotate' } });
+    const ordered = creditRoute('order', [combined('spent'), combined('spent2'), api]);
+    const facts = [spent(50), spent(10), payg(false)];
+    const after = (accountId: string) => pickModelGroupCandidate(ordered, facts, {
+      now: NOW, lastPickedKey: modelGroupCandidateKey(acct(accountId)),
+    });
+    expect(after('spent').index).toBe(1);
+    expect(after('spent').trace[1]).toMatchObject({ state: 'picked', why: 'creditsFallback' });
+    expect(after('spent2').index).toBe(0);
+  });
+
   it('reads credits only from accounts on this computer and says which account it went on with', async () => {
     const view = (id: string, name: string) => ({
       id, name, source: 'builtin', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },

@@ -366,28 +366,29 @@ export function pickModelGroupCandidate(
     const inUsable = members.filter((row) => row.usable);
     const inReady = inUsable.filter((row) => !row.limited);
     groupSize.set(group, inUsable.length);
-    if (inReady.length === 0) continue;
+    const inPool = inReady.length > 0 ? inReady : inUsable.filter((row) => row.credits);
+    if (inPool.length === 0) continue;
     const strategy = members[0].candidate.via!.strategy;
-    let winner = inReady[0];
+    let winner = inPool[0];
     let reason: ModelGroupTraceWhy = strategy;
     if (strategy === 'expiring') {
-      const innerReady = inReady.map((row) => ({ ...row, tier: row.innerTier }));
+      const innerPool = inPool.map((row) => ({ ...row, tier: row.innerTier }));
       const innerEnabled = members.filter((row) => !row.candidate.off).map((row) => ({ ...row, tier: row.innerTier }));
-      const auto = pickAutoCandidate(innerReady, innerEnabled, { now, lastPickedKey: options.lastPickedKey, usageProfile: options.usageProfile, keepKey: options.keepKey });
-      winner = inReady.find((row) => row.index === auto.picked.index) ?? inReady[0];
+      const auto = pickAutoCandidate(innerPool, innerEnabled, { now, lastPickedKey: options.lastPickedKey, usageProfile: options.usageProfile, keepKey: options.keepKey });
+      winner = inPool.find((row) => row.index === auto.picked.index) ?? inPool[0];
       reason = auto.why;
     } else {
       const result = pickRouteMember(members.map((row) => {
         const cost = costOf(facts[row.index]);
         return {
-          key: row.key, usable: row.usable && !row.limited, paused: false, running: row.running,
+          key: row.key, usable: inPool.includes(row), paused: false, running: row.running,
           limit: Number.POSITIVE_INFINITY, weight: modelGroupWeight(row.candidate.weight),
           urgency: row.urgency, fiveHourTight: row.tight, headroom: row.innerHeadroom,
           cost: Number.isFinite(cost) ? cost : null,
         };
       }), strategy, { lastPicked: options.lastPickedKey ?? null });
-      winner = inReady.find((row) => row.key === result.key) ?? inReady[0];
-      const keep = options.keepKey ? inReady.find((row) => row.key === options.keepKey) : undefined;
+      winner = inPool.find((row) => row.key === result.key) ?? inPool[0];
+      const keep = options.keepKey ? inPool.find((row) => row.key === options.keepKey) : undefined;
       if (keep && keep !== winner && keepsCurrent(
         strategy, { index: keep.index, headroom: keep.innerHeadroom },
         { index: winner.index, headroom: winner.innerHeadroom }, facts,
