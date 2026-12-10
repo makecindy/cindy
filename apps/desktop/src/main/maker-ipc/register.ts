@@ -2590,8 +2590,20 @@ function remoteRunRecoveryRoute(sessionId: string, row: SessionRowSnapshot, run:
 }
 
 export function recordRemoteRunEnded(sessionId: string, read: RemoteRunReadCheckpoint): boolean {
-  if (networkRecoverySuspended || isAppSessionBoundaryPending() || !readInterruptedTurnAutoResumeSettings().enabled
-      || isSessionSharedTaskActive(sessionId) || !agentInputCoordinatorHolder?.activeTurnRecoveryOwner(sessionId)) return false;
+  const logRejection = (reason: string) => log.info('remote run recovery declined', {
+    sessionRef: sessionId.slice(0, 8), runRef: read.runId.slice(0, 8), reason,
+  });
+  const coordinator = agentInputCoordinatorHolder;
+  const reason = networkRecoverySuspended ? 'recovery-suspended'
+    : isAppSessionBoundaryPending() ? 'account-boundary'
+      : !readInterruptedTurnAutoResumeSettings().enabled ? 'automatic-recovery-disabled'
+        : isSessionSharedTaskActive(sessionId) ? 'inbound-shared-session'
+          : !coordinator ? 'coordinator-unavailable' : undefined;
+  if (reason) {
+    logRejection(reason);
+    return false;
+  }
+  if (!coordinator?.activeTurnRecoveryOwner(sessionId, logRejection)) return false;
   endedRemoteRuns.set(sessionId, { scope: activeOwnerScopeKey(), read });
   return true;
 }

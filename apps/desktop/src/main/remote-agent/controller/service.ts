@@ -35,8 +35,8 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessi
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
 import type { SharedProviderCredentialTrustInfo } from '../../../shared/providerShareCredentialConsent.js';
-import { findReceivedShare, findReceivedShareForExecution, parseProviderShareAgentDeviceId, providerShareAccessEpoch,
-  onProviderShareReceivedChanged } from '../../device-link/providerShareGuest.js';
+import { assertReceivedShareNotRemoved, findReceivedShare, findReceivedShareForExecution, getConfirmedReceivedShareIds,
+  isReceivedShareExplicitlyLeft, onProviderShareReceivedChanged, parseProviderShareAgentDeviceId, providerShareAccessEpoch } from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
 import { getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
@@ -789,11 +789,52 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         },
         onRunEnded: (runId: string, nativeId: string) => {
           if (shared) {
-            const currentShare = shareId ? findReceivedShare(shareId, { retainUnavailable: true }) : null;
-            if (!shareId || !shareIdentity || runTarget === input.deviceId
-              || activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending()
-              || providerShareAccessEpoch(shareId) !== initialAccessEpoch
-              || (currentShare && remoteReadShareIdentity(currentShare) !== shareIdentity)) return false;
+            const sameOwner = activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
+            const currentShare = shareId && sameOwner ? findReceivedShare(shareId, { retainUnavailable: true }) : null;
+            const currentIdentity = currentShare ? remoteReadShareIdentity(currentShare) : undefined;
+            const currentAccessEpoch = shareId && sameOwner ? providerShareAccessEpoch(shareId) : undefined;
+            const executor = parseProviderSharePeer(runTarget);
+            let removed = false;
+            if (shareId && sameOwner) {
+              try { assertReceivedShareNotRemoved(shareId); } catch { removed = true; }
+              removed ||= isReceivedShareExplicitlyLeft(shareId)
+                || (currentShare === null && getConfirmedReceivedShareIds()?.has(shareId) === false);
+            }
+            let reason: string | undefined;
+            if (!shareId || !initialOwner || !shareIdentity || executor?.role !== 'host' || executor.shareId !== shareId) {
+              reason = 'unverified-share-route';
+            } else if (!sameOwner) {
+              reason = 'account-changed';
+            } else if (removed) {
+              reason = 'share-removed';
+            } else if (currentShare && currentShare.status !== 'active') {
+              reason = 'share-inactive';
+            } else if (currentShare && currentIdentity !== shareIdentity) {
+              if (currentShare.memberId !== initialOwner.memberId) reason = 'share-member-changed';
+              else if (currentShare.hostDeviceId !== initialOwner.hostDeviceId) reason = 'share-host-changed';
+              else if (currentShare.providerId !== initialOwner.providerId) reason = 'share-provider-changed';
+              else reason = 'share-identity-changed';
+            }
+            if (reason || currentAccessEpoch !== initialAccessEpoch) {
+              log.info(reason ? 'remote run recovery declined' : 'remote run recovery checking share after access epoch changed', {
+                sessionRef: sessionId.slice(0, 8),
+                runRef: runId.slice(0, 8),
+                reason,
+                sameOwner,
+                originalEpoch: initialAccessEpoch,
+                currentEpoch: currentAccessEpoch,
+                originalIdentity: shareIdentity?.slice(0, 12),
+                currentIdentity: currentIdentity?.slice(0, 12),
+                originalShareStatus: initialOwner?.status,
+                currentShareStatus: currentShare?.status,
+                executorRef: executor?.deviceId.slice(0, 8),
+                originalShareHostRef: initialOwner?.hostDeviceId.slice(0, 8),
+                currentShareHostRef: currentShare?.hostDeviceId.slice(0, 8),
+                originalMemberRef: initialOwner?.memberId?.slice(0, 8),
+                currentMemberRef: currentShare?.memberId?.slice(0, 8),
+              });
+            }
+            if (reason) return false;
           }
           return deps.onRemoteRunEnded?.(sessionId, {
             runId, cursor: 0, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,

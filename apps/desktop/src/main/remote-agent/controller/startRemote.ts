@@ -989,7 +989,16 @@ async function prepareAndStartRemoteAgentSession(
             'REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'REMOTE_AGENT_ACCOUNT_CHANGED'].includes(error.code));
         const endedRun = deps.remoteRunRecovery === true && (reason === 'missing' || reason === 'controller-gone' || accessLost);
         const nativeId = controller?.handle.id;
-        const manualRecovery = endedRun && (accessLost || !isNativeSessionId(nativeId) || deps.onRunEnded?.(runId, nativeId) !== true);
+        const nativeIdKnown = isNativeSessionId(nativeId);
+        const manualReason = accessLost ? 'remote-access-denied' : !nativeIdKnown ? 'missing-native-session'
+          : !deps.onRunEnded ? 'unwired-recovery' : undefined;
+        if (endedRun && manualReason) {
+          deps.log?.info('remote run recovery declined', {
+            sessionRef: opts.sessionId?.slice(0, 8), runRef: runId.slice(0, 8),
+            reason: manualReason, remoteCloseReason: reason, code: error?.code, nativeIdKnown,
+          });
+        }
+        const manualRecovery = endedRun && (!!manualReason || !nativeIdKnown || deps.onRunEnded?.(runId, nativeId) !== true);
         const restart = endedRun || reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
         if (!restart && idleReclaimed && controller?.hasActiveTurn()) {
           linkState = 'releasing';

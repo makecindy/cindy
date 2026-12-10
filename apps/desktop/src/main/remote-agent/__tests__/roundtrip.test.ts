@@ -136,7 +136,7 @@ vi.mock('../../device-link/providerShareCrossRegion.js', () => ({
   isCrossRegionShare: () => false,
   renewCrossRegionProviderShareLink: (...args: unknown[]) => historyOpenLink(...args),
 }));
-const guestPermission = vi.hoisted(() => ({ epoch: 0, status: 'active', unavailable: false, left: false,
+const guestPermission = vi.hoisted(() => ({ epoch: 0, status: 'active', unavailable: false, left: false, removed: false,
   confirmedIds: null as ReadonlySet<string> | null,
   availabilityOwner: undefined as { hostDeviceId: string; hostOnline: boolean; standbyOnline?: boolean; memberId?: string } | undefined,
   listeners: new Set<() => void>() }));
@@ -150,6 +150,7 @@ vi.mock('../../device-link/providerShareGuest.js', () => ({
     (!opts?.existingLease && guestPermission.unavailable) || guestPermission.left
       ? null
       : ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
+  assertReceivedShareNotRemoved: () => { if (guestPermission.removed) throw new Error('REMOTE_AGENT_SHARE_REMOVED'); },
   getConfirmedReceivedShareIds: () => guestPermission.confirmedIds,
   isReceivedShareExplicitlyLeft: () => guestPermission.left,
   providerShareAccessEpoch: () => guestPermission.epoch,
@@ -4334,39 +4335,64 @@ describe('shared startup lease budget', () => {
   });
   afterEach(() => { guestPermission.availabilityOwner = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); historyInvoke.mockReset(); historyOpenLink.mockReset(); });
 
-  it.each([false, true])('classifies a shared Claude Code run missing after sleep with changed permission=%s', async changed => {
+  it.each([
+    { afterWake: 'catalog unavailable', eligible: true },
+    { afterWake: 'same active share and host after epoch changed', eligible: true },
+    { afterWake: 'paused', eligible: false },
+    { afterWake: 'left', eligible: false },
+    { afterWake: 'confirmed removal with the old entry still cached', eligible: false },
+    { afterWake: 'changed member', eligible: false },
+    { afterWake: 'changed host', eligible: false },
+  ])('classifies a shared Claude Code run missing after 14 minutes of sleep: $afterWake', async ({ afterWake, eligible }) => {
     const onRemoteRunEnded = vi.fn(() => true);
+    const recoveryLog = vi.spyOn(historyLogger, 'info');
     const f = fixture(onRemoteRunEnded);
     f.state.ready = true;
-    f.state.duration = 360_000;
+    f.state.duration = 1_800_000;
     f.state.agentKind = 'claude-code';
-    guestPermission.availabilityOwner = { hostDeviceId: 'executor-m', memberId: 'member', hostOnline: true };
+    const originalShare = { hostDeviceId: 'executor-m', memberId: 'unchanged-member', hostOnline: true };
+    guestPermission.availabilityOwner = { ...originalShare };
     const initialEpoch = guestPermission.epoch;
-    const handle = await f.open('ordinary-shared-after-sleep');
+    const handle = await f.open('ordinary-shared-after-sleep', f.owner, 'claude-haiku-5-5');
     try {
       await handle.send({ type: 'user', content: 'Run the next step' });
       const originalRun = [...f.runs.values()][0];
-      vi.setSystemTime(Date.now() + 10 * 60_000);
-      guestPermission.unavailable = true;
-      if (changed) guestPermission.epoch++;
+      vi.setSystemTime(Date.now() + 14 * 60_000 + 16_000);
+      guestPermission.unavailable = afterWake === 'catalog unavailable';
+      if (!guestPermission.unavailable) guestPermission.epoch += 2;
+      if (afterWake === 'paused') guestPermission.status = 'paused';
+      if (afterWake === 'left') guestPermission.left = true;
+      if (afterWake === 'confirmed removal with the old entry still cached') guestPermission.removed = true;
+      if (afterWake === 'changed member') guestPermission.availabilityOwner.memberId = 'new-member';
+      if (afterWake === 'changed host') guestPermission.availabilityOwner.hostDeviceId = 'new-executor';
       originalRun.onLost('missing', { code: 'REMOTE_AGENT_EXPIRED', message: 'run collected while disconnected' });
       const events = handle.events()[Symbol.asyncIterator]();
       expect((await events.next()).value).toMatchObject({
         type: 'error',
-        data: { reason: changed ? REMOTE_RUN_MANUAL_RECOVERY_REASON : REMOTE_RUN_ENDED_REASON },
+        data: { reason: eligible ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON },
       });
-      if (changed) {
-        expect(onRemoteRunEnded).not.toHaveBeenCalled();
-      } else {
+      if (afterWake === 'same active share and host after epoch changed') {
+        expect(recoveryLog).toHaveBeenCalledWith('remote run recovery checking share after access epoch changed',
+          expect.objectContaining({ originalEpoch: initialEpoch, currentEpoch: initialEpoch + 2,
+            originalIdentity: expect.stringMatching(/^[a-f0-9]{12}$/),
+            currentShareStatus: 'active', executorRef: 'executor' }));
+      }
+      if (eligible) {
         expect(onRemoteRunEnded).toHaveBeenCalledExactlyOnceWith('ordinary-shared-after-sleep', {
           runId: originalRun.runId, cursor: 0, nativeId: handle.id,
           deviceId: f.owner, target: f.target, shareIdentity: expect.stringMatching(/^[a-f0-9]{64}$/),
         });
+      } else {
+        expect(onRemoteRunEnded).not.toHaveBeenCalled();
       }
       expect(f.calls.filter(call => call.op === 'open')).toHaveLength(1);
     } finally {
       guestPermission.unavailable = false;
       guestPermission.epoch = initialEpoch;
+      guestPermission.status = 'active';
+      guestPermission.left = false;
+      guestPermission.removed = false;
+      guestPermission.availabilityOwner = originalShare;
       await handle.close();
     }
   });

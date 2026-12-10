@@ -862,7 +862,8 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
 
-  it.each([false, true])('waits after a long sleep to resume an ordinary shared Claude Code turn (changed membership=%s)', async changed => {
+  it.each(['same route', 'changed member', 'changed executor', 'changed native session'] as const)(
+    'waits after a long sleep to resume an ordinary shared Claude Code turn: %s', async placement => {
     const sessionId = 'ordinary-shared-claude';
     const shareId = 'share-claude';
     const agentDeviceId = `share:${shareId}`;
@@ -903,7 +904,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(coordinator.armNetworkRecoveryWait(sessionId, token, record.expiresAt, record.reason)).toBe(true);
     let available = false;
     const unavailable = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
-    const currentShare = () => available && changed ? { ...share, memberId: 'different-member' } : share;
+    const currentShare = () => available && placement === 'changed member' ? { ...share, memberId: 'different-member' } : share;
+    const activePeer = () => available && placement === 'changed executor'
+      ? { target: providerShareHostPeer(shareId, 'different-host') }
+      : null;
     const take = vi.fn(async () => true);
     const refresh = vi.fn(async () => target);
     const wake = createStartupNetworkWake({
@@ -915,7 +919,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       isLocalSleepWait: () => true, networkRecoveryStore: { take },
       parseProviderShareAgentDeviceId: () => shareId, parseProviderSharePeer,
       findReceivedShare: currentShare, findReceivedShareForExecution: () => available ? currentShare() : null,
-      remoteReadShareIdentity, liveDirectGuestSession: () => null,
+      remoteReadShareIdentity, liveDirectGuestSession: activePeer,
       resolveRemoteAgentTarget: () => { if (!available) throw new Error(unavailable); return target; },
       PROVIDER_SHARE_UNAVAILABLE_MESSAGE: unavailable, resolveRemoteAgentTargetWhenReady: refresh,
     });
@@ -926,8 +930,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(dispatched).toHaveBeenCalledOnce();
 
     available = true;
-    await expect(wake(sessionId, token, info)).resolves.toBe(changed ? 'no-progress' : 'resumed');
-    if (changed) {
+    if (placement === 'changed native session') row.sdkSessionId = 'different-native-id';
+    const unchanged = placement === 'same route';
+    await expect(wake(sessionId, token, info)).resolves.toBe(unchanged ? 'resumed' : 'no-progress');
+    if (!unchanged) {
       expect(take).not.toHaveBeenCalled();
       expect(dispatched).toHaveBeenCalledOnce();
     } else {

@@ -8959,12 +8959,21 @@ export class AgentInputCoordinator {
     );
   }
 
-  activeTurnRecoveryOwner(sessionId: string): SuppressedTurnErrorOwner | null {
+  activeTurnRecoveryOwner(sessionId: string, onRejected?: (reason: string) => void): SuppressedTurnErrorOwner | null {
     const state = this.states.get(sessionId);
     const active = state?.activeTurn;
-    if (!active?.item || !isActiveTurnDispatched(active) || active.item.sharedTaskAuthor
-      || active.item.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT)
-      || state?.pendingQueue.some(item => !isAutomaticOriginItem(item) && !item.originalSyntheticTrigger)) return null;
+    if (!active?.item || !isActiveTurnDispatched(active)) {
+      onRejected?.('no-dispatched-turn');
+      return null;
+    }
+    const reason = active.item.sharedTaskAuthor ? 'inbound-shared-turn'
+      : active.item.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT) ? 'continuation-already-used'
+        : state?.pendingQueue.some(item => !isAutomaticOriginItem(item) && !item.originalSyntheticTrigger) ? 'pending-user-input'
+          : undefined;
+    if (reason) {
+      onRejected?.(reason);
+      return null;
+    }
     return { generation: active.generation, clientId: active.item.clientId };
   }
 
