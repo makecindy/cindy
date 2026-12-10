@@ -3802,6 +3802,9 @@ export function ChatInput({
       }
       isRestoringRef.current = true;
       try {
+        if (source === 'local' && voiceInputBusyRef.current) {
+          voiceInputCancelRef.current();
+        }
         if (normalizedDraftText) {
           editor.commands.setContent(normalizedDraftText);
           if (source === 'local') editor.commands.focus('end');
@@ -5821,39 +5824,40 @@ export function ChatInput({
 
   const handleClickSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue') => {
-      if (queueEditActive) {
-        await submitQueueEdit();
-        return;
-      }
-      if (voiceBusyOnCurrentComposer) {
-        const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
-        if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
-          return;
-        if (voiceInputStopAndSendPromiseRef.current) {
-          await voiceInputStopAndSendPromiseRef.current;
+      const sendRun = (async () => {
+        if (queueEditActive) {
+          await submitQueueEdit();
           return;
         }
-        const stopAndSend = (async () => {
-          try {
-            await handleVoiceInputStop({ waitForRefinement: true });
-          } catch {
+        if (voiceBusyOnCurrentComposer) {
+          const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
+          if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
+            return;
+          if (voiceInputStopAndSendPromiseRef.current) {
+            await voiceInputStopAndSendPromiseRef.current;
             return;
           }
-          await dispatchSend(deliveryMode);
-        })().finally(() => {
-          if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
-            voiceInputStopAndSendPromiseRef.current = null;
-          }
-        });
-        voiceInputStopAndSendPromiseRef.current = stopAndSend;
-        if (storageKey) registerPendingComposerSend(storageKey, stopAndSend);
-        await stopAndSend;
-        return;
-      }
-      acceptPromptRecommendation();
-      const sendPromise = dispatchSend(deliveryMode);
-      if (storageKey) registerPendingComposerSend(storageKey, sendPromise);
-      await sendPromise;
+          const stopAndSend = (async () => {
+            try {
+              await handleVoiceInputStop({ waitForRefinement: true });
+            } catch {
+              return;
+            }
+            await dispatchSend(deliveryMode);
+          })().finally(() => {
+            if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
+              voiceInputStopAndSendPromiseRef.current = null;
+            }
+          });
+          voiceInputStopAndSendPromiseRef.current = stopAndSend;
+          await stopAndSend;
+          return;
+        }
+        acceptPromptRecommendation();
+        await dispatchSend(deliveryMode);
+      })();
+      if (storageKey) registerPendingComposerSend(storageKey, sendRun);
+      await sendRun;
     },
     [
       acceptPromptRecommendation,

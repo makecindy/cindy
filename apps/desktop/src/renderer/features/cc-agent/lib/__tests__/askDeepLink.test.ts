@@ -19,6 +19,7 @@ import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
   clearDraft,
   getDraft,
+  moveDraftToSession,
   plainTextToTiptapDoc,
   registerDraftFlush,
   resetComposerDraftSyncForTest,
@@ -429,5 +430,40 @@ describe('applyAskDeepLink', () => {
     expect(confirmReplaceDraft).not.toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
     expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('external prompt'));
+  });
+
+  it('suppresses remote draft carry-over into the ask prompt when switching from a remote target', async () => {
+    const remoteKey = 'remote:remote-a:new-session';
+    patchDraft({ deviceLinkDeviceId: 'remote-a', deviceLinkDeviceName: 'Remote Mac' });
+    saveDraft(remoteKey, { text: plainTextToTiptapDoc('unsent remote draft'), attachments: [] });
+    const { deps, navigate } = makeDeps();
+
+    expect(await applyAskDeepLink({ type: 'ask', prompt: 'fresh local ask' }, deps)).toBe('opened-new-chat');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
+    expect(getWorkspaceDraft().deviceLinkDeviceId).toBeNull();
+    expect(moveDraftToSession(remoteKey, NEW_MAKER_DRAFT_KEY, plainTextToTiptapDoc('unsent remote draft'))).toBe(false);
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('fresh local ask'));
+    expect(getDraft(remoteKey)?.text).toEqual(plainTextToTiptapDoc('unsent remote draft'));
+    clearDraft(remoteKey);
+  });
+
+  it('serializes back-to-back prompt and plugin-only ask links so the plugin-only link preserves the prompt', async () => {
+    let finishSend: (() => void) | undefined;
+    const sendPromise = new Promise<void>((resolve) => {
+      finishSend = resolve;
+    });
+    registerPendingComposerSend(NEW_MAKER_DRAFT_KEY, sendPromise);
+
+    const first = makeDeps();
+    const second = makeDeps();
+    const p1 = applyAskDeepLink({ type: 'ask', prompt: 'first prompt' }, first.deps);
+    const p2 = applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis' }, second.deps);
+
+    finishSend?.();
+    expect(await p1).toBe('opened-new-chat');
+    expect(await p2).toBe('opened-new-chat');
+    const draft = getDraft(NEW_MAKER_DRAFT_KEY);
+    expect(draft?.text).toEqual(plainTextToTiptapDoc('first prompt'));
+    expect(draft?.pendingGhostId).toBe('_ns__xd__workforce-ai-analysis');
   });
 });

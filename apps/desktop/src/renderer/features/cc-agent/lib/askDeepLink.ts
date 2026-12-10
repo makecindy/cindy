@@ -22,9 +22,10 @@ import {
   hasPendingDraftAttachments,
   plainTextToTiptapDoc,
   saveDraft,
+  suppressNextDraftMoveTo,
   waitForComposerDraftHydration,
 } from '@/lib/composerDraftStore';
-import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
+import { getDraft as getWorkspaceDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
 export interface AskDeepLinkDeps {
   getInstalledGhosts: () => readonly InstalledGhost[];
@@ -49,11 +50,27 @@ export type AskDeepLinkOutcome =
   | 'cancelled-draft-replace'
   | 'stale-owner';
 
-export async function applyAskDeepLink(
+let askDeepLinkQueue: Promise<void> = Promise.resolve();
+
+export function applyAskDeepLink(
   payload: DeepLinkAskPayload,
   deps: AskDeepLinkDeps,
 ): Promise<AskDeepLinkOutcome> {
   const ownerAtEntry = getDataOwnerGeneration();
+  const run = askDeepLinkQueue.then(
+    () => runAskDeepLink(payload, deps, ownerAtEntry),
+    () => runAskDeepLink(payload, deps, ownerAtEntry),
+  );
+  askDeepLinkQueue = run.then(() => {}, () => {});
+  return run;
+}
+
+async function runAskDeepLink(
+  payload: DeepLinkAskPayload,
+  deps: AskDeepLinkDeps,
+  ownerAtEntry: ReturnType<typeof getDataOwnerGeneration>,
+): Promise<AskDeepLinkOutcome> {
+  if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
   let pendingGhostId: string | undefined;
 
   if (payload.plugin) {
@@ -139,15 +156,20 @@ export async function applyAskDeepLink(
       focusAtEnd: true,
     });
   } else {
+    flushDraft(NEW_MAKER_DRAFT_KEY);
+    const latest = getDraft(NEW_MAKER_DRAFT_KEY);
     saveDraft(NEW_MAKER_DRAFT_KEY, {
-      text: existing?.text ?? null,
-      attachments: existing?.attachments ?? [],
-      quotes: existing?.quotes ?? [],
-      browserComments: existing?.browserComments ?? [],
-      ...(existing?.builtInSkillIntent ? { builtInSkillIntent: existing.builtInSkillIntent } : {}),
+      text: latest?.text ?? null,
+      attachments: latest?.attachments ?? [],
+      quotes: latest?.quotes ?? [],
+      browserComments: latest?.browserComments ?? [],
+      ...(latest?.builtInSkillIntent ? { builtInSkillIntent: latest.builtInSkillIntent } : {}),
       ...(pendingGhostId ? { pendingGhostId } : {}),
       focusAtEnd: true,
     });
+  }
+  if (getWorkspaceDraft().deviceLinkDeviceId) {
+    suppressNextDraftMoveTo(NEW_MAKER_DRAFT_KEY);
   }
   resetDraftWorkspaceTargets();
   deps.navigate('/cc-agent/new');

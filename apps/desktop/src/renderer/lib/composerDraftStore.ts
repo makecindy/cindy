@@ -208,6 +208,11 @@ interface RemoteOptimisticRecoveryState {
 const drafts = new Map<string, ComposerDraft>();
 const draftDiscardGenerations = new Map<string, number>();
 const pendingDraftAttachments = new Set<{ sessionId: string }>();
+const suppressedMoveTargets = new Set<string>();
+
+export function suppressNextDraftMoveTo(sessionId: string): void {
+  suppressedMoveTargets.add(draftKey(sessionId));
+}
 const remoteOptimisticRecoveries = new Map<string, RemoteOptimisticRecoveryState>();
 const remoteOptimisticRecoveryBatchSnapshots = new WeakMap<
   object,
@@ -942,6 +947,7 @@ export function moveDraftToSession(
 ): boolean {
   const fromKey = draftKey(fromSessionId);
   const toKey = draftKey(toSessionId);
+  if (suppressedMoveTargets.delete(toKey)) return false;
   if (fromKey === toKey || remoteOptimisticRecoveries.has(fromKey)) return false;
   for (const pending of pendingDraftAttachments) {
     if (pending.sessionId === fromSessionId) pending.sessionId = toSessionId;
@@ -1326,6 +1332,7 @@ export function resetComposerDraftSyncForTest(): void {
   persistTimers.clear();
   drafts.clear();
   pendingDraftAttachments.clear();
+  suppressedMoveTargets.clear();
   presenceCache.clear();
 }
 
