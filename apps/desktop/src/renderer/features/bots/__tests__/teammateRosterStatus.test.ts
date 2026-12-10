@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   COMPANION_AVATAR_DONE_MS,
   COMPANION_AVATAR_OOPS_MS,
+  companionAvatarSettleDelayMs,
+  observeCompanionAvatarTerminal,
   resolveCompanionAvatarState,
 } from '../animated-avatar/companionAvatarState';
 import type { RemoteBot } from '../remoteBotRoster';
@@ -55,6 +57,23 @@ describe('remoteCompanionAvatarActivity', () => {
     expect(resolveCompanionAvatarState(activity, 30_001).state).toBe('oops');
     expect(resolveCompanionAvatarState(activity, 30_000 + COMPANION_AVATAR_OOPS_MS - 1).state).toBe('oops');
     expect(resolveCompanionAvatarState(activity, 30_000 + COMPANION_AVATAR_OOPS_MS + 1).state).toBe('idle');
+  });
+
+  it('bounds a remote-ahead completion to the local observation window', () => {
+    const now = 1_000_000;
+    const activity = remoteCompanionAvatarActivity(remoteBot({
+      teammateActivity: { phase: 'completed' },
+      activityAt: now + 60 * 60_000,
+    }));
+    expect(activity).toEqual({ phase: 'completed', lastActivityAtMs: now + 60 * 60_000 });
+    const hold = observeCompanionAvatarTerminal(null, activity, now);
+    expect(resolveCompanionAvatarState(activity, now, hold)).toEqual({
+      state: 'done',
+      settlesAtMs: now + COMPANION_AVATAR_DONE_MS,
+    });
+    expect(companionAvatarSettleDelayMs({ state: 'done', settlesAtMs: now + COMPANION_AVATAR_DONE_MS }, now))
+      .toBe(COMPANION_AVATAR_DONE_MS);
+    expect(resolveCompanionAvatarState(activity, now + COMPANION_AVATAR_DONE_MS, hold).state).toBe('idle');
   });
 
   it('falls back to the last reply timestamp when the snapshot has no activity time', () => {

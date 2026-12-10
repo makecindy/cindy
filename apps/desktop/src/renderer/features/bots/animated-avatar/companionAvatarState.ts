@@ -18,26 +18,80 @@ export interface CompanionAvatarStateResolution {
   settlesAtMs: number | null;
 }
 
+export interface CompanionAvatarHold {
+  key: string;
+  observedAtMs: number;
+}
+
 export function companionAvatarOwnerKey(companion: { id: string; deviceId?: string | null }): string {
   return companion.deviceId ? `${companion.deviceId}:${companion.id}` : companion.id;
 }
 
 const THINKING_PHASES: ReadonlySet<WorkingPhase> = new Set(['thinking', 'processing', 'compacting']);
 
+const TERMINAL_HOLD_MS: Readonly<Partial<Record<CompanionAvatarState, number>>> = {
+  done: COMPANION_AVATAR_DONE_MS,
+  oops: COMPANION_AVATAR_OOPS_MS,
+};
+
 const IDLE: CompanionAvatarStateResolution = { state: 'idle', settlesAtMs: null };
 
-function transient(state: CompanionAvatarState, since: number | null | undefined, holdMs: number, nowMs: number) {
-  if (since === null || since === undefined) return IDLE;
-  const settlesAtMs = since + holdMs;
+function activityTimestampMs(activity: CompanionAvatarActivity | null | undefined): number | null {
+  const since = activity?.lastActivityAtMs;
+  return typeof since === 'number' && Number.isFinite(since) ? since : null;
+}
+
+function terminalState(activity: CompanionAvatarActivity | null | undefined): 'done' | 'oops' | null {
+  if (activity?.phase === 'completed') return 'done';
+  return activity?.phase === 'error' ? 'oops' : null;
+}
+
+export function companionAvatarTerminalKey(activity: CompanionAvatarActivity | null | undefined): string | null {
+  const state = terminalState(activity);
+  const since = activityTimestampMs(activity);
+  return state === null || since === null ? null : `${state}:${since}`;
+}
+
+export function observeCompanionAvatarTerminal(
+  previous: CompanionAvatarHold | null,
+  activity: CompanionAvatarActivity | null | undefined,
+  nowMs: number,
+): CompanionAvatarHold | null {
+  const key = companionAvatarTerminalKey(activity);
+  if (key === null) return previous;
+  return previous?.key === key ? previous : { key, observedAtMs: nowMs };
+}
+
+export function companionAvatarSettleDelayMs(
+  resolution: CompanionAvatarStateResolution,
+  nowMs: number,
+): number | null {
+  if (resolution.settlesAtMs === null) return null;
+  const remainingMs = resolution.settlesAtMs - nowMs;
+  return Math.min(Math.max(remainingMs, 0), TERMINAL_HOLD_MS[resolution.state] ?? 0);
+}
+
+function transient(
+  state: CompanionAvatarState,
+  since: number | null,
+  holdMs: number,
+  nowMs: number,
+  observedAtMs: number | null,
+) {
+  if (since === null) return IDLE;
+  const startMs = Math.min(since, nowMs, observedAtMs ?? Number.POSITIVE_INFINITY);
+  const settlesAtMs = startMs + holdMs;
   return settlesAtMs > nowMs ? { state, settlesAtMs } : IDLE;
 }
 
 export function resolveCompanionAvatarState(
   activity: CompanionAvatarActivity | null | undefined,
   nowMs: number,
+  hold: CompanionAvatarHold | null = null,
 ): CompanionAvatarStateResolution {
   if (!activity) return IDLE;
   if (activity.gracefulStopState && activity.gracefulStopState !== 'none') return IDLE;
+  const observedAtMs = hold && hold.key === companionAvatarTerminalKey(activity) ? hold.observedAtMs : null;
   switch (activity.phase) {
     case 'running':
       return {
@@ -45,9 +99,9 @@ export function resolveCompanionAvatarState(
         settlesAtMs: null,
       };
     case 'completed':
-      return transient('done', activity.lastActivityAtMs, COMPANION_AVATAR_DONE_MS, nowMs);
+      return transient('done', activityTimestampMs(activity), COMPANION_AVATAR_DONE_MS, nowMs, observedAtMs);
     case 'error':
-      return transient('oops', activity.lastActivityAtMs, COMPANION_AVATAR_OOPS_MS, nowMs);
+      return transient('oops', activityTimestampMs(activity), COMPANION_AVATAR_OOPS_MS, nowMs, observedAtMs);
     default:
       return IDLE;
   }
