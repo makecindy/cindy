@@ -123,3 +123,46 @@ it('keeps local placeholder visible until a remote icon loads and renders instan
   expect(remountImgs).toHaveLength(1);
   expect(remountImgs[0]?.className).not.toContain('opacity-0');
 });
+
+it('keeps displaying a valid local placeholder after the primary icon fails and falls back if the placeholder also fails', () => {
+  const localDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+  const onIconLoadError = vi.fn();
+  const { container, rerender } = render(
+    <GhostPluginIcon
+      iconId="cindy-art"
+      iconName="Art"
+      iconDataUrl="https://oss.example/expired-icon.png?sig=old"
+      placeholderIconDataUrl={localDataUrl}
+      onIconLoadError={onIconLoadError}
+    />,
+  );
+
+  fireEvent.error(container.querySelectorAll('img')[0]!);
+  expect(onIconLoadError).toHaveBeenCalledTimes(1);
+  const fallbackImgs = container.querySelectorAll('img');
+  expect(fallbackImgs).toHaveLength(1);
+  expect(fallbackImgs[0]?.getAttribute('src')).toBe(localDataUrl);
+  expect(fallbackImgs[0]?.className).not.toContain('opacity-0');
+  expect(container.querySelector('svg')).toBeNull();
+
+  rerender(
+    <GhostPluginIcon
+      iconId="cindy-art"
+      iconName="Art"
+      iconDataUrl="https://oss.example/renewed-icon.png?sig=new"
+      placeholderIconDataUrl={localDataUrl}
+      onIconLoadError={onIconLoadError}
+    />,
+  );
+  const renewedImgs = container.querySelectorAll('img');
+  expect(renewedImgs).toHaveLength(2);
+  expect(renewedImgs[0]?.getAttribute('src')).toBe('https://oss.example/renewed-icon.png?sig=new');
+  expect(renewedImgs[1]?.getAttribute('src')).toBe(localDataUrl);
+
+  fireEvent.error(renewedImgs[0]!);
+  expect(onIconLoadError).toHaveBeenCalledTimes(2);
+  fireEvent.error(container.querySelector('img')!);
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('svg')).not.toBeNull();
+});

@@ -105,17 +105,24 @@ export function GhostPluginIcon({
   className?: string;
 }) {
   const [imageState, setImageState] = useState({ source: iconDataUrl, failed: false });
+  const [placeholderState, setPlaceholderState] = useState({ source: placeholderIconDataUrl, failed: false });
   const [loadedSource, setLoadedSource] = useState<string | undefined>(undefined);
   if (imageState.source !== iconDataUrl) {
     setImageState({ source: iconDataUrl, failed: false });
   }
+  if (placeholderState.source !== placeholderIconDataUrl) {
+    setPlaceholderState({ source: placeholderIconDataUrl, failed: false });
+  }
   const failed = imageState.source === iconDataUrl && imageState.failed;
+  const placeholderFailed = placeholderState.source === placeholderIconDataUrl && placeholderState.failed;
   const antigravity = isAntigravityPluginId(iconId) || (officialCatalog && isAntigravityPluginName(iconName));
-  const resolvedIconDataUrl = !antigravity && !failed ? ghostPluginIconSource(iconDataUrl) : undefined;
+  const primarySource = !antigravity ? ghostPluginIconSource(iconDataUrl) : undefined;
+  const resolvedIconDataUrl = primarySource && !failed ? primarySource : undefined;
   const ready = resolvedIconDataUrl ? isInstantIconSrc(resolvedIconDataUrl) || loadedSource === resolvedIconDataUrl : false;
+  const normalizedPlaceholder = !antigravity && !placeholderFailed ? ghostPluginIconSource(placeholderIconDataUrl) : undefined;
   const resolvedPlaceholder =
-    resolvedIconDataUrl && !ready && placeholderIconDataUrl && placeholderIconDataUrl !== resolvedIconDataUrl
-      ? ghostPluginIconSource(placeholderIconDataUrl)
+    primarySource && (!resolvedIconDataUrl || !ready) && normalizedPlaceholder && normalizedPlaceholder !== primarySource
+      ? normalizedPlaceholder
       : undefined;
   const svg = resolvedIconDataUrl ? isSvgIconSrc(resolvedIconDataUrl) : false;
   const FallbackIcon = FALLBACK_ICONS[fallbackKind ?? ghostFallbackIconKind(iconName, iconId)];
@@ -125,7 +132,7 @@ export function GhostPluginIcon({
       ref={iconContainerRef}
       className={cn(
         'relative inline-flex shrink-0 items-center justify-center overflow-hidden border-[0.5px] border-[var(--border-default)]',
-        resolvedIconDataUrl && (ready || resolvedPlaceholder)
+        (resolvedIconDataUrl && ready) || resolvedPlaceholder
           ? 'bg-[var(--plugin-icon-surface)]'
           : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]',
         CONTAINER_CLASSES[size],
@@ -166,6 +173,10 @@ export function GhostPluginIcon({
                 alt=""
                 aria-hidden="true"
                 draggable={false}
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  setPlaceholderState({ source: placeholderIconDataUrl, failed: true });
+                }}
                 className={cn(
                   'pointer-events-none absolute inset-0 m-auto',
                   isSvgIconSrc(resolvedPlaceholder) ? SVG_ICON_CLASSES[size] : 'size-full object-cover',
@@ -181,6 +192,20 @@ export function GhostPluginIcon({
             )
           ) : null}
         </>
+      ) : resolvedPlaceholder ? (
+        <img
+          src={resolvedPlaceholder}
+          alt=""
+          draggable={false}
+          referrerPolicy="no-referrer"
+          onError={() => {
+            setPlaceholderState({ source: placeholderIconDataUrl, failed: true });
+          }}
+          className={cn(
+            isSvgIconSrc(resolvedPlaceholder) ? SVG_ICON_CLASSES[size] : 'size-full object-cover',
+            iconId === 'cindy-github' && 'plugin-icon--github',
+          )}
+        />
       ) : (
         <FallbackIcon
           aria-hidden="true"
