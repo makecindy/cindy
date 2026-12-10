@@ -24,6 +24,7 @@ overrides:
   brace-expansion@^5.0.0: ^5.1.4
   "@anthropic-ai/sdk": 0.93.0
   js-yaml@^4.0.0: ^4.3.0
+  "@xmldom/xmldom@^0.8.0": ^0.8.15
   zod: 4.3.6
   tmp: ^0.2.7
   fast-uri: ^3.1.9
