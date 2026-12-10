@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/bd96a819a801b226d96b51233403a66bdc9093dc55047725affd155f1327dbc3",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/b4901edd5cea11405acbceeaee3462daf9dc7ff96edacb433f685cd489a786e7",
   "creationInfo": {
-    "created": "2026-12-10T13:56:41Z",
+    "created": "2026-12-10T20:54:18Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -6471,8 +6471,8 @@
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-8ff1ec13f286f8b7",
-      "versionInfo": "4.3.0",
+      "SPDXID": "SPDXRef-Package-474aade1ac197e42",
+      "versionInfo": "4.3.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -6482,7 +6482,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@4.3.0"
+          "referenceLocator": "pkg:npm/js-yaml@4.3.3"
         }
       ]
     },
@@ -7644,8 +7644,8 @@
     },
     {
       "name": "node-forge",
-      "SPDXID": "SPDXRef-Package-948fd4180a578a6d",
-      "versionInfo": "1.4.0",
+      "SPDXID": "SPDXRef-Package-534cb60f87a316f1",
+      "versionInfo": "1.4.4",
       "downloadLocation": "https://github.com/digitalbazaar/forge",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -7655,7 +7655,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/node-forge@1.4.0"
+          "referenceLocator": "pkg:npm/node-forge@1.4.4"
         }
       ]
     },
@@ -9565,8 +9565,8 @@
     },
     {
       "name": "terser",
-      "SPDXID": "SPDXRef-Package-c1253ee1f0f6ec6f",
-      "versionInfo": "5.49.0",
+      "SPDXID": "SPDXRef-Package-efb485adc05dbff2",
+      "versionInfo": "5.51.4",
       "downloadLocation": "https://github.com/terser/terser",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-2-Clause",
@@ -9576,7 +9576,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/terser@5.49.0"
+          "referenceLocator": "pkg:npm/terser@5.51.4"
         }
       ]
     },
@@ -12287,7 +12287,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8ff1ec13f286f8b7"
+      "relatedSpdxElement": "SPDXRef-Package-474aade1ac197e42"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -12632,7 +12632,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-948fd4180a578a6d"
+      "relatedSpdxElement": "SPDXRef-Package-534cb60f87a316f1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -13197,7 +13197,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c1253ee1f0f6ec6f"
+      "relatedSpdxElement": "SPDXRef-Package-efb485adc05dbff2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

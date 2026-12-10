@@ -809,7 +809,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           ('status-hidden','desktop','active','dialogue',1), ('status-error','desktop','active','dialogue',NULL),
           ('status-done','scheduler','active','dialogue',NULL), ('status-live','desktop','active','dialogue',NULL),
           ('status-file-cold','desktop','active','dialogue',NULL), ('status-setup-cold','desktop','active','dialogue',NULL);
-        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',10);
+        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',${Date.now()});
         INSERT INTO schedules(id,source,prompt) VALUES ('user-schedule','user','Test only');
         -- The latest mapped success recovers the older failure. Its legacy zero timestamp counts as unread.
         INSERT INTO schedule_runs(id,schedule_id,session_id,fired_at,status,read_at) VALUES

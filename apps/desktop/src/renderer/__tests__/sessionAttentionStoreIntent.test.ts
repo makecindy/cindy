@@ -22,6 +22,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
   getRemoteSessionActivity,
+  reconcileRemoteLegacyErrorTurn,
   removeRemoteSessionActivityForDevice,
   removeRemoteSessionActivityEntry,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -751,5 +752,112 @@ describe('sessionAttentionStore restart persistence (done only)', () => {
     const fresh = await import('@/lib/sessionAttentionStore');
     fresh.hydrateSessionAttentionForOwner('att-alice');
     expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+  });
+});
+
+describe('sessionAttentionStore and remoteSessionActivityStore 4-hour error TTL', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+  });
+
+  afterEach(() => {
+    clearSessionAttentionMany(['exp-1', 'exp-2', 'exp-done'], { intent: 'explicit' });
+    removeRemoteSessionActivityForDevice('dev-exp');
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('auto-clears local error attention after 4 hours without extending on idempotent re-marks', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-1', 'error');
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    addSessionAttention('exp-1', 'error');
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2 - 1);
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    ipcClearMock.mockClear();
+    vi.advanceTimersByTime(1);
+    expect(getSessionAttentionKind('exp-1')).toBeUndefined();
+    expect(ipcClearMock).toHaveBeenCalledWith('exp-1', 'explicit');
+  });
+
+  it('refreshes the 4-hour error deadline when a newer occurredAtMs is supplied and cancels timer on non-error transition', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-2', 'error');
+    addSessionAttention('exp-done', 'error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    addSessionAttention('exp-2', 'error', undefined, { occurredAtMs: Date.now() });
+    addSessionAttention('exp-done', 'done');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    expect(getSessionAttentionKind('exp-2')).toBe('error');
+    expect(getSessionAttentionKind('exp-done')).toBe('done');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    expect(getSessionAttentionKind('exp-2')).toBeUndefined();
+    expect(getSessionAttentionKind('exp-done')).toBe('done');
+  });
+
+  it('keeps interruption attention after a terminal error deadline would have elapsed', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-1', 'error');
+    addSessionAttention('exp-1', 'error', undefined, { expires: false });
+    addSessionAttention('exp-1', 'error');
+    ipcClearMock.mockClear();
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS);
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+    expect(ipcClearMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'timestamp', 'future'])('expires remote errors at the original deadline without a remote clear frame (%s)', async (source) => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    const remainingMs = source === 'timestamp' ? 60_000 : SESSION_ERROR_ATTENTION_TTL_MS;
+    const firstTurnStartedAt = Date.now() - 1000;
+    const activity = {
+      sessionId: 'rs-exp',
+      phase: 'error',
+      attention: true,
+      compactDetail: 'boom',
+      ...(source === 'timestamp' ? { lastActivityAtMs: Date.now() - SESSION_ERROR_ATTENTION_TTL_MS + remainingMs } : {}),
+      ...(source === 'future' ? { lastActivityAtMs: Date.now() + 5 * 60 * 60 * 1000 } : {}),
+    };
+    applyRemoteSessionActivity('dev-exp', activity, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+
+    vi.advanceTimersByTime(remainingMs - 1);
+    applyRemoteSessionActivity('dev-exp', { ...activity, compactDetail: 'replayed error' }, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+
+    vi.advanceTimersByTime(1);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+    applyRemoteSessionActivity('dev-exp', activity, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+
+    if (source === 'legacy') {
+      reconcileRemoteLegacyErrorTurn('dev-exp', {
+        id: 'rs-exp', activeTurnStartedAt: firstTurnStartedAt, lastTurnEndedAt: firstTurnStartedAt + 1,
+      });
+      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+      reconcileRemoteLegacyErrorTurn('dev-exp', {
+        id: 'rs-exp', activeTurnStartedAt: Date.now() - 1000, lastTurnEndedAt: Date.now(),
+      });
+      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+    }
+
+    applyRemoteSessionActivity('dev-exp', { ...activity, phase: 'running', attention: false });
+    applyRemoteSessionActivity('dev-exp', { ...activity, lastActivityAtMs: undefined });
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
   });
 });

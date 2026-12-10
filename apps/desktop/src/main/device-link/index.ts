@@ -306,6 +306,7 @@ import {
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
 import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
+  refreshAgentNetLocalCandidates,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink } from './linkRecovery';
@@ -2329,7 +2330,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         wakeAgentNetSharing();
         wakeLinkedProviderShares('network-changed');
         emitConnectivitySignal({ kind: 'network-changed' });
-      }, { readProxy: readSystemProxy });
+      }, {
+        readProxy: readSystemProxy,
+        onTunnelAddressesChanged: () => {
+          if (linkTornDown || !arbiter?.isOwner() || !authManager.getAuthState().isAuthenticated) return;
+          refreshAgentNetLocalCandidates();
+        },
+      });
       setTimeout(retriggerReopenForControlledDevices, 250);
       pluginDeviceSync.setActive(true);
       refreshAppliedSettingsSnapshot();

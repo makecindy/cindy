@@ -507,7 +507,6 @@
     "invoke:maker:remote-ssh:uninstall-agent",
     "invoke:maker:remote-ssh:update",
     "invoke:maker:retry-plugin-write-access",
-    "invoke:maker:review:start",
     "invoke:maker:rewind:commit",
     "invoke:maker:rewind:preview",
     "invoke:maker:schedule:create-from-template",

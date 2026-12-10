@@ -2,6 +2,7 @@ import './boot-env.js';
 import './boot-settings.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
+import { finishHostShutdown } from './finish-host-shutdown.ts';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
@@ -3318,6 +3319,10 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   localDbAdmission: taskWriteAdmission,
   runtimeCreatePorts,
+  reviewStart: { queue: { withReviewTurn: (...args) => inputQueue.withReviewTurn(...args),
+    readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id), drainHistories: () => inputQueue.drainHistories() }, session: (id: string) => agentGraph?.maker.getSession(id),
+    send: (...args) => inputQueue.sendPrivateReviewer(...args), warn: hostLog.warn.bind(hostLog),
+    window: async (peer, request, signal) => platformClient?.callReviewWindow(peer, request, signal) },
   readHostErrorBinding: (id, instance) => inputQueue.readErrorBinding(id, instance),
   waitForSessionError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
   canPublishSkillhub,
@@ -5901,40 +5906,32 @@ const stop = () => {
   loginFlow.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
-  const errors: unknown[] = [];
-  const boundary = runOwnerBoundary(ownerBoundary, {
-    beforeDispose: async () => {
-      const nativeHandoff = beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; });
-      const requestsDrained = server.stopAccepting(nativeHandoff);
+  void finishHostShutdown(ownerBoundary, server, {
+    handoff: () => beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; }),
+    prepare: async errors => {
       if (remoteDaemonBridge) {
         remoteDaemonBridge.prepareForHostUpgrade(layout.version);
         remoteDaemonBridge.dispose();
         remoteDaemonBridge = null;
       }
-      const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained, hostReviewPdf.dispose()]);
+      const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose()]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
+    },
+    dispose: async () => {
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
+      await disposeOwnerRuntime();
     },
-    dispose: async () => { await disposeOwnerRuntime(); },
-  });
-  void (async () => {
-    try {
-      errors.push(...(await boundary).errors);
-      try { await stopHostSystemProxySettings(); } catch (error) { errors.push(error); }
-      if (errors.length) throw new AggregateError(errors, 'Host shutdown did not complete cleanly');
-    } finally {
-      server.closeAllConnections();
-      try {
-        commitVolatileAppSession('signed-out', null, true);
-        releaseOwnerBoundary();
-        hostModelGroups.dispose();
-        workdirProbeHostClient.dispose();
-        runtimeLease?.release();
-        releaseService();
-      } finally { process.removeListener('exit', releaseService); }
-    }
-  })().catch((error) => {
+    stopProxy: stopHostSystemProxySettings,
+    closeResources() {
+      commitVolatileAppSession('signed-out', null, true);
+      releaseOwnerBoundary();
+      hostModelGroups.dispose();
+      workdirProbeHostClient.dispose();
+      runtimeLease?.release();
+    },
+    releaseService,
+  }).catch((error) => {
     console.error('cindy-host shutdown failed:', error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });

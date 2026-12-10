@@ -166,20 +166,6 @@ export interface BotGroupExecutionFailureView {
   planCreatorId?: string;
 }
 
-export interface BotGroupFailureAlert {
-  key: string;
-  executionId: string;
-  epoch: number;
-  sourceMessageId: string;
-  threadRootId?: string | null;
-  botId: string;
-  botName: string;
-  code: BotGroupRuntimeFailureCode;
-  reason?: BotGroupRuntimeFailureReason;
-  planId: string | null;
-  updatedAt: number;
-}
-
 export function readBotGroupExecutionFailure(value: unknown, roomId: string): BotGroupExecutionFailureView | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
@@ -999,7 +985,6 @@ export interface BotGroupSummary {
   chatMode?: BotGroupChatMode;
   topicPostPermission?: BotGroupTopicPostPermission;
   teammateActivity?: { phase: string };
-  failureAlerts?: BotGroupFailureAlert[];
   conversationKind?: 'direct' | 'group';
   serverBacked?: boolean;
   serverUnread?: { count: number; mentioned: boolean };
@@ -1319,7 +1304,6 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
   supportsGroupExecution?: boolean;
   supportsReadReceipts?: boolean;
-  supportsFailureNoticeRead?: boolean;
   supportsLocalReadSync?: boolean;
   supportsPersonalMask?: boolean;
   supportsAttachments?: boolean;
