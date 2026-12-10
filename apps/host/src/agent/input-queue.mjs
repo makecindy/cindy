@@ -2069,7 +2069,10 @@ export function createInputQueue(deps) {
           try { await stop(id, undefined, 'service-shutdown'); }
           finally {
             coordinator.onSessionClosed(id);
-            try { await executor.close(id, retry); await attachments?.closeSession(id); }
+            try {
+              await executor.close(id, retry, { canRetryUndispatchedMarker: canRetryPersistence });
+              await attachments?.closeSession(id);
+            }
             finally {
               await flushed(id);
               assertCurrent();
@@ -2174,10 +2177,9 @@ export function createInputQueue(deps) {
     } finally {
       drainingHold = null;
     }
-    if (sameHold()) {
-      deps.beforeProfileReopen?.();
-      profileHold = null;
-    }
+    if (!sameHold()) return false;
+    deps.beforeProfileReopen?.();
+    profileHold = null;
     runtime = createRuntime();
     if (ownerStopping) runtime.beginStop();
     if (profileHold === null) {

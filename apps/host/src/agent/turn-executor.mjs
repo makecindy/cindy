@@ -223,7 +223,7 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  async function retryHistoryWrites(id, history, turn) {
+  async function retryHistoryWrites(id, history, turn, canRetryPersistence) {
     await history.retryFailedWrites();
     if (turn) turn.persistenceError = null;
     if (!turn?.terminal || turn.endedAt === undefined || turn.interruptedByShutdown) return;
@@ -232,15 +232,18 @@ export function createTurnExecutor(deps) {
       await markExclusiveTurnEnded(id, turn);
     } else {
       deps.assertCurrent();
-      await markOrdinaryTurnEnded(id, turn);
+      await markOrdinaryTurnEnded(id, turn, canRetryPersistence);
     }
   }
 
-  async function markOrdinaryTurnEnded(id, turn, canWrite = deps.isCurrent) {
+  async function markOrdinaryTurnEnded(id, turn, canRetryPersistence) {
     if (turn.endDurable) return;
+    const canWriteUndispatched = () => deps.isCurrent() && turns.get(id) === turn
+      && (!deps.isProfileHeld?.() || canRetryPersistence?.() === true);
+    if (turn.undispatchedMarkerCleanup && !canWriteUndispatched()) return;
     deps.assertCurrent();
     const assertUndispatchedCurrent = turn.undispatchedMarkerCleanup ? () => {
-      if (!canWrite() || turns.get(id) !== turn) throw new Error('Undispatched turn marker is no longer current');
+      if (!canWriteUndispatched()) throw new Error('Undispatched turn marker is no longer writable');
     } : undefined;
     const written = await deps.markEnded?.(id, turn.endedAt, undefined, assertUndispatchedCurrent);
     turn.endDurable = Boolean(deps.markEnded) && written !== false;
@@ -1604,13 +1607,11 @@ export function createTurnExecutor(deps) {
           if (ordinaryMarkerCommitted) {
             turn.undispatchedMarkerCleanup = true;
             turn.endedAt = Date.now();
-            if (deps.isCurrent()) {
-              turn.settlement = markOrdinaryTurnEnded(id, turn).catch(failure => {
-                turn.persistenceError = errorText(failure);
-                if (deps.isCurrent()) deps.onPersistenceError(id, failure);
-              });
-              await turn.settlement;
-            }
+            turn.settlement = markOrdinaryTurnEnded(id, turn).catch(failure => {
+              turn.persistenceError = errorText(failure);
+              if (deps.isCurrent()) deps.onPersistenceError(id, failure);
+            });
+            await turn.settlement;
           }
         }
         throw error;
@@ -1841,7 +1842,7 @@ export function createTurnExecutor(deps) {
       await history.drain();
       await retryHistoryWrites(id, history, turn);
     },
-    async close(id, canRetryPersistence, { deleted = false } = {}) {
+    async close(id, canRetryPersistence, { deleted = false, canRetryUndispatchedMarker = canRetryPersistence } = {}) {
       deps.interactions?.detach(id);
       const turn = turns.get(id);
       const history = histories.get(id);
@@ -1851,16 +1852,15 @@ export function createTurnExecutor(deps) {
         if (history && (history.hasFailedWrites() || (canRetryPersistence && turn?.persistenceError))) {
           if (!canRetryPersistence?.()) throw new Error(turn?.persistenceError || 'Reply persistence is incomplete');
           deps.assertCurrent();
-          try { await retryHistoryWrites(id, history, turn); }
+          try { await retryHistoryWrites(id, history, turn, canRetryPersistence); }
           catch (error) {
             if (turn) turn.persistenceError = errorText(error);
             deps.onPersistenceError(id, error);
             throw error;
           }
         }
-        const canCloseMarker = () => deps.isCurrent() && !deps.isProfileHeld?.();
-        if (turn?.undispatchedMarkerCleanup && !turn.endDurable && turns.get(id) === turn && canCloseMarker()) {
-          await markOrdinaryTurnEnded(id, turn, canCloseMarker);
+        if (turn?.undispatchedMarkerCleanup) {
+          await markOrdinaryTurnEnded(id, turn, canRetryUndispatchedMarker);
         }
       }
       releaseBinding(id);
@@ -1876,7 +1876,10 @@ export function createTurnExecutor(deps) {
       await maker?.closeSession?.(id);
       if (session) confirmLearnDrain(turn, session, history, 'closed');
       turn?.learnEnd?.resolve(false);
-      turns.delete(id);
+      const keepUndispatchedMarker = !deleted && turn?.undispatchedMarkerCleanup && !turn.endDurable
+        && canRetryUndispatchedMarker && !canRetryUndispatchedMarker()
+        && deps.isCurrent() && turns.get(id) === turn;
+      if (!keepUndispatchedMarker) turns.delete(id);
       pendingExclusiveTurns.delete(id);
     },
   };

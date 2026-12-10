@@ -10858,6 +10858,76 @@ for (const recovery of ['dispose', 'shutdown boundary', 'resume', 'owner change'
   });
 }
 
+for (const outcome of ['release', 'dispose', 'release interrupted by another hold', 'owner change after interrupted release']) {
+  test('profile hold defers a replaced runtime end marker before ' + outcome, async t => {
+    t = lifoCleanup(t);
+    const database = await recoveryDatabase(t);
+    const id = 'held-replaced-runtime-marker';
+    await database.createTask(id);
+    const startedAt = Date.now();
+    const endedAt = startedAt + 1;
+    let now = startedAt;
+    t.mock.method(Date, 'now', () => now);
+    const owner = getCurrentDbClientSnapshot();
+    const sessionOptions = { id, agentKind: 'claude-code', workingDir: database.root };
+    const endWrites = [];
+    const harness = createHarness({
+      getOwner: getCurrentDbClientSnapshot,
+      async markStarted(...args) {
+        await markSessionTurnStartedDurable(...args);
+        now = endedAt;
+        harness.queue.holdForDesktop(HELD);
+        await harness.maker.createSession(sessionOptions);
+      },
+      async markEnded(sessionId, at, _assertAdmission, assertUndispatchedCurrent) {
+        const written = await markSessionTurnEndedDurable(sessionId, at, assertUndispatchedCurrent);
+        if (written) endWrites.push(at);
+        return written;
+      },
+    });
+    t.after(() => harness.queue.dispose());
+    await harness.maker.createSession(sessionOptions);
+    await assert.rejects(harness.queue.beginHostTurn(id), /Host Session was replaced/);
+    assert.equal(getCurrentDbClientSnapshot(), owner);
+    assert.equal(harness.queue.isHeldForDesktop(), true);
+    assert.deepEqual({ row: readStartupTurnMarkers(database, id), endWrites }, {
+      row: { activeTurnStartedAt: startedAt, lastTurnEndedAt: null }, endWrites: [],
+    });
+    await assert.rejects(harness.queue.resume(id), isHeldRefusal);
+    now = endedAt + 10_000;
+    if (outcome === 'dispose') {
+      await harness.queue.dispose();
+      assert.deepEqual(readStartupTurnMarkers(database, id), { activeTurnStartedAt: startedAt, lastTurnEndedAt: null });
+      assert.deepEqual(endWrites, []);
+      return;
+    }
+    if (outcome === 'release interrupted by another hold' || outcome === 'owner change after interrupted release') {
+      const first = harness.queue.releaseDesktopHold();
+      harness.queue.holdForDesktop(HELD);
+      assert.equal(await first, false);
+      assert.equal(harness.queue.isHeldForDesktop(), true);
+      assert.equal(harness.maker.getSession(id), null);
+      assert.deepEqual(readStartupTurnMarkers(database, id), { activeTurnStartedAt: startedAt, lastTurnEndedAt: null });
+      assert.deepEqual(endWrites, []);
+    }
+    if (outcome === 'owner change after interrupted release') {
+      const next = await recoveryDatabase(t);
+      await next.createTask(id);
+      await assert.rejects(harness.queue.dispose(), { name: 'AggregateError' });
+      assert.deepEqual(readStartupTurnMarkers(next, id), { activeTurnStartedAt: null, lastTurnEndedAt: null });
+      assert.deepEqual(readStartupTurnMarkers(database, id), { activeTurnStartedAt: startedAt, lastTurnEndedAt: null });
+      assert.deepEqual(endWrites, []);
+      return;
+    }
+    assert.equal(await harness.queue.releaseDesktopHold(), true);
+    assert.equal(harness.queue.isHeldForDesktop(), false);
+    const row = readStartupTurnMarkers(database, id);
+    assert.deepEqual({ row, endWrites, continuations: await countStartupMarkerContinuations(id, row, database.root, () => false) }, {
+      row: { activeTurnStartedAt: startedAt, lastTurnEndedAt: endedAt }, endWrites: [endedAt], continuations: 0,
+    });
+  });
+}
+
 for (const writerLocked of [true, false]) {
   const reason = writerLocked ? 'a SQLite writer lock refuses the start marker' : 'the reservation is cancelled';
   test('resuming the input queue does not end an undispatched IM turn after ' + reason, async t => {
