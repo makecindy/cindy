@@ -18,7 +18,10 @@ function fullBox(type: string, version: number, flags: number, payload: Uint8Arr
   return box(type, [new Uint8Array([version, (flags >>> 16) & 255, (flags >>> 8) & 255, flags & 255]), payload]);
 }
 
-function buildFragmentedMp4Fixture(): Uint8Array<ArrayBuffer> {
+function buildFragmentedMp4Fixture(options?: {
+  videoCtos?: [number, number, number];
+  audioInitialTfdt?: number;
+}): Uint8Array<ArrayBuffer> {
   const ftypPayload = new Uint8Array(24);
   new DataView(ftypPayload.buffer).setUint32(4, 0x200);
   ftypPayload.set(new TextEncoder().encode('isom'), 0);
@@ -68,7 +71,7 @@ function buildFragmentedMp4Fixture(): Uint8Array<ArrayBuffer> {
   const makeFragment = (
     seq: number,
     videoTfdt: number,
-    videoFrames: Array<{ dur: number; data: Uint8Array }>,
+    videoFrames: Array<{ dur: number; data: Uint8Array; cto?: number }>,
     audioTfdt: number,
     audioFrames: Array<{ dur: number; data: Uint8Array }>,
   ) => {
@@ -76,15 +79,23 @@ function buildFragmentedMp4Fixture(): Uint8Array<ArrayBuffer> {
     new DataView(mfhdPayload.buffer).setUint32(0, seq);
     const mfhd = fullBox('mfhd', 0, 0, mfhdPayload);
 
-    const buildTraf = (trackId: number, tfdtVal: number, frames: Array<{ dur: number; data: Uint8Array }>, firstFlags: number | null, dataOffset: number) => {
+    const buildTraf = (
+      trackId: number,
+      tfdtVal: number,
+      frames: Array<{ dur: number; data: Uint8Array; cto?: number }>,
+      firstFlags: number | null,
+      dataOffset: number,
+    ) => {
       const tfhdPayload = new Uint8Array(4);
       new DataView(tfhdPayload.buffer).setUint32(0, trackId);
       const tfhd = fullBox('tfhd', 0, 0x020000, tfhdPayload);
       const tfdtPayload = new Uint8Array(8);
       new DataView(tfdtPayload.buffer).setUint32(4, tfdtVal);
       const tfdt = fullBox('tfdt', 1, 0, tfdtPayload);
-      const flags = 0x000301 | (firstFlags !== null ? 0x000004 : 0);
-      const trunPayload = new Uint8Array(8 + (firstFlags !== null ? 4 : 0) + frames.length * 8);
+      const hasCto = frames.some((frame) => frame.cto !== undefined);
+      const flags = 0x000301 | (firstFlags !== null ? 0x000004 : 0) | (hasCto ? 0x000800 : 0);
+      const stride = hasCto ? 12 : 8;
+      const trunPayload = new Uint8Array(8 + (firstFlags !== null ? 4 : 0) + frames.length * stride);
       const dv = new DataView(trunPayload.buffer);
       dv.setUint32(0, frames.length);
       dv.setInt32(4, dataOffset);
@@ -93,7 +104,8 @@ function buildFragmentedMp4Fixture(): Uint8Array<ArrayBuffer> {
       for (const frame of frames) {
         dv.setUint32(pos, frame.dur);
         dv.setUint32(pos + 4, frame.data.length);
-        pos += 8;
+        if (hasCto) dv.setInt32(pos + 8, frame.cto ?? 0);
+        pos += stride;
       }
       return box('traf', [tfhd, tfdt, fullBox('trun', 1, flags, trunPayload)]);
     };
@@ -110,18 +122,23 @@ function buildFragmentedMp4Fixture(): Uint8Array<ArrayBuffer> {
     return [realMoof, mdat];
   };
 
+  const audioStart = options?.audioInitialTfdt ?? 0;
+  const ctos = options?.videoCtos;
   const frag1 = makeFragment(
     1,
     0,
-    [{ dur: 1000, data: new Uint8Array([1, 2, 3]) }, { dur: 1000, data: new Uint8Array([4, 5]) }],
-    0,
+    [
+      { dur: 1000, data: new Uint8Array([1, 2, 3]), ...(ctos ? { cto: ctos[0] } : {}) },
+      { dur: 1000, data: new Uint8Array([4, 5]), ...(ctos ? { cto: ctos[1] } : {}) },
+    ],
+    audioStart,
     [{ dur: 1024, data: new Uint8Array([10, 11]) }, { dur: 1024, data: new Uint8Array([12, 13, 14]) }],
   );
   const frag2 = makeFragment(
     2,
     3000,
-    [{ dur: 1000, data: new Uint8Array([6, 7, 8, 9]) }],
-    4096,
+    [{ dur: 1000, data: new Uint8Array([6, 7, 8, 9]), ...(ctos ? { cto: ctos[2] } : {}) }],
+    audioStart + 4096,
     [{ dur: 1024, data: new Uint8Array([15, 16]) }],
   );
   const parts = [ftyp, moov, ...frag1, ...frag2];
@@ -144,22 +161,127 @@ function readTopBoxes(bytes: Uint8Array): Array<{ type: string; start: number; e
   return list;
 }
 
+function parseTrackSampleTables(mp4: Uint8Array, trakSlice: Uint8Array) {
+  const view = new DataView(mp4.buffer, mp4.byteOffset, mp4.byteLength);
+  const trakBoxes = readTopBoxes(trakSlice);
+  const edtsBox = trakBoxes.find((item) => item.type === 'edts');
+  const mdiaBox = trakBoxes.find((item) => item.type === 'mdia')!;
+  const mdiaSlice = trakSlice.subarray(mdiaBox.start + 8, mdiaBox.end);
+  const minfBox = readTopBoxes(mdiaSlice).find((item) => item.type === 'minf')!;
+  const minfSlice = mdiaSlice.subarray(minfBox.start + 8, minfBox.end);
+  const stblBox = readTopBoxes(minfSlice).find((item) => item.type === 'stbl')!;
+  const stblSlice = minfSlice.subarray(stblBox.start + 8, stblBox.end);
+  const stblBoxes = readTopBoxes(stblSlice);
+  const subView = (item: { start: number; end: number }) =>
+    new DataView(stblSlice.buffer, stblSlice.byteOffset + item.start, item.end - item.start);
+
+  const stcoView = subView(stblBoxes.find((item) => item.type === 'stco')!);
+  const chunkOffsets = Array.from({ length: stcoView.getUint32(12) }, (_, i) => stcoView.getUint32(16 + i * 4));
+
+  const stscView = subView(stblBoxes.find((item) => item.type === 'stsc')!);
+  const stscEntries = Array.from({ length: stscView.getUint32(12) }, (_, i) => ({
+    firstChunk: stscView.getUint32(16 + i * 12),
+    samplesPerChunk: stscView.getUint32(20 + i * 12),
+  }));
+
+  const stszView = subView(stblBoxes.find((item) => item.type === 'stsz')!);
+  const sampleSizes = Array.from({ length: stszView.getUint32(16) }, (_, i) => stszView.getUint32(20 + i * 4));
+
+  const samples: number[][] = [];
+  let sampleIndex = 0;
+  for (let chunkIdx = 0; chunkIdx < chunkOffsets.length; chunkIdx++) {
+    const chunkNum = chunkIdx + 1;
+    let count = stscEntries[0].samplesPerChunk;
+    for (const entry of stscEntries) if (entry.firstChunk <= chunkNum) count = entry.samplesPerChunk;
+    let cursor = chunkOffsets[chunkIdx];
+    for (let s = 0; s < count; s++) {
+      const size = sampleSizes[sampleIndex++];
+      samples.push(Array.from(mp4.subarray(cursor, cursor + size)));
+      cursor += size;
+    }
+  }
+  expect(sampleIndex).toBe(sampleSizes.length);
+
+  const sttsView = subView(stblBoxes.find((item) => item.type === 'stts')!);
+  const stts = Array.from({ length: sttsView.getUint32(12) }, (_, i) => [
+    sttsView.getUint32(16 + i * 8),
+    sttsView.getUint32(20 + i * 8),
+  ]);
+
+  const stssItem = stblBoxes.find((item) => item.type === 'stss');
+  const stss = stssItem
+    ? Array.from({ length: subView(stssItem).getUint32(12) }, (_, i) => subView(stssItem).getUint32(16 + i * 4))
+    : null;
+
+  const cttsItem = stblBoxes.find((item) => item.type === 'ctts');
+  const ctts = cttsItem
+    ? {
+        version: subView(cttsItem).getUint8(8),
+        entries: Array.from({ length: subView(cttsItem).getUint32(12) }, (_, i) => [
+          subView(cttsItem).getUint32(16 + i * 8),
+          subView(cttsItem).getUint8(8) === 1
+            ? subView(cttsItem).getInt32(20 + i * 8)
+            : subView(cttsItem).getUint32(20 + i * 8),
+        ]),
+      }
+    : null;
+
+  let elst: Array<{ segmentDuration: number; mediaTime: number }> | null = null;
+  if (edtsBox) {
+    const edtsSlice = trakSlice.subarray(edtsBox.start + 8, edtsBox.end);
+    const elstItem = readTopBoxes(edtsSlice).find((item) => item.type === 'elst')!;
+    const elstView = new DataView(edtsSlice.buffer, edtsSlice.byteOffset + elstItem.start, elstItem.end - elstItem.start);
+    const count = elstView.getUint32(12);
+    elst = Array.from({ length: count }, (_, i) => ({
+      segmentDuration: elstView.getUint32(16 + i * 12),
+      mediaTime: elstView.getInt32(20 + i * 12),
+    }));
+  }
+
+  return { samples, stts, stss, ctts, elst, mvhdView: view };
+}
+
 it('flattens fragmented MP4 into fast-start standard MP4 with accurate durations and intact samples', () => {
   const fragmented = buildFragmentedMp4Fixture();
   const result = finalizeMp4(fragmented);
   const top = readTopBoxes(result);
   expect(top.map((item) => item.type)).toEqual(['ftyp', 'moov', 'mdat']);
   const moov = top[1];
-  const moovBoxes = readTopBoxes(result.subarray(moov.start + 8, moov.end));
+  const moovSlice = result.subarray(moov.start + 8, moov.end);
+  const moovBoxes = readTopBoxes(moovSlice);
   expect(moovBoxes.map((item) => item.type)).toEqual(['mvhd', 'trak', 'trak']);
   const mvhdOffset = moov.start + 8 + moovBoxes[0].start;
   const view = new DataView(result.buffer);
   const movieDuration = view.getUint32(mvhdOffset + 32) * 0x100000000 + view.getUint32(mvhdOffset + 36);
   expect(movieDuration).toBe(133);
-  const mdatPayload = result.subarray(top[2].start + 8, top[2].end);
-  expect(Array.from(mdatPayload)).toEqual([1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 6, 7, 8, 9, 15, 16]);
+  const videoTrack = parseTrackSampleTables(result, moovSlice.subarray(moovBoxes[1].start + 8, moovBoxes[1].end));
+  const audioTrack = parseTrackSampleTables(result, moovSlice.subarray(moovBoxes[2].start + 8, moovBoxes[2].end));
+  expect(videoTrack.samples).toEqual([[1, 2, 3], [4, 5], [6, 7, 8, 9]]);
+  expect(audioTrack.samples).toEqual([[10, 11], [12, 13, 14], [15, 16]]);
+  expect(videoTrack.stss).toEqual([1, 3]);
+  expect(videoTrack.stts).toEqual([[1, 1000], [1, 2000], [1, 1000]]);
+  expect(audioTrack.stss).toBeNull();
+  expect(videoTrack.ctts).toBeNull();
+  expect(audioTrack.elst).toBeNull();
   expect(finalizeMp4(result)).toBe(result);
   expect(() => finalizeMp4(fragmented.subarray(0, 12))).toThrow('Invalid MP4 metadata');
+});
+
+it('preserves signed composition offsets and track start delays in ctts and elst', () => {
+  const fragmented = buildFragmentedMp4Fixture({ videoCtos: [500, -250, 0], audioInitialTfdt: 4800 });
+  const result = finalizeMp4(fragmented);
+  const top = readTopBoxes(result);
+  const moovSlice = result.subarray(top[1].start + 8, top[1].end);
+  const moovBoxes = readTopBoxes(moovSlice);
+  const videoTrack = parseTrackSampleTables(result, moovSlice.subarray(moovBoxes[1].start + 8, moovBoxes[1].end));
+  const audioTrack = parseTrackSampleTables(result, moovSlice.subarray(moovBoxes[2].start + 8, moovBoxes[2].end));
+  expect(videoTrack.ctts).toEqual({ version: 1, entries: [[1, 500], [1, -250], [1, 0]] });
+  expect(videoTrack.elst).toBeNull();
+  expect(audioTrack.elst).toEqual([
+    { segmentDuration: 100, mediaTime: -1 },
+    { segmentDuration: 107, mediaTime: 0 },
+  ]);
+  expect(audioTrack.samples).toEqual([[10, 11], [12, 13, 14], [15, 16]]);
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });

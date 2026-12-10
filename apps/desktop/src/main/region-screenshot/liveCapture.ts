@@ -108,7 +108,7 @@ export async function captureLiveRegion(display: Display, selection: RegionRect,
   if (image.getSize().width !== output.width || image.getSize().height !== output.height) image = image.resize(output);
   const size = image.getSize();
   const pixels = image.toBitmap();
-  return { ...size, data: pixels.buffer instanceof ArrayBuffer ? new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength) : new Uint8Array(pixels) };
+  return { ...size, data: pixels.buffer instanceof ArrayBuffer && pixels.byteOffset === 0 && pixels.byteLength === pixels.buffer.byteLength ? new Uint8Array(pixels.buffer) : new Uint8Array(pixels) };
 }
 
 export class RegionVideoCapture {
@@ -137,7 +137,7 @@ export class RegionVideoCapture {
     let image = source.crop(mapping.crop);
     if (image.getSize().width !== output.width || image.getSize().height !== output.height) image = image.resize(output);
     const pixels = image.toBitmap();
-    return { ...image.getSize(), data: pixels.buffer instanceof ArrayBuffer ? new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength) : new Uint8Array(pixels) };
+    return { ...image.getSize(), data: pixels.buffer instanceof ArrayBuffer && pixels.byteOffset === 0 && pixels.byteLength === pixels.buffer.byteLength ? new Uint8Array(pixels.buffer) : new Uint8Array(pixels) };
   }
 
   stop(): void { this.generation++; this.native?.stop(); this.native = null; }
