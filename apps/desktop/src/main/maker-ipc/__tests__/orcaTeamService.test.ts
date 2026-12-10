@@ -1,4 +1,5 @@
 import { createOrcaTeamEnd } from '../orcaTeamEnd.js';
+import { rememberOrcaSessionRole } from '../orcaMcpHydrationCache.js';
 import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorization.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
@@ -131,7 +132,9 @@ describe('model Orca cleanup authority', () => {
   const callbacks = source.slice(source.indexOf('    switchFocus: async ('), source.indexOf('    listAvailableModels: async ('));
   const disable = source.slice(source.indexOf('  async function clearLeadOrcaRoleState('), source.indexOf('  setSideChatArchiveCleanup('));
   function compile(bindings: Record<string, unknown>, text = `return ({${callbacks}});`) {
-    return new Function('createOrcaTeamEnd', ...Object.keys(bindings), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(createOrcaTeamEnd, ...Object.values(bindings));
+    const transpiled = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const evaluate = new Function('createOrcaTeamEnd', 'rememberOrcaSessionRole', ...Object.keys(bindings), transpiled);
+    return evaluate(createOrcaTeamEnd, rememberOrcaSessionRole, ...Object.values(bindings));
   }
 
   it('leaves the team retryable when strict close fails after draining a Worker delivery', async () => {
@@ -808,6 +811,7 @@ describe('OrcaTeamService', () => {
     const directSend = vi.fn();
     const normalEnqueue = vi.fn();
     const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
       createId: () => 'startup-continue',
       getSessionMeta: async () => ({}),
       getSessionRowSnapshot: async () => ({ title: 'Worker', status: 'active', userSendAt: null }),

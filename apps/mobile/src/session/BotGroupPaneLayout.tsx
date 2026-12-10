@@ -28,7 +28,7 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
   const drawer = useConversationTaskDrawer({ enabled: layout.enabled && !threadRootId, persistent, width: layout.drawerWidth });
   const viewport = useMemo(() => ({ x: detail.x, y: detail.y, width: detail.width, height }),
     [detail.x, detail.y, detail.width, height]);
-  const retain = Platform.OS === 'ios' && geometry.regularWidth && geometry.reservedRegionsSupported;
+  const retain = Platform.OS === 'ios' && (persistent || (layout.enabled && !threadRootId));
   const retainedHeight = useRef(Math.max(1, height - (drawerTop ?? geometry.insets.top)));
   if (focused) retainedHeight.current = Math.max(1, height - (drawerTop ?? geometry.insets.top));
   return <View style={styles.root}>

@@ -1,12 +1,18 @@
 import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Image, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import { Text } from '@/components/AppText';
 import { RichContentContext, useDeferredRichContent } from './richContentContext';
 import { Directory, File, Paths } from 'expo-file-system';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { buildMermaidWebViewHtml } from '@/session/mermaidWebViewHtml';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
+import {
+  getCachedMermaidRuntime,
+  loadMermaidRuntime,
+} from '@/session/webviewRuntimeAssets';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { radius, spacing } from '@/theme/tokens';
+import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
 const EXPORT_PNG_SCALE = 3;
 const EXPORT_TIMEOUT_MS = 10_000;
@@ -44,6 +50,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   testID,
   zoomable = false,
 }, ref) {
+  const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors, mode } = useTheme();
   const runtime = useContext(RichContentContext);
@@ -61,6 +68,11 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     ? snapshot?.runtime === runtime && snapshot?.key === cacheKey ? snapshot.uri : cachedPreview
       : undefined;
   const mountWebView = useDeferredRichContent(active && !preview && (!previewEnabled || width > 0), cacheKey, previewEnabled);
+  const cachedMermaid = getCachedMermaidRuntime();
+  const [loadedMermaid, setLoadedMermaid] = useState<string | null>(null);
+  const [runtimeFailed, setRuntimeFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const mermaidJs = cachedMermaid ?? loadedMermaid;
   const currentKeyRef = useRef(cacheKey);
   currentKeyRef.current = active ? cacheKey : '';
   const webViewRef = useRef<WebView | null>(null);
@@ -68,9 +80,36 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const exportSeqRef = useRef(0);
 
   useEffect(() => {
-    if (!mountWebView) return undefined;
+    if (!mountWebView) return;
+    const cached = getCachedMermaidRuntime();
+    if (cached !== null) {
+      setRuntimeFailed(false);
+      setLoadedMermaid(cached);
+      return;
+    }
+    let cancelled = false;
+    setRuntimeFailed(false);
+    void loadMermaidRuntime()
+      .then((runtimeJs) => {
+        if (!cancelled) {
+          setRuntimeFailed(false);
+          setLoadedMermaid(runtimeJs);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRuntimeFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mountWebView, active, source, retryCount]);
+
+  const webViewReady = mountWebView && mermaidJs !== null;
+
+  useEffect(() => {
+    if (!webViewReady) return undefined;
     return registerMobileMessageWebView('mermaid');
-  }, [mountWebView]);
+  }, [webViewReady]);
 
   useImperativeHandle(ref, () => ({
       zoom(factor) {
@@ -148,7 +187,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
 
   const html = useMemo(
     () => {
-      if (!mountWebView) return '';
+      if (!webViewReady || mermaidJs === null) return '';
       return buildMermaidWebViewHtml(source, {
         surfaceChip: canvas,
         textPrimary: colors.textPrimary,
@@ -158,9 +197,10 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         deferSource,
         zoomable,
         preview: previewEnabled && failedKey !== cacheKey,
+        mermaidJs,
       });
     },
-    [mountWebView, source, canvas, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey],
+    [webViewReady, mermaidJs, source, canvas, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey],
   );
   return (
     <View
@@ -178,7 +218,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         style={styles.preview}
         onError={() => { runtime?.delete(cacheKey); setFailedKey(cacheKey); }}
       />
-      ) : mountWebView ? (
+      ) : webViewReady ? (
         <WebView
         key={cacheKey}
         automaticallyAdjustContentInsets={false}
@@ -195,6 +235,29 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         }}
         style={styles.webView}
       />
+      ) : mountWebView && runtimeFailed ? (
+        <View style={styles.loading} testID="mermaid.runtimeError">
+          <Text style={styles.errorText}>
+            {t('files.preview.readFailed')}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setRuntimeFailed(false);
+              setRetryCount((value) => value + 1);
+            }}
+            style={styles.retryButton}
+            testID="mermaid.runtimeRetry"
+          >
+            <Text style={styles.retryText}>
+              {t('message.attachmentPreview.retry')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : mountWebView ? (
+        <View style={styles.loading}>
+          <ActivityIndicator color={colors.textSecondary} />
+        </View>
       ) : null}
     </View>
   );
@@ -235,5 +298,28 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surfaceChip,
     flex: 1,
     width: '100%',
+  },
+  loading: {
+    alignItems: 'center',
+    flex: 1,
+    gap: spacing.xs,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+  },
+  errorText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+    textAlign: 'center',
+  },
+  retryButton: {
+    justifyContent: 'center',
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+  },
+  retryText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
   },
 });

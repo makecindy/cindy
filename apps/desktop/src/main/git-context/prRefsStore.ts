@@ -51,8 +51,21 @@ function shownCardId(content: unknown): string | null {
   }
 }
 
+const LEGACY_PR_PRIORITY_THRESHOLD = 1000000000000;
+
 function manualPrPriority() {
-  return sql<number>`case when ${sessionPrRefs.priority} >= 1000000000000 then 0 else ${sessionPrRefs.priority} end`;
+  return sql<number>`case when ${sessionPrRefs.priority} >= ${LEGACY_PR_PRIORITY_THRESHOLD} then 0 else ${sessionPrRefs.priority} end`;
+}
+
+function newUnpinnedPrPriority(sessionId: string) {
+  return sql<number>`(select coalesce(max(${sessionPrRefs.priority}) + 1, 0)
+    from ${sessionPrRefs}
+    where ${sessionPrRefs.sessionId} = ${sessionId}
+      and ${sessionPrRefs.pinned} = 0
+      and ${sessionPrRefs.removedAt} is null
+      and ${sessionPrRefs.associationSource} = 'explicit'
+      and ${sessionPrRefs.priority} > 0
+      and ${sessionPrRefs.priority} < ${LEGACY_PR_PRIORITY_THRESHOLD})`;
 }
 
 function prRefColumns() {
@@ -172,6 +185,7 @@ async function upsertPrRefsWithinWrite(
         lastSeenAt: ts,
         associationSource: 'explicit',
         associationOrigin: origin,
+        priority: newUnpinnedPrPriority(sessionId),
       })
       .onConflictDoUpdate({
         target: [
@@ -611,7 +625,7 @@ async function managePrRefsWithinWrite(
           manuallyAdded: true,
           associationSource: 'explicit',
           associationOrigin: origin,
-          priority: 0,
+          priority: newUnpinnedPrPriority(sessionId),
         }));
     }
   } else if (action.action === 'reorder') {

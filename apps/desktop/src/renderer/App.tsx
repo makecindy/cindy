@@ -85,6 +85,7 @@ import {
   applyRemoteDraftModelGroupPreference,
   applyRemoteDraftPluginEnginePreference,
   subscribeDraft,
+  setDraftPermissionMode,
   setEffortForModel,
   setFastModeForModel,
   setWorktreePreference,
@@ -181,7 +182,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
     fastMode: (draft.fastModeByModel[cc.model] ?? false),
     providerId: cc.providerId ?? null,
-  });
+  }, payload.ownerStamp);
   window.electronAPI.syncNewMakerDraft(payload);
 }
 
@@ -331,6 +332,7 @@ export function App() {
         taskProviderId,
         appDefaultSelection,
         modelGroup,
+        permissionMode,
         deviceId,
         agentDeviceId,
         agentDeviceName,
@@ -344,6 +346,9 @@ export function App() {
         if (!agent) {
           if (active && modelGroup !== undefined) {
             applyRemoteDraftModelGroupPreference(modelGroup);
+          }
+          if (active && permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
           }
           return;
         }
@@ -365,6 +370,9 @@ export function App() {
                 effort,
               });
             }
+            if (permissionMode !== undefined) {
+              setDraftPermissionMode(permissionMode);
+            }
           }
           return;
         }
@@ -380,6 +388,9 @@ export function App() {
             fast,
             markModelChoice: active && markModelChoice !== false,
           });
+          if (active && permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
+          }
           return;
         }
         const vendor = agentKindToVendor(agent);
@@ -415,6 +426,9 @@ export function App() {
           }
           if (modelGroup !== undefined) {
             applyRemoteDraftModelGroupPreference(modelGroup);
+          }
+          if (permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
           }
         }
         if (effort !== undefined) {

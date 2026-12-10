@@ -95,7 +95,12 @@ describe('Claude Code request context at settlement', () => {
     if (test.child) assistant('child', {}, 'task-child');
     if (test.compact) send({ type: 'system', subtype: 'compact_boundary',
       compact_metadata: { trigger: 'auto', pre_tokens: 277, post_tokens: 120000 } });
-    const metering = ctx.tracker.getRequestMetering();
+    const requests = test.child || test.anotherId ? 2 : 1;
+    const metering = { epoch: ctx.tracker.getRequestMetering().epoch, models: [{
+      model: 'claude-opus-4-6', inputTokens: 277 * requests, outputTokens: requests,
+      cacheReadTokens: test.fields.cache_read_input_tokens ?? 0,
+      cacheCreateTokens: test.fields.cache_creation_input_tokens ?? 0,
+    }] };
     const usage = { input_tokens: test.input ?? 277, output_tokens: test.output ?? 1,
       cache_read_input_tokens: 497792, cache_creation_input_tokens: test.creation ?? 0 };
     send({ type: 'result', num_turns: 'turns' in test ? test.turns : 1, result: 'ok', usage });

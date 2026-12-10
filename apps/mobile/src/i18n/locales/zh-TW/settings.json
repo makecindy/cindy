@@ -243,7 +243,10 @@
     "liveActivityHint": "在鎖定畫面和動態島上顯示進行中的任務。它和訊息通知分開設定，互不影響。",
     "liveActivitySystemOff": "iOS 設定裡關閉了 {{appName}} 的「即時動態」，需要在系統設定中開啟後才會顯示。",
     "liveActivityOpenSystem": "打開系統設定",
-    "liveActivitySaveFailed": "設定已在本次使用中生效，但未能儲存。"
+    "liveActivitySaveFailed": "設定已在本次使用中生效，但未能儲存。",
+    "liveUpdates": "即時更新",
+    "liveUpdatesHint": "在鎖定畫面和狀態列顯示進行中的任務。它和訊息通知分開設定，互不影響。",
+    "liveUpdatesSystemOff": "Android 設定裡關閉了 {{appName}} 的「即時更新」，需要在系統設定中開啟後才會顯示。"
   },
   "about": {
     "sectionTitle": "關於這臺手機",
@@ -690,5 +693,45 @@
   },
   "sharing": {
     "title": "分享與禮品卡"
+  },
+  "community": {
+    "sectionTitle": "社群",
+    "officialGroupLabel": "Cindy 回饋交流群",
+    "officialGroupHint": "在 Cindy 內加入官方群聊，與團隊及其他使用者交流體驗、回饋問題。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "診斷與問題回報",
+    "toggle": "自動傳送當機與異常診斷",
+    "footer": "正式版預設關閉，TestFlight、Beta、Canary 等測試版本預設開啟，可隨時關閉。只傳送去識別化後的錯誤類型、錯誤碼和計數，不會上傳對話內容、附件或手機上的詳細除錯日誌。",
+    "unconfigured": "目前版本未設定診斷上傳。",
+    "status": {
+      "idle": "暫無待傳送的診斷",
+      "uploading": "正在傳送…",
+      "pending": "{{n}} 筆待傳送",
+      "lastUpload": "最近上傳 {{time}}",
+      "lastUploadCode": "最近上傳 {{time}} · #{{code}}",
+      "waitingNetwork": "等待連網後自動補傳"
+    },
+    "snapshot": "傳送目前狀態快照",
+    "upload": "上傳診斷記錄",
+    "sending": "傳送中…",
+    "enabledFeedback": "已開啟，發生當機或異常時會自動傳送診斷。",
+    "disabledFeedback": "已關閉，手機上待傳送的診斷已清空。",
+    "saveFailed": "設定未能儲存，重新啟動後可能恢復原值。",
+    "result": {
+      "uploaded": "已傳送，回報編號 #{{code}}",
+      "uploadedCopied": "已傳送，回報編號 #{{code}} 已複製",
+      "uploadedNoCode": "已傳送",
+      "queuedOffline": "網路無法使用，連網後會自動補傳。",
+      "queuedRetry": "暫未傳送成功，稍後會自動重試。",
+      "offline": "網路無法使用，請連網後重試。",
+      "unconfigured": "目前版本未設定診斷上傳。",
+      "consentRequired": "需先同意隱私政策才能上傳診斷。",
+      "consentUnknown": "暫時無法確認隱私授權狀態，請稍後重試。",
+      "authPending": "正在確認登入狀態，請稍後重試。",
+      "busy": "正在傳送，請稍候。",
+      "disabled": "請先開啟自動傳送當機與異常診斷。",
+      "failed": "傳送失敗，請稍後重試。"
+    }
   }
 }

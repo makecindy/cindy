@@ -458,16 +458,23 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
     }]]),
     activeTasksByGroup: new Map([['group-1', {
       sidebarTasks: [{ session: { id: 'group-task', status: 'active', deviceLinkDeviceId: 'host', title: 'Group Cindy task' }, status: 'pending' }],
-      inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
-      inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0,
+      inbox: [], working: [], snoozed: [], archived: [],
+      allTasks: [
+        { session: { id: 'group-task', status: 'active', deviceLinkDeviceId: 'host', title: 'Group Cindy task' }, status: 'pending' },
+        { session: { id: 'group-snoozed', status: 'active', deviceLinkDeviceId: 'host', title: 'Group snoozed task' }, status: 'snoozed' },
+        { session: { id: 'group-muted', status: 'active', deviceLinkDeviceId: 'host', title: 'Group muted task' }, status: null },
+        { session: { id: 'group-archived', status: 'archived', deviceLinkDeviceId: 'host', title: 'Group archived task' }, status: 'done' },
+        { session: { id: 'group-pinned', status: 'active', pinnedAt: '2026-12-06T09:00:00Z', deviceLinkDeviceId: 'host', title: 'Group pinned task' }, status: 'pending' },
+      ],
+      inboxCount: 1, workingCount: 0, snoozedCount: 1, archivedCount: 1, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0,
     }]]),
   } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>;
   await render(0, options);
-  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-muted', 'host:group-snoozed', 'host:group-task']));
   await act(async () => byId('home.teammatesShowAll')!.click());
-  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-muted', 'host:group-snoozed', 'host:group-task']));
   await act(async () => byId('home.teammatesHeader')!.click());
-  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-muted', 'host:group-snoozed', 'host:group-task']));
   const collapsedTasksToggle = byId('home.teammatesStripTasksToggle');
   expect(collapsedTasksToggle).not.toBeNull();
   expect(byId('home.teammatesStripTask.follow-up')).toBeNull();

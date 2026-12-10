@@ -383,7 +383,10 @@ export function isPendingHostCreation(record: DurableOutboxRecord): boolean {
   return record.creation?.needsHostCreation === true && hasUncreatedHostSession(record);
 }
 
-export const isPendingHostDialogueCreation = isPendingHostCreation;
+export function isPendingHostDialogueCreation(record: DurableOutboxRecord): boolean {
+  return hasUncreatedHostSession(record) && !record.chat && !record.creation?.cancelled
+    && (record.creation?.needsHostCreation === true || record.cancelRequested === true);
+}
 
 export function isDurableOutboxHandedOff(record: Pick<DurableOutboxRecord, 'state' | 'retrySafe' | 'historyConfirmed' | 'cleanupOutcome'>): boolean {
   return (record.state === "host-owned" && (record.retrySafe === true || record.historyConfirmed === true))

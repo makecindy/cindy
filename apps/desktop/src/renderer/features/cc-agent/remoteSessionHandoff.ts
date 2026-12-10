@@ -398,6 +398,7 @@ export async function resumePersistedRemoteCreation(
               baseRepo: record.worktree.baseRepo,
               name: record.worktree.name ?? '',
               sourceBranch: record.worktree.sourceBranch ?? 'HEAD',
+              ...(record.worktree.sparseProfile ? { sparseProfile: record.worktree.sparseProfile } : {}),
               resolveName: async (name) => {
                 try {
                   return await resolveTaskWorktreeName(record.firstMessage.content, name);

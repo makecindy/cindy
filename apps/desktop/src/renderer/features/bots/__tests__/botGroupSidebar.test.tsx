@@ -4,6 +4,7 @@ import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, write
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createIpcError } from '../../../../shared/ipc-errors';
 import { toast } from '@/lib/toast';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
@@ -203,6 +204,26 @@ describe('TeammatesSection group chats', () => {
     await screen.findByText('bots.groupChat.lifecycle.hiddenGroupsEmpty');
     expect(hiddenGroups.mock.calls).toEqual([[{ type: 'list' }], [{ type: 'restore', id: 'hidden-group', revision: 3 }]]);
     expect(mocks.refreshGroups).toHaveBeenCalledOnce();
+  });
+
+  it('checks the list after an unknown restore and removes the notice when the list is confirmed', async () => {
+    const verified = Promise.withResolvers<{ ok: true; groups: [] }>();
+    const hiddenGroups = vi.fn()
+      .mockResolvedValueOnce({ ok: true, groups: [{ id: 'hidden-group', name: 'Hidden project', revision: 3 }] })
+      .mockRejectedValueOnce(createIpcError('RESULT_UNKNOWN', 'The response was lost'))
+      .mockReturnValueOnce(verified.promise);
+    window.electronAPI.maker.chatServer.hiddenGroups = hiddenGroups;
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hiddenGroups' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.list.unhideNamed:{"name":"Hidden project"}' }));
+    expect((await screen.findByRole('status')).textContent).toBe('bots.groupChat.lifecycle.checkingRestore');
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => { verified.resolve({ ok: true, groups: [] }); });
+    await screen.findByText('bots.groupChat.lifecycle.hiddenGroupsEmpty');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(hiddenGroups.mock.calls).toEqual([[{ type: 'list' }], [{ type: 'restore', id: 'hidden-group', revision: 3 }], [{ type: 'list' }]]);
   });
 
   it('uses the server group result after stopping while preserving new failures and decisions', async () => {
@@ -586,11 +607,12 @@ describe('TeammatesSection group chats', () => {
   });
 });
 
-it('localizes the join preview without presenting its subject as a chat author', async () => {
+it('omits member-joined notices from the sidebar preview', async () => {
   mocks.groups = [group({ lastMessage: { authorKind: 'system', authorName: 'Taylor',
     noticeCode: 'member-joined', preview: 'Fallback text', createdAt: 30 } })];
   await renderSidebar();
-  expect(screen.getByText('bots.groupChat.notice.memberJoined:{"name":"Taylor"}')).toBeTruthy();
+  expect(screen.getByText('bots.groupChat.sidebar.empty')).toBeTruthy();
+  expect(screen.queryByText(/memberJoined/)).toBeNull();
   expect(screen.queryByText(/Fallback text/)).toBeNull();
 });
 

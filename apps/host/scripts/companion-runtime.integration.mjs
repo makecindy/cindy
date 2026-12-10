@@ -51,6 +51,7 @@ import { mergeCompanionsInto } from '../../desktop/src/main/companion-cloud/merg
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 
 const until = async (check, reason, timeoutMs = 5000) => {
@@ -356,10 +357,15 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       },
     },
     profileHold: () => input.profileHoldReason(),
+    profileHoldGeneration: () => input.profileHoldGeneration(),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => input.workingDirectoryRecovery()),
     schedulerQueue: () => input.schedulerQueue(),
     scriptBroker: { async call() { assert.fail('The companion plan only runs a pre-run check'); } },
     async bootstrapSession() { assert.fail('The pre-run check must skip before creating a task'); },
     restoreArchivedSessionForSend: async () => {},
+    getManagedWorktreeReadinessForSession: async (_id, dir) =>
+      lstat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     listProviders: async () => [],
     agents: () => ['pi'],
     quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
@@ -805,6 +811,19 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   };
   await refused(historyTask, 'non-canonical-input');
   await refused(canonical, 'other-owner-input', guest, providerShareHostPeer('fixture-share', 'node-fixture'));
+
+  const hiddenAt = Date.now();
+  const setProfileHidden = opened.db.prepare('UPDATE bot_profiles SET hidden_at=? WHERE id=?');
+  setProfileHidden.run(hiddenAt, actor.externalId);
+  assert.equal(await readSession(canonical, { forHandoff: true }), null);
+  await input.closeRuntime(canonical);
+  const hiddenInput = { clientId: 'hidden-companion-input', text: 'Reply to this hidden companion input' };
+  await enqueue(canonical, hiddenInput);
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'The hidden companion did not receive its input');
+  await finishInput(hiddenInput.clientId, 'Reply from the hidden companion');
+  assert.equal(opened.db.prepare('SELECT hidden_at FROM bot_profiles WHERE id=?').get(actor.externalId).hidden_at, hiddenAt);
+  await refused(historyTask, 'hidden-companion-history-input');
+  setProfileHidden.run(null, actor.externalId);
 
   const authorization = await runtime.captureHome(actor.externalId);
   assert.ok(authorization);

@@ -179,6 +179,14 @@ test('each Learn channel is claimed only by the Learn family', () => {
   }]), /learn:apply has two reply scopes/);
 });
 
+test('every companion profile channel participates in the shared reply scope', () => {
+  const manifest = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'companion-profile')!;
+  const channels = HOST_IPC_FAMILIES['companion-profile'].map(entry => entry.channel).sort();
+  assert.deepEqual([...manifest.replyChannels ?? []].sort(), channels);
+  const scopes = createHostReplyScopes(testAssemblyContext());
+  for (const channel of channels) assert.equal(typeof scopes(channel), 'function', channel);
+});
+
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {
   const ctx = testAssemblyContext();
   const builtin = HOST_INLINE_REPLY_SCOPES.find(c => c.family === 'builtin-api-key')!;

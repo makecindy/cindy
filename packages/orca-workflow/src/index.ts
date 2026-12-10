@@ -28,3 +28,18 @@ export {
   type OrcaInitialWorkerRef,
   type OrcaWorkerPromptMeta,
 } from './orca-bridge-prompt.js';
+export {
+  formatOrcaReportNotice,
+  formatOrcaReportNoticeBody,
+  normalizeOrcaReportOutcome,
+  normalizeOrcaReportSummary,
+  orcaReportCharCount,
+  orcaReportFallbackSummary,
+  shouldSendOrcaReportNotice,
+  ORCA_REPORT_NOTICE_MIN_CHARS,
+  ORCA_REPORT_OUTCOMES,
+  ORCA_REPORT_PAGE_CHARS,
+  ORCA_REPORT_SUMMARY_MAX_CHARS,
+  type OrcaReportNoticeParams,
+  type OrcaReportOutcome,
+} from './orca-report-notice.js';

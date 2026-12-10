@@ -11,7 +11,13 @@ import type { WorktreeMeta } from './types.js';
 export type WorktreeRestoreStatus =
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
   | { state: 'no-worktree' }
-  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean; autoRestoreFailed?: boolean }
+  | {
+      state: 'restorable';
+      worktreePath: string;
+      hasSnapshot: boolean;
+      autoRestoreFailed?: boolean;
+      autoRestoreFailureReason?: 'git-error' | 'references-unverified';
+    }
   | { state: 'gone'; worktreePath: string };
 
 export interface ParsedManagedPath {
@@ -23,6 +29,7 @@ interface WorktreeRestorePlan {
   status: WorktreeRestoreStatus;
   parsed?: ParsedManagedPath;
   branch?: string;
+  sparseProfile?: string;
   recordUnreadable?: true;
 }
 
@@ -227,5 +234,6 @@ export async function getWorktreeRestorePlan(sessionId: string, reads: WorktreeR
     status: { state: 'restorable', worktreePath, hasSnapshot },
     parsed: restoreParsed,
     branch: branchResolution.branch,
+    ...(registeredForPath?.sparseProfile ? { sparseProfile: registeredForPath.sparseProfile } : {}),
   };
 }

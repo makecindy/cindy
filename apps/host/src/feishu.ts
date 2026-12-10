@@ -25,6 +25,7 @@ export interface HostFeishuPorts {
   attach(im: Feishu): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
   onStatusInvalidated?(): void;
+  shareBaseUrl?: () => string | null | undefined;
   createIm?: typeof createPersonalFeishuTransport;
 }
 
@@ -39,13 +40,16 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     if (!ports.isCurrent()) return false;
     try { ports.assertWritable(); return true; } catch { return false; }
   };
-  const { secrets } = createOwnerScopedImSecretStore({
+  const createSecrets = (readOnlyRecovery: boolean) => createOwnerScopedImSecretStore({
+    readOnlyRecovery,
     userDataDir: () => ports.profileDir,
     ownerStorageKey: () => available() ? dataOwnerStorageKey(ports.ownerId) : null,
     isAvailable: available,
     encrypt: value => ports.credentials.encrypt(value),
     decrypt: value => ports.credentials.decrypt(value),
-  });
+  }).secrets;
+  const secrets = createSecrets(false);
+  const readStatusSecret = createSecrets(true).read;
   const safeLog: NonNullable<ImHost['createLogger']> = () => {
     const scoped = createLogger('host:feishu-transport');
     return {
@@ -68,6 +72,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   const im = (ports.createIm ?? createPersonalFeishuTransport)(host, {
     shouldAnnounceLifecycle: () => ports.isCurrent(),
     guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),
+    shareBaseUrl: ports.shareBaseUrl,
   });
   const attached = ports.attach(im);
   const unsubscribe = ports.onStatusInvalidated && im.onSettingsStateChange(ports.onStatusInvalidated);
@@ -93,9 +98,9 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   });
   const project = (nativeClient = false) => {
     const status = im.getStatus();
-    const appId = secrets.read('feishu_bot_app_id');
-    const appSecret = secrets.read('feishu_bot_app_secret');
-    const service = secrets.read('feishu_bot_service');
+    const appId = readStatusSecret('feishu_bot_app_id');
+    const appSecret = readStatusSecret('feishu_bot_app_secret');
+    const service = readStatusSecret('feishu_bot_service');
     const ownerOpenId = im.getOwnerOpenId();
     return {
       status: { kind: status.kind, ...(status.kind === 'error' ? { code: 'FEISHU_CONNECTION_FAILED' } : {}) },

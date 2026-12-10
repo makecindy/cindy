@@ -9,7 +9,8 @@ import { assertBotSkillDirectory, BotSkillStoreError, deleteBotSkill, listBotSki
   withBotSkillWrite } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { botSkillSettingsDetail, botSkillSettingsSummary, patchBotSkillForSettings, readBotCoreSkill } from '../../../desktop/src/main/maker-ipc/botSkillSettingsCore.js';
 import { captureWorkspaceResources, WorkspaceResourceError } from '../../../desktop/src/main/workspace-migration/service.js';
-import { botProfileDir, isRealSkillSlot, migrateHostBotSkillHome, readLegacyBotSkillHomes } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { botProfileDir, isRealSkillSlot, migrateHostBotSkillHomeExclusively, readLegacyBotSkillHomes } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { BotSkillMigrationAdmissionError } from '../../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
 import { BOT_SKILL_SLOTS, isBotSkillTouched } from '../../../desktop/src/main/maker-ipc/botSkillMigrationState.js';
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
@@ -90,7 +91,22 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         assertBotSkillDirectory(scope.root, bot.home);
         if (bot.projectMode) assertResourceDirectory(scope, bot, path.join(bot.workspace!, '.agents', 'skills'));
       };
-      await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check, bot.workspace);
+      await migrateHostBotSkillHomeExclusively({
+        ownerRoot: scope.root, profileRoot: ports.profileDir, ownerId: scope.database.userId, botId: bot.botId,
+        projectMode: bot.projectMode, workspace: bot.workspace, assertWritable: check,
+        async verifyBot() {
+          const [row] = await scope.database.client.drizzle.select({ status: botProfiles.status })
+            .from(botProfiles).where(eq(botProfiles.id, bot.botId)).limit(1);
+          check();
+          if (!row || row.status === 'deleting') throwIpcError('NOT_FOUND', 'Buddy not found');
+        },
+      }).catch(error => {
+        if (error instanceof BotSkillMigrationAdmissionError
+          || (error instanceof Error && /^MIGRATION_(BUSY|LOCK_UNAVAILABLE)$/.test(error.message))) {
+          throwIpcError('PRECONDITION_FAILED', 'Legacy skills are being migrated; retry shortly');
+        }
+        throw error;
+      });
     });
   }
 

@@ -18,6 +18,7 @@ export interface SessionTailBannerProps {
   providerName?: string | null;
   onRecoverHistory?: () => void;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
+  providerGroupSwitchOffer?: { label: string; onPress(): void } | null;
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
   onContinue(): void;
   onDismiss(): void;
@@ -33,6 +34,7 @@ export function SessionTailBanner({
   onRecoverHistory,
   onDiagnose,
   modelGroupSwitchOffer,
+  providerGroupSwitchOffer,
 }: SessionTailBannerProps) {
   const { t } = useTranslation();
   const isInterrupted =
@@ -63,21 +65,22 @@ export function SessionTailBanner({
         )
       : null;
   const showContinue = state.kind === 'interrupted' || state.retryable;
+  const switchOffer = providerGroupSwitchOffer ?? modelGroupSwitchOffer;
   const actions = (
     <>
-      {modelGroupSwitchOffer ? (
+      {switchOffer ? (
         <ErrorNoticeAction
           primary
           disabled={busy}
           busy={busy}
-          label={modelGroupSwitchOffer.label}
-          onPress={modelGroupSwitchOffer.onPress}
-          testID="session.tailBanner.modelGroupSwitch"
+          label={switchOffer.label}
+          onPress={switchOffer.onPress}
+          testID={providerGroupSwitchOffer ? "session.tailBanner.providerGroupSwitch" : "session.tailBanner.modelGroupSwitch"}
         />
       ) : null}
       {showContinue ? (
         <ErrorNoticeAction
-          primary={!modelGroupSwitchOffer}
+          primary={!switchOffer}
           disabled={busy}
           busy={busy}
           label={
