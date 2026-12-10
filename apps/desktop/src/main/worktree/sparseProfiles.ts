@@ -421,15 +421,19 @@ function collapseConeSparsePaths(sparsePaths: readonly string[]): string[] {
 
 export function expectedConeSparseCheckoutLines(sparsePaths: readonly string[], ignoreCase: boolean): Set<string> {
   const expected = new Set<string>(['/*', '!/*/']);
-  for (const dir of collapseConeSparsePaths(ignoreCase ? sparsePaths.map(foldGitPathCase) : sparsePaths)) {
+  const dirs = collapseConeSparsePaths(ignoreCase ? sparsePaths.map(foldGitPathCase) : sparsePaths);
+  const parents = new Set<string>();
+  for (const dir of dirs) {
     const segments = dir.split('/');
     for (let index = 1; index < segments.length; index += 1) {
-      const prefix = segments.slice(0, index).join('/');
-      expected.add('/' + prefix + '/');
-      expected.add('!/' + prefix + '/*/');
+      parents.add(segments.slice(0, index).join('/'));
     }
-    expected.add('/' + dir + '/');
   }
+  for (const prefix of [...parents].sort((left, right) => left.split('/').length - right.split('/').length || left.localeCompare(right))) {
+    expected.add('/' + prefix + '/');
+    expected.add('!/' + prefix + '/*/');
+  }
+  for (const dir of dirs) expected.add('/' + dir + '/');
   return expected;
 }
 
@@ -457,6 +461,7 @@ export function createConeSparsePathMatcher(sparsePaths: readonly string[], igno
     const cleanDir = (ignoreCase ? foldGitPathCase(dir) : dir).replace(/^\/+|\/+$/g, '');
     if (!cleanDir) continue;
     selected.add(cleanDir);
+    selectedPrefixes.add(cleanDir);
     for (let slash = cleanDir.indexOf('/'); slash >= 0; slash = cleanDir.indexOf('/', slash + 1)) selectedPrefixes.add(cleanDir.slice(0, slash));
   }
   return { selected, selectedPrefixes, ignoreCase };
@@ -466,8 +471,11 @@ export function isPathCoveredByConeSparsePathMatcher(relPath: string, matcher: C
   const lastSlash = normalized.lastIndexOf('/');
   if (lastSlash < 0) return true;
   const parent = normalized.slice(0, lastSlash);
-  return matcher.selected.has(normalized) || matcher.selectedPrefixes.has(normalized)
-    || matcher.selected.has(parent) || matcher.selectedPrefixes.has(parent);
+  if (matcher.selectedPrefixes.has(normalized) || matcher.selected.has(parent) || matcher.selectedPrefixes.has(parent)) return true;
+  for (let slash = parent.lastIndexOf('/'); slash >= 0; slash = parent.lastIndexOf('/', slash - 1)) {
+    if (matcher.selectedPrefixes.has(parent.slice(0, slash))) return true;
+  }
+  return false;
 }
 
 export function isPathCoveredByConeSparsePaths(relPath: string, sparsePaths: readonly string[], ignoreCase: boolean): boolean {
