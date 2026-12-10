@@ -9,6 +9,7 @@ import type {
   Logger,
   Schedule,
   ScheduleNotifyConfig,
+  ScheduleMutationGuard,
   Scheduler,
   UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
@@ -337,6 +338,69 @@ export class ProjectAutomationLoader {
     return { workingDir, inserted, updated, deleted: 0, skipped: null };
   }
 
+  async updateScheduleModelRoute(
+    id: string,
+    buildPatch: (current: Schedule) => Promise<UpdateScheduleInput>,
+    expected: ScheduleMutationGuard | undefined,
+    assertCurrent: () => void,
+  ): Promise<Schedule> {
+    const scheduler = this.deps.scheduler;
+    assertCurrent();
+    const initial = await scheduler.get(id);
+    assertCurrent();
+    const guardedPatch = async (current: Schedule) => {
+      assertCurrent();
+      const patch = await buildPatch(current);
+      assertCurrent();
+      return patch;
+    };
+    if (initial?.source !== 'project' || !initial.workingDir || !initial.projectConfigId) {
+      return scheduler.updateFromCurrent(id, guardedPatch, expected);
+    }
+    const { workingDir, projectConfigId } = initial;
+    return this.serializeProjectMutation(workingDir, () => scheduler.updateFromCurrent(id, guardedPatch, expected,
+      async (candidate, current) => {
+        assertCurrent();
+        if (current.source !== 'project' || current.workingDir !== workingDir || current.projectConfigId !== projectConfigId) {
+          throw new Error('Project automation changed; retry the model update');
+        }
+        if (candidate.workingDir !== workingDir || candidate.projectConfigId !== projectConfigId ||
+            (!candidate.model?.trim() && !current.model?.trim())) return;
+        const read = await this.readProjectAutomationsFromDisk(workingDir);
+        const previous = read.kind === 'loaded' && read.schedules.find(item => item.id === projectConfigId);
+        if (!previous || read.kind !== 'loaded') {
+          throw new Error('Project automation config is unreadable or missing');
+        }
+        const config: ProjectScheduleConfig = {
+          ...previous,
+          followTeammateModel: undefined,
+          agentKind: candidate.agentKind,
+          modelAgentKind: candidate.modelAgentKind,
+          modelAgentDeviceId: candidate.modelAgentDeviceId,
+          model: candidate.model,
+          providerId: candidate.providerId,
+          agentDeviceId: candidate.agentDeviceId,
+          effort: candidate.effort,
+          fastMode: candidate.fastMode,
+          modelGroup: candidate.modelGroup,
+        };
+        assertCurrent();
+        if (JSON.stringify(previous) === JSON.stringify(config)) return;
+        const written = await this.writeProjectAutomationsFile(workingDir, {
+          version: 1,
+          schedules: read.schedules.map(item => item.id === projectConfigId ? config : item),
+        }, assertCurrent);
+        const rollback = () => this.restoreProjectAutomationsFile(workingDir, read, written);
+        try {
+          assertCurrent();
+        } catch (err) {
+          await rollback();
+          throw err;
+        }
+        return rollback;
+      }));
+  }
+
   async removeSchedule(workingDir: string, id: string): Promise<ReconcileResult> {
     return this.serializeProjectMutation(workingDir, () => this.removeScheduleUnlocked(workingDir, id));
   }
@@ -504,6 +568,7 @@ export class ProjectAutomationLoader {
   private async writeProjectAutomationsFile(
     workingDir: string,
     file: ProjectAutomationsFile,
+    assertCurrent?: () => void,
   ): Promise<string> {
     const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
     const dir = path.dirname(filePath);
@@ -511,7 +576,13 @@ export class ProjectAutomationLoader {
     const tmpPath = path.join(dir, `schedules.json.tmp.${randomUUID()}`);
     const content = `${JSON.stringify(file, null, 2)}\n`;
     await fs.writeFile(tmpPath, content, 'utf8');
-    await fs.rename(tmpPath, filePath);
+    try {
+      assertCurrent?.();
+      await fs.rename(tmpPath, filePath);
+    } catch (err) {
+      await fs.rm(tmpPath, { force: true });
+      throw err;
+    }
     this.cache.delete(path.resolve(workingDir));
     return content;
   }

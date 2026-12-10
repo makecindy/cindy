@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createSchedulerMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerMcpServer';
 import { Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
 
 import {
@@ -84,6 +87,107 @@ describe('project automation persistent task binding', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('project automation model changes through scheduler MCP', () => {
+  it.each(['save', 'unreadable', 'storage-failure', 'owner-change', 'owner-change-after-write', 'retry'] as const)(
+    'keeps the explicit route consistent with the project file (%s)', async scenario => {
+      const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-model-'));
+      const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      type Row = Parameters<typeof scheduleToCamel>[0];
+      const rows = new Map<string, Row>();
+      let failStorage = false;
+      let retryStorage = false;
+      const storage = {
+        list: async () => [...rows.values()].map(scheduleToCamel),
+        get: async (id: string) => rows.has(id) ? scheduleToCamel(rows.get(id)!) : null,
+        insert: async (schedule: Schedule) => {
+          rows.set(schedule.id, scheduleCreateToRow(schedule) as Row);
+          return scheduleToCamel(rows.get(schedule.id)!);
+        },
+        update: async (id: string, patch: Partial<Schedule>) => {
+          if (failStorage) throw new Error('storage unavailable');
+          if (retryStorage) { retryStorage = false; return null; }
+          if (!rows.has(id)) return null;
+          rows.set(id, { ...rows.get(id)!, ...schedulePatchToRow(patch) });
+          return scheduleToCamel(rows.get(id)!);
+        },
+      };
+      const runner = { fire: vi.fn() };
+      const scheduler = new Scheduler({ storage: storage as ScheduleStorage, runner, passive: true });
+      const loader = new ProjectAutomationLoader({
+        scheduler, storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({}) as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: {}, getTeammateProjectState: async () => 'active',
+      });
+      const assertCurrent = () => {
+        if (scenario === 'owner-change' ||
+            (scenario === 'owner-change-after-write' && readFileSync(file, 'utf8').includes('test-model'))) {
+          throw new Error('Account changed');
+        }
+      };
+      const server = createSchedulerMcpServer({
+        getScheduler: () => scheduler,
+        updateProjectScheduleModelRoute: (_scheduler, id, buildPatch, expected) =>
+          loader.updateScheduleModelRoute(id, buildPatch, expected, assertCurrent),
+      });
+      const client = new Client({ name: 'project-model-test', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const response = await client.callTool({ name: 'call_tool', arguments: { name, args } });
+        return JSON.parse((response.content as { text: string }[])[0].text);
+      };
+      try {
+        const original = projectConfig({ id: 'teammate-memory-review', followTeammateModel: true, persistentSession: true });
+        const other = projectConfig({ id: 'unrelated', name: 'Other' });
+        await loader.upsertSchedule(dir, original);
+        await loader.upsertSchedule(dir, other);
+        const schedule = (await scheduler.list()).find(item => item.projectConfigId === original.id)!;
+        const route = { agentKind: 'pi', modelAgentKind: 'pi', modelAgentDeviceId: '', model: 'test-model',
+          providerId: 'test-provider', effort: 'high' };
+        if (scenario === 'unreadable') await fs.writeFile(file, '{broken');
+        const before = await fs.readFile(file, 'utf8');
+        failStorage = scenario === 'storage-failure';
+        retryStorage = scenario === 'retry';
+        const result = await call('schedule_update', { id: schedule.id, ...route });
+        const readback = await call('schedule_get', { id: schedule.id });
+        if (scenario === 'save' || scenario === 'retry') {
+          expect(result.ok).toBe(true);
+          expect(readback.data).toMatchObject(route);
+          const contents = JSON.parse(await fs.readFile(file, 'utf8'));
+          expect(contents.schedules).toHaveLength(2);
+          const saved = contents.schedules.find((item: ProjectScheduleConfig) => item.id === original.id);
+          const { followTeammateModel: _follow, ...originalFields } = original;
+          expect(saved).toMatchObject({ ...originalFields, ...route });
+          expect(saved).not.toHaveProperty('followTeammateModel');
+          expect(contents.schedules.find((item: ProjectScheduleConfig) => item.id === other.id)).toEqual(other);
+          await loader.upsertSchedule(dir, { ...saved, cronExpr: '15 18 * * *' });
+          expect((await call('schedule_get', { id: schedule.id })).data).toMatchObject({ ...route, cronExpr: '15 18 * * *' });
+          const cleared = await call('schedule_update', { id: schedule.id, model: null, modelAgentKind: null,
+            providerId: null, effort: null, modelAgentDeviceId: null });
+          expect(cleared.ok).toBe(true);
+          const clearedConfig = JSON.parse(await fs.readFile(file, 'utf8')).schedules.find((item: ProjectScheduleConfig) => item.id === original.id);
+          expect(clearedConfig).not.toHaveProperty('model');
+          expect(clearedConfig).not.toHaveProperty('providerId');
+          expect(clearedConfig).not.toHaveProperty('followTeammateModel');
+          expect((await call('schedule_get', { id: schedule.id })).data.model).toBeUndefined();
+          expect((await call('schedule_update', { id: schedule.id, ...route })).ok).toBe(true);
+          await loader.upsertSchedule(dir, { ...original, cronExpr: '15 18 * * *' });
+          expect((await call('schedule_get', { id: schedule.id })).data.model).toBeUndefined();
+          expect(await loader.followsTeammateModel(dir, original.id)).toBe(true);
+        } else {
+          expect(result.ok).toBe(false);
+          expect(readback.data.model).toBeUndefined();
+          expect(await fs.readFile(file, 'utf8')).toBe(before);
+        }
+        expect(runner.fire).not.toHaveBeenCalled();
+      } finally {
+        await client.close();
+        await server.close();
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
 });
 
 describe('project automation working dir aliases', () => {

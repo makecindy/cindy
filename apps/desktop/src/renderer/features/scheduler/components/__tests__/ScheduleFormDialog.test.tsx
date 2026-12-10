@@ -1005,7 +1005,12 @@ it('edits a long prompt in the expanded editor and returns focus on collapse', a
   ));
 });
 
-it.each([false, true])('keeps an old default route unless the owner selects buddy inheritance (%s)', async (chooseFollow) => {
+it.each([
+  { chooseFollow: false, staleMarker: false },
+  { chooseFollow: true, staleMarker: false },
+  { chooseFollow: false, staleMarker: true },
+  { chooseFollow: true, staleMarker: true },
+])('keeps an old default route unless the owner selects buddy inheritance ($chooseFollow, stale=$staleMarker)', async ({ chooseFollow, staleMarker }) => {
   const upsertSchedule = vi.fn(async (_input: { config: Record<string, unknown> }) => ({}));
   Object.assign(window.electronAPI.maker, { projectAutomation: { upsertSchedule } });
   const initial = schedule({ source: 'project', projectConfigId: 'future-default-task',
@@ -1013,7 +1018,7 @@ it.each([false, true])('keeps an old default route unless the owner selects budd
     fastMode: 'ultrafast',
     persistentSession: true, preRunHook: { command: 'node custom-check.cjs', timeoutMs: 4000 } });
   Object.assign(window.electronAPI, { fileBrowser: { readFile: vi.fn(async () => ({ ok: true,
-    data: { content: JSON.stringify({ version: 1, schedules: [{ id: initial.projectConfigId, model: 'shared' }] }), truncated: false } })) } });
+    data: { content: JSON.stringify({ version: 1, schedules: [{ id: initial.projectConfigId, ...(staleMarker ? { followTeammateModel: true } : { model: 'shared' }) }] }), truncated: false } })) } });
   render(<ScheduleFormDialog open initial={initial} editProjectSchedule onOpenChange={() => {}} onSubmit={vi.fn()} />);
   const save = screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' });
   await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));

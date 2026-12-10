@@ -761,9 +761,19 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,
+      ...(projects ? { updateProjectScheduleModelRoute: ((scheduler, id, buildPatch, expected) => {
+        const assertOwner = captureScheduledOwnerGuard();
+        const loader = host.getProjectAutomationLoader();
+        const assertCurrent = () => {
+          assertOwner();
+          if (getScheduler() !== scheduler) throw new Error('Scheduler changed');
+        };
+        assertCurrent();
+        return loader.updateScheduleModelRoute(id, buildPatch, expected, assertCurrent);
+      }) as NonNullable<SchedulerMcpDeps['updateProjectScheduleModelRoute']> } : {}),
       ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
     } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession' | 'updateProjectScheduleModelRoute'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();
