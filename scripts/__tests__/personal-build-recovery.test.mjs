@@ -204,6 +204,27 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   assert.equal(protectedPluginsSource.kept.find(e => path.basename(e.directory) === 'p0')?.reason, 'plugins source');
   assert.equal(fs.existsSync(cleanExtra.pluginsDir), true);
 
+  const nestedDataDir = path.join(cleanExtra.dir, 'user-data');
+  fs.mkdirSync(nestedDataDir, { recursive: true });
+  fs.writeFileSync(path.join(nestedDataDir, 'cindy.db'), 'sqlite-data\n');
+  const protectedDataDirConfig = { ...cfg, runtime: { ...cfg.runtime, dataDir: nestedDataDir } };
+  const protectedDataDir = prunePersonalBuilds(protectedDataDirConfig, { apply: true, listProcesses: () => [] });
+  assert.equal(protectedDataDir.removed.length, 0);
+  assert.equal(protectedDataDir.kept.find(e => path.basename(e.directory) === 'p0')?.reason, 'configured dataDir');
+  assert.equal(fs.existsSync(path.join(nestedDataDir, 'cindy.db')), true);
+  fs.rmSync(nestedDataDir, { recursive: true, force: true });
+
+  const relativeLauncherTarget = path.join(cleanExtra.dir, 'start-relative.command');
+  fs.writeFileSync(relativeLauncherTarget, '#!/bin/zsh\ncd "$(dirname "$0")"\nexec ./app/start.sh\n');
+  const relativeLauncherLink = path.join(state, 'relative-link.command');
+  fs.symlinkSync(relativeLauncherTarget, relativeLauncherLink);
+  const protectedSymlinkTarget = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(protectedSymlinkTarget.removed.length, 0);
+  assert.equal(protectedSymlinkTarget.kept.find(e => path.basename(e.directory) === 'p0')?.reason, 'launcher script (relative-link.command)');
+  assert.equal(fs.existsSync(relativeLauncherTarget), true);
+  fs.rmSync(relativeLauncherLink, { force: true });
+  fs.rmSync(relativeLauncherTarget, { force: true });
+
   const deepNestedRepo = path.join(cleanExtra.dir, 'notes', 'nested-repo');
   fs.mkdirSync(deepNestedRepo, { recursive: true });
   initRepo(deepNestedRepo);

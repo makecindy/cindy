@@ -82,17 +82,57 @@ function readLauncherReferences(stateDir, candidateDirs, homeDir = os.homedir())
       issues.push(`launcher script unreadable (${item.name})`);
       continue;
     }
+    const realLauncher = canonicalPath(full);
     for (const dir of candidateDirs) {
-      const candidates = new Set([dir, canonicalPath(dir)]);
+      const resolvedDir = path.resolve(dir);
+      const realDir = canonicalPath(dir);
+      if (sameOrInside(resolvedDir, realLauncher) || sameOrInside(realDir, realLauncher)) {
+        refs.set(resolvedDir, `launcher script (${item.name})`);
+        continue;
+      }
+      const candidates = new Set([dir, resolvedDir, realDir]);
       for (const probe of candidates) {
         if (matchesPathBoundary(content, probe)) {
-          refs.set(path.resolve(dir), `launcher script (${item.name})`);
+          refs.set(resolvedDir, `launcher script (${item.name})`);
           break;
         }
       }
     }
   }
   return { refs, issues };
+}
+
+function resolveOptionalPath(baseDir, value) {
+  return typeof value === 'string' && value.length ? path.resolve(baseDir, value) : value;
+}
+
+function collectProtectedPaths(c) {
+  const protectedDirs = new Map();
+  const add = (value, reason) => {
+    if (typeof value === 'string' && value.length) {
+      protectedDirs.set(path.resolve(value), reason);
+    }
+  };
+  add(c.app?.checkout, 'source');
+  add(c.plugins?.checkout, 'plugins source');
+  add(c.localPluginSources, 'local plugin source registry');
+  for (const source of Object.values(c.localPlugins || {})) {
+    add(source, 'local plugin source');
+  }
+  const runtime = c.runtime || {};
+  add(runtime.clientDir, 'configured client');
+  add(runtime.stagingDir, 'configured staging');
+  add(runtime.dataDir, 'configured dataDir');
+  add(runtime.stateDir, 'configured state');
+  add(runtime.personalApp, 'configured personalApp');
+  add(runtime.installedApp, 'configured installedApp');
+  add(runtime.node, 'configured node');
+  for (const toolPath of runtime.toolPaths || []) {
+    add(toolPath, 'configured toolPath');
+  }
+  add(c.mobile?.stateDir, 'configured mobile state');
+  add(c.mobile?.regionConfigFile, 'configured mobile region config');
+  return protectedDirs;
 }
 
 export async function retentionConfig(file) {
@@ -104,21 +144,27 @@ export async function retentionConfig(file) {
   }
   const { configFrom } = await import('../personal-build.mjs');
   const c = configFrom(resolved);
-  const stateDir = c.runtime?.stateDir ? path.resolve(c.runtime.stateDir) : path.dirname(resolved);
-  return { ...c, standalone: true, runtime: { ...(c.runtime || {}), stateDir } };
+  const baseDir = path.dirname(resolved);
+  const rawRuntime = c.runtime || {};
+  const runtime = {
+    ...rawRuntime,
+    stateDir: resolveOptionalPath(baseDir, rawRuntime.stateDir) || baseDir,
+    dataDir: resolveOptionalPath(baseDir, rawRuntime.dataDir),
+    clientDir: resolveOptionalPath(baseDir, rawRuntime.clientDir),
+    stagingDir: resolveOptionalPath(baseDir, rawRuntime.stagingDir),
+    personalApp: resolveOptionalPath(baseDir, rawRuntime.personalApp),
+    installedApp: resolveOptionalPath(baseDir, rawRuntime.installedApp),
+    node: resolveOptionalPath(baseDir, rawRuntime.node),
+    toolPaths: Array.isArray(rawRuntime.toolPaths)
+      ? rawRuntime.toolPaths.map(p => resolveOptionalPath(baseDir, p))
+      : rawRuntime.toolPaths,
+  };
+  return { ...c, standalone: true, runtime };
 }
 
 export function retentionPlan(c) {
   const state = c.runtime.stateDir, roots = [state, path.join(state, 'automatic', 'versions')];
-  const protectedDirs = new Map([[path.resolve(c.app.checkout), 'source']]);
-  if (c.plugins?.checkout) protectedDirs.set(path.resolve(c.plugins.checkout), 'plugins source');
-  for (const source of Object.values(c.localPlugins || {})) {
-    if (typeof source === 'string' && source.length) {
-      protectedDirs.set(path.resolve(source), 'local plugin source');
-    }
-  }
-  if (c.runtime.clientDir) protectedDirs.set(path.resolve(c.runtime.clientDir), 'configured client');
-  if (c.runtime.stagingDir) protectedDirs.set(path.resolve(c.runtime.stagingDir), 'configured staging');
+  const protectedDirs = collectProtectedPaths(c);
   const issues = [], entries = [];
   const protect = (release, reason) => { if (release?.directory) protectedDirs.set(path.resolve(release.directory), reason); };
   const automaticDir = path.join(state, 'automatic');
@@ -460,7 +506,7 @@ export function prunePersonalBuilds(c, options = {}) {
       if (path.resolve(parentRoot) === stateDir) {
         for (const suffix of ['.config.json', '.prepare.log']) {
           const sibling = `${dir}${suffix}`;
-          if (fs.existsSync(sibling) && !fs.lstatSync(sibling).isSymbolicLink()) {
+          if (entryExists(sibling) && fs.lstatSync(sibling).isFile()) {
             fs.rmSync(sibling, { force: true });
             siblingFiles.push(sibling);
           }
