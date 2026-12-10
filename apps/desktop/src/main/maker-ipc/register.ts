@@ -405,7 +405,12 @@ import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
-import { permissionModeOrAsk, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import {
+  isSharedPermissionMode,
+  permissionModeOrAsk,
+  resolvePermissionModeForOptions,
+  type SharedPermissionMode,
+} from '@cindy/maker-shared/permission-mode';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -658,7 +663,7 @@ import {
 import { snapshotSessionBackgroundTasks } from './sessionBackgroundTasksSnapshot.js';
 import { registerAtContextListIpc } from './atContextListIpc.js';
 import { listAtResourceProjectRoots } from './atResourceProjectRoots.js';
-import { readAtContextUsage, scanAtResourceCatalog } from './atResourcesCore.js';
+import { readAtContextUsage, scanAtResourceCatalog, withManagedWorktreeAtResourceRoots } from './atResourcesCore.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as cindyChatAttachments from '../cindy-media/chatAttachments.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
@@ -693,6 +698,8 @@ import {
   readInputDeliveryReceipts,
   readExpiredSessionInput,
   hasInputDeliveryCancellation,
+  inheritSnapshotLoadedDbClient,
+  snapshotLoadedDbClient,
 } from '../localDb/agentInputQueueSnapshots.js';
 import { StartupQueuedInputResumeRunner } from './startupQueuedInputResume.js';
 import {
@@ -942,7 +949,7 @@ import { botGroupMembersVisibleRemotely, registerBotGroupRemoteResourceProvider 
 import { broadcastBotGroupRemoteResourceChanged } from './botGroupRemoteResourceInvalidation.js';
 import { getBotGroupStepNotificationBody, getInputHandoffNotificationBody } from '../sessionNotificationCopy.js';
 import { readSessionTitle } from '../im/shared/controlProjects.js';
-import { readSessionNotificationPreview } from '../localDb/sessionNotificationPreview.js';
+import { readBotNotificationIdentity, readSessionNotificationPreview } from '../localDb/sessionNotificationPreview.js';
 import { botGroupFolderPath, createBotGroupWorkDir } from './botGroupWorkDir.js';
 import { createBotGroupAttachmentStore } from './botGroupAttachments.js';
 import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
@@ -1307,6 +1314,7 @@ import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
 import { handoffSourceResolvers } from './handoffSourceResolvers.js';
 import {
+  ensureAttachedWorktreeReadyForSession,
   getManagedWorktreeReadinessForSession,
   setWorktreeFreshStartListener,
   WorktreeManager as worktreeManager,
@@ -1326,7 +1334,8 @@ import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaW
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
-import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
   getOrcaWorkspaceInfoReadOnly,
@@ -8575,6 +8584,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       selectDraftAgent?: unknown;
       taskProviderId?: unknown;
       modelGroup?: unknown;
+      permissionMode?: unknown;
       deviceId?: unknown;
       agentDeviceId?: unknown;
       agentDeviceName?: unknown;
@@ -8600,10 +8610,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         modelGroup = valid;
       }
     }
-    if (p.agent === undefined && p.modelId === undefined && hasModelGroup) {
+    const hasPermissionMode = 'permissionMode' in p && p.permissionMode !== undefined;
+    let permissionMode: SharedPermissionMode | undefined;
+    if (hasPermissionMode) {
+      if (p.active !== true || p.taskProviderId !== undefined) {
+        throwIpcError('INVALID_PARAMS', 'permissionMode requires active draft without taskProviderId');
+      }
+      if (!isSharedPermissionMode(p.permissionMode) || p.permissionMode === 'plan') {
+        throwIpcError('INVALID_PARAMS', 'permissionMode must be a valid new-task permission mode');
+      }
+      permissionMode = p.permissionMode;
+    }
+    if (p.agent === undefined && p.modelId === undefined && (hasModelGroup || hasPermissionMode)) {
       broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
         active: true,
-        modelGroup,
+        ...(hasModelGroup ? { modelGroup } : {}),
+        ...(hasPermissionMode ? { permissionMode } : {}),
       });
       return;
     }
@@ -8635,6 +8657,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         selectDraftAgent: true,
         ...(p.effort !== undefined ? { effort: p.effort } : {}),
         ...(deviceId ? { deviceId } : {}),
+        ...(hasPermissionMode ? { permissionMode } : {}),
       });
       return;
     }
@@ -8684,6 +8707,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(p.fast !== undefined ? { fast: p.fast } : {}),
       ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
       ...(hasModelGroup ? { modelGroup } : {}),
+      ...(hasPermissionMode ? { permissionMode } : {}),
       ...(agentDevice ? agentDevice : {}),
     });
   });
@@ -9716,13 +9740,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(
     MAKER_INVOKE.SCAN_AT_RESOURCES,
     (event, kind: unknown, params: unknown) => {
-      if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
       const remote = isDeviceLinkInvoke();
+      if (!remote) assertTrustedAppRendererEvent(event);
       const owner = captureDataOwnerBroadcastScope();
       const check = () => {
         if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('OWNER_CHANGED', 'Account changed');
       };
-      return scanAtResourceCatalog(kind, params, listAtResourceProjectRoots, check,
+      const ownerId = owner.ownerStamp?.dataOwnerId;
+      const database = remote ? null : getCurrentDbClientSnapshot();
+      const registeredRoots = ownerId && database?.userId === ownerId
+        ? withManagedWorktreeAtResourceRoots(listAtResourceProjectRoots, {
+          profileDir: app.getPath('userData'),
+          ownerId,
+          check: () => {
+            check();
+            assertTrustedAppRendererEvent(event);
+            if (getCurrentDbClientSnapshot() !== database) throwIpcError('OWNER_CHANGED', 'Account database changed');
+          },
+          readSession: async (id) => {
+            const [row] = await database.client.drizzle.select({ id: sessions.id, status: sessions.status })
+              .from(sessions).where(eq(sessions.id, id)).limit(1);
+            return row ?? null;
+          },
+        })
+        : listAtResourceProjectRoots;
+      return scanAtResourceCatalog(kind, params, registeredRoots, check,
         remote ? undefined : (root, assertCurrent) => prepareAtResourceSkillLinks(JSON.stringify(owner), root, assertCurrent,
           warning => log.warn('shared project skill link warning', { warning })));
     },
@@ -11926,7 +11968,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throw error;
       }
     },
-    closeRuntime: async (sessionId, providerRun) => {
+    closeRuntime: async (sessionId, origin, providerRun) => {
       const session = maker.getSession(sessionId);
       if (session && providerRun && (session.isTurnRunning() || !session.guardRemoteRunForArchive(providerRun, 'seal'))) {
         throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
@@ -11935,7 +11977,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const results = await Promise.allSettled([
         pauseGoalBeforeExplicitStop(sessionId),
         withRehydrateCloseSuppressed(sessionId, async () => {
-          if (session && await maker.closeSessionIfCurrent(session) !== 'closed' && maker.getSession(sessionId)) {
+          if (session && await maker.closeSessionIfCurrent(session, origin) !== 'closed' && maker.getSession(sessionId)) {
             throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
           }
         }),
@@ -14116,8 +14158,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             + 'The message was not delivered and would not appear in the group chat. '
             + 'Ask the user to send it in the group chat instead.',
         };
-        params = { ...params, forceQueue: true, resumeWithStoredPermissionMode: true,
-          autoReviewUserText: { kind: 'agent-request' }, authorizationGuard: groupTaskReturn };
+        const liveDeliveryGuard = params.taskActionDeliveryGuard ?? captureTaskActionDeliveryGuard();
+        params = {
+          ...params,
+          forceQueue: true,
+          resumeWithStoredPermissionMode: true,
+          autoReviewUserText: { kind: 'agent-request' },
+          authorizationGuard: groupTaskReturn,
+          ...(liveDeliveryGuard ? {
+            taskActionDeliveryGuard: copyTaskActionDeliveryCallbacks(() => liveDeliveryGuard(), liveDeliveryGuard),
+          } : {}),
+        };
       }
       if (!isShadowedCompanionSession(link, isCompanionShadowed)) return null;
       return {
@@ -16218,14 +16269,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const ownerScope = scope as ReturnType<typeof captureDataOwnerBroadcastScope> | undefined;
       if (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
       const generation = getMobileNotifyGeneration();
-      void botGroupMembersVisibleRemotely(event.memberBotIds).then((visible) => {
+      void botGroupMembersVisibleRemotely(event.memberBotIds).then(async (visible) => {
         if (!visible || (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope))) return;
+        const teammate = event.botId ? await readBotNotificationIdentity(event.botId).catch(() => undefined) : undefined;
+        if (ownerScope && !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
         sendMobileBotGroupNotify({
           groupId: event.groupId,
           title: event.groupName,
           body: getBotGroupStepNotificationBody(event),
           eventId: `${event.planId}:${event.position}:${event.outcome}:${Date.now()}`,
           generation,
+          ...(teammate?.teammateBotId ? { teammateBotId: teammate.teammateBotId } : {}),
+          ...(teammate?.teammateAvatar ? { teammateAvatar: teammate.teammateAvatar } : {}),
         });
       }).catch((error: unknown) => {
         log.warn('bot group step push skipped', { error: error instanceof Error ? error.message : String(error) });
@@ -16350,6 +16405,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat?.listThreads ? chat.listThreads(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_EDITMESSAGE, async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const chat = botGroupChatServiceHolder?.chatServer;
+    return chat?.editMessage ? chat.editMessage(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_READERS, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -24218,10 +24278,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await restoreSavedUsageLimitWait(sessionId);
       await restoreSavedNetworkRecoveryWait(sessionId);
       const snapshot = await loadAgentInputQueueSnapshotState(sessionId);
-      return {
-        ...snapshot,
-        items: snapshot.items.filter(item => !isRetiredGroupWelcomeInput(item)),
-      };
+      const filtered = snapshot.items.filter(item => !isRetiredGroupWelcomeInput(item));
+      if (filtered.length === snapshot.items.length) return snapshot;
+      return inheritSnapshotLoadedDbClient({ ...snapshot, items: filtered }, snapshot);
     },
     getPersistedClientIds: getPersistedInputClientIds,
     getQueueAttachmentReceipts: (sid, cid) => queuedAttachmentOwnership.getCurrentReceipts(sid, cid),
@@ -24235,6 +24294,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const id = queuedAttachmentOwnership.register(sid, cid, undefined, { parts });
       if (id) queuedAttachmentOwnership.activateCurrentOwner(sid, cid, id);
     },
+    restoreLocalTaskActionGuard: (sid, _item, auth, loadedSnapshot) =>
+      createRestoredLocalTaskActionDeliveryGuard(sid, auth, {
+        getSenderClearBoundaryMs: (senderSessionId) => inputCoordinator.getClearBoundaryMs(senderSessionId),
+        expectedDb: snapshotLoadedDbClient(loadedSnapshot),
+      }),
   }, sessionId => {
     const live = maker.getSession(sessionId);
     const nativeId = live && liveSharedClaudeNativeId(live);
@@ -25590,21 +25654,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     updated: AgentInputQueuedMessage,
     remote: boolean,
     editor: ReturnType<typeof readQueuedEditorProvenance>,
+    previous?: AgentInputQueuedMessage,
   ): AgentInputQueuedMessage {
-    if (!getDeviceLinkInvokeContext()?.sharedTask && taskActionInputGuard(sessionId, updated)) {
-      const owner = captureDataOwnerBroadcastScope();
-      const generation = inputCoordinator.getGeneration(sessionId);
-      bindTaskActionInput(sessionId, updated, async () => {
-        if (!isDataOwnerBroadcastScopeCurrent(owner)
-          || !inputCoordinator.isGenerationCurrent(sessionId, generation))
-          throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
-      });
-    }
-    return stampTrustedDeviceLinkQueuedOrigin(
+    const stamped = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
       remote,
       editor.sourceDevice,
     );
+    const rebind = getDeviceLinkInvokeContext()?.sharedTask
+      ? undefined
+      : taskActionInputEditGuard(sessionId, previous ?? stamped);
+    if (rebind) {
+      const owner = captureDataOwnerBroadcastScope();
+      const generation = inputCoordinator.getGeneration(sessionId);
+      bindTaskActionInput(sessionId, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
+        if (!isDataOwnerBroadcastScopeCurrent(owner)
+          || !inputCoordinator.isGenerationCurrent(sessionId, generation))
+          throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+        await rebind();
+      }, rebind));
+    }
+    return stamped;
   }
 
   ipcMain.handle(
@@ -25640,7 +25710,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         refs,
         contexts,
         remote,
-        (updated) => stampQueuedEditProvenance(sid, updated, remote, editor),
+        (updated, previous) => stampQueuedEditProvenance(sid, updated, remote, editor, previous),
         sanitizeSessionRefDevices((opts as AgentInputTextEditOpts | null)?.sessionRefDevices),
       );
     },
@@ -25721,7 +25791,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sid,
           cid,
           update,
-          (updated) => stampQueuedEditProvenance(sid, updated, remote, editor),
+          (updated, previous) => stampQueuedEditProvenance(sid, updated, remote, editor, previous),
         );
         acceptedByCoordinator = result.updated;
         if (result.updated) {
@@ -27378,7 +27448,8 @@ const checkWorkDirExists = createWorkingDirectoryPreflight({
   isCindyMakeWorktreePath: isCindyMakeManagedWorktreePath,
   assertCindyMakeWorkspace,
   getManagedWorktreeBasePath,
-  getManagedWorktreeReadinessForSession,
+  getManagedWorktreeReadinessForSession: (sessionId, dir) => getManagedWorktreeReadinessForSession(sessionId, dir),
+  ensureAttachedWorktreeReadyForSession: (sessionId, dir) => ensureAttachedWorktreeReadyForSession(sessionId, dir),
   findSimilarDirOnDisk,
   listActiveSessions: () => getMaker().listActiveSessions(),
   emitWorkDirMissingError,

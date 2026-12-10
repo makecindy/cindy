@@ -619,6 +619,7 @@ export async function readLegacyGhostApprovalProjection(
 }
 
 export interface GhostExclusiveMutation {
+  setEnabled: GhostManager['setEnabled'];
   writeDisabledMarker(id: string): void;
   publishTrustedBundledSeed(
     id: string,
@@ -632,7 +633,7 @@ export interface GhostExclusiveMutation {
   approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
   ): Promise<boolean>;
   removeInstallApproval(id: string): Promise<boolean>;
   uninstall(id: string, options?: GhostUninstallOptions): Promise<UninstallResult>;
@@ -2237,6 +2238,13 @@ export class GhostManager {
         }
       };
       const mutation: GhostExclusiveMutation = {
+        setEnabled: async (id, enabled, approval, check, afterDisabled) => {
+          assertCapabilityActive();
+          check?.();
+          const result = await this.setEnabledUnlocked(id, enabled, approval, check);
+          if (!enabled && 'ok' in result) await afterDisabled?.();
+          return result;
+        },
         writeDisabledMarker: (id) => {
           assertCapabilityActive();
           if (!isValidPluginInstallRelId(id) || !this.isRealDirChildRel(id)) {
@@ -3588,12 +3596,8 @@ export class GhostManager {
     assertCurrent?: () => void,
     afterDisabled?: () => Promise<void>,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
-    return this.runExclusiveMutation(async () => {
-      assertCurrent?.();
-      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval, assertCurrent);
-      if (!enabled && 'ok' in result) await afterDisabled?.();
-      return result;
-    });
+    return this.runExclusiveMutation(mutation =>
+      mutation.setEnabled(id, enabled, expectedInstalledApproval, assertCurrent, afterDisabled));
   }
 
   private async setEnabledUnlocked(
@@ -5171,7 +5175,7 @@ export class GhostManager {
   async approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
   ): Promise<boolean> {
     return this.runExclusiveMutation((mutation) =>
       mutation.approveTrustedBundledInstall(manifest, markerEnabled, options),
@@ -5181,7 +5185,7 @@ export class GhostManager {
   private async approveTrustedBundledInstallUnlocked(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
   ): Promise<boolean> {
     if (this.options.isTrustedBundledId?.(manifest.id) !== true) {
       throw new Error(
@@ -5271,24 +5275,10 @@ export class GhostManager {
           current.receipt,
           this.receiptStore.skillSnapshotRoot(relId, current.receipt.revision),
         ));
-      if (!snapshotHealthy) {
+      if (!snapshotHealthy || current.receipt.enabled !== enabled) {
+        await options.beforeChange?.();
         await this.receiptStore.write(
-          {
-            ...current.receipt,
-            enabled,
-          },
-          { skillSourceDir: sourceDir, relId },
-        );
-        await this.finishTrustedBundledPublish(relId, pendingPublish);
-        this.untrustedApprovals.delete(this.isolationKey(relId));
-        return true;
-      }
-      if (current.receipt.enabled !== enabled) {
-        await this.receiptStore.write(
-          {
-            ...current.receipt,
-            enabled,
-          },
+          { ...current.receipt, enabled },
           { skillSourceDir: sourceDir, relId },
         );
         await this.finishTrustedBundledPublish(relId, pendingPublish);
@@ -5299,6 +5289,7 @@ export class GhostManager {
       this.untrustedApprovals.delete(this.isolationKey(relId));
       return false;
     }
+    await options.beforeChange?.();
     await this.receiptStore.write(
       createGhostInstallReceipt({
         manifest: approvedManifest,

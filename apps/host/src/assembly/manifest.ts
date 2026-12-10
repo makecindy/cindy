@@ -11,6 +11,7 @@ import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostRe
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
 import { gitReviewFamily } from './git-review.js';
+import { groupMessageEditFamily } from './group-message-edit.js';
 import { imBindingsAssembly } from './im-bindings.js';
 import { learnAssembly } from './learn.js';
 import { localDbRecordsAssembly } from './local-db-records.js';
@@ -52,6 +53,7 @@ const families = [
   ghostsFamily,
   gitGithubFamily,
   gitReviewFamily,
+  groupMessageEditFamily,
   imBindingsAssembly,
   learnAssembly,
   localDbRecordsAssembly,

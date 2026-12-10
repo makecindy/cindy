@@ -441,7 +441,21 @@ export class InvokeResultCache {
   }
 }
 
+function ghostComposerTransferKey(args: readonly unknown[] | undefined): string {
+  const options = args?.[1];
+  if (options && typeof options === 'object' && !Array.isArray(options)
+    && (options as { iconRefs?: unknown }).iconRefs === 1) {
+    return (options as { omitIcons?: unknown }).omitIcons === true
+      ? 'ghosts:composer-list\u0000iconRefs:omit'
+      : 'ghosts:composer-list\u0000iconRefs';
+  }
+  return 'ghosts:composer-list\u0000legacy';
+}
+
 function invokeRequestKey(payload: InvokePayload): string | null {
+  if (payload.channel === 'ghosts:composer-list') {
+    return ghostComposerTransferKey(payload.args);
+  }
   if (
     payload.channel === 'local-db:sessions:list'
     || payload.channel === 'maker:schedule:list-sidebar-index-runs'
