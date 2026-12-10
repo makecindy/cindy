@@ -710,7 +710,7 @@ function SplitGroupCanvas({ root, ...paneProps }: SplitPaneSharedProps & { root:
         }}
       >
         {paneLayouts.map(({ pane, rect }) => (
-          <div key={pane.key} className="absolute overflow-hidden bg-content-area" style={rect}>
+          <div key={pane.key} data-split-pane className="absolute overflow-hidden bg-content-area" style={rect}>
             <SplitPaneView {...paneProps} pane={pane} />
           </div>
         ))}

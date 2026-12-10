@@ -20,7 +20,7 @@ import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
-import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
+import { Folder, Maximize2, MessageSquarePlus, Minimize2, TriangleAlert, X } from 'lucide-react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -544,6 +544,7 @@ const TOOLBAR_COMPACT_MAX_WIDTH = 448;
 const TOOLBAR_NARROW_MAX_WIDTH = 600;
 const TOOLBAR_ULTRA_COMPACT_MAX_WIDTH = 420;
 const TOOLBAR_TIGHT_MAX_WIDTH = 320;
+const TOOLBAR_EXTRA_ACTION_WIDTH = 34;
 
 type ToolbarWidthMode = 'unmeasured' | 'wide' | 'narrow' | 'dense' | 'compact' | 'ultra' | 'tight';
 
@@ -1246,11 +1247,20 @@ export function ChatInput({
   const mergedCardRef = useRef<HTMLDivElement | null>(null);
   const paletteAnchorRef = useRef<HTMLDivElement | null>(null);
   const [toolbarWidthMode, setToolbarWidthMode] = useState<ToolbarWidthMode>('unmeasured');
+  const [composerExpanded, setComposerExpanded] = useState(false);
+  const [composerAvailableHeight, setComposerAvailableHeight] = useState(() =>
+    typeof window === 'undefined' ? 720 : window.innerHeight,
+  );
+  const composerExpandedRevisionRef = useRef(0);
+  const toggleComposerExpanded = useCallback(() => {
+    composerExpandedRevisionRef.current += 1;
+    setComposerExpanded((value) => !value);
+  }, []);
   useLayoutEffect(() => {
     const el = mergedCardRef.current;
     if (!el) return;
     const update = () => {
-      const nextMode = resolveToolbarWidthMode(el.clientWidth);
+      const nextMode = resolveToolbarWidthMode(el.clientWidth - TOOLBAR_EXTRA_ACTION_WIDTH);
       setToolbarWidthMode((currentMode) => (currentMode === nextMode ? currentMode : nextMode));
     };
     update();
@@ -1273,6 +1283,31 @@ export function ChatInput({
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
   }, []);
+  useLayoutEffect(() => {
+    const el = mergedCardRef.current;
+    if (!el) return;
+    const pane = el.closest<HTMLElement>('[data-split-pane]');
+    const measure = () => {
+      const height = pane?.clientHeight ?? window.innerHeight;
+      if (height > 0) {
+        setComposerAvailableHeight((current) => (current === height ? current : height));
+      }
+    };
+    measure();
+    if (!pane) {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(pane);
+    return () => ro.disconnect();
+  }, []);
+  const composerCardMaxHeight = Math.max(180, Math.min(720, composerAvailableHeight - 48));
+  const composerEditorMaxHeight = Math.max(120, Math.min(520, composerCardMaxHeight - 96));
+  const composerEditorMinHeight = Math.max(
+    96,
+    Math.min(360, Math.floor(composerEditorMaxHeight * 0.75)),
+  );
   const toolbarWidthMeasured = toolbarWidthMode !== 'unmeasured';
   const autoNarrowToolbar =
     toolbarWidthMode === 'narrow' ||
@@ -1947,8 +1982,9 @@ export function ChatInput({
         role: 'textbox',
         'aria-multiline': 'true',
         'aria-label': resolvedPlaceholder,
+        style: 'min-height: var(--composer-editor-min-h, 22px); max-height: var(--composer-editor-max-h, 186px)',
         class: cn(
-          'w-full min-h-[22px] max-h-[186px] overflow-y-auto py-[3px] -my-[3px] pr-[11px]',
+          'w-full overflow-y-auto py-[3px] -my-[3px] pr-[11px]',
           'text-15 leading-[1.467] font-normal tabular-nums',
           'text-[var(--chat-input-text)]',
           'focus:outline-none',
@@ -4912,6 +4948,7 @@ export function ChatInput({
   );
   const dispatchSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue') => {
+      const expandedRevisionAtSend = composerExpandedRevisionRef.current;
       if (!editor) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
@@ -5673,6 +5710,9 @@ export function ChatInput({
         if (result === false) {
           restoreRemoteComposerAndRelease();
           return;
+        }
+        if (composerExpandedRevisionRef.current === expandedRevisionAtSend) {
+          setComposerExpanded(false);
         }
         if (!sourceSessionId) clearSentComposer();
         releaseRemoteComposerTransition();
@@ -8325,9 +8365,15 @@ export function ChatInput({
           )}
           <ComposerCard
             framed={!showFusedWrapper}
+            style={composerExpanded ? {
+              maxHeight: composerCardMaxHeight,
+              '--composer-editor-min-h': `${composerEditorMinHeight}px`,
+              '--composer-editor-max-h': `${composerEditorMaxHeight}px`,
+            } as CSSProperties : undefined}
             className={cn(
               COMPOSER_CONTENT_CLASS,
               'max-h-[300px]',
+              composerExpanded && 'overflow-y-auto',
               isCreateAgentVariant && 'min-h-[140px]',
             )}
             data-split-group-composer-drop-target
@@ -9079,6 +9125,48 @@ export function ChatInput({
                         : t('newChat.vim.normalBadge')}
                     </Badge>
                   )}
+                  <Tip
+                    text={t(
+                      composerExpanded
+                        ? 'newChat.chatInput.collapseEditor'
+                        : 'newChat.chatInput.expandEditor',
+                    )}
+                    side="top"
+                  >
+                    <button
+                      type="button"
+                      aria-label={t(
+                        composerExpanded
+                          ? 'newChat.chatInput.collapseEditor'
+                          : 'newChat.chatInput.expandEditor',
+                      )}
+                      aria-expanded={composerExpanded}
+                      disabled={composerEditorLocked}
+                      onMouseDown={(event) => {
+                        if (event.button === 0 && editor?.isFocused) event.preventDefault();
+                      }}
+                      onClick={() => {
+                        if (!editor?.isFocused) editor?.view.focus();
+                        toggleComposerExpanded();
+                      }}
+                      className={cn(
+                        'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full',
+                        'border border-transparent bg-transparent text-[var(--composer-pill-icon)]',
+                        'transition-colors hover:border-[var(--border-default)] hover:bg-[var(--composer-pill-bg)]',
+                        'dark:text-[var(--composer-pill-icon)] dark:hover:bg-[var(--composer-pill-bg)]',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+                        'disabled:cursor-not-allowed disabled:opacity-40',
+                        composerExpanded &&
+                          'border-[var(--border-default)] bg-[var(--composer-pill-bg)] dark:bg-[var(--composer-pill-bg)]',
+                      )}
+                    >
+                      {composerExpanded ? (
+                        <Minimize2 size={14} strokeWidth={2} aria-hidden />
+                      ) : (
+                        <Maximize2 size={14} strokeWidth={2} aria-hidden />
+                      )}
+                    </button>
+                  </Tip>
                   {showSecondaryStop && (
                     <span
                       className="composer-send-slot"

@@ -17528,6 +17528,8 @@
     },
     "chatInput": {
       "defaultPlaceholder": "Woran wollen wir heute arbeiten~",
+      "expandEditor": "Editor vergrößern",
+      "collapseEditor": "Editor verkleinern",
       "createAgentPlaceholder": "Hallo {{appName}}!",
       "recommendationShortcut": "Tab",
       "voiceInput": {

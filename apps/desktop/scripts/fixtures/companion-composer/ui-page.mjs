@@ -73,6 +73,20 @@ export default {
       about:
         'A `> ` quote stays put and left-aligned with the comment typed under it during IME composition; Tab nests a list item',
     },
+    expanded: {
+      about:
+        'Expanded composer keeps the real editor and toolbar at a larger height, then returns on collapse',
+      viewport: { width: 760, height: 760 },
+    },
+    'expanded-narrow': {
+      about: 'Expanded composer keeps its toolbar and send control usable at narrow width',
+      viewport: { width: 360, height: 400 },
+    },
+    'expanded-pane': {
+      about: 'Expanded composer stays within the split pane height instead of the window height',
+      viewport: { width: 760, height: 760 },
+      data: { paneHeight: 220 },
+    },
     default: {
       about:
         'Empty/text/attachment action switch, stable target, keyboard send, call return and stop/queue',
@@ -86,6 +100,48 @@ export default {
     await page.locator('[contenteditable="true"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'expanded-pane') {
+      const card = page.locator('[data-split-group-composer-drop-target]');
+      const editor = page.locator('.ProseMirror');
+      await editor.fill('Pane bounded draft');
+      const before = await card.boundingBox();
+      await page
+        .getByRole('button', { name: await ui.t('newChat.chatInput.expandEditor'), exact: true })
+        .click();
+      const expanded = await card.boundingBox();
+      assert.ok(expanded && before && expanded.height > before.height);
+      assert.ok(expanded.height <= 180);
+      await ui.capture('expanded-pane');
+      return;
+    }
+    if (ui.case === 'expanded' || ui.case === 'expanded-narrow') {
+      const card = page.locator('[data-split-group-composer-drop-target]');
+      const editor = page.locator('.ProseMirror');
+      await editor.fill('Expanded composer keeps the real editor, attachments and send controls.');
+      const before = await card.boundingBox();
+      await page
+        .getByRole('button', { name: await ui.t('newChat.chatInput.expandEditor'), exact: true })
+        .click();
+      const expanded = await card.boundingBox();
+      assert.ok(expanded && before && expanded.height > before.height + 40);
+      await ui.capture('expanded');
+      const send = page.getByRole('button', {
+        name: await ui.t('newChat.sendButton.send'),
+        exact: true,
+      });
+      assert.equal(await send.isEnabled(), true);
+      await page
+        .getByRole('button', { name: await ui.t('newChat.chatInput.collapseEditor'), exact: true })
+        .click();
+      const collapsed = await card.boundingBox();
+      assert.ok(collapsed && collapsed.height < expanded.height);
+      await ui.capture('collapsed');
+      await page
+        .getByRole('button', { name: await ui.t('newChat.chatInput.expandEditor'), exact: true })
+        .click();
+      await ui.capture('expanded-final');
+      return;
+    }
     if (ui.case === 'late-attachment') {
       await page.locator('input[type="file"]').setInputFiles({
         name: 'late.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),

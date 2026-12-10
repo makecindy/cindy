@@ -17526,6 +17526,8 @@
     },
     "chatInput": {
       "defaultPlaceholder": "What shall we work on today~",
+      "expandEditor": "Expand editor",
+      "collapseEditor": "Collapse editor",
       "createAgentPlaceholder": "Hi {{appName}}!",
       "recommendationShortcut": "Tab",
       "voiceInput": {

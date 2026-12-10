@@ -17442,6 +17442,8 @@
     },
     "chatInput": {
       "defaultPlaceholder": "萬里長風待君令，今日欲成何事~",
+      "expandEditor": "展編輯",
+      "collapseEditor": "收編輯",
       "createAgentPlaceholder": "幸會，{{appName}}！",
       "recommendationShortcut": "Tab",
       "voiceInput": {

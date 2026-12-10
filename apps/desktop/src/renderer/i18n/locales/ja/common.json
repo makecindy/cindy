@@ -17442,6 +17442,8 @@
     },
     "chatInput": {
       "defaultPlaceholder": "今日は何をしましょうか〜",
+      "expandEditor": "入力を広げる",
+      "collapseEditor": "入力を折りたたむ",
       "createAgentPlaceholder": "{{appName}}さん、こんにちは！",
       "recommendationShortcut": "Tab",
       "voiceInput": {
