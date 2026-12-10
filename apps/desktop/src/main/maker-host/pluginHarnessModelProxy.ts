@@ -206,7 +206,7 @@ function resolveUpstreamGeminiEndpointUrl(
     const normalizedBasePath = parsedBase.pathname.replace(/\/+$/, '');
     const encodedModel = encodeGeminiUpstreamModel(route.upstreamModelId);
     const modelSuffix = `/models/${encodedModel}:${parsedPath.action}`;
-    const targetPath = normalizedBasePath
+    const targetPath = /\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(normalizedBasePath)
       ? modelSuffix
       : `/${parsedPath.versionPrefix ?? 'v1beta'}${modelSuffix}`;
     endpoint = appendProviderRequestPath(baseUrl, targetPath);
@@ -354,7 +354,7 @@ export async function openPluginHarnessModelProxy(
       sendJson(res, 200, { ok: true });
       return;
     }
-    if (isGemini && method === 'GET' && pathname === '/v1beta/models') {
+    if (isGemini && method === 'GET' && (pathname === '/v1/models' || pathname === '/v1beta/models')) {
       sendJson(res, 200, { models: [{ name: `models/${route.upstreamModelId}`,
         ...(route.contextWindow !== undefined ? { inputTokenLimit: route.contextWindow } : {}),
         ...(route.maxOutputTokens !== undefined ? { outputTokenLimit: route.maxOutputTokens } : {}),

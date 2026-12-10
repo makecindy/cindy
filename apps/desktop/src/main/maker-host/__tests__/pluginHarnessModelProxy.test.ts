@@ -17,7 +17,10 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
-  it('prepares Gemini generation under the approved model and keeps the API key inside the host', async () => {
+  it.each([
+    { basePath: 'api', apiVersion: 'v1' },
+    { basePath: 'api/v1beta', apiVersion: 'v1beta' },
+  ])('prepares Gemini $apiVersion generation under the approved model from $basePath', async ({ basePath, apiVersion }) => {
     const model = 'gemini-fixture';
     const protocol = 'google-generative-ai';
     const contents = [{ role: 'user', parts: [{ text: 'Original context' }] }];
@@ -32,7 +35,7 @@ describe('pluginHarnessModelProxy', () => {
     }));
     const customProvider: CustomProviderConfig = {
       id: 'my-gemini', name: 'My Gemini', auth: { method: 'apiKey' },
-      runtimes: { pi: { baseUrl: 'https://example.test/api/v1beta?tenant=example', wireProtocol: protocol,
+      runtimes: { pi: { baseUrl: `https://example.test/${basePath}?tenant=example`, wireProtocol: protocol,
         models: [{ id: model, name: 'Gemini', contextWindow: 1_000_000, maxOutputTokens: 8192 }],
       } },
     };
@@ -42,7 +45,7 @@ describe('pluginHarnessModelProxy', () => {
       readCustomProviderKey: () => 'fixture-upstream-key',
     });
     const proxy = await openPluginHarnessModelProxy(route, { outboundFetch, prepareModelRequest });
-    const inference = (path: string, token = proxy.token) => fetch(`${proxy.url}/v1beta/models/${path}`, {
+    const inference = (path: string, token = proxy.token) => fetch(`${proxy.url}/${apiVersion}/models/${path}`, {
       method: 'POST', headers: { 'x-goog-api-key': token }, body: JSON.stringify({ model: 'body-model', contents }),
     });
     try {
@@ -51,7 +54,7 @@ describe('pluginHarnessModelProxy', () => {
       expect(prepareModelRequest).not.toHaveBeenCalled();
       expect(outboundFetch).not.toHaveBeenCalled();
 
-      const listed = await fetch(`${proxy.url}/v1beta/models`, { headers: { 'x-goog-api-key': proxy.token } });
+      const listed = await fetch(`${proxy.url}/${apiVersion}/models`, { headers: { 'x-goog-api-key': proxy.token } });
       expect(await listed.json()).toEqual({ models: [{ name: `models/${model}`, inputTokenLimit: 1_000_000,
         outputTokenLimit: 8192, supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
       }] });
@@ -59,14 +62,14 @@ describe('pluginHarnessModelProxy', () => {
       expect(stream.headers.get('content-type')).toBe('text/event-stream');
       expect(await stream.text()).toBe(upstreamBody);
       expect(prepareModelRequest).toHaveBeenCalledWith({ contents, model }, expect.any(AbortSignal));
-      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/v1beta/models/${model}:streamGenerateContent?tenant=example&alt=sse`, expect.objectContaining({
+      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/${apiVersion}/models/${model}:streamGenerateContent?tenant=example&alt=sse`, expect.objectContaining({
         body: JSON.stringify({ contents: folded }), redirect: 'manual',
         headers: expect.objectContaining({ 'x-goog-api-key': 'fixture-upstream-key' }),
       }));
 
       current = false;
       expect((await inference(`${model}:generateContent`)).status).toBe(200);
-      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/v1beta/models/${model}:generateContent?tenant=example`, expect.objectContaining({
+      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/${apiVersion}/models/${model}:generateContent?tenant=example`, expect.objectContaining({
         body: JSON.stringify({ contents }),
       }));
     } finally {
