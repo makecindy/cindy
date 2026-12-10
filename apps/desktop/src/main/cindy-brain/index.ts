@@ -1,3 +1,4 @@
+import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecoveryCore.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
@@ -2771,9 +2772,9 @@ const pluginRetirement = new PluginRetirement({
     getGhostFormDialogBridge()?.invalidate(id);
     mobilePluginPages?.invalidateConfirmations(id);
   },
-  revoke: async (id, reason) => {
+  revoke: async (id, reason, wait) => {
     runtimeSingleton?.stop(id);
-    await nodeRuntimeBrokerSingleton?.stopAndWait(id, reason);
+    await nodeRuntimeBrokerSingleton?.stopAndWait(id, reason, wait);
   },
 });
 
@@ -8306,27 +8307,17 @@ async function stopGhostNodeRuntimeForUpdate(
   previousGhost: InstalledGhost,
   expectedOwner = getActiveAppSession(),
   reason?: 'plugin-update',
+  localUpdateReleased?: Promise<void>,
 ): Promise<void> {
-  const instanceId = installedGhostStoragePart(previousGhost);
-  const broker = getGhostNodeRuntimeBroker();
-  try {
-    await pluginRetirement.retire(instanceId, reason);
-    await broker.stopAndWait(instanceId, reason);
-  } catch (error) {
-    broker.whenProcessesExited(instanceId, () => {
-      if (!isSameGhostMutationOwner(expectedOwner)) return;
-      const current = findGhostForInstanceId(instanceId);
-      if (!current?.enabled ||
-          current.dir !== previousGhost.dir ||
-          current.manifest.version !== previousGhost.manifest.version ||
-          ghostInstallApprovalToken(current.approval) !== ghostInstallApprovalToken(previousGhost.approval)) {
-        return;
-      }
-      log.info('restoring plugin after its processes exited following a failed update stop', { ghostId: instanceId });
-      spawnIfResident(current);
-    });
-    throw error;
-  }
+  return stopRuntimeForUpdate(previousGhost, installedGhostStoragePart(previousGhost), reason, localUpdateReleased, {
+    retirement: pluginRetirement,
+    broker: getGhostNodeRuntimeBroker(),
+    ownerIsCurrent: () => isSameGhostMutationOwner(expectedOwner),
+    findApproved: id => findGhostForUsageInstance(id),
+    findInstalled: id => findGhostForInstanceId(id),
+    spawnIfResident: ghost => spawnIfResident(ghost),
+    logRecovery: ghostId => log.info('restoring plugin after its processes exited following a failed update stop', { ghostId }),
+  });
 }
 
 async function updateLocalGhostPackageLocked(
@@ -8369,7 +8360,7 @@ async function updateLocalGhostPackageLocked(
     throwIpcError('PRECONDITION_FAILED', '插件来源在确认后已变化，请重新选择');
   if (sourceChanged) assertGhostRelocationIdle(instanceId);
   rejectUnauthorizedTokenBroker(inspected.canonicalManifest, authorizationOverrides);
-  const releaseSync = pluginDeviceSync.beginMutation(instanceId);
+  const { updateReleased, releaseSync } = trackUpdateRelease(pluginDeviceSync.beginMutation(instanceId));
   let releaseBrowserUpdate: (() => void) | undefined;
   let releaseAdmission: (() => void) | undefined;
   const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };
@@ -8380,7 +8371,7 @@ async function updateLocalGhostPackageLocked(
     if (isCurrent?.() === false) throwIpcError('PRECONDITION_FAILED', 'Plugin install authorization changed');
     assertGhostEngineInterruptionConsent(consent, previousGhost);
     releaseAdmission = pluginRetirement.holdAdmission(instanceId);
-    await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update');
+    await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update', updateReleased);
     runtime.stop(instanceId);
     try {
       await stopPluginAppInstance(instanceId);

@@ -150,6 +150,7 @@ const D_DECISIONS = [
   "仅在用户明确要求使用决策模型，或需要把概率、分数作为数据交付（例如给一批材料逐条打标签、写入表格）时使用。其他判断由 Agent 自己完成，包括用户直接提出的问题，以及工作中的理解意图、选择做法、检查结果对不对、决定下一步；不要把这些判断交给本工具，也不要先调用本工具再根据分数决定。",
   "Cindy AI 的决策模型（source=cindy）每次调用都会使用用户的 Cindy AI 额度，结果附带估算费用 estimated_cost（缺少价格时为 null）；请求超时或返回 outcomeKnown=false 时不要自动重提，以免重复扣费。source=own 的模型走用户自己的供应商，不使用 Cindy AI 额度。",
   D_EVALUATION_MODELS,
+  "优先选择 execution_mode=native，并用 capabilities 核对图片、box 和题数上限。llm_simulated 用普通聊天接口生成 JSON，明显更慢、更贵且概率未经原生校准。只有模拟可用时选轻量模型并告知用户，避免高频或静默批量调用。",
   "图片放在 state 顶层数组的 image_url.url，传受管地址或本机路径，不要自行转 Base64。",
 ].join("\n");
 
