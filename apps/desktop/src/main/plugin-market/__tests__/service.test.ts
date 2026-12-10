@@ -34,6 +34,7 @@ import {
   ghostInstallApprovalToken,
   ghostManifestToAuthorFormat,
   ghostManifestToLegacyV2DigestFormat,
+  isByokAcpBridgeManifest,
   validateGhostManifest,
   type GhostInstallApproval,
   type GhostManifest,
@@ -1198,19 +1199,20 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
     runtime.receiptManager = manager;
     setCurrentOrganization();
-    const item = summary({ ghostId: 'droid-bridge', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
-    const { notify: _notify, ...baseManifest } = manifest(item.ghostId, '1.0.0');
     const raw = {
-      ...baseManifest, schemaVersion: 3, settingsHtml: 'settings.html',
-      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
-      harnesses: [{ id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js', byokModelRelay: { protocol: 'anthropic-messages' },
-        hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
+      schemaVersion: 3, id: 'cindy-org-factory-droid', name: 'Factory Droid', version: '0.1.0',
+      minCindyVersion: '0.1.170', entry: 'main.js', launch: 'resident', settingsHtml: 'settings.html',
+      node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+      harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
     };
+    const item = summary({ ghostId: raw.id, name: raw.name, description: null, author: null,
+      scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
     const file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
-      'main.js': '', 'worker.js': '', 'engine.js': '', 'settings.html': '<html>Settings</html>',
+      'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
     });
     const bytes = fs.readFileSync(file);
-    item.currentRelease = { ...item.currentRelease, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+    item.currentRelease = { ...item.currentRelease, version: raw.version, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
     const h = harness([]);
     h.api.resolve.mockImplementation(async targets => ({ schemaVersion: 2, removals: [], currentOrganization: runtime.currentOrganization,
       results: targets.map(target => target.pluginId === item.id
@@ -1250,7 +1252,10 @@ describe('PluginMarketService migration and defaultInstall', () => {
       expect(h.api.detail).toHaveBeenCalledWith(item.id, expect.anything());
     }
     const installed = manager.list()[0]!;
+    expect(isByokAcpBridgeManifest(installed.manifest)).toBe(true);
     expect(installed.manifest.settingsHtml).toBe('settings.html');
+    expect(verifyGhostPackageApproval({ mode: 'exempt', reason: 'byok-binding' }, null, installed.manifest, item.currentRelease.sha256))
+      .toMatchObject({ approvedHarnesses: ['droid'], approvedByokModelRelay: [] });
     expect(manager.readApprovedInstallReceipt(installedGhostStoragePart(installed))?.approvedByokModelRelay)
       .toEqual(scenario === 'old receipt' ? ['droid'] : undefined);
     const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
@@ -1263,7 +1268,8 @@ describe('PluginMarketService migration and defaultInstall', () => {
     try {
       configurePluginHarnessRegistry({
         listGhosts: () => manager.list(), isAvailable: () => true, uiLocale: () => 'en',
-        readAvailability: () => ({ harnesses: [{ id: 'droid', available: true }] }),
+        readAvailability: () => ({ harnesses: [{ id: 'droid', available: true,
+          hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }] }),
         spawn: async () => { throw new Error('Unexpected engine spawn'); }, canRelayByokModels: () => true,
         boundByokModels: () => boundByokModelsForRecord(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!, directory()),
       });

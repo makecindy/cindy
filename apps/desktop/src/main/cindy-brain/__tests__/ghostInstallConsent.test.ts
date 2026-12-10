@@ -299,7 +299,7 @@ it('asks for task engines as their own permission and records only the engines t
     return result.manifest;
   };
   const dsh = { id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'engine.js' };
-  const legacyRelayManifest = withNode([{ ...dsh, byokModelRelay: { protocol: 'anthropic-messages' } }]);
+  const legacyRelayManifest = withNode([{ ...dsh, standaloneProvider: true, byokModelRelay: { protocol: 'anthropic-messages' } }]);
   const previouslyInstalled = { ...installed(legacyRelayManifest), approvedHarnesses: ['dsh'] };
   const relayPrompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
   const relayPolicy = { mode: 'prompt' as const, initiator: 'user' as const, origin: 'forge' as const, prompt: relayPrompt };
