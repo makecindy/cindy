@@ -409,4 +409,37 @@ describe('collectGroupAssistantSessionIds', () => {
     });
     expect(resilientLookup(ROOM_A)).toEqual([]);
   });
+
+  it('refreshes the shared snapshot when getRevision advances mid-list', () => {
+    let revision = 0;
+    let sessions: Record<string, ChatAssistantSessionRecord> = {
+      [ROOM_A]: { sessionId: 'main-a-1', projectDir: null },
+      [ROOM_B]: { sessionId: 'main-b-1', projectDir: null },
+    };
+    const readAssistantSessions = vi.fn(() => sessions);
+    const readTaskCards = vi.fn((): Record<string, ChatLiveTaskCardRecord> => ({}));
+
+    const lookup = createGroupAssistantSessionIdsLookup({
+      assistantActorId: ASSISTANT,
+      selfDeviceId: 'dev-local',
+      isLocalBot: () => false,
+      readAssistantSessions,
+      readTaskCards,
+      getRevision: () => revision,
+    });
+
+    expect(lookup(ROOM_A)).toEqual(['main-a-1']);
+    expect(lookup(ROOM_B)).toEqual(['main-b-1']);
+    expect(readAssistantSessions).toHaveBeenCalledTimes(1);
+
+    sessions = {
+      [ROOM_A]: { sessionId: 'main-a-1', projectDir: null },
+      [ROOM_B]: { sessionId: 'main-b-2', projectDir: '/repo/new', previousSessionIds: ['main-b-1'] },
+    };
+    revision += 1;
+
+    expect(lookup(ROOM_B)).toEqual(['main-b-1', 'main-b-2']);
+    expect(lookup(ROOM_A)).toEqual(['main-a-1']);
+    expect(readAssistantSessions).toHaveBeenCalledTimes(2);
+  });
 });

@@ -119,7 +119,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     groupRoom: controllerRoom, get actors() { return ports.directory.actors; },
   }, executor.core.cancelLocalRun);
   const action = (fn: () => Promise<{ ok: true }>) => fn().catch(error => chatGroupFailure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error));
-  const createAssistantSessionIdsLookup = (): ((roomId: string) => string[]) => {
+  const createAssistantSessionIdsLookup = (getRevision?: () => number): ((roomId: string) => string[]) => {
     if (!current()) return () => [];
     let cardsLoaded = false;
     let cachedCards: ReturnType<typeof local.taskCardStore> | undefined;
@@ -130,7 +130,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
       }
       return cachedCards;
     };
-    return createGroupAssistantSessionIdsLookup({
+    const lookup = createGroupAssistantSessionIdsLookup({
       assistantActorId: assistant,
       selfDeviceId: deviceId,
       isLocalBot: (botId) => Boolean(localBot(botId)),
@@ -138,7 +138,9 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
       readTaskCards: () => taskCards()?.read() ?? {},
       readPendingCards: () => taskCards()?.readPendingCards() ?? {},
       readPrivateOpeners: () => taskCards()?.readPrivateOpeners() ?? {},
+      getRevision,
     });
+    return (roomId: string) => (current() ? lookup(roomId) : []);
   };
   return {
     current, refreshOwnership: executor.refreshOwnership,

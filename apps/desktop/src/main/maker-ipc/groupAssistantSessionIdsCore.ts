@@ -13,6 +13,7 @@ export interface GroupAssistantSessionIdsSources {
   readTaskCards: () => Record<string, ChatLiveTaskCardRecord>;
   readPendingCards?: () => Record<string, ChatPendingTaskCardRecord>;
   readPrivateOpeners?: () => Record<string, ChatPrivateTaskReturnRecord>;
+  getRevision?: () => number;
 }
 
 export interface CollectGroupAssistantSessionIdsParams extends GroupAssistantSessionIdsSources {
@@ -92,9 +93,14 @@ export function createGroupAssistantSessionIdsLookup(
   sources: GroupAssistantSessionIdsSources,
 ): GroupAssistantSessionIdsLookup {
   let snapshot: IndexedGroupAssistantSnapshot | undefined;
+  let snapshotRevision: number | undefined;
 
   return (roomId: string): string[] => {
-    if (!snapshot) snapshot = loadSnapshot(sources);
+    const revision = sources.getRevision?.();
+    if (!snapshot || revision !== snapshotRevision) {
+      snapshot = loadSnapshot(sources);
+      snapshotRevision = revision;
+    }
     const currentIds = new Set<string>();
     const previousIds = new Set<string>();
 

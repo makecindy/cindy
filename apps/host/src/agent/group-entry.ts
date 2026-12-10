@@ -128,7 +128,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   let roomsRead: GroupRead<Room[]> | undefined;
   const summaryReads = new Map<string, GroupRead<BotGroupDetail>>();
   const desktopSummaryReads = new Map<string, GroupRead<DesktopGroupRead>>();
+  let assistantOwnershipRevision = 0;
   const clearGroupReads = (id = '') => {
+    assistantOwnershipRevision++;
     listRead = undefined;
     desktopListRead = undefined;
     if (id) {
@@ -562,7 +564,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const visible = new Set(rooms.map(room => room.id));
     for (const id of summaryReads.keys()) if (!visible.has(id)) summaryReads.delete(id);
     const activeExec = execution?.current() ? execution : undefined;
-    const sharedAssistantIds = activeExec?.createAssistantSessionIdsLookup();
+    const sharedAssistantIds = activeExec?.createAssistantSessionIdsLookup(() => assistantOwnershipRevision);
     const assistantIdsForRoom = sharedAssistantIds
       ? (roomId: string) => (activeExec?.current() && execution === activeExec ? sharedAssistantIds(roomId) : [])
       : undefined;
@@ -603,7 +605,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     }, failed => { if (desktopRosterRead === failed) desktopRosterRead = undefined; })).promise;
     const { person, desktopCapabilities, rooms } = await roster;
     const activeExec = execution?.current() ? execution : undefined;
-    const sharedAssistantIds = activeExec?.createAssistantSessionIdsLookup();
+    const sharedAssistantIds = activeExec?.createAssistantSessionIdsLookup(() => assistantOwnershipRevision);
     const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
       readSummary(desktopSummaryReads, room.id, async () => {
         const projection = person.projection;

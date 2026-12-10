@@ -616,7 +616,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let snapshotConnection = 0;
   const snapshots = new Map<string, { value: Snapshot; generation: number; at: number }>();
   const summaries = new Map<string, { key: string; value: BotGroupDetail; at: number }>();
+  let assistantOwnershipRevision = 0;
   const invalidate = (roomId: string) => {
+    assistantOwnershipRevision++;
     generations.set(roomId, generation(roomId) + 1);
     snapshots.delete(roomId);
     summaries.delete(roomId);
@@ -2747,7 +2749,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   });
   const { sendMessage, namesNobody, withReplyRecipient, resolveMentions, namedBroadcastMentions, retirePlanning, replacePlanIntent, planning, hasPlanning } = groupSend;
   const executionPorts = desktopChatExecutionPorts(deps, config.baseUrl, () => selfId, current);
-  function createAssistantSessionIdsLookup(): (roomId: string) => string[] {
+  function createAssistantSessionIdsLookup(getRevision?: () => number): (roomId: string) => string[] {
     if (!current()) return () => [];
     let cardsLoaded = false;
     let cachedCards: ReturnType<typeof executionPorts.taskCardStore> | undefined;
@@ -2758,7 +2760,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       return cachedCards;
     };
-    return createGroupAssistantSessionIdsLookup({
+    const lookup = createGroupAssistantSessionIdsLookup({
       assistantActorId,
       selfDeviceId,
       isLocalBot: (botId) => Boolean(localBot(botId)),
@@ -2766,7 +2768,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       readTaskCards: () => taskCards()?.read() ?? {},
       readPendingCards: () => taskCards()?.readPendingCards() ?? {},
       readPrivateOpeners: () => taskCards()?.readPrivateOpeners() ?? {},
+      getRevision,
     });
+    return (roomId: string) => (current() ? lookup(roomId) : []);
   }
   function assistantSessionIdsForRoom(roomId: string): string[] {
     return createAssistantSessionIdsLookup()(roomId);
@@ -3597,7 +3601,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         };
         return acknowledgements.positions;
       };
-      const readAssistantSessionIds = createAssistantSessionIdsLookup();
+      const readAssistantSessionIds = createAssistantSessionIdsLookup(() => assistantOwnershipRevision);
       let after: string | undefined;
       do {
         const page = await readChatRooms(backgroundApi, after);
