@@ -565,6 +565,7 @@ import { getGhostSetupCoordinator, initGhostSetupCoordinator } from '../cindy-br
 import { classifyGhostTargetVisibility } from '../cindy-brain/ghostVisibility.desktop.js';
 import { resolveSafe as resolveCindyMediaUrl, supportedMime as isCindyMediaMime } from '../cindy-media/blobStore.desktop.js';
 import { companionAvatarCache } from '../companion-cloud/avatarCacheHost.js';
+import { miniLocalSendFailure, setMiniTaskActions } from '../cat-mini/tasks.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
 import { removeRefs as removeMediaRefs } from '../cindy-media/ledger.js';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
@@ -26777,6 +26778,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { accepted: false };
     },
   );
+  const storeMiniVoice = async (voice: Uint8Array, assertCurrent: () => void) => {
+    if (sniffMediaMime(voice) !== 'audio/wav') throw Error(t('desktopCat.micFailed'));
+    const db = getCurrentDbClientSnapshot()!.client.drizzle;
+    const media = await ingestMedia({ buffer: voice, mimeType: 'audio/wav', refs: [], assertStillValid: assertCurrent }, db);
+    const path = resolveCindyMediaUrl(media.url).absPath;
+    return { id: media.hash, ext: '.wav', size: voice.byteLength, name: 'voice-note.wav', path, url: media.url, mimeType: 'audio/wav' };
+  };
+  setMiniTaskActions({
+    async send(target, text, voice) {
+      const assertCurrent = captureSessionOwner();
+      assertCurrent();
+      let files: AgentInputQueuedMessage['files'];
+      if (voice) files = [{ ...(await storeMiniVoice(voice, assertCurrent)), category: 'file' }];
+      assertCurrent();
+      const result = await sendToSessionInternal({ targetSessionId: target, message: text, files,
+        assertDispatchCurrent: assertCurrent, forceQueue: true, resumeWithStoredPermissionMode: true,
+        inheritTargetPlanMode: true });
+      if (!result.ok) {
+        log.warn('cat-mini: companion send rejected', { errorCode: result.errorCode, message: result.message });
+        throw Error(t(miniLocalSendFailure(result)));
+      }
+      return target;
+    },
+    async storeVoice(voice) {
+      const assertCurrent = captureSessionOwner();
+      assertCurrent();
+      return storeMiniVoice(voice, assertCurrent);
+    },
+  });
 
   ipcMain.handle(MAKER_INVOKE.PLUGIN_SETUP_SUBMIT_INLINE, async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

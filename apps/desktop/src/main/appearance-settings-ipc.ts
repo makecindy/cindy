@@ -291,12 +291,18 @@ export function registerAppearanceSettingsIpc(): void {
   });
 }
 
+const fixedZoomWindows = new WeakSet<BrowserWindow>();
+
+export function keepNativeWindowScale(win: BrowserWindow): void {
+  fixedZoomWindows.add(win);
+}
+
 export function applyAppearanceToWindow(
   win: BrowserWindow,
   settings: Pick<AppearanceSettings, 'windowZoom'> = readAppearanceSettings(),
 ): void {
   if (win.isDestroyed() || win.webContents.isDestroyed() || !isAppContentWindow(win)) return;
-  win.webContents.setZoomFactor(settings.windowZoom);
+  win.webContents.setZoomFactor(fixedZoomWindows.has(win) ? 1 : settings.windowZoom);
   if (process.platform === 'darwin') refreshMacSidebarGeometry(win);
 }
 

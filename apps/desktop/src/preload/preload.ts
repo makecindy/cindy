@@ -1213,6 +1213,60 @@ function readAuthStartupHints(): DesktopAuthStartupHints | null {
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  onCatMiniVisible: (listener: (visible: boolean) => void) => {
+    const onVisibility = (_event: unknown, visible: boolean) => listener(visible);
+    ipcRenderer.on('cat-mini:visible', onVisibility);
+    return () => {
+      ipcRenderer.removeListener('cat-mini:visible', onVisibility);
+    };
+  },
+  onCatMiniListening: (listener: (id: string | null) => void) => {
+    const onListening = (_event: unknown, id: string | null) => listener(id);
+    ipcRenderer.on('cat-mini:listening', onListening);
+    return () => {
+      ipcRenderer.removeListener('cat-mini:listening', onListening);
+    };
+  },
+  catMiniPublish: (
+    owner: unknown,
+    rows: unknown,
+    dark: boolean,
+    composerPoint?: { x: number; y: number } | null,
+    theme?: unknown,
+    catKey?: string | null,
+  ) =>
+    ipcRenderer.send('cat-mini:sidebar', owner, rows, dark, composerPoint ?? null, theme, catKey),
+  catMiniSwitch: (action: 'read' | boolean) => ipcRenderer.invoke('cat-mini:switch', action),
+  onCatMiniDeliver: (handler: (request: unknown) => Promise<unknown>) => {
+    const onDelivery = (_event: unknown, seq: number, request: unknown) => {
+      void Promise.resolve()
+        .then(() => handler(request))
+        .then(
+          (result) => result,
+          (error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : '' }),
+        )
+        .then((result) => ipcRenderer.send('cat-mini:deliver-reply', seq, result));
+    };
+    ipcRenderer.on('cat-mini:deliver', onDelivery);
+    return () => {
+      ipcRenderer.removeListener('cat-mini:deliver', onDelivery);
+    };
+  },
+  onCatMiniHomeRequest: (handler: () => unknown) => {
+    const onHomeRequest = (_event: unknown, seq: number) => {
+      let reply: unknown = null;
+      try {
+        reply = handler();
+      } catch {
+        reply = null;
+      }
+      ipcRenderer.send('cat-mini:home-reply', seq, reply);
+    };
+    ipcRenderer.on('cat-mini:home-request', onHomeRequest);
+    return () => {
+      ipcRenderer.removeListener('cat-mini:home-request', onHomeRequest);
+    };
+  },
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   orcaSavedTeams: {
     get: (owner: OrcaSavedTeamsOwner): Promise<OrcaSavedTeamsReadResult> =>

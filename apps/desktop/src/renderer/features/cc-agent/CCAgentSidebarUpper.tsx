@@ -70,6 +70,7 @@ import { setSessionOrdinalBadges } from './sidebar/sessionOrdinalBadges';
 import { useOwnTopNavScrollableRows, useSidebarCollapsedState } from '../feature-context';
 import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/SidebarTopNav';
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
+import { MiniSidebarSync } from './sidebar/MiniSidebarSync';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { useAgentIslandActivity, useAgentIslandActivityMap } from '@/state/agentIslandActivity';
@@ -934,6 +935,7 @@ export function CCAgentSidebarUpper() {
     <Tooltip.Provider skipDelayDuration={1500}>
       <PluginSessionCatalog devices={remotePluginDevices}>
       <SessionAttentionUrgencyProvider urgentSessionIds={unreadFailedScheduleSessionIds}>
+        {!isSecondaryWindow() && typeof window.electronAPI?.catMiniPublish === 'function' && <MiniSidebarSync sessions={projectAliasMembers} viewed={viewedSessionId ?? viewedBotSessionId} notifications={railNotifications} urgent={unreadFailedScheduleSessionIds} schedules={unreadFailedScheduleSessionIds} />}
         <div ref={sidebarRootRef} className="relative flex flex-1 flex-col overflow-hidden">
           <div
             className={cn(

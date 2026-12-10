@@ -1041,6 +1041,7 @@ import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
+import { installCatMini } from './cat-mini/window.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
 import { createResourceUsageWindow } from './resource-usage-window/window.js';
 import { registerResourceUsageWindowIpc } from './resource-usage-window/ipc.js';
@@ -3498,6 +3499,7 @@ const resourceUsageWindowController = new ResourceUsageWindowController({
   },
 });
 registerResourceUsageWindowIpc({ controller: resourceUsageWindowController });
+const catMini = installCatMini(() => mainWindowRef);
 const remoteDesktopViewerWindows = new RemoteDesktopViewerWindows(
   (sender) =>
     isResourceUsageOpenSender({
@@ -5329,6 +5331,7 @@ const createWindow = () => {
   installSelectionContextMenu(mainWindow);
   installWindowResponsivenessDiagnostics(mainWindow, { label: 'main' });
   mainWindowRef = mainWindow;
+  mainWindow.once('ready-to-show', () => catMini.restore());
   trackMainWindow(mainWindow, () => isQuitting);
   applyMainWindowBackgroundThrottling();
   applyPageZoomLevel(mainWindow, getPersistedWindowZoom());
@@ -5345,6 +5348,7 @@ const createWindow = () => {
     }
     clearSecondaryWindowPrewarmTimer();
     resourceUsageWindowController.destroyWindow();
+    catMini.destroy();
     windowsQuotaPanel?.destroyWindow();
     linuxQuotaPanelLifecycle.onMainWindowClosed();
     remoteDesktopViewerWindows.reset();
@@ -10482,6 +10486,7 @@ app.on('ready', async () => {
       }
     },
     onReady: async (userId) => {
+      catMini.restore();
       if (hostClientMode) return;
       const startupHooksStartedAt = performance.now();
       let startupPhaseStartedAt = startupHooksStartedAt;
@@ -11195,6 +11200,7 @@ onQuit(
 );
 onQuit('auth-manager', () => authManager.dispose(), 'sync');
 onQuit('windows-process-scan-workers', disposeWindowsProcessScanWorkers, 'sync');
+onQuit('cat-mini', () => catMini.dispose(), 'sync');
 onQuit('resource-usage-window', () => resourceUsageWindowController.dispose(), 'sync');
 onQuit('rsb-window', () => rsbWindowController.dispose(), 'sync');
 onQuit('sidebar-tab-windows', () => sidebarTabWindowsController.dispose(), 'sync');

@@ -8,7 +8,7 @@ import { installWindowHiddenBroadcast } from '../windowHiddenBroadcast.js';
 import { markAppContentWindow } from '../windowFocusClassifier.js';
 import { installExternalLinkGuards } from '../secondary-windows.js';
 import { installSelectionContextMenu } from '../selection-context-menu.js';
-import { applyAppearanceToWindow } from '../appearance-settings-ipc.js';
+import { applyAppearanceToWindow, keepNativeWindowScale } from '../appearance-settings-ipc.js';
 import { t } from '../i18n.desktop.js';
 import { markResourceUsageWebContentsId } from './registry.js';
 import { LOGIN_CAPTCHA_PARTITION } from '../../shared/webviewPartition';
@@ -20,6 +20,8 @@ export function createResourceUsageWindow(parent?: BrowserWindow, surface?: {
   width: number; height: number; register(id: number): void;
   minWidth?: number; minHeight?: number;
   transparent?: boolean;
+  frameless?: boolean;
+  fixedZoom?: boolean;
   loginCaptcha?: boolean;
 }): BrowserWindow {
   const platformOptions =
@@ -43,7 +45,7 @@ export function createResourceUsageWindow(parent?: BrowserWindow, surface?: {
     show: false,
     backgroundColor: surface?.transparent ? '#00000000' : bgColor,
     transparent: surface?.transparent ?? false,
-    ...platformOptions,
+    ...(surface?.frameless ? { frame: false } : platformOptions),
     ...parentOption,
     webPreferences: {
       preload: surface ? path.join(__dirname, surface.preload) : path.join(__dirname, 'resourceUsagePreload.js'),
@@ -80,6 +82,7 @@ export function createResourceUsageWindow(parent?: BrowserWindow, surface?: {
   installWindowHiddenBroadcast(win);
   (surface?.register ?? markResourceUsageWebContentsId)(win.webContents.id);
   markAppContentWindow(win);
+  if (surface?.fixedZoom) keepNativeWindowScale(win);
   applyAppearanceToWindow(win);
   win.webContents.on('did-finish-load', () => {
     if (win.isDestroyed()) return;

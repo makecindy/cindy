@@ -122,5 +122,5 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
 
 export function LiveCompanionAvatar({ bot, size }: { bot: BotChatIdentity; size: BotAvatarSize }) {
   const state = useCompanionLiveCatState(bot);
-  return <BotAvatar bot={bot} size={size} liveState={state} livePriority="high" interactive />;
+  return <BotAvatar miniSessionId={bot.sessionId} bot={bot} size={size} liveState={state} livePriority="high" interactive />;
 }

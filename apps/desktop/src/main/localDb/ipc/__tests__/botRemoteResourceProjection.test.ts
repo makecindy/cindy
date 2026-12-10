@@ -33,6 +33,7 @@ describe('bot remote resource projection', () => {
         title: 'Sora',
         subtitle: 'Product designer',
         preview: 'The mobile flow is ready.',
+        previewRole: 'assistant',
         timestamp: 1_725_000_000_100,
         avatar: {
           kind: 'asset',

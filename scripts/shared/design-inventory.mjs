@@ -792,6 +792,21 @@ export function catalogSurfaces() {
       rendererEntryModules: { regionScreenshotPin: './region-screenshot-pin-entry' },
     },
     {
+      id: 'desktop.window.cat-mini',
+      platform: 'desktop',
+      title: '桌面悬浮黑猫',
+      productionEntry: '`?catMini=1` → renderer/cat-mini-entry.tsx',
+      reachableComponents: ['Mini', 'CindyCatSdfPet'],
+      styleRoots: [
+        'apps/desktop/src/renderer/cat-mini-entry.tsx',
+        'apps/desktop/src/renderer/cat-mini.css',
+        'apps/desktop/src/renderer/features/cc-agent/CindyCatSdfPet.tsx',
+        'apps/desktop/src/main/cat-mini',
+      ],
+      routerPaths: [],
+      rendererEntryModules: { catMini: './cat-mini-entry' },
+    },
+    {
       id: 'desktop.window.quota-tray',
       platform: 'desktop',
       title: 'Windows 托盘额度卡片',

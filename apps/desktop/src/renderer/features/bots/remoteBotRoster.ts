@@ -9,6 +9,7 @@ export interface RemoteBot {
   avatarColor: string;
   description: string;
   preview: string;
+  previewRole?: 'user' | 'assistant';
   activityAt: number;
   sessionId: string | null;
   online: boolean;
@@ -93,6 +94,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       avatarColor: text(avatar.color),
       description: text(display.subtitle),
       preview: text(display.preview),
+      ...(display.previewRole === 'assistant' || display.previewRole === 'user' ? {previewRole: display.previewRole} : {}),
       activityAt: typeof display.timestamp === 'number' ? display.timestamp : 0,
       sessionId: typeof sessionId === 'string' && sessionId ? sessionId : null,
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,

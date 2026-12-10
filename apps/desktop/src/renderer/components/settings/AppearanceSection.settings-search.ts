@@ -323,6 +323,15 @@ export const appearanceSettings = defineSettings({
     aliases: ['fade in', '流式淡入'],
     descriptionKey: 'settings.streamFade.hint',
   },
+  desktopCat: {
+    id: 'appearance.desktopBlackCat',
+    tab: 'appearance',
+    targetId: 'settings-desktop-black-cat',
+    fallbackTargetId: 'settings-search-target-appearance-stream-fade',
+    titleKey: 'desktopCat.title',
+    sectionKey: 'settings.sections.streamFade',
+    descriptionKey: 'desktopCat.hint',
+  },
   runningIndicatorLabel: {
     id: 'settings.streamFade.runningIndicator.label',
     fallbackTargetId: 'settings-search-target-appearance-stream-fade',

@@ -6,6 +6,9 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { themeService } from '@/themes/theme-service';
 import { cn } from '@/lib/utils';
 import type { CompanionCatState } from '@/features/bots/companionCatState';
+import { exceedsCatTapSlop, isCatTap, listenPoseFromDirection, registerCatTap } from './catPose3d';
+import { createLiquidDragState, stepLiquidDrag, type LiquidDragOutput } from './catDragLiquid';
+
 export interface CindyCatSdfPetProps {
   size?: number;
   companionState?: CompanionCatState;
@@ -14,6 +17,16 @@ export interface CindyCatSdfPetProps {
   still?: boolean;
   className?: string;
   testId?: string;
+  driveRef?: { readonly current: CindyCatDrive | null };
+  onWindowDrag?: (phase: 'start' | 'move' | 'end', screenX: number, screenY: number) => void;
+  inputLocked?: boolean;
+  overscan?: number;
+}
+
+export interface CindyCatDrive {
+  gaze: { x: number; y: number; strength: number; near: boolean; at: number } | null;
+  listen: { x: number; y: number } | null;
+
 }
 
 export const MAX_WEBGL_INSTANCES = 10;
@@ -37,8 +50,17 @@ const activeLeases = new Map<number, WebglLease>();
 const discardedCanvases = new WeakSet<HTMLCanvasElement>();
 const waitingLeases = new Map<number, WebglWaiter>();
 
+function replaceableLease(priority: WebglLease['priority']): WebglLease | undefined {
+  let lowerPriority: WebglLease | undefined;
+  for (const lease of activeLeases.values()) {
+    if (!lease.visible) return lease;
+    if (!lowerPriority && priority === 'high' && lease.priority === 'normal') lowerPriority = lease;
+  }
+  return lowerPriority;
+}
+
 function notifyNextWaitingLease(): void {
-  if (activeLeases.size >= MAX_WEBGL_INSTANCES || waitingLeases.size === 0) return;
+  if (waitingLeases.size === 0) return;
   let best: WebglWaiter | null = null;
   for (const waiter of waitingLeases.values()) {
     if (!waiter.visible) continue;
@@ -50,7 +72,7 @@ function notifyNextWaitingLease(): void {
       best = waiter;
     }
   }
-  if (best) {
+  if (best && (activeLeases.size < MAX_WEBGL_INSTANCES || replaceableLease(best.priority))) {
     waitingLeases.delete(best.id);
     best.wake();
   }
@@ -68,21 +90,7 @@ function tryAcquireWebglSlot(
     waitingLeases.delete(id);
     return true;
   }
-  let victim: WebglLease | null = null;
-  for (const lease of activeLeases.values()) {
-    if (!lease.visible) {
-      victim = lease;
-      break;
-    }
-  }
-  if (!victim && priority === 'high') {
-    for (const lease of activeLeases.values()) {
-      if (lease.priority === 'normal') {
-        victim = lease;
-        break;
-      }
-    }
-  }
+  const victim = visible && replaceableLease(priority);
   if (victim) {
     activeLeases.delete(victim.id);
     victim.evict(victim);
@@ -265,8 +273,21 @@ uniform float u_bounceT;
 uniform float u_earTwitch;
 uniform float u_earLag;
 uniform float u_earSway;
+uniform float u_earSide;       // -1..1 which ear is the big listening ear (+1 = right, 0 = both forward)
+uniform vec4  u_dragDeform;    // xy=motion/impact axis, z=signed stretch (+streamline/-squash), w=teardrop taper
+uniform vec4  u_drop1;         // xy=primary droplet center (p - u_pos), z=radius, w=dynamic smin k
+uniform vec4  u_drop1Vel;      // xy=travel dir, z=streak elongation, w=pinch meniscus
+uniform vec4  u_drop2;         // xy=secondary micro-drop center (p - u_pos), z=radius, w=dynamic smin k
+uniform vec4  u_drop2Vel;      // xy=travel dir, z=streak elongation, w=capillary impact ripple amp
+uniform vec4  u_dragSecondary; // xy=impact ripple dir, zw=collar inertial lag offset
+uniform float u_collarSwing;   // extra inertial collar roll during drag
+uniform float u_frame;         // canvas overscan factor (1 = cat fills the canvas as before)
 
 const float PI = 3.14159265359;
+// Pseudo-3D head sphere: gaze turns the whole face (eyes, ears, collar) around this sphere.
+const float HEAD_SPHERE_R = 0.415;
+const float GAZE_YAW = 0.46;
+const float GAZE_PITCH = 0.34;
 
 float opUnion(float d1, float d2) {
   return min(d1, d2);
@@ -329,6 +350,21 @@ vec3 projectSphereEye(vec2 baseXY, float yaw, float pitch, float radius) {
   return vec3(x2 * radius, y1 * radius, clamp(z2, 0.45, 1.0));
 }
 
+// Rotates a point of the head sphere (given by its front-view xy) by yaw/pitch and returns the
+// projected xy plus raw depth before (z) and after (w) the turn, for near-large / far-small scaling.
+vec4 projectSpherePoint(vec2 baseXY, float yaw, float pitch, float radius) {
+  float nx = clamp(baseXY.x / radius, -0.94, 0.94);
+  float ny = clamp(baseXY.y / radius, -0.94, 0.94);
+  float nz = sqrt(max(0.02, 1.0 - nx * nx - ny * ny));
+  float cp = cos(pitch), sp = sin(pitch);
+  float y1 = ny * cp + nz * sp;
+  float z1 = -ny * sp + nz * cp;
+  float cy = cos(yaw), sy = sin(yaw);
+  float x2 = nx * cy + z1 * sy;
+  float z2 = -nx * sy + z1 * cy;
+  return vec4(x2 * radius, y1 * radius, nz, z2);
+}
+
 struct CatSprite {
   float dBody;
   float dEyes;
@@ -343,68 +379,179 @@ float evalSmoothCatEar(vec2 q, float side, float effTaper, float susp, float sho
   float flatAmt = max(shock, angry * 0.92);
   float suspX = (side < 0.0 ? 0.032 : -0.006) * susp;
   float suspY = (side < 0.0 ? -0.016 : 0.012) * susp;
-  float yawShift = -u_look.x * 0.018 * side;
-
-  float bigEar = (side > 0.0) ? u_earBoost : 0.0;
-  float smlEar = (side < 0.0) ? u_earBoost : 0.0;
-  float anchorX = (0.226 + flatAmt * 0.078 + focus * 0.022 + sleep * 0.020 - bigEar * 0.006 + smlEar * 0.012 + suspX) * wfRoot * 1.13 + earOutShift + yawShift;
+  // The listening ear faces the sound: u_earSide picks which ear stretches (0 = both perk forward).
+  float facing = clamp(side * u_earSide, -1.0, 1.0);
+  float bigEar = u_earBoost * (max(facing, 0.0) + 0.35 * (1.0 - abs(facing)));
+  float smlEar = u_earBoost * max(-facing, 0.0);
+  float anchorX = (0.226 + flatAmt * 0.078 + focus * 0.022 + sleep * 0.020 - bigEar * 0.006 + smlEar * 0.012 + suspX) * wfRoot * 1.13 + earOutShift;
   float anchorY = (0.160 - flatAmt * 0.034 - focus * 0.016 - happy * 0.006 - sleep * 0.020 + listen * 0.016 + bigEar * 0.018 - smlEar * 0.014 + suspY) * u_scale.y - 0.025 * u_scale.y;
   anchorY = mix(anchorY, 0.02, earMelt);
 
+  // Pseudo-3D: the ear roots ride the head sphere with the gaze (yaw/pitch). The ear turning
+  // away slides toward the rim and shrinks, the near ear swings in and grows; looking up or down
+  // foreshortens both ears.
+  float yaw = u_look.x * GAZE_YAW;
+  float pitch = u_look.y * GAZE_PITCH;
+  vec4 er = projectSpherePoint(vec2(anchorX * side, anchorY), yaw, pitch, HEAD_SPHERE_R);
+  float earFollow = 0.72 * (1.0 - earMelt);
+  // Sliding outward past the rim would bulge the cheek: the far ear mostly shrinks behind it.
+  float dxSide = (er.x - anchorX * side) * side;
+  anchorX += dxSide * earFollow * (dxSide > 0.0 ? 0.42 : 1.0);
+  anchorY += (er.y - anchorY) * earFollow;
+  float depthK = mix(1.0, clamp(mix(1.0, er.w / max(er.z, 0.1), 0.62), 0.7, 1.18), 1.0 - earMelt);
+  // A listening ear stays fully pricked toward the sound even when the head turns that way.
+  depthK = mix(depthK, max(depthK, 1.0), clamp(bigEar, 0.0, 1.0));
+  float pitchK = 1.0 - (0.30 * max(pitch, 0.0) + 0.20 * max(-pitch, 0.0)) * (1.0 - earMelt);
+
   vec2 ep = vec2(q.x * side - anchorX, q.y - anchorY);
 
-  float twitch = (side > 0.0) ? u_earTwitch : -u_earTwitch * 0.22;
+  float twitch = (facing >= 0.0) ? u_earTwitch : -u_earTwitch * 0.22;
   float taperTilt = clamp(effTaper * 0.22, -0.10, 0.12);
   float suspAng = (side < 0.0 ? -0.26 : 0.16) * susp;
   float airplaneAng = -0.58 * shock - 0.50 * angry;
   float focusAng = -0.20 * focus;
   float happyAng = -0.06 * happy - 0.22 * sleep;
-  float listenAng = (side > 0.0 ? 0.14 : 0.08) * listen + 0.08 * bigEar - 0.18 * smlEar;
+  float listenAng = mix(0.08, 0.14, clamp(0.5 + 0.5 * facing, 0.0, 1.0)) * listen + 0.08 * bigEar - 0.18 * smlEar;
   float asymAng = u_earAsym * side * 0.16;
   float dynLag = u_earLag * 0.95 + u_earSway * side * 0.85;
   float ang = -0.25 + taperTilt + suspAng + airplaneAng + focusAng + happyAng + listenAng + asymAng + twitch + dynLag;
   ep = rotate2(ang) * ep;
 
-  float earH = mix(0.205, 0.05, earMelt) * mix(1.0, 1.07, listen) * (1.0 + 0.44 * bigEar - 0.36 * smlEar) * mix(1.0, 0.98, flatAmt);
-  float r1 = mix(0.118, 0.06, earMelt) * (1.0 + 0.26 * bigEar - 0.16 * smlEar);
-  float r2 = mix(0.050, 0.03, earMelt) * (1.0 + 0.06 * bigEar - 0.16 * smlEar) * mix(1.0, 0.90, flatAmt);
+  float earH = mix(0.205, 0.05, earMelt) * mix(1.0, 1.07, listen) * (1.0 + 0.44 * bigEar - 0.36 * smlEar) * mix(1.0, 0.98, flatAmt) * depthK * pitchK;
+  float r1 = mix(0.118, 0.06, earMelt) * (1.0 + 0.26 * bigEar - 0.16 * smlEar) * mix(1.0, depthK, 0.7);
+  float r2 = mix(0.050, 0.03, earMelt) * (1.0 + 0.06 * bigEar - 0.16 * smlEar) * mix(1.0, 0.90, flatAmt) * mix(1.0, depthK, 0.7);
 
   float yFrac = clamp(ep.y / max(earH, 0.01), 0.0, 1.0);
   ep.x -= 0.13 * yFrac * yFrac * earH;
   return sdUnevenCapsule(ep, r1, r2, earH);
 }
 
+// Volume-conserving hydrodynamic teardrop warp along axis:
+// st > 0 stretches along motion with plump leading dome and streamlined trailing taper;
+// st < 0 squashes symmetrically along impact axis and widens perpendicularly.
+vec3 warpLiquidFlow(vec2 q, vec2 axis, float st, float tp) {
+  vec2 perp = vec2(-axis.y, axis.x);
+  vec2 qf = vec2(dot(q, axis), dot(q, perp));
+  float sx = 1.0 + st;
+  float sy = pow(max(sx, 0.62), -0.80);
+  float uN = clamp(qf.x / max(0.42 * sx, 0.12), -1.25, 1.25);
+  float uTail = smoothstep(0.0, 1.15, -uN);
+  float uNose = smoothstep(0.0, 0.85,  uN);
+  float localPerp = max(sy * (1.0 + 0.08 * tp * uNose - 0.30 * tp * uTail), 0.46);
+  float localAxial = mix(sx * (1.0 + 0.11 * tp), sx * (1.0 - 0.05 * tp), smoothstep(-0.20, 0.20, qf.x));
+  vec2 uf = vec2(qf.x / localAxial, qf.y / localPerp);
+  vec2 outQ = axis * uf.x + perp * uf.y;
+  return vec3(outQ, min(localAxial, localPerp));
+}
+
+// Area-preserving aerodynamic ink droplet (rounded leading dome + sleek velocity-tapered tail).
+float evalInkDroplet(vec2 pRel, vec2 c, float r, vec2 dir, float el) {
+  vec2 d = pRel - c;
+  vec2 lp = vec2(dot(d, dir), dot(d, vec2(-dir.y, dir.x)));
+  float rFront = r * mix(1.0, 0.86, el);
+  float rBack  = r * mix(1.0, 0.24, el);
+  float halfLen = r * (2.25 * el);
+  vec2 capP = vec2(lp.y, -(lp.x - halfLen * 0.30));
+  return sdUnevenCapsule(capP, rFront, rBack, max(halfLen, 0.0005));
+}
+
 CatSprite evalCatSprite(vec2 p, float retract) {
   CatSprite cs;
-  vec2 q = p - u_pos;
-  q = rotate2(-u_tilt) * q;
+  vec2 pRel = p - u_pos;
+  mat2 invTilt = rotate2(-u_tilt);
+  vec2 q = invTilt * pRel;
   q.x -= q.y * u_shear;
 
+  vec2 dragAxis = invTilt * u_dragDeform.xy;
+  // Slightly soften pure vertical stretch so downward flings keep adorable round-cat proportions.
+  float vertDamp = mix(1.0, 0.78, abs(dragAxis.y) * smoothstep(0.0, 0.25, u_dragDeform.z));
+  float stDrag = u_dragDeform.z * vertDamp;
+  float tpDrag = u_dragDeform.w * mix(1.0, 0.76, abs(dragAxis.y));
+  bool hasFlow = abs(stDrag) > 0.0005 || tpDrag > 0.0005;
+
+  vec2 qBody = q;
+  float flowScale = 1.0;
+  vec2 qEar = q;
+  vec2 qEyeWarp = q;
+  vec2 qColWarp = q;
+  float colFlowScale = 1.0;
+  if (hasFlow) {
+    vec3 wfBody = warpLiquidFlow(q, dragAxis, stDrag, tpDrag);
+    qBody = wfBody.xy;
+    flowScale = wfBody.z;
+    // Ears track the head dome smoothly without pinching together on downward drags.
+    qEar = warpLiquidFlow(q, dragAxis, stDrag * 0.62, tpDrag * 0.16).xy;
+    // Eyes stay razor-clean & readable: only gentle symmetric squash/stretch, zero asymmetric taper.
+    qEyeWarp = warpLiquidFlow(q, dragAxis, stDrag * 0.28, 0.0).xy;
+    // Collar follows the streamlined chin softly so it never protrudes behind a deformed lump.
+    vec3 wfCol = warpLiquidFlow(q, dragAxis, stDrag * 0.65, tpDrag * 0.35);
+    qColWarp = wfCol.xy;
+    colFlowScale = wfCol.z;
+  }
+
   float baseR = 0.395;
-  float yNorm = clamp(q.y / max(baseR * u_scale.y, 0.05), -1.15, 1.15);
+  float yNorm = clamp(qBody.y / max(baseR * u_scale.y, 0.05), -1.15, 1.15);
   float effTaper = u_taper * u_exag;
   float yNormTaper = (yNorm > 0.0 && effTaper < 0.0) ? yNorm * 0.55 : yNorm;
   float widthFactor = max(u_scale.x * (1.0 - effTaper * yNormTaper), 0.60);
   float bottomSettle = max(effTaper, 0.0) * 0.12 * max(-yNorm, 0.0);
 
-  vec2 qHead = vec2(q.x / (widthFactor * 1.13), q.y / (u_scale.y * (1.0 - bottomSettle)));
+  vec2 qHead = vec2(qBody.x / (widthFactor * 1.13), qBody.y / (u_scale.y * (1.0 - bottomSettle)));
   float distScale = min(min(widthFactor * 1.13, u_scale.y), 1.0);
-  float dHead = sdCircle(qHead + vec2(0.0, 0.025), baseR) * distScale;
+  float dHead = sdCircle(qHead + vec2(0.0, 0.025), baseR) * distScale * flowScale;
+
+  // Glossy lowest-mode surface-tension impact wave (localized smooth dimple + clean oval rebound,
+  // zero high-frequency spikes near the ears).
+  float ripAmp = u_drop2Vel.w;
+  if (abs(ripAmp) > 0.0005) {
+    vec2 impDir = invTilt * u_dragSecondary.xy;
+    vec2 pDir = normalize(qBody + vec2(1e-5));
+    float align = dot(pDir, impDir);
+    float dimple = smoothstep(0.20, 1.0, align);
+    float quad = 2.0 * align * align - 1.0; // smooth cos(2*theta) volume-conserving liquid mode
+    dHead -= ripAmp * (0.55 * dimple + 0.45 * quad);
+  }
 
   float dEars = opUnion(
-    evalSmoothCatEar(q, -1.0, effTaper, u_susp, u_shock, u_happy, u_angry, u_sleep, u_listen, u_focus, 0.0, retract),
-    evalSmoothCatEar(q,  1.0, effTaper, u_susp, u_shock, u_happy, u_angry, u_sleep, u_listen, u_focus, 0.0, retract)
+    evalSmoothCatEar(qEar, -1.0, effTaper, u_susp, u_shock, u_happy, u_angry, u_sleep, u_listen, u_focus, 0.0, retract),
+    evalSmoothCatEar(qEar,  1.0, effTaper, u_susp, u_shock, u_happy, u_angry, u_sleep, u_listen, u_focus, 0.0, retract)
   );
   cs.dBody = opSmoothUnion(dHead, dEars, 0.056 * mix(1.0, 0.4, retract));
 
-  vec2 pColFlip = vec2(qHead.x / 0.91, -(qHead.y + 0.044));
-  float apCol = 0.86;
-  cs.dCollar = sdArc(pColFlip, vec2(sin(apCol), cos(apCol)), 0.372, 0.065) * 0.91 * distScale;
+  // Detached satellite ink droplets in un-tilted world space (pRel = p - u_pos).
+  // Dynamic k (u_drop*.w) drops strictly to 0 in open air so drops snap free cleanly and whip back
+  // as sleek speed streaks with zero sticky bridge!
+  if (u_drop1.z > 0.002) {
+    float d1 = evalInkDroplet(pRel, u_drop1.xy, u_drop1.z, u_drop1Vel.xy, u_drop1Vel.z);
+    cs.dBody = opSmoothUnion(cs.dBody, d1, u_drop1.w);
+  }
+  if (u_drop2.z > 0.002) {
+    float d2 = evalInkDroplet(pRel, u_drop2.xy, u_drop2.z, u_drop2Vel.xy, u_drop2Vel.z);
+    cs.dBody = opSmoothUnion(cs.dBody, d2, u_drop2.w);
+  }
+
+  // Pseudo-3D collar: the red band wraps the lower sphere, so a turn slides it along the head's
+  // curvature toward the gaze and narrows it; lifting the chin rolls more of it into view, while
+  // looking down tucks it under the chin. Drag sway swings it with weighted phase lag.
+  float yaw = u_look.x * GAZE_YAW;
+  float pitch = u_look.y * GAZE_PITCH;
+  vec2 colLag = invTilt * u_dragSecondary.zw;
+  vec2 qHeadCol = vec2(qColWarp.x / (widthFactor * 1.13), qColWarp.y / (u_scale.y * (1.0 - bottomSettle)));
+  vec2 colQ = qHeadCol - colLag + vec2(0.0, 0.044);
+  colQ = rotate2(yaw * 0.62 + u_earSway * 0.85 + u_collarSwing) * colQ;
+  colQ.x /= mix(1.0, cos(yaw), 0.85);
+  colQ.y += pitch * 0.045;
+  vec2 pColFlip = vec2(colQ.x / 0.91, -colQ.y);
+  float apCol = clamp(0.86 + pitch * 0.30 - abs(yaw) * 0.10, 0.58, 1.02);
+  float colThick = 0.065 * clamp(1.0 + pitch * 0.55, 0.78, 1.2);
+  cs.dCollar = sdArc(pColFlip, vec2(sin(apCol), cos(apCol)), 0.372, colThick) * 0.91 * distScale * colFlowScale * mix(1.0, cos(yaw), 0.85);
+
+  vec2 qHeadEye = vec2(qEyeWarp.x / (widthFactor * 1.13), qEyeWarp.y / (u_scale.y * (1.0 - bottomSettle)));
 
   float eyeSep = mix(0.162, 0.174, u_shock);
   float baseEyeY = -0.032 + u_happy * 0.018 - u_susp * 0.008 - u_sleep * 0.028 - u_focus * 0.014;
-  vec3 spL = projectSphereEye(vec2(-eyeSep, baseEyeY), u_look.x * 0.42, u_look.y * 0.26, 0.415);
-  vec3 spR = projectSphereEye(vec2( eyeSep, baseEyeY), u_look.x * 0.42, u_look.y * 0.26, 0.415);
+  vec3 spL = projectSphereEye(vec2(-eyeSep, baseEyeY), yaw, pitch, HEAD_SPHERE_R);
+  vec3 spR = projectSphereEye(vec2( eyeSep, baseEyeY), yaw, pitch, HEAD_SPHERE_R);
   vec2 cL = spL.xy;
   vec2 cR = spR.xy;
   float foreL = mix(1.0, spL.z, 0.58);
@@ -422,8 +569,8 @@ CatSprite evalCatSprite(vec2 p, float retract) {
   float lenL = baseHL  * mix(1.0, 0.45, u_susp) * mix(1.0, 0.32, u_focus) * clamp(lidL, 0.0, 1.0);
   float lenR = baseHL  * mix(1.0, 0.14, u_susp) * mix(1.0, 0.32, u_focus) * clamp(lidR, 0.0, 1.0);
 
-  vec2 pL = rotate2( u_susp * 0.16 + u_focus * 0.14) * (qHead - cL);
-  vec2 pR = rotate2(-u_susp * 0.14 - u_focus * 0.14) * (qHead - cR);
+  vec2 pL = rotate2( u_susp * 0.16 + u_focus * 0.14) * (qHeadEye - cL);
+  vec2 pR = rotate2(-u_susp * 0.14 - u_focus * 0.14) * (qHeadEye - cR);
 
   float eyeXSL = foreL * mix(1.16, 1.0, clamp(lidL, 0.0, 1.0)) * mix(1.0, 1.16, u_focus);
   float eyeXSR = foreR * mix(1.16, 1.0, clamp(lidR, 0.0, 1.0)) * mix(1.0, 1.16, u_focus);
@@ -466,8 +613,8 @@ CatSprite evalCatSprite(vec2 p, float retract) {
     vec2 sc = vec2(sin(ap), cos(ap));
     float ra = mix(0.030, 0.070, u_happy) * pulse;
     float rb = mix(0.030, 0.024, u_happy);
-    vec2 hPL = vec2((qHead.x - cL.x) / foreL, qHead.y - (cL.y - 0.028));
-    vec2 hPR = vec2((qHead.x - cR.x) / foreR, qHead.y - (cR.y - 0.028));
+    vec2 hPL = vec2((qHeadEye.x - cL.x) / foreL, qHeadEye.y - (cL.y - 0.028));
+    vec2 hPR = vec2((qHeadEye.x - cR.x) / foreR, qHeadEye.y - (cR.y - 0.028));
     dEyeL = mix(dEyeL, sdArc(hPL, sc, ra, rb) * foreL * distScale, u_happy);
     dEyeR = mix(dEyeR, sdArc(hPR, sc, ra, rb) * foreR * distScale, u_happy);
   }
@@ -477,8 +624,8 @@ CatSprite evalCatSprite(vec2 p, float retract) {
     vec2 scS = vec2(sin(apS), cos(apS));
     float raS = mix(0.032, 0.065, u_sleep);
     float rbS = mix(0.024, 0.017, u_sleep);
-    vec2 sPL = vec2((qHead.x - cL.x) / foreL, -(qHead.y - (cL.y + 0.028)));
-    vec2 sPR = vec2((qHead.x - cR.x) / foreR, -(qHead.y - (cR.y + 0.028)));
+    vec2 sPL = vec2((qHeadEye.x - cL.x) / foreL, -(qHeadEye.y - (cL.y + 0.028)));
+    vec2 sPR = vec2((qHeadEye.x - cR.x) / foreR, -(qHeadEye.y - (cR.y + 0.028)));
     dEyeL = mix(dEyeL, sdArc(sPL, scS, raS, rbS) * foreL * distScale, u_sleep);
     dEyeR = mix(dEyeR, sdArc(sPR, scS, raS, rbS) * foreR * distScale, u_sleep);
   }
@@ -702,7 +849,7 @@ vec4 over(vec4 top, vec4 base) {
 }
 
 void main() {
-  float minDim = min(u_res.x, u_res.y);
+  float minDim = min(u_res.x, u_res.y) / max(u_frame, 1.0);
   vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (minDim * 0.72);
   float px = 1.0 / (minDim * 0.72);
 
@@ -839,14 +986,18 @@ const HOP_SEGS = [
 const HOP_DUR = HOP_SEGS.reduce((a, b) => a + b.d, 0);
 
 function useAppHidden(): boolean {
-  const [hidden, setHidden] = useState(isWindowHidden);
+  const [hidden, setHidden] = useState(() => document.hidden || isWindowHidden());
   useEffect(() => {
     const root = document.documentElement;
-    const sync = () => setHidden(root.hasAttribute(HIDDEN_ANIMATION_ATTR));
+    const sync = () => setHidden(document.hidden || root.hasAttribute(HIDDEN_ANIMATION_ATTR));
     sync();
     const observer = new MutationObserver(sync);
     observer.observe(root, { attributes: true, attributeFilter: [HIDDEN_ANIMATION_ATTR] });
-    return () => observer.disconnect();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+    };
   }, []);
   return hidden;
 }
@@ -936,11 +1087,22 @@ export function CindyCatSdfPet({
   still: stillProp = false,
   className,
   testId,
+  driveRef, onWindowDrag, inputLocked = false, overscan: overscanProp = 1,
 }: CindyCatSdfPetProps) {
   const isDark = useIsDarkMode();
+  const overscan = clamp(overscanProp, 1, 2);
+  const canDragWindow = !!onWindowDrag;
+  const onWindowDragRef = useRef(onWindowDrag);
+  onWindowDragRef.current = onWindowDrag;
+  const inputLockedRef = useRef(inputLocked);
+  inputLockedRef.current = inputLocked;
+  const driveRefRef = useRef(driveRef);
+  driveRefRef.current = driveRef;
   const appHidden = useAppHidden();
   const sysReduced = useReducedMotion();
-  const still = stillProp || appHidden || sysReduced;
+  const still = stillProp || sysReduced;
+  const hiddenRef = useRef(appHidden);
+  hiddenRef.current = appHidden;
   const hostRef = useRef<HTMLSpanElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [leaseId] = useState(() => nextLeaseId++);
@@ -973,7 +1135,8 @@ export function CindyCatSdfPet({
     const el = hostRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver((entries) => {
-      const visible = entries.some((entry) => entry.isIntersecting);
+      const entry = entries.at(-1);
+      const visible = !!entry?.isIntersecting && (!entry.intersectionRect || (entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0));
       if (inViewportRef.current !== visible) {
         inViewportRef.current = visible;
         setInViewport(visible);
@@ -986,7 +1149,8 @@ export function CindyCatSdfPet({
         waiter.visible = visible;
         if (visible) notifyNextWaitingLease();
       }
-    });
+      notifyNextWaitingLease();
+    }, {threshold: [0, Number.EPSILON]});
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -1011,7 +1175,7 @@ export function CindyCatSdfPet({
 
   useEffect(() => {
     syncRunStateRef.current?.();
-  }, [still, isDark, companionState]);
+  }, [appHidden, still, isDark, companionState]);
 
   useEffect(() => {
     if (webglFallback) return;
@@ -1155,13 +1319,14 @@ export function CindyCatSdfPet({
       'u_lid', 'u_eyePulse', 'u_susp', 'u_shock', 'u_happy', 'u_angry', 'u_sleep', 'u_listen',
       'u_focus', 'u_earAsym', 'u_earBoost', 'u_pawShow', 'u_pawLift',
       'u_splitU', 'u_alertU', 'u_waveU', 'u_bounceT',
-      'u_earTwitch', 'u_earLag', 'u_earSway',
+      'u_earTwitch', 'u_earLag', 'u_earSway', 'u_earSide', 'u_frame',
+      'u_dragDeform', 'u_drop1', 'u_drop1Vel', 'u_drop2', 'u_drop2Vel', 'u_dragSecondary', 'u_collarSwing',
     ] as const;
     const U: Record<string, WebGLUniformLocation | null> = {};
     for (const n of names) U[n] = gl.getUniformLocation(prog, n);
 
     const maxDpr = isSoftwareGPU ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-    const backing = clamp(Math.round(size * maxDpr), 40, isSoftwareGPU ? 128 : 192);
+    const backing = clamp(Math.round(size * overscan * maxDpr), 40, Math.round((isSoftwareGPU ? 128 : 192) * overscan));
     canvas.width = backing;
     canvas.height = backing;
     gl.viewport(0, 0, backing, backing);
@@ -1189,6 +1354,7 @@ export function CindyCatSdfPet({
       listen: 0,
       focus: 0,
       earAsym: 0,
+      earSide: 1,
       earBoost: 0,
       eyePulse: 1,
       pawShow: 0,
@@ -1223,6 +1389,7 @@ export function CindyCatSdfPet({
       }
     };
 
+    const liquidDrag = createLiquidDragState();
     let ptrX = 0;
     let ptrY = 0;
     let ptrActive = false;
@@ -1241,18 +1408,32 @@ export function CindyCatSdfPet({
     let hopStartMs = -9999;
     let downPos: { x: number; y: number; t: number } | null = null;
 
+    let downScreen: { x: number; y: number } | null = null;
+    let winDragging = false;
+    let winLast = { x: 0, y: 0, t: 0 };
+    let dragPrevFrame = { x: 0, y: 0 };
+    const hit: HTMLElement = overscan > 1 && hostRef.current ? hostRef.current : canvas;
+
+    const endWindowDrag = (x: number, y: number) => {
+      if (!winDragging) return;
+      winDragging = false;
+      onWindowDragRef.current?.('end', x, y);
+    };
+
     const resetDrag = () => {
       if (dragPointerId !== null) {
         try {
-          if (canvas.hasPointerCapture?.(dragPointerId)) {
-            canvas.releasePointerCapture(dragPointerId);
+          if (hit.hasPointerCapture?.(dragPointerId)) {
+            hit.releasePointerCapture(dragPointerId);
           }
         } catch {
         }
       }
+      endWindowDrag(winLast.x, winLast.y);
       isDragging = false;
       dragPointerId = null;
       downPos = null;
+      downScreen = null;
       dragOffset.x = 0;
       dragOffset.y = 0;
     };
@@ -1264,8 +1445,26 @@ export function CindyCatSdfPet({
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!inViewportRef.current || stillRef.current) return;
-      const rect = canvas.getBoundingClientRect();
+      if (downScreen && onWindowDragRef.current && (dragPointerId === null || e.pointerId === dragPointerId)) {
+        const now = performance.now();
+        if (!winDragging && exceedsCatTapSlop(e.screenX - downScreen.x, e.screenY - downScreen.y)) {
+          winDragging = true;
+          isDragging = false;
+          dragOffset.x = 0;
+          dragOffset.y = 0;
+          winLast = { x: e.screenX, y: e.screenY, t: now };
+          dragPrevFrame = { x: e.screenX, y: e.screenY };
+          onWindowDragRef.current('start', downScreen.x, downScreen.y);
+        }
+        if (winDragging) {
+          winLast = { x: e.screenX, y: e.screenY, t: now };
+          lastInteractionAt = now;
+          onWindowDragRef.current('move', e.screenX, e.screenY);
+          return;
+        }
+      }
+      if (!inViewportRef.current || hiddenRef.current || stillRef.current) return;
+      const rect = hit.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const cx = rect.left + rect.width * 0.5;
       const cy = rect.top + rect.height * 0.5;
@@ -1293,15 +1492,14 @@ export function CindyCatSdfPet({
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (!interactive || e.button !== 0) return;
+      if (!interactive || e.button !== 0 || inputLockedRef.current || dragPointerId !== null || hiddenRef.current || !inViewportRef.current || (stillRef.current && !onWindowDragRef.current)) return;
       e.preventDefault();
       e.stopPropagation();
-      if (!inViewportRef.current || stillRef.current) return;
       try {
-        canvas.setPointerCapture?.(e.pointerId);
+        hit.setPointerCapture?.(e.pointerId);
       } catch {
       }
-      const rect = canvas.getBoundingClientRect();
+      const rect = hit.getBoundingClientRect();
       const lx = rect.width > 0 ? ((e.clientX - rect.left) / rect.width) * 2 - 1 : 0;
       const ly = rect.height > 0 ? -(((e.clientY - rect.top) / rect.height) * 2 - 1) : 0;
       isDragging = true;
@@ -1309,6 +1507,8 @@ export function CindyCatSdfPet({
       dragStart = { x: lx, y: ly };
       dragOffset = { x: 0, y: 0 };
       downPos = { x: e.clientX, y: e.clientY, t: performance.now() };
+      downScreen = { x: e.screenX, y: e.screenY };
+      winDragging = false;
       lastInteractionAt = performance.now();
     };
 
@@ -1317,18 +1517,22 @@ export function CindyCatSdfPet({
       if (dragPointerId !== null && e.pointerId !== dragPointerId) return;
       e.stopPropagation();
       const capturedDown = downPos;
+      const wasWindowDrag = winDragging;
+      if (wasWindowDrag) {
+        winLast = { x: e.screenX, y: e.screenY, t: performance.now() };
+      }
       resetDrag();
-      if (capturedDown) {
+      if (capturedDown && !wasWindowDrag) {
         const dist = Math.hypot(e.clientX - capturedDown.x, e.clientY - capturedDown.y);
         const now = performance.now();
-        if (dist < 10 && now - capturedDown.t < 320) {
-          tapTimes = tapTimes.filter((ts) => now - ts < 650);
-          tapTimes.push(now);
-          if (tapTimes.length >= 3) {
-            tapTimes = [];
+        if (isCatTap(dist, now - capturedDown.t)) {
+          const tap = registerCatTap(tapTimes, now);
+          tapTimes = tap.history;
+          hit.dataset.catTap = tap.action;
+          if (tap.action === 'spinDizzy') {
             pokeTimer = 0;
             startTrick('spinDizzy');
-          } else if (tapTimes.length === 2) {
+          } else if (tap.action === 'spinBounce') {
             pokeTimer = 0;
             startTrick('spinBounce');
           } else {
@@ -1359,10 +1563,10 @@ export function CindyCatSdfPet({
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerleave', onPointerLeave);
     if (interactive) {
-      canvas.addEventListener('pointerdown', onPointerDown);
-      canvas.addEventListener('pointerup', onPointerUp);
-      canvas.addEventListener('pointercancel', onPointerCancel);
-      canvas.addEventListener('lostpointercapture', onPointerCancel);
+      hit.addEventListener('pointerdown', onPointerDown);
+      hit.addEventListener('pointerup', onPointerUp);
+      hit.addEventListener('pointercancel', onPointerCancel);
+      hit.addEventListener('lostpointercapture', onPointerCancel);
       window.addEventListener('blur', onWindowBlur);
     }
 
@@ -1370,6 +1574,7 @@ export function CindyCatSdfPet({
     let lastDrawMs = 0;
 
     let paletteDirty = true;
+    let dragUniformsActive = false;
     const drawFrame = (nowMs: number, staticOnly: boolean) => {
       if (!gl || !prog) return;
       if (paletteDirty) {
@@ -1385,6 +1590,15 @@ export function CindyCatSdfPet({
 
       petRubEnergy = Math.max(0, petRubEnergy - dt * 0.45);
       pokeTimer = Math.max(0, pokeTimer - dt);
+
+      const drive = driveRefRef.current?.current ?? null;
+      const driveGaze = drive?.gaze ?? null;
+      if (driveGaze && !winDragging) {
+        ptrX = clamp(driveGaze.x, -1, 1);
+        ptrY = clamp(driveGaze.y, -1, 1);
+        ptrActive = driveGaze.strength > 0.02;
+        if (driveGaze.near && nowMs - driveGaze.at < 600) lastInteractionAt = nowMs;
+      }
 
       const target = {
         wantMorphPhase: 0 as 0 | 1 | 2 | 3,
@@ -1405,6 +1619,7 @@ export function CindyCatSdfPet({
         listen: 0,
         focus: 0,
         earAsym: 0,
+      earSide: 1,
         earBoost: 0,
         eyePulse: 1.0,
         wantPaw: 0,
@@ -1416,8 +1631,14 @@ export function CindyCatSdfPet({
         allowWink: false,
       };
 
+      const hasLiquidMotion =
+        Math.abs(liquidDrag.lift) > 0.03 ||
+        Math.abs(liquidDrag.stretch) > 0.015 ||
+        liquidDrag.rippleEnergy > 0.01 ||
+        liquidDrag.drop1.phase !== 'idle' ||
+        liquidDrag.drop2.phase !== 'idle';
       const hasDirectInteraction =
-        isDragging || pokeTimer > 0.01 || Boolean(activeTrick) || hopStartMs >= 0 || petRubEnergy > 0.15;
+        winDragging || hasLiquidMotion || isDragging || pokeTimer > 0.01 || Boolean(activeTrick) || hopStartMs >= 0 || petRubEnergy > 0.15;
 
       const raw = companionStateRef.current;
       if (staticOnly && (dwellTrackerRef.current.effective !== raw || dwellTrackerRef.current.lastRaw !== raw)) {
@@ -1468,6 +1689,8 @@ export function CindyCatSdfPet({
         target.tilt = Math.sin(t * 1.7) * 0.055 + nod * 0.03;
         target.eyePulse = 1.03;
       } else if (cs === 'listening') {
+        const lp = listenPoseFromDirection(drive?.listen ?? null);
+        target.earSide = lp.earSide;
         target.listen = 1.0;
         target.allowWink = false;
         if (nowMs >= nextNodAt) {
@@ -1478,16 +1701,16 @@ export function CindyCatSdfPet({
         const flickC = t % 2.5;
         const flick = flickC > 2.14 ? Math.sin(((flickC - 2.14) / 0.36) * Math.PI * 2.0) * 0.24 : 0;
         target.earBoost = 1.0 + Math.max(0, Math.sin(t * 2.5)) * 0.12 + nod * 0.08;
-        target.tilt = 0.29 + Math.sin(t * 1.4) * 0.030 + nod * 0.068;
-        target.posX = 0.022 + nod * 0.014;
+        target.tilt = lp.tilt + Math.sin(t * 1.4) * 0.030 + nod * 0.068 * lp.earSide;
+        target.posX = lp.posX + nod * 0.014 * lp.earSide;
         target.posY = -0.028 - nod * 0.050;
         target.scaleX = 0.97 + nod * 0.055;
         target.scaleY = 1.04 - nod * 0.064;
         target.taper = -0.05 + nod * 0.11;
-        target.lookX = 0.30;
-        target.lookY = 0.10 - nod * 0.12;
+        target.lookX = lp.lookX;
+        target.lookY = lp.lookY - nod * 0.12;
         target.eyePulse = 1.15;
-        target.earAsym = 0.28 + Math.sin(t * 1.9) * 0.08;
+        target.earAsym = lp.earAsym + Math.sin(t * 1.9) * 0.08;
         target.earTwitchOverride = flick;
       } else if (cs === 'searching') {
         const scan = Math.sin(t * 2.1);
@@ -1624,11 +1847,15 @@ export function CindyCatSdfPet({
           lidRTarget = Math.max(lidRTarget, 1.0 + arc * 0.09);
         }
 
-        if (ptrActive && target.sleep < 0.5 && target.focus < 0.5 && target.susp < 0.5) {
-          target.lookX = lerp(target.lookX, ptrX * 0.85, 0.72);
-          target.lookY = lerp(target.lookY, ptrY * 0.62, 0.72);
-          target.posX += ptrX * 0.024;
-          target.posY += ptrY * 0.018;
+        const listeningToInput = Boolean(drive?.listen) && target.listen > 0.5;
+        if (ptrActive && !listeningToInput && target.sleep < 0.5 && target.focus < 0.5 && target.susp < 0.5) {
+          const gainX = driveGaze ? 1.0 : 0.85;
+          const gainY = driveGaze ? 0.92 : 0.62;
+          const follow = driveGaze ? 0.88 : 0.72;
+          target.lookX = lerp(target.lookX, ptrX * gainX, follow);
+          target.lookY = lerp(target.lookY, ptrY * gainY, follow);
+          target.posX += ptrX * (driveGaze ? 0.03 : 0.024);
+          target.posY += ptrY * (driveGaze ? 0.024 : 0.018);
           target.tilt += -ptrX * 0.036;
         }
 
@@ -1740,8 +1967,10 @@ export function CindyCatSdfPet({
       let lidR: number;
       let lookX: number;
       let lookY: number;
+      let dragOut: LiquidDragOutput | null = null;
 
       if (staticOnly) {
+        live.earSide = target.earSide;
         posX = target.posX;
         posY = target.posY;
         scaleX = target.scaleX;
@@ -1820,6 +2049,30 @@ export function CindyCatSdfPet({
         lookX = stepSpring(spLookX, dt);
         lookY = stepSpring(spLookY, dt);
 
+        const ppu = 0.72 * size;
+        let instVelX = 0;
+        let instVelY = 0;
+        if (winDragging) {
+          const dx = winLast.x - dragPrevFrame.x;
+          const dy = winLast.y - dragPrevFrame.y;
+          dragPrevFrame.x = winLast.x;
+          dragPrevFrame.y = winLast.y;
+          if (dt > 1e-4 && nowMs - winLast.t <= 36) {
+            instVelX = dx / ppu / dt;
+            instVelY = -dy / ppu / dt;
+          }
+        }
+        dragOut = stepLiquidDrag(liquidDrag, dt, winDragging, instVelX, instVelY);
+        if (dragOut.active) {
+          posX += dragOut.bodyLeadX;
+          posY += dragOut.bodyLeadY + dragOut.liftPosY;
+          scaleX += dragOut.liftScaleX;
+          scaleY += dragOut.liftScaleY;
+          tilt += dragOut.bodyTilt;
+          lookX = clamp(lookX + dragOut.gazeBiasX, -0.95, 0.95);
+          lookY = clamp(lookY + dragOut.gazeBiasY, -0.85, 0.85);
+        }
+
         const kFast = 1 - Math.exp(-dt * 15.0);
         const kLerp = 1 - Math.exp(-dt * 11.0);
         const kMood = 1 - Math.exp(-dt * 7.2);
@@ -1838,8 +2091,9 @@ export function CindyCatSdfPet({
         live.pawLiftL = lerp(live.pawLiftL, target.wantPaw > 0.5 ? target.pawLiftL : 0, kFast);
         live.pawLiftR = lerp(live.pawLiftR, target.wantPaw > 0.5 ? target.pawLiftR : 0, kFast);
 
-        const vx = clamp((posX - live.prevPosX) / Math.max(dt, 0.008), -4, 4);
-        const vy = clamp((posY - live.prevPosY) / Math.max(dt, 0.008), -4, 4);
+        live.earSide = lerp(live.earSide, target.earSide, kMood);
+        const vx = clamp((posX - live.prevPosX) / Math.max(dt, 0.008) + dragOut.earWindX, -4, 4);
+        const vy = clamp((posY - live.prevPosY) / Math.max(dt, 0.008) + dragOut.earWindY, -4, 4);
         live.prevPosX = posX;
         live.prevPosY = posY;
 
@@ -1856,7 +2110,7 @@ export function CindyCatSdfPet({
         }
       }
 
-      let eyePulse = live.eyePulse;
+      let eyePulse = live.eyePulse + (dragOut?.eyeBoost ?? 0);
       const morphElap = (nowMs - eyeMorphAtRef.current) / 260;
       if (!staticOnly && morphElap >= 0 && morphElap <= 1) {
         eyePulse += 0.06 * Math.sin(morphElap * Math.PI);
@@ -1889,7 +2143,7 @@ export function CindyCatSdfPet({
       gl.uniform2f(U.u_pos, posX, posY);
       gl.uniform2f(U.u_scale, scaleX, scaleY);
       gl.uniform1f(U.u_tilt, tilt * morphRelax);
-      gl.uniform1f(U.u_shear, live.shear * morphRelax);
+      gl.uniform1f(U.u_shear, (live.shear + (dragOut ? dragOut.carryShear : 0)) * morphRelax);
       gl.uniform1f(U.u_taper, live.taper * morphRelax);
       gl.uniform2f(U.u_look, lookX, lookY);
       gl.uniform2f(U.u_lid, lidL, lidR);
@@ -1913,10 +2167,30 @@ export function CindyCatSdfPet({
       gl.uniform1f(U.u_earLag, live.earLag);
       gl.uniform1f(U.u_earSway, live.earSway);
 
+      gl.uniform1f(U.u_earSide, live.earSide);
+      gl.uniform1f(U.u_frame, overscan);
+      if (dragOut?.active || dragUniformsActive) {
+        dragUniformsActive = dragOut?.active ?? false;
+        const motion = dragUniformsActive ? dragOut : null;
+        const dd = motion?.dragDeform;
+        const d1 = motion?.drop1;
+        const d1v = motion?.drop1Vel;
+        const d2 = motion?.drop2;
+        const d2v = motion?.drop2Vel;
+        const ds = motion?.dragSecondary;
+        if (U.u_dragDeform) gl.uniform4f(U.u_dragDeform, dd ? dd[0] : 1, dd ? dd[1] : 0, (dd ? dd[2] : 0) * morphRelax, (dd ? dd[3] : 0) * morphRelax);
+        if (U.u_drop1) gl.uniform4f(U.u_drop1, d1 ? d1[0] : 0, d1 ? d1[1] : 0, (d1 ? d1[2] : 0) * morphRelax, (d1 ? d1[3] : 0) * morphRelax);
+        if (U.u_drop1Vel) gl.uniform4f(U.u_drop1Vel, d1v ? d1v[0] : 1, d1v ? d1v[1] : 0, d1v ? d1v[2] : 0, (d1v ? d1v[3] : 0) * morphRelax);
+        if (U.u_drop2) gl.uniform4f(U.u_drop2, d2 ? d2[0] : 0, d2 ? d2[1] : 0, (d2 ? d2[2] : 0) * morphRelax, (d2 ? d2[3] : 0) * morphRelax);
+        if (U.u_drop2Vel) gl.uniform4f(U.u_drop2Vel, d2v ? d2v[0] : 1, d2v ? d2v[1] : 0, d2v ? d2v[2] : 0, (d2v ? d2v[3] : 0) * morphRelax);
+        if (U.u_dragSecondary) gl.uniform4f(U.u_dragSecondary, ds ? ds[0] : 1, ds ? ds[1] : 0, (ds ? ds[2] : 0) * morphRelax, (ds ? ds[3] : 0) * morphRelax);
+        if (U.u_collarSwing) gl.uniform1f(U.u_collarSwing, (motion ? motion.collarSwing : 0) * morphRelax);
+      }
+
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
-    const canDraw = () => inViewportRef.current && !document.hidden;
+    const canDraw = () => inViewportRef.current && !hiddenRef.current && !document.hidden;
     const tick = (nowMs: number) => {
       rafId = 0;
       if (!canDraw() || stillRef.current) return;
@@ -1968,21 +2242,61 @@ export function CindyCatSdfPet({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerleave', onPointerLeave);
       if (interactive) {
-        canvas.removeEventListener('pointerdown', onPointerDown);
-        canvas.removeEventListener('pointerup', onPointerUp);
-        canvas.removeEventListener('pointercancel', onPointerCancel);
-        canvas.removeEventListener('lostpointercapture', onPointerCancel);
+        hit.removeEventListener('pointerdown', onPointerDown);
+        hit.removeEventListener('pointerup', onPointerUp);
+        hit.removeEventListener('pointercancel', onPointerCancel);
+        hit.removeEventListener('lostpointercapture', onPointerCancel);
         window.removeEventListener('blur', onWindowBlur);
       }
       disposeInstance();
     };
-  }, [size, interactive, webglFallback, slotEpoch]);
+  }, [size, interactive, webglFallback, slotEpoch, overscan]);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!webglFallback || !host || !canDragWindow || !interactive || inputLocked) return;
+    let pointer: {id: number; x: number; y: number; moving: boolean} | null = null;
+    const down = (event: PointerEvent) => {
+      if (pointer || event.button !== 0) return;
+      pointer = {id: event.pointerId, x: event.screenX, y: event.screenY, moving: false};
+      host.setPointerCapture(event.pointerId);
+    };
+    const move = (event: PointerEvent) => {
+      if (!pointer || pointer.id !== event.pointerId) return;
+      if (!pointer.moving) {
+        if (!exceedsCatTapSlop(event.screenX - pointer.x, event.screenY - pointer.y)) return;
+        pointer.moving = true;
+        onWindowDragRef.current?.('start', pointer.x, pointer.y);
+      }
+      pointer.x = event.screenX;
+      pointer.y = event.screenY;
+      onWindowDragRef.current?.('move', pointer.x, pointer.y);
+    };
+    const end = () => {
+      if (pointer?.moving) onWindowDragRef.current?.('end', pointer.x, pointer.y);
+      pointer = null;
+    };
+    host.addEventListener('pointerdown', down);
+    host.addEventListener('pointermove', move);
+    host.addEventListener('pointercancel', end);
+    host.addEventListener('lostpointercapture', end);
+    window.addEventListener('blur', end);
+    return () => {
+      end();
+      host.removeEventListener('pointerdown', down);
+      host.removeEventListener('pointermove', move);
+      host.removeEventListener('pointercancel', end);
+      host.removeEventListener('lostpointercapture', end);
+      window.removeEventListener('blur', end);
+    };
+  }, [webglFallback, interactive, inputLocked, canDragWindow]);
 
   if (webglFallback) {
     return (
       <span
         ref={hostRef}
         data-testid={testId}
+        style={canDragWindow ? { touchAction: 'none' } : undefined}
         data-companion-cat-interactive={interactive ? 'true' : undefined}
         className={cn('inline-flex shrink-0 items-center justify-center', className)}
       >
@@ -2005,6 +2319,7 @@ export function CindyCatSdfPet({
           : undefined
       }
       className="inline-flex shrink-0 items-center justify-center"
+      style={overscan > 1 ? {width: size, height: size, touchAction: "none"} : undefined}
     >
       <canvas
         key={slotEpoch}
@@ -2028,7 +2343,7 @@ export function CindyCatSdfPet({
           interactive ? 'cursor-pointer active:cursor-grabbing' : undefined,
           className,
         )}
-        style={{ width: size, height: size, touchAction: interactive ? 'none' : undefined }}
+        style={{ width: size * overscan, height: size * overscan, margin: -size * (overscan - 1) / 2, pointerEvents: overscan > 1 ? 'none' : undefined, touchAction: interactive ? 'none' : undefined }}
       />
     </span>
   );

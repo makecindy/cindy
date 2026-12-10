@@ -87,6 +87,7 @@ function sourceRevision(source: BotRemoteResourceSource): string {
     source.currentVersion,
     source.invitation?.stage ?? '',
     source.updatedAt,
+    source.lastMessageRole ?? '',
     source.lastMessageAt ?? 0,
     source.lastReplyAt ?? 0,
     source.lastReadAt ?? 0,
@@ -125,6 +126,7 @@ export function botRemoteCollectionItemFromSource(
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
       ...(source.inboxSnooze ? { inboxSnooze: source.inboxSnooze } : {}),
       ...(source.description ? { subtitle: source.description } : {}),
+      ...(source.lastMessagePreview && (source.lastMessageRole === 'assistant' || source.lastMessageRole === 'user') ? { previewRole: source.lastMessageRole } : {}),
       ...(source.lastMessagePreview ? { preview: source.lastMessagePreview } : {}),
       ...(source.activityAt ? { timestamp: source.activityAt } : {}),
       avatar: {
