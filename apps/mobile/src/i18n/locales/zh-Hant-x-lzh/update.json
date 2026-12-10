@@ -5,6 +5,7 @@
   "openInstallFailedBody": "請手動錄下安裝地址，於 Safari 中開啟。",
   "bundleAvailableBody": "新版已至，須取下並安裝整包更新。",
   "testFlightAvailableBody": "TestFlight 有新版（{{version}}），請往 TestFlight 更新。",
+  "testFlightNativeAvailableBody": "TestFlight 有新版（{{version}}），含底層更新，宜赴 TestFlight 更新。",
   "releaseNotes": "\n所更諸事：\n{{notes}}",
   "forcedTitle": "須更新",
   "goUpdate": "更新",
@@ -51,5 +52,12 @@
     "loadFailedTitle": "更新志未能載入",
     "loadFailedBody": "請察網路後再試。",
     "retry": "再試"
+  },
+  "testFlight": {
+    "drawerTitle": "TestFlight 新版",
+    "nativeUpdateSubtitle": "{{version}} · 含底層更新",
+    "viewAction": "查閱",
+    "dismiss": "收起更新提示",
+    "updateAvailableBadge": "有新版"
   }
 }
