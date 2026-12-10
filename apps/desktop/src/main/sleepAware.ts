@@ -299,12 +299,16 @@ export function holdSleepDecision(decision: SleepDecision, fields?: SleepLogFiel
   return activeSleepAware?.hold(decision, fields) ?? false;
 }
 
-export function createSleepTimeoutGate(source: 'codex-reconnect-watchdog' | 'remote-agent-stream') {
+export function createSleepTimeoutGate(
+  source: 'codex-reconnect-watchdog' | 'remote-agent-stream' | 'scheduler-pre-run-hook',
+) {
+  const isEnforcing = () => activeSleepAware?.getMode() === 'enforce';
   return {
+    isEnforcing,
     now: () => activeSleepAware?.workNow() ?? Date.now(),
     hold: () => holdSleepDecision('would-hold', { source }),
     subscribeAwake: (listener: () => void) => subscribeSleepState(state => {
-      if (state === 'awake' && activeSleepAware?.getMode() === 'enforce') listener();
+      if (state === 'awake' && isEnforcing()) listener();
     }),
   };
 }
