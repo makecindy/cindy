@@ -26,6 +26,18 @@ export const LINUX_DEPENDENCY_MISSING_REASON =
 
 export type LinuxHelperProcess = HelperRpcProcess;
 
+export interface XvfbParentDeathGuardianHandle {
+  disarm: () => void;
+}
+
+export interface XvfbParentDeathGuardianParams {
+  pid: number;
+  authDir: string;
+  socketPath: string;
+  lockPath: string;
+  env: NodeJS.ProcessEnv;
+}
+
 export interface LinuxAiVirtualDisplayDeps {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -39,6 +51,7 @@ export interface LinuxAiVirtualDisplayDeps {
   rm?: (target: string) => Promise<void>;
   writeFile?: (target: string, data: string | Buffer, mode: number) => Promise<void>;
   spawnProcess?: (file: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => LinuxHelperProcess;
+  spawnXvfbGuardian?: (params: XvfbParentDeathGuardianParams) => Promise<XvfbParentDeathGuardianHandle | null>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   randomHex?: (bytes: number) => string;
@@ -58,6 +71,120 @@ const XVFB_DISPLAY_MAX = 199;
 const XVFB_READY_ATTEMPTS = 40;
 const XVFB_READY_INTERVAL_MS = 50;
 const HELPER_REPLY_TIMEOUT_MS = 8_000;
+const XVFB_PARENT_DEATH_GUARDIAN_SCRIPT = [
+  'child_pid="$1"',
+  'start_time="$2"',
+  'auth_dir="$3"',
+  'socket_path="$4"',
+  'lock_path="$5"',
+  'read_start_time() {',
+  '  [ -r "/proc/$1/stat" ] || return 1',
+  '  stat_line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1',
+  '  rest=${stat_line##*") "}',
+  '  set -- $rest',
+  '  shift 19 2>/dev/null || return 1',
+  '  printf "%s" "$1"',
+  '}',
+  'disarmed=0',
+  'while IFS= read -r line; do',
+  '  if [ "$line" = "disarm" ]; then',
+  '    disarmed=1',
+  '    break',
+  '  fi',
+  'done',
+  'if [ "$disarmed" = "1" ]; then',
+  '  exit 0',
+  'fi',
+  'if [ -n "$start_time" ]; then',
+  '  cur=$(read_start_time "$child_pid" || true)',
+  '  if [ "$cur" = "$start_time" ]; then',
+  '    kill -TERM "$child_pid" 2>/dev/null || true',
+  '    i=0',
+  '    while [ "$i" -lt 30 ]; do',
+  '      cur=$(read_start_time "$child_pid" || true)',
+  '      [ "$cur" = "$start_time" ] || break',
+  '      sleep 0.05 2>/dev/null || sleep 1',
+  '      i=$((i + 1))',
+  '    done',
+  '    cur=$(read_start_time "$child_pid" || true)',
+  '    if [ "$cur" = "$start_time" ]; then',
+  '      kill -KILL "$child_pid" 2>/dev/null || true',
+  '    fi',
+  '  fi',
+  'fi',
+  'if [ -n "$lock_path" ] && [ -f "$lock_path" ]; then',
+  '  lock_pid=$(tr -dc "0-9" < "$lock_path" 2>/dev/null || true)',
+  '  if [ "$lock_pid" = "$child_pid" ]; then',
+  '    rm -f -- "$lock_path" "$socket_path" 2>/dev/null || true',
+  '  fi',
+  'fi',
+  'if [ -n "$auth_dir" ] && [ -d "$auth_dir" ]; then',
+  '  rm -rf -- "$auth_dir" 2>/dev/null || true',
+  'fi',
+].join('\n');
+
+async function readLinuxProcStartTime(pid: number): Promise<string | null> {
+  if (process.platform !== 'linux') return null;
+  try {
+    const raw = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
+    const closeIdx = raw.lastIndexOf(')');
+    if (closeIdx < 0) return null;
+    const fields = raw.slice(closeIdx + 2).trim().split(/\s+/);
+    const startTime = fields[19];
+    return startTime && /^\d+$/.test(startTime) ? startTime : null;
+  } catch {
+    return null;
+  }
+}
+
+async function defaultSpawnXvfbGuardian(
+  params: XvfbParentDeathGuardianParams,
+): Promise<XvfbParentDeathGuardianHandle | null> {
+  if (process.platform !== 'linux') return null;
+  const startTime = await readLinuxProcStartTime(params.pid);
+  if (!startTime) return null;
+  const shBin = await defaultFindExecutable('sh', params.env);
+  if (!shBin) return null;
+  const guardian = spawn(
+    shBin,
+    [
+      '-c',
+      XVFB_PARENT_DEATH_GUARDIAN_SCRIPT,
+      'cindy-xvfb-guardian',
+      String(params.pid),
+      startTime,
+      params.authDir,
+      params.socketPath,
+      params.lockPath,
+    ],
+    {
+      env: params.env,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      detached: true,
+    },
+  );
+  guardian.on('error', () => undefined);
+  guardian.stdin?.on('error', () => undefined);
+  guardian.unref();
+  let disarmed = false;
+  return {
+    disarm: () => {
+      if (disarmed) return;
+      disarmed = true;
+      try {
+        if (guardian.stdin && !guardian.stdin.destroyed) {
+          guardian.stdin.end('disarm\n');
+          return;
+        }
+      } catch {
+      }
+      try {
+        guardian.kill('SIGTERM');
+      } catch {
+      }
+    },
+  };
+}
 
 async function defaultFindExecutable(name: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   const standardDirs = ['/usr/bin', '/usr/local/bin', '/bin'];
@@ -85,6 +212,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
   private authDir: string | null = null;
   private authFile: string | null = null;
   private peerCredPythonPath: string | null = null;
+  private xvfbGuardian: XvfbParentDeathGuardianHandle | null = null;
   private closing = false;
 
   constructor(deps: LinuxAiVirtualDisplayDeps = {}) {
@@ -123,6 +251,9 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         deps.spawnProcess ??
         ((file, args, options) =>
           spawn(file, args, { stdio: 'pipe', env: options?.env }) as ChildProcessWithoutNullStreams),
+      spawnXvfbGuardian:
+        deps.spawnXvfbGuardian ??
+        (deps.spawnProcess ? (async () => null) : defaultSpawnXvfbGuardian),
       now: deps.now ?? (() => Date.now()),
       sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
       randomHex: deps.randomHex ?? ((bytes) => randomBytes(bytes).toString('hex')),
@@ -507,6 +638,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
       exitedEarly = true;
       const wasActive = this.child === child;
       const dirToClean = wasActive ? this.authDir : null;
+      const guardianToDisarm = wasActive ? this.xvfbGuardian : null;
       if (wasActive) {
         this.child = null;
         this.activeDisplay = null;
@@ -514,8 +646,18 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
         this.authDir = null;
         this.authFile = null;
         this.peerCredPythonPath = null;
+        this.xvfbGuardian = null;
       }
-      if (dirToClean) void this.deps.rm(dirToClean).catch(() => undefined);
+      if (dirToClean) {
+        void this.deps
+          .rm(dirToClean)
+          .catch(() => undefined)
+          .finally(() => {
+            guardianToDisarm?.disarm();
+          });
+      } else {
+        guardianToDisarm?.disarm();
+      }
       if (!this.closing && wasActive) onUnexpectedExit();
     };
     child.on('error', handleExit);
@@ -528,6 +670,23 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
           'VIRTUAL_DISPLAY_UNAVAILABLE',
           `Xvfb failed to start with a valid process ID on ${displayStr}.`,
         );
+      }
+
+      const guardian = await this.deps
+        .spawnXvfbGuardian({
+          pid: childPid,
+          authDir,
+          socketPath,
+          lockPath,
+          env: this.deps.env,
+        })
+        .catch(() => null);
+      if (guardian) {
+        if (exitedEarly || this.closing || this.child !== child) {
+          guardian.disarm();
+        } else {
+          this.xvfbGuardian = guardian;
+        }
       }
 
       let ready = false;
@@ -658,6 +817,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     const rpc = this.helperRpc;
     const mode = this.activeMode;
     const authDir = this.authDir;
+    const guardian = this.xvfbGuardian;
     this.closing = true;
     this.child = null;
     this.helperRpc = null;
@@ -666,6 +826,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     this.authDir = null;
     this.authFile = null;
     this.peerCredPythonPath = null;
+    this.xvfbGuardian = null;
     rpc?.dispose();
 
     if (child) {
@@ -706,5 +867,7 @@ export class LinuxAiVirtualDisplayBackend implements AiVirtualDisplayBackend {
     if (authDir) {
       await this.deps.rm(authDir).catch(() => undefined);
     }
+
+    guardian?.disarm();
   }
 }

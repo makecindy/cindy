@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -5335,6 +5336,202 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       }
     } finally {
       await fs.rm(sharedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('arms Xvfb parent-death guardian on create and disarms only after destroy finishes cleanup', async () => {
+    const events: string[] = [];
+    const child = Object.assign(new EventEmitter(), {
+      pid: 424242,
+      stdin: { write: vi.fn(), end: vi.fn() },
+      stdout: new EventEmitter(),
+      stderr: Object.assign(new EventEmitter(), { resume: vi.fn() }),
+      kill: vi.fn(() => {
+        events.push('kill-child');
+        queueMicrotask(() => child.emit('exit', 0, 'SIGTERM'));
+        return true;
+      }),
+    });
+    const disarm = vi.fn(() => {
+      events.push('disarm-guardian');
+    });
+    const spawnXvfbGuardian = vi.fn(async () => {
+      events.push('arm-guardian');
+      return { disarm };
+    });
+
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
+      exists: async (target) => target.endsWith('/X99') && events.includes('arm-guardian'),
+      mkdtemp: async () => '/tmp/cindy-xvfb-guardian-unit',
+      writeFile: async () => undefined,
+      rm: async () => {
+        events.push('rm-auth-dir');
+      },
+      spawnProcess: () => child as never,
+      spawnXvfbGuardian,
+      verifyXvfbSocketOwner: async () => true,
+      sleep: async () => undefined,
+    });
+
+    const info = await backend.create(
+      { width: 1280, height: 800, label: 'AI Canvas' },
+      vi.fn(),
+    );
+    expect(info.backend).toBe('linux-xvfb');
+    expect(spawnXvfbGuardian).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pid: 424242,
+        authDir: '/tmp/cindy-xvfb-guardian-unit',
+      }),
+    );
+    expect(disarm).not.toHaveBeenCalled();
+
+    await backend.destroy();
+    expect(disarm).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['arm-guardian', 'kill-child', 'rm-auth-dir', 'disarm-guardian']);
+  });
+
+  it('cleans up Xvfb child, display socket/lock, and authDir when Linux host process dies with SIGKILL', async () => {
+    if (process.platform !== 'linux') return;
+
+    const sandboxDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-xvfb-sigkill-'));
+    const socketDir = path.join(sandboxDir, 'sockets');
+    const lockDir = path.join(sandboxDir, 'locks');
+    const fakeXvfbPath = path.join(sandboxDir, 'fake-xvfb.sh');
+    const hostScriptPath = path.join(sandboxDir, 'host-runner.mjs');
+    const backendUrl = new URL('../linuxBackend.ts', import.meta.url).href;
+    let xvfbPid = 0;
+    let authDir = '';
+
+    try {
+      await fs.mkdir(socketDir, { recursive: true });
+      await fs.mkdir(lockDir, { recursive: true });
+      await fs.writeFile(
+        fakeXvfbPath,
+        [
+          '#!/bin/sh',
+          'display_num="${1#:}"',
+          'socket_path="$CINDY_TEST_SOCKET_DIR/X$display_num"',
+          'lock_path="$CINDY_TEST_LOCK_DIR/.X$display_num-lock"',
+          'printf "%10d\\n" "$$" > "$lock_path"',
+          ': > "$socket_path"',
+          'trap \'rm -f -- "$socket_path" "$lock_path"; exit 0\' TERM INT',
+          'while :; do sleep 1; done',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      await fs.writeFile(
+        hostScriptPath,
+        [
+          "import { register } from 'node:module';",
+          "register('data:text/javascript,' + encodeURIComponent(",
+          "  \"export async function resolve(specifier, context, nextResolve) { if (specifier === 'electron') return { url: 'data:text/javascript,export const app = { isPackaged: false, getAppPath: () => process.cwd() };', shortCircuit: true }; return nextResolve(specifier, context); }\"",
+          '));',
+          `const { LinuxAiVirtualDisplayBackend } = await import(${JSON.stringify(backendUrl)});`,
+          'const backend = new LinuxAiVirtualDisplayBackend({',
+          "  platform: 'linux',",
+          '  env: process.env,',
+          "  findExecutable: async (name) => (name === 'Xvfb' ? process.env.CINDY_TEST_FAKE_XVFB : null),",
+          '  verifyXvfbSocketOwner: async () => true,',
+          '  x11SocketDir: process.env.CINDY_TEST_SOCKET_DIR,',
+          '  x11LockDir: process.env.CINDY_TEST_LOCK_DIR,',
+          '});',
+          "const info = await backend.create({ width: 1280, height: 800, label: 'AI Canvas' }, () => {});",
+          'const launchEnv = backend.getLaunchDisplayEnv();',
+          'const num = info.x11Display.slice(1);',
+          'process.stdout.write(JSON.stringify({',
+          '  xvfbPid: launchEnv.serverPid,',
+          '  authDir: launchEnv.XAUTHORITY.replace(/\\/Xauthority$/, ""),',
+          '  socketPath: `${process.env.CINDY_TEST_SOCKET_DIR}/X${num}`,',
+          '  lockPath: `${process.env.CINDY_TEST_LOCK_DIR}/.X${num}-lock`,',
+          '}) + "\\n");',
+          'process.stdin.resume();',
+        ].join('\n'),
+        { mode: 0o644 },
+      );
+
+      const hostProc = spawn(process.execPath, ['--import', 'tsx', hostScriptPath], {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          CINDY_TEST_FAKE_XVFB: fakeXvfbPath,
+          CINDY_TEST_SOCKET_DIR: socketDir,
+          CINDY_TEST_LOCK_DIR: lockDir,
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+
+      let stdoutBuf = '';
+      let stderrBuf = '';
+      let earlyExit: string | null = null;
+      hostProc.stderr?.on('data', (chunk: Buffer) => {
+        stderrBuf += chunk.toString('utf8');
+      });
+      hostProc.stdout?.on('data', (chunk: Buffer) => {
+        stdoutBuf += chunk.toString('utf8');
+      });
+      hostProc.once('exit', (code, signal) => {
+        earlyExit = `${code}/${signal}`;
+      });
+
+      await vi.waitFor(
+        () => {
+          if (earlyExit && !stdoutBuf.includes('\n')) {
+            throw new Error(`Host fixture exited early (${earlyExit}). stderr=${stderrBuf}`);
+          }
+          expect(stdoutBuf).toContain('\n');
+        },
+        { timeout: 10_000, interval: 25 },
+      );
+      const readyLine = stdoutBuf.slice(0, stdoutBuf.indexOf('\n'));
+
+      const payload = JSON.parse(readyLine) as {
+        xvfbPid: number;
+        authDir: string;
+        socketPath: string;
+        lockPath: string;
+      };
+      xvfbPid = payload.xvfbPid;
+      authDir = payload.authDir;
+
+      expect(() => process.kill(xvfbPid, 0)).not.toThrow();
+      expect(fsSync.existsSync(payload.authDir)).toBe(true);
+      expect(fsSync.existsSync(payload.socketPath)).toBe(true);
+      expect(fsSync.existsSync(payload.lockPath)).toBe(true);
+
+      const hostExit = new Promise<void>((resolve) => hostProc.once('exit', () => resolve()));
+      hostProc.kill('SIGKILL');
+      await hostExit;
+
+      await vi.waitFor(
+        () => {
+          let alive = true;
+          try {
+            process.kill(xvfbPid, 0);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ESRCH') alive = false;
+          }
+          expect(alive).toBe(false);
+          expect(fsSync.existsSync(payload.authDir)).toBe(false);
+          expect(fsSync.existsSync(payload.socketPath)).toBe(false);
+          expect(fsSync.existsSync(payload.lockPath)).toBe(false);
+        },
+        { timeout: 5_000, interval: 50 },
+      );
+    } finally {
+      if (xvfbPid > 0) {
+        try {
+          process.kill(xvfbPid, 'SIGKILL');
+        } catch {
+        }
+      }
+      if (authDir) {
+        await fs.rm(authDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+      await fs.rm(sandboxDir, { recursive: true, force: true });
     }
   });
 });
