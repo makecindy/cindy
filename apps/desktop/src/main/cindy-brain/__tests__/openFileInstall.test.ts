@@ -1,95 +1,65 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn() }),
-}));
+import {
+  claimPendingCindyInstall,
+  notifyPendingCindyInstall,
+  peekPendingCindyInstall,
+  queuePendingCindyInstall,
+} from '../openFileInstall.js';
+import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
 
-import { handleIncomingCindyFile, takePendingCindyInstall } from '../openFileInstall.js';
+const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+const ownerB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+const packagePath = '/tmp/example.cindy';
 
-let tempDir = '';
-
-function makeWindow(id: number, destroyed = false) {
-  return { isDestroyed: () => destroyed, webContents: { id, isDestroyed: () => false, send: vi.fn() } };
+function makeWindow(id: number) {
+  return { isDestroyed: vi.fn(() => false), webContents: { id, isDestroyed: () => false, send: vi.fn() } };
 }
 
-beforeEach(() => {
-  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-open-file-install-'));
-});
-
-afterEach(() => {
-  takePendingCindyInstall(10);
-  fs.rmSync(tempDir, { recursive: true, force: true });
-});
-
-describe('handleIncomingCindyFile', () => {
-  it('only lets the designated window consume a pending install', async () => {
-    const file = path.join(tempDir, 'eval-lab-1.0.0.cindy');
-    fs.writeFileSync(file, 'pkg');
-    const mainWin = makeWindow(10);
-
-    const handled = await handleIncomingCindyFile(file, 'open-file', {
-      targetWindow: mainWin as never,
-      isCurrent: () => true,
-    });
-
-    expect(handled).toBe(true);
-    expect(mainWin.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
-    expect(takePendingCindyInstall(20)).toBeNull();
-    expect(takePendingCindyInstall(10)).toBe(file);
-    expect(takePendingCindyInstall(10)).toBeNull();
+describe('pending Cindy file install', () => {
+  it('waits through cold-start auth and pins the request to the first stable account', () => {
+    const mainWindow = makeWindow(10);
+    let owner: DataOwnerPushStamp | null = { dataOwnerId: null, ownerGeneration: 0 };
+    expect(queuePendingCindyInstall(packagePath, mainWindow as never, null, () => owner)).toBe(true);
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    owner = null;
+    notifyPendingCindyInstall();
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    owner = ownerA;
+    notifyPendingCindyInstall();
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+    expect(peekPendingCindyInstall(10)).toMatchObject({ filePath: packagePath, owner: ownerA });
+    owner = ownerB;
+    notifyPendingCindyInstall();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    expect(mainWindow.webContents.send).toHaveBeenCalledOnce();
   });
 
-  it('discards pending install when owner session changes before or after dispatch', async () => {
-    const file = path.join(tempDir, 'eval-lab-1.0.0.cindy');
-    fs.writeFileSync(file, 'pkg');
-    const mainWin = makeWindow(10);
-
-    const rejectedBefore = await handleIncomingCindyFile(file, 'shell-open-path', {
-      targetWindow: mainWin as never,
-      isCurrent: () => false,
-    });
-    expect(rejectedBefore).toBe(false);
-    expect(mainWin.webContents.send).not.toHaveBeenCalled();
-    expect(takePendingCindyInstall(10)).toBeNull();
-
-    let current = true;
-    const accepted = await handleIncomingCindyFile(file, 'shell-open-path', {
-      targetWindow: mainWin as never,
-      isCurrent: () => current,
-    });
-    expect(accepted).toBe(true);
-    current = false;
-    expect(takePendingCindyInstall(10)).toBeNull();
+  it('allows a fresh claim after rollback but never consumes from a secondary window', () => {
+    const mainWindow = makeWindow(10);
+    let owner: DataOwnerPushStamp | null = ownerA;
+    queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => owner);
+    const pending = peekPendingCindyInstall(10)!;
+    expect(peekPendingCindyInstall(20)).toBeNull();
+    expect(claimPendingCindyInstall(20, pending.id)).toBeNull();
+    owner = null;
+    expect(claimPendingCindyInstall(10, pending.id)).toBeNull();
+    owner = ownerA;
+    notifyPendingCindyInstall();
+    expect(peekPendingCindyInstall(10)).toEqual(pending);
+    expect(claimPendingCindyInstall(10, pending.id)).toBe(packagePath);
+    expect(claimPendingCindyInstall(10, pending.id)).toBeNull();
   });
 
-  it('refuses to deliver pending installs to a closed target', async () => {
-    const file = path.join(tempDir, 'eval-lab-1.0.0.cindy');
-    fs.writeFileSync(file, 'pkg');
-    const closedWindow = makeWindow(10, true);
-
-    const handled = await handleIncomingCindyFile(file, 'shell-open-path', {
-      targetWindow: closedWindow as never,
-      isCurrent: () => true,
-    });
-
-    expect(handled).toBe(false);
-    expect(closedWindow.webContents.send).not.toHaveBeenCalled();
-    expect(takePendingCindyInstall(10)).toBeNull();
-  });
-
-  it('rejects missing files and directories', async () => {
-    const missing = path.join(tempDir, 'missing.cindy');
-    const dir = path.join(tempDir, 'dir.cindy');
-    fs.mkdirSync(dir);
-    const win = makeWindow(10);
-    const options = { targetWindow: win as never, isCurrent: () => true };
-
-    expect(await handleIncomingCindyFile(missing, 'shell-open-path', options)).toBe(false);
-    expect(await handleIncomingCindyFile(dir, 'shell-open-path', options)).toBe(false);
-    expect(win.webContents.send).not.toHaveBeenCalled();
-    expect(takePendingCindyInstall(10)).toBeNull();
+  it('does not consume a replacement request or deliver one to a closed window', () => {
+    const mainWindow = makeWindow(10);
+    queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA);
+    const stale = peekPendingCindyInstall(10)!;
+    queuePendingCindyInstall('/tmp/replacement.cindy', mainWindow as never, ownerA, () => ownerA);
+    expect(claimPendingCindyInstall(10, stale.id)).toBeNull();
+    expect(peekPendingCindyInstall(10)?.filePath).toBe('/tmp/replacement.cindy');
+    mainWindow.isDestroyed.mockReturnValue(true);
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    expect(queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA)).toBe(false);
   });
 });

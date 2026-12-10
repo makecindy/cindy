@@ -2,6 +2,7 @@ import path from 'node:path';
 import { ipcMain } from 'electron';
 import { CindyFileError, isCindyPackageFilePath, type CindyFileOpenResult } from '../../shared/cindyFile';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
+import { claimPendingCindyInstall } from '../cindy-brain/openFileInstall';
 import { createLogger } from '../logger';
 import { getLocalThemesDir } from '../local-themes/loader';
 import { installThemePackage } from '../local-themes/packages';
@@ -36,8 +37,14 @@ async function openCindyFile(filePath: unknown): Promise<CindyFileOpenResult> {
 }
 
 export function registerCindyFileIpc(): void {
-  ipcMain.handle('cindy-files:open', async (event, filePath: unknown) => {
+  ipcMain.handle('cindy-files:open', async (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return openCindyFile(filePath);
+    if (request && typeof request === 'object' && 'pendingInstallId' in request
+      && typeof request.pendingInstallId === 'string') {
+      const filePath = claimPendingCindyInstall(event.sender.id, request.pendingInstallId);
+      if (!filePath) return { type: 'cancelled' };
+      return openCindyFile(filePath);
+    }
+    return openCindyFile(request);
   });
 }

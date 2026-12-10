@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  isDataOwnerPushStampCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
@@ -9,7 +10,7 @@ import { fetchChatFileWithToasts } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
 import { refreshLocalThemes } from '@/themes/local-themes';
-import { isCindyPackageFilePath } from '../../shared/cindyFile';
+import { isCindyPackageFilePath, type PendingCindyFileInstall } from '../../shared/cindyFile';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
 import { stripWindowsDriveUriSlash } from '../../shared/pathText';
 import { installGhostFromFile } from './installFlow';
@@ -48,15 +49,18 @@ function cindyPackageOpenKey(
   return `${ownerScope}\0local\0${localKey}`;
 }
 
-export async function importCindyFile(filePath: string, deps: CindyFileImportDeps): Promise<void> {
+export async function importCindyFile(file: string | PendingCindyFileInstall, deps: CindyFileImportDeps): Promise<void> {
   const owner = getDataOwnerGeneration();
+  if (typeof file !== 'string' && !isDataOwnerPushStampCurrent(file.owner)) return;
+  const filePath = typeof file === 'string' ? file : file.filePath;
   let result;
-  try { result = await window.electronAPI.cindyFiles.open(filePath); }
-  catch {
+  try {
+    result = await window.electronAPI.cindyFiles.open(typeof file === 'string' ? file : { pendingInstallId: file.id });
+  } catch {
     if (isDataOwnerGenerationCurrent(owner)) toast.error(deps.t('cindyFiles.failed'));
     return;
   }
-  if (!isDataOwnerGenerationCurrent(owner)) return;
+  if (!isDataOwnerGenerationCurrent(owner) || result.type === 'cancelled') return;
   if (result.type === 'plugin') {
     await installGhostFromFile(filePath, deps, owner);
   } else if (result.type === 'theme') {

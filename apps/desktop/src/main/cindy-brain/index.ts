@@ -492,7 +492,7 @@ import { createMcpAppsManualResolver } from './mcpAppsManualHeaders.js';
 import { createGhostOauthBrokerClient } from './ghostOauthBroker.js';
 import { readRefImagesWithinBudget } from './refImageBudget.js';
 import { resolveCachedGhostRepoRoot, type GhostRepoRootCacheEntry } from './repoRoot.js';
-import { takePendingCindyInstall } from './openFileInstall.js';
+import { peekPendingCindyInstall } from './openFileInstall.js';
 import { GhostRuntime } from './runtime/GhostRuntime.js';
 import { GhostFileOpenerSlot, type GhostFileOpenOutcome } from './fileOpenerSlot.js';
 import { isPluginFileOpenerEnabled, setPluginFileOpenerEnabled } from './fileOpenerPrefs.js';
@@ -11532,7 +11532,7 @@ export function registerGhostIpc(
 
   ipcMain.handle('ghosts:take-pending-install', (event) => {
     assertTrustedAppRendererEvent(event);
-    return { filePath: takePendingCindyInstall(event.sender.id) };
+    return peekPendingCindyInstall(event.sender.id);
   });
 
   ipcMain.handle('ghosts:inspect', async (event, lizFilePath: unknown, opts: unknown) => {

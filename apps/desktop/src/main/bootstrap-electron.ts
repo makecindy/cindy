@@ -1437,6 +1437,7 @@ import {
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
+  onAppSessionStable,
   ownerScopedUserDataPath,
   setAppSessionCommitBoundaryHook,
 } from './appSessionState.js';
@@ -1524,7 +1525,7 @@ import { StableOwnerPostCommitStep } from './stableOwnerPostCommit.js';
 import { registerPluginContributionsIpc } from './plugin-contributions/registerIpc.js';
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
 import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
-import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
+import { notifyPendingCindyInstall, queuePendingCindyInstall } from './cindy-brain/openFileInstall.js';
 import { isMainShellWindowUrl } from './cindy-brain/scheduleSlot.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
 import { runPluginStorageSmoke } from './smoke/pluginStorageSmoke.js';
@@ -4903,11 +4904,16 @@ function focusMainWindow(): boolean {
 async function openLocalCindyPackageInMainWindow(
   filePath: string,
   requestIsCurrent: () => boolean,
-  source: string,
   reveal = true,
 ): Promise<'not-package' | { success: boolean; error?: string }> {
+  if (!isCindyPackageFilePath(filePath)) return 'not-package';
+  const owner = readCindyInstallOwner();
+  if (!owner?.dataOwnerId) return { success: false, error: 'App session not ready' };
   const resolved = await resolveLocalCindyPackageForOpen(filePath, isPathAllowed);
-  if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
+  const currentOwner = readCindyInstallOwner();
+  if (!requestIsCurrent() || !currentOwner || !matchesHostIpcOwnerStamp(owner, currentOwner)) {
+    return { success: false, error: 'App session changed' };
+  }
   if (resolved.kind === 'not-package') return 'not-package';
   if (resolved.kind === 'blocked') return { success: false, error: 'Failed to open path' };
   if ((!mainWindowRef || mainWindowRef.isDestroyed()) && startupWindowCreationAllowed) {
@@ -4916,25 +4922,39 @@ async function openLocalCindyPackageInMainWindow(
   const targetWindow =
     mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : null;
   if (!targetWindow) return { success: false, error: 'Failed to open path' };
-  const handled = await handleIncomingCindyFile(resolved.targetPath, source, {
-    targetWindow,
-    isCurrent: requestIsCurrent,
-  });
-  if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
-  if (!handled) return { success: false, error: 'Failed to open path' };
+  if (!queuePendingCindyInstall(resolved.targetPath, targetWindow, owner, readCindyInstallOwner)) {
+    return { success: false, error: 'Failed to open path' };
+  }
   if (reveal) focusMainWindow();
   return { success: true };
 }
+
+function readCindyInstallOwner() {
+  if (isAppSessionBoundaryPending() || (hostClientMode && authManager.getAuthState().ownerBoundaryPending)) return null;
+  return projectWindowOwnerStamp();
+}
+
+onAppSessionStable(notifyPendingCindyInstall);
+if (hostClientMode) authManager.onAuthStateChange(notifyPendingCindyInstall);
 
 function openCindyFileFromOs(filePath: string, source: string, reveal = true): void {
   if (!startupWindowCreationAllowed) {
     startupCindyFile = { filePath, source };
     return;
   }
+  const installOwner = readCindyInstallOwner();
+  if (!installOwner && reveal) return;
+  if (!installOwner?.dataOwnerId) {
+    if ((!mainWindowRef || mainWindowRef.isDestroyed()) && reveal) createWindow();
+    if (mainWindowRef && queuePendingCindyInstall(filePath, mainWindowRef, null, readCindyInstallOwner) && reveal) {
+      focusMainWindow();
+    }
+    return;
+  }
   const owner = activeOwnerScopeKey();
   const isCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
   if (!isCurrent()) return;
-  void openLocalCindyPackageInMainWindow(filePath, isCurrent, source, reveal).catch(() => {
+  void openLocalCindyPackageInMainWindow(filePath, isCurrent, reveal).catch(() => {
     createLogger('ghosts:open-file').warn('Failed to open Cindy package', { source });
   });
 }
@@ -8675,7 +8695,6 @@ const registerIpcHandlers = () => {
         const cindyResult = await openLocalCindyPackageInMainWindow(
           filePath,
           requestIsCurrent,
-          'shell-open-path',
         );
         if (cindyResult !== 'not-package') return cindyResult;
         const pluginPath = await resolveLocalOriginalForPluginOpen(
@@ -10724,7 +10743,6 @@ app.on('ready', async () => {
     const cindyResult = await openLocalCindyPackageInMainWindow(
       target,
       requestIsCurrent,
-      'git-review-open-file',
     );
     if (cindyResult !== 'not-package') {
       return cindyResult.success ? '' : (cindyResult.error ?? 'Failed to open path');

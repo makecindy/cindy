@@ -1,4 +1,5 @@
 import type { AppearanceResourceDefinition } from './appearanceDefinition';
+import type { DataOwnerPushStamp } from './dataOwnerPush';
 
 export const CINDY_PACKAGE_MANIFEST = 'cindy.json';
 export const CINDY_PACKAGE_FORMAT_VERSION = 2;
@@ -10,10 +11,18 @@ export interface CindyThemePackageManifest {
   resources?: AppearanceResourceDefinition[];
 }
 
+export interface PendingCindyFileInstall {
+  id: string;
+  filePath: string;
+  owner: DataOwnerPushStamp;
+}
+
+export type CindyFileOpenRequest = string | { pendingInstallId: string };
+
 export type CindyFileOpenResult =
   | { type: 'plugin' }
   | { type: 'theme'; names: string[] }
-  | { type: 'unsupported' | 'invalid' | 'failed' };
+  | { type: 'unsupported' | 'invalid' | 'failed' | 'cancelled' };
 
 export class CindyFileError extends Error {
   constructor(public readonly code: 'unsupported' | 'invalid') {

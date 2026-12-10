@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { isSessionLinkDropTarget } from '@/lib/sessionLinkDrop';
 import { importCindyFile } from '@/cindy-brain/importCindyFile';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   classifyGlobalDropPath,
   markGlobalDropIntercepted,
@@ -39,21 +39,29 @@ export function GlobalDropImportListener({
 
   useEffect(() => {
     if (isSecondaryWindow()) return;
+    let disposed = false;
     const consumePending = async () => {
-      const owner = getDataOwnerGeneration();
-      const { filePath } = await window.electronAPI.ghosts.takePendingInstall();
-      if (filePath && isDataOwnerGenerationCurrent(owner)) {
-        await importCindyFile(filePath, {
+      if (!getDataOwnerGeneration().dataOwnerId) return;
+      const pending = await window.electronAPI.ghosts.peekPendingInstall();
+      if (!disposed && pending) {
+        await importCindyFile(pending, {
           t,
           openPluginPanel,
           openThemes,
         });
       }
     };
-    void consumePending().catch((err) => log.warn('consume pending cindy install failed', err));
-    return window.electronAPI.ghosts.onInstallRequested(() => {
+    const consume = () => {
       void consumePending().catch((err) => log.warn('consume pending cindy install failed', err));
-    });
+    };
+    const unsubscribeInstall = window.electronAPI.ghosts.onInstallRequested(consume);
+    const unsubscribeOwner = subscribeDataOwnerGeneration(consume);
+    consume();
+    return () => {
+      disposed = true;
+      unsubscribeOwner();
+      unsubscribeInstall();
+    };
   }, [openPluginPanel, openThemes, t]);
 
   useEffect(() => {

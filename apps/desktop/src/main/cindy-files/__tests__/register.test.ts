@@ -38,6 +38,7 @@ vi.mock('../../appSessionState', () => ({
 
 import * as reader from '../reader';
 import { registerCindyFileIpc } from '../register';
+import { peekPendingCindyInstall, queuePendingCindyInstall } from '../../cindy-brain/openFileInstall';
 import { loadLocalThemesSync } from '../../local-themes/loader';
 import { broadcastLocalThemes, registerLocalThemesIpc } from '../../local-themes/register';
 import { importThemePackageFromTask } from '../../local-themes/agent';
@@ -126,6 +127,22 @@ describe('Cindy file IPC', () => {
     const packages = path.join(state.home, '.cindy', 'themes', '.packages');
     expect(fs.readdirSync(packages).filter(name => /^[a-f0-9]{64}$/.test(name))).toHaveLength(1);
     expect(loadLocalThemesSync().themes.map(theme => theme.id)).toEqual(['mist-local']);
+  });
+
+  it('only imports a pending theme once the intended main window and account can claim it', async () => {
+    const source = await file(themePackage);
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    const targetWindow = { isDestroyed: () => false, webContents: { id: event.sender.id, isDestroyed: () => false, send: vi.fn() } };
+    queuePendingCindyInstall(source, targetWindow as never, owner, () => state.pending ? null : owner);
+    const request = { pendingInstallId: peekPendingCindyInstall(event.sender.id)!.id };
+    const open = state.handlers.get('cindy-files:open')!;
+    expect(await open({ sender: { id: 2 } }, request)).toEqual({ type: 'cancelled' });
+    state.pending = true;
+    expect(await invoke(request)).toEqual({ type: 'cancelled' });
+    expect(fs.existsSync(state.home)).toBe(false);
+    state.pending = false;
+    expect(await invoke(request)).toEqual({ type: 'theme', names: ['Mist'] });
+    expect(await invoke(request)).toEqual({ type: 'cancelled' });
   });
 
   it('delegates plugins and distinguishes unsupported from corrupted files without writes', async () => {

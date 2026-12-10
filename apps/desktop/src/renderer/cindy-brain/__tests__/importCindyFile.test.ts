@@ -28,6 +28,27 @@ afterEach(() => {
 });
 
 describe('Cindy file import routing', () => {
+  it('does not claim a pending file for the wrong account and starts it on rollback', async () => {
+    const { open, install } = setup({ type: 'plugin' });
+    const pending = { id: 'pending-file', filePath: '/tmp/legacy.cindy', owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 } };
+    setDataOwnerGeneration(null, 1);
+    await importCindyFile(pending, { t });
+    expect(open).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration('owner-a', 1);
+    await importCindyFile(pending, { t });
+    expect(open).toHaveBeenCalledExactlyOnceWith({ pendingInstallId: pending.id });
+    expect(install).toHaveBeenCalledOnce();
+  });
+
+  it('silently ignores a pending file that main refused to claim', async () => {
+    const { install } = setup({ type: 'cancelled' });
+    setDataOwnerGeneration('owner-a', 1);
+    await importCindyFile({ id: 'pending-file', filePath: '/tmp/legacy.cindy', owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 } }, { t });
+    expect(install).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('keeps legacy plugin installation and its package hash unchanged', async () => {
     const { inspect, install } = setup({ type: 'plugin' });
     await importCindyFile('/tmp/legacy.cindy', { t });
