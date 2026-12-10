@@ -162,9 +162,64 @@ describe('OS Cindy file install', () => {
     expect(await queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, async () => ({
       kind: 'package', targetPath: latestPath,
     }))).toBe(true);
+    expect(claimPendingCindyInstall(10, peekPendingCindyInstall(10)!.id)).toBe(latestPath);
     resolve(resolvedPackage);
     expect(await previous).toBe(false);
     expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
-    expect(claimPendingCindyInstall(10, peekPendingCindyInstall(10)!.id)).toBe(latestPath);
+    expect(peekPendingCindyInstall(10)).toBeNull();
+  });
+
+  it.each(['blocked', 'not-package', 'throws'] as const)('preserves an app request when a later OS open is %s', async (outcome) => {
+    const mainWindow = makeWindow(10);
+    queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA);
+    const pending = peekPendingCindyInstall(10)!;
+    const { promise, resolve, reject } = Promise.withResolvers<CindyPackageOpenResolution>();
+    const failed = queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, () => promise);
+    expect(peekPendingCindyInstall(10)).toEqual(pending);
+    if (outcome === 'throws') {
+      const failure = new Error('path resolution failed');
+      reject(failure);
+      await expect(failed).rejects.toBe(failure);
+    } else {
+      resolve({ kind: outcome });
+      expect(await failed).toBe(false);
+    }
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+    expect(claimPendingCindyInstall(10, pending.id)).toBe(packagePath);
+  });
+
+  it.each(['valid-first', 'invalid-first'] as const)('keeps the earlier OS open when the later one fails (%s)', async (order) => {
+    const mainWindow = makeWindow(10);
+    const validPath = Promise.withResolvers<CindyPackageOpenResolution>();
+    const invalidPath = Promise.withResolvers<CindyPackageOpenResolution>();
+    const validOpen = queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, () => validPath.promise);
+    const invalidOpen = queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, () => invalidPath.promise);
+    const completeValid = async () => {
+      validPath.resolve(resolvedPackage);
+      expect(await validOpen).toBe(true);
+    };
+    const completeInvalid = async () => {
+      invalidPath.resolve({ kind: 'blocked' });
+      expect(await invalidOpen).toBe(false);
+    };
+    if (order === 'valid-first') {
+      await completeValid();
+      await completeInvalid();
+    } else {
+      await completeInvalid();
+      await completeValid();
+    }
+    expect(claimPendingCindyInstall(10, peekPendingCindyInstall(10)!.id)).toBe(resolvedPath);
+  });
+
+  it('does not restore an older OS open after a validated app request is claimed', async () => {
+    const mainWindow = makeWindow(10);
+    const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
+    const previous = queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, () => promise);
+    queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA);
+    expect(claimPendingCindyInstall(10, peekPendingCindyInstall(10)!.id)).toBe(packagePath);
+    resolve(resolvedPackage);
+    expect(await previous).toBe(false);
+    expect(peekPendingCindyInstall(10)).toBeNull();
   });
 });
