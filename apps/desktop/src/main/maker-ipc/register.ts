@@ -14031,7 +14031,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beforeLocalTaskDispatch?: (taskId: string) => Promise<void>;
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
-  }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false): Promise<SendToSessionInternalResult> {
+  }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false, inheritDesktopPrompt = false): Promise<SendToSessionInternalResult> {
     await assertTaskActionCurrent();
     if (params.sourceFiles && (!params.targetSessionId || !params.dispatcherSessionId))
       return { ok: false, errorCode: 'INVALID_ARGS', message: 'File handoff requires existing local source and target tasks.' };
@@ -14719,7 +14719,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               return fresh;
             },
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
-            fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent, false, undefined, localSessionTool && !sourcePlugin);
+            fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent, false, undefined, inheritDesktopPrompt);
           if (preparedModelGroup && executionOverrides?.effort !== undefined) {
             markModelGroupSessionTaskEffort(created.session.id, executionOverrides.effort);
           }
@@ -21397,7 +21397,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           } : {}),
           ...(followUp ? { clientId: followUp.clientId, forceQueue: true, pluginReply: { pluginId: followUp.pluginId,
             ...(followUpName ? { name: followUpName } : {}), ...(followUp.relay ? { relay: followUp.relay } : {}) } } : {}),
-        }, undefined, localSessionTool);
+        }, undefined, localSessionTool, Boolean(fromSessionTool && !params.targetSessionId && params.dispatcherSessionId && !isDeviceLinkInvoke() && !pluginSource));
       } catch (error) {
         if (followUp) await withPluginTaskService(service => service.abandonFollowUp(followUp.runId));
         throw error;
