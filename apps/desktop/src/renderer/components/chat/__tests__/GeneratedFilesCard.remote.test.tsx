@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe('remote generated files', () => {
-  it('shows a command artifact after remote verification and never stats the controller filesystem', async () => {
+  it('shows a command artifact after remote verification, downloads it on reveal, and never stats the controller filesystem', async () => {
     const chatStat = vi.fn().mockResolvedValue({ verdict: 'file' });
     const statPath = vi.fn();
     const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
@@ -56,8 +56,6 @@ describe('remote generated files', () => {
       modifiedWindow: { startMs: 80_000, endMs: 300_000 },
     });
     expect(statPath).not.toHaveBeenCalled();
-    // #14085: the visible action downloads the remote file before revealing it locally;
-    // the existing verification test did not exercise the file action (unit tier).
     fireEvent.click(screen.getByRole('button', { name: 'chat.remoteFile.downloadToLocal: report.zip' }));
     await waitFor(() => expect(showItemInFolder).toHaveBeenCalledWith({ filePath: '/downloads/report.zip' }));
     expect(chatDownload).toHaveBeenCalledWith(expect.objectContaining({

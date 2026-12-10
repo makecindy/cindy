@@ -71,7 +71,7 @@ afterEach(() => {
 });
 
 describe('local generated files remount', () => {
-  it('keeps the first paint empty until a path has been checked once', async () => {
+  it('keeps the first paint empty until a path has been checked once, then reveals it', async () => {
     const statPath = vi
       .fn()
       .mockResolvedValue({ kind: 'file', birthtimeMs: START + 5_000, mtimeMs: START + 5_000 });
@@ -82,8 +82,6 @@ describe('local generated files remount', () => {
     renderCard({ renderItemKey: 'genfiles-a', turnStartMs: START });
     expect(screen.queryByText('report.md')).toBeNull();
     await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy());
-    // #14085: a confirmed local file exposes direct reveal; the seed tests only
-    // checked visibility, not the action (smallest input: one file; unit tier).
     fireEvent.click(screen.getByRole('button', { name: 'chat.markdownRenderer.revealFile: report.md' }));
     await waitFor(() => expect(showItemInFolder).toHaveBeenCalledWith({ filePath: report.path }));
   });
