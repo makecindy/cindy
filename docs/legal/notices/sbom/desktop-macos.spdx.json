@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/daa389c686a30fec9fade874f4f3e425860fbc5406e8ba97e2f804e45019d265",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/9c0a50870b1d67d33c864105fc7a9e3e30efe44e1ac771f687de16ee4386b30d",
   "creationInfo": {
-    "created": "2026-12-09T23:52:25Z",
+    "created": "2026-12-10T03:42:37Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -5165,8 +5165,8 @@
     },
     {
       "name": "axios",
-      "SPDXID": "SPDXRef-Package-09a8b09981cdf097",
-      "versionInfo": "1.18.1",
+      "SPDXID": "SPDXRef-Package-6ba3606f2f45bfab",
+      "versionInfo": "1.22.0",
       "downloadLocation": "https://github.com/axios/axios",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -5176,7 +5176,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/axios@1.18.1"
+          "referenceLocator": "pkg:npm/axios@1.22.0"
         }
       ]
     },
@@ -8293,8 +8293,8 @@
     },
     {
       "name": "follow-redirects",
-      "SPDXID": "SPDXRef-Package-a21a75f590fb7cb3",
-      "versionInfo": "1.16.0",
+      "SPDXID": "SPDXRef-Package-74bcf83c20e5bea3",
+      "versionInfo": "1.16.3",
       "downloadLocation": "https://github.com/follow-redirects/follow-redirects",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -8304,7 +8304,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/follow-redirects@1.16.0"
+          "referenceLocator": "pkg:npm/follow-redirects@1.16.3"
         }
       ]
     },
@@ -13495,8 +13495,8 @@
     },
     {
       "name": "proxy-addr",
-      "SPDXID": "SPDXRef-Package-6292b3e29abb84e5",
-      "versionInfo": "2.0.7",
+      "SPDXID": "SPDXRef-Package-09eb22ac5d05a91d",
+      "versionInfo": "2.0.8",
       "downloadLocation": "https://github.com/jshttp/proxy-addr",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -13506,24 +13506,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/proxy-addr@2.0.7"
-        }
-      ]
-    },
-    {
-      "name": "proxy-from-env",
-      "SPDXID": "SPDXRef-Package-ca6ed9f8f96b1f7c",
-      "versionInfo": "2.1.0",
-      "downloadLocation": "https://github.com/Rob--W/proxy-from-env",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/proxy-from-env@2.1.0"
+          "referenceLocator": "pkg:npm/proxy-addr@2.0.8"
         }
       ]
     },
@@ -18014,7 +17997,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-09a8b09981cdf097"
+      "relatedSpdxElement": "SPDXRef-Package-6ba3606f2f45bfab"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18934,7 +18917,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-a21a75f590fb7cb3"
+      "relatedSpdxElement": "SPDXRef-Package-74bcf83c20e5bea3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20464,12 +20447,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-6292b3e29abb84e5"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ca6ed9f8f96b1f7c"
+      "relatedSpdxElement": "SPDXRef-Package-09eb22ac5d05a91d"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
