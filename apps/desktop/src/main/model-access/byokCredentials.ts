@@ -94,27 +94,36 @@ export function setByokPluginInstallChanged(listener: () => void): void {
   pluginInstallChanged = listener;
 }
 
-export function hasInvalidByokBinding(providers: readonly ByokProvider[], ghostId: string, providerIds: readonly string[] = [], bindingId?: string): boolean {
-  return providers.some(provider => provider.invalidPluginEngine !== undefined
-    && (providerIds.includes(provider.id) || (bindingId !== undefined && provider.invalidPluginEngine.pluginId === bindingId) || provider.invalidPluginEngine.ghostId === ghostId));
+type ByokBindingIdentity = Pick<import('../plugin-market/ledger.js').PluginMarketInstallationRecord,
+  'ghostId' | 'pluginId' | 'byokBindingId' | 'byokBindingProviderIds'>;
+
+export function matchesByokBindingId(record: Pick<ByokBindingIdentity, 'pluginId' | 'byokBindingId'>, pluginId?: string): boolean {
+  return pluginId !== undefined && (pluginId === record.pluginId || pluginId === record.byokBindingId);
 }
 
-export function hasUnverifiedByokBinding(providers: readonly ByokProvider[], ghostId: string): boolean {
-  return providers.some(provider => provider.pluginEngine?.ghostId === ghostId
-    && readByokPluginInstallState(provider) !== 'identity-mismatch');
+export function referencesByokBinding(providers: readonly ByokProvider[], record: ByokBindingIdentity): boolean {
+  return providers.some(provider => {
+    const invalid = provider.invalidPluginEngine;
+    const pluginId = provider.pluginEngine?.pluginId ?? invalid?.pluginId;
+    if (matchesByokBindingId(record, pluginId)) return true;
+    if (record.byokBindingId !== undefined) {
+      return !!invalid && pluginId === undefined && record.byokBindingProviderIds?.includes(provider.id) === true;
+    }
+    if (invalid) return record.byokBindingProviderIds?.includes(provider.id) === true || invalid.ghostId === record.ghostId;
+    return provider.pluginEngine?.ghostId === record.ghostId
+      && readByokPluginInstallState(provider) !== 'identity-mismatch';
+  });
 }
 
 export function boundByokModelsForRecord(
-  record: Pick<import('../plugin-market/ledger.js').PluginMarketInstallationRecord, 'ghostId' | 'pluginId' | 'byokManaged' | 'byokBindingId' | 'byokBindingProviderIds'>,
+  record: ByokBindingIdentity & Pick<import('../plugin-market/ledger.js').PluginMarketInstallationRecord, 'byokManaged'>,
   directory: ReturnType<typeof readByokPluginDirectory>,
 ): Record<string, string[]> | undefined {
-  const bindingId = record.byokBindingId ?? record.pluginId;
-  const candidates = directory.providers.filter(provider => provider.pluginEngine?.pluginId === bindingId);
-  const bound = candidates.filter(provider => !provider.invalidPluginEngine && provider.pluginEngine?.ghostId === record.ghostId);
+  const bound = directory.providers.filter(provider => !provider.invalidPluginEngine
+    && provider.pluginEngine?.ghostId === record.ghostId && matchesByokBindingId(record, provider.pluginEngine.pluginId));
   if (!bound.length) {
-    return candidates.length || record.byokManaged || hasUnverifiedByokBinding(directory.providers, record.ghostId)
-      || (!directory.authoritative && record.byokBindingProviderIds?.length)
-      || hasInvalidByokBinding(directory.providers, record.ghostId, record.byokBindingProviderIds, bindingId) ? {} : undefined;
+    return record.byokManaged || (!directory.authoritative && record.byokBindingProviderIds?.length)
+      || referencesByokBinding(directory.providers, record) ? {} : undefined;
   }
   return Object.fromEntries(bound.map(provider => [
     provider.id, directory.live ? provider.models.filter(model => model.pluginEngine?.wireProtocol === "anthropic-messages").map(model => model.id) : [],

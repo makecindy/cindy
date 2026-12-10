@@ -980,6 +980,40 @@ describe('PluginMarketService migration and defaultInstall', () => {
         expect(canUse(supplier.id, modelId)).toBe(true);
         expect(canUse(supplier.id, 'unselected-model')).toBe(false);
         expect(canUse(ordinary.id, modelId)).toBe(false);
+        suppliers = [ordinary];
+        await h.service.reconcileByokBindings();
+        expect(readRecord().byokBindingId).toBe(canonicalId);
+        expect(readRecord()).not.toHaveProperty('byokBindingProviderIds');
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        if (removalKind === 'manual alias with prior link') {
+          h.ledger.upsertInstallation({ ...readRecord(), byokBindingProviderIds: [supplier.id] });
+        }
+        const unavailable = { ...supplier, pluginEngine: { ...binding, pluginId: 'c' + 'e'.repeat(24) } };
+        suppliers = [unavailable, ordinary];
+        h.api.detail.mockClear();
+        h.api.detail.mockRejectedValue(new ServerApiError('NOT_FOUND', 404, 'Not available to this member'));
+        expect(readRoutes()).toBeUndefined();
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        await h.service.reconcileByokBindings();
+        expect(readRecord()).not.toHaveProperty('byokBindingProviderIds');
+        expect(byokProviderPresentation(unavailable)).toMatchObject({ byokPluginInstallState: 'failed' });
+        expect(h.api.detail).toHaveBeenCalledExactlyOnceWith(unavailable.pluginEngine.pluginId, { usage: 'none' });
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 24 * 60 * 60_000);
+        try {
+          await h.service.reconcileByokBindings();
+        } finally {
+          clock.mockRestore();
+        }
+        expect(h.api.detail).toHaveBeenCalledTimes(2);
+        expect(byokProviderPresentation(unavailable)).toMatchObject({ byokPluginInstallState: 'failed' });
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        const knownDelivery = { ...supplier, pluginEngine: { ...binding, pluginId: item.id } };
+        suppliers = [knownDelivery, ordinary];
+        expect(readRoutes()).toEqual({ [supplier.id]: [modelId] });
+        await h.service.reconcileByokBindings();
+        expect(readRecord().byokBindingId).toBe(canonicalId);
+
         expect(runtime.install).toHaveBeenCalledOnce();
         expect(runtime.uninstall).not.toHaveBeenCalled();
         return;
