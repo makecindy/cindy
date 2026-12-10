@@ -51,6 +51,8 @@ interface Options {
   owner(): DataOwnerPushStamp;
   current(): boolean;
   profileHold?(): ProfileHold | null;
+  profileHoldGeneration?(): number;
+  createFeishuLocalPort?: typeof createFeishuLocalHostPort;
   hasFeishuConnection?(): boolean;
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
@@ -249,12 +251,12 @@ export function createHostToolService(options: Options) {
       getSessionProject: readCurrentSessionProject,
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
-    feishuLocal: createFeishuLocalHostPort({
+    feishuLocal: (options.createFeishuLocalPort ?? createFeishuLocalHostPort)({
       profileDir: options.profileDir,
       ownerId: options.ownerId,
       confirmations: options.confirmations,
-      current,
-      ownerScope: () => activeOwnerScopeKey(),
+      current: () => current() && options.profileHold?.() == null,
+      ownerScope: () => JSON.stringify([activeOwnerScopeKey(), options.profileHoldGeneration?.() ?? 0]),
       t: options.t,
       ...(options.deviceId ? { deviceId: options.deviceId } : {}),
     }),

@@ -1,5 +1,6 @@
 import { profileReleaseFixture } from './test-support/profile-release-fixture.mjs';
 import { bindHostProfileServices } from './agent/profile-services.ts';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import test from 'node:test';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
+import { createFeishuLocalHostPort } from './feishu-local/hostPort.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -82,6 +84,85 @@ test('shared provider assembly registers the Feishu local CLI toolset', () => {
   assert.equal(providers.length, 1);
   assert.equal(providers[0].name, 'cindy_feishu_local');
   assert.equal(providers[0].capability.source, 'builtin');
+});
+
+test('Feishu setup and refresh cannot commit across a Node Host profile hold', async t => {
+  const fixture = profileReleaseFixture(t);
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-profile-hold-'));
+  configureHostOwner({ userDataDir: profileDir, ownerId: 'feishu-fixture' });
+  const confirmations = createHostConfirmations({ current: () => true });
+  t.after(async () => {
+    confirmations.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profileDir, { recursive: true, force: true });
+  });
+  const binaryDir = path.join(profileDir, 'managed-tools', 'lark-cli', 'current');
+  await fs.mkdir(binaryDir, { recursive: true });
+  await fs.writeFile(path.join(binaryDir, process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'), '', { mode: 0o755 });
+  const initial = JSON.stringify({ v: 1, files: [{ rel: 'auth.json', data: Buffer.from('fixture-saved').toString('base64') }] });
+  let stored = initial;
+  const writes = [];
+  let beforeStatus = async () => {};
+  const spawnFn = (_binary, argv, options) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => true;
+    const finish = async () => {
+      let output = '1.0.57';
+      if (argv.includes('--no-wait')) {
+        output = JSON.stringify({ verification_url: 'https://open.feishu.cn/verify?user_code=fixture', device_code: 'fixture' });
+      } else if (!argv.includes('--version')) {
+        const config = path.join(options.env.HOME, '.config', 'lark-cli');
+        await fs.mkdir(config, { recursive: true });
+        await fs.writeFile(path.join(config, 'auth.json'), 'fixture-updated');
+        if (argv.includes('status')) await beforeStatus();
+        output = JSON.stringify({ identities: { user: { available: true, tokenStatus: 'valid', scope: 'sheets:spreadsheet drive:drive' } } });
+      }
+      child.stdout.emit('data', output);
+      child.emit('close', 0);
+    };
+    setImmediate(() => finish().catch(error => child.emit('error', error)));
+    return child;
+  };
+  let port;
+  const service = bindHostProfileServices(fixture.queue).tools({
+    profileDir, ownerId: 'feishu-fixture', owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true, getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
+    createFeishuLocalPort(options) {
+      port = createFeishuLocalHostPort({
+        ...options, platform: 'linux', spawnFn,
+        createStore: async () => ({ read: () => stored, write: (_key, value) => { stored = value; writes.push(value); }, remove() {} }),
+      });
+      return port;
+    },
+  });
+  t.after(() => service.close());
+
+  const setup = await port.connect({
+    mode: 'login',
+    beforeCommit: async () => { fixture.queue.holdForDesktop('Desktop holds fixture profile'); },
+  });
+  assert.equal(fixture.queue.isHeldForDesktop(), true, JSON.stringify(setup));
+  assert.equal(setup.reasonCode, 'SETUP_UNAVAILABLE');
+  assert.equal(port.bindOperation(), null);
+  assert.equal(stored, initial);
+  assert.deepEqual(writes, []);
+
+  await fixture.recover();
+  beforeStatus = async () => {
+    fixture.queue.holdForDesktop('Desktop holds fixture profile');
+    await fixture.recover();
+  };
+  const run = () => port.runCli({ argv: ['auth', 'status', '--json'], withCredential: true });
+  assert.equal((await run()).reasonCode, 'SETUP_REQUIRED');
+  assert.equal(fixture.queue.isHeldForDesktop(), false);
+  assert.deepEqual(writes, []);
+
+  beforeStatus = async () => {};
+  assert.equal((await run()).ok, true);
+  assert.equal(writes.length, 1);
+  assert.notEqual(stored, initial);
 });
 
 test('Node provider assembly uses installation authority without supplementary confirmation', async () => {
