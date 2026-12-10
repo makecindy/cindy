@@ -261,7 +261,7 @@ import {
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
-import { AppServerRequestTimeoutError, type RequestProgressDeadline } from './app-server/client.js';
+import { AppServerRequestTimeoutError, isExactNoRolloutThreadResumeError, isExactThreadLookupError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
 import {
   isTerminalRateLimitRetryExhaustion,
@@ -868,10 +868,7 @@ function isExpectedTurnIdMismatchError(error: unknown): boolean {
   return code === -32600 && /expected active turn id\b[\s\S]*\bbut found\b/i.test(message);
 }
 
-export function isExactNoRolloutThreadResumeError(error: unknown, threadId: string): boolean {
-  return isExactThreadLookupError(error,
-    `codex app-server thread/resume error -32600: no rollout found for thread id ${threadId}`);
-}
+export { isExactNoRolloutThreadResumeError } from './app-server/client.js';
 
 function isExactUnloadedThreadReadError(error: unknown, threadId: string): boolean {
   return isExactThreadLookupError(error,
@@ -894,13 +891,6 @@ function isSavedModelProviderMismatch(error: unknown, selectedProvider: string |
 function isExactArchivedThreadResumeError(error: unknown, threadId: string): boolean {
   return isExactThreadLookupError(error,
     `codex app-server thread/resume error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
-}
-
-function isExactThreadLookupError(error: unknown, message: string): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const candidate = error as { code?: unknown; data?: unknown; message?: unknown };
-  return candidate.code === -32600 && Object.hasOwn(error, 'data') && candidate.data === undefined
-    && candidate.message === message;
 }
 
 const STEER_ACK_TIMEOUT_MS = 10_000;
@@ -6861,7 +6851,7 @@ assertRouteCurrent();
       const resp = await withMcpDiscoveryContext(async () => {
         assertCurrentHost('thread/start dispatch');
         const response = await host.request<ThreadStartResponse>(Method.ThreadStart, params, {
-          ...criticalThreadRpcOptions(), threadOwner,
+          ...criticalThreadRpcOptions(), threadOwner, signal: startup.signal,
           beforeDispatch: () => {
             assertCurrentHost('thread/start write');
             startup.threadDispatched = true;
@@ -7041,6 +7031,7 @@ assertRouteCurrent();
           const requestOptions = {
             ...criticalThreadRpcOptions(),
             threadOwner,
+            signal: startup.signal,
             beforeDispatch: () => {
               assertCurrentHost('thread/resume write');
               startup.threadDispatched = true;
@@ -13046,7 +13037,7 @@ assertRouteCurrent();
             try {
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
-                ...criticalThreadRpcOptions(Method.TurnStart),
+                ...criticalThreadRpcOptions(Method.TurnStart), signal: sendOpts?.signal,
               });
               const cancelledMidFlight =
                 closed || state.isCancelled() || overloadRetry !== state;
@@ -13119,7 +13110,7 @@ assertRouteCurrent();
         let initialStartSettledByCancel = false;
         try {
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-            ...criticalThreadRpcOptions(Method.TurnStart),
+            ...criticalThreadRpcOptions(Method.TurnStart), signal: sendSignal,
           });
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -13153,7 +13144,7 @@ assertRouteCurrent();
                 ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
               };
               const resumeResp = await host.request<ThreadResumeResponse>(Method.ThreadResume, resumeParams, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(), signal: sendSignal,
                 threadOwner,
               });
               if (mutableModel === resumeModel && resumeModel === 'gpt-5' && resumeResp.model) {
@@ -13205,7 +13196,7 @@ assertRouteCurrent();
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
               publishModelRequestRetry();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-                ...criticalThreadRpcOptions(Method.TurnStart),
+                ...criticalThreadRpcOptions(Method.TurnStart), signal: sendSignal,
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);

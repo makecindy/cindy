@@ -328,7 +328,8 @@ test('Codex hold recovery fences dispatch after initialization and deduplicates 
   const sent: Array<{ held: boolean; memories: boolean }> = [];
   const replaceClient = (onMemoryRequest?: () => Promise<void>) => {
     Object.assign(host, { client: {
-      async request(method: string, params: { enablement: { memories: boolean } }) {
+      async request(method: string, params: { enablement: { memories: boolean } }, options?: { beforeDispatch?: () => void }) {
+        options?.beforeDispatch?.();
         if (method === 'config/read') return {};
         assert.equal(method, 'experimentalFeature/enablement/set');
         sent.push({ held: f.isHeld(), memories: params.enablement.memories });
@@ -419,7 +420,8 @@ test('a committed Codex toggle cannot dispatch after a profile hold cycle during
   });
   t.mock.method(host, 'ensureStarted', () => { initializing.resolve(); return ready.promise; });
   const sent: boolean[] = [];
-  Object.assign(host, { client: { async request(method: string, params: { enablement: { memories: boolean } }) {
+  Object.assign(host, { client: { async request(method: string, params: { enablement: { memories: boolean } }, options?: { beforeDispatch?: () => void }) {
+    options?.beforeDispatch?.();
     assert.equal(method, 'experimentalFeature/enablement/set');
     sent.push(params.enablement.memories);
     if (sent.length === 1) throw new Error('Transient memory RPC failure');
@@ -462,7 +464,8 @@ function memoryWriterReplacement(t: TestContext, graph: ReturnType<typeof memory
   function replaceWriter(writer: 'A' | 'B') {
     let enabled = false;
     Object.assign(host, { client: {
-      async request(method: string, params: { enablement: { memories: boolean } }) {
+      async request(method: string, params: { enablement: { memories: boolean } }, options?: { beforeDispatch?: () => void }) {
+        options?.beforeDispatch?.();
         if (method === 'config/read') return { config: { features: { memories: enabled } } };
         assert.equal(method, 'experimentalFeature/enablement/set');
         enabled = params.enablement.memories;
