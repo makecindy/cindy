@@ -1752,7 +1752,7 @@ import {
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
-import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
+import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
@@ -20439,11 +20439,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentMeta: { pluginModelRoute: note } as never,
           });
         },
-        describeCause: (cause) => {
-          if (cause === 'preflight-unavailable') return t('modelGroups.turnSwitch.preflightUnavailable' as never) as string;
-          if (cause === 'image-input') return t('modelGroups.turnSwitch.imageInput' as never) as string;
-          return t('modelGroups.turnSwitch.cacheExpired' as never) as string;
-        },
+        describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(
+          (key) => t(key as never) as string,
+          cause,
+          detail,
+        ),
+        commitRoutePick: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
       },
       sessionId,

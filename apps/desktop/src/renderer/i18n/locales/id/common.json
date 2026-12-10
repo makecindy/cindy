@@ -27086,7 +27086,7 @@
       },
       "rotate": {
         "title": "Bergiliran",
-        "hint": "Setiap tugas baru memakai sumber berikutnya, bebannya dibagi rata."
+        "hint": "Setiap tugas memakai sumber berikutnya, bebannya dibagi rata."
       },
       "cheapest": {
         "title": "Paling hemat",
@@ -27102,7 +27102,7 @@
       },
       "weighted": {
         "title": "Berdasarkan bobot",
-        "hint": "Menyebar tugas baru ke sumber sesuai bobotnya, berselang-seling; sumber yang tidak tersedia tidak ikut kali ini."
+        "hint": "Menyebar tugas ke sumber sesuai bobotnya, berselang-seling; sumber yang tidak tersedia tidak ikut kali ini."
       }
     },
     "picker": {
@@ -27206,7 +27206,7 @@
       "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
       "quotaResetOn": "Kuota habis, direset {{time}}",
       "quotaResetTime": "Kuota habis, direset pukul {{time}}",
-      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
+      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas. 1–1000.",
       "sources": "Sumber yang bisa dipakai",
       "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",
       "sourcesEmptyMerged": "Belum ada sumber. Tambahkan penyedia yang terhubung di bawah.",
@@ -27220,6 +27220,8 @@
       "notConnected": "Belum tersambung",
       "remove": "Keluarkan dari mode ini",
       "useSource": "Biarkan mode ini memakai {{name}}",
+      "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
+      "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",
       "try": {
         "title": "Coba",
         "hint": "Lihat sumber mana yang akan dipakai tugas baru saat ini. Tidak ada yang dikirim dan tidak ada kuota terpakai.",
@@ -27241,7 +27243,7 @@
       "exceptions": {
         "title": "Pengecualian",
         "hint": "Diperiksa sebelum aturan pemilihan, dari atas ke bawah.",
-        "empty": "Belum ada pengecualian. Setiap tugas baru mengikuti aturan pemilihan di atas.",
+        "empty": "Belum ada pengecualian. Setiap tugas mengikuti aturan pemilihan di atas.",
         "imageRule": "Jika pesan berisi gambar, pakai hanya sumber yang bisa melihat gambar",
         "hoursRule": "{{from}}–{{to}}: pakai “{{name}}”",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: pakai “{{name}}” sebagai gantinya",
@@ -27364,6 +27366,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
+      "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
       "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
     },

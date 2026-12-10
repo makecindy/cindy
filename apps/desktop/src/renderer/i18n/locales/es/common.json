@@ -27443,7 +27443,7 @@
       },
       "rotate": {
         "title": "Por turnos",
-        "hint": "Cada tarea nueva pasa a la siguiente fuente y reparte la carga."
+        "hint": "Cada tarea pasa a la siguiente fuente y reparte la carga."
       },
       "cheapest": {
         "title": "Lo más barato",
@@ -27459,7 +27459,7 @@
       },
       "weighted": {
         "title": "Repartir por proporción",
-        "hint": "Reparte las nuevas tareas de forma intercalada según la proporción de cada fuente; las fuentes no disponibles no participan esta vez."
+        "hint": "Reparte las tareas de forma intercalada según la proporción de cada fuente; las fuentes no disponibles no participan esta vez."
       }
     },
     "picker": {
@@ -27564,7 +27564,7 @@
       "billingRecovery": "Saldo insuficiente. La asignación se reanuda tras una prueba de conexión correcta.",
       "quotaResetOn": "Cuota agotada, se restablece el {{time}}",
       "quotaResetTime": "Cuota agotada, se restablece a las {{time}}",
-      "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",
+      "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas. 1–1000.",
       "sources": "Fuentes que puede usar",
       "sourcesEmpty": "Puede haber modelos distintos · La tarea indica cuál se usó · Añade abajo un modelo conectado",
       "sourcesEmptyMerged": "Aún no hay fuentes. Añade abajo un proveedor conectado.",
@@ -27578,6 +27578,8 @@
       "notConnected": "Sin conexión",
       "remove": "Quitar de esta ruta",
       "useSource": "Permitir que esta ruta use {{name}}",
+      "sourceOffHint": "Al desactivarla, las tareas nuevas dejan de usarla. Las tareas que ya la usan no se interrumpen y cambian automáticamente a otra fuente a partir de su siguiente mensaje.",
+      "sourceOffHintNoAlternative": "Ahora no hay otra fuente que pueda sustituirla. Al desactivarla, las tareas que la usan la seguirán usando por ahora y cambiarán automáticamente cuando haya otra fuente disponible; las tareas nuevas usarán el modelo que elegiste originalmente.",
       "try": {
         "title": "Probar",
         "hint": "Mira qué fuente usaría ahora una tarea nueva. No se envía nada ni se gasta cuota.",
@@ -27599,7 +27601,7 @@
       "exceptions": {
         "title": "Excepciones",
         "hint": "Se comprueban antes de la regla de elección, de arriba abajo.",
-        "empty": "Aún no hay excepciones. Cada tarea nueva usa la regla de elección de arriba.",
+        "empty": "Aún no hay excepciones. Cada tarea usa la regla de elección de arriba.",
         "imageRule": "Cuando el mensaje tenga imágenes, usar solo fuentes que puedan verlas",
         "hoursRule": "{{from}}–{{to}}: usar «{{name}}» en su lugar",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: usar «{{name}}» en su lugar",
@@ -27728,6 +27730,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
+      "sourceDisabled": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
       "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     },

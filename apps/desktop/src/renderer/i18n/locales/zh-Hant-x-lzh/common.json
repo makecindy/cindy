@@ -26969,7 +26969,7 @@
       },
       "rotate": {
         "title": "輪值",
-        "hint": "每一新差事易一源，均其勞。"
+        "hint": "每一差事易一源，均其勞。"
       },
       "cheapest": {
         "title": "最省",
@@ -26985,7 +26985,7 @@
       },
       "weighted": {
         "title": "按比例分",
-        "hint": "新差事依各源比例交錯分派；不可用者此番不與。"
+        "hint": "差事依各源比例交錯分派；不可用者此番不與。"
       }
     },
     "picker": {
@@ -27088,7 +27088,7 @@
       "billingRecovery": "餘資不足，驗連通乃復",
       "quotaResetOn": "額盡，{{time}} 復",
       "quotaResetTime": "額盡，{{time}} 復",
-      "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
+      "weightHint": "按比例分時，數愈大得差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可納不同模型 · 實用何者皆書於差事之中 · 於下增已連線之模型",
       "sourcesEmptyMerged": "尚無源。於下增已連線之供應者。",
@@ -27102,6 +27102,8 @@
       "notConnected": "未連線",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
+      "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
+      "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
       "try": {
         "title": "試之",
         "hint": "觀今起新差事將用何者。不遣訊，不耗限額。",
@@ -27123,7 +27125,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "依擇法之前，先察此數事，自上而下。",
-        "empty": "尚無例外，每一新差事皆依上之擇法。",
+        "empty": "尚無例外，每一差事皆依上之擇法。",
         "imageRule": "訊中有圖時，唯用能觀圖之源",
         "hoursRule": "{{from}}–{{to}} 改行「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改行「{{name}}」",
@@ -27244,6 +27246,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
+      "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
     },
