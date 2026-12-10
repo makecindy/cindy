@@ -225,11 +225,19 @@ import {
   type AnalyticsSettingsPayload,
 } from '../shared/analyticsSettings';
 import {
+  AUTO_DIAGNOSTICS_DEFAULT_SOURCES,
   LOG_UPLOAD_SETTINGS_CHANGE_CHANNEL,
+  STRUCTURED_DIAGNOSTICS_STATUS_CHANGE_CHANNEL,
+  type AutoDiagnosticsDefaultSource,
+  type CrashSummaryUploadResult,
   type LogUploadPreviewPayload,
   type LogUploadResult,
   type LogUploadSettingsPayload,
   type ManualLogUploadOptions,
+  type RendererStructuredDiagnosticInput,
+  type StructuredDiagnosticsPreviewPayload,
+  type StructuredDiagnosticsReceipt,
+  type StructuredDiagnosticsStatusPayload,
 } from '../shared/logUpload';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
 import {
@@ -264,7 +272,7 @@ import type {
   LocalThemeWriteResult,
 } from '../shared/local-themes';
 import type { LocalThemeImportResult } from '../shared/theme-import/types';
-import type { CindyFileOpenResult } from '../shared/cindyFile';
+import type { CindyFileOpenRequest, CindyFileOpenResult, PendingCindyFileInstall } from '../shared/cindyFile';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, isLocalePreference, type LocalePreference, type SupportedLocale } from '../shared/locale';
 import type { RawReleaseNotes } from '../shared/releaseNotesContent';
 import {
@@ -1459,7 +1467,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send(STARTUP_GATE_STALL_CHANNEL, snapshot),
 
   cindyFiles: {
-    open: (filePath: string): Promise<CindyFileOpenResult> => ipcRenderer.invoke('cindy-files:open', filePath),
+    open: (request: CindyFileOpenRequest): Promise<CindyFileOpenResult> => ipcRenderer.invoke('cindy-files:open', request),
   },
 
   localThemes: {
@@ -1669,8 +1677,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:event-sources'),
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings): Promise<import('../shared/pluginRuntime').RuntimePluginSettings> =>
       ipcRenderer.invoke('maker:runtime-plugins', sessionId, settings),
-    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean): Promise<string[]> =>
-      ipcRenderer.invoke('maker:companion-payload-plugins', botId, pluginId, enabled),
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean, scope?: import('../shared/pluginRuntime').CompanionPayloadScope): Promise<string[]> =>
+      ipcRenderer.invoke('maker:companion-payload-plugins', botId, pluginId, enabled, scope),
     listPickerModels: (): Promise<GhostPickerModel[]> => ipcRenderer.invoke('ghosts:models:list'),
     routeNewTask: (pluginId: string, data: GhostStartTaskPointData): Promise<GhostStartTaskRouteResult> =>
       ipcRenderer.invoke('ghosts:start-task:route', pluginId, data),
@@ -1689,7 +1697,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       disabled: boolean,
     ): Promise<{ disabled: string[] }> =>
       ipcRenderer.invoke('ghosts:workdir-prefs:set', workdir, id, disabled),
-    takePendingInstall: (): Promise<{ filePath: string | null }> =>
+    peekPendingInstall: (): Promise<PendingCindyFileInstall | null> =>
       ipcRenderer.invoke('ghosts:take-pending-install'),
     onChanged: fanOutGhostsChanged,
     onWorkdirPrefsChanged: fanOutGhostWorkdirPrefsChanged,
@@ -1747,12 +1755,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resolveModelPicker: (
       requestId: string,
       route: import('../shared/pluginTasks').PluginTaskRoute | null,
-      options?: { cleared?: true },
+      options?: {
+        cleared?: true;
+        decisionChoice?: import('../shared/pluginModelPicker').PluginDecisionModelPickerChoice;
+      },
     ) =>
       ipcRenderer.invoke('ghosts:model-picker:resolve', {
         requestId,
         route,
         ...(options?.cleared ? { cleared: true } : {}),
+        ...(options?.decisionChoice ? { decisionChoice: options.decisionChoice } : {}),
       }),
     resolveConfirm: (requestId: string, confirmed: boolean): Promise<{ handled: boolean }> =>
       ipcRenderer.invoke('ghosts:confirm:resolve', { requestId, confirmed }),
@@ -3225,6 +3237,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     selectedRoute?: import('../shared/botModelChain').BotModelRoute;
     selectedAppDefaultRoute?: import('../shared/botModelChain').BotModelRoute;
     selectedOverlay?: import('../shared/appDefaultModelSelection').AppDefaultModelOverlay;
+    selectedModelGroup?: import('../shared/modelGroups').ModelGroupSelection;
+    permissionMode?: string;
     selectedPluginEngine?: import('../shared/pluginEngines').NewTaskPluginEngineSelection;
     lastByVendor: Partial<
       Record<
@@ -4466,6 +4480,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
+        | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
         | { type: 'shared-task-join'; invitation: string; server: string }
         | { type: 'provider-share-join'; link: string }
@@ -4475,7 +4490,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'settings-navigation'; target: SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => void,
   ): (() => void) =>
     fanOutDeepLinkNavigate((payload) => {
@@ -4491,6 +4506,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         pluginId?: unknown;
         snapshotId?: unknown;
         ghostId?: unknown;
+        plugin?: unknown;
+        namespace?: unknown;
+        prompt?: unknown;
         code?: unknown;
         invitation?: unknown;
         token?: unknown;
@@ -4500,6 +4518,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         tab?: unknown;
         connect?: unknown;
         imGroup?: unknown;
+        imApp?: unknown;
         messageClientId?: unknown;
         deviceId?: unknown;
         islandEntryId?: unknown;
@@ -4529,6 +4548,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
         callback({ type: 'gift-card', code: p.code });
       } else if (p.type === 'installed-plugin' && (p.ghostId === undefined || (typeof p.ghostId === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(p.ghostId)))) {
         callback({ type: 'installed-plugin', ...(typeof p.ghostId === 'string' ? { ghostId: p.ghostId } : {}) });
+      } else if (p.type === 'ask') {
+        const hasPlugin = p.plugin !== undefined;
+        const pluginValid = !hasPlugin || (typeof p.plugin === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(p.plugin));
+        const namespaceValid = p.namespace === undefined || (hasPlugin && (p.namespace === null || (typeof p.namespace === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/.test(p.namespace))));
+        const hasPrompt = p.prompt !== undefined;
+        const promptValid = !hasPrompt || (typeof p.prompt === 'string' && p.prompt.length > 0 && p.prompt.length <= 2000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt) && p.prompt.trim() === p.prompt);
+        if (pluginValid && namespaceValid && promptValid && (hasPlugin || hasPrompt)) {
+          callback({
+            type: 'ask',
+            ...(typeof p.plugin === 'string' ? { plugin: p.plugin } : {}),
+            ...(p.namespace !== undefined ? { namespace: p.namespace as string | null } : {}),
+            ...(typeof p.prompt === 'string' ? { prompt: p.prompt } : {}),
+          });
+        }
       } else if (p.type === 'chat-message' && typeof p.groupId === 'string' && typeof p.messageId === 'string'
         && [p.groupId, p.messageId, ...(p.threadRootId === undefined ? [] : [p.threadRootId])].every(value => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value))) {
         callback({ type: 'chat-message', groupId: p.groupId, messageId: p.messageId,
@@ -4551,11 +4584,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
         )
           return;
         if (p.imGroup !== undefined && (p.tab !== 'im-bot' || (p.imGroup !== 'cindy' && p.imGroup !== 'personal'))) return;
+        const validImApp = typeof p.imApp === 'string' && /^(?:wechat|feishu|telegram|slack|discord|wecom|dingtalk|x)$/.test(p.imApp);
+        if (p.imApp !== undefined && (p.tab !== 'im-bot' || !validImApp)) return;
         callback({
           type: 'settings',
           tab: p.tab,
           ...(p.tab === 'providers' && p.connect !== undefined ? { connect: p.connect } : {}),
           ...(p.tab === 'im-bot' && (p.imGroup === 'cindy' || p.imGroup === 'personal') ? { imGroup: p.imGroup } : {}),
+          ...(p.tab === 'im-bot' && validImApp ? { imApp: p.imApp as 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' } : {}),
         });
       } else if (p.type === 'chat-invite' && typeof p.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(p.token)) {
         callback({ type: 'chat-invite', token: p.token });
@@ -4609,6 +4645,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'plugin'; pluginId: string }
     | { type: 'local-plugin-share'; snapshotId: string }
     | { type: 'installed-plugin'; ghostId?: string }
+    | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
     | { type: 'gift-card'; code: string }
     | { type: 'shared-task-join'; invitation: string; server: string }
     | { type: 'provider-share-join'; link: string }
@@ -4618,7 +4655,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'settings-navigation'; target: SettingsNavigationTarget }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
-    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' }
+    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
     | null
   > => ipcRenderer.invoke('deep-link:take-pending'),
 
@@ -4845,6 +4882,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         typeof raw.privacyConsentAccepted !== 'boolean' ||
         typeof raw.crashAutoUploadEnabled !== 'boolean' ||
         typeof raw.crashAutoUploadCustomized !== 'boolean' ||
+        typeof raw.autoDiagnosticsDefaultEnabled !== 'boolean' ||
+        typeof raw.autoDiagnosticsDefaultSource !== 'string' ||
+        !(AUTO_DIAGNOSTICS_DEFAULT_SOURCES as readonly string[]).includes(raw.autoDiagnosticsDefaultSource) ||
         typeof raw.manualUploadAvailable !== 'boolean' ||
         typeof raw.manualUploadConsentRequired !== 'boolean'
       ) {
@@ -4855,12 +4895,59 @@ contextBridge.exposeInMainWorld('electronAPI', {
         privacyConsentAccepted: raw.privacyConsentAccepted,
         crashAutoUploadEnabled: raw.crashAutoUploadEnabled,
         crashAutoUploadCustomized: raw.crashAutoUploadCustomized,
+        autoDiagnosticsDefaultEnabled: raw.autoDiagnosticsDefaultEnabled,
+        autoDiagnosticsDefaultSource: raw.autoDiagnosticsDefaultSource as AutoDiagnosticsDefaultSource,
         manualUploadAvailable: raw.manualUploadAvailable,
         manualUploadConsentRequired: raw.manualUploadConsentRequired,
       });
     };
     ipcRenderer.on(LOG_UPLOAD_SETTINGS_CHANGE_CHANNEL, handler);
     return () => ipcRenderer.removeListener(LOG_UPLOAD_SETTINGS_CHANGE_CHANNEL, handler);
+  },
+  getStructuredDiagnosticsStatus: (): Promise<StructuredDiagnosticsStatusPayload | null> =>
+    ipcRenderer.invoke('log-upload:diagnostics-status'),
+  recordStructuredDiagnostic: (input: RendererStructuredDiagnosticInput): Promise<boolean> =>
+    ipcRenderer.invoke('log-upload:diagnostics-record', input),
+  reportStructuredDiagnosticCrash: (input: RendererStructuredDiagnosticInput): Promise<StructuredDiagnosticsReceipt> =>
+    ipcRenderer.invoke('log-upload:diagnostics-report-crash', input),
+  sendStructuredDiagnosticsSnapshot: (): Promise<StructuredDiagnosticsReceipt> =>
+    ipcRenderer.invoke('log-upload:diagnostics-snapshot'),
+  previewStructuredDiagnostics: (): Promise<StructuredDiagnosticsPreviewPayload | null> =>
+    ipcRenderer.invoke('log-upload:diagnostics-preview'),
+  sendCrashSummaryOnce: (input: RendererStructuredDiagnosticInput): Promise<CrashSummaryUploadResult> =>
+    ipcRenderer.invoke('log-upload:diagnostics-send-crash-summary', input),
+  notifyDiagnosticsNetworkOnline: (): Promise<void> => ipcRenderer.invoke('log-upload:network-online'),
+  onStructuredDiagnosticsStatusChange: (
+    callback: (status: StructuredDiagnosticsStatusPayload) => void,
+  ): (() => void) => {
+    const handler = (_event: unknown, payload: unknown): void => {
+      if (!payload || typeof payload !== 'object') return;
+      const raw = payload as Record<string, unknown>;
+      const optionalNumber = (value: unknown) => value === null || (typeof value === 'number' && Number.isFinite(value));
+      const optionalString = (value: unknown) => value === null || typeof value === 'string';
+      if (
+        typeof raw.targetConfigured !== 'boolean' ||
+        typeof raw.enabled !== 'boolean' ||
+        typeof raw.pendingCount !== 'number' ||
+        typeof raw.uploading !== 'boolean' ||
+        !optionalNumber(raw.lastUploadedAt) ||
+        !optionalString(raw.lastBatchId) ||
+        !optionalString(raw.lastError)
+      ) {
+        return;
+      }
+      callback({
+        targetConfigured: raw.targetConfigured,
+        enabled: raw.enabled,
+        pendingCount: raw.pendingCount,
+        uploading: raw.uploading,
+        lastUploadedAt: raw.lastUploadedAt as number | null,
+        lastBatchId: raw.lastBatchId as string | null,
+        lastError: raw.lastError as string | null,
+      });
+    };
+    ipcRenderer.on(STRUCTURED_DIAGNOSTICS_STATUS_CHANGE_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(STRUCTURED_DIAGNOSTICS_STATUS_CHANGE_CHANNEL, handler);
   },
 
   showItemInFolder: (params: {
@@ -5803,6 +5890,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }): Promise<unknown> => ipcRenderer.invoke('worktree:create', req),
   worktreeDetectCwd: (req: { cwd: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:detect-cwd', req),
@@ -5827,6 +5915,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeStorageOverview: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse> => ipcRenderer.invoke('worktree:storage-overview'),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
+  worktreeListSparseProfiles: (req: {
+    baseRepo: string;
+  }): Promise<import('../shared/worktreeSparseProfile').ListSparseProfilesResp> =>
+    ipcRenderer.invoke('worktree:list-sparse-profiles', req),
   worktreeRemovalPreview: (sessionId: string): Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview> =>
     ipcRenderer.invoke('worktree:removal-preview', sessionId),
   worktreeRestoreStatus: (sessionId: string): Promise<unknown> =>
@@ -6923,6 +7015,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reply']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['reply']> =>
         ipcRenderer.invoke('maker:chat-server:reply', input),
+      editMessage: (input: Parameters<NonNullable<import('../shared/botGroupChat').ChatServerApi['editMessage']>>[0]): ReturnType<NonNullable<import('../shared/botGroupChat').ChatServerApi['editMessage']>> =>
+        ipcRenderer.invoke('maker:chat-server:editMessage', input),
       shareToMain: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['shareToMain']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['shareToMain']> =>
         ipcRenderer.invoke('maker:chat-server:shareToMain', input),
       react: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['react']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['react']> =>
@@ -7101,6 +7195,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       dataOwnerId: string | null;
       ownerGeneration: number;
       providers: import('@cindy/model-providers').ProviderView[];
+      byokReadUnavailable?: boolean;
       providerOrder: string[];
       disabledProviders?: Record<string, boolean>;
       hiddenProviders?: Record<string, boolean>;

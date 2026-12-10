@@ -1,4 +1,4 @@
-import { resolveTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { mergeTeammateTaskStatus, resolveTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { readWorkingPhase } from '@cindy/maker-shared';
 import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
@@ -20,10 +20,7 @@ import { useRosterActivities, teammateAttention } from './useTeammateStatus';
 import { orderedTeammates } from './teammateNavigation';
 import { parseMobileMarkdownInlines } from './messageMarkdown';
 import { TeammateGenerationLabel } from './TeammateGenerationLabel';
-import {
-  mergeMobileTeammateStatus,
-  type MobileTeammateTasksSummary,
-} from './teammateWorkspaceTasks';
+import type { MobileTeammateTasksSummary } from './teammateWorkspaceTasks';
 import type { RemoteSession } from './types';
 
 interface TeammateListGroups {
@@ -122,7 +119,7 @@ export function useTeammateRowRenderer({
     const summary = tmKey && taskSummaries ? taskSummaries.get(tmKey) : undefined;
     const hasNestedTasks = Boolean(summary && summary.sidebarTasks.length > 0 && onOpenTask);
     const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? true) : true;
-    const status = mergeMobileTeammateStatus(baseStatus, summary);
+    const status = mergeTeammateTaskStatus(baseStatus, summary);
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
     const timestamp = display.timestamp;
     const nestedCount = hasNestedTasks && summary ? summary.sidebarTasks.length : 0;
@@ -179,6 +176,7 @@ export function useTeammateRowRenderer({
     const groupUnread = groupUnreadCount !== undefined ? groupUnreadCount > 0 : groupMainUnread;
     const groupActivity =
       entry.row.item.display.teammateActivity?.phase === 'running'
+      || entry.row.item.display.teammateActivity?.phase === 'error'
         ? undefined
         : entry.row.item.display.teammateActivity;
     const groupBaseStatus = resolveTeammateStatus({
@@ -186,7 +184,7 @@ export function useTeammateRowRenderer({
       unread: groupUnread,
       activities: [groupActivity],
     });
-    const groupStatus = mergeMobileTeammateStatus(groupBaseStatus, groupSummary);
+    const groupStatus = mergeTeammateTaskStatus(groupBaseStatus, groupSummary, 'group');
     return (
       <Fragment key={`group:${entry.row.key}`}>
         <BotGroupListRow

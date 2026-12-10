@@ -5,6 +5,7 @@
   "openInstallFailedBody": "Copia la dirección de instalación manualmente y ábrela en Safari.",
   "bundleAvailableBody": "Hay una nueva versión disponible. Descarga e instala el paquete completo de la aplicación para actualizar.",
   "testFlightAvailableBody": "Hay una nueva compilación de TestFlight ({{version}}). Abre TestFlight para actualizar.",
+  "testFlightNativeAvailableBody": "Una nueva compilación de TestFlight ({{version}}) incluye actualizaciones nativas. Abre TestFlight para actualizar.",
   "releaseNotes": "\nNovedades:\n{{notes}}",
   "forcedTitle": "Actualización requerida",
   "goUpdate": "Actualizar",
@@ -51,5 +52,12 @@
     "loadFailedTitle": "No se pudieron cargar las notas de la versión",
     "loadFailedBody": "Comprueba tu conexión e inténtalo de nuevo.",
     "retry": "Reintentar"
+  },
+  "testFlight": {
+    "drawerTitle": "Actualización de TestFlight",
+    "nativeUpdateSubtitle": "{{version}} · Actualización nativa",
+    "viewAction": "Ver",
+    "dismiss": "Ocultar aviso de actualización",
+    "updateAvailableBadge": "Nueva"
   }
 }

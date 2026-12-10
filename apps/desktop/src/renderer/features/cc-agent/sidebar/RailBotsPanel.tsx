@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type PointerEvent }
 import { ChevronRight, Pin } from 'lucide-react';
 import { matchPath, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { mergeTeammateTaskStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
@@ -59,7 +59,6 @@ import { isRemoteBotUnread, remoteBotKey, type RemoteBot } from '@/features/bots
 import {
   groupTeammateStatus,
   localTeammateStatus,
-  mergeTeammateNestedStatus,
   remoteTeammateStatus,
 } from '@/features/bots/teammateRosterStatus';
 import {
@@ -363,9 +362,10 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
           quietOffline,
           pinned: false,
           selected: bot.id === botId && bot.deviceId === deviceId,
-          status: mergeTeammateNestedStatus(
+          status: mergeTeammateTaskStatus(
             remoteTeammateStatus(bot, isRemoteBotUnread(bot), quietOffline),
             nestedTasksByPartner.get(key),
+            'bot',
           ),
         });
         return;
@@ -380,9 +380,10 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
         deviceLabel: deviceLabelOverride,
         pinned: Boolean(bot.pinnedAt),
         selected: !deviceId && bot.id === botId,
-        status: mergeTeammateNestedStatus(
+        status: mergeTeammateTaskStatus(
           localTeammateStatus(bot, islandActivity, unreadCount > 0),
           nestedTasksByPartner.get(key),
+          'bot',
         ),
         unreadCount,
       });
@@ -400,9 +401,10 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
           name: entry.group.name,
           pinned: Boolean(pinnedGroups[entry.group.id]),
           selected: entry.group.id === selectedGroupId,
-          status: mergeTeammateNestedStatus(
+          status: mergeTeammateTaskStatus(
             groupTeammateStatus(entry.group, bots, islandActivity, unread),
             nestedTasksByGroup.get(entry.group.id),
+            'group',
           ),
           unreadCount,
           mentioned,

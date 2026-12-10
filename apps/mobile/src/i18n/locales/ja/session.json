@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR または GitLab MR のリンク",
     "moveUp": "上へ移動",
-    "strip": "このタスクに関連付けられた PR"
+    "strip": "このタスクに関連付けられた PR",
+    "capsule": {
+      "short": {
+        "failed": "チェック失敗",
+        "conflict": "コンフリクトあり",
+        "pending": "チェック中",
+        "passed": "チェック成功",
+        "open": "オープン",
+        "draft": "ドラフト",
+        "unavailable": "状態未取得",
+        "merged": "マージ済み",
+        "closed": "クローズ済み"
+      },
+      "pendingProgress": "チェック中 {{completed}}/{{total}}",
+      "all": {
+        "failed": "すべてチェック失敗",
+        "conflict": "すべてコンフリクト",
+        "pending": "チェック中",
+        "passed": "すべてチェック成功",
+        "open": "すべてオープン",
+        "draft": "すべてドラフト",
+        "unavailable": "ステータスはまだ取得していません",
+        "merged": "すべてマージ済み",
+        "closed": "すべてクローズ済み"
+      },
+      "count": {
+        "failed": "{{count}} 件失敗",
+        "conflict": "{{count}} 件コンフリクト",
+        "pending": "{{count}} 件チェック中",
+        "passed": "{{count}} 件成功",
+        "open": "{{count}} 件オープン",
+        "draft": "{{count}} 件ドラフト",
+        "unavailable": "{{count}} 件未取得",
+        "merged": "{{count}} 件マージ済み",
+        "closed": "{{count}} 件クローズ済み"
+      },
+      "accessibilityLabel_one": "PR {{count}} 件、{{summary}}",
+      "accessibilityLabel_other": "PR {{count}} 件、{{summary}}",
+      "expandHint": "PR カードを展開",
+      "collapse": "PR カードを折りたたむ"
+    }
   },
   "paneResize": {
     "label": "列の幅",
@@ -564,6 +604,9 @@
     "removeRecentDirConfirm": "このコンピュータの最近のフォルダ一覧から「{{name}}」を削除しますか？既存のタスクやディスク上のファイルは削除されません。",
     "removeRecentDirAction": "削除",
     "removeRecentDirFailed": "最近のフォルダの削除に失敗しました",
+    "projectListIncomplete": "プロジェクト一覧が不完全な可能性があります",
+    "projectListRetry": "再試行",
+    "projectListRetryLabel": "プロジェクト一覧を再読み込み",
     "recentDirRemoved": "最近のフォルダから削除しました"
   },
   "menu": {
@@ -782,6 +825,7 @@
     "legacyPlanRecovery": "このパソコンではプランモードで保存済みメッセージを復元できません。プランモードをオフにするか、パソコンの Cindy を更新して再試行してください。",
     "creationRecoveryRequired": "先頭のメッセージを削除する前に、タスクの作成を再試行してください。このメッセージには後続メッセージの復元に必要な情報が保存されています。",
     "confirmationRequired": "このコンピューターではメッセージの受信を確認できません。履歴を確認するか、Cindy を更新してから再試行してください。",
+    "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
     "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
     "taskInactive": "このタスクは現在メッセージを受信できません。",
     "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",

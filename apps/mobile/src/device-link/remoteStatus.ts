@@ -137,6 +137,7 @@ function localizedRuntimeErrorCopy(error: unknown): string | null {
 }
 
 export function humanizeRemoteError(error: unknown, deviceName?: string): string {
+  if (remoteInputRefusal(formatRemoteErrorShared(error)) === 'maintenanceRetry') return i18n.t('session.outbox.maintenanceRetry');
   if (isDeviceUnresponsiveRemoteError(error)) {
     return i18n.t('deviceLink.deviceUnresponsiveHint');
   }

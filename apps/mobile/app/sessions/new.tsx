@@ -64,6 +64,7 @@ import {
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
+  useRefreshProjectsWhenPickerOpens,
   useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
 import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
@@ -106,6 +107,7 @@ import {
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
+import { ProjectListIncompleteNotice } from '@/session/ProjectListIncompleteNotice';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
@@ -1080,6 +1082,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const createProjectPending = useRef(false);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  useRefreshProjectsWhenPickerOpens(workspacePickerOpen, registeredProjects.refreshOnOpen);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
   const workspacePickerAnchorRef = useRef<ViewInstance>(null);
   const [workspacePickerFrame, setWorkspacePickerFrame] = useState<WorkspacePickerFrame | null>(null);
@@ -5043,6 +5046,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setMediaAssetAttachments({});
   }, [selectedDeviceId, newSessionDraftSyncPaused]);
   const syncedComposerDraft = useSyncedComposerDraft({
+    localDeviceId: auth.deviceId ?? undefined,
     deviceId: selectedDeviceId || undefined,
     sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
     invoke,
@@ -7600,6 +7604,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               ) : (
                 <Text style={styles.workspaceEmptyText}>{t('session.new.noProjects')}</Text>
               )}
+              {registeredProjects.incomplete ? (
+                <ProjectListIncompleteNotice
+                  refreshing={registeredProjects.refreshing}
+                  onRetry={registeredProjects.retry}
+                />
+              ) : null}
               <View style={styles.workspaceDivider} />
               <Pressable
                 accessibilityLabel={t('settings.projectInfo.createTitle')}
@@ -7818,6 +7828,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         devices={deviceOptions}
         selectedDeviceId={selectedDeviceId}
         workspaces={recentWorkspaces}
+        workspaceListIncomplete={registeredProjects.incomplete}
+        workspaceListRefreshing={registeredProjects.refreshing}
+        onRetryWorkspaceList={registeredProjects.retry}
         workspaceKind={draft.workspaceKind}
         workingDir={draft.workingDir}
         path={browsePath}

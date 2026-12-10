@@ -64,7 +64,48 @@
     },
     "urlPlaceholder": "Link de PR do GitHub ou MR do GitLab",
     "moveUp": "Mover para cima",
-    "strip": "PRs vinculados a esta tarefa"
+    "strip": "PRs vinculados a esta tarefa",
+    "capsule": {
+      "short": {
+        "failed": "Verificações falharam",
+        "conflict": "Tem conflitos",
+        "pending": "Verificando",
+        "passed": "Verificações aprovadas",
+        "open": "Aberto",
+        "draft": "Rascunho",
+        "unavailable": "Status não carregado",
+        "merged": "Mesclado",
+        "closed": "Fechado"
+      },
+      "pendingProgress": "Verificações {{completed}}/{{total}}",
+      "all": {
+        "failed": "Todas falharam",
+        "conflict": "Todos com conflitos",
+        "pending": "Verificando",
+        "passed": "Todas aprovadas",
+        "open": "Todos abertos",
+        "draft": "Todos rascunhos",
+        "unavailable": "Status ainda não carregado",
+        "merged": "Todos mesclados",
+        "closed": "Todos fechados"
+      },
+      "count": {
+        "failed": "{{count}} com falhas",
+        "conflict": "{{count}} com conflitos",
+        "pending": "{{count}} verificando",
+        "passed": "{{count}} aprovadas",
+        "open": "{{count}} abertos",
+        "draft": "{{count}} rascunhos",
+        "unavailable": "{{count}} sem status",
+        "merged": "{{count}} mesclados",
+        "closed": "{{count}} fechados"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PRs, {{summary}}",
+      "accessibilityLabel_many": "{{count}} PRs, {{summary}}",
+      "expandHint": "Expande os cartões de PR",
+      "collapse": "Recolher cartões de PR"
+    }
   },
   "paneResize": {
     "label": "Largura da coluna",
@@ -567,6 +608,9 @@
     "removeRecentDirConfirm": "Remover “{{name}}” da lista de pastas recentes deste computador? Tarefas e arquivos existentes não serão excluídos.",
     "removeRecentDirAction": "Remover",
     "removeRecentDirFailed": "Falha ao remover pasta recente",
+    "projectListIncomplete": "A lista de projetos pode estar incompleta",
+    "projectListRetry": "Tentar novamente",
+    "projectListRetryLabel": "Recarregar a lista de projetos",
     "recentDirRemoved": "Removida das pastas recentes"
   },
   "menu": {
@@ -787,6 +831,7 @@
     "legacyPlanRecovery": "Este computador não pode restaurar mensagens salvas no modo de planejamento. Desative o modo de planejamento ou atualize o Cindy no computador e tente novamente.",
     "creationRecoveryRequired": "Tente criar esta tarefa novamente antes de excluir sua primeira mensagem. Essa mensagem mantém os detalhes de recuperação das mensagens posteriores.",
     "confirmationRequired": "Este computador não pode confirmar se a mensagem foi recebida. Verifique o histórico ou atualize o Cindy antes de tentar novamente.",
+    "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
     "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
     "taskInactive": "Esta tarefa não pode receber mensagens no momento.",
     "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",

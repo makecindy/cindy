@@ -524,10 +524,10 @@ describe('RailBotsPanel', () => {
 
     mocks.nestedTasksByPartner = new Map([
       ['local:bot-a', makeSummary({ workingCount: 1 })],
-      ['dev-mini:bot-r1', makeSummary({ awaitingCount: 1 })],
+      ['dev-mini:bot-r1', makeSummary({ errorCount: 1 })],
     ]);
     mocks.nestedTasksByGroup = new Map([
-      ['grp-1', makeSummary({ errorCount: 1 })],
+      ['grp-1', makeSummary({ awaitingCount: 1 })],
     ]);
 
     render(<RailBotsPanel onClose={vi.fn()} />);
@@ -538,12 +538,12 @@ describe('RailBotsPanel', () => {
     expect(
       screen
         .getByRole('menuitem', { name: /Remote Helper/ })
-        .querySelector('[data-teammate-status="awaiting"]'),
+        .querySelector('[data-teammate-status="error"]'),
     ).not.toBeNull();
     expect(
       screen
         .getByRole('menuitem', { name: /Design Room/ })
-        .querySelector('[data-teammate-status="error"]'),
+        .querySelector('[data-teammate-status="awaiting"]'),
     ).not.toBeNull();
   });
 
