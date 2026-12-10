@@ -14503,6 +14503,7 @@ function sendMessage(
             clearGenerationAtStart,
             remoteScopeAtStart,
             files,
+            opts?.firstMessageIdentity,
           ),
       );
     },

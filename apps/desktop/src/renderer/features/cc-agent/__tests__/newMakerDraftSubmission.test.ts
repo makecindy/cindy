@@ -1045,7 +1045,7 @@ describe('new-task team submission', () => {
     expect(result.setPending).not.toHaveBeenCalled();
   });
 
-  it('requires review for a default permission pinned on the previous computer without blocking explicit or unpinned permissions', async () => {
+  it.each(['host-b', undefined])('blocks sending a default permission pinned on the previous computer (target: %s)', async deviceId => {
     const [developer, reviewer] = members;
     const third = { ...reviewer, id: 'tester', form: { ...reviewer.form, role: 'tester', workerPermissionMode: 'bypassPermissions' as const } };
     const switched = {
@@ -1061,18 +1061,20 @@ describe('new-task team submission', () => {
         members: [...team.draft.members, { id: third.id, values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
       },
     };
-    expect(getNewTaskTeamMembersToRecheck(switched, 'host-b')).toEqual([reviewer.id]);
+    expect(getNewTaskTeamMembersToRecheck(switched, deviceId ?? null)).toEqual([reviewer.id]);
     const result = await submit({
-      entry: 'send', collab: { ...collab, team: switched }, deviceId: 'host-b', workingDir: '/host-b/project',
+      entry: 'send', collab: { ...collab, team: switched }, deviceId, workingDir: '/fixture/project',
     });
     expect(result.environment.setCreateWorkerOpen).toHaveBeenCalledWith(true);
+    expect(result.ipcCreate).not.toHaveBeenCalled();
     expect(result.invokeRemote).not.toHaveBeenCalled();
     expect(result.setPending).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
     expect(getNewTaskTeamMembersToRecheck({
       ...switched, members: switched.members.map(member => ({
         ...member, form: { ...member.form, workerPermissionMode: undefined, followsWorkerPermissionDefault: true as const },
       })),
-    }, 'host-b')).toEqual([]);
+    }, deviceId ?? null)).toEqual([]);
   });
 });
 

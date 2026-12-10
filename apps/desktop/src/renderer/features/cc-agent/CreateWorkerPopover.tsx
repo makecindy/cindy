@@ -2216,7 +2216,7 @@ function CreateWorkerPopoverForm({
     };
   };
   const preparedFor = (values: WorkerDraftValues, id: string) => {
-    if (teamEnable?.newTask?.recheckPermissionDefaults && leadDeviceId && !permissionState && !values.permissionChosen) return null;
+    if (teamEnable?.newTask?.recheckPermissionDefaults && !permissionState && !values.permissionChosen) return null;
     const prepared = preparedMembers.get(id);
     return prepared && Object.keys(prepared.values).every((key) => key === 'initialTask'
       || prepared.values[key as keyof WorkerDraftValues] === values[key as keyof WorkerDraftValues]) ? prepared : null;

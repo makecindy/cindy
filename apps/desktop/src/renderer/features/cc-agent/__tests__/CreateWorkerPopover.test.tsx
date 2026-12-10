@@ -559,21 +559,28 @@ describe('CreateWorkerPopover', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('recalculates a saved mixed team against the new host before saving its pinned default', async () => {
+  it.each(['remote', 'local'] as const)('recalculates a saved mixed team before saving on a %s host', async (target) => {
     vi.stubEnv('DEV', true);
     setDataOwnerGeneration('worker-owner');
     onTestFinished(() => setDataOwnerGeneration(null));
     mocks.capabilitiesByAgent['claude-code']!.supportsOrcaWorkerPermissionMode = true;
     const newHostPermission = Promise.withResolvers<{ defaultMode: 'auto'; override: null }>();
+    const readLocalPermission = vi.fn(() => newHostPermission.promise);
+    const getCollaborationSettings = vi.fn(async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }));
+    const targetDeviceId = target === 'remote' ? 'host-b' : undefined;
     const invoke = vi.fn(async (device: string, channel: string, _args: unknown[]) => {
       if (channel === 'maker:worker-permission-preference') {
         return device === 'host-a' ? { defaultMode: 'bypassPermissions', override: null } : newHostPermission.promise;
       }
-      if (channel === 'maker:collaboration-settings:get') return { workerHardLimit: 5, workerSoftLimit: 3 };
+      if (channel === 'maker:collaboration-settings:get') return getCollaborationSettings();
       if (channel === 'maker:worker-roles:get') return { roles: [] };
       return null;
     });
-    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    Object.assign(window.electronAPI, {
+      deviceLink: { invoke },
+      workerPermissionPreference: readLocalPermission,
+      localDb: { orcaWorkflows: { getCollaborationSettings } },
+    });
     const draft = {
       members: (['developer', 'reviewer', 'tester'] as const).map((role, index) => ({
         id: role,
@@ -581,7 +588,7 @@ describe('CreateWorkerPopover', () => {
           ...createWorkerDraft(false),
           selectedRole: role,
           permissionChosen: index !== 1,
-          selectedWorkerPermissionMode: index === 2 ? 'bypassPermissions' as const : 'auto' as const,
+          selectedWorkerPermissionMode: index === 0 ? 'auto' as const : 'bypassPermissions' as const,
         },
       })),
       pinnedDevices: [],
@@ -600,9 +607,9 @@ describe('CreateWorkerPopover', () => {
     const [members, savedDraft] = onSubmitA.mock.calls[0];
     expect(members[1].form).toMatchObject({ followsWorkerPermissionDefault: true, workerPermissionMode: 'bypassPermissions' });
     const savedTeam = { version: 1 as const, hostDeviceId: 'host-a', draft: savedDraft, members };
-    const recheckMembers = new Set(getNewTaskTeamMembersToRecheck(savedTeam, 'host-b'));
+    const recheckMembers = new Set(getNewTaskTeamMembersToRecheck(savedTeam, targetDeviceId ?? null));
     const onSubmitB = vi.fn(() => true);
-    panel.rerender(<CreateWorkerPopover open deviceId="host-b" onClose={vi.fn()} onCreate={vi.fn()}
+    panel.rerender(<CreateWorkerPopover open deviceId={targetDeviceId} onClose={vi.fn()} onCreate={vi.fn()}
       teamEnable={{
         leadName: 'Lead',
         newTask: {
@@ -614,6 +621,8 @@ describe('CreateWorkerPopover', () => {
       }}
     />);
     expect(await screen.findByText('orca.newTaskTeam.recheckMember')).toBeTruthy();
+    expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
+    if (target === 'local') expect(readLocalPermission).toHaveBeenCalledOnce();
     expect(save().disabled).toBe(true);
     await user.click(save());
     expect(onSubmitB).not.toHaveBeenCalled();
@@ -625,9 +634,11 @@ describe('CreateWorkerPopover', () => {
       expect.objectContaining({ id: 'reviewer', form: expect.objectContaining({ followsWorkerPermissionDefault: true, workerPermissionMode: 'auto' }) }),
       expect.objectContaining({ id: 'tester', form: expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }) }),
     ], expect.anything());
-    expect(invoke.mock.calls).not.toContainEqual(['host-b', 'maker:worker-roles:apply', [
-      expect.objectContaining({ role: 'reviewer', permission: 'bypassPermissions' }),
-    ]]);
+    if (target === 'remote') {
+      expect(invoke.mock.calls).not.toContainEqual(['host-b', 'maker:worker-roles:apply', [
+        expect.objectContaining({ role: 'reviewer', permission: 'bypassPermissions' }),
+      ]]);
+    }
   });
 
   it.each([
