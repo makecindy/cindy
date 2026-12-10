@@ -10,9 +10,9 @@ import {
   listRemoteCollection,
   loadRemoteResourceManifest,
   discoverRemoteHomeCollections,
+  planRemoteHomeCollectionDiscovery,
   remoteResourceDiscoveryKey,
   remoteResourceDiscoveryTargets,
-  selectStaleRemoteDiscoveryTargets,
   isRemoteResourcesUnsupported,
   mergeRemoteCollectionHostShards,
   normalizeRemoteCollectionItems,
@@ -159,6 +159,33 @@ describe('remote resource discovery', () => {
     const collections = await discoverRemoteHomeCollections(invoke, selected, 'en', previous);
     expect(collections[0]?.targets).toEqual([targets[0]]);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(['offline', 'recent', 'removed'] as const)('reconciles unlinked hosts without network calls when survivors are %s', async (state) => {
+    const remaining = { deviceId: 'mac-1', deviceName: 'Renamed Studio' };
+    const visible = state === 'removed' ? [] : [{
+      deviceId: remaining.deviceId,
+      name: remaining.deviceName,
+      canOpen: state === 'recent',
+      state: state === 'offline' ? 'offline' : 'online',
+    }];
+    const previous = [
+      { id: 'teammates', title: 'Teammates', resourceKind: 'bot', placement: 'home-scope', targets },
+      { id: 'plugin-results', title: 'Results', resourceKind: 'result', placement: 'home-scope', targets: [targets[1]] },
+    ];
+    const planned = planRemoteHomeCollectionDiscovery(
+      remoteResourceDiscoveryTargets(visible, previous), previous, new Map([['mac-1', 10_000]]), 25_000, 30_000,
+    );
+    expect(planned).toEqual(state === 'removed' ? [] : [{ ...remaining, offline: true }]);
+    const invoke = vi.fn(async () => { throw new Error('Unexpected manifest request'); });
+    const publish = vi.fn();
+    const reconciled = await discoverRemoteHomeCollections(invoke, planned!, 'en', previous, publish);
+    expect(reconciled).toEqual(state === 'removed' ? [] : [{ ...previous[0], targets: [remaining] }]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(reconciled, null);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(planRemoteHomeCollectionDiscovery(
+      remoteResourceDiscoveryTargets(visible, reconciled), reconciled, new Map([['mac-1', 10_000]]), 25_000, 30_000,
+    )).toBeNull();
   });
 
   it('refreshes an offline cached host when it comes online and removes an empty manifest', async () => {
@@ -479,32 +506,21 @@ it('preserves optional teammate activity, without interpreting unknown phases', 
 
 it('skips recently validated targets during home collection discovery while probing new or stale ones', () => {
   const validatedAt = new Map([['mac-1', 10_000], ['mac-2', 5_000]]);
-  expect(selectStaleRemoteDiscoveryTargets(targets, validatedAt, 25_000, 30_000)).toEqual({
-    hasActiveTarget: false,
-    targets: [
-      { ...targets[0], offline: true },
-      { ...targets[1], offline: true },
-    ],
-  });
-  expect(selectStaleRemoteDiscoveryTargets(targets, validatedAt, 35_000, 30_000)).toEqual({
-    hasActiveTarget: true,
-    targets: [
-      { ...targets[0], offline: true },
-      targets[1],
-    ],
-  });
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 25_000, 30_000)).toBeNull();
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 35_000, 30_000)).toEqual([
+    { ...targets[0], offline: true },
+    targets[1],
+  ]);
   const third = { deviceId: 'mac-3', deviceName: 'Mini' };
-  expect(selectStaleRemoteDiscoveryTargets(
+  expect(planRemoteHomeCollectionDiscovery(
     [...targets, third],
+    [],
     validatedAt,
     25_000,
     30_000,
-  )).toEqual({
-    hasActiveTarget: true,
-    targets: [
-      { ...targets[0], offline: true },
-      { ...targets[1], offline: true },
-      third,
-    ],
-  });
+  )).toEqual([
+    { ...targets[0], offline: true },
+    { ...targets[1], offline: true },
+    third,
+  ]);
 });

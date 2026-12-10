@@ -215,9 +215,9 @@ import {
 } from './pluginEngines';
 import {
   discoverRemoteHomeCollections,
+  planRemoteHomeCollectionDiscovery,
   remoteResourceDiscoveryKey,
   remoteResourceDiscoveryTargets,
-  selectStaleRemoteDiscoveryTargets,
   type RemoteHomeCollection,
 } from '@/device-link/remoteResources';
 import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
@@ -2457,12 +2457,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const discoveryDevices = discoveryDevicesRef.current;
     if (resourceCacheAccount !== accountGeneration || !homeListCacheHydrated || (discoveryDevices.length === 0 && !hasSyncedOnce)) return;
     if (!screenFocused || !active) return;
-    const targets = remoteResourceDiscoveryTargets(discoveryDevices, remoteHomeCollectionsRef.current);
-    if (targets.length === 0) {
-      remoteHomeCollectionsRef.current = [];
-      setRemoteHomeCollections([]);
-      return;
-    }
     const discoveryScopeKey = JSON.stringify([
       accountGeneration,
       connectionEpoch,
@@ -2479,13 +2473,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (validatedHomeCollectionsRef.current.key !== discoveryScopeKey) {
         validatedHomeCollectionsRef.current = { key: discoveryScopeKey, at: new Map() };
       }
-      const selection = selectStaleRemoteDiscoveryTargets(
-        targets,
+      const previous = remoteHomeCollectionsRef.current;
+      const targets = planRemoteHomeCollectionDiscovery(
+        remoteResourceDiscoveryTargets(discoveryDevices, previous),
+        previous,
         validatedHomeCollectionsRef.current.at,
         Date.now(),
         REMOTE_DISPLAY_REUSE_MS,
       );
-      if (!selection.hasActiveTarget) return;
+      if (targets === null) return;
       const current = new AbortController();
       controller = current;
       const isCurrent = () => !current.signal.aborted && homeAccountGenerationRef.current === accountGeneration;
@@ -2510,9 +2506,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               throw new Error('Remote discovery superseded');
           },
         }),
-        selection.targets,
+        targets,
         i18nInstance.language,
-        remoteHomeCollectionsRef.current,
+        previous,
         publish,
         current.signal,
       ).catch(() => {
