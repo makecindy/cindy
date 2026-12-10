@@ -1171,7 +1171,7 @@ describe('useSyncedComposerDraft', () => {
     expect(text).toBe('');
   });
 
-  function mountSentDraftRace(localDeviceId = 'mobile', deferFirstText = false) {
+  function mountSentDraftRace(localDeviceId = 'mobile', deferFirstText = false, initialRevision = 1) {
     const deviceId = 'mac-mini';
     const sessionKey = 'sess-clear-race';
     let text = 'already sent';
@@ -1185,7 +1185,7 @@ describe('useSyncedComposerDraft', () => {
       if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
         const scope = String(args[0]);
         return scope === sessionKey
-          ? { sessionKey, revision: 1, draft: draft(1, 'already sent') }
+          ? { sessionKey, revision: initialRevision, draft: initialRevision ? draft(initialRevision, 'already sent') : null }
           : { sessionKey: scope, revision: 1, draft: { ...draft(1, 'other task draft'), sessionKey: scope } };
       }
       const mutation = args[0] as { op: string; sessionKey: string; text?: string; baseRevision?: number };
@@ -2054,6 +2054,61 @@ describe('useSyncedComposerDraft', () => {
     race.push(5, null, 'peer');
     expect(race.text()).toBe('');
     expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toBeUndefined();
+  });
+
+  it.each(['snapshot', 'write receipt', 'matching no-op receipt'] as const)(
+    'keeps a matching post-send edit provisional until a superseded clear finishes (%s)', async confirmation => {
+      const race = mountSentDraftRace('mobile', confirmation !== 'snapshot', 0);
+      await race.beginClear();
+      await race.beginClear();
+      race.type('NEXT');
+      await race.resolve({ applied: true, revision: 1, draft: null, clearedAt: 1000 }, 1);
+
+      if (confirmation === 'snapshot') {
+        race.push(2, 'NEXT', 'peer');
+      } else {
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        await race.resolveText({
+          applied: confirmation === 'write receipt', revision: 2, draft: race.draft(2, 'NEXT'),
+        });
+      }
+      expect.soft(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+        text: 'NEXT', revision: 2, dirtyText: true,
+      });
+
+      await race.resolve({ applied: true, revision: 3, draft: null, clearedAt: 3000 }, 0);
+      race.push(3, null, 'mobile');
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+      const mutations = race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL);
+      expect(mutations).toHaveLength(confirmation === 'snapshot' ? 3 : 4);
+      expect(mutations.at(-1)?.[2]).toEqual([expect.objectContaining({ op: 'setText', text: 'NEXT', baseRevision: 3 })]);
+      expect(race.text()).toBe('NEXT');
+      expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({ text: 'NEXT', revision: 4 });
+      expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
+    },
+  );
+
+  it('keeps the superseded clear revision with a queued edit while its session is closed', async () => {
+    const race = mountSentDraftRace('mobile', false, 0);
+    await race.beginClear();
+    await race.beginClear();
+    race.type('NEXT');
+    await race.resolve({ applied: true, revision: 1, draft: null, clearedAt: 1000 }, 1);
+    race.push(2, 'NEXT', 'peer');
+    race.hook.rerender({ sessionKey: 'other' });
+    await act(async () => { await Promise.resolve(); });
+    await race.resolve({ applied: true, revision: 3, draft: null, clearedAt: 3000 }, 0);
+
+    expect(race.text()).toBe('other task draft');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({
+      text: 'NEXT', revision: 3, dirtyText: true,
+    });
+    race.hook.rerender({ sessionKey: race.sessionKey });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(race.invoke).toHaveBeenCalledWith(race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+      op: 'setText', sessionKey: race.sessionKey, text: 'NEXT', baseRevision: 3,
+    })]);
   });
 
   it.each(['clear-first', 'conflict-first', 'older-record'] as const)('resends dirty text after a superseded clear invalidates its in-flight write (%s)', async order => {
