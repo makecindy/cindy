@@ -575,6 +575,13 @@ it("stops WebRTC retries and surfaces DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED immed
     throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
   });
   const h = viewer("lease", request);
+  const fallbackHandled: boolean[] = [];
+  h.send.mockImplementation((message: Record<string, unknown>) => {
+    if (message.type === "fallback")
+      fallbackHandled.push(
+        h.media.fallback({ attemptId: message.attemptId, reason: "host" }),
+      );
+  });
   await h.config("attempt");
   await expect(h.offer("attempt")).rejects.toThrow(
     "DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED",
@@ -586,9 +593,10 @@ it("stops WebRTC retries and surfaces DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED immed
     retry: false,
     capturePending: false,
   });
+  expect(fallbackHandled).toEqual([false]);
   expect(h.onOfferFailure).not.toHaveBeenCalled();
 
-  h.send.mockClear();
+  h.send.mockReset();
   let reject!: (error: Error) => void;
   request.mockImplementationOnce(
     () =>

@@ -512,11 +512,21 @@ it('fails immediately with lockScreenServiceRequired instead of polling frames o
       throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
     },
   });
+  runtime.receive.mockImplementation((message: Record<string, unknown>) => {
+    if (message.type === 'fallback')
+      runtime.post?.({
+        type: 'fallback',
+        epoch: message.epoch,
+        attemptId: message.attemptId,
+        reason: 'host',
+      });
+  });
   runtime.post?.({ type: 'iceConfig', epoch: 'lease-one', attemptId: 'attempt-1' });
   await vi.advanceTimersByTimeAsync(0);
   runtime.post?.({ type: 'offer', epoch: 'lease-one', attemptId: 'attempt-1', sdp: 'sdp' });
   await vi.advanceTimersByTimeAsync(0);
   expect(snapshot.error).toBe('lockScreenServiceRequired');
+  expect(snapshot.transport).toBe('');
   expect(current.requests.filter((r) => r.op === 'stop')).toEqual([
     { op: 'stop', lease: 'lease-one' },
   ]);

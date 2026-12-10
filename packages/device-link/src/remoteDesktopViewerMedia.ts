@@ -368,17 +368,25 @@ export class RemoteDesktopViewerMedia {
       } catch (error) {
         const lockScreenServiceRequired =
           /DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED/.test(String(error));
+        if (lockScreenServiceRequired) {
+          if (!valid()) return true;
+          this.retireAttempt();
+          this.deps.send({
+            type: "fallback",
+            retry: false,
+            capturePending: false,
+            epoch: lease,
+            attemptId: id,
+          });
+          throw error;
+        }
         const permanent =
-          lockScreenServiceRequired ||
           /DESKTOP_(AUDIO_UNAVAILABLE|SCREEN_PERMISSION_REQUIRED|DISABLED|STOPPED|LEASE_EXPIRED)/.test(
             String(error),
           );
         const capturePending = /DESKTOP_CAPTURE_PENDING/.test(String(error));
         send({ type: "fallback", retry: !permanent, capturePending });
-        if (valid()) {
-          if (lockScreenServiceRequired) throw error;
-          if (!capturePending) this.deps.onOfferFailure?.();
-        }
+        if (valid() && !capturePending) this.deps.onOfferFailure?.();
       } finally {
         this.deps.onOfferSettled?.(current.lease);
       }

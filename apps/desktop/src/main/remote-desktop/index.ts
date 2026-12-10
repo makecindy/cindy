@@ -673,6 +673,7 @@ function stopVideo(): void {
   }
 }
 const WINDOWS_CAPTURE_PASSTHROUGH_ERRORS = new Set([
+  'DESKTOP_AUDIO_UNAVAILABLE',
   'DESKTOP_DISPLAY_MISSING',
   'DESKTOP_LEASE_EXPIRED',
   'DESKTOP_VIDEO_STOPPED',
@@ -977,25 +978,53 @@ async function offer(
       }
     }
     videoAttempt = attemptId;
-    const result = await requestHost(
-      {
-        id: randomUUID(),
-        op: 'offer',
-        sourceId: source?.id,
-        nativeCapture: nativeAvailable,
-        continuousNativeCapture: hyprland || gnome,
-        nativeAudio,
-        cursorOverlay: nativeOverlay,
-        lease: lease.lease,
-        sdp,
-        settings,
-        background: remoteDesktop.isBackgroundViewing(lease.lease),
-        attemptId,
-        ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
-      },
-      REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
-    );
-    if (typeof result !== 'string') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+    let result: DesktopHostReply;
+    try {
+      result = await requestHost(
+        {
+          id: randomUUID(),
+          op: 'offer',
+          sourceId: source?.id,
+          nativeCapture: nativeAvailable,
+          continuousNativeCapture: hyprland || gnome,
+          nativeAudio,
+          cursorOverlay: nativeOverlay,
+          lease: lease.lease,
+          sdp,
+          settings,
+          background: remoteDesktop.isBackgroundViewing(lease.lease),
+          attemptId,
+          ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
+        },
+        REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
+      );
+      if (typeof result !== 'string') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (
+        process.platform === 'win32' &&
+        !nativeAvailable &&
+        !WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
+      ) {
+        if (offerGeneration > generation + 1 || !remoteDesktop.hasLease(lease.lease))
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        const postFailureGeneration = offerGeneration;
+        const postFailureCurrent = () =>
+          offerGeneration === postFailureGeneration && remoteDesktop.hasLease(lease.lease);
+        const info = await diagnoseWindowsCaptureFailure(
+          'offer',
+          windowsSupport,
+          postFailureCurrent,
+        );
+        log.warn('remote-desktop host capture failed on Windows', {
+          op: 'offer',
+          windowsSupport: info.windowsSupport,
+          lockState: info.lockState,
+          code: desktopDiagnosticCode(error),
+        });
+      }
+      throw error;
+    }
     return result;
   } catch (error) {
     if (generation === offerGeneration) stopVideo();
@@ -1535,7 +1564,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       }
     }
     const source = desktopCaptureSource(available, displayId, screen.getAllDisplays());
-    if (source) return encodeDesktopFrame(source.thumbnail);
+    const frame = source ? encodeDesktopFrame(source.thumbnail) : null;
+    if (frame !== null) return frame;
     await checkWindowsLockedFrame();
     return null;
   },
