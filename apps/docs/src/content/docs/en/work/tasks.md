@@ -29,6 +29,7 @@ verifiedRevision: 3fcf21e5b45a6c1c3084304d83992d4832e4ef41
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
 2. In a Git project, open the branch control and turn on **Run in isolated copy** to give the task its own worktree. This is useful when two tasks change the same project at once. On a phone, tap **Use worktree**, open the source branch picker, and choose a local branch or a remote branch the computer has already fetched, such as `origin/feature/example`.
+   In the desktop task, type `@` to find files and folders in the copy. Claude Code tasks also list project agents defined in the copy.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 On desktop, the red dot on the branch control can also appear when a project has many local branches. **Direct clean** lists worktrees and can be empty in that case. Snoozing the red dot for seven days applies to the selected repository.

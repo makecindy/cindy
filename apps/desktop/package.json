@@ -18,6 +18,7 @@
     "dev:inspect": "pnpm dev:winsetup && cross-env OPEN_DEVTOOLS=1 node scripts/dev-remote-env.mjs electron-forge start --inspect-electron --",
     "package": "node scripts/forge-cli.mjs package",
     "package:ci": "node --import tsx scripts/desktop-package-ci.mts",
+    "package:native-abi": "node --import tsx scripts/package-native-abi.mts",
     "release:package": "node scripts/package-desktop.mjs",
     "release:sign": "node scripts/sign-desktop.mjs",
     "install:android-platform-tools": "node scripts/ensure-android-platform-tools.mjs",

@@ -9,6 +9,9 @@ export interface NewTaskSelectionSheetProps {
   onDirectoryInputChange?(value: string): void;
   onDirectoryInputSubmit?(): void;
   workspaceLoading?: boolean;
+  workspaceListIncomplete?: boolean;
+  workspaceListRefreshing?: boolean;
+  onRetryWorkspaceList?(): void;
   busy: boolean;
   devices: readonly { deviceId: string; name?: string }[];
   selectedDeviceId: string;
