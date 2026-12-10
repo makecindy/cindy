@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
@@ -13,9 +13,10 @@ import { RunHistoryPane } from '../RunHistoryPane';
 const history = vi.hoisted(() => ({
   runs: [] as ScheduleRun[],
   runsScheduleId: 'schedule-a',
+  error: null as string | null,
 }));
 vi.mock('../../hooks/useRuns', () => ({
-  useRuns: () => ({ ...history, runsItemKey: `local:${history.runsScheduleId}`, hasLoaded: true, loading: false, error: null }),
+  useRuns: () => ({ ...history, runsItemKey: `local:${history.runsScheduleId}`, hasLoaded: true, loading: false }),
 }));
 vi.mock('../../hooks/useSessionReferences', () => ({
   useSessionReferences: () => new Map(),
@@ -130,6 +131,37 @@ describe('RunHistoryPane diagnosis ownership', () => {
       expect(actions.onRunNow).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the next plan’s sender and confirmation when a previous confirmation finishes late', async () => {
+    const late = Promise.withResolvers<{ state: string; name: string }>();
+    const preview = vi.fn(async (id: string, token?: string) => token ? late.promise :
+      { state: 'confirm', name: id, token: 'current-token', senderName: 'Fixture sender' });
+    const original = window.electronAPI;
+    vi.stubGlobal('electronAPI', { ...original, maker: { ...original?.maker, schedule: { ...original?.maker?.schedule, groupDelivery: preview } } });
+    try {
+      history.runs = [];
+      const { rerender } = render(pane(schedule('plan-a', 'target-a')));
+      fireEvent.click(await screen.findByRole('button', { name: /scheduler.groupConfirm plan-a.*Fixture sender/ }));
+      rerender(pane(schedule('plan-b', 'target-b')));
+      await screen.findByRole('button', { name: /scheduler.groupConfirm plan-b.*Fixture sender/ });
+      await act(async () => { late.resolve({ state: 'authorized', name: 'plan-a' }); });
+      expect(screen.getByRole('button', { name: /scheduler.groupConfirm plan-b.*Fixture sender/ })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not use retained rows as evidence of group delivery after a history read fails', () => {
+    history.runs = [{ id: 'old', scheduleId: 'plan-a', status: 'success', firedAt: 1, groupNeedsConfirmation: true }];
+    history.runsScheduleId = 'plan-b';
+    history.error = 'offline';
+    try {
+      render(pane(schedule('plan-b', 'target-b')));
+      expect(screen.queryByText('scheduler.groupRunHistory')).toBeNull();
+    } finally {
+      history.error = null;
     }
   });
 

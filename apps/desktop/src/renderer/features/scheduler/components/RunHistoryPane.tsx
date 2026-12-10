@@ -146,8 +146,10 @@ export function RunHistoryPane({
     state: string;
   } | null>(null);
   const [confirmingGroup, setConfirmingGroup] = useState(false);
+  const groupPreviewGeneration = useRef(0);
   const groupDeliveryApi = window.electronAPI?.maker?.schedule?.groupDelivery;
-  const pendingGroupRun = isCurrent ? runs.find(run => run.groupNeedsConfirmation)?.id : undefined;
+  const pendingGroupRun = isCurrent && !error
+    ? runs.find(run => run.scheduleId === s.id && run.groupNeedsConfirmation)?.id : undefined;
   const [previewAttempt, retryGroupPreview] = useState(0);
   const localGroupPreview = !isRemote && cindyGroup?.id === s.id ? cindyGroup : null;
   useEffect(() => {
@@ -167,15 +169,16 @@ export function RunHistoryPane({
     return () => { generation++; off?.(); };
   }, [isRemote, s.id, s.targetSessionId, s.updatedAt, deliveryApi]);
   useEffect(() => {
+    setConfirmingGroup(false);
     if (isRemote || (!s.targetSessionId && !s.groupDelivery && !pendingGroupRun) || !groupDeliveryApi) { setCindyGroup(null); return; }
-    let current = true;
+    const generation = ++groupPreviewGeneration.current;
     setCindyGroup(null);
     void groupDeliveryApi(s.id).then(view => {
-      if (current) setCindyGroup(view ? { ...view, id: s.id } : { id: s.id, state: 'no-preview' });
+      if (generation === groupPreviewGeneration.current) setCindyGroup(view ? { ...view, id: s.id } : { id: s.id, state: 'no-preview' });
     }).catch(() => {
-      if (current) setCindyGroup({ id: s.id, state: 'no-preview' });
+      if (generation === groupPreviewGeneration.current) setCindyGroup({ id: s.id, state: 'no-preview' });
     });
-    return () => { current = false; };
+    return () => { groupPreviewGeneration.current++; };
   }, [isRemote, s.id, s.targetSessionId, s.groupDelivery, s.updatedAt, groupDeliveryApi, pendingGroupRun, previewAttempt]);
   const grantButton = typeof deliveryApi === 'function' && feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
     <Button type="button" variant="secondary" size="sm" disabled={confirming} onClick={async () => {
@@ -199,19 +202,23 @@ export function RunHistoryPane({
         className="h-auto max-w-full whitespace-normal py-1.5 text-left leading-snug"
         disabled={confirmingGroup}
         onClick={async () => {
+          const generation = groupPreviewGeneration.current;
           setConfirmingGroup(true);
           try {
             const updated = await groupDeliveryApi(s.id, localGroupPreview.token);
+            if (generation !== groupPreviewGeneration.current) return;
             setCindyGroup(updated ? { ...updated, id: s.id } : { id: s.id, state: 'no-preview' });
           } catch {
+            if (generation !== groupPreviewGeneration.current) return;
             retryGroupPreview(attempt => attempt + 1);
             toast.error(t('scheduler.groupConfirmChanged'));
           } finally {
-            setConfirmingGroup(false);
+            if (generation === groupPreviewGeneration.current) setConfirmingGroup(false);
           }
         }}
       >
         {t('scheduler.groupConfirm', { name: localGroupPreview.name })}
+        {localGroupPreview.senderName && <span className="ml-1">· {localGroupPreview.senderName}</span>}
       </Button>
     ) : null;
   const { confirm } = useConfirmDialog();
