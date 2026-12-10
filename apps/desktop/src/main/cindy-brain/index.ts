@@ -9701,10 +9701,16 @@ export function registerGhostIpc(
     }
     if (agentDeviceId !== undefined) {
       const readRemote = readGhostAgentRemoteViews;
-      if (!readRemote) {
+      const readRemoteEngines = readGhostAgentRemotePluginEngines;
+      if (!readRemote && !readRemoteEngines) {
         return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model catalog unavailable' };
       }
-      const catalog = await ghostAgentModelsCache.catalog(owner, agentDeviceId, () => readRemote(agentDeviceId));
+      const catalog = await ghostAgentModelsCache.catalog(
+        owner,
+        agentDeviceId,
+        readRemote ? () => readRemote(agentDeviceId) : async () => [],
+        readRemoteEngines ? () => readRemoteEngines(agentDeviceId) : undefined,
+      );
       if (owner !== activeOwnerScopeKey() || revision !== ghostPeerAccessRevision?.(agentDeviceId) || !findGhostForInstanceId(instanceId)?.enabled) {
         return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
       }
@@ -9722,7 +9728,14 @@ export function registerGhostIpc(
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model runtimes unavailable' };
     }
     const projected = withGhostModelDescriptions(
-      projectGhostAgentModels(views, maker.listAvailableAgents(), getModelVisibilityOverride), describeGhostModel);
+      projectGhostAgentModels(
+        views,
+        maker.listAvailableAgents(),
+        getModelVisibilityOverride,
+        getPluginModelPickerPluginEngines(),
+      ),
+      describeGhostModel,
+    );
     if (!projected.ok) return projected;
     let modelGroupsSummary: ReturnType<typeof projectGhostModelGroups> = [];
     try {

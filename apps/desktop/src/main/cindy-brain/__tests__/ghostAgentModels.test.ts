@@ -5,9 +5,11 @@ import {
   GHOST_AGENT_MODELS_CACHE_MAX_CATALOGS,
   projectGhostAgentModels,
   projectGhostModelGroups,
+  projectGhostPluginEngineModels,
   withGhostModelDescriptions,
 } from '../ghostAgentModels.js';
 import type { ModelGroupRoute } from '../../../shared/modelGroups.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 
 const provider = (id: string, efforts: string[]) =>
   ({
@@ -301,5 +303,186 @@ describe('plugin model projection', () => {
     }
     await bounded.catalog('capacity-owner-0', 'capacity-device-0', capacityReads[0]!);
     expect(capacityReads[0]).toHaveBeenCalledTimes(2);
+  });
+
+  it('projects local plugin engines with display names, harnessName, efforts, visibility, and default fallback', () => {
+    const engines: PluginEngineView[] = [
+      {
+        key: '_root__cindy-antigravity-acp:agy',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        ghostId: '_root__cindy-antigravity-acp',
+        harnessId: 'agy',
+        name: 'Work Antigravity',
+        declaredName: 'Antigravity',
+        harnessBrand: 'antigravity',
+        availability: { state: 'available' },
+        models: [
+          {
+            id: 'gemini-4-neon',
+            displayName: 'Gemini 4 Neon',
+            description: 'Antigravity flagship model',
+            group: 'gemini',
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'high',
+          },
+          { id: 'disabled-model', displayName: 'Disabled' },
+        ],
+        disabledModels: [{ id: 'disabled-model', displayName: 'Disabled' }],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+      {
+        key: 'custom:empty',
+        providerId: 'acp-plugin:custom:empty',
+        ghostId: 'custom',
+        harnessId: 'empty',
+        name: 'Custom Engine',
+        hidden: true,
+        availability: { state: 'available' },
+        models: [],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+      {
+        key: 'custom:restricted',
+        providerId: 'acp-plugin:custom:restricted',
+        ghostId: 'custom',
+        harnessId: 'restricted',
+        name: 'Restricted Engine',
+        availability: { state: 'available' },
+        models: [],
+        defaultModelAllowed: false,
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+      {
+        key: 'custom:suspended',
+        providerId: 'acp-plugin:custom:suspended',
+        ghostId: 'custom',
+        harnessId: 'suspended',
+        name: 'Suspended Engine',
+        suspended: true,
+        availability: { state: 'available' },
+        models: [{ id: 'm1', displayName: 'M1' }],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+      {
+        key: 'custom:offline',
+        providerId: 'acp-plugin:custom:offline',
+        ghostId: 'custom',
+        harnessId: 'offline',
+        name: 'Offline Engine',
+        availability: { state: 'unavailable' },
+        models: [{ id: 'm2', displayName: 'M2' }],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+    ];
+
+    const projected = withGhostModelDescriptions(
+      projectGhostAgentModels([], ['codex'], undefined, engines),
+      () => 'should not overwrite plugin engine description',
+    );
+    expect(projected).toEqual({
+      ok: true,
+      models: [
+        {
+          visible: true,
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          agent: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          providerName: 'Work Antigravity',
+          harnessName: 'Antigravity',
+          efforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultEffort: 'high',
+          description: 'Antigravity flagship model',
+          group: 'gemini',
+          icon: 'antigravity',
+          logoKind: 'antigravity',
+          supportsFastMode: false,
+        },
+        {
+          visible: false,
+          id: 'default',
+          name: 'Custom Engine',
+          agent: 'acp',
+          providerId: 'acp-plugin:custom:empty',
+          providerName: 'Custom Engine',
+          harnessName: 'Custom Engine',
+          efforts: [],
+          defaultEffort: null,
+          supportsFastMode: false,
+        },
+      ],
+    });
+    expect(projectGhostPluginEngineModels(engines, { respectHidden: false })[1]?.visible).toBe(true);
+  });
+
+  it('merges remote built-in models with remote plugin engines and does not cache partial failures', async () => {
+    const cache = createGhostAgentModelsCache();
+    const remoteEngine: PluginEngineView = {
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      harnessBrand: 'antigravity',
+      availability: { state: 'available' },
+      models: [
+        {
+          id: 'gemini-4-neon',
+          displayName: 'Gemini 4 Neon',
+          efforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultEffort: 'medium',
+        },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    };
+
+    const readViews = vi.fn<() => Promise<ProviderView[]>>().mockResolvedValue([provider('openai', ['high'])]);
+    const readEngines = vi.fn<() => Promise<readonly PluginEngineView[]>>().mockResolvedValue([remoteEngine]);
+    const combined = await cache.catalog('owner', 'mac-mini', readViews, readEngines);
+    expect(combined).toMatchObject({
+      ok: true,
+      agentDeviceId: 'mac-mini',
+      models: [
+        { agent: 'codex', providerId: 'openai', id: 'model' },
+        {
+          agent: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          providerName: 'Antigravity',
+          harnessName: 'Antigravity',
+          id: 'gemini-4-neon',
+          name: 'Gemini 4 Neon',
+          efforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultEffort: 'medium',
+        },
+      ],
+    });
+    await cache.catalog('owner', 'mac-mini', readViews, readEngines);
+    expect(readViews).toHaveBeenCalledTimes(1);
+    expect(readEngines).toHaveBeenCalledTimes(1);
+
+    const viewsFail = vi.fn<() => Promise<ProviderView[]>>().mockRejectedValue(new Error('not supported'));
+    const enginesOk = vi.fn<() => Promise<readonly PluginEngineView[]>>().mockResolvedValue([remoteEngine]);
+    const partial = await cache.catalog('owner', 'share:agy', viewsFail, enginesOk);
+    expect(partial).toMatchObject({
+      ok: true,
+      agentDeviceId: 'share:agy',
+      models: [{ agent: 'acp', id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+    });
+    await cache.catalog('owner', 'share:agy', viewsFail, enginesOk);
+    expect(enginesOk).toHaveBeenCalledTimes(2);
+
+    const bothFail = await cache.catalog(
+      'owner',
+      'offline-mac',
+      async () => { throw new Error('offline'); },
+      async () => { throw new Error('offline'); },
+    );
+    expect(bothFail).toEqual({ ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model catalog unavailable' });
   });
 });
