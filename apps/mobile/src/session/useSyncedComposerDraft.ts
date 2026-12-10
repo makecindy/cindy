@@ -475,22 +475,50 @@ export function useSyncedComposerDraft(
             retryNewerLocalEdit = true;
           }
         } else if (text.trim().length === 0) {
-          if (res.revision >= prevRevision) {
-            lastSyncedTextRef.current = '';
-            lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, res.revision);
-          }
           if (!hasNewerLocalEdit) {
             pendingTextRef.current = null;
-            persistLocalSnapshot(
-              targetDeviceId,
-              targetSessionKey,
-              '',
-              cachedHostAttachmentsRef.current,
-              revisionRef.current,
-              res.clearedAt ?? updatedAt,
-              { dirtyText: false },
-            );
+            if (res.revision >= prevRevision) {
+              lastSyncedTextRef.current = '';
+              lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, res.revision);
+              lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, res.revision);
+              persistLocalSnapshot(
+                targetDeviceId,
+                targetSessionKey,
+                '',
+                cachedHostAttachmentsRef.current,
+                revisionRef.current,
+                res.clearedAt ?? updatedAt,
+                { dirtyText: false },
+              );
+            } else {
+              const syncedText =
+                lastSyncedTextRevisionRef.current > res.revision
+                  ? (lastSyncedTextRef.current ?? '')
+                  : '';
+              if (optionsRef.current.getCurrentText() !== syncedText) {
+                applyingRemoteRef.current = true;
+                try {
+                  optionsRef.current.onApplyRemoteText(syncedText);
+                } finally {
+                  applyingRemoteRef.current = false;
+                }
+              }
+              persistLocalSnapshot(
+                targetDeviceId,
+                targetSessionKey,
+                syncedText,
+                cachedHostAttachmentsRef.current,
+                revisionRef.current,
+                res.clearedAt ?? updatedAt,
+                { dirtyText: false },
+              );
+            }
           } else if (pendingTextRef.current) {
+            if (res.revision >= prevRevision) {
+              lastSyncedTextRef.current = '';
+              lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, res.revision);
+              lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, res.revision);
+            }
             persistLocalSnapshot(
               targetDeviceId,
               targetSessionKey,

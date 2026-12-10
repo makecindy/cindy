@@ -1532,20 +1532,17 @@ describe('useSyncedComposerDraft', () => {
     });
     expect(text).toBe('draft v1');
 
-    // Go offline and edit locally.
     hook.rerender({ connected: false });
     act(() => {
       text = 'draft v1 + offline edit';
       hook.current.syncText(text);
     });
 
-    // Peer sends/clears the draft on Host while phone is offline.
     hostDraft = null;
     hostRevision = 2;
     hostClearedRevision = 2;
     hostClearedAt = 2000;
 
-    // First reconnect: rejected by rev-2 tombstone.
     hook.rerender({ connected: true });
     await act(async () => {
       await Promise.resolve();
@@ -1558,7 +1555,6 @@ describe('useSyncedComposerDraft', () => {
     expect(hostDraft).toBeNull();
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
 
-    // Second reconnect must NOT resend the rejected offline draft with revision 2.
     hook.rerender({ connected: false });
     hook.rerender({ connected: true });
     await act(async () => {
@@ -1568,7 +1564,6 @@ describe('useSyncedComposerDraft', () => {
     expect(setTextCalls).toEqual([{ text: 'draft v1 + offline edit', baseRevision: 1 }]);
     expect(hostDraft).toBeNull();
 
-    // Typing fresh text after the tombstone clear must survive a duplicate rev-2 clear push.
     act(() => {
       text = 'fresh after clear';
       hook.current.syncText(text);
@@ -1666,7 +1661,6 @@ describe('useSyncedComposerDraft', () => {
     });
     expect(setTextCalls).toEqual([{ text: 'stale offline draft', baseRevision: 1 }]);
 
-    // User types genuinely new text while the stale offline write is still in flight.
     act(() => {
       text = 'brand new message';
       hook.current.syncText(text);
@@ -1762,7 +1756,6 @@ describe('useSyncedComposerDraft', () => {
       });
       expect(setTextCalls).toEqual([{ text: 'draft v1 + offline edit', baseRevision: 1 }]);
 
-      // Before the rev-2 tombstone response returns, peer creates a rev-3 draft/attachment.
       act(() => {
         if (mode === 'peer-text-rev3') {
           emitPush(deviceId, {
@@ -1931,7 +1924,6 @@ describe('useSyncedComposerDraft', () => {
       hook.current.syncText(text);
     });
 
-    // Peer sends/clears on Host while mobile is offline.
     hostDraft = null;
     hostRevision = 2;
     hostClearedRevision = 2;
@@ -2010,6 +2002,81 @@ describe('useSyncedComposerDraft', () => {
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
+    });
+    expect(setTextCount).toBe(1);
+    expect(onRemoteCleared).not.toHaveBeenCalled();
+    expect(composerDocumentQuotes(document)).toEqual([quote]);
+  });
+
+  it('applies newer peer text when a stale empty no-op response arrives', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'sess-empty-noop-newer-peer';
+    let resolveNoop!: (value: unknown) => void;
+    let setTextCount = 0;
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey, draft: null, revision: 1 };
+      }
+      const mut = args[0] as { op: string };
+      if (mut.op === 'setText') {
+        setTextCount += 1;
+        return new Promise((resolve) => {
+          resolveNoop = resolve;
+        });
+      }
+      return { applied: true, draft: null, revision: 1 };
+    });
+
+    let document = textComposerDocument('');
+    const onRemoteCleared = vi.fn(() => {
+      document = textComposerDocument('');
+    });
+    const hook = mountHook({
+      deviceId,
+      sessionKey,
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      getCurrentText: () => composerDocumentProjectedText(document),
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => {
+        document = textComposerDocument(next);
+      },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared,
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      hook.current.syncText('');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(setTextCount).toBe(1);
+
+    act(() => {
+      emitPush(deviceId, {
+        sessionKey,
+        op: 'setText',
+        revision: 3,
+        updatedAt: 3000,
+        draft: { sessionKey, text: 'newer peer text', attachments: [], revision: 3, updatedAt: 3000 },
+      });
+    });
+
+    await act(async () => {
+      resolveNoop({ applied: false, draft: null, revision: 2, clearedAt: 2000 });
+      await Promise.resolve();
+    });
+
+    expect(onRemoteCleared).not.toHaveBeenCalled();
+    expect(composerDocumentProjectedText(document)).toBe('newer peer text');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
+      text: 'newer peer text',
+      revision: 3,
     });
     expect(setTextCount).toBe(1);
   });
