@@ -124,7 +124,7 @@ async function recover(t: TestContext, dir: string, run: string) {
   return observed;
 }
 
-test('rewound cards reject forward transitions and settle only the original lease', async t => {
+for (const disposition of ['rewound', 'deleted'] as const) test(disposition + ' cards reject forward transitions and settle only the original lease', async t => {
   const { dir, file } = await source(t);
   const db = new Database(file);
   t.after(() => db.close());
@@ -140,17 +140,42 @@ test('rewound cards reject forward transitions and settle only the original leas
       return tx(db, { name: 'reviewStart.receipt', args: { ...key, action: 'transition', revision, token: originalToken, command } });
     };
     const { cardId, originalToken } = read();
-    const rewind = db.prepare('UPDATE messages SET rewind_at=? WHERE client_id=?');
+    const cardRow = () => db.prepare('SELECT * FROM messages WHERE session_id=? AND client_id=?').get(key.sourceSessionId, cardId) as
+      { role: string; rewind_at: number | null; content: string; agent_meta: string | null };
+    const hideCard = () => {
+      if (disposition === 'rewound') {
+        db.prepare('UPDATE messages SET rewind_at=? WHERE session_id=? AND client_id=?').run(123, key.sourceSessionId, cardId);
+      } else {
+        tx(db, { name: 'message.delete', args: {
+          sessionId: key.sourceSessionId, clientIds: [cardId], updatedAt: 123,
+          contextMarker: { id: 'marker-' + ending, clientId: 'marker-' + ending, content: '{}', createdAt: 123 },
+        } });
+        assert.equal(cardRow().role, 'message_tombstone');
+      }
+    };
     assert.deepEqual(lease(), [originalToken]);
+    if (disposition === 'deleted' && ending === 'interrupt') {
+      const before = read();
+      db.exec('SAVEPOINT mismatched_card');
+      db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta,'$.reviewRun.runId','other') WHERE client_id=?").run(cardId);
+      for (const rejected of ['interrupt', 'recover'] as const) {
+        assert.equal(step({ step: rejected, completedAt: Date.now() }), null);
+        assert.deepEqual(read(), before);
+        assert.deepEqual(lease(), [originalToken]);
+      }
+      db.exec('ROLLBACK TO mismatched_card; RELEASE mismatched_card');
+    }
     for (const command of [{ step: 'link' }, { step: 'accept', prompt: 'fixture', basis: { version: 1 } }, { step: 'dispatch' }] as const) {
       const before = read();
-      rewind.run(123, cardId);
+      db.exec('SAVEPOINT hidden_card');
+      hideCard();
       assert.equal(step(command), null);
       assert.deepEqual(read(), before);
-      rewind.run(null, cardId);
+      db.exec('ROLLBACK TO hidden_card; RELEASE hidden_card');
       assert.ok(step(command));
     }
-    rewind.run(123, cardId);
+    hideCard();
+    const hidden = cardRow();
     if (ending === 'recover') {
       live.child.kill('SIGKILL');
       await live.exit;
@@ -170,8 +195,13 @@ test('rewound cards reject forward transitions and settle only the original leas
     }
     assert.equal(read().holderToken, null);
     assert.deepEqual(lease(), []);
-    assert.deepEqual(db.prepare(`SELECT rewind_at, content, json_extract(agent_meta,'$.reviewRun.status') AS status
-      FROM messages WHERE client_id=?`).get(cardId), { rewind_at: 123, content: '', status: 'failed' });
+    if (disposition === 'deleted') assert.deepEqual(cardRow(), hidden);
+    else {
+      const settled = cardRow();
+      assert.equal(settled.rewind_at, 123);
+      assert.equal(settled.content, '');
+      assert.equal(JSON.parse(settled.agent_meta!).reviewRun.status, 'failed');
+    }
     const following = actor(t, dir, 'host', 'following-' + ending);
     assert.deepEqual(await following.next(), { done: 'following-' + ending });
     await following.exit;
