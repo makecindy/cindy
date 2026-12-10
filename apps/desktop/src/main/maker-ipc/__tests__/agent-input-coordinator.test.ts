@@ -45,7 +45,17 @@ import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartup
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { admitTaskAction, bindTaskActionInput, settleTaskActionInput, taskActionInputGuard } from '../taskActionAuthorization.js';
+import {
+  admitTaskAction,
+  bindTaskActionInput,
+  LOCAL_TASK_ACTION_INPUT_AUTH,
+  localTaskActionAuthDigest,
+  settleTaskActionInput,
+  tagLocalTaskActionDeliveryGuard,
+  TaskActionAuthorizationError,
+  taskActionInputGuard,
+  type PersistedLocalTaskActionAuth,
+} from '../taskActionAuthorization.js';
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
@@ -373,6 +383,177 @@ describe('task action dispatch authorization', () => {
       }),
     );
     expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
+  });
+
+  it('restores and dispatches local task action queued input across multiple restarts and strips auth from projections', async () => {
+    const sid = 'task-action-restore-ok';
+    let persistedSnapshot: Parameters<NonNullable<AgentInputCoordinatorDeps['persistQueueSnapshot']>>[1] = [];
+    const first = createHarness();
+    first.persistQueueSnapshot.mockImplementation((_sessionId, items) => {
+      persistedSnapshot = JSON.parse(JSON.stringify(items));
+    });
+    await first.coordinator.ensureQueueRestored(sid);
+    first.setRunning(true);
+    const queued = makeItem('local-handoff', 'Rework PR #17299');
+    const baseline = {
+      senderSessionId: 'host-session',
+      senderClearedAt: null,
+      senderClearBoundaryMs: null,
+    };
+    const liveGuard = tagLocalTaskActionDeliveryGuard(async () => {}, baseline);
+    bindTaskActionInput(sid, queued, liveGuard);
+    first.coordinator.enqueue(sid, queued);
+    await flush();
+
+    expect(persistedSnapshot).toHaveLength(1);
+    expect(persistedSnapshot[0]?.localTaskActionAuth).toEqual({
+      ...baseline,
+      textDigest: localTaskActionAuthDigest(sid, queued, baseline),
+    });
+    const projectedFirst = first.coordinator.getProjection(sid).pendingQueue[0] as unknown as Record<PropertyKey, unknown>;
+    expect('localTaskActionAuth' in projectedFirst).toBe(false);
+    expect(Object.hasOwn(projectedFirst, LOCAL_TASK_ACTION_INPUT_AUTH)).toBe(false);
+
+    let secondSnapshot: Parameters<NonNullable<AgentInputCoordinatorDeps['persistQueueSnapshot']>>[1] = [];
+    const restoreCalls: PersistedLocalTaskActionAuth[] = [];
+    const makeRestoredGuard = (_sessionId: string, _item: AgentInputQueuedMessage, auth: PersistedLocalTaskActionAuth) => {
+      restoreCalls.push(auth);
+      const { textDigest: _ignored, ...baseline } = auth;
+      return tagLocalTaskActionDeliveryGuard(async () => {}, baseline);
+    };
+    const second = createHarness({ restoreLocalTaskActionGuard: makeRestoredGuard });
+    second.setLoadQueueSnapshot(async () => ({ items: JSON.parse(JSON.stringify(persistedSnapshot)), orcaReportsStopped: false }));
+    second.persistQueueSnapshot.mockImplementation((_sessionId, items) => {
+      secondSnapshot = JSON.parse(JSON.stringify(items));
+    });
+    await second.coordinator.ensureQueueRestored(sid);
+    expect(restoreCalls).toHaveLength(1);
+    second.coordinator.enqueue(sid, makeItem('later-owner', 'Follow-up note'));
+    await flush();
+    expect(secondSnapshot[0]?.localTaskActionAuth).toEqual(persistedSnapshot[0]?.localTaskActionAuth);
+
+    const third = createHarness({ restoreLocalTaskActionGuard: makeRestoredGuard });
+    third.setLoadQueueSnapshot(async () => ({ items: JSON.parse(JSON.stringify([secondSnapshot[0]!])), orcaReportsStopped: false }));
+    await third.coordinator.ensureQueueRestored(sid);
+    const projectedThird = third.coordinator.getProjection(sid).pendingQueue[0] as unknown as Record<PropertyKey, unknown>;
+    expect('localTaskActionAuth' in projectedThird).toBe(false);
+    expect(Object.hasOwn(projectedThird, LOCAL_TASK_ACTION_INPUT_AUTH)).toBe(false);
+    expect(third.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+    await vi.waitFor(() => expect(third.sendToAgent).toHaveBeenCalledOnce());
+    expect(third.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('local-handoff');
+    expect(third.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['revoked', 'unavailable', 'tampered'] as const)('handles %s restored local task action guard cleanly', async (outcome) => {
+    const sid = `task-action-restore-${outcome}`;
+    const acceptedAt = Date.now() - 10;
+    const item: AgentInputQueuedMessage = {
+      ...makeItem('restored-local', 'Continue rework'),
+      taskActionRequiresAuthorization: true,
+      hostAcceptedAtMs: acceptedAt,
+    };
+    const ownerAfter: AgentInputQueuedMessage = {
+      ...makeItem('owner-after', 'Owner message'),
+      hostAcceptedAtMs: acceptedAt + 1,
+    };
+    const baseline = {
+      senderSessionId: 'host-session',
+      senderClearedAt: null,
+      senderClearBoundaryMs: null,
+    };
+    const auth: PersistedLocalTaskActionAuth = {
+      ...baseline,
+      textDigest: localTaskActionAuthDigest(
+        sid,
+        outcome === 'tampered' ? { ...item, text: 'Different body' } : item,
+        baseline,
+      ),
+    };
+    const restoreLocalTaskActionGuard = vi.fn(() => {
+      if (outcome === 'revoked') {
+        return async () => { throw new TaskActionAuthorizationError('The sending task was deleted.'); };
+      }
+      return async () => { throw new Error('HOST_NOT_READY'); };
+    });
+    const h = createHarness({ restoreLocalTaskActionGuard });
+    h.setLoadQueueSnapshot(async () => ({
+      items: [{ ...item, localTaskActionAuth: auth }, ownerAfter],
+      orcaReportsStopped: false,
+    }));
+    await h.coordinator.ensureQueueRestored(sid);
+    if (outcome === 'tampered') {
+      expect(restoreLocalTaskActionGuard).not.toHaveBeenCalled();
+    } else {
+      expect(restoreLocalTaskActionGuard).toHaveBeenCalledOnce();
+    }
+    expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+
+    if (outcome === 'unavailable') {
+      await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toEqual({
+        kind: 'queue-head',
+        clientId: 'restored-local',
+      }));
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('owner-after');
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'restored-local' }));
+  });
+
+  it('retries queue restoration cleanly if restoreLocalTaskActionGuard throws HOST_NOT_READY and clears auth on non-text content edit', async () => {
+    const sid = 'task-action-restore-retry-and-edit';
+    const acceptedAt = Date.now();
+    const item: AgentInputQueuedMessage = {
+      ...makeItem('retryable-local', 'Same body'),
+      taskActionRequiresAuthorization: true,
+      hostAcceptedAtMs: acceptedAt,
+    };
+    const baseline = {
+      senderSessionId: 'host-session',
+      senderClearedAt: null,
+      senderClearBoundaryMs: null,
+    };
+    const auth: PersistedLocalTaskActionAuth = {
+      ...baseline,
+      textDigest: localTaskActionAuthDigest(sid, item, baseline),
+    };
+    let ready = false;
+    const h = createHarness({
+      restoreLocalTaskActionGuard: (_sessionId, _entry, persisted) => {
+        if (!ready) throw new Error('HOST_NOT_READY');
+        const { textDigest: _ignored, ...restoredBaseline } = persisted;
+        return tagLocalTaskActionDeliveryGuard(async () => {}, restoredBaseline);
+      },
+    });
+    h.setLoadQueueSnapshot(async () => ({ items: [{ ...item, localTaskActionAuth: auth }], orcaReportsStopped: false }));
+
+    await expect(h.coordinator.ensureQueueRestored(sid)).rejects.toThrow('HOST_NOT_READY');
+    expect(h.coordinator.isQueueRestored(sid)).toBe(false);
+    expect(h.persistQueueSnapshot).not.toHaveBeenCalled();
+
+    ready = true;
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.isQueueRestored(sid)).toBe(true);
+    let latestSnapshot: Parameters<NonNullable<AgentInputCoordinatorDeps['persistQueueSnapshot']>>[1] = [];
+    h.persistQueueSnapshot.mockImplementation((_sessionId, items) => {
+      latestSnapshot = JSON.parse(JSON.stringify(items));
+    });
+    h.coordinator.updateContentWithResult(sid, item.clientId, {
+      ...item,
+      files: [{
+        id: 'f1',
+        name: 'note.txt',
+        path: '/tmp/note.txt',
+        ext: '.txt',
+        size: 12,
+        category: 'text',
+        mimeType: 'text/plain',
+      }],
+    });
+    expect(latestSnapshot).toHaveLength(1);
+    expect(latestSnapshot[0]?.localTaskActionAuth).toBeUndefined();
   });
 
   it.each([
@@ -2847,6 +3028,7 @@ function createHarness(opts?: {
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
   onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
+  restoreLocalTaskActionGuard?: AgentInputCoordinatorDeps['restoreLocalTaskActionGuard'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -3081,6 +3263,9 @@ function createHarness(opts?: {
     persistQueueSnapshot,
     canRestoreOrcaReport: opts?.canRestoreOrcaReport,
     awaitQueuePersistence: opts?.awaitQueuePersistence,
+    ...(opts?.restoreLocalTaskActionGuard
+      ? { restoreLocalTaskActionGuard: opts.restoreLocalTaskActionGuard }
+      : {}),
     loadClearBoundary: (sessionId) =>
       loadClearBoundary ? loadClearBoundary(sessionId) : Promise.resolve(null),
     loadQueueSnapshot: (sessionId) =>

@@ -9,7 +9,13 @@ import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-i
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
-import { notifyRecordedTaskActionDispatchRejected, settleTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import {
+  notifyRecordedTaskActionDispatchRejected,
+  settleTaskActionInput,
+  TaskActionAuthorizationError,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
+import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import type { HostAutoResume } from './auto-resume.ts';
 import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
@@ -206,6 +212,18 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     loadQueueSnapshot: ctx.loadQueueSnapshot,
     getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
     restoreQueueAttachments: ctx.restoreQueueAttachments,
+    restoreLocalTaskActionGuard: (id, _item, auth, loadedSnapshot) =>
+      createRestoredLocalTaskActionDeliveryGuard(id, auth, {
+        getSenderClearBoundaryMs: (senderSessionId) => ctx.coordinator().getClearBoundaryMs(senderSessionId),
+        expectedDb: snapshotLoadedDbClient(loadedSnapshot),
+        assertHostOwnerCurrent: () => {
+          try {
+            ctx.assertCurrent();
+          } catch {
+            throw new TaskActionAuthorizationError('The active account changed.');
+          }
+        },
+      }),
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),

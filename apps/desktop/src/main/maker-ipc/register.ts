@@ -699,6 +699,8 @@ import {
   readInputDeliveryReceipts,
   readExpiredSessionInput,
   hasInputDeliveryCancellation,
+  inheritSnapshotLoadedDbClient,
+  snapshotLoadedDbClient,
 } from '../localDb/agentInputQueueSnapshots.js';
 import { StartupQueuedInputResumeRunner } from './startupQueuedInputResume.js';
 import {
@@ -1335,7 +1337,8 @@ import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaW
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
-import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
   getOrcaWorkspaceInfoReadOnly,
@@ -13966,8 +13969,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             + 'The message was not delivered and would not appear in the group chat. '
             + 'Ask the user to send it in the group chat instead.',
         };
-        params = { ...params, forceQueue: true, resumeWithStoredPermissionMode: true,
-          autoReviewUserText: { kind: 'agent-request' }, authorizationGuard: groupTaskReturn };
+        const liveDeliveryGuard = params.taskActionDeliveryGuard ?? captureTaskActionDeliveryGuard();
+        params = {
+          ...params,
+          forceQueue: true,
+          resumeWithStoredPermissionMode: true,
+          autoReviewUserText: { kind: 'agent-request' },
+          authorizationGuard: groupTaskReturn,
+          ...(liveDeliveryGuard ? { taskActionDeliveryGuard: () => liveDeliveryGuard() } : {}),
+        };
       }
       if (!isShadowedCompanionSession(link, isCompanionShadowed)) return null;
       return {
@@ -24018,10 +24028,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await restoreSavedUsageLimitWait(sessionId);
       await restoreSavedNetworkRecoveryWait(sessionId);
       const snapshot = await loadAgentInputQueueSnapshotState(sessionId);
-      return {
-        ...snapshot,
-        items: snapshot.items.filter(item => !isRetiredGroupWelcomeInput(item)),
-      };
+      const filtered = snapshot.items.filter(item => !isRetiredGroupWelcomeInput(item));
+      if (filtered.length === snapshot.items.length) return snapshot;
+      return inheritSnapshotLoadedDbClient({ ...snapshot, items: filtered }, snapshot);
     },
     getPersistedClientIds: getPersistedInputClientIds,
     getQueueAttachmentReceipts: (sid, cid) => queuedAttachmentOwnership.getCurrentReceipts(sid, cid),
@@ -24035,6 +24044,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const id = queuedAttachmentOwnership.register(sid, cid, undefined, { parts });
       if (id) queuedAttachmentOwnership.activateCurrentOwner(sid, cid, id);
     },
+    restoreLocalTaskActionGuard: (sid, _item, auth, loadedSnapshot) =>
+      createRestoredLocalTaskActionDeliveryGuard(sid, auth, {
+        getSenderClearBoundaryMs: (senderSessionId) => inputCoordinator.getClearBoundaryMs(senderSessionId),
+        expectedDb: snapshotLoadedDbClient(loadedSnapshot),
+      }),
   });
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;

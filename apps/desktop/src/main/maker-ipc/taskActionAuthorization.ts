@@ -120,14 +120,229 @@ export function taskActionCallerKey(): string | undefined {
     : current?.sessionId ? `task:${current.sessionId}` : undefined;
 }
 export const TASK_ACTION_INPUT_GUARD = Symbol('task-action-input-guard');
+export const LOCAL_TASK_ACTION_DELIVERY_BASELINE = Symbol('local-task-action-delivery-baseline');
+export const LOCAL_TASK_ACTION_INPUT_AUTH = Symbol('local-task-action-input-auth');
+
+export interface LocalTaskActionDeliveryBaseline {
+  readonly senderSessionId: string;
+  readonly senderClearedAt: number | null;
+  readonly senderClearBoundaryMs: number | null;
+  readonly senderBotId?: string;
+  readonly orcaTeam?: {
+    readonly teamId: string;
+    readonly workerSessionId: string;
+  };
+}
+
+export interface PersistedLocalTaskActionAuth extends LocalTaskActionDeliveryBaseline {
+  readonly textDigest: string;
+}
+
 type TaskActionDeliveryCallbacks = {
   onSettled?: () => Promise<void>;
   onRecordedDispatchRejected?: () => void;
+  [LOCAL_TASK_ACTION_DELIVERY_BASELINE]?: LocalTaskActionDeliveryBaseline;
 };
 export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks;
+type BoundLocalTaskActionAuth = {
+  readonly target: string;
+  readonly clientId: string;
+  readonly auth: PersistedLocalTaskActionAuth;
+};
 type GuardedInput = AgentInputQueuedMessage & {
   [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & TaskActionDeliveryCallbacks;
+  [LOCAL_TASK_ACTION_INPUT_AUTH]?: BoundLocalTaskActionAuth;
 };
+
+export function tagLocalTaskActionDeliveryGuard<T extends TaskActionDeliveryGuard>(
+  guard: T,
+  baseline: LocalTaskActionDeliveryBaseline,
+): T {
+  const normalized: LocalTaskActionDeliveryBaseline = {
+    senderSessionId: baseline.senderSessionId,
+    senderClearedAt: baseline.senderClearedAt,
+    senderClearBoundaryMs: baseline.senderClearBoundaryMs,
+    ...(baseline.senderBotId ? { senderBotId: baseline.senderBotId } : {}),
+    ...(baseline.orcaTeam
+      ? {
+          orcaTeam: {
+            teamId: baseline.orcaTeam.teamId,
+            workerSessionId: baseline.orcaTeam.workerSessionId,
+          },
+        }
+      : {}),
+  };
+  guard[LOCAL_TASK_ACTION_DELIVERY_BASELINE] = normalized;
+  return guard;
+}
+
+export function copyLocalTaskActionDeliveryBaseline<T extends TaskActionDeliveryGuard>(
+  target: T,
+  source: TaskActionDeliveryGuard | undefined,
+): T {
+  const baseline = source?.[LOCAL_TASK_ACTION_DELIVERY_BASELINE];
+  if (baseline) tagLocalTaskActionDeliveryGuard(target, baseline);
+  return target;
+}
+
+export function clearLocalTaskActionInputAuth(item: AgentInputQueuedMessage): void {
+  Reflect.deleteProperty(item, LOCAL_TASK_ACTION_INPUT_AUTH);
+}
+
+function digestFileSummary(
+  files: AgentInputQueuedMessage['files'] | AgentInputQueuedMessage['contextFiles'],
+) {
+  return files?.map((file) => [
+    file.id,
+    file.name,
+    file.path,
+    file.ext,
+    file.size,
+    file.category,
+    file.mimeType,
+    file.url ?? null,
+  ]) ?? null;
+}
+
+function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
+  if (!origin) return null;
+  if (origin.kind === 'session') {
+    return [
+      'session',
+      origin.senderSessionId,
+      origin.senderBotId ?? null,
+      origin.groupThread ?? null,
+      origin.groupRequest ?? null,
+      origin.pluginReply ?? null,
+    ];
+  }
+  if (origin.kind === 'orca') {
+    return [
+      'orca',
+      origin.senderLabel,
+      origin.senderSessionId ?? null,
+    ];
+  }
+  return ['scheduler', origin.scheduleId, origin.runId ?? null];
+}
+
+export function localTaskActionAuthDigest(
+  targetSessionId: string,
+  item: Pick<
+    AgentInputQueuedMessage,
+    | 'clientId'
+    | 'text'
+    | 'origin'
+    | 'files'
+    | 'contextFiles'
+    | 'autoReviewUserText'
+    | 'silent'
+    | 'toolsDisabled'
+    | 'feishuCardReply'
+    | 'feishuGuestScope'
+    | 'sharedTaskAuthor'
+  >,
+  baseline: LocalTaskActionDeliveryBaseline,
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        targetSessionId,
+        item.clientId,
+        item.text,
+        [
+          baseline.senderSessionId,
+          baseline.senderClearedAt,
+          baseline.senderClearBoundaryMs,
+          baseline.senderBotId ?? null,
+          baseline.orcaTeam ? [baseline.orcaTeam.teamId, baseline.orcaTeam.workerSessionId] : null,
+        ],
+        digestOriginSummary(item.origin),
+        digestFileSummary(item.files),
+        digestFileSummary(item.contextFiles),
+        item.autoReviewUserText ?? null,
+        item.silent === true,
+        item.toolsDisabled === true,
+        item.feishuCardReply ?? null,
+        item.feishuGuestScope ?? null,
+        item.sharedTaskAuthor ?? null,
+      ]),
+    )
+    .digest('hex');
+}
+
+function isNonEmptyBoundedString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256;
+}
+
+function isNullableNonNegativeFiniteNumber(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+}
+
+const LOCAL_TASK_ACTION_AUTH_KEYS: ReadonlySet<string> = new Set([
+  'senderSessionId',
+  'senderClearedAt',
+  'senderClearBoundaryMs',
+  'senderBotId',
+  'orcaTeam',
+  'textDigest',
+]);
+
+export function isPersistedLocalTaskActionAuth(value: unknown): value is PersistedLocalTaskActionAuth {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!LOCAL_TASK_ACTION_AUTH_KEYS.has(key)) return false;
+  }
+  if (!isNonEmptyBoundedString(record.senderSessionId) || record.senderSessionId.includes('::')) {
+    return false;
+  }
+  if (!isNullableNonNegativeFiniteNumber(record.senderClearedAt)) return false;
+  if (!isNullableNonNegativeFiniteNumber(record.senderClearBoundaryMs)) return false;
+  if (record.senderBotId !== undefined && !isNonEmptyBoundedString(record.senderBotId)) {
+    return false;
+  }
+  if (record.orcaTeam !== undefined) {
+    if (!record.orcaTeam || typeof record.orcaTeam !== 'object' || Array.isArray(record.orcaTeam)) {
+      return false;
+    }
+    const team = record.orcaTeam as Record<string, unknown>;
+    const teamKeys = Object.keys(team);
+    if (
+      teamKeys.length !== 2
+      || !isNonEmptyBoundedString(team.teamId)
+      || !isNonEmptyBoundedString(team.workerSessionId)
+    ) {
+      return false;
+    }
+  }
+  return typeof record.textDigest === 'string' && /^[a-f0-9]{64}$/.test(record.textDigest);
+}
+
+export function isLocalTaskActionRestorableItem(item: AgentInputQueuedMessage): boolean {
+  return item.taskActionRequiresAuthorization === true
+    && !item.clientId.startsWith('remote-task-action:')
+    && !item.sourcePlugin
+    && !item.botTaskCoordination
+    && !(item.origin?.kind === 'session' && item.origin.senderSessionId.includes('::'))
+    && !(item.origin?.kind === 'orca' && item.origin.senderSessionId?.includes('::'));
+}
+
+export function readPersistedLocalTaskActionAuth(
+  target: string,
+  item: AgentInputQueuedMessage,
+): PersistedLocalTaskActionAuth | undefined {
+  const bound = (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH];
+  if (!bound || !isLocalTaskActionRestorableItem(item)) return undefined;
+  if (
+    bound.target !== target
+    || bound.clientId !== item.clientId
+    || bound.auth.textDigest !== localTaskActionAuthDigest(target, item, bound.auth)
+  ) {
+    return undefined;
+  }
+  return bound.auth;
+}
 
 const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED'): Decision => ({
   ok: false,
@@ -391,6 +606,7 @@ export function bindTaskActionInput(
   const text = item.text;
   const clientId = item.clientId;
   item.taskActionRequiresAuthorization = true;
+  const baseline = (validate as TaskActionDeliveryGuard)[LOCAL_TASK_ACTION_DELIVERY_BASELINE];
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD] = async (actualTarget, actualItem) => {
     if (actualItem.text !== text || actualItem.clientId !== clientId || actualTarget !== target)
       throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
@@ -398,6 +614,18 @@ export function bindTaskActionInput(
   };
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onSettled = onSettled;
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onRecordedDispatchRejected = onRecordedDispatchRejected;
+  if (baseline && isLocalTaskActionRestorableItem(item)) {
+    (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH] = {
+      target,
+      clientId,
+      auth: {
+        ...baseline,
+        textDigest: localTaskActionAuthDigest(target, item, baseline),
+      },
+    };
+  } else {
+    Reflect.deleteProperty(item, LOCAL_TASK_ACTION_INPUT_AUTH);
+  }
 }
 
 export function notifyRecordedTaskActionDispatchRejected(item: AgentInputQueuedMessage): void {
@@ -411,9 +639,23 @@ export async function settleTaskActionInput(item: AgentInputQueuedMessage): Prom
 export function taskActionInputGuard(
   target: string,
   item: AgentInputQueuedMessage,
-): (() => Promise<void>) | undefined {
+): TaskActionDeliveryGuard | undefined {
   const guard = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
-  if (guard) return () => guard(target, item);
+  if (guard) {
+    const wrapped: TaskActionDeliveryGuard = () => guard(target, item);
+    const bound = (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH];
+    if (
+      bound
+      && bound.target === target
+      && bound.clientId === item.clientId
+      && isLocalTaskActionRestorableItem(item)
+      && bound.auth.textDigest === localTaskActionAuthDigest(target, item, bound.auth)
+    ) {
+      const { textDigest: _ignored, ...baseline } = bound.auth;
+      tagLocalTaskActionDeliveryGuard(wrapped, baseline);
+    }
+    return wrapped;
+  }
   if (
     item.taskActionRequiresAuthorization ||
     item.clientId.startsWith('remote-task-action:') ||
@@ -433,6 +675,7 @@ export function acceptTaskActionRecoveryCopy(
 ): AgentInputQueuedMessage {
   if (!taskActionInputGuard('', original)) return copy;
   delete copy.taskActionRequiresAuthorization;
+  Reflect.deleteProperty(copy, LOCAL_TASK_ACTION_INPUT_AUTH);
   const accepted: NonNullable<GuardedInput[typeof TASK_ACTION_INPUT_GUARD]> = async () => {};
   const originalGuard = (original as GuardedInput)[TASK_ACTION_INPUT_GUARD];
   accepted.onSettled = originalGuard?.onSettled;

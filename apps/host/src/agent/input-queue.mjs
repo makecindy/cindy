@@ -29,14 +29,14 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
-import { bindTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { bindTaskActionInput, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
-import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -402,7 +402,7 @@ export function createInputQueue(deps) {
       assertCurrent();
       if (!stored?.companionEligible) return snapshot;
       const upgraded = items.map(item => legacyControllerInput(item) ? { ...item, durableDelivery: true } : item);
-      return Array.isArray(snapshot) ? upgraded : { ...snapshot, items: upgraded };
+      return Array.isArray(snapshot) ? upgraded : inheritSnapshotLoadedDbClient({ ...snapshot, items: upgraded }, snapshot);
     });
     function sealDiscardedInput(id, item) {
       if (stateFor(id).deleted || (closing && profileHold && !ownerStopping)) return;
@@ -1700,10 +1700,19 @@ export function createInputQueue(deps) {
           assertEditBoundary(id, boundary);
           assertLearnRevisionAvailable(id);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-            remote ? updated => {
+            updated => {
+              if (!getDeviceLinkInvokeContext()?.sharedTask && taskActionInputGuard(id, updated)) {
+                const generation = coordinator.getGeneration(id);
+                bindTaskActionInput(id, updated, async () => {
+                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                  }
+                });
+              }
+              if (!remote) return updated;
               const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
               return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-            } : undefined, sessionRefDevices);
+            }, sessionRefDevices);
         }, boundary);
       },
       updateContent(id, clientId, item) {
@@ -1728,7 +1737,17 @@ export function createInputQueue(deps) {
           const pausedBeforeWrite = pauseForWrite(id);
           try {
             assertEditAdmitted();
-            const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
+            const result = coordinator.updateContentWithResult(id, clientId, prepared.item, updated => {
+              if (!getDeviceLinkInvokeContext()?.sharedTask && taskActionInputGuard(id, updated)) {
+                const generation = coordinator.getGeneration(id);
+                bindTaskActionInput(id, updated, async () => {
+                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                  }
+                });
+              }
+              return updated;
+            });
             accepted = result.updated;
             if (accepted) {
               const refs = attachments?.collectRefs(prepared.item) ?? new Set();

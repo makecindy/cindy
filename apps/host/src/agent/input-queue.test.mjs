@@ -39,6 +39,9 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
+import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
+import { captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
 import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
 import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.ts';
 import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
@@ -2565,6 +2568,131 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
     await restarted.queue.resume('user-stopped');
     await waitFor(() => restarted.maker.getSession('user-stopped')?.sent.length === 1);
     assert.deepEqual(restarted.maker.getSession('user-stopped').sent, ['queued-s']);
+  } finally {
+    await restarted.queue.dispose();
+  }
+});
+
+test('host restores local task-action queued input across restart, revokes cleared sender, and keeps custom guards fail-closed', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-local-task-action-'));
+  let sqlite;
+  const reopen = () => {
+    sqlite = new Database(path.join(root, 'queue.sqlite'));
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
+      PRIMARY KEY(session_id, client_id));
+      CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, source TEXT DEFAULT 'desktop',
+      status TEXT DEFAULT 'active', cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      provider_id TEXT, permission_mode TEXT DEFAULT 'bypassPermissions', plan_mode_enabled INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS bot_session_links(session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT, archived_at INTEGER);
+      CREATE TABLE IF NOT EXISTS bot_profiles(id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE IF NOT EXISTS orca_teams(id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
+      CREATE TABLE IF NOT EXISTS orca_workers(id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT);
+      INSERT OR IGNORE INTO sessions(id, source, status) VALUES
+        ('sender-ok', 'desktop', 'active'),
+        ('sender-cleared', 'desktop', 'active'),
+        ('target-ok', 'desktop', 'active'),
+        ('target-revoked', 'desktop', 'active'),
+        ('target-group', 'bot', 'active'),
+        ('target-custom', 'desktop', 'active');
+      INSERT OR IGNORE INTO bot_session_links(session_id, bot_id, role, archived_at) VALUES
+        ('target-group', 'bot-1', 'group', NULL)`);
+    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+  };
+  t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
+  reopen();
+  const persistence = {
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
+    persistMessage: async (id, row) => {
+      if (row.role === 'user') {
+        sqlite.prepare('INSERT OR IGNORE INTO messages(session_id,client_id) VALUES (?,?)').run(id, row.clientId);
+      }
+    },
+  };
+  const first = createHarness(persistence);
+  const authorize = createDesktopTaskActionAuthorizer({
+    input: () => ({
+      key: 'auto-turn',
+      ownerInput: false,
+      automatic: true,
+      permission: { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true },
+      boundary: 'runtime-1',
+      clearBoundaryMs: null,
+    }),
+    getSession: () => undefined,
+    confirm: async () => true,
+  });
+  const enqueueBusy = async targetId => {
+    await first.queue.enqueue(targetId, { clientId: `${targetId}-running`, text: 'busy' });
+    await waitFor(() => first.maker.getSession(targetId)?.sent.length === 1);
+  };
+  const sendLocalHandoff = async (senderId, targetId, clientId, text) => {
+    await withToolCallAuthority(
+      authorize,
+      { sessionId: senderId, server: 'cindy_helper', tool: 'send_to_session', args: { target_session_id: targetId, message: text } },
+      async () => {
+        const liveGuard = captureTaskActionDeliveryGuard();
+        assert.ok(liveGuard);
+        const wrapped = copyLocalTaskActionDeliveryBaseline(async () => { await liveGuard(); }, liveGuard);
+        await first.queue.enqueue(targetId, { clientId, text }, {
+          validateTarget: async () => ({ ok: true, agentKind: 'claude-code', wakeKind: 'queued' }),
+          taskActionDeliveryGuard: wrapped,
+          origin: { kind: 'session', senderSessionId: senderId, displayText: text },
+        });
+      },
+    );
+  };
+
+  await enqueueBusy('target-ok');
+  await sendLocalHandoff('sender-ok', 'target-ok', 'handoff-ok', 'Rework PR #17299');
+
+  await enqueueBusy('target-revoked');
+  await sendLocalHandoff('sender-cleared', 'target-revoked', 'handoff-revoked', 'Should be revoked');
+  await first.queue.enqueue('target-revoked', { clientId: 'owner-revoked', text: 'Owner follow-up' });
+
+  await enqueueBusy('target-group');
+  await sendLocalHandoff('sender-ok', 'target-group', 'handoff-group', 'Must not bypass group check');
+  await first.queue.enqueue('target-group', { clientId: 'owner-group', text: 'Owner after group' });
+
+  await enqueueBusy('target-custom');
+  await first.queue.enqueue('target-custom', { clientId: 'handoff-custom', text: 'Custom guard cannot restore' }, {
+    validateTarget: async () => ({ ok: true, agentKind: 'claude-code', wakeKind: 'queued' }),
+    taskActionDeliveryGuard: async () => {},
+    origin: { kind: 'session', senderSessionId: 'sender-ok', displayText: 'Custom guard cannot restore' },
+  });
+  await first.queue.enqueue('target-custom', { clientId: 'owner-custom', text: 'Owner after custom' });
+
+  await first.queue.dispose();
+  sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(1_700_000_000_000, 'sender-cleared');
+  clearCurrentDbClient();
+  sqlite.close();
+  reopen();
+
+  const restarted = createHarness(persistence);
+  try {
+    await restarted.queue.ensureQueueRestored('target-ok');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('target-ok'), true);
+    await waitFor(() => restarted.maker.getSession('target-ok')?.sent.length === 1);
+    assert.match(restarted.maker.getSession('target-ok').sent[0], /sender-ok/);
+    assert.match(restarted.maker.getSession('target-ok').sent[0], /Rework PR #17299/);
+
+    await restarted.queue.ensureQueueRestored('target-revoked');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('target-revoked'), true);
+    await waitFor(() => restarted.maker.getSession('target-revoked')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('target-revoked').sent, ['Owner follow-up']);
+
+    await restarted.queue.ensureQueueRestored('target-group');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('target-group'), true);
+    await waitFor(() => restarted.maker.getSession('target-group')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('target-group').sent, ['Owner after group']);
+
+    await restarted.queue.ensureQueueRestored('target-custom');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('target-custom'), true);
+    await waitFor(() => restarted.maker.getSession('target-custom')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('target-custom').sent, ['Owner after custom']);
   } finally {
     await restarted.queue.dispose();
   }
