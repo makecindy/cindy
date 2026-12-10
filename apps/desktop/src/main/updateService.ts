@@ -78,6 +78,7 @@ import {
 import { promptScheduledRelaunch } from './updateScheduledRelaunchPrompt';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
+import { freezeSessionActiveTurnMarkers } from './localDb/sessionActiveTurn';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { buildMacOSUpdateScript } from './updateScriptMacOS';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
@@ -1513,6 +1514,7 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
 function forceQuit(): void {
   log.info('forceQuit() — destroying windows and exiting');
   noteExpectedExit('update-relaunch');
+  freezeSessionActiveTurnMarkers();
   disposeAndroidAdb();
   requestStopAllPiSubagentRunsSync(path.join(app.getPath('userData'), 'pi-agent-home'), {
     hostPid: process.pid,

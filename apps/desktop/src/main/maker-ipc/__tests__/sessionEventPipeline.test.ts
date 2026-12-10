@@ -399,6 +399,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       onExternalTurnSettled: vi.fn(),
       isAutoResumePending: vi.fn(() => false),
       isAutoResumeDeferred: vi.fn(() => false),
+      isExecutionPaused: vi.fn(() => false),
       getProviderGroupSwitchHoldId: vi.fn((): number | null => null),
       getAutoResumeAttemptToken: vi.fn(() => 5),
       getAutoResumeDeferredOwner: vi.fn(() => null),
@@ -418,6 +419,8 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     deferredCodexRestartHolder: null,
     refreshRemoteCodexMcpOnTurnSettledHolder: null,
     markTurnEndedAfterPersistDrain: effects.fn('turn-drain'),
+    noteTurnEndHeldForAutoResume: effects.fn('hold-turn-end'),
+    clearHeldTurnEndForAutoResume: effects.fn('clear-turn-end-hold'),
     noteSessionListActivity: effects.fn('list-activity'),
     contextOverflowRolloverHolder: null,
     lastReportedModelUsageBySession: new Map(),
@@ -5268,4 +5271,94 @@ it('reports only a top-level product safety refusal to the teammate receipt hand
     h.emit(event('error', data));
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:'task', instanceId:h.session.instanceId}));
   } finally { await h.dispose(); }
+});
+
+describe('auto-resume turn-ended marker hold', () => {
+  it.each(['pending', 'deferred'] as const)(
+    'holds last_turn_ended_at across suppressed error, idle status, and paired done while auto-resume is %s',
+    async (mode) => {
+      const h = harness(undefined, 'acp');
+      try {
+        h.emit(event('status', { isRunning: true }));
+        expect(effects.fn('clear-turn-end-hold')).toHaveBeenCalledWith('task');
+        effects.fn('clear-turn-end-hold').mockClear();
+        effects.fn('turn-drain').mockClear();
+        effects.fn('hold-turn-end').mockClear();
+
+        if (mode === 'pending') h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+        else h.deps.agentInputCoordinatorHolder.isAutoResumeDeferred.mockReturnValue(true);
+
+        h.emit(event('error', { message: 'plugin process exited', reason: 'process_exited' }));
+        h.emit(event('status', { isRunning: false }));
+        h.emit(event('done', {}));
+
+        expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
+        expect(effects.fn('hold-turn-end')).toHaveBeenCalledTimes(3);
+        expect(effects.fn('hold-turn-end')).toHaveBeenCalledWith('task');
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
+  it('does not hold last_turn_ended_at when execution is already paused', async () => {
+    const h = harness(undefined, 'acp');
+    try {
+      h.emit(event('status', { isRunning: true }));
+      effects.fn('turn-drain').mockClear();
+      effects.fn('hold-turn-end').mockClear();
+
+      h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+      h.deps.agentInputCoordinatorHolder.isExecutionPaused.mockReturnValue(true);
+
+      h.emit(event('error', { message: 'plugin process exited', reason: 'process_exited' }));
+      h.emit(event('status', { isRunning: false }));
+
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(2);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('uses hasPendingInMemoryAutoResumeRecovery to hold late paired done and idle status after pending transitions to queued or provider-group hold', async () => {
+    const h = harness(undefined, 'acp');
+    Object.assign(h.dependencies, {
+      hasPendingInMemoryAutoResumeRecovery: vi.fn(() => true),
+    });
+    try {
+      h.emit(event('status', { isRunning: true }));
+      effects.fn('turn-drain').mockClear();
+      effects.fn('hold-turn-end').mockClear();
+
+      h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(false);
+      h.deps.agentInputCoordinatorHolder.isAutoResumeDeferred.mockReturnValue(false);
+
+      h.emit(event('status', { isRunning: false }));
+      h.emit(event('done', {}));
+
+      expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
+      expect(effects.fn('hold-turn-end')).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('still marks turn ended for normal errors, done, and silent-stop continuations without auto-resume hold', async () => {
+    const h = harness(undefined, 'claude-code');
+    try {
+      h.emit(event('status', { isRunning: true }));
+      h.emit(event('done', { silentStop: true }));
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+
+      effects.fn('turn-drain').mockClear();
+      h.emit(event('status', { isRunning: true }));
+      h.emit(event('error', { message: 'hard failure', reason: 'sdk_crash' }));
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
 });

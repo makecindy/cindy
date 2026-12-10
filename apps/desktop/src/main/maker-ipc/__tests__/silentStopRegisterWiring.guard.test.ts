@@ -150,6 +150,7 @@ it.each([
     settleSilentStopDone: () => { throw new Error('fixture should resume'); },
     surfaceSilentStopExhaustedBanner: () => { throw new Error('fixture should not show a failure banner'); },
     drainPersistQueue: () => persistBarrier, markSessionTurnEndedAfterBarrier: markers.markSessionTurnEndedAfterBarrier,
+    clearHeldTurnEndForAutoResume: noop,
     handleSessionEvent(deps: SessionEventDependencies, _session: Session, event: AgentEvent) {
       if (event.type === 'done') eventReceived.resolve({ deps, event });
     },

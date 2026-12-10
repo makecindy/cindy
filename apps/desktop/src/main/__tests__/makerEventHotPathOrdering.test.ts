@@ -1091,4 +1091,65 @@ describe('session context window budget reconciler', () => {
       'shouldPreserveInputBoundary: () => rehydrateCloseSuppression.isSuppressed(session.id)',
     );
   });
+
+  it('holds markSessionTurnEnded across in-memory auto-resume closes and reconciles it when recovery ends or pauses', () => {
+    const closedBlock = extractSessionCloseAdaptersSource();
+    expect(closedBlock).toContain('const preserveInMemoryAutoResume =');
+    expect(closedBlock).toContain('shouldPreservePreSendInMemoryAutoResume(session, closeReason)');
+    expect(closedBlock).toContain('holdTurnEndForAutoResume: preserveInMemoryAutoResume || preserveProviderGroupRecovery,');
+    expect(closedBlock).toContain('if (context.holdTurnEndForAutoResume && hasPendingInMemoryAutoResumeRecovery(session.id)) {');
+    expect(closedBlock).toContain('noteTurnEndHeldForAutoResume(session.id);');
+    expect(closedBlock).toContain('clearHeldTurnEndForAutoResume(session.id);');
+    expect(closedBlock).toContain('markSessionTurnEnded(session.id, undefined, {');
+
+    const heldIndex = closedBlock.indexOf('const preserveInMemoryAutoResume =');
+    const persistedWaitIndex = closedBlock.indexOf('hasUsageLimitRecovery(session.id) === true', heldIndex);
+    const holdFieldIndex = closedBlock.indexOf('holdTurnEndForAutoResume: preserveInMemoryAutoResume || preserveProviderGroupRecovery,', heldIndex);
+    expect(heldIndex).toBeGreaterThanOrEqual(0);
+    expect(persistedWaitIndex).toBeGreaterThan(heldIndex);
+    expect(holdFieldIndex).toBeGreaterThan(persistedWaitIndex);
+    expect(closedBlock.slice(heldIndex, persistedWaitIndex)).not.toContain('hasUsageLimitRecovery');
+    expect(closedBlock.slice(heldIndex, persistedWaitIndex)).not.toContain('hasNetworkRecoveryCandidate');
+
+    const predicateStart = source.indexOf('function hasPendingInMemoryAutoResumeRecovery(sessionId: string): boolean {');
+    const predicateEnd = source.indexOf('function noteTurnEndHeldForAutoResume', predicateStart);
+    const predicateBlock = source.slice(predicateStart, predicateEnd);
+    expect(predicateBlock).toContain('if (!coordinator || coordinator.isExecutionPaused(sessionId)) return false;');
+    expect(predicateBlock).toContain('coordinator.isAutoResumePending(sessionId)');
+    expect(predicateBlock).toContain('coordinator.isAutoResumeDeferred(sessionId)');
+    expect(predicateBlock).toContain('coordinator.hasQueuedInMemoryAutoResume(sessionId)');
+    expect(predicateBlock).toContain('coordinator.getProviderGroupSwitchHoldId(sessionId) !== null');
+    expect(predicateBlock).toContain('hasPendingProviderGroupContinuation(sessionId)');
+    expect(predicateBlock).toContain('if (coordinator.hasActiveDispatchedTurn(sessionId)) return true;');
+    expect(source).toContain('hasPendingInMemoryAutoResumeRecovery,\n  noteTurnEndHeldForAutoResume,');
+
+    const bookkeepingStart = source.indexOf('persistSuppressedError: (sessionId, detail) => {');
+    const bookkeepingEnd = source.indexOf('restoreAutoResumeRecovery:', bookkeepingStart);
+    const bookkeepingBlock = source.slice(bookkeepingStart, bookkeepingEnd);
+    expect(bookkeepingBlock).toContain('reconcileHeldTurnEndForAutoResume(sessionId);');
+    expect(bookkeepingBlock.indexOf('reconcileHeldTurnEndForAutoResume(sessionId);')).toBeGreaterThan(
+      bookkeepingBlock.indexOf('onTurnErrorEvent(sessionId, detail, null)'),
+    );
+    const onFailedIndex = bookkeepingBlock.indexOf('onAutoResumeFailed: (sessionId, attemptToken) => {');
+    expect(onFailedIndex).toBeGreaterThan(0);
+    expect(bookkeepingBlock.slice(onFailedIndex)).toContain('reconcileHeldTurnEndForAutoResume(sessionId);');
+
+    const providerHeldStart = source.indexOf('const providerGroupHeldErrors = createProviderGroupHeldTurnErrors');
+    const providerHeldEnd = source.indexOf('const providerGroupHeldTerminals =', providerHeldStart);
+    expect(source.slice(providerHeldStart, providerHeldEnd)).toContain(
+      'reconcileHeldTurnEndForAutoResume(sessionId);',
+    );
+
+    const emitProjectionStart = source.indexOf('emitProjection: (projection) => {');
+    const emitProjectionEnd = source.indexOf('broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, projection);', emitProjectionStart);
+    expect(source.slice(emitProjectionStart, emitProjectionEnd)).toContain(
+      'reconcileHeldTurnEndForAutoResume(projection.sessionId);',
+    );
+
+    const releaseBoundaryStart = source.indexOf('export function releaseSessionBindingsForOwnerBoundary()');
+    const releaseBoundaryEnd = source.indexOf('}', releaseBoundaryStart);
+    expect(source.slice(releaseBoundaryStart, releaseBoundaryEnd)).toContain(
+      'heldTurnEndForAutoResumeSessions.clear();',
+    );
+  });
 });

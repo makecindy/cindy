@@ -3625,7 +3625,44 @@ function settleDeferredOrcaWorkerTerminal(sessionId: string, payload: OrcaSuppre
   })();
 }
 
+const heldTurnEndForAutoResumeSessions = new Set<string>();
+
+function hasPendingInMemoryAutoResumeRecovery(sessionId: string): boolean {
+  const coordinator = agentInputCoordinatorHolder;
+  if (!coordinator || coordinator.isExecutionPaused(sessionId)) return false;
+  return (
+    coordinator.isAutoResumePending(sessionId) ||
+    coordinator.isAutoResumeDeferred(sessionId) ||
+    coordinator.hasQueuedInMemoryAutoResume(sessionId) ||
+    coordinator.getProviderGroupSwitchHoldId(sessionId) !== null ||
+    hasPendingProviderGroupContinuation(sessionId)
+  );
+}
+
+function isInMemoryAutoResumeHoldingTurnEnd(sessionId: string): boolean {
+  const coordinator = agentInputCoordinatorHolder;
+  if (!coordinator) return false;
+  if (coordinator.hasActiveDispatchedTurn(sessionId)) return true;
+  return hasPendingInMemoryAutoResumeRecovery(sessionId);
+}
+
+function noteTurnEndHeldForAutoResume(sessionId: string): void {
+  heldTurnEndForAutoResumeSessions.add(sessionId);
+}
+
+function clearHeldTurnEndForAutoResume(sessionId: string): void {
+  heldTurnEndForAutoResumeSessions.delete(sessionId);
+}
+
+function reconcileHeldTurnEndForAutoResume(sessionId: string): void {
+  if (!heldTurnEndForAutoResumeSessions.has(sessionId)) return;
+  if (isInMemoryAutoResumeHoldingTurnEnd(sessionId)) return;
+  heldTurnEndForAutoResumeSessions.delete(sessionId);
+  markTurnEndedAfterPersistDrain(sessionId);
+}
+
 function settleDeferredProductTurnFailure(sessionId: string): void {
+  reconcileHeldTurnEndForAutoResume(sessionId);
   deferredProductTurnFailureGate.settle(
     sessionId,
     isCurrentProductTurnFailureOwner,
@@ -3655,6 +3692,7 @@ const providerGroupHeldErrors = createProviderGroupHeldTurnErrors<DeferredTurnEr
     if (persistId && msg) {
       agentInputCoordinatorHolder?.bindErrorPersistId(sessionId, persistId, msg, { emit: true });
     }
+    reconcileHeldTurnEndForAutoResume(sessionId);
   },
   surface: (sessionId, detail) => surfaceSuppressedAutoResumeErrorInAgentIsland(sessionId, detail),
   settleFailure: settleDeferredProductTurnFailure,
@@ -3710,6 +3748,7 @@ const {
       if (persistId && typeof detail.message === 'string' && detail.message) {
         agentInputCoordinatorHolder?.bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
       }
+      reconcileHeldTurnEndForAutoResume(sessionId);
       return persistId;
     },
     surfaceSuppressedError: (sessionId, detail) => {
@@ -3723,8 +3762,10 @@ const {
     },
     abandonTakeover: (sessionId, message, attemptToken, persistId) =>
       agentInputCoordinatorHolder?.abandonAutoResume(sessionId, message, attemptToken, persistId),
-    onAutoResumeFailed: (sessionId, attemptToken) =>
-      failPendingSchedulerAutoResume(sessionId, attemptToken),
+    onAutoResumeFailed: (sessionId, attemptToken) => {
+      failPendingSchedulerAutoResume(sessionId, attemptToken);
+      reconcileHeldTurnEndForAutoResume(sessionId);
+    },
     log: (message, fields) => log.debug(message, fields),
   },
   restoreAutoResumeRecovery: (sessionId, clientId, attemptToken) =>
@@ -5841,6 +5882,19 @@ function shouldPreservePreSendAutoResume(
   });
 }
 
+function shouldPreservePreSendInMemoryAutoResume(
+  session: WiredSession,
+  closeReason: ReturnType<typeof getWiredSessionCloseReason>,
+): boolean {
+  return shouldPreservePreSendAutoResumeRebuild({
+    closeReason,
+    isRehydrateCloseSuppressed: rehydrateCloseSuppression.isSuppressed(session.id),
+    isPreSendAutoResumeRebuild: (preSendAutoResumeRebuildDepth.get(session.id) ?? 0) > 0,
+    hasInFlightPreSendAutoResume:
+      agentInputCoordinatorHolder?.hasInFlightPreSendInMemoryAutoResume(session.id) === true,
+  });
+}
+
 function shouldPreserveSessionRuntimeFallbackAutoResume(
   session: WiredSession,
   closeReason: ReturnType<typeof getWiredSessionCloseReason>,
@@ -7162,6 +7216,7 @@ interface WiredSessionCloseContext {
   closeReason: ReturnType<typeof getWiredSessionCloseReason>;
   closedDirectAbortBoundary: DirectAbortReconcileBoundary | null;
   preserveAutoResumeIntent: boolean;
+  holdTurnEndForAutoResume: boolean;
 }
 
 const deferredProductTurnFailureGate = createDeferredProductTurnFailureGate();
@@ -7185,10 +7240,13 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     const closeReason = getWiredSessionCloseReason(session);
     const closedDirectAbortBoundary = getDirectAbortBoundaryForClosingSession(session.id, session);
     const runtimeSelfClose = closeReason === 'unexpected' && session.wasClosedByRuntime();
-    const preserveAutoResumeIntent =
+    const preserveInMemoryAutoResume =
       shouldPreserveContinuationOnlyAutoResume(session, closeReason) ||
       shouldPreserveRuntimeRebuildAutoResume(session, closeReason) ||
       shouldPreserveSessionRuntimeFallbackAutoResume(session, closeReason) ||
+      shouldPreservePreSendInMemoryAutoResume(session, closeReason);
+    const preserveAutoResumeIntent =
+      preserveInMemoryAutoResume ||
       shouldPreservePreSendAutoResume(session, closeReason) ||
       (runtimeSelfClose &&
         (agentInputCoordinatorHolder?.hasUsageLimitRecovery(session.id) === true ||
@@ -7209,6 +7267,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       closeReason,
       closedDirectAbortBoundary,
       preserveAutoResumeIntent: preserveAutoResumeIntent || preserveProviderGroupRecovery,
+      holdTurnEndForAutoResume: preserveInMemoryAutoResume || preserveProviderGroupRecovery,
     };
   },
   cleanupClosedSession: (session: WiredSession, context) => {
@@ -7272,9 +7331,14 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
         orcaTeamServiceForEvents?.forgetSessionMemoryState(session.id);
         getAgentIslandService()?.releaseSilentTurnHold(session.id);
         sessionTurnBoundaryGenerationById.delete(session.id);
-        markSessionTurnEnded(session.id, undefined, {
-          sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration(),
-        });
+        if (context.holdTurnEndForAutoResume && hasPendingInMemoryAutoResumeRecovery(session.id)) {
+          noteTurnEndHeldForAutoResume(session.id);
+        } else {
+          clearHeldTurnEndForAutoResume(session.id);
+          markSessionTurnEnded(session.id, undefined, {
+            sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration(),
+          });
+        }
         forgetSilentContinuationProjection(session.id, session.instanceId);
       },
       notifyGoalIdle: () => notifyGoalIdleAfterTurnSettled(session.id),
@@ -7285,6 +7349,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
 
 export function releaseSessionBindingsForOwnerBoundary(): void {
   sessionBindings.releaseForOwnerBoundary();
+  heldTurnEndForAutoResumeSessions.clear();
   clearSilentContinuationMarkers();
   turnNotificationRegistry.clearAll();
 }
@@ -7548,6 +7613,9 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   get markTurnEndedAfterPersistDrain() {
     return markTurnEndedAfterPersistDrain;
   },
+  hasPendingInMemoryAutoResumeRecovery,
+  noteTurnEndHeldForAutoResume,
+  clearHeldTurnEndForAutoResume,
   sessionListActivityTracker,
   turnNotificationRegistry,
   onQuietSilentTurnArchive: (sessionId: string, policy: { startedAtMs: number; priorArchivedAt?: number | null }) => {
@@ -23217,6 +23285,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       void sessionTurnLeaseTracker.markTurnEnded(sessionId);
       notifyGoalIdleAfterTurnSettled(sessionId);
       try {
+        clearHeldTurnEndForAutoResume(sessionId);
         markTurnEndedAfterPersistDrain(sessionId);
         noteClaudeSessionTurnState(sessionId, false);
         settlePendingCredentialSwitch(sessionId, `reconcile:${source}`);
@@ -23273,6 +23342,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     void sessionTurnLeaseTracker.markTurnEnded(sessionId);
     notifyGoalIdleAfterTurnSettled(sessionId);
     try {
+      clearHeldTurnEndForAutoResume(sessionId);
       markTurnEndedAfterPersistDrain(sessionId, endedTurn);
       noteClaudeSessionTurnState(sessionId, false);
       settlePendingCredentialSwitch(sessionId, `reconcile:${source}`);
@@ -24043,6 +24113,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         !inputCoordinator.hasNetworkRecoveryCandidate(projection.sessionId, quotaClaim.networkRecoveryToken)) {
         finishSchedulerNetworkRecoveryWait(projection.sessionId, quotaClaim.networkRecoveryToken);
       }
+      reconcileHeldTurnEndForAutoResume(projection.sessionId);
       broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, projection);
       notifyBackgroundWakeMaybeIdle(projection.sessionId);
       if (!isGoalInputBlocked(projection.sessionId)) notifyGoalIdleAfterTurnSettled(projection.sessionId);
