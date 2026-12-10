@@ -59,7 +59,7 @@ export async function deliverLiveReview(input: ReviewInput, action: LiveReview):
         }
       };
       check();
-      await live.send(action.message, {
+      const sent = await live.send(action.message, {
         signal,
         throwOnStartFailure: true,
         [INHERITED_CAPABILITY_SELECTION]: '',
@@ -92,6 +92,7 @@ export async function deliverLiveReview(input: ReviewInput, action: LiveReview):
           },
         },
       });
+      if (sent.accepted && outcome !== 'not-sent') accept();
     }));
   } catch {
     return outcome;

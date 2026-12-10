@@ -11926,7 +11926,6 @@ assertRouteCurrent();
         publishTurnDiff(threadId, params.turnId, params.cindyOmitted === 'oversized' ? null : params.diff);
       },
       turnCompleted: (params) => {
-        reviewEvent?.(params.threadId, params.turn.id, 'end');
         if (ownsManualCompact(params.turn.id)) {
           const error = params.turn.status === 'completed'
             ? undefined
@@ -11935,6 +11934,7 @@ assertRouteCurrent();
           return;
         }
         if (enqueueIfBufferedTurn(params.turn.id, () => handlers.turnCompleted?.(params))) return;
+        reviewEvent?.(params.threadId, params.turn.id, 'end');
         if (isIdleOrphanTurnId(params.turn.id)) {
           terminalErroredTurnIds.add(params.turn.id);
           return;
@@ -12763,7 +12763,6 @@ assertRouteCurrent();
         discardOverloadRetry('new send');
         compactionStormTracker.reset();
         const mySendGen = ++sendGeneration;
-        if (review) reviewGeneration = mySendGen;
         isTurnStartPending = true;
         if (!isContinuation) resetCodexSpeed(translatorRt);
         usageTracker.beginTurn();
@@ -13157,7 +13156,10 @@ assertRouteCurrent();
           if (turn === receiptTurn) nativeReceipt?.resolve(recorded);
           else if (!receiptTurn && !earlyReceipts.has(turn)) earlyReceipts.set(turn, recorded);
         };
-        if (review) reviewEvent = observeReview;
+        if (review) {
+          reviewEvent = observeReview;
+          reviewGeneration = mySendGen;
+        }
         let initialStartSettledOk = false;
         let initialStartSettledByCancel = false;
         try {
@@ -13290,6 +13292,7 @@ assertRouteCurrent();
           ) {
             overloadRetry.pendingAutomaticRecovery = null;
           }
+          if (reviewGeneration === mySendGen) reviewGeneration = undefined;
           if ((!initialStartSettledOk || !receiptTurn) && reviewEvent === observeReview) reviewEvent = undefined;
           endTurnStart(initialStartSeq);
           pendingTurnStartPlanMode = null;

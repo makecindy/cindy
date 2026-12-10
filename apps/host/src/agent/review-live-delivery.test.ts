@@ -21,6 +21,7 @@ import { loadAgentInputQueueSnapshot, saveAgentInputQueueSnapshot, awaitAgentInp
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createEventHub } from '../events.mjs';
+import { createHostMessageStore } from '../message-store.js';
 import { createHostSessionReader } from './companion-assembly.js';
 import { createInputQueue } from './input-queue.mjs';
 import { deliverLiveReview } from './review-live-delivery.js';
@@ -330,4 +331,158 @@ test('review cancellation and grant replies preserve the dispatch boundary and p
       } finally { done.resolve(); await session.close(); }
     });
   }
+});
+
+test('unknown receipt keeps live host turn alive for subsequent events while unconsumed grants refuse dispatch', async t => {
+  const cwd = process.cwd();
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-unknown-alive-'));
+  const layout = hostRuntimeLayout();
+  configureUserDataDir(root);
+  configureAppDataDir(path.join(root, 'app'));
+  await fs.copyFile(new URL('../test-support/live-review-app-server.ts', import.meta.url), path.join(root, 'fixture.ts'));
+  await fs.writeFile(path.join(root, 'app-server'), "import './fixture.ts';\n");
+  process.chdir(root);
+  const db = await openOwnerDatabase({ userDataDir: root, ownerId: owner, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => { db.db.close(); } });
+  setCurrentDbClient(client, owner);
+  const live = await openSource(root);
+  client.drizzle.insert(sessions).values({ id: source, status: 'active', title: 'Source', source: 'desktop', agentKind: 'codex',
+    sdkSessionId: live.session.sdkSessionId, workingDir: root, workspaceKind: 'dialogue', lastTurnEndedAt: 1, createdAt: 1, updatedAt: 1 }).run();
+  const persisted: unknown[] = [];
+  const store = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
+  const queue = createInputQueue({
+    getMaker: () => ({ getSession: () => live.session }), userDataDir: () => root,
+    readSession: createHostSessionReader(() => false), getOwner: getCurrentDbClientSnapshot, hub: createEventHub(),
+    loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    markStarted() {}, markEnded() {}, sent() {},
+    persistMessage: async (...args: Parameters<typeof store>) => {
+      persisted.push(args[1]);
+      return store(...args);
+    },
+  });
+  t.after(async () => {
+    await queue.dispose();
+    await live.agent.dispose();
+    clearCurrentDbClient(client);
+    await client.dispose();
+    process.chdir(cwd);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await queue.ensureQueueRestored(source);
+  let drained: Promise<void> | undefined;
+  type Input = Parameters<typeof deliverLiveReview>[0];
+  const port: Input = {
+    withReviewTurn(target, signal, check, send) {
+      const observe: Parameters<Input['withReviewTurn']>[3] = (s, sig, verify, accept, reserve) =>
+        send(s, sig, verify, accept, (generation, events) => {
+          const reservation = reserve(generation, events);
+          drained = reservation.drained;
+          return reservation;
+        });
+      return queue.withReviewTurn(target, signal, check, observe);
+    },
+    readAutoReviewHistory: () => Promise.resolve([]),
+  };
+  const unknownGrant = await deliverLiveReview(port, {
+    session: live.session, message: '/findings-identical-live', signal: new AbortController().signal,
+    assertCurrent() {}, consume: async () => 'unknown',
+  });
+  assert.equal(unknownGrant, 'unknown');
+  assert.equal((await readWire()).length, 0);
+  assert.equal(queue.goalInputBlocked(source), false);
+  const neverGrant = await deliverLiveReview(port, {
+    session: live.session, message: '/findings-identical-live', signal: new AbortController().signal,
+    assertCurrent() {}, consume: async () => 'never-granted',
+  });
+  assert.equal(neverGrant, 'not-sent');
+  assert.equal((await readWire()).length, 0);
+  assert.equal(queue.goalInputBlocked(source), false);
+
+  const ready = Promise.withResolvers<void>();
+  live.session.onEvent(event => { if (JSON.stringify(event.data)?.includes('ready for steer')) ready.resolve(); });
+  const delivery = deliverLiveReview(port, {
+    session: live.session, message: '/findings-identical-live', signal: new AbortController().signal,
+    assertCurrent() {}, consume: async () => 'consumed',
+  });
+  await ready.promise;
+  await live.session.steer('/findings-identical-live');
+  assert.equal(await delivery, 'unknown');
+  assert.equal((await readWire()).length, 1);
+  assert.ok(drained);
+  let drainedBeforeEnd = false;
+  void drained.then(() => { drainedBeforeEnd = true; });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(drainedBeforeEnd, false);
+  assert.equal(queue.goalInputBlocked(source), true);
+
+  await fs.writeFile('finish-identical-live', '');
+  await drained;
+  await queue.drainHistories();
+  assert.equal(queue.goalInputBlocked(source), false);
+  const rows = db.db.prepare('SELECT role, content FROM messages WHERE session_id=? ORDER BY rowid').all(source) as { role: string; content: string }[];
+  const serialized = JSON.stringify({ persisted, rows });
+  assert.match(serialized, /tool-output-after-steer/);
+  assert.match(serialized, /assistant-reply-after-steer/);
+});
+
+test('buffered userMessage and turnCompleted replayed before turn/start reply confirm delivered', async t => {
+  const cwd = process.cwd();
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-buffered-'));
+  const layout = hostRuntimeLayout();
+  configureUserDataDir(root);
+  configureAppDataDir(path.join(root, 'app'));
+  await fs.copyFile(new URL('../test-support/live-review-app-server.ts', import.meta.url), path.join(root, 'fixture.ts'));
+  await fs.writeFile(path.join(root, 'app-server'), "import './fixture.ts';\n");
+  process.chdir(root);
+  const db = await openOwnerDatabase({ userDataDir: root, ownerId: owner, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => { db.db.close(); } });
+  setCurrentDbClient(client, owner);
+  const live = await openSource(root);
+  client.drizzle.insert(sessions).values({ id: source, status: 'active', title: 'Source', source: 'desktop', agentKind: 'codex',
+    sdkSessionId: live.session.sdkSessionId, workingDir: root, workspaceKind: 'dialogue', lastTurnEndedAt: 1, createdAt: 1, updatedAt: 1 }).run();
+  const queue = createInputQueue({
+    getMaker: () => ({ getSession: () => live.session }), userDataDir: () => root,
+    readSession: createHostSessionReader(() => false), getOwner: getCurrentDbClientSnapshot, hub: createEventHub(),
+    loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    markStarted() {}, markEnded() {}, sent() {}, persistMessage: async () => {},
+  });
+  t.after(async () => {
+    await queue.dispose();
+    await live.agent.dispose();
+    clearCurrentDbClient(client);
+    await client.dispose();
+    process.chdir(cwd);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await queue.ensureQueueRestored(source);
+  const startFailureSettled = Promise.withResolvers<void>();
+  live.session.onEvent(event => {
+    if (event.type === 'status' && (event.data as { isRunning?: boolean } | undefined)?.isRunning === false) startFailureSettled.resolve();
+  });
+  await assert.rejects(() => live.session.send('fail-start-without-id', { throwOnStartFailure: true }));
+  await startFailureSettled.promise;
+  let drained: Promise<void> | undefined;
+  type Input = Parameters<typeof deliverLiveReview>[0];
+  const port: Input = {
+    withReviewTurn(target, signal, check, send) {
+      const observe: Parameters<Input['withReviewTurn']>[3] = (s, sig, verify, accept, reserve) =>
+        send(s, sig, verify, accept, (generation, events) => {
+          const reservation = reserve(generation, events);
+          drained = reservation.drained;
+          return reservation;
+        });
+      return queue.withReviewTurn(target, signal, check, observe);
+    },
+    readAutoReviewHistory: () => Promise.resolve([]),
+  };
+  const status = await deliverLiveReview(port, {
+    session: live.session, message: 'findings:buffered-before-reply', signal: new AbortController().signal,
+    assertCurrent() {}, consume: async () => 'consumed',
+  });
+  assert.equal(status, 'delivered');
+  assert.equal((await readWire()).length, 1);
+  assert.ok(drained);
+  await drained;
+  await queue.drainHistories();
 });
