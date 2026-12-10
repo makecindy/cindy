@@ -218,11 +218,12 @@ export function layoutConversationShareRichBody(
     } else if (
       value.type === "code" ||
       value.type === "mermaid" ||
+      value.type === "svg" ||
       value.type === "math"
     ) {
       const top = cursor;
       const runs =
-        value.type === "code"
+        value.type === "code" || value.type === "svg"
           ? tokenizeCode(value.text, value.language).map((token) => ({
               text: token.text,
               color:

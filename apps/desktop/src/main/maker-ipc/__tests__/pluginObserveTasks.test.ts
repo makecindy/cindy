@@ -44,7 +44,7 @@ beforeEach(() => {
     CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE);
     CREATE TABLE schedules (id TEXT PRIMARY KEY, source TEXT NOT NULL);
     CREATE TABLE schedule_runs (id TEXT PRIMARY KEY, schedule_id TEXT, session_id TEXT, fired_at INTEGER,
-      status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, cost_attribution TEXT);
+      status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, cost_attribution TEXT, result_text TEXT);
     CREATE TABLE schedule_session_latest_runs (session_id TEXT PRIMARY KEY, run_id TEXT NOT NULL);
     CREATE INDEX idx_schedule_runs_session_latest ON schedule_runs(session_id, fired_at DESC, id DESC) WHERE session_id IS NOT NULL;
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL);

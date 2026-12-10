@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "Ingin ganti orang atau ubah langkah? Katakan saja…",
     "placeholderPlanWaiting": "Ingin {{name}} mengubah sesuatu? Katakan saja…",
     "placeholderPlanRunning": "Yang kamu katakan diteruskan ke {{name}} yang sedang mengerjakannya…",
-    "send": "Kirim"
+    "send": "Kirim",
+    "topicPlaceholder": "Mulai topik baru…",
+    "titlePlaceholder": "Tambahkan judul (opsional)",
+    "addTitle": "Tambahkan judul",
+    "removeTitle": "Hapus judul",
+    "managersOnlyTopicNotice": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk membalas.",
+    "newTopic": "Topik baru",
+    "closeNewTopic": "Tutup kolom topik"
   },
   "timeline": {
     "newMessages_one": "{{count}} pesan baru",
@@ -144,16 +151,26 @@
         "details": "Setelah Cindy dan jaringan kembali normal, kirim ulang pesanmu."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Periksa komputer yang menjalankan asisten di pengaturan grup.",
+        "details": "Jika Anda yang mengirim permintaan, periksa komputer pilihan Anda untuk asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru."
+      },
+      "unknown": {
+        "advice": "Periksa anggota mana yang akan membalas.",
+        "details": "Periksa anggota mana yang akan membalas dan pastikan modelnya tersedia, lalu kirim ulang pesan."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas sesi jarak jauh.",
-        "advice": "Minta pemilik Rekan mengarsipkan sesi yang tidak dipakai.",
-        "details": "Minta pemilik Rekan mengarsipkan sesi yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”."
+        "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas tugas jarak jauh.",
+        "advice": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai.",
+        "details": "Minta pemilik Rekan mengarsipkan tugas yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total sesi jarak jauh.",
-        "advice": "Minta pemilik komputer jarak jauh melepaskan sesi yang tidak dipakai atau menaikkan batas.",
-        "details": "Minta pemilik komputer itu melepaskan sesi yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”."
+        "summary": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total tugas jarak jauh.",
+        "advice": "Minta pemilik komputer jarak jauh melepaskan tugas yang tidak dipakai atau menaikkan batas.",
+        "details": "Minta pemilik komputer itu melepaskan tugas yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} tidak bisa membalas: model saat ini tidak mendukung gambar.",
@@ -203,15 +220,15 @@
     },
     "runtimeFailureSetupHint": "Untuk mengubah model atau pengaturan, lakukan di komputer tempat Rekan ini berjalan.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "Panggilan alat {{name}} tidak dijalankan: otorisasi di grup sudah kedaluwarsa atau tidak mengizinkan tindakan ini. Minta pemilik Rekan mengajukannya lagi di grup ini.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "Otorisasi obrolan grup untuk {{name}} belum bisa diverifikasi, jadi panggilan alat ini tidak dijalankan. Coba lagi setelah koneksi pulih.",
-      "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh atau melebihi batas jumlah. Kirim ulang lampiran yang dibutuhkan untuk permintaan ini.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-      "ATTACHMENTS_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} tidak bisa menjalankan tindakan ini karena izin grup sudah kedaluwarsa atau tidak diizinkan.\nMinta pemilik rekan untuk mengirim ulang permintaan di grup ini.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "Izin grup untuk {{name}} sementara belum bisa diverifikasi, jadi tindakan ini tidak dijalankan.\nCoba lagi setelah koneksi pulih.",
+      "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran gagal dikirim ke {{name}} karena gagal diunduh atau melewati batas jumlah.\nKirim ulang lampiran yang diperlukan.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran gagal diunduh sehingga tidak sampai ke {{name}}.\nKirim ulang lampiran yang diperlukan.",
+      "ATTACHMENTS_LIMIT_REACHED": "Jumlah lampiran melewati batas sehingga sebagian tidak sampai ke {{name}}.\nKirim sisanya secara bertahap.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran gagal diunduh dan lainnya melewati batas jumlah untuk {{name}}.\nKirim ulang secara bertahap.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "Saat ini belum ada Cindy yang online di komputer {{name}}.\nBuka dan sambungkan Cindy di komputermu, lalu coba lagi.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} belum memilih komputer untuk grup ini.\nPilih satu komputer dan permintaan ini akan dilanjutkan otomatis.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.\nPastikan Cindy di komputer itu online, atau pilih komputer lain.",
       "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
     }
   },
@@ -360,7 +377,17 @@
     "allowMemberMentionAll": "Izinkan semua anggota @everyone",
     "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
     "allowMentionAllBots": "Izinkan @semua Rekan",
-    "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu."
+    "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu.",
+    "topicModeSection": "Mode Topik",
+    "topicMode": "Mode Topik",
+    "topicModeHint": "Mengatur beranda grup menjadi daftar topik. Balasan tetap di dalam masing-masing topik dan tidak bisa dibagikan ke beranda grup.",
+    "topicModeSwitchTitle": "Aktifkan Mode Topik?",
+    "topicModeSwitchMessage": "Balas otomatis sedang diatur ke “Semua Rekan membalas”. Mengaktifkan Mode Topik juga mengubahnya menjadi “Hanya yang di-@ membalas”.",
+    "topicModeSwitchConfirm": "Aktifkan Mode Topik",
+    "topicPostPermission": "Siapa yang dapat membuat topik baru",
+    "topicPostPermissionAll": "Semua anggota",
+    "topicPostPermissionManagers": "Hanya pemilik grup dan admin",
+    "replyModeTopicAllNote": "Di Mode Topik, balas otomatis hanya berlaku untuk topik baru di beranda grup. Balasan di dalam topik tetap memerlukan @mention atau kutipan."
   },
   "errors": {
     "memberLimit": "Satu grup butuh 2–6 Rekan",
@@ -390,7 +417,11 @@
     "allHumansMentionForbidden": "Hanya pemilik grup dan admin yang bisa @everyone.",
     "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati",
     "stopOwnershipUnknown": "Sebagian pekerjaan tidak bisa dihentikan karena pengajunya tidak bisa dipastikan.",
-    "nothingToStop": "Tidak ada pekerjaan aktif yang bisa dihentikan."
+    "nothingToStop": "Tidak ada pekerjaan aktif yang bisa dihentikan.",
+    "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
+    "threadShareForbidden": "Berbagi balasan ke beranda grup tidak tersedia di Mode Topik.",
+    "topicRootDeleted": "Topik ini telah dihapus dan tidak menerima balasan lagi.",
+    "messageDeleteForbidden": "Kamu tidak memiliki izin untuk menghapus pesan ini."
   },
   "followUp": {
     "next": "Pembagian kerja · Langkah berikutnya",
@@ -512,7 +543,14 @@
       "card": "Kartu"
     },
     "selectText": "Pilih teks",
-    "repliedToTopic": "Membalas topik"
+    "repliedToTopic": "Membalas topik",
+    "rootDeletedReadOnly": "Topik asli telah dihapus. Balasan sebelumnya tetap bersifat hanya baca.",
+    "deleteMessage": "Hapus pesan",
+    "deleteMessageTitle": "Hapus pesan ini?",
+    "deleteMessageBody": "Pesan ini akan dihapus permanen untuk semua anggota grup.",
+    "deleteTopicTitle": "Hapus topik ini?",
+    "deleteTopicMessage": "Topik asli akan dihapus permanen. Balasan yang ada tetap bersifat hanya baca.",
+    "deleteMessageConfirm": "Hapus"
   },
   "mask": {
     "toolAccess": "Izin tool",
@@ -769,5 +807,10 @@
     "many_other": "{{count}} kegagalan balasan",
     "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
     "dismissAll": "Hapus semua"
+  },
+  "topicCard": {
+    "replyTopic": "Balas topik",
+    "expand": "Luaskan",
+    "collapse": "Ciutkan"
   }
 }

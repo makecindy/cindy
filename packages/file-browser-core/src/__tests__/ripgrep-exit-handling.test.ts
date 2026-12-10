@@ -184,7 +184,7 @@ describe('RipgrepSearcher fatal exit handling', () => {
     });
   }
 
-  it('includes .NET sources in the search glob protocol', async () => {
+  it('matches supported file extensions case-insensitively even for case-sensitive searches', async () => {
     let args: readonly string[] = [];
     spawnHandler = (_command, actualArgs) => {
       args = actualArgs ?? [];
@@ -192,11 +192,12 @@ describe('RipgrepSearcher fatal exit handling', () => {
     };
     const RipgrepSearcher = await importSearcher();
     const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger: makeLogger() });
-    const id = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 100 });
+    const id = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: true, maxMatches: 100 });
     await waitForSearch(searcher, id);
-    const globs = args.filter((_arg, index) => index > 0 && args[index - 1] === '--glob');
-    expect(globs).toEqual(expect.arrayContaining(['*.props', '*.axaml', '*.csproj.user', '*.razor', '*.graphqls', '*.thrift']));
-    expect(globs).not.toContain('*.nupkg');
+    const globs = args.filter((_arg, index) => index > 0 && args[index - 1] === '--iglob');
+    expect(globs).toEqual(expect.arrayContaining(['*.txt', '*.md', '*.props', '*.axaml', '*.csproj.user', '*.razor', '*.graphqls', '*.thrift']));
+    expect(args).not.toContain('*.nupkg');
+    expect(args).not.toContain('-i');
   });
 
   it('emits type:error when rg exits with code 2', async () => {

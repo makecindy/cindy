@@ -27,6 +27,7 @@ export const HOST_SEND_FAILURE_CODES = [
 export type HostSendFailureCode = (typeof HOST_SEND_FAILURE_CODES)[number];
 
 export const HOST_STARTUP_ERROR_REASON = Symbol('hostStartupErrorReason');
+export const LOCAL_ACP_STARTUP_RETRY_GENERATION = Symbol('localAcpStartupRetryGeneration');
 
 export type HostSendOutcome = {
   kind: 'host-send';
@@ -34,6 +35,7 @@ export type HostSendOutcome = {
   code: HostSendFailureCode;
   message: string;
   [HOST_STARTUP_ERROR_REASON]?: typeof ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
+  [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   busySessionIds?: string[];
   startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable';
   startupReplayScope?: 'full-bootstrap' | 'none';

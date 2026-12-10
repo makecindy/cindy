@@ -125,6 +125,13 @@ function replyScopeWiringProblem(source: string): string | null {
   return null;
 }
 
+it('checks account-scoped plugin reads before any other window dispatch', () => {
+  const dispatch = between(read(path.join(desktopMain, 'bootstrap-electron.ts')), 'const routed = registerHostIpcProxies({', 'admit: {');
+  expect(dispatch.replace(/\s+/g, '')).toContain('asyncinvoke(event,entry,args,document){if(isAccountScopedPluginRead(entry.channel)){'
+    + 'returndeliverPluginRead(document.signal,()=>isAppSessionBoundaryPending()||authManager.getAuthState().ownerBoundaryPending'
+    + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -157,7 +164,9 @@ describe('Host main.ts wiring', () => {
 
   it('begins every owner boundary through runOwnerBoundary, before its teardown', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
-    assert.equal(main.split('runOwnerBoundary(ownerBoundary, {').length - 1, 3);
+    const shutdown = read(path.join(hostSrc, 'finish-host-shutdown.ts'));
+    assert.equal(main.split('runOwnerBoundary(ownerBoundary, {').length - 1, 2);
+    assert.equal(shutdown.split('runOwnerBoundary(boundary, {').length - 1, 1);
     assert.equal(main.split('ownerBoundary.begin()').length - 1, 1, 'the only direct begin is the HTTP logout dep');
     const logout = main.slice(main.indexOf('  logout: async () => {'), main.indexOf('  listSessions: async'));
     const logoutBoundary = logout.indexOf('runOwnerBoundary(ownerBoundary, {');
@@ -175,11 +184,16 @@ describe('Host main.ts wiring', () => {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
     const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
-    const stopBoundary = stop.indexOf('runOwnerBoundary(ownerBoundary, {');
-    assert.ok(stopBoundary > 0);
-    for (const teardown of ['server.stopAccepting(nativeHandoff)', 'beginHostOwnerHandoff()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
-      assert.ok(stop.indexOf(teardown) > stopBoundary, `${teardown} runs inside the shutdown boundary`);
-    }
+    const stopBoundary = call(stop, 'finishHostShutdown(');
+    assert.ok(stopBoundary.startsWith('finishHostShutdown(ownerBoundary,server,{'));
+    assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
+    const dispose = call(stopBoundary, 'dispose:async()=>{');
+    const reap = dispose.indexOf('reapCodexToolTreesSync();');
+    assert.ok(reap > 0 && dispose.indexOf('awaitdisposeOwnerRuntime();') > reap);
+    const shutdownBoundary = call(shutdown, 'runOwnerBoundary(');
+    assert.ok(shutdownBoundary.startsWith('runOwnerBoundary(boundary,{beforeDispose:async()=>{'));
+    assert.ok(call(shutdownBoundary, 'beforeDispose:async()=>{').includes('server.stopAccepting(ports.handoff())'));
+    assert.ok(shutdownBoundary.endsWith('dispose:ports.dispose})'));
     const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
     assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
@@ -514,7 +528,7 @@ describe('Host copies of desktop expressions', () => {
   it('starts a live generated-image delivery with the desktop function, line for line', () => {
     const signature = 'function deliverCodexGeneratedImage(sessionId: string, event: AgentEvent): Promise<readonly AgentEvent[]> {';
     const desktop = between(read(path.join(desktopMain, 'maker-ipc/register.ts')), signature, '\nfunction broadcastSyntheticToolEvent(');
-    const host = between(read(path.join(hostAgent, 'generated-images.ts')), signature, 'return { delivery, deliverCodexGeneratedImage };');
+    const host = between(read(path.join(hostAgent, 'generated-images.ts')), signature, '\n  function retry(');
     assert.ok(desktop.split('\n').length > 8);
     expect(host, 'compare apps/host/src/agent/generated-images.ts with register.ts deliverCodexGeneratedImage '
       + '(release table section 7, item 32)').toBe(desktop.replaceAll('generatedImageDelivery.start(', 'delivery.start('));

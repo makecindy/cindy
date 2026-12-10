@@ -100,7 +100,7 @@ export interface ChatServerAgentToolsPorts {
   assistantActorId?(): string | null;
   canPostAsBot?(actorId: string): boolean;
   ensureAssistantSessionsReady(): Promise<void>;
-  assistantSessions?(): Record<string, { sessionId: string }>;
+  assistantSessions?(): Record<string, { sessionId: string; previousSessionIds?: string[] }>;
   taskCards?(): Record<string, { roomId: string; taskId: string; deviceId: string | null }>;
 }
 
@@ -353,7 +353,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     try {
       const assistants = ports.assistantSessions?.() ?? {};
       for (const [key, record] of Object.entries(assistants)) {
-        if (record.sessionId !== sessionId) continue;
+        if (record.sessionId !== sessionId && !record.previousSessionIds?.includes(sessionId)) continue;
         const [roomId, threadPart] = key.split(':thread:');
         if (!roomId || !chatId.safeParse(roomId).success) continue;
         const threadRootId = threadPart && chatId.safeParse(threadPart).success ? threadPart : undefined;
@@ -1385,6 +1385,14 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         let shareError: Record<string, unknown> | undefined;
         if (input.alsoShareToMain) {
           const shareOperationId = botGroupThreadShareOperationId(posted.id);
+          if (s.room.chat_mode === 'topic') {
+            shareError = {
+              code: 'THREAD_SHARE_FORBIDDEN',
+              message: '话题模式群聊不支持将话题回复贴回主群。',
+              retryable: false,
+              share_operation_id: shareOperationId,
+            };
+          } else {
           try {
             const replySource = await readSingleMessage(roomId, posted.id);
             if (!replySource || !isShareableThreadReply(replySource)) {
@@ -1421,6 +1429,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             } else {
               shareError = mapShareFailure(error, shareOperationId);
             }
+          }
           }
         }
 

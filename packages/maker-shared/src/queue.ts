@@ -86,15 +86,16 @@ export function queueMoveAnchor(
 
 export function readQueueMoveAnchor(opts: unknown): QueueMoveAnchor | 'invalid' | undefined {
   if (!opts || typeof opts !== 'object') return undefined;
-  const hasBefore = 'beforeClientId' in opts && opts.beforeClientId !== undefined;
-  const hasAfter = 'afterClientId' in opts && opts.afterClientId !== undefined;
+  const hasBefore = Object.hasOwn(opts, 'beforeClientId') && (opts as { beforeClientId?: unknown }).beforeClientId !== undefined;
+  const hasAfter = Object.hasOwn(opts, 'afterClientId') && (opts as { afterClientId?: unknown }).afterClientId !== undefined;
   if (!hasBefore && !hasAfter) return undefined;
   if (hasBefore && hasAfter) return 'invalid';
   const value = hasBefore
     ? (opts as { beforeClientId?: unknown }).beforeClientId
     : (opts as { afterClientId?: unknown }).afterClientId;
-  if (typeof value !== 'string' || value.length === 0) return 'invalid';
-  return hasBefore ? { beforeClientId: value } : { afterClientId: value };
+  const id = sanitizeSourceMessageClientId(value);
+  if (!id || id !== value) return 'invalid';
+  return hasBefore ? { beforeClientId: id } : { afterClientId: id };
 }
 
 export interface QueueProjectionLike {

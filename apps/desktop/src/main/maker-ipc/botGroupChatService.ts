@@ -208,6 +208,7 @@ export interface BotGroupStepSettledEvent {
   memberBotIds: string[];
   planId: string;
   position: number;
+  botId?: string;
   botName: string;
   task: string;
   outcome: 'done' | 'failed';
@@ -1423,6 +1424,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
           memberBotIds: members.map((member) => member.botId),
           planId,
           position,
+          botId: step.botId,
           botName: authorName,
           task: step.task,
           outcome: outcome.kind,
@@ -2143,6 +2145,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 }
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
+  captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

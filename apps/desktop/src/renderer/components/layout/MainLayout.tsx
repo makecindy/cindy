@@ -176,7 +176,7 @@ import { useSchemaDriftWarningToast } from '@/hooks/useSchemaDriftWarningToast';
 import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcutRecoveryToast';
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
-import { patchDraft } from '@/state/newMakerDraft';
+import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { cn } from '@/lib/utils';
 import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
@@ -217,20 +217,40 @@ const SIDEBAR_RAIL_KEY = 'sidebar-rail';
 
 const RSB_TERRITORY_SELECTOR = '[data-panel-drag-root="right-tabs"], [data-rsb-territory]';
 
-function readCollapsedFor(sessionId: string | null): boolean {
-  if (!sessionId) return true;
-  return readPanelCollapsed('right-tabs', { sessionId }, true);
+function isCanonicalPartnerSession(sessionId: string | null): boolean {
+  if (!sessionId) return false;
+  const localBot = findBotProfileForSession(getBotProfiles(), sessionId);
+  if (localBot && canonicalBotSessionId(localBot) === sessionId) return true;
+  return readRemoteBots().some((bot) => bot.sessionId === sessionId);
 }
 
-function writeCollapsedFor(sessionId: string | null, collapsed: boolean): void {
+function readCollapsedFor(sessionId: string | null, partnerScope?: boolean): boolean {
+  if (!sessionId) return true;
+  return readPanelCollapsed(
+    'right-tabs',
+    { sessionId, partnerScope: partnerScope ?? isCanonicalPartnerSession(sessionId) },
+    true,
+  );
+}
+
+function writeCollapsedFor(
+  sessionId: string | null,
+  collapsed: boolean,
+  partnerScope?: boolean,
+): void {
   if (!sessionId) return;
-  writePanelCollapsed('right-tabs', { sessionId }, collapsed);
+  writePanelCollapsed(
+    'right-tabs',
+    { sessionId, partnerScope: partnerScope ?? isCanonicalPartnerSession(sessionId) },
+    collapsed,
+  );
 }
 
 interface RightSidebarSessionDeclarationOptions {
   initialCollapsed?: boolean;
   writeInitialCollapsedRecord?: boolean;
   subagentsAvailable?: boolean;
+  partnerScope?: boolean;
 }
 
 const applicationMenuLog = createLogger('ApplicationMenu');
@@ -453,14 +473,14 @@ export function MainLayout() {
       const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean';
       if (pendingReveal) {
         setIsRightSidebarCollapsed(false);
-        writeCollapsedFor(sessionId, false);
+        writeCollapsedFor(sessionId, false, opts.partnerScope);
       } else {
         const nextCollapsed = hasInitialCollapsed
           ? opts.initialCollapsed === true
-          : readCollapsedFor(sessionId);
+          : readCollapsedFor(sessionId, opts.partnerScope);
         setIsRightSidebarCollapsed(nextCollapsed);
         if (hasInitialCollapsed && opts.writeInitialCollapsedRecord === true) {
-          writeCollapsedFor(sessionId, nextCollapsed);
+          writeCollapsedFor(sessionId, nextCollapsed, opts.partnerScope);
         }
       }
 
@@ -811,7 +831,7 @@ export function MainLayout() {
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => {
       if (payload.type === 'chat-message') {
         const search = new URLSearchParams({ messageId: payload.messageId });
@@ -884,8 +904,7 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'new-session') {
-        patchDraft({ workingDir: payload.workingDir, extraDirs: [], writableDirs: [] });
-        navigate('/cc-agent/new');
+        openNewTaskInProject(navigate, { deviceId: null, workingDir: payload.workingDir });
         return;
       }
       if (payload.type === 'share-import') {
@@ -916,10 +935,11 @@ export function MainLayout() {
             : '';
         const intent = payload.tab === 'billing' && payload.intent === 'topup' ? '&intent=topup' : '';
         const imGroup = payload.tab === 'im-bot' && payload.imGroup ? `&imGroup=${payload.imGroup}` : '';
+        const imApp = payload.tab === 'im-bot' && payload.imApp ? `&imApp=${payload.imApp}` : '';
         const device = payload.tab === 'remote-control' && payload.focusDeviceId
           ? '&section=devices&device=' + encodeURIComponent(payload.focusDeviceId)
           : '';
-        navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${device}`);
+        navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${imApp}${device}`);
       }
     },
   );
@@ -989,10 +1009,20 @@ export function MainLayout() {
 
   const rightSidebarRef = useRef<RightSidebarHandle>(null);
 
+  const declaredPartnerScopeFor = useStableCallback((sessionId: string | null): boolean | undefined =>
+    sessionId && latestRightSidebarDeclarationRef.current?.sessionId === sessionId
+      ? latestRightSidebarDeclarationRef.current.opts.partnerScope
+      : undefined,
+  );
+
   const handleOpenRightSidebar = useStableCallback(() => {
     if (!rsbWindow.loaded) return;
     if (rsbDetached) {
-      writeCollapsedFor(rightSidebarSessionId, false);
+      writeCollapsedFor(
+        rightSidebarSessionId,
+        false,
+        declaredPartnerScopeFor(rightSidebarSessionId),
+      );
       void window.electronAPI.rightSidebarWindow
         .open()
         .catch((err) => log.warn('show detached right sidebar failed', err));
@@ -1000,7 +1030,11 @@ export function MainLayout() {
     }
     if (!isRightSidebarCollapsed) return;
     rightSidebarRef.current?.requestAnimateNextChange();
-    writeCollapsedFor(rightSidebarSessionId, false);
+    writeCollapsedFor(
+      rightSidebarSessionId,
+      false,
+      declaredPartnerScopeFor(rightSidebarSessionId),
+    );
     setIsRightSidebarCollapsed(false);
   });
 
@@ -1008,7 +1042,11 @@ export function MainLayout() {
     if (rsbDetached || isRightSidebarCollapsed) return;
     onUserCollapseRightSidebar();
     rightSidebarRef.current?.requestAnimateNextChange();
-    writeCollapsedFor(rightSidebarSessionId, true);
+    writeCollapsedFor(
+      rightSidebarSessionId,
+      true,
+      declaredPartnerScopeFor(rightSidebarSessionId),
+    );
     setIsRightSidebarCollapsed(true);
   });
 
@@ -1043,7 +1081,7 @@ export function MainLayout() {
     if (sessionId == null) return;
     rightSidebarRef.current?.requestAnimateNextChange();
     setIsRightSidebarCollapsed(true);
-    writeCollapsedFor(sessionId, true);
+    writeCollapsedFor(sessionId, true, declaredPartnerScopeFor(sessionId));
   });
 
   useEffect(() => {
@@ -1072,7 +1110,7 @@ export function MainLayout() {
       const detachedNow = !isSecondaryWindow() && windowState.detached;
       if (detachedNow) {
         if (!targetSessionId) return;
-        writeCollapsedFor(targetSessionId, targetCollapsed);
+        writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
         if (visibility === 'open') {
           detachedHostSessionIdRef.current = detachedHostAfterOpen({
             currentSessionId,
@@ -1091,7 +1129,7 @@ export function MainLayout() {
         return;
       }
       if (targetSessionId === currentSessionId) {
-        writeCollapsedFor(targetSessionId, targetCollapsed);
+        writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
         setIsRightSidebarCollapsed((prev) => {
           if (prev === targetCollapsed) return prev;
           if (shouldAnimateSidebarVisibilityRequest(opts)) {
@@ -1100,7 +1138,7 @@ export function MainLayout() {
           return targetCollapsed;
         });
       } else if (targetSessionId) {
-        writeCollapsedFor(targetSessionId, targetCollapsed);
+        writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
         if (visibility === 'open' && opts.userInitiated !== false) {
           navigateToSessionRef.current?.(targetSessionId);
         }
@@ -1987,6 +2025,15 @@ export function MainLayout() {
       subscribeVisibleTab: (listener) => {
         rightSidebarActiveTabListeners.current.add(listener);
         return () => { rightSidebarActiveTabListeners.current.delete(listener); };
+      },
+      getTabAvailabilityInput: (sessionId) => {
+        if (rightSidebarSessionIdRef.current !== sessionId) return null;
+        const workdir = rightSidebarWorkdirInfoRef.current;
+        return {
+          remoteHostId: workdir.remoteHostId,
+          deviceLinkDeviceId: workdir.deviceLinkDeviceId,
+          subagentsAvailable: rightSidebarSubagentsAvailableRef.current,
+        };
       },
       setAvailable: setRightSidebarAvailable,
       setSessionId: declareRightSidebarSessionId,

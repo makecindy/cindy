@@ -3192,6 +3192,111 @@ describe('换到供应商组那一项：由组选一台能用的电脑(provider-
       sdkSessionId: null,
     }));
   });
+
+  it('clears stale provider-group binding after DB commit and before bootstrap when switching to a standalone builtin route', async () => {
+    const order: string[] = [];
+    const pending = createPendingAgentSwitchRegistry();
+    let row = makeRow({ agentKind: 'cc', model: 'claude-opus-5-5', providerId: 'anthropic', agentDeviceId: 'mac-mini' });
+    const clearProviderGroupBinding = vi.fn(async () => { order.push('clear'); });
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        order.push('db');
+        row = { ...row, ...patch, providerId: patch.providerId ?? null, agentDeviceId: patch.agentDeviceId ?? null };
+      }),
+      bootstrapSwitchedSession: vi.fn(async () => { order.push('bootstrap'); }),
+    });
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null,
+    });
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+    expect(order).toEqual(['db', 'clear', 'bootstrap']);
+  });
+
+  it('clears stale provider-group binding for internal Smart Routing switches off a remote group, while preserving DB rollback on failure', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', model: 'claude-opus-5-5', providerId: 'anthropic', agentDeviceId: 'mac-mini' })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+    });
+
+    vi.mocked(deps.applyAgentSwitchToDb).mockRejectedValueOnce(new Error('db write failed'));
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    })).rejects.toThrow('db write failed');
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+  });
+
+  it('preserves provider-group binding on internal group relocation, group-resolved target, and same-device same-provider engine switch', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const makeSwitchDeps = (rowOverride: Partial<AgentSwitchSessionRow>, resolved?: { agentDeviceId: string | null; providerId: string | null }) => makeDeps({
+      getSessionRow: vi.fn(async () => makeRow(rowOverride)),
+      assertAgentDeviceRouteUsable: vi.fn(async () => undefined),
+      resolveProviderGroupTarget: vi.fn(async () => resolved ?? null),
+      clearProviderGroupBinding,
+    }).deps;
+
+    await performSessionAgentSwitch(makeSwitchDeps({ agentDeviceId: 'mac-mini', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, providerGroupRelocation: true,
+    });
+    await performSessionAgentSwitch(makeSwitchDeps({ agentDeviceId: 'mac-mini', providerId: 'anthropic' }, { agentDeviceId: 'office-pc', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: 'group-host', applyNow: true,
+    });
+    await performSessionAgentSwitch(makeSwitchDeps({ agentKind: 'cc', agentDeviceId: 'mac-mini', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'pi', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: 'mac-mini', applyNow: true,
+    });
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+  });
+
+  it('passes keepLocalBinding when an implicit same-device provider becomes explicit and clears on same-engine provider switch', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const { deps: implicitDeps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', agentDeviceId: null, providerId: null })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+    });
+    await performSessionAgentSwitch(implicitDeps, {
+      sessionId: 's1', targetAgentKind: 'pi', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1', {
+      keepLocalBinding: { agentDeviceId: null, providerId: 'anthropic' },
+    });
+
+    clearProviderGroupBinding.mockClear();
+    const { deps: sameEngineDeps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', agentDeviceId: null, providerId: 'anthropic' })),
+      selectSameAgentModel: vi.fn(async () => ({ deferred: false })),
+      clearProviderGroupBinding,
+    });
+    await performSessionAgentSwitch(sameEngineDeps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic-2', agentDeviceId: null,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+  });
 });
 
 describe('relocateForFreshStart (opening a task elsewhere when its own computer failed to start)', () => {
@@ -3248,6 +3353,26 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect(boundary.fromAgentDeviceName).toBeNull();
     expect(boundary.toAgentDeviceName).toBeNull();
     expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks the deferred handoff generation at publication, before publishing its pending text', async () => {
+    let generation = 0;
+    const { deps } = makeDeps({
+      readPendingHandoffGeneration: () => generation,
+      insertBoundaryMessage: vi.fn(async (_id, _body, publication) => {
+        generation++;
+        publication!.beforePublish();
+        publication!.onPublished();
+        return 'boundary';
+      }),
+    });
+    const relocation = await relocateForFreshStart(deps, {
+      sessionId: 's1', agentDeviceId: 'share:s1', providerId: 'anthropic',
+      sharedRelocation: true, deferSharedCommit: true,
+    });
+    await expect(relocation.commit!()).rejects.toThrow('Session history changed during agent relocation');
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
   it('allows shared fresh-start handoff for a shared plugin engine while keeping non-shared acp relocation rejected', async () => {

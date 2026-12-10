@@ -70,6 +70,7 @@ import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { agentActivityNative } from '@/widgets/agentActivityPush';
+import { TestFlightUpdateBadge } from '@/update/TestFlightUpdateIndicators';
 import AboutSettingsScreen from './settings/about';
 import AppearanceSettingsScreen from './settings/appearance';
 import ConnectionSettingsScreen from './settings/connection';
@@ -433,6 +434,7 @@ export default function SettingsScreen() {
             label={t('settings.aboutCindy.title')}
             onPress={() => openCategory('about')}
             testID="settings.about.row"
+            trailing={<TestFlightUpdateBadge />}
             {...categoryRow('about')}
             value={appVersion}
           />

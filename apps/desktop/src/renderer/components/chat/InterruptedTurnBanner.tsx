@@ -44,6 +44,7 @@ export function InterruptedTurnBanner({
       style={style}
       data-testid="interrupted-turn-banner"
       data-banner-kind="interrupted"
+      tone="neutral"
       icon={<CirclePause size={16} />}
       message={t('chat.interruptedBanner.text')}
       onDismiss={onDismiss}

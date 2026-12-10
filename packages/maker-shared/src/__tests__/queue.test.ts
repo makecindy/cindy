@@ -543,6 +543,10 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(readQueueMoveAnchor({ afterClientId: 'b' })).toEqual({ afterClientId: 'b' });
     expect(readQueueMoveAnchor({ beforeClientId: 'a', afterClientId: 'b' })).toBe('invalid');
     expect(readQueueMoveAnchor({ beforeClientId: '' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: ' b' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: 'x'.repeat(257) })).toBe('invalid');
+    expect(readQueueMoveAnchor(Object.create({ beforeClientId: 'b' }))).toBeUndefined();
+    expect(readQueueMoveAnchor({ beforeClientId: undefined })).toBeUndefined();
     expect(readQueueMoveAnchor({ afterClientId: 3 })).toBe('invalid');
   });
 
