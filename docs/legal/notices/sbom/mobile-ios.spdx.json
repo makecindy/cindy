@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/114e6ec9fac8a34e5c0e6970fcef5cbb6ba7834d511a9e1682d6900eb98dfc84",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/9c62ca02be6e7edbcc22888fdf5cb05d70098a7d6b658c51d73b90114f690996",
   "creationInfo": {
-    "created": "2026-12-10T08:53:25Z",
+    "created": "2026-12-10T09:49:23Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -3605,8 +3605,8 @@
     },
     {
       "name": "brace-expansion",
-      "SPDXID": "SPDXRef-Package-0f66532ca9b9986b",
-      "versionInfo": "5.0.8",
+      "SPDXID": "SPDXRef-Package-b416c9d4968c0745",
+      "versionInfo": "5.1.4",
       "downloadLocation": "https://github.com/juliangruber/brace-expansion",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -3616,7 +3616,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/brace-expansion@5.0.8"
+          "referenceLocator": "pkg:npm/brace-expansion@5.1.4"
         }
       ]
     },
@@ -11466,7 +11466,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-0f66532ca9b9986b"
+      "relatedSpdxElement": "SPDXRef-Package-b416c9d4968c0745"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
