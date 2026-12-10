@@ -269,6 +269,11 @@ export function commitActiveAppSession(
   return { ...active };
 }
 
+export function commitAccountFreeAppSession(mode: Extract<AppSessionMode, 'local' | 'signed-out'>, projectionRepaired: boolean): void {
+  commitActiveAppSession(mode);
+  if (projectionRepaired) commitActiveAppSession(mode, undefined, true, 'projection-repair');
+}
+
 /** Update only this process after a passive instance signs out or is quarantined. */
 export function commitVolatileAppSession(
   mode: AppSessionMode,

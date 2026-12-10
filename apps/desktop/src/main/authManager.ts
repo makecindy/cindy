@@ -193,6 +193,7 @@ import { LOGIN_CAPTCHA_PAGE_PATH } from '../shared/webviewPartition';
 import {
   activeOwnerScopeKey,
   beginAppSessionBoundary,
+  commitAccountFreeAppSession,
   commitActiveAppSession,
   commitVolatileAppSession,
   getActiveAppSession,
@@ -2924,13 +2925,10 @@ async function withAccountFreeOwnerCommit(opts: {
           });
           authCleared = true;
         }
-        commitActiveAppSession(opts.nextMode);
         // Same-owner account-free repair: advance the owner generation after the
         // real commit so activeOwnerScopeKey() changes and stale captured scopes
         // are rejected across the teardown.
-        if (forceBumpGeneration) {
-          commitActiveAppSession(opts.nextMode, undefined, true, 'projection-repair');
-        }
+        commitAccountFreeAppSession(opts.nextMode, forceBumpGeneration);
       },
     });
   } catch (error) {

@@ -29,6 +29,7 @@ vi.mock('../authBoundaryQuarantine.js', () => ({
 import {
   beginAppSessionBoundary,
   onAppSessionInvalidated,
+  commitAccountFreeAppSession,
   commitActiveAppSession,
   commitVolatileAppSession,
   getActiveAppSession,
@@ -215,40 +216,23 @@ describe('cloud session realm publication', () => {
 // move, while notifying consumers before a different owner becomes visible.
 // Existing request-scope tests did not expose the reason for an invalidation.
 describe('session invalidation reasons', () => {
-  it('marks the actual local-auth repair commit as projection repair', async () => {
+  it.each([false, true])('preserves the local owner when committing projection repair (repaired=%s)', repaired => {
     commitActiveAppSession('local');
+    const previous = getActiveAppSession();
     const observed: unknown[] = [];
     const off = onAppSessionInvalidated(change => observed.push(change));
-    const dependencies = {
-      getActiveAppSession, beginAppSessionBoundary, commitActiveAppSession, commitVolatileAppSession,
-      assertNotClientModeLocalAuthWrite: vi.fn(),
-      LOCAL_DATA_OWNER_ID: getActiveAppSession().dataOwnerId,
-      isPassiveSharedUserDataInstance: () => false,
-      withGhostSkillProjectionOwnerCommit: async (options: {
-        prepareTransition: (value: { ownerChanged: boolean }) => Promise<void>;
-        prepareCommit: () => Promise<void>; commit: () => void;
-      }) => {
-        await options.prepareTransition({ ownerChanged: false });
-        await options.prepareCommit();
-        return options.commit();
-      },
-      authSessionTeardown: vi.fn(), projectionRepairTeardown: vi.fn(async () => {}),
-      clearAuth: vi.fn(), notifyRendererAuthBoundaryPending: vi.fn(),
-      enterOwnerChangeShellPending: vi.fn(), leaveOwnerChangeShellPending: vi.fn(),
-      requestStableOwnerPostCommit: vi.fn(), notifyRenderer: vi.fn(), notifyAuthListeners: vi.fn(),
-    };
-    const start = authSource.indexOf('async function withAccountFreeOwnerCommit(');
-    const source = authSource.slice(start, authSource.indexOf('\n}\n', start) + 2);
-    const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const repair = new Function('dependencies', `const { ${Object.keys(dependencies).join(', ')} } = dependencies; ${compiled}; return withAccountFreeOwnerCommit;`)(dependencies);
+    const release = beginAppSessionBoundary();
     try {
-      await repair({ reason: 'test-local-repair', nextMode: 'local', notify: false });
-      expect(dependencies.projectionRepairTeardown).toHaveBeenCalledOnce();
+      commitAccountFreeAppSession('local', repaired);
+      expect(getActiveAppSession()).toEqual({ ...previous, generation: previous.generation + Number(repaired) });
       expect(observed).toEqual([
         { kind: 'boundary', ownerChanged: false },
-        { kind: 'commit', ownerChanged: false, generationReason: 'projection-repair' },
+        ...(repaired ? [{ kind: 'commit', ownerChanged: false, generationReason: 'projection-repair' }] : []),
       ]);
-    } finally { off(); }
+    } finally {
+      release();
+      off();
+    }
   });
 
   it.each([commitActiveAppSession, commitVolatileAppSession])('identifies repair and ownership changes before publication', (commit) => {

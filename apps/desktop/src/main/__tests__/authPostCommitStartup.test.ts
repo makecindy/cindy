@@ -347,7 +347,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
       beginAppSessionBoundary: () => () => {},
       authSessionTeardown: async () => { if (fails) throw new Error('teardown unavailable'); },
       clearAuth: vi.fn(),
-      commitActiveAppSession: (nextMode: string) => { mode = nextMode; },
+      commitAccountFreeAppSession: (nextMode: string) => { mode = nextMode; },
       notifyRenderer: () => projections.push({ mode, pending }),
       notifyAuthListeners: vi.fn(),
       requestStableOwnerPostCommit: vi.fn(),
