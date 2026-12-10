@@ -5,6 +5,7 @@ import { observeFileTransferProgress, type FileTransferProgress } from '@/lib/fi
 import { fileBrowserApiFor, onFileTreeEventFor } from '@/lib/fileBrowserTransport';
 import { fileTreeEventPaths, hasFileTreeWatcher, onDirectoryAliasChange } from './useFileTree';
 import { isVideoPath } from '../lib/videoExt';
+import { isDocxPreviewSupported } from '@/lib/docxPreview';
 import {
   fileContentScope,
   getCachedFileContent,
@@ -199,8 +200,9 @@ export function useFileContent(
       setState({ workdir, relPath: null, content: { kind: 'empty' } });
       return;
     }
+    const remoteDocx = Boolean(remoteHostId || deviceId) && isDocxPreviewSupported(relPath);
     const cached = getCachedFileContent(contentCacheScope, relPath);
-    if (cached) {
+    if (cached && !remoteDocx) {
       setState({ workdir, relPath, content: cached });
       setAwaitingVerification(cached.kind !== 'text' || cached.truncated);
       return;
@@ -237,6 +239,13 @@ export function useFileContent(
         const result = await fileBrowserApiFor(deviceId).readFile({ workdir, relPath, remoteHostId });
         if (stale()) return;
         if (result.ok) {
+          if (remoteDocx) {
+            await startBigFetch(result.data.size, result.data.mtimeMs, {
+              kind: 'binary',
+              stat: { relPath, type: 'file', size: result.data.size, mtimeMs: result.data.mtimeMs },
+            });
+            return;
+          }
           if (result.data.truncated && (remoteHostId || deviceId)) {
             await startBigFetch(result.data.size, result.data.mtimeMs, {
               kind: 'text',
@@ -371,6 +380,10 @@ export function useFileContent(
             const result = await api.readFile(request);
             if (stale()) continue;
             const remote = Boolean(remoteHostId || deviceId);
+            if (remote && isDocxPreviewSupported(targetRelPath)) {
+              setRefreshTick(t => t + 1);
+              continue;
+            }
             if (result.ok && (!result.data.truncated || !remote)) {
               const content = { ...result.data, kind: 'text' as const };
               setCachedFileContent(contentCacheScope, content);
@@ -429,6 +442,10 @@ export function useFileContent(
       }
       const current = readQueue.current?.relPath;
       if (current && [...changedPaths].some(p => p === '' || current === p || current.startsWith(`${p}/`))) {
+        if (isDocxPreviewSupported(current) && (remoteHostId || deviceId)) {
+          setRefreshTick(t => t + 1);
+          return;
+        }
         scheduleRead();
       }
     };

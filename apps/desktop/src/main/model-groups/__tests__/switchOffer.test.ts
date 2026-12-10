@@ -1105,6 +1105,7 @@ describe('model group session bindings', () => {
       evaluateTurnRouting,
       applySameEngineRoute,
       performCrossSwitch,
+      commitRoutePick: () => {},
       writeSwitchNote,
     }, sessionId);
 

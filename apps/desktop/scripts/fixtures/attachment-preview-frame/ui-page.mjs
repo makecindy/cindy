@@ -6,7 +6,7 @@ export default {
   name: 'attachment-preview-frame',
   entry: './preview.tsx',
   viewport: { width: 1280, height: 800 },
-  real: 'TextLightbox, FileLightbox, FileBodyView, UnrenderablePlaceholder, OpenInSystemActions, ImageLightbox, PreviewChrome (floating panel, scrim, header) and MarkdownRenderer',
+  real: 'TextLightbox, FileLightbox, FileBodyView, DocxPreview with a real Word parser, UnrenderablePlaceholder, OpenInSystemActions, ImageLightbox, PreviewChrome (floating panel, scrim, header) and MarkdownRenderer',
   notCovered:
     'Native traffic lights and Electron drag regions (geometry only), real file reads, Windows window controls, video/model/Mermaid viewers and Mobile; file stat, document text and image bytes are fixture data; the 「文件已变更」 state is fixture data (its detection and refresh are covered by the targeted vitest); the remote stale copy is fixture data (the refresh outcome handling is covered by the targeted vitest)',
   stubs: {
@@ -19,6 +19,7 @@ export default {
     default: { about: 'An archive that cannot be previewed opens in a compact centered panel over the dimmed conversation' },
     markdown: { about: 'A Markdown document in the same floating panel' },
     image: { about: 'An image in the same floating panel' },
+    word: { about: 'A synthetic Word document parsed by the real browser reader in the standard panel' },
     changed: { about: 'The same document panel with the 「文件已变更」 hint at the top right' },
     stale: { about: 'A remote file whose refetch only reached a cached copy, marked 「历史副本」 in the header' },
   },
@@ -28,7 +29,8 @@ export default {
         document.querySelector('[data-preview-scrim]') &&
         ([...document.querySelectorAll('img')].some((i) => i.complete && i.naturalWidth === 1600) ||
           document.body.innerText.includes('核对步骤') ||
-          document.querySelector('[role=dialog]')?.innerText.includes('59.7 KB')),
+          document.querySelector('[role=dialog]')?.innerText.includes('59.7 KB') ||
+          document.body.innerText.includes('Word 示例阅读')),
     );
     await page.waitForTimeout(300);
   },

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import JSZip from 'jszip';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { FileLightbox } from '../../../src/renderer/components/chat/FileLightbox';
 import { TextLightbox } from '../../../src/renderer/components/chat/TextLightbox';
@@ -12,6 +13,15 @@ const ARCHIVE = '/fixture/2026-11-03-发票归档.zip';
 const ARCHIVE_CACHE = '/fixture/cache-473d6dd49fb70e80510e-internal-name.zip';
 const MARKDOWN = '/fixture/2026-11-03-发票核对说明.md';
 const CACHED_ARCHIVE = '/fixture/cached/2026-11-03-发票归档.zip';
+const WORD = '/fixture/示例文档.docx';
+
+async function docxBytes(): Promise<Uint8Array> {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Word 示例阅读</w:t></w:r></w:p><w:p><w:r><w:t>这是一份虚构文档，不包含任何个人信息。</w:t></w:r></w:p><w:p><w:r><w:t>只读预览保留正文，可以选择与复制；关闭后回到原界面。</w:t></w:r></w:p></w:body></w:document>');
+  return zip.generateAsync({ type: 'uint8array' });
+}
 
 const markdown = [
   '# 发票核对说明',
@@ -59,7 +69,7 @@ function Conversation() {
   );
 }
 
-function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' }) {
+function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' | 'word' }) {
   const [open, setOpen] = useState(true);
   const [image] = useState(sampleImage);
   const remote = kind === 'stale';
@@ -73,6 +83,7 @@ function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 
     >
       <Conversation />
       <ToastContainer />
+      {open && kind === 'word' && <TextLightbox filePath={WORD} onClose={() => setOpen(false)} />}
       {open && kind === 'sheet' && <FileLightbox filePath={ARCHIVE_CACHE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />}
       {open && kind === 'markdown' && (
         <TextLightbox filePath={MARKDOWN} onClose={() => setOpen(false)} />
@@ -116,6 +127,10 @@ mountPage({
       onEvent: subscription('file-browser'),
     },
     readTextFilePreview: async () => ({ success: true, data: markdown, size: markdown.length }),
+    readFileBytes: async () => {
+      const bytes = await docxBytes();
+      return { bytes, size: bytes.byteLength };
+    },
     showItemInFolder: async () => ({ success: false }),
     openPath: async () => '',
   }),
@@ -130,6 +145,8 @@ mountPage({
               ? 'changed'
               : ctx.case === 'stale'
                 ? 'stale'
+              : ctx.case === 'word'
+                ? 'word'
                 : 'sheet'
       }
     />

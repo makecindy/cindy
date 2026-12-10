@@ -49,12 +49,14 @@ import type { FileContent } from './hooks/useFileContent';
 import { useDelayedFlag } from './hooks/useDelayedFlag';
 import { DrawioPreview } from './DrawioPreview';
 import { ImagePreview } from './ImagePreview';
+import { DocxPreview } from './DocxPreview';
+import { isDocxPreviewSupported } from '@/lib/docxPreview';
 import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 import { DocSearchBar } from './DocSearchBar';
 import { setActiveFileBodyHandle } from './lib/activeFileBodyHandle';
 import { loadFileScroll, saveFileScroll } from './lib/fileScrollStore';
 import { isVideoPath } from './lib/videoExt';
-import { basename, formatBytes, formatMtime, toOsAbsolutePath } from './lib/fileMeta';
+import { basename, formatBytes, formatMtime, joinPath, toOsAbsolutePath } from './lib/fileMeta';
 import { OpenInSystemActions } from './OpenInSystemActions';
 import { isDrawioPath } from './lib/drawioExt';
 import { isImagePath } from './lib/imageExt';
@@ -308,7 +310,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const csvTable = showCsvPreview && sameCsvFile ? csvPreview.table : null;
   const isText = content.kind === 'text';
   const isTruncated = content.kind === 'text' && content.truncated;
-  const canEdit = allowEdit && relPath !== null && isText && !isTruncated;
+  const canEdit = allowEdit && relPath !== null && isText && !isTruncated &&
+    !isDocxPreviewSupported(relPath);
   const isMarkdown =
     relPath !== null && detectRenderable(relPath).kind === 'markdown';
   const alwaysEdit = canEdit;
@@ -732,6 +735,19 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     );
   }
 
+  if (
+    content.kind === 'text' && !remoteHostId && !deviceId &&
+    isDocxPreviewSupported(content.relPath)
+  ) {
+    return (
+      <DocxPreview
+        filePath={joinPath(workdir, content.relPath)}
+        size={content.size}
+        mtimeMs={content.mtimeMs}
+      />
+    );
+  }
+
   if (content.kind === 'binary') {
     if (remoteHostId || deviceId) {
       return (
@@ -784,6 +800,16 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
           visible={visible}
+        />
+      );
+    }
+
+    if (isDocxPreviewSupported(content.stat.relPath)) {
+      return (
+        <DocxPreview
+          filePath={joinPath(workdir, content.stat.relPath)}
+          size={content.stat.size}
+          mtimeMs={content.stat.mtimeMs}
         />
       );
     }
@@ -1392,15 +1418,16 @@ function CachedFileBody({
   const [probed, setProbed] = useState(false);
   const isImg = isImagePath(stat.relPath);
   const isPdf = isPdfPath(stat.relPath);
+  const isDocx = isDocxPreviewSupported(stat.relPath);
   const isXlsx = isXlsxPath(stat.relPath);
   const isVideo = isVideoPath(stat.relPath);
-  const showLoading = useDelayedFlag(!probed && !isImg && !isPdf && !isXlsx);
+  const showLoading = useDelayedFlag(!probed && !isImg && !isPdf && !isXlsx && !isDocx);
 
   useEffect(() => {
     setText(null);
     setTextTruncated(false);
     setProbed(false);
-    if (isImg || isPdf || isVideo || isXlsx) return;
+    if (isImg || isPdf || isVideo || isXlsx || isDocx) return;
     let cancelled = false;
     void window.electronAPI.fileBrowser.readCached({ cachePath }).then((res) => {
       if (cancelled) return;
@@ -1413,7 +1440,17 @@ function CachedFileBody({
     return () => {
       cancelled = true;
     };
-  }, [cachePath, isImg, isPdf, isVideo, isXlsx]);
+  }, [cachePath, isImg, isPdf, isVideo, isXlsx, isDocx]);
+
+  if (isDocx) {
+    return (
+      <DocxPreview
+        filePath={cachePath}
+        size={stat.size}
+        mtimeMs={stat.mtimeMs}
+      />
+    );
+  }
 
   if (isImg) {
     return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
