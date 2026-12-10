@@ -24,29 +24,26 @@ export async function readBotDeletionSessions(db: DbClient['drizzle'], ownerRoot
     const storedPath = windows ? sql`replace(${column}, ${'\\'}, '/')` : column;
     return sql`${storedPath} LIKE ${candidatePattern} ESCAPE '!'`;
   });
-  const isInProject = (directory: string | null) => {
-    const normalized = normalizeWorkingDirForStorage(directory);
-    return workingDirEquals(normalized, storedProjectDir)
-      || (normalized?.[storedProjectDir.length] === '/'
-        && workingDirEquals(normalized.slice(0, storedProjectDir.length), storedProjectDir));
-  };
+  const isInProject = (workingDir: string | null) => workingDirEquals(workingDir, storedProjectDir)
+    || (workingDir?.[storedProjectDir.length] === '/'
+      && workingDirEquals(workingDir.slice(0, storedProjectDir.length), storedProjectDir));
   const projectSessionIds = (await db
     .select({
       id: sessions.id,
       projectDir: sessions.projectDir,
       workingDir: sessions.workingDir,
-      worktreePath: sessions.worktreePath,
       remoteHostId: sessions.remoteHostId,
     })
     .from(sessions)
     .where(and(ne(sessions.status, 'deleted'), or(...candidatePaths))))
     .filter((row) => {
       if (ownedSessionIds.has(row.id)) return false;
+      const workingDir = normalizeWorkingDirForStorage(row.workingDir);
       if (sessionIds.has(row.id)) {
         if (row.remoteHostId) return false;
-        if (row.worktreePath && workingDirEquals(row.workingDir, row.worktreePath)) return isInProject(row.workingDir);
+        if (workingDir !== null) return isInProject(workingDir);
       }
-      return workingDirEquals(row.projectDir, storedProjectDir) || isInProject(row.workingDir);
+      return workingDirEquals(row.projectDir, storedProjectDir) || isInProject(workingDir);
     })
     .map((row) => row.id);
   return { sessionIds: [...sessionIds], ownedSessionIds: [...ownedSessionIds], projectSessionIds, projectDir };

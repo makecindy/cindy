@@ -41,6 +41,7 @@ vi.mock('../botProfileFolder.js', async (importOriginal) => ({
 
 import { createBotLifecycleService } from '../botLifecycleService.js';
 import { removeBotProfileFolder } from '../botProfileFolder.js';
+import { hydrateBotProfileRuntime } from '../botProfileRuntime.js';
 import { requestWorkspaceMove, workspaceMoveStatus } from '../../workspace-migration/service.js';
 import * as workspaceMoves from '../../workspace-migration/service.js';
 import * as botProjectMemory from '../botProjectMemory.js';
@@ -98,8 +99,8 @@ function createDatabase(): Database.Database {
     );
     CREATE TABLE bot_session_links (
       id TEXT PRIMARY KEY,
-      bot_id TEXT NOT NULL,
-      session_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL REFERENCES bot_profiles(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       profile_version INTEGER NOT NULL DEFAULT 1,
       role TEXT NOT NULL,
       route_key TEXT,
@@ -123,12 +124,12 @@ function createDatabase(): Database.Database {
     ) VALUES (
       'bot-1', 'Helper', '', '🤖', 'violet', 'active', 1, 'canonical', 1, 1
     );
-    INSERT INTO bot_session_links VALUES
-      ('link-canonical', 'bot-1', 'canonical', 1, 'canonical', NULL, 1, NULL),
-      ('link-delegation', 'bot-1', 'delegation-session', 1, 'delegation', 'delegation:d-1', 1, NULL);
     INSERT INTO sessions (id, source, status, updated_at) VALUES
       ('canonical', 'bot', 'active', 1),
       ('delegation-session', 'bot', 'active', 1);
+    INSERT INTO bot_session_links VALUES
+      ('link-canonical', 'bot-1', 'canonical', 1, 'canonical', NULL, 1, NULL),
+      ('link-delegation', 'bot-1', 'delegation-session', 1, 'delegation', 'delegation:d-1', 1, NULL);
   `);
   return sqlite;
 }
@@ -442,7 +443,12 @@ describe('Bot lifecycle coordinator', () => {
   });
 
   it('pauses, archives and detaches sessions when permanently deleting a Bot', async () => {
-    const result = await service().run({
+    const result = await service({
+      onBeforeDelete: () => {
+        expect(row(sqlite, 'bot_session_links', 'link-canonical').role).toBe('history');
+        expect(row(sqlite, 'bot_session_links', 'link-delegation').role).toBe('history');
+      },
+    }).run({
       botId: 'bot-1',
       action: 'delete',
       confirmName: 'Helper',
@@ -450,8 +456,7 @@ describe('Bot lifecycle coordinator', () => {
     });
 
     expect(sqlite.prepare("SELECT id FROM bot_profiles WHERE id = 'bot-1'").get()).toBeUndefined();
-    expect(row(sqlite, 'bot_session_links', 'link-canonical').role).toBe('history');
-    expect(row(sqlite, 'bot_session_links', 'link-delegation').role).toBe('history');
+    expect(sqlite.prepare('SELECT id FROM bot_session_links').all()).toEqual([]);
     expect(deleteProfileAndDetachSessions).toHaveBeenCalledWith(
       'bot-1',
       expect.arrayContaining(['canonical', 'delegation-session']),
@@ -495,9 +500,10 @@ describe('Bot lifecycle coordinator', () => {
       VALUES (?, 'bot-1', ?, ?, 1)`);
     const insertMessage = sqlite.prepare('INSERT INTO messages (id, session_id, content) VALUES (?, ?, ?)');
     const collaboration = [
-      { id: 'independent-lead', workingDir: independent, projectDir: independent },
-      { id: 'companion-worker', workingDir: independent, projectDir: project },
+      { id: 'independent-lead', workingDir: independent, projectDir: project },
+      { id: 'companion-worker', workingDir: path.join(independent, 'src'), projectDir: project },
       { id: 'inherited-lead', workingDir: path.join(project, 'src'), projectDir: null },
+      { id: 'legacy-project-task', workingDir: null, projectDir: project },
       { id: 'remote-lead', workingDir: project, projectDir: project },
     ];
     for (const { id, workingDir, projectDir } of collaboration) {
@@ -550,10 +556,17 @@ describe('Bot lifecycle coordinator', () => {
     }
 
     expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+    expect(sqlite.prepare('SELECT id, bot_id FROM bot_session_links').all()).toEqual([{ id: 'other-link', bot_id: 'bot-2' }]);
     expect(row(sqlite, 'sessions', 'canonical')).toMatchObject({ source: 'desktop', status: 'archived' });
-    expect(row(sqlite, 'sessions', 'independent-lead')).toMatchObject({ source: 'desktop', status: 'active' });
-    expect(row(sqlite, 'sessions', 'companion-worker')).toMatchObject({ source: 'desktop', status: 'active' });
+    expect.soft(row(sqlite, 'sessions', 'independent-lead'), 'external directory').toMatchObject({ source: 'desktop', status: 'active' });
+    expect.soft(row(sqlite, 'sessions', 'companion-worker'), 'external worktree subdirectory').toMatchObject({ source: 'desktop', status: 'active' });
+    for (const [id, workingDir] of [['independent-lead', independent], ['companion-worker', path.join(independent, 'src')]]) {
+      await expect(hydrateBotProfileRuntime({
+        id, workingDir, agentKind: 'claude-code', model: 'm', vendorOptions: { collabBotId: 'bot-1' },
+      }, {}, { persistSnapshot: false })).resolves.toBeNull();
+    }
     expect(row(sqlite, 'sessions', 'inherited-lead')).toMatchObject({ source: 'desktop', status: 'archived' });
+    expect(row(sqlite, 'sessions', 'legacy-project-task')).toMatchObject({ source: 'desktop', status: 'archived' });
     expect(row(sqlite, 'sessions', 'remote-lead')).toMatchObject({ source: 'desktop', status: 'active' });
     expect(row(sqlite, 'sessions', 'unlinked-project-task')).toMatchObject({ source: 'desktop', status: 'archived' });
     expect(readMessages()).toEqual(messagesBefore);
