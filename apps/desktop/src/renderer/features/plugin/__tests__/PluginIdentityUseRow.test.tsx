@@ -116,3 +116,16 @@ describe('Cindy identity privacy wording', () => {
     }
   });
 });
+
+describe('zh-TW Cindy identity wording', () => {
+  it('uses 身分, 權杖 and 測試 wording consistently in the identity strings', () => {
+    const perm = zhTWCommon.settings.ghosts.perm;
+    const forge = zhTWCommon.settings.ghosts.forgeOidcInstallConfirm;
+    const lines = [perm.networkSecretPublicIdentity, perm.networkSecretOrganizationIdentityHosts, perm.networkSecretIdentityHosts,
+      perm.identityUseTitle, perm.identityUsePersonal, perm.identityUseOrganizationNotAdopted,
+      forge.debugTitle, forge.debugDescription, forge.debugHostsLabel, forge.debugConfirm, forge.debugCancel];
+    for (const line of lines) {
+      expect(line).not.toMatch(/身份|令牌|自測|信箱/);
+    }
+  });
+});
