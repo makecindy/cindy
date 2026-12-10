@@ -45,7 +45,7 @@ import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type Ru
 const BLOCK_REASON_MAX_CHARS = 200;
 
 type HookVerdict = {
-  action: 'allow' | 'block' | 'rewrite' | 'render' | 'skip' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
+  action: 'allow' | 'block' | 'rewrite' | 'render' | 'skip' | 'route' | 'transform' | 'context' | 'memories' | 'tool' | 'replay-input';
   tool?: ToolLifecycleVerdict;
   blocks?: GhostContextBlock[];
   entries?: GhostMemoryEntry[];
@@ -604,6 +604,12 @@ export class GhostSubscriptionGateway {
       && 'phase' in data && data.phase === 'payload') {
       return checked({ action: 'transform', ghostId, ghostName: ghost.manifest.name, request: verdict.request });
     }
+    if (point === 'will-model-request' && verdict.action === 'replay-input') {
+      if ('phase' in data && data.phase === 'payload' && 'canReplayInput' in data && data.canReplayInput === true) {
+        return checked({ action: 'replay-input', ghostId, ghostName: ghost.manifest.name });
+      }
+      return checked({ action: 'allow' });
+    }
     if (point === 'will-compose-context' && verdict.action === 'context' && verdict.blocks) {
       return checked({ action: 'context', ghostId, ghostName: ghost.manifest.name, blocks: verdict.blocks });
     }
@@ -662,7 +668,7 @@ export class GhostSubscriptionGateway {
     this.pendingHooks.set(hookId, {
       ghostId,
       resolve: verdict => {
-        if (!payloadScope || verdict?.action !== 'transform') {
+        if (!payloadScope || (verdict?.action !== 'transform' && verdict?.action !== 'replay-input')) {
           resolveVerdict(verdict);
           return;
         }
@@ -671,10 +677,9 @@ export class GhostSubscriptionGateway {
             resolveVerdict({ action: 'allow' });
             return;
           }
-          resolveVerdict({
-            ...verdict,
-            request: verdict.request && delivery ? delivery.restoreRequest(verdict.request) : verdict.request,
-          });
+          resolveVerdict(verdict.action === 'transform' && verdict.request && delivery
+            ? { ...verdict, request: delivery.restoreRequest(verdict.request) }
+            : verdict);
         }).catch(() => resolveVerdict({ action: 'allow' }));
       },
     });
@@ -879,7 +884,7 @@ export class GhostSubscriptionGateway {
     if (p.type !== 'event-verdict' || typeof p.hookId !== 'string') return;
     const pending = this.pendingHooks.get(p.hookId);
     if (!pending || pending.ghostId !== ghostId) return;
-    if (p.action !== 'allow' && p.action !== 'block' && p.action !== 'rewrite' && p.action !== 'render' && p.action !== 'skip' && p.action !== 'route' && p.action !== 'transform' && p.action !== 'context' && p.action !== 'memories' && p.action !== 'tool') return;
+    if (p.action !== 'allow' && p.action !== 'block' && p.action !== 'rewrite' && p.action !== 'render' && p.action !== 'skip' && p.action !== 'route' && p.action !== 'transform' && p.action !== 'context' && p.action !== 'memories' && p.action !== 'tool' && p.action !== 'replay-input') return;
     const route = p.action === 'route' ? parseGhostModelRoute(p.route) : undefined;
     let request: Record<string, unknown> | undefined;
     if (p.action === 'transform' && p.request && typeof p.request === 'object' && !Array.isArray(p.request)) {

@@ -1,6 +1,6 @@
 import { Transform } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
-import { createWebSocketMessageTransform, type ProxyOptions } from '@cindy/anthropic-compat-proxy';
+import { createWebSocketMessagePair, type ProxyOptions, type WebSocketRequestDecision } from '@cindy/anthropic-compat-proxy';
 
 const policies = new Map<string, () => boolean>();
 export function registerCodexTextOnlyPolicy(threadId: string, disabled: () => boolean): () => void {
@@ -138,20 +138,22 @@ export function codexTextOnlyRequestGuard(
 export function codexTextOnlyWebSocketTransforms(
   disabled: () => boolean,
   requiresSerial = false,
-  transformRequest: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer> = message => message,
+  transformRequest: (message: Buffer, signal: AbortSignal) => WebSocketRequestDecision | Promise<WebSocketRequestDecision> = message => message,
   observeInbound?: (message: Buffer) => void,
 ) {
   let restricted = false;
   let completed = true;
-  return {
-    outbound: createWebSocketMessageTransform(true, (message, signal) => {
+  return createWebSocketMessagePair(
+    async (message, signal) => {
       const next = disabled();
       if (restricted && !completed) reject();
       restricted = next;
       completed = false;
-      return transformRequest(restricted ? restrictCodexRequest(message, { serial: requiresSerial }) : message, signal);
-    }),
-    inbound: createWebSocketMessageTransform(false, message => {
+      const decision = await transformRequest(restricted ? restrictCodexRequest(message, { serial: requiresSerial }) : message, signal);
+      if (!Buffer.isBuffer(decision)) completed = true;
+      return decision;
+    },
+    message => {
       if (observeInbound) {
         try { observeInbound(message); } catch { }
       }
@@ -161,6 +163,6 @@ export function codexTextOnlyWebSocketTransforms(
         if (object(event) && ['response.completed', 'response.done', 'response.failed', 'response.incomplete', 'error'].includes(String(event.type))) completed = true;
       }
       return message;
-    }),
-  };
+    },
+  );
 }

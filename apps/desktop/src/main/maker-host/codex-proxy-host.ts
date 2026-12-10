@@ -10,6 +10,7 @@ import {
 } from './model-usage-pricing.js';
 import { rewriteFastModel } from './model-fast-mode.js';
 import { clearCodexTextOnlyPolicies, codexTextOnlyRequestGuard, codexTextOnlyWebSocketTransforms, isCodexTextOnly } from './codex-text-only-policy.js';
+import { createCodexWebSocketInputReplay } from './codex-websocket-input-replay.js';
 import {
   resolveConversationSessionHeaders,
   withChatBridgeUserAgent,
@@ -4063,13 +4064,19 @@ async function createCodexProxyHandle(
     fullReplay: boolean,
     ctx: { url: string; headers: Readonly<Record<string, string>> },
     signal: AbortSignal,
-  ): Promise<Buffer> => {
+    replay?: { restoreOriginal: boolean },
+  ): Promise<{ request: Buffer; pluginTransformed: boolean; replay?: true }> => {
+    let pluginTransformed = false;
     if (ports.transformWebSocketModelRequest && !guestProviderId && !headerValue(ctx.headers, 'x-openai-subagent')) {
       const wsSessionId = sessionIdFromHeaders(ctx.headers);
       if (wsSessionId && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId)) {
         const wsModel = isPlainObject(parsed) && typeof parsed.model === 'string' ? parsed.model : '';
         const wsCtx = providerContextForRequest(ctx.headers, wsModel);
         if (!wsCtx.subagentRoute) {
+          const localThreadCurrent = () => alive && !signal.aborted
+            && sessionToThread.get(wsSessionId) === selectedThreadIdFromHeaders(ctx.headers)
+            && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId);
+          let wantsReplay = false;
           const next = await ports.transformWebSocketModelRequest(
             request,
             parsed,
@@ -4077,12 +4084,16 @@ async function createCodexProxyHandle(
               sessionId: wsSessionId,
               agentKind: 'codex',
               providerId: wsCtx.providerId,
-              companionEligible: () => sessionToThread.get(wsSessionId) === selectedThreadIdFromHeaders(ctx.headers)
-                && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId),
+              companionEligible: localThreadCurrent,
             },
             signal,
+            replay && localThreadCurrent() ? () => { wantsReplay = true; } : undefined,
           );
+          if (replay && (wantsReplay || replay.restoreOriginal) && localThreadCurrent()) {
+            return { request, pluginTransformed: false, replay: true };
+          }
           if (next !== request) {
+            pluginTransformed = true;
             request = next;
             try { parsed = JSON.parse(request.toString('utf8')); } catch { }
           }
@@ -4107,7 +4118,7 @@ async function createCodexProxyHandle(
       log.info('request size control skipped', { reqId: 0, reason: 'error', originalBytes: request.length,
         imageCount: countInlineRequestImages(request, 'responses'), errorType: error instanceof Error ? 'Error' : typeof error });
     }
-    if (!fullReplay || request.length <= CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES) return request;
+    if (!fullReplay || request.length <= CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES) return { request, pluginTransformed };
     const recover = attachmentRecovery({ reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers });
     let recovered: Buffer | null = null;
     try {
@@ -4118,12 +4129,12 @@ async function createCodexProxyHandle(
     }
     if (!recovered) {
       log.warn('oversized websocket request forwarded unchanged', { bytes: request.length });
-      return request;
+      return { request, pluginTransformed };
     }
     log.info('oversized websocket attachments preserved outside request', {
       originalBytes: request.length, recoveredBytes: recovered.length,
     });
-    return recovered;
+    return { request: recovered, pluginTransformed };
   };
   const stableWsThreadId = (headers: Readonly<Record<string, string>>): string => {
     const threadId = headerValue(headers, 'thread-id');
@@ -4214,6 +4225,7 @@ async function createCodexProxyHandle(
     bound?: BoundWebSocketAccess,
   ) => {
     const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
+    const inputReplay = createCodexWebSocketInputReplay();
     const pendingGuestUsageRecorders: Array<{ responseId?: string; record: (value: unknown) => void }> = [];
     return codexTextOnlyWebSocketTransforms(
       () => isCodexTextOnly(wsThreadId),
@@ -4337,11 +4349,14 @@ async function createCodexProxyHandle(
         const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
         const request = next ? Buffer.from(JSON.stringify(next)) : message;
         const fullReplay = isFullCodexWebSocketReplay(body);
-        let fitted = await fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal);
+        const replay = !bound && !isCodexTextOnly(wsThreadId) ? inputReplay.offer(body) : undefined;
+        const prepared = await fitWebSocketRequest(request, next ?? body, fullReplay, ctx, signal, replay);
+        let fitted = prepared.request;
         if (revalidateAfterFit && !await revalidateAfterFit()) {
           markWebSocketAccessFallback(ctx.headers, Boolean(guestProviderId), fallbackSessionId);
           throw new Error('CODEX_WEBSOCKET_ACCESS_REVOKED');
         }
+        if (prepared.replay) return inputReplay.requestReplay();
         if (restricted === null && restrictSubscriptionRequest(body, fastSessionId, fastProviderId) !== null) {
           const fittedParsed: unknown = JSON.parse(fitted.toString('utf8'));
           const lateRestricted = restrictSubscriptionRequest(fittedParsed, fastSessionId, fastProviderId);
@@ -4354,9 +4369,11 @@ async function createCodexProxyHandle(
             pendingGuestUsageRecorders.push({ record: recorder });
           }
         }
+        inputReplay.forwarded(body, prepared.pluginTransformed);
         return fitted;
       },
       (message) => {
+        inputReplay.observe(message);
         observeInboundWebSocketCapacity(wsThreadId, message);
         observeInboundWebSocketUsage(ctx.headers, wsThreadId, message);
         if (guestSessionId && pendingGuestUsageRecorders.length > 0

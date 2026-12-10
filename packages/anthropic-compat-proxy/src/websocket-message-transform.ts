@@ -1,9 +1,44 @@
 import { randomBytes } from 'node:crypto';
 import { Transform, type TransformCallback } from 'node:stream';
 
+function pushTextFrame(stream: Transform, message: Buffer, masked: boolean): void {
+  const extra = message.length < 126 ? 0 : message.length <= 65535 ? 2 : 8;
+  const header = Buffer.alloc(2 + extra + (masked ? 4 : 0));
+  header[0] = 129;
+  header[1] = (masked ? 128 : 0) | (extra === 0 ? message.length : extra === 2 ? 126 : 127);
+  if (extra === 2) header.writeUInt16BE(message.length, 2);
+  if (extra === 8) header.writeBigUInt64BE(BigInt(message.length), 2);
+  const body = Buffer.from(message);
+  if (masked) {
+    const mask = randomBytes(4);
+    mask.copy(header, 2 + extra);
+    for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4]!;
+  }
+  stream.push(header);
+  stream.push(body);
+}
+
+export type WebSocketRequestDecision = Buffer | { reply: Buffer };
+
+export function createWebSocketMessagePair(
+  onRequest: (message: Buffer, signal: AbortSignal) => WebSocketRequestDecision | Promise<WebSocketRequestDecision>,
+  onResponse: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer>,
+): { outbound: Transform; inbound: Transform } {
+  const inbound = createWebSocketMessageTransform(false, onResponse);
+  const outbound = createWebSocketMessageTransform(true, async (message, signal) => {
+    const decision = await onRequest(message, signal);
+    if (Buffer.isBuffer(decision)) return decision;
+    if (!signal.aborted && !inbound.destroyed && !inbound.readableEnded) {
+      pushTextFrame(inbound, decision.reply, false);
+    }
+    return null;
+  });
+  return { outbound, inbound };
+}
+
 export function createWebSocketMessageTransform(
   masked: boolean,
-  filter: (message: Buffer, signal: AbortSignal) => Buffer | Promise<Buffer>,
+  filter: (message: Buffer, signal: AbortSignal) => Buffer | null | Promise<Buffer | null>,
   maxBytes = 128 * 1024 * 1024,
 ): Transform {
   const abort = new AbortController();
@@ -79,22 +114,11 @@ export function createWebSocketMessageTransform(
           if (!fin) continue;
           const message = fragments.length === 1 ? fragments[0]! : Buffer.concat(fragments, size);
           const result = filter(message, abort.signal);
-          const filtered = Buffer.isBuffer(result) ? result : await result;
-          if (filtered.length > maxBytes) throw new Error('Websocket message too large');
-          if (filtered === message) for (const original of originalFrames) this.push(original);
-          else {
-            const extra = filtered.length < 126 ? 0 : filtered.length <= 65535 ? 2 : 8;
-            const header = Buffer.alloc(2 + extra + (masked ? 4 : 0));
-            header[0] = 129;
-            header[1] = (masked ? 128 : 0) | (extra === 0 ? filtered.length : extra === 2 ? 126 : 127);
-            if (extra === 2) header.writeUInt16BE(filtered.length, 2);
-            if (extra === 8) header.writeBigUInt64BE(BigInt(filtered.length), 2);
-            const body = Buffer.from(filtered);
-            if (masked) {
-              const mask = randomBytes(4); mask.copy(header, 2 + extra);
-              for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4]!;
-            }
-            this.push(header); this.push(body);
+          const filtered = result === null || Buffer.isBuffer(result) ? result : await result;
+          if (filtered) {
+            if (filtered.length > maxBytes) throw new Error('Websocket message too large');
+            if (filtered === message) for (const original of originalFrames) this.push(original);
+            else pushTextFrame(this, filtered, masked);
           }
           fragments = []; originalFrames = []; size = 0; opcode = 0;
         }

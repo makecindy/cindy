@@ -179,7 +179,7 @@ export function createRuntimePluginControl(deps: {
             let adopted = false;
             const next = await apply(applied, data, assertResultCurrent, () => { adopted = true; });
             assertResultCurrent();
-            if (next && target.payloadScope && result.action === 'transform') {
+            if (next && target.payloadScope && (result.action === 'transform' || result.action === 'replay-input')) {
               scopedTransforms.push({ scope: target.payloadScope, installationCurrent: current });
             }
             if (deps.onApplied && (adopted || (next !== undefined && next !== data))) {

@@ -36,6 +36,7 @@ const mockState = vi.hoisted(() => {
       error: vi.fn(),
     },
     createAnthropicCompatProxy: vi.fn(),
+    transformWebSocketModelRequest: vi.fn<typeof import('../runtime-model-request-policy.js').transformWebSocketModelRequest>(),
     realStripTransforms: false,
     requestSizeControllerFactory: undefined as typeof import('../oversized-attachment-recovery.js').createRequestSizeController | undefined,
     createPiProviderFetch: vi.fn(() => vi.fn()),
@@ -60,6 +61,11 @@ const mockState = vi.hoisted(() => {
 });
 
 vi.mock('../pi-provider-transport.js', async importOriginal => ({ ...await importOriginal<typeof import('../pi-provider-transport.js')>(), createPiProviderFetch: mockState.createPiProviderFetch, handlePiProviderRequest: mockState.handlePiProviderRequest }));
+
+vi.mock('../runtime-model-request-policy.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../runtime-model-request-policy.js')>(),
+  transformWebSocketModelRequest: mockState.transformWebSocketModelRequest,
+}));
 
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({
   disableShareAvailability: () => { throw new Error('Unexpected standby-share mutation in proxy test'); },
@@ -196,6 +202,8 @@ async function freshCodexProxyHost(realStripTransforms = false) {
   host.setCodexAppliedCustomProviderRoutes([]);
   for (const fn of Object.values(mockState.logger)) fn.mockClear();
   mockState.createAnthropicCompatProxy.mockReset();
+  mockState.transformWebSocketModelRequest.mockReset();
+  mockState.transformWebSocketModelRequest.mockImplementation(async request => request);
   mockState.createResponsesChatHandler.mockClear();
   mockState.createResponsesAnthropicHandler.mockClear();
   mockState.createInstructionsInjectionTransform.mockClear();
@@ -4096,6 +4104,94 @@ describe('codex proxy host', () => {
     );
     expect(disconnectWebSocketsForThread).toHaveBeenCalledWith('thread-encrypted');
     expect(disconnectWebSocketsForThread).toHaveBeenCalledWith('thread-image');
+  });
+
+  it('replays authorized input and restores original history after revocation on the same WebSocket', async () => {
+    const host = await freshCodexProxyHost();
+    const upstream = createServer();
+    const wss = new WebSocketServer({ server: upstream });
+    const upstreamMessages: string[] = [];
+    wss.on('connection', socket => {
+      socket.on('message', data => {
+        upstreamMessages.push(data.toString());
+        const failed = JSON.parse(data.toString()).instructions === 'fail fixture replay';
+        socket.send(JSON.stringify({ type: failed ? 'response.failed' : 'response.completed', response: { id: 'resp_fixture' } }));
+      });
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    mockState.createAnthropicCompatProxy.mockImplementation((options: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        ...options, upstream: endpoint, resolveOutboundProxy: () => null,
+        resolveWebSocketUpstream: ctx => options.resolveWebSocketUpstream?.(ctx) ? endpoint : null,
+      }),
+    );
+    let grant = true;
+    mockState.transformWebSocketModelRequest.mockImplementation(async (bytes, parsed, identity, _signal, replay) => {
+      if (!grant || identity.sessionId !== 'session-replay' || !identity.companionEligible?.()) return bytes;
+      if (replay) {
+        replay();
+        return bytes;
+      }
+      const body = parsed as Record<string, unknown>;
+      if (body.previous_response_id || body.generate === false) return bytes;
+      return Buffer.from(JSON.stringify({ ...body, input: [{ role: 'user', content: 'folded' }] }));
+    });
+    const clients: WebSocket[] = [];
+    try {
+      host.setCodexProxyAuthInjection('oauth-bearer');
+      await host.ensureCodexProxyReady();
+      host.registerComposed('session-replay', 'thread-replay', '');
+      host.registerComposed('session-denied', 'thread-denied', '');
+      const connect = async (threadId: string) => {
+        const socket = new WebSocket(host.getCodexProxyEndpoint()!.replace(/^http/, 'ws') + '/v1/responses',
+          { headers: { 'thread-id': threadId } });
+        clients.push(socket);
+        await once(socket, 'open');
+        return socket;
+      };
+      const send = async (socket: WebSocket, body: object) => {
+        const response = once(socket, 'message');
+        socket.send(JSON.stringify(body));
+        const [data] = await response;
+        return JSON.parse(data.toString());
+      };
+      const selected = await connect('thread-replay');
+      const denied = await connect('thread-denied');
+      const input = [{ role: 'user', content: 'original' }];
+      const full = { type: 'response.create', model: 'gpt-5.4', input };
+      const delta = { ...full, previous_response_id: 'resp_fixture' };
+      expect(await send(selected, { ...full, generate: false, input: [] })).toMatchObject({ type: 'response.completed' });
+      expect(await send(denied, delta)).toMatchObject({ type: 'response.completed' });
+      expect(upstreamMessages[1]).toBe(JSON.stringify(delta));
+
+      expect(await send(selected, delta)).toMatchObject({ type: 'error', error: { code: 'previous_response_not_found' } });
+      expect(upstreamMessages).toHaveLength(2);
+      expect(await send(selected, delta)).toMatchObject({ type: 'response.completed' });
+      expect(upstreamMessages[2]).toBe(JSON.stringify(delta));
+      expect(await send(selected, full)).toMatchObject({ type: 'response.completed' });
+      expect(JSON.parse(upstreamMessages[3]!).input).toEqual([{ role: 'user', content: 'folded' }]);
+
+      grant = false;
+      expect(await send(selected, delta)).toMatchObject({ type: 'error', error: { code: 'previous_response_not_found' } });
+      expect(upstreamMessages).toHaveLength(4);
+      expect(await send(selected, { ...full, instructions: 'fail fixture replay' })).toMatchObject({ type: 'response.failed' });
+      expect(await send(selected, delta)).toMatchObject({ type: 'error', error: { code: 'previous_response_not_found' } });
+      expect(upstreamMessages).toHaveLength(5);
+      expect(await send(selected, full)).toMatchObject({ type: 'response.completed' });
+      expect(upstreamMessages[5]).toBe(JSON.stringify(full));
+      expect(await send(selected, delta)).toMatchObject({ type: 'response.completed' });
+      expect(upstreamMessages[6]).toBe(JSON.stringify(delta));
+      expect(selected.readyState).toBe(WebSocket.OPEN);
+      expect(denied.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      for (const socket of clients) socket.terminate();
+      await host.disposeCodexProxy();
+      for (const socket of wss.clients) socket.terminate();
+      await new Promise<void>(resolve => wss.close(() => resolve()));
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
   });
 
   it.each((['shared', 'custom-context', 'control-plane'] as const).flatMap(proxyKind =>

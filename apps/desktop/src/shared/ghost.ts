@@ -408,7 +408,7 @@ export const GHOST_FAILURE_ACTIONS = [
 export type GhostControlPointFailureAction = (typeof GHOST_FAILURE_ACTIONS)[number];
 export type GhostOptimizingFailureAction = (typeof GHOST_OPTIMIZING_FAILURE_ACTIONS)[number];
 
-export type GhostControlPointAction = 'allow' | 'skip' | 'block' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
+export type GhostControlPointAction = 'allow' | 'skip' | 'block' | 'route' | 'transform' | 'context' | 'memories' | 'tool' | 'replay-input';
 
 export interface GhostControlPointSpec {
   actions: readonly GhostControlPointAction[];
@@ -458,7 +458,7 @@ export const GHOST_CONTROL_POINTS = {
     detailKey: 'subscribeStartTurnDetail',
   },
   'will-model-request': {
-    actions: ['allow', 'route', 'transform', 'skip', 'block'],
+    actions: ['allow', 'route', 'transform', 'replay-input', 'skip', 'block'],
     failureActions: ['allow', 'skip', 'block', 'skip-optimization'],
     defaultOnFailure: 'block',
     timeoutMs: 1_000,
@@ -7194,6 +7194,7 @@ export interface GhostRuntimePointData {
 export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 'route' | 'phase'> {
   phase: 'payload';
   route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };
+  canReplayInput?: true;
 }
 
 export const GHOST_MODEL_REQUEST_MAX_CHARS = 4_194_304;
@@ -7233,7 +7234,8 @@ export type GhostRuntimeControlPointResult = GhostControlPointResult
   | { action: 'tool'; ghostId: string; ghostName: string; tool: import('@cindy/maker-core/tool-lifecycle').ToolLifecycleVerdict }
   | { action: 'context'; ghostId: string; ghostName: string; blocks: GhostContextBlock[] }
   | { action: 'memories'; ghostId: string; ghostName: string; entries: GhostMemoryEntry[] }
-  | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown> };
+  | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown> }
+  | { action: 'replay-input'; ghostId: string; ghostName: string };
 
 
 export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number }

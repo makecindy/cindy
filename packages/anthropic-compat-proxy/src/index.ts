@@ -134,5 +134,5 @@ export type {
   RoutingTransform,
 } from './types.js';
 
-export { createWebSocketMessageTransform } from './websocket-message-transform.js';
+export { createWebSocketMessagePair, createWebSocketMessageTransform, type WebSocketRequestDecision } from './websocket-message-transform.js';
 export { reserveAttachmentTransferDisk } from './oversized-attachments.js';

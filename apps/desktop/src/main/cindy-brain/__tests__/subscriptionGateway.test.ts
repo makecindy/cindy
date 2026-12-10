@@ -2226,6 +2226,38 @@ describe('control points', () => {
   });
 
   it.each([
+    { offered: false, revoke: false, expected: 'allow' },
+    { offered: true, revoke: true, expected: 'allow' },
+    { offered: true, revoke: false, expected: 'replay-input' },
+  ])('binds a replay verdict to the current offer and grant ($offered, $revoke)', async ({ offered, revoke, expected }) => {
+    const point = 'will-model-request' as const;
+    const { gw, sent, running } = makeGateway({
+      listGhosts: () => [{ ...ghost('r1', { hooks: [point] }), approvedControlPoints: [point] }],
+    });
+    running.add('r1');
+    let granted = true;
+    const pending = gw.screenControlPoint(point, {
+      sessionId: 'chat',
+      phase: 'payload',
+      route: { agentKind: 'codex', model: 'm1', providerId: 'p' },
+      request: { type: 'response.create', model: 'm1', previous_response_id: 'resp_fixture', input: [] },
+      ...(offered ? { canReplayInput: true as const } : {}),
+    }, {
+      pluginId: 'r1',
+      onFailure: 'block',
+      payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    if (revoke) granted = false;
+    gw.handleVerdict('r1', {
+      type: 'event-verdict',
+      hookId: (sent[0].payload as { hookId: string }).hookId,
+      action: 'replay-input',
+    });
+    await expect(pending).resolves.toMatchObject({ action: expected });
+  });
+
+  it.each([
     { agentKind: 'pi', model: 'm1', providerId: 'p' },
     { agentKind: 'acp', harnessId: 'engine:dsh', model: 'm1', providerId: 'p' },
   ] as const)('checks the companion grant before delivery and transform on $agentKind', async route => {
