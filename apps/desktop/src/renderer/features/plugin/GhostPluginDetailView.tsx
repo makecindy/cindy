@@ -99,6 +99,7 @@ interface GhostPluginDetailViewProps {
   remote?: boolean;
   remoteFileUpdate?: boolean;
   ghost: InstalledGhost | null;
+  onSettingsRevealed?: () => void;
   sharePluginId?: string;
   detail: GhostPluginDetail;
   marketItem?: PluginMarketItem | null;
@@ -144,6 +145,7 @@ export function GhostPluginDetailView({
   remoteFileUpdate = false,
   remoteConfiguration,
   ghost,
+  onSettingsRevealed,
   sharePluginId,
   detail,
   panelStatus,
@@ -177,6 +179,14 @@ export function GhostPluginDetailView({
   onIconLoadError,
 }: GhostPluginDetailViewProps) {
   const { t, i18n } = useTranslation();
+  const settingsSection = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const section = settingsSection.current;
+    if (!onSettingsRevealed || !section) return;
+    section.scrollIntoView({ block: 'start' });
+    section.focus({ preventScroll: true });
+    onSettingsRevealed();
+  }, [onSettingsRevealed]);
   const uiLanguage = i18n.resolvedLanguage ?? i18n.language;
   const presentationOrigin = marketItem ? pluginPresentationOrigin(marketItem) : detail.origin;
   const organizationAdopted = marketItem ? isOrganizationAdoptedPlugin(marketItem) : detail.organizationAdopted === true;
@@ -548,21 +558,23 @@ export function GhostPluginDetailView({
               ) : null}
               {detail.hasSettingsUi ? (
                 ghost ? (
-                  <GhostSettingsWebview
-                    reloadKey={githubConnectionVersion}
-                    account={
-                      hasGithubConnection ? (
-                        <GithubAccountCard
-                          pluginSettings
-                          includeEvents={ghost.manifest.id === 'cindy-github' && ghost.namespace === null}
-                          onConnected={() => setGithubConnectionVersion((version) => version + 1)}
-                        />
-                      ) : undefined
-                    }
-                    ghost={ghost}
-                    title={t('settings.ghosts.detail.settingsTitle', { name: detail.name })}
-                    appearance="plugin"
-                  />
+                  <div ref={settingsSection} tabIndex={-1}>
+                    <GhostSettingsWebview
+                      reloadKey={githubConnectionVersion}
+                      account={
+                        hasGithubConnection ? (
+                          <GithubAccountCard
+                            pluginSettings
+                            includeEvents={ghost.manifest.id === 'cindy-github' && ghost.namespace === null}
+                            onConnected={() => setGithubConnectionVersion((version) => version + 1)}
+                          />
+                        ) : undefined
+                      }
+                      ghost={ghost}
+                      title={t('settings.ghosts.detail.settingsTitle', { name: detail.name })}
+                      appearance="plugin"
+                    />
+                  </div>
                 ) : (
                   <div
                     className={cn(

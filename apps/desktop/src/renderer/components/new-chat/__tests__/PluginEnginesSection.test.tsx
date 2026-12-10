@@ -2,6 +2,7 @@
 import { GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { toast } from '@/lib/toast';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,6 +40,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.trigger.aria': `Select model. Current: ${o.model}`,
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.unresolved': 'Model details unavailable',
+        'pluginUi.settings': 'Plugin settings',
         'newChat.pluginEngines.group': 'Plugin engines',
         'newChat.pluginEngines.genericName': 'Plugin engine',
         'newChat.pluginEngines.defaultModel': 'Default model',
@@ -146,6 +148,11 @@ import {
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { matchingHostRoutedPluginHarnesses, PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
+import { configurePluginHarnessRegistry } from '../../../../main/cindy-brain/pluginHarnesses';
+import { listPluginEngineViews } from '../../../../main/maker-ipc/pluginEnginesIpc';
+import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
+import type { InstalledGhost } from '../../../../shared/ghost';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 
@@ -1052,6 +1059,93 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
       providerId: pluginEngineHostRoutedProviderId(view.key, byok.id), modelId: sonnetId,
     }));
+  });
+
+  // Unit regression: use the installed manifest + runtime publication through
+  // the shared registry and IPC projection; the picker must not lose or leak
+  // a bound engine's reason/settings when the engine itself is not selectable.
+  it.each([
+    { reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。', settings: true },
+    { reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。 <a href="https://example.invalid">Login</a>', settings: false },
+    { reason: 'not-signed-in', message: undefined, settings: true },
+  ])('shows an unavailable bound Droid ($reason, settings=$settings, message=$message)', ({ reason, message, settings }) => {
+    const wrongScopeId = 'byok-unrelated';
+    const ghost: InstalledGhost = {
+      manifest: { schemaVersion: 3, id: 'droid', name: 'Factory Droid', version: '1.0.0', kind: 'chip',
+        entry: 'main.js', launch: 'resident',
+        node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+
+        ...(settings ? { settingsHtml: 'settings.html' } : {}),
+        harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+          byokModelRelay: { protocol: 'anthropic-messages' } }],
+      },
+      dir: 'plugins/_ns/acme/droid', namespace: 'acme', namespaceState: 'confirmed',
+      enabled: true, approval: { state: 'approved', revision: 'droid' }, approvedHarnesses: ['droid'],
+    };
+    const decoy: InstalledGhost = { ...ghost, dir: 'plugins/_ns/other/droid', namespace: 'other',
+      manifest: { ...ghost.manifest, settingsHtml: 'settings.html' } };
+    const instanceId = installedGhostStoragePart(ghost);
+    const makeProvider = (id: string, models: CatalogModel[]): ProviderView => ({
+      ...byok, id, name: id, agents: [], routing: {}, models: {}, byokPluginInstallState: 'installed',
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: models.map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    });
+    const previous = window.electronAPI;
+    window.electronAPI = { ...previous, ghosts: {
+      ...previous?.ghosts,
+      listSync: () => ({ ghosts: [decoy, ghost] }),
+      onChanged: () => () => {},
+    } } as typeof window.electronAPI;
+    __resetInstalledGhostsStoreForTest();
+    const readAvailability = (id: string) => ({ harnesses: [{ id: 'droid', available: false,
+      reason, message: id === instanceId ? message : 'Different instance', }] });
+    const registry = {
+      listGhosts: () => [decoy, ghost], isAvailable: () => true, uiLocale: () => 'en',
+      readAvailability, spawn: vi.fn(async () => { throw new Error('Unexpected engine spawn'); }),
+      boundByokModels: (id: string) => id === instanceId ? { [byok.id]: [sonnetId] } : { [wrongScopeId]: ['other-model'] },
+    };
+    configurePluginHarnessRegistry(registry);
+    const onSelect = vi.fn();
+    function Location() {
+      const location = useLocation();
+      return <output aria-label="location">{location.pathname + location.search}</output>;
+    }
+    try {
+      const mounted = render(<MemoryRouter>
+        <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+          onModelChange={vi.fn()} onEffortChange={vi.fn()} remoteAgent={undefined}
+          providersOverride={[
+            makeProvider(byok.id, [row(sonnetId, 'Bound Sonnet'), row('other-model', 'Other model')]),
+            makeProvider(wrongScopeId, [row(sonnetId, 'Other provider')]),
+          ]}
+          pluginEngines={{ engines: listPluginEngineViews(), active: null, onSelect }}
+        />
+        <Location />
+      </MemoryRouter>);
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      expect(list.getByText('Bound Sonnet')).toBeTruthy();
+      const explanation = list.getAllByText(`Factory Droid · ${message ?? 'Unavailable'}`);
+      expect(explanation).toHaveLength(message ? 1 : 3);
+      expect(list.getByText('Other model')).toBeTruthy();
+      expect(list.getByText('Other provider')).toBeTruthy();
+      expect(list.queryByText(/Different instance/)).toBeNull();
+      expect(list.queryByRole('link')).toBeNull();
+      expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
+      if (settings) {
+        fireEvent.click(list.getByRole('button', { name: 'Plugin settings' }));
+        expect(screen.getByLabelText('location').textContent).toBe(`/plugins?ghost=${instanceId}&section=settings`);
+      } else {
+        expect(list.queryByRole('button', { name: 'Plugin settings' })).toBeNull();
+      }
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(registry.spawn).not.toHaveBeenCalled();
+      mounted.unmount();
+    } finally {
+      configurePluginHarnessRegistry({ ...registry, listGhosts: () => [] });
+      window.electronAPI = previous;
+      __resetInstalledGhostsStoreForTest();
+    }
   });
 
   it.each([true, false])('reviews the exact plugin binding from a BYOK model row (confirmed=%s)', async confirmed => {

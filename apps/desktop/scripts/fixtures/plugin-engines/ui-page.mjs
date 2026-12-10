@@ -6,6 +6,8 @@ export default {
   notCovered:
     'Engine processes, ACP sessions, task creation and sending, and the full composer and sidebar',
   cases: {
+    'byok-droid-not-installed': { about: 'Plugin-only BYOK model: missing Droid CLI and plugin settings action' },
+    'byok-droid-not-signed-in': { about: 'BYOK model with a built-in engine: Droid sign-in guidance in the configuration flyout' },
     default: { about: 'New-task picker shows available and unknown engines and hides an unavailable candidate' },
     'antigravity-quota': { about: 'Antigravity engine shows one calm rail quota bar (no red dot), single focused pool in header, calm neutral exhausted sub-lines on limited rows, and single-pool tooltip alongside a single-group plugin engine' },
     'draft-selected': { about: 'An engine model is the draft choice: its row carries the selected fill, no built-in model row is selected' },
@@ -18,6 +20,26 @@ export default {
     'task-engine-gone': { about: 'The plugin providing the task engine was removed: generic engine label and built-in models for switching' },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('byok-droid-')) {
+      await page.locator('[data-rail-item="all"]').click();
+      if (ui.case === 'byok-droid-not-signed-in') {
+        const row = page.getByRole('option').filter({ hasText: 'Sonnet 5.5' });
+        await row.hover();
+        await row.locator('[data-row-customize]').click();
+      }
+      const action = page.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true });
+      await action.waitFor();
+      const reason = ui.case === 'byok-droid-not-installed' ? '未找到 Droid' : 'Droid 尚未登录';
+      if (!(await page.getByText(reason, { exact: false }).isVisible())) throw new Error('Droid’s reason is not visible');
+      const box = await action.boundingBox();
+      const width = await page.evaluate(() => window.innerWidth);
+      if (!box || box.height < 36 || box.width < 36 || box.x < 0 || box.x + box.width > width)
+        throw new Error(`Plugin settings click target is too small or clipped: ${JSON.stringify(box)}`);
+      if (await page.getByRole('option', { name: 'Factory Droid' }).count())
+        throw new Error('Droid is unavailable and must not be selectable');
+      await ui.capture('unavailable');
+      return;
+    }
     if (ui.case === 'quick-draft' || ui.case === 'quick-task') {
       const menu = page.locator('[data-effort-quick-menu]');
       const high = await ui.t('effortLevels.high');

@@ -556,6 +556,7 @@ function LocalPluginCatalogSource({
     .sort()
     .join('\0');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
   const catalogOwnerKey = pluginCatalogOwnerKey(mode, dataOwnerId, dataOwnerGeneration, marketLocale);
   const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, 'local');
   const catalogMemoryRef = useRef(catalogMemory);
@@ -832,6 +833,14 @@ function LocalPluginCatalogSource({
     setSelectedId(target);
     const next = new URLSearchParams(searchParams);
     next.delete('ghost');
+    if (next.get('section') === 'settings') {
+      marketDetailRequestRef.current += 1;
+      setSettingsTarget(target);
+      setMarketDetail(null);
+      next.delete('section');
+    } else {
+      setSettingsTarget(null);
+    }
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
   useEffect(() => {
@@ -2176,6 +2185,8 @@ function LocalPluginCatalogSource({
     <PluginDetailHistoryBack active={active} onBack={backFromSelectedDetail} />
     <PluginCatalogView aside={panelAside} notice={recommendationNotice} overlay={publicationDialogView} detail={{ installed: {
       ghost: selectedGhost,
+      ...(active && settingsTarget !== null && settingsTarget === selectedId
+        ? { onSettingsRevealed: () => setSettingsTarget(null) } : {}),
       sharePluginId: selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined,
       detail: selectedDetail,
       marketItem: selectedMarketInstall,

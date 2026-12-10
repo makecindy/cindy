@@ -278,6 +278,28 @@ function page(entry: string, withRetirementNavigation = false) {
   );
 }
 
+// Unit regression: a settings deep link uses the installed instance (not the
+// bare manifest ID) and reveals the actual configuration region on first entry.
+it('opens and scrolls to settings for the exact installed plugin instance', async () => {
+  const installed: InstalledGhost = {
+    manifest: { ...detail.manifest, name: 'Bound Droid', settingsHtml: 'settings.html' },
+    dir: 'plugins/_ns/acme/navigation-plugin', namespace: 'acme', namespaceState: 'confirmed',
+    enabled: false, approval: { state: 'approved', revision: 'bound-droid' },
+  };
+  const decoy: InstalledGhost = { ...installed, dir: 'plugins/_ns/other/navigation-plugin', namespace: 'other',
+    manifest: { ...installed.manifest, name: 'Other Droid' } };
+  window.electronAPI.ghosts.listSync = () => ({ ghosts: [decoy, installed] });
+  render(page('/plugins?ghost=_ns__acme__navigation-plugin&section=settings'));
+  expect(await screen.findByRole('heading', { name: 'Bound Droid' })).toBeTruthy();
+  const configuration = screen.getByRole('region', { name: 'settings.ghosts.detail.configurationTitle' });
+  const settings = within(configuration).getByText('settings.ghosts.detail.settingsTitle');
+  const target = settings.closest('[tabindex="-1"]');
+  expect(target).not.toBeNull();
+  expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(target);
+  expect(document.activeElement).toBe(target);
+  expect(screen.queryByRole('heading', { name: 'Other Droid' })).toBeNull();
+});
+
 describe('installed recent usage', () => {
   function setupRecentUsage(ids: string[]) {
     const installed: InstalledGhost[] = ['alpha', 'beta'].map(id => ({

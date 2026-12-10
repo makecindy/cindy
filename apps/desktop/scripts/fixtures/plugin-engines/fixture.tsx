@@ -1,5 +1,6 @@
 import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { useState } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import type { ProviderView } from '@cindy/model-providers';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
@@ -78,6 +79,52 @@ const engines: PluginEngineView[] = [
     defaultPermissionMode: 'ask',
   },
 ];
+
+const droidInstance = '_ns__acme__cindy-org-factory-droid';
+const boundModel = { id: 'sonnet', name: 'Sonnet 5.5', contextWindow: 200000, efforts: [], defaultEffort: null };
+const byokProvider: ProviderView = {
+  id: 'byok-acme', name: 'Acme BYOK', source: 'organization', connected: true,
+  agents: ['claude-code'],
+  auth: { method: 'api-key' },
+  routing: { 'claude-code': { wireProtocol: 'anthropic-messages', upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
+  models: { 'claude-code': [boundModel] },
+  byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'cindy-org-factory-droid', name: 'Factory Droid' },
+  byokPluginModels: [{ ...boundModel, byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+  byokPluginInstallState: 'installed',
+};
+
+function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
+  const provider = pluginOnly ? { ...byokProvider, agents: [], models: {}, routing: {} } : byokProvider;
+  const view: PluginEngineView = {
+    key: droidInstance + ':droid', providerId: 'acp-plugin:' + droidInstance + ':droid',
+    ghostId: droidInstance, harnessId: 'droid', name: 'Factory Droid',
+    availability: pluginOnly ? {
+      state: 'unavailable', reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。',
+    } : {
+      state: 'unavailable', reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。',
+    },
+    models: [], permissionModes: modes, defaultPermissionMode: 'ask',
+    boundByokModels: { [provider.id]: [boundModel.id] },
+  };
+  return (
+    <main className="mx-auto w-full max-w-[640px] p-3">
+      <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-2">
+        <ModelSelectorContent purpose="chat"
+          providersOverride={[provider]}
+          providersOverrideState={{ status: 'ready', refresh: () => {} }}
+          modelId={boundModel.id}
+          effort=""
+          currentProviderId={provider.id}
+          onModelChange={() => {}}
+          onEffortChange={() => {}}
+          onUnifiedSelect={() => {}}
+          pluginEngines={{ engines: [view], active: null, onSelect: () => { throw new Error('Unavailable Droid was selected'); } }}
+          remoteAgent={undefined}
+        />
+      </div>
+    </main>
+  );
+}
 
 function DraftPicker({ selected }: { selected: boolean }) {
   const [active, setActive] = useState<PluginEngineSelection | null>(
@@ -264,7 +311,17 @@ const providerSnapshot = {
 commitProvidersSnapshot(beginProvidersRefresh(), providerSnapshot);
 
 void mountPage({
-  host: {
+  host: (ctx) => ({
+    ...(ctx.case.startsWith('byok-droid-') ? { ghosts: {
+      listSync: () => ({ ghosts: [{
+        instanceKey: droidInstance, namespace: 'acme', namespaceState: 'confirmed',
+        dir: '/fixture/_ns/acme/cindy-org-factory-droid', enabled: true,
+        approval: { state: 'approved', revision: 'fixture' },
+        manifest: { schemaVersion: 3, kind: 'chip', name: 'Factory Droid', id: 'cindy-org-factory-droid', version: '0.1.0',
+          entry: 'main.js', settingsHtml: 'settings.html' },
+      }] }),
+      onChanged: subscription('ghostsChanged'),
+    } } : {}),
     maker: {
       listProviders: async () => providerSnapshot,
       requestProviderModelsAutoRefresh: async () => undefined,
@@ -301,9 +358,11 @@ void mountPage({
         permissionModes: [{ id: 'default', displayName: 'Default' }],
       }),
     },
-  },
+  }),
   render: (ctx) =>
-    ctx.case === 'antigravity-quota'
+    ctx.case.startsWith('byok-droid-')
+      ? <MemoryRouter><BoundDroidPicker pluginOnly={ctx.case === 'byok-droid-not-installed'} /></MemoryRouter>
+      : ctx.case === 'antigravity-quota'
       ? <AntigravityQuotaPicker />
       : ctx.case === 'quick-draft'
       ? <AntigravityQuotaPicker quick />
