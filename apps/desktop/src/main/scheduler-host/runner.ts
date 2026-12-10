@@ -4188,6 +4188,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           logTag: '[runner] touchUserSend on run settle failed',
           swallowNotifyError: true,
         });
+        if (!silent && finalRun.status === 'success') ctx.onVisibleCompletionNotified?.();
       }
     }
     if (runError) throw new Error(runError);

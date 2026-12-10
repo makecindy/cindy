@@ -73,6 +73,7 @@ export interface DispatchOrcaInterAgentMessageParams {
   initialTaskClientId?: string;
   senderMessageClientId?: string;
   queueNoticeIfCurrent?: () => boolean;
+  verifyQueueNotice?: () => Promise<boolean>;
   autoBridge?: true;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
   delivery?: 'queue' | 'steer';
@@ -212,7 +213,13 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     meta: TSessionMeta,
     inheritTargetPlanMode?: boolean,
   ) => Promise<AgentInputCreateOpts>;
-  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean) => void | Promise<void>;
+  enqueueQueuedMessage: (
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    onQueueOwned?: () => void,
+    isNoticeCurrent?: () => boolean,
+    verifyQueueNotice?: () => Promise<boolean>,
+  ) => void | Promise<void>;
   reserveNextQueuedMessage: (
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -523,7 +530,13 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           if (!params.hostContinuation(queued)) throw new Error('Startup continuation was superseded');
           onQueueOwned();
         } else if (params.queueNoticeIfCurrent) {
-          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent);
+          if (params.verifyQueueNotice) {
+            await deps.enqueueQueuedMessage(
+              params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent, params.verifyQueueNotice,
+            );
+          } else {
+            await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent);
+          }
         } else {
           await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned);
         }

@@ -686,6 +686,7 @@ interface Harness {
 
 function makeHarness(opts?: {
   runnerImpl?: (s: Schedule, ctx: FireContext) => Promise<FireResult>;
+  observeRun?: ConstructorParameters<typeof Scheduler>[0]['observeRun'];
   captureFireContext?: () => () => void;
   isManagedWorkspaceDir?: (dir: string) => boolean;
   validateModelSelection?: (schedule: Schedule, previous?: Schedule) => Promise<void>;
@@ -727,6 +728,7 @@ function makeHarness(opts?: {
     storage,
     runner,
     captureFireContext: opts?.captureFireContext,
+    observeRun: opts?.observeRun,
     clock,
     generateId: opts?.generateId ?? makeIdGen(),
     tickIntervalMs: 60_000_000,
@@ -5970,6 +5972,45 @@ describe('Scheduler', () => {
       { type: 'notified', scheduleId: sch.id, runId, sessionId: 'sess-notify' },
       { type: 'completed', scheduleId: sch.id, runId, sessionId: 'sess-notify' },
     ]);
+  });
+
+  it.each([
+    { mode: 'explicit', relays: true },
+    { mode: 'timed', relays: true },
+    { mode: 'implicit', relays: false },
+    { mode: 'silent-again', relays: false },
+    { mode: 'hidden-completion', relays: false },
+    { mode: 'always-notify', relays: false },
+    { mode: 'failed', relays: false },
+    { mode: 'cancelled', relays: false },
+  ])('observes the persisted scheduled completion for $mode', async ({ mode, relays }) => {
+    const targetSessionId = 'worker-task';
+    const completed = vi.fn((run: Pick<ScheduleRun, 'id'>) => {
+      expect(h.storage.runs.get(run.id)).toMatchObject({ status: 'success', resultText: 'report' });
+    });
+    const dispose = vi.fn();
+    const observeRun = vi.fn(async () => ({ completed, dispose }));
+    h = makeHarness({
+      observeRun,
+      runnerImpl: async (_schedule, ctx) => {
+        h.scheduler.notifyRun(ctx.runId, mode === 'implicit' ? undefined : { explicit: true });
+        if (mode === 'silent-again') h.scheduler.silenceRun(ctx.runId);
+        if (mode !== 'hidden-completion') ctx.onVisibleCompletionNotified?.();
+        if (mode === 'failed') throw new Error('scheduled fixture failed');
+        if (mode === 'cancelled') throw new ScheduleQueueInterruptedError('scheduled fixture interrupted');
+        return { sessionId: targetSessionId, resultText: 'report' };
+      },
+    });
+    const schedule = await h.scheduler.create({ ...baseInput, targetSessionId, silentWhenIdle: mode !== 'always-notify' });
+    if (mode === 'timed') {
+      h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+      await h.scheduler.tick();
+    } else {
+      await h.scheduler.runNow(schedule.id);
+    }
+    expect(observeRun).toHaveBeenCalledTimes(mode === 'always-notify' ? 0 : 1);
+    expect(completed).toHaveBeenCalledTimes(relays ? 1 : 0);
+    expect(dispose).toHaveBeenCalledTimes(mode === 'always-notify' ? 0 : 1);
   });
 
   it('failed run ignores silence mark (fail-safe: 异常保持未读)', async () => {

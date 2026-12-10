@@ -580,6 +580,7 @@ export interface OrcaTeamService {
   captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
   clearAutoBridgeState(sessionId: string): void;
   forgetSessionMemoryState(sessionId: string): void;
+  hasWorkerAutoBridge(sessionId: string): boolean;
   captureLocalWorkerReport(
     sessionId: string,
   ): (accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void>;
@@ -2287,6 +2288,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     },
     forgetSessionMemoryState(sessionId) {
       forgetLeadDispatchLedger(sessionId);
+    },
+    hasWorkerAutoBridge(sessionId) {
+      return autoBridge.has(sessionId) || provisionalDispatches.has(sessionId);
     },
     captureLocalWorkerReport(sessionId) {
       const state = autoBridge.get(sessionId);

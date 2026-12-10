@@ -46,7 +46,7 @@ export function registerScheduleNotifyCurrentRunTool(
             getSessionContext?.(),
             expectedRunId,
           );
-          if (targetRunId && scheduler.notifyRun(targetRunId)) {
+          if (targetRunId && scheduler.notifyRun(targetRunId, { explicit: true })) {
             return { notified: true, runId: targetRunId };
           }
           throw new Error(
@@ -59,7 +59,7 @@ export function registerScheduleNotifyCurrentRunTool(
           runId,
         );
         for (const targetRunId of runIds) {
-          if (scheduler.notifyRun(targetRunId)) {
+          if (scheduler.notifyRun(targetRunId, { explicit: true })) {
             return { notified: true, runId: targetRunId };
           }
         }

@@ -83,6 +83,7 @@ import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } f
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
 import { observeSleepDecision } from '../sleepAware.js';
+import { observeScheduledWorkerRun } from './orcaScheduledWorkerReport.desktop.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -216,6 +217,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     return { notifier, promptRunner, scriptRunner };
   },
   captureFireContext: captureScheduledOwnerGuard,
+  observeRun: observeScheduledWorkerRun,
   runInBackground: (work) => runDesktopSchedulerInBackground(work),
   automationAccount: pluginAutomationAccount,
   wrapRunner: (runner): ScheduleRunner => withQuietRunArchive(

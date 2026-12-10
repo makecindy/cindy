@@ -39,6 +39,7 @@ export interface FireContext {
   onQueueWaitStart?: () => void;
   endQueueWait?: (reclaimSlot: boolean) => boolean;
   onRunnerNotified?: (kind: 'success' | 'failure') => void;
+  onVisibleCompletionNotified?: () => void;
   onProgress?: () => void;
 }
 

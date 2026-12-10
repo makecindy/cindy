@@ -1950,6 +1950,7 @@ import {
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { readOrcaReportRecord } from './orcaReportRecord.js';
+import { observeWorkerReportDelivery, orcaScheduledReportObserver } from './orcaScheduledReportObserver.js';
 import {
   readExpectedTailRecoveryId,
   resolveAgentSendToSessionHint,
@@ -4622,6 +4623,10 @@ export function captureLocalWorkerReport(
   return orcaTeamServiceForEvents.captureLocalWorkerReport(sessionId);
 }
 
+export function isScheduledWorkerReportBlocked(sessionId: string): boolean {
+  return orcaTeamServiceForEvents?.hasWorkerAutoBridge(sessionId) ?? true;
+}
+
 export function getOrcaWorkerReportQueue(): OrcaWorkerReportQueue {
   if (!orcaWorkerReportQueueForBridge) throw new Error('Orca worker report queue is not initialized');
   return orcaWorkerReportQueueForBridge;
@@ -4644,7 +4649,9 @@ export async function dispatchInterAgentMessage(
       },
     };
   }
-  return dispatch(params);
+  if (params.source !== 'worker' || !params.workerId) return dispatch(params);
+  const target = { workerId: params.workerId, leadSessionId: params.targetSessionId };
+  return observeWorkerReportDelivery(() => orcaScheduledReportObserver.begin(target), () => dispatch(params), log);
 }
 
 let idleReleaseWatcher: OrcaIdleReleaseWatcher | null = null;
@@ -18562,10 +18569,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await hydrateActiveOrcaSession(sessionId, createOpts as CreateOpts);
     },
     buildCreateOptsForQueuedSession,
-    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent) => {
+    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent, verifyQueueNotice) => {
       const owner = activeOwnerScopeKey();
       const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
       await inputCoordinator.ensureQueueRestored(sessionId);
+      if (verifyQueueNotice && !await verifyQueueNotice()) throw new Error('Orca queue notice target changed');
       if (!current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
       if (item.orcaReportDelivery) await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned);
       else inputCoordinator.enqueue(sessionId, item);
@@ -21304,7 +21312,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       if (scheduler && inflightRunId) {
         if (mode === 'silent') scheduler.silenceRun(inflightRunId);
-        else scheduler.notifyRun(inflightRunId, { overrideProjectMute: true });
+        else scheduler.notifyRun(inflightRunId, { overrideProjectMute: true, explicit: true });
       }
       turnNotificationRegistry.setMode(sessionId, mode);
       return { ok: true as const, sessionId, mode };

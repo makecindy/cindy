@@ -272,10 +272,16 @@ function validateScheduleExecutionShape(
   }
 }
 
+export interface ScheduleRunObserver {
+  completed(run: Pick<ScheduleRun, 'id' | 'sessionId' | 'resultText'>): void;
+  dispose(): void;
+}
+
 export interface SchedulerOptions {
   storage: ScheduleStorage;
   runner: ScheduleRunner;
   captureFireContext?: () => () => void;
+  observeRun?: (schedule: Schedule, runId: string) => Promise<ScheduleRunObserver | undefined>;
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
   runInBackground?: <T>(work: () => T) => T;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean;
@@ -437,6 +443,9 @@ interface InflightAttempt extends SchedulerInflightRun {
   workingDir?: string;
   degradedPrUrls?: Set<string> | true;
   completionNotificationRequested?: boolean;
+  explicitNotificationRequested?: boolean;
+  runnerNotifiedVisibleSuccess?: boolean;
+  observer?: ScheduleRunObserver;
   lastLongRunningLogAt?: number;
   stallAbortedAt?: number;
   controllerRegistered?: boolean;
@@ -475,6 +484,7 @@ export class Scheduler extends EventEmitter {
   private readonly runner: ScheduleRunner;
   private readonly captureFireContext?: () => () => void;
   private readonly createBackgroundInterval: NonNullable<SchedulerOptions['createBackgroundInterval']>;
+  private readonly observeRun: SchedulerOptions['observeRun'];
   private readonly runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
@@ -580,6 +590,7 @@ export class Scheduler extends EventEmitter {
     this.replanStorage = replanRowStorage(opts.storage);
     this.runner = opts.runner;
     this.captureFireContext = opts.captureFireContext;
+    this.observeRun = opts.observeRun;
     this.runInBackground = opts.runInBackground ?? ((work) => work());
     this.createBackgroundInterval = opts.createBackgroundInterval
       ? (callback, delayMs) => this.runInBackground(() => opts.createBackgroundInterval!(callback, delayMs))
@@ -1521,6 +1532,9 @@ export class Scheduler extends EventEmitter {
       if (schedule.targetSessionId) {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
       }
+      if (this.observeRun && schedule.silentWhenIdle && schedule.targetSessionId) {
+        await this.startRunObservation(schedule, runId);
+      }
       assertAgentContext?.();
       if (this.isRunFenced({ targetSessionId: schedule.targetSessionId, workingDir: schedule.workingDir })) {
         deferred = true;
@@ -1558,6 +1572,7 @@ export class Scheduler extends EventEmitter {
         onQueueWaitStart: this.buildOnQueueWaitStart(runId),
         endQueueWait: this.buildEndQueueWait(runId),
         onRunnerNotified: this.buildOnRunnerNotified(runId),
+        onVisibleCompletionNotified: this.buildOnVisibleCompletionNotified(runId),
         onProgress: this.buildOnProgress(runId),
       });
       sessionId = result.sessionId;
@@ -1673,13 +1688,14 @@ export class Scheduler extends EventEmitter {
         skippedPersisted = true;
       } else {
         const finalSessionId = sessionId ?? '';
-        await this.storage.updateRun(runId, {
+        const persistedRun = await this.storage.updateRun(runId, {
           status: 'success',
           sessionId: finalSessionId,
           finishedAt,
           resultText,
           ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
         });
+        if (persistedRun && !controller.signal.aborted) this.notifyRunObserver(persistedRun);
         this.schedulesWithKnownCleanCheck.add(schedule.id);
         this.emitEvent({
           type: 'completed',
@@ -2199,6 +2215,9 @@ export class Scheduler extends EventEmitter {
       if (targetSessionId) {
         await this.validateTargetSession?.(targetSessionId, 'fire', schedule);
       }
+      if (this.observeRun && schedule.silentWhenIdle && schedule.targetSessionId) {
+        await this.startRunObservation(schedule, runId);
+      }
       assertAgentContext?.();
       if (this.isRunFenced({
         targetSessionId,
@@ -2242,6 +2261,7 @@ export class Scheduler extends EventEmitter {
         onQueueWaitStart: this.buildOnQueueWaitStart(runId),
         endQueueWait: this.buildEndQueueWait(runId),
         onRunnerNotified: this.buildOnRunnerNotified(runId),
+        onVisibleCompletionNotified: this.buildOnVisibleCompletionNotified(runId),
         onProgress: this.buildOnProgress(runId),
       });
       runSessionId = result.sessionId;
@@ -2364,7 +2384,7 @@ export class Scheduler extends EventEmitter {
         readAt: finishedAt,
       });
     } else {
-      await this.storage.updateRun(runId, {
+      const persistedRun = await this.storage.updateRun(runId, {
         status: 'success',
         ...(recovery ? { errorMsg: undefined } : {}),
         sessionId: runSessionId,
@@ -2372,6 +2392,7 @@ export class Scheduler extends EventEmitter {
         resultText: runResultText,
         ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
       });
+      if (persistedRun && !controller.signal.aborted) this.notifyRunObserver(persistedRun);
       this.schedulesWithKnownCleanCheck.add(schedule.id);
       this.emitEvent({
         type: 'completed',
@@ -3162,19 +3183,23 @@ export class Scheduler extends EventEmitter {
     if (!scheduleId) return false;
     this.silencedRuns.add(runId);
     const attempt = this.inflightAttempts.get(runId);
-    if (attempt) attempt.completionNotificationRequested = false;
+    if (attempt) {
+      attempt.completionNotificationRequested = false;
+      attempt.explicitNotificationRequested = false;
+    }
     const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
     if (sessionId) this.emitEvent({ type: 'silenced', scheduleId, runId, sessionId });
     return true;
   }
 
-  notifyRun(runId: string, options?: { overrideProjectMute?: boolean }): boolean {
+  notifyRun(runId: string, options?: { overrideProjectMute?: boolean; explicit?: boolean }): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     const wasSilenced = this.silencedRuns.delete(runId);
     const attempt = this.inflightAttempts.get(runId);
     if (attempt && options?.overrideProjectMute) attempt.completionNotificationRequested = true;
+    if (attempt && options?.explicit) attempt.explicitNotificationRequested = true;
     if (wasSilenced) {
       const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
       if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
@@ -3442,6 +3467,11 @@ export class Scheduler extends EventEmitter {
     }
     const before = this.inflightAttempts.size;
     this.inflightAttempts.delete(runId);
+    try {
+      attempt.observer?.dispose();
+    } catch (error) {
+      this.logger?.warn?.('scheduler: failed to release run observer', { runId, error: String(error) });
+    }
     this.reapAttemptResiduals(runId, attempt.scheduleId);
     const now = this.clock.now();
     this.logger?.info?.('scheduler: in-flight run released', {
@@ -4027,11 +4057,41 @@ export class Scheduler extends EventEmitter {
     };
   }
 
-  private buildOnRunnerNotified(runId: string): (kind: 'success' | 'failure') => void {
+  private async startRunObservation(schedule: Schedule, runId: string): Promise<void> {
+    try {
+      const observer = await this.observeRun?.(schedule, runId);
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt) attempt.observer = observer;
+      else observer?.dispose();
+    } catch (error) {
+      this.logger?.warn?.('scheduler: failed to observe run', { runId, error: String(error) });
+    }
+  }
+
+  private notifyRunObserver(run: Pick<ScheduleRun, 'id' | 'sessionId' | 'resultText'>): void {
+    const attempt = this.inflightAttempts.get(run.id);
+    const observer = attempt?.observer;
+    if (!attempt || !observer || !attempt.explicitNotificationRequested || !attempt.runnerNotifiedVisibleSuccess ||
+      this.silencedRuns.has(run.id)) return;
+    try {
+      this.runInBackground(() => observer.completed(run));
+    } catch (error) {
+      this.logger?.warn?.('scheduler: run observer failed', { runId: run.id, error: String(error) });
+    }
+  }
+
+  private buildOnRunnerNotified(runId: string): NonNullable<FireContext['onRunnerNotified']> {
     return (kind) => {
       if (kind !== 'failure') return;
       const attempt = this.inflightAttempts.get(runId);
       if (attempt) attempt.runnerNotifiedFailure = true;
+    };
+  }
+
+  private buildOnVisibleCompletionNotified(runId: string): () => void {
+    return () => {
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt?.observer) attempt.runnerNotifiedVisibleSuccess = true;
     };
   }
 
