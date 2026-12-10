@@ -7087,7 +7087,8 @@ export class AgentInputCoordinator {
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }
-    if (result.kind === 'host-send' && result[HOST_STARTUP_ERROR_REASON] === ACP_BYOK_MODEL_RELAY_REVOKED_REASON) {
+    const startupRevocation = result.kind === 'host-send' ? result[HOST_STARTUP_ERROR_REASON] : undefined;
+    if (result.kind === 'host-send' && startupRevocation) {
       const originalRecovery = this.byokManualRetryRecoveries.get(item);
       this.byokManualRetryRecoveries.delete(item);
       latest.activeTurn = null;
@@ -7111,7 +7112,7 @@ export class AgentInputCoordinator {
       latest.error = result.message;
       latest.stickyError = null;
       clearErrorProjectionSignals(latest);
-      setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
+      setErrorProjectionSignals(latest, { reason: startupRevocation });
       if (active.persisted) {
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
         this.persistTerminalSendError(sessionId, result.message);

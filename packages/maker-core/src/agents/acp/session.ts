@@ -20,8 +20,8 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
-  ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE,
-  ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+  byokModelRelayErrorMessage,
+  byokModelRelayErrorReason,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
@@ -3596,7 +3596,7 @@ export class AcpSession {
 
   private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
     if (info.hostStopReason === 'byok-model-relay-revoked') {
-      return { error: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON };
+      return { error: byokModelRelayErrorMessage(info.byokBindingRemoved), reason: byokModelRelayErrorReason(info.byokBindingRemoved) };
     }
     return {
       error: info.hostStopReason === 'plugin-update'
@@ -3623,7 +3623,7 @@ export class AcpSession {
     }
     if (relayRevoked && (!turn || turn.compaction)) {
       this.queue.push({ type: 'error', turnScope: 'background', data: {
-        message: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON, isTerminal: true,
+        message: byokModelRelayErrorMessage(info.byokBindingRemoved), reason: byokModelRelayErrorReason(info.byokBindingRemoved), isTerminal: true,
       } });
     }
     this.clearBackgroundSegmentClose();

@@ -43,7 +43,7 @@ export interface PluginHarnessHostModelProxyConfig {
   profileDir?: string;
   contextWindow?: number;
   maxOutputTokens?: number;
-  byokRelay?: { revoke(): void; current(): boolean; administratorAuthorized?(): boolean };
+  byokRelay?: { revoke(): void; current(): boolean; bindingRemoved?(): boolean; administratorAuthorized?(): boolean };
 }
 
 export interface PluginHarnessSpawnOptions {
@@ -606,6 +606,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             || !current.hostModelRouting?.protocols.includes('anthropic-messages') || !byokRelay.current())) {
             throw new AcpConnectionClosedError({
               reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+              ...(byokRelay.bindingRemoved?.() ? { byokBindingRemoved: true } as const : {}),
             });
           }
           if (!current.hostModelRouting?.protocols.includes(protocol)) {

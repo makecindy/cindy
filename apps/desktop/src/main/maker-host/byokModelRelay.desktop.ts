@@ -7,7 +7,7 @@ import { onAuthStateChange } from '../authManager.js';
 import { findGhostForInstanceId, readByokModelRelayOrganization, readBoundByokModels } from '../cindy-brain/index.js';
 import { getPluginHarnessRegistry, readPublishedPluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
-import { readByokCredential, readByokInferenceBase, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
+import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 import { recordModelTurnUsage, rebroadcastTodaySpend } from '../usageBroadcaster.js';
 import { companyExecutionReporting, companyModelTokens, startCompanyUsage } from '../usage/companyTokenFacts.js';
@@ -57,6 +57,19 @@ export async function openDesktopByokModelRelay(
   const scope = captureDataOwnerBroadcastScope();
   const ownerCurrent = () => !isAppSessionBoundaryPending() && ownerScope === activeOwnerScopeKey();
   const credentialAuthority = readByokRelayAuthority(providerId);
+  const initialBinding = bound ? readByokPluginDirectory().providers.find(p => p.id === providerId)?.pluginEngine : undefined;
+  const bindingRemoved = () => {
+    if (!initialBinding || !ownerCurrent()) return false;
+    const directory = readByokPluginDirectory();
+    if (!directory.live || !directory.authoritative || directory.organizationId !== organization) return false;
+    const provider = directory.providers.find(p => p.id === providerId);
+    if (!provider || provider.invalidPluginEngine) return false;
+    const binding = provider.pluginEngine;
+    if (!binding) return true;
+    if (binding.pluginId !== initialBinding.pluginId) return binding.ghostId !== initialBinding.ghostId;
+    if (binding.ghostId !== initialBinding.ghostId) return false;
+    return !provider.models.some(model => model.id === modelId && model.pluginEngine?.wireProtocol === MESSAGES);
+  };
 
   const readAllowedModel = () => {
     const provider = getActiveCatalog().providers.find(p => p.id === providerId);
@@ -107,6 +120,7 @@ export async function openDesktopByokModelRelay(
       ...hostModelProxyLimits(model),
     },
     current,
+    bindingRemoved,
     resolveUpstream: () => {
       if (readByokInferenceBase(providerId) !== upstreamBase) return null;
       const key = readByokCredential(providerId, bound ? "byok-plugin" : CLAUDE);

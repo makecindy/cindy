@@ -4813,9 +4813,11 @@ export function ModelSelector({
       : pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
         ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
     : null;
-  const triggerEngineModelLabel = triggerEngine
-    ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)
-    : null;
+  const showBoundModelRemoved = pluginEngineSession?.bindingRemoved === true && triggerEngine != null
+    && !triggerEngine.pending && !triggerEngineKnownModelName && triggerHostProviderId?.startsWith('byok-');
+  const triggerEngineModelLabel = showBoundModelRemoved
+    ? t('chat.errorBanner.chooseAnotherModel')
+    : triggerEngine ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId) : null;
   const triggerEngineIsDraftRoute = !!activeSourceRouteName && !pluginEnginePending && !pluginEngineSession;
   const triggerTitle = triggerEngine
     ? [

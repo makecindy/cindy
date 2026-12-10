@@ -81,6 +81,7 @@ export interface NodeWorkerProcess {
   stderr: NodeWorkerReadable;
   redactStderr?: boolean;
   hostStopReason?: 'plugin-update' | 'byok-model-relay-revoked';
+  byokBindingRemoved?: true;
   pid?: number;
   killed?: boolean;
   reconcileExit?(): boolean;
@@ -1471,6 +1472,7 @@ export class GhostNodeRuntimeBroker {
     const byokRelay = options?.hostModelProxy?.byokRelay;
     const revokedStartup = () => new AcpConnectionClosedError({
       reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+      ...(byokRelay?.bindingRemoved?.() ? { byokBindingRemoved: true } as const : {}),
     });
     const rejectRevokedStartup = (): never => {
       const error = revokedStartup();

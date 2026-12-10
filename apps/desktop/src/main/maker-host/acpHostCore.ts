@@ -221,6 +221,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
         const detachRevoked = activeProxy.onRevoked?.(() => {
           if (activeProxy.byokRelay) {
             proc.hostStopReason = 'byok-model-relay-revoked';
+            if (activeProxy.byokRelay.bindingRemoved?.()) proc.byokBindingRemoved = true;
             const ref = parsePluginEngineProviderId(`acp-plugin:${key}`);
             const exited = new Promise<void>(resolve => { transport.onClose(() => resolve()); });
             const stop = transport.close();
