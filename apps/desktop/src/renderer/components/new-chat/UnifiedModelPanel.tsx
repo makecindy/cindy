@@ -985,8 +985,9 @@ function UnifiedModelPanelContent({
 
   const resolvePluginFavorite = useMemo(() => {
     if (!pluginEngines || selectionPolicy === 'official') return undefined;
-    return (item: ModelFavoriteItem): ResolvedPluginEngineFavorite | null =>
+    return (item: ModelFavoriteItem, { localOnly = false } = {}): ResolvedPluginEngineFavorite | null =>
       resolvePluginEngineFavorite(item, pluginEngines.engines, {
+        localOnly,
         homeDeviceId: favoritesHomeDeviceId,
         sharedFavoriteSources,
         running: pluginEngines.running,
@@ -1000,7 +1001,7 @@ function UnifiedModelPanelContent({
   const routeAllPluginFavorite = useMemo(() => {
     if (routeSub !== ROUTE_ALL || !resolvePluginFavorite || mergedPluginEngines.length === 0) return undefined;
     return (item: ModelFavoriteItem): ResolvedPluginEngineFavorite | null => {
-      const resolved = resolvePluginFavorite(item);
+      const resolved = resolvePluginFavorite(item, { localOnly: true });
       return resolved && mergedPluginEngines.some((engine) => isSamePluginEngineChoice(engine, resolved.engine))
         ? resolved
         : null;
