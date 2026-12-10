@@ -564,6 +564,9 @@
     "removeRecentDirConfirm": "このコンピュータの最近のフォルダ一覧から「{{name}}」を削除しますか？既存のタスクやディスク上のファイルは削除されません。",
     "removeRecentDirAction": "削除",
     "removeRecentDirFailed": "最近のフォルダの削除に失敗しました",
+    "projectListIncomplete": "プロジェクト一覧が不完全な可能性があります",
+    "projectListRetry": "再試行",
+    "projectListRetryLabel": "プロジェクト一覧を再読み込み",
     "recentDirRemoved": "最近のフォルダから削除しました"
   },
   "menu": {
