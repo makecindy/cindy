@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildInteractiveCardV1,
@@ -137,6 +137,46 @@ describe('feishu session link rewriting', () => {
     expect(codeExamplesJson).toContain(`[行内示例](cindy://session/${SAMPLE_SESSION})`);
     expect(codeExamplesJson).toContain(`[任务](${CN_SHARE}/open#session/${SAMPLE_SESSION})`);
     expect(codeExamplesJson).toContain(`[波浪号示例](cindy://session/${SAMPLE_SESSION})`);
+  });
+
+  it('keeps the plan panel and rewrites session links in progress and final process records', async () => {
+    vi.useFakeTimers();
+    try {
+      const link = '[任务](cindy://session/' + SAMPLE_SESSION + ')';
+      const rewritten = '[任务](' + CN_SHARE + '/open#session/' + SAMPLE_SESSION + ')';
+      const progress = vi.fn(async (_card: unknown) => 'om_progress');
+      const final = vi.fn(async (_id: string | null, _card: unknown) => 'om_final');
+      const carrier = startFeishuTurnCarrier({
+        isCurrent: () => true,
+        createCard: progress,
+        updateCard: async () => {},
+        putFinalHead: final,
+        sendFinalPart: async () => {},
+        recallEmpty: async () => {},
+        sendNotice: async () => {},
+        log: { debug: () => {}, warn: () => {}, error: () => {} },
+        shareBaseUrl: () => CN_SHARE,
+      });
+      const plan = { title: '0/1 · 检查', items: [{ content: '检查', status: 'in_progress' as const }] };
+      carrier.replace(link, { plan });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(progress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: { elements: [
+        expect.objectContaining({ tag: 'collapsible_panel', expanded: true }),
+        { tag: 'markdown', content: rewritten },
+      ] } }));
+
+      expect(await carrier.finalize(link, { process: { title: '过程记录', plan, lines: [link] } })).toBe(true);
+      expect(final).toHaveBeenCalledExactlyOnceWith('om_progress', expect.objectContaining({ body: { elements: [
+        expect.objectContaining({ tag: 'collapsible_panel', expanded: false, elements: [
+          expect.objectContaining({ content: expect.stringContaining('检查') }),
+          { tag: 'hr' },
+          { tag: 'markdown', content: rewritten, text_size: 'notation' },
+        ] }),
+        { tag: 'markdown', content: rewritten },
+      ] } }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('isolates startFeishuTurnCarrier from defaultScope and survives throwing shareBaseUrl getters', async () => {

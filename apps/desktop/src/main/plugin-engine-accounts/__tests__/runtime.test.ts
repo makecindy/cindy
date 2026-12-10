@@ -1951,3 +1951,30 @@ it('requires a shared identifier before merging plugin capacity identities so a 
     vi.useRealTimers();
   }
 });
+
+it('tags paused and disconnected plugin engine dispatch errors with SUBSCRIPTION_ACCOUNT_UNAVAILABLE', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+  }));
+  const lease = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['task:pause-prefix'], { resuming: false });
+  expect(lease?.accountId).toBe(A);
+  try {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+    }));
+    expect(() => lease!.assertDispatchable()).toThrow(/^\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] The task subscription account is disabled; retry to switch accounts$/);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.filter(account => account.id !== A),
+    }));
+    expect(() => lease!.assertDispatchable()).toThrow(/^\[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\] Subscription account was disconnected$/);
+  } finally {
+    lease?.release();
+  }
+});

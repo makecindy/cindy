@@ -1275,7 +1275,7 @@ export async function acquirePluginEngineAccount(
   const assertCurrent = () => {
     assertOwner(state);
     if (!effectivePluginEnginePool(engineKey).accounts.some(account => account.id === selected))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
   };
   const accountDir = dirOf(ref, selected);
   let quotaLogin = state.status.get(key)?.quotaLogin;
@@ -1304,8 +1304,8 @@ export async function acquirePluginEngineAccount(
       const account = latestPool.accounts.find(entry => entry.id === selected);
       if (options.stayOnProvider && (!account || account.paused || accountSuffix(latestPool, selected) !== ref.suffix))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-      if (!account) throw new Error('Subscription account was disconnected');
-      if (account.paused) throw new Error('The task subscription account is disabled; retry to switch accounts');
+      if (!account) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
+      if (account.paused) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === selected))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       const snapshot = state.status.get(key);
