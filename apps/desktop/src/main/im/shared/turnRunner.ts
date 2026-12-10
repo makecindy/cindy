@@ -2357,8 +2357,7 @@ export function createTurnRunner(
         },
         onDispatching: () => {
           if (item.claim) item.checkNew?.();
-          if (!transitionClaim(item, 'dispatched')) throw new Error('SESSION_CLOSED');
-
+          if (item.claim?.phase !== 'dispatched' && !transitionClaim(item, 'dispatched')) throw new Error('SESSION_CLOSED');
           acceptedAt = Date.now();
         },
         onAccepted: async () => {
