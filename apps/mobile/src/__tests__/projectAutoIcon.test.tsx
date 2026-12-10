@@ -14,6 +14,11 @@ vi.mock('lucide-react-native', () => ({
   Folder: () => null,
   createLucideIcon: () => () => null,
 }));
+vi.mock('react-native-svg', () => ({
+  Defs: () => null,
+  LinearGradient: () => null,
+  Stop: () => null,
+}));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children }: any) => createElement('span', null, children),
 }));
