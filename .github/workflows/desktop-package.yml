@@ -206,6 +206,8 @@ jobs:
             libglib2.0-dev libpipewire-0.3-dev libxcursor-dev
       - run: pnpm install --frozen-lockfile
       - run: node scripts/ensure-agent-binaries.mjs --kinds=claude,codex,ripgrep,pi --platform=current
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: node node_modules/playwright-core/cli.js install --no-shell chromium
       - id: host-build
         run: pnpm --filter @cindy/host package:ci build
