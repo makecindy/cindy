@@ -13,7 +13,7 @@ import {
 } from './restoreLock';
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
 import { restoreRecordedWorktreeOutcome } from './restoreRecovery';
-import { InvalidRecycleRecordError, readRecycleRecord, type WorktreeRecycleRecord } from './recycleJournal';
+import { InvalidRecycleRecordError, readRecycleRecord, recycleJournalRoot, type WorktreeRecycleRecord } from './recycleJournal';
 import { isPendingExplicitHibernationRecord } from './recycleRecordCore';
 import {
   getWorktreeRestorePlan,
@@ -25,6 +25,7 @@ import {
 } from './restorePlanCore';
 import { withWorktreeResourceLock } from './resourceLock';
 import * as store from './worktreeStore';
+import { getActiveDataOwnerPushStamp } from '../appSessionState';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
@@ -410,13 +411,21 @@ export async function ensureAttachedWorktreeReadyForSession(
 
   if (!parseManagedWorktreePath(binding.worktreePath)) return { status: 'ready' };
   const worktreePath = path.resolve(binding.worktreePath);
-  if (!pathKey(worktreePath)) return { status: 'ready' };
+  const worktreeKey = pathKey(worktreePath);
+  if (!worktreeKey) return { status: 'ready' };
+  const owner = getActiveDataOwnerPushStamp();
+  const probeScope = `${owner.dataOwnerId ?? 'none'}:${owner.ownerGeneration ?? 0}:${sessionId}:${worktreeKey}`;
 
   if (restoreInFlight.get(sessionId)) {
     const ready = await ensureOwnedWorktreeReady(sessionId, worktreePath);
-    return ready === 'ready' && (await pathIsDirectory(worktreePath))
-      ? { status: 'ready' }
-      : { status: 'retry', worktreePath };
+    if (ready !== 'ready') return { status: 'retry', worktreePath };
+    const restoredDirExists = await runBoundedWorkdirOperation(
+      worktreePath,
+      `attached-worktree-send-restored-stat:${probeScope}`,
+      5000,
+      () => pathIsDirectory(worktreePath),
+    ).catch(() => false);
+    return restoredDirExists ? { status: 'ready' } : { status: 'retry', worktreePath };
   }
 
   const mutating = getWorktreeRestoreMutation(sessionId);
@@ -426,7 +435,7 @@ export async function ensureAttachedWorktreeReadyForSession(
   try {
     record = await runBoundedWorkdirOperation(
       worktreePath,
-      Symbol('attached-worktree-send-journal'),
+      `attached-worktree-send-journal:${pathKey(recycleJournalRoot())}:${probeScope}`,
       5000,
       () => readRecycleRecord(worktreePath, sessionId),
     );
@@ -434,7 +443,7 @@ export async function ensureAttachedWorktreeReadyForSession(
     if (error instanceof InvalidRecycleRecordError) {
       const dirExists = await runBoundedWorkdirOperation(
         worktreePath,
-        Symbol('attached-worktree-send-stat'),
+        `attached-worktree-send-stat:${probeScope}`,
         5000,
         () => pathIsDirectory(worktreePath),
       ).catch(() => false);
@@ -451,10 +460,14 @@ export async function ensureAttachedWorktreeReadyForSession(
   }
 
   const ready = await ensureOwnedWorktreeReady(sessionId, worktreePath);
-  if (ready === 'ready' && (await pathIsDirectory(worktreePath))) {
-    return { status: 'ready' };
-  }
-  return { status: 'retry', worktreePath };
+  if (ready !== 'ready') return { status: 'retry', worktreePath };
+  const restoredDirExists = await runBoundedWorkdirOperation(
+    worktreePath,
+    `attached-worktree-send-restored-stat:${probeScope}`,
+    5000,
+    () => pathIsDirectory(worktreePath),
+  ).catch(() => false);
+  return restoredDirExists ? { status: 'ready' } : { status: 'retry', worktreePath };
 }
 
 export async function restoreMissingManagedWorktreeForSession(sessionId: string, expectedWorkingDir: string): Promise<boolean> {

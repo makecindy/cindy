@@ -334,25 +334,32 @@ export function createHostWorktreeLifecycle(profileDir: string) {
         if (pathKey(row.workingDir) !== expectedKey) return { status: 'ready' };
         if (!parseManagedWorktreePath(row.worktreePath)) return { status: 'ready' };
         worktreeRoot = path.resolve(row.worktreePath);
-        if (!pathKey(worktreeRoot)) return { status: 'ready' };
+        const targetKey = pathKey(worktreeRoot);
+        if (!targetKey) return { status: 'ready' };
 
         const mutating = getWorktreeRestoreMutation(sessionId);
         if (mutating) await mutating;
 
         const targetRoot = worktreeRoot;
+        const probeScope = `${ownerId}:${admission.owner.ownerGeneration ?? 0}:${sessionId}:${targetKey}`;
         let current: Awaited<ReturnType<typeof readHostWorktreeRecycleRecords>>['current'];
         let record: Awaited<ReturnType<typeof readHostWorktreeRecycleRecords>>['record'];
         try {
-          ({ current, record } = await runBoundedWorkdirOperation(targetRoot, Symbol('attached-worktree-send-journal'), 5000, async () => {
-            const profile = await fsPromises.realpath(profileDir);
-            const physicalRoot = await physicalWorktreeKey(targetRoot);
-            return readHostWorktreeRecycleRecords(profile, physicalRoot, sessionId);
-          }));
+          ({ current, record } = await runBoundedWorkdirOperation(
+            targetRoot,
+            `attached-worktree-send-journal:${pathKey(profileDir)}:${probeScope}`,
+            5000,
+            async () => {
+              const profile = await fsPromises.realpath(profileDir);
+              const physicalRoot = await physicalWorktreeKey(targetRoot);
+              return readHostWorktreeRecycleRecords(profile, physicalRoot, sessionId);
+            },
+          ));
         } catch (error) {
           if (error instanceof InvalidRecycleRecordError) {
             const dirExists = await runBoundedWorkdirOperation(
               targetRoot,
-              Symbol('attached-worktree-send-stat'),
+              `attached-worktree-send-stat:${probeScope}`,
               5000,
               () => fsPromises.stat(targetRoot).then((stat) => stat.isDirectory(), () => false),
             ).catch(() => false);
@@ -398,7 +405,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
         }
         const restoredDirExists = await runBoundedWorkdirOperation(
           targetRoot,
-          Symbol('attached-worktree-send-restored-stat'),
+          `attached-worktree-send-restored-stat:${probeScope}`,
           5000,
           () => fsPromises.stat(targetRoot).then((stat) => stat.isDirectory(), () => false),
         ).catch(() => false);

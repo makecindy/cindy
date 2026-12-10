@@ -18,6 +18,7 @@ import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/m
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { createHibernateTaskWorktreeService } from '../../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { readRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
@@ -478,6 +479,11 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
   const statStarted = new Promise<void>((resolve) => {
     markStatStarted = resolve;
   });
+  let finishStalledStat!: (error: Error) => void;
+  const stalledStat = new Promise<never>((_resolve, reject) => {
+    finishStalledStat = reject;
+  });
+  let statCalls = 0;
   const realStat = fsp.stat.bind(fsp);
   const resolvedWorktree = path.resolve(f.worktreePath);
   const statMock = t.mock.method(
@@ -485,19 +491,35 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
     'stat',
     ((target: fs.PathLike, options?: Parameters<typeof fsp.stat>[1]) => {
       if (path.resolve(String(target)) === resolvedWorktree) {
+        statCalls += 1;
         markStatStarted();
-        return new Promise<never>(() => {});
+        return stalledStat;
       }
       return realStat(target, options);
     }) as typeof fsp.stat,
   );
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
-    const pending = ensureAttachedReady('target-host', f.repo);
+    const first = ensureAttachedReady('target-host', f.repo);
     await statStarted;
     t.mock.timers.tick(5000);
-    assert.deepEqual(await pending, { status: 'retry', worktreePath: resolvedWorktree });
+    assert.deepEqual(await first, { status: 'retry', worktreePath: resolvedWorktree });
+    assert.equal(statCalls, 1);
+
+    assert.deepEqual(await ensureAttachedReady('target-host', f.repo), {
+      status: 'retry',
+      worktreePath: resolvedWorktree,
+    });
+    assert.equal(statCalls, 1);
+
+    assert.equal(
+      await runBoundedWorkdirOperation(f.repo, 'healthy-host-probe-after-retry', 5000, async () => 'ok'),
+      'ok',
+    );
   } finally {
+    finishStalledStat(Object.assign(new Error('stalled stat cleanup'), { code: 'ENOENT' }));
+    await stalledStat.catch(() => {});
+    await Promise.resolve();
     t.mock.timers.reset();
     statMock.mock.restore();
   }

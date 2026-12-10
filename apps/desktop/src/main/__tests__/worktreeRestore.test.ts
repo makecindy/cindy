@@ -6,6 +6,7 @@ import os from 'node:os';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock';
 import { recycleJournalRoot } from '../worktree/recycleJournal';
 import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index';
 
 const gitExecMock = vi.fn();
 const { MockGitExecError } = vi.hoisted(() => ({
@@ -1404,18 +1405,35 @@ describe('worktree restore', () => {
       await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: false });
     });
 
-    it('bounds attached-worktree journal lookup on a stalled mount and returns retry on timeout', async () => {
-      dbBindingRows = [{ workingDir: baseRepo, worktreePath: wtPath }];
+    it('bounds attached-worktree journal lookup on a stalled mount and reuses the probe key across retries', async () => {
+      dbWorkingDir = baseRepo;
+      dbWorktreePath = wtPath;
       const stalled = Promise.withResolvers<string>();
       const fsPromises = await import('node:fs/promises');
-      const realpathSpy = vi.spyOn(fsPromises.default, 'realpath').mockImplementation((() => stalled.promise) as never);
+      let realpathCalls = 0;
+      const realpathSpy = vi.spyOn(fsPromises.default, 'realpath').mockImplementation((() => {
+        realpathCalls += 1;
+        return stalled.promise;
+      }) as never);
       vi.useFakeTimers();
       try {
-        const pending = mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo);
+        const first = mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo);
         await vi.advanceTimersByTimeAsync(5_000);
-        await expect(pending).resolves.toEqual({ status: 'retry', worktreePath: path.resolve(wtPath) });
+        await expect(first).resolves.toEqual({ status: 'retry', worktreePath: path.resolve(wtPath) });
+        expect(realpathCalls).toBe(1);
+
+        await expect(mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo)).resolves.toEqual({
+          status: 'retry',
+          worktreePath: path.resolve(wtPath),
+        });
+        expect(realpathCalls).toBe(1);
+
+        await expect(
+          runBoundedWorkdirOperation(baseRepo, 'healthy-desktop-probe-after-retry', 5_000, async () => 'ok'),
+        ).resolves.toBe('ok');
       } finally {
         stalled.resolve(path.resolve(wtPath));
+        await Promise.resolve();
         vi.useRealTimers();
         realpathSpy.mockRestore();
       }
