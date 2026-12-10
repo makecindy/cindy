@@ -19,6 +19,7 @@ import {
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
@@ -57,6 +58,11 @@ const deviceLinkSettings = vi.hoisted(() => ({
 const diagnosticLog = vi.hoisted(() => ({
   debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), trace: vi.fn(), fatal: vi.fn(),
 }));
+const projectOwner = vi.hoisted(() => ({ current: undefined as { dataOwnerId: string; ownerGeneration: number } | undefined }));
+vi.mock('../../appSessionState', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../appSessionState')>();
+  return { ...actual, getActiveDataOwnerPushStamp: () => projectOwner.current ?? actual.getActiveDataOwnerPushStamp() };
+});
 vi.mock('../../logger', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../logger')>(),
   createLogger: () => diagnosticLog,
@@ -436,6 +442,24 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     controllerName: 'background catalog reader', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
     capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
   };
+  it('forwards only a path-free project directory invalidation for the current owner', () => {
+    const stamp = { dataOwnerId: 'test-project-owner', ownerGeneration: 1 };
+    projectOwner.current = stamp;
+    try {
+      const client = mkClient();
+      const guest = sharedTaskGuestPeer('task', 'guest', 'guest-device');
+      __testing.setActiveClient(client as never);
+      __testing.handleLinkOpen(client as never, 'desktop', 'open-desktop', backgroundOpen);
+      subscriptions.subscribe('desktop', ['sessions'], 'Desktop', []);
+      subscriptions.subscribe(guest, ['sessions'], 'Guest', []);
+      const channel = RECENT_WORKDIRS_CHANGED_CHANNEL;
+      tapWindowBroadcast(channel, { path: '/private-project' }, { ...stamp, ownerGeneration: stamp.ownerGeneration - 1 });
+      tapWindowBroadcast(channel, { path: '/private-project' }, stamp);
+      expect(client.sendPush.mock.calls).toEqual([['desktop', channel, {}, stamp]]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
   it('sends diagnostic cards only to the capable live target without offline replay', () => {
     const status = vi.fn(() => 'online');
     const client = mkClient({ getStatus: status });

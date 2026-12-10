@@ -88,6 +88,7 @@ function setupDb(): void {
       list_preview_role TEXT,
       list_message_count INTEGER,
       cleared_at INTEGER,
+      sdk_session_id TEXT,
       working_dir TEXT,
       agent_kind TEXT NOT NULL DEFAULT 'cc',
       title TEXT NOT NULL DEFAULT '',
@@ -538,6 +539,58 @@ describe('message write paths avoid large-content readback', () => {
     await expect(createMessage('s1', body, { beforePublish })).resolves.toMatchObject(body);
     expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(1);
     expect(onMessageCreated).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('runs the pre-publication check before committing the handoff (rejected=%s)', async rejected => {
+    const order: string[] = [];
+    const beforePublish = async () => {
+      order.push('beforePublish');
+      expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(0);
+      if (rejected) throw new Error('handoff revoked before publication');
+    };
+    const onPublished = () => {
+      order.push('onPublished');
+      expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(1);
+    };
+    const writing = createMessage('s1', { clientId: 'handoff', role: 'agent_switch', content: {} }, { beforePublish, onPublished });
+    if (rejected) await expect(writing).rejects.toThrow('handoff revoked before publication');
+    else await writing;
+    expect(order).toEqual(rejected ? ['beforePublish'] : ['beforePublish', 'onPublished']);
+    expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(rejected ? 0 : 1);
+    expect(h.sqlite!.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
+  });
+
+  it.each((['before', 'after'] as const).flatMap(point =>
+    (['missing', 'deleted', 'archived', 'native', 'clear'] as const).map(change => ({ point, change })),
+  ))('keeps the handoff unpublished after $change changes $point the publish transaction', async ({ point, change }) => {
+    const sqlite = h.sqlite!;
+    sqlite.prepare("UPDATE sessions SET sdk_session_id = 'replacement' WHERE id = 's1'").run();
+    const mutation = {
+      missing: "DELETE FROM sessions WHERE id = 's1'",
+      deleted: "UPDATE sessions SET status = 'deleted' WHERE id = 's1'",
+      archived: "UPDATE sessions SET status = 'archived' WHERE id = 's1'",
+      native: "UPDATE sessions SET sdk_session_id = 'newer' WHERE id = 's1'",
+      clear: "UPDATE sessions SET cleared_at = 123 WHERE id = 's1'",
+    }[change];
+    const onPublished = vi.fn();
+    let countAfterTransaction: unknown;
+    h.client.tx.mockImplementation(async (name: string, args: { publication?: string }) => {
+      if (args.publication !== 'publish') return runInprocTx(sqlite, { name, args });
+      if (point === 'before') sqlite.exec(mutation);
+      const result = runInprocTx(sqlite, { name, args });
+      countAfterTransaction = sqlite.prepare('SELECT count(*) FROM messages').pluck().get();
+      if (point === 'after') sqlite.exec(mutation);
+      return result;
+    });
+    await expect(createMessage('s1', { clientId: 'stale-handoff', role: 'agent_switch', content: {} }, {
+      beforePublish: async () => {},
+      onPublished,
+      publicationGuard: { sdkSessionId: 'replacement', clearedAt: null },
+    })).rejects.toThrow();
+    expect(countAfterTransaction).toBe(point === 'before' ? 0 : 1);
+    expect(onPublished).not.toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(0);
+    expect(sqlite.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
   });
 
   it.each(['committed', 'not-committed', 'mismatched'] as const)('recovers only an exact committed publication after a lost receipt: %s', async outcome => {

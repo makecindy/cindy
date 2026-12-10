@@ -10,7 +10,7 @@ import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
 import type { GoalEdit } from '../../goal-host/goalEditCore.js';
 import { writeGoalEdit } from '../../goal-host/writeGoalEdit.js';
 import { assertTaskAcceptsInput } from '../../task-migration/moveFence.js';
-import { writeMessageRow } from '../messageWrite.js';
+import { writeMessageRow, type MessageWriteOptions } from '../messageWrite.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 
 import { ipcMain, BrowserWindow } from 'electron';
@@ -1242,6 +1242,8 @@ export async function createMessage(
   opts?: {
     shouldBroadcast?: () => boolean;
     beforePublish?: () => Promise<void>;
+    onPublished?: () => void;
+    publicationGuard?: MessageWriteOptions['publicationGuard'];
     deferMediaRefs?: boolean;
     expectedClearBoundaryMs?: number | null;
     requireNoUserMessage?: boolean;

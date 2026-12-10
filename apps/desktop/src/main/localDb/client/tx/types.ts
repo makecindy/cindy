@@ -369,6 +369,11 @@ export interface ContextRebuildArgs {
   };
 }
 
+export interface MessagePublicationGuard {
+  sdkSessionId: string | null;
+  clearedAt: number | null;
+}
+
 export interface MessageInsertArgs {
   id: string;
   clientId: string;
@@ -383,6 +388,7 @@ export interface MessageInsertArgs {
   expectedClearBoundaryMs?: number | null;
   requireNoUserMessage?: boolean;
   publication?: 'stage' | 'publish' | 'discard' | 'rollback';
+  publicationGuard?: MessagePublicationGuard;
 }
 
 export interface MessageUpdateContentArgs {

@@ -1,5 +1,7 @@
+import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { createHostService } from './service.mjs';
+import { isOwnerScopedHostEvent } from './events.mjs';
 
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
@@ -146,6 +148,15 @@ export function createHostServer(input) {
         if (!deps.instanceId || expectedInstance !== deps.instanceId) {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
+      }
+      if (request.method === 'POST' && url.pathname === MODEL_DOCUMENT_CONTROL) {
+        if (!isTrustedNativeClient()) { send(response, 403, { error: 'unauthorized' }); return; }
+        const { connection, documents, sequence } = await readJson(request, 8192);
+        const ok = typeof connection === 'string' && Array.isArray(documents) && documents.length <= MODEL_DOCUMENT_LIMIT
+          && documents.every(id => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id)) && Number.isSafeInteger(sequence) && sequence > 0
+          && deps.officialModelPages?.control(connection, documents, sequence);
+        send(response, ok ? 200 : 409, { ok: !!ok });
+        return;
       }
       if (request.method === 'POST' && url.pathname === '/control/attachment') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
@@ -452,6 +463,11 @@ export function createHostServer(input) {
         const requestedOwner = request.headers['x-cindy-host-owner'];
         const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
         const gitWatchStream = request.headers[HOST_GIT_WATCH_STREAM_HEADER];
+        const modelConnection = request.headers[MODEL_CONNECTION_HEADER];
+        const disconnectModelPages = native && versioned && typeof modelConnection === 'string'
+          && /^[0-9a-f-]{36}$/.test(modelConnection) && typeof requestedOwner === 'string' && Number.isSafeInteger(requestedGeneration)
+          ? deps.officialModelPages?.connect(modelConnection, { dataOwnerId: requestedOwner || null, ownerGeneration: requestedGeneration }) : undefined;
+        if (disconnectModelPages) response.once('close', disconnectModelPages);
         const disconnectGitWatch = native && versioned && typeof requestedOwner === 'string'
           && Number.isSafeInteger(requestedGeneration) && typeof gitWatchStream === 'string'
           && /^[a-f0-9-]{36}$/.test(gitWatchStream)
@@ -473,16 +489,20 @@ export function createHostServer(input) {
             dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration,
           });
           const owner = event.ownerStamp;
-          const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true
+          const scopedEvent = isOwnerScopedHostEvent(event);
+          const scopedWebEvent = scopedEvent && !native;
+          const privateEvent = scopedEvent || deps.requiresNativeOwnerEvent?.(event) === true
             || (event.type === 'plugin_push' && event.channel === 'maker:companion-cloud:changed');
           const sessionEvent = event.sessionAction === true && (event.type === 'session_changed' || event.type === 'message_created');
-          const current = (privateEvent && native) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
+          const current = (privateEvent && (native || scopedWebEvent)) || sessionEvent ? deps.readSessionOwnerStamp?.() : undefined;
           const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
             && owner.ownerGeneration === current.ownerGeneration;
-          const matchesSubscription = typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
-            && current?.ownerGeneration === requestedGeneration;
-          if (live && versioned && matchesCurrent && !matchesSubscription && typeof requestedOwner === 'string'
-            && Number.isSafeInteger(requestedGeneration)) {
+          const matchesSubscription = scopedWebEvent
+            ? webOwnerAtSubscribe?.dataOwnerId === current?.dataOwnerId && webOwnerAtSubscribe?.ownerGeneration === current?.ownerGeneration
+            : typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
+              && current?.ownerGeneration === requestedGeneration;
+          if (live && versioned && matchesCurrent && !matchesSubscription && (scopedWebEvent
+            || (typeof requestedOwner === 'string' && Number.isSafeInteger(requestedGeneration)))) {
             response.end();
             return;
           }
@@ -496,7 +516,7 @@ export function createHostServer(input) {
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
             : memberOwner ? { ...event, ownerStamp: memberOwner }
-            : !native && (sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
+            : !native && (scopedEvent || sessionEvent || (event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED))
               ? { ...event, ownerStamp: undefined, sessionAction: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);

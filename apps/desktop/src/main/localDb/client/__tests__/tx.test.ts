@@ -954,6 +954,31 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('checks the active session and its native ID and clear boundary in the publish transaction (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 's1');
+      const args = { id: 'handoff', clientId: 'handoff', sessionId: 's1', role: 'agent_switch', content: '{}',
+        toolUseId: null, agentMeta: null, agentKind: null, createdAt: 100, guarded: false };
+      await client.tx('message.insert', { ...args, publication: 'stage' });
+      const publish = () => client.tx('message.insert', {
+        ...args, publication: 'publish', publicationGuard: { sdkSessionId: 'replacement', clearedAt: null },
+      });
+      for (const patch of [
+        "status = 'archived', sdk_session_id = 'replacement', cleared_at = NULL",
+        "status = 'deleted', sdk_session_id = 'replacement', cleared_at = NULL",
+        "status = 'active', sdk_session_id = 'newer', cleared_at = NULL",
+        "status = 'active', sdk_session_id = 'replacement', cleared_at = 10",
+      ]) {
+        await client.exec('UPDATE sessions SET ' + patch + " WHERE id = 's1'");
+        await expect(publish()).resolves.toEqual({ changes: 0 });
+        await expect(client.query('SELECT id FROM messages')).resolves.toEqual([]);
+      }
+      await client.exec("UPDATE sessions SET cleared_at = NULL WHERE id = 's1'");
+      await expect(publish()).resolves.toEqual({ changes: 1 });
+      await expect(client.query('SELECT id FROM messages')).resolves.toEqual([{ id: 'handoff' }]);
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('rolls back only the exact published row and invalidates cached projections (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 's1');
