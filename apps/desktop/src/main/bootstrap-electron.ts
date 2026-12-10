@@ -1,3 +1,4 @@
+import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
 import { deliverPluginRead, isAccountScopedPluginRead } from './plugin-usage/historyDelivery.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
@@ -1594,7 +1595,7 @@ function hostDelegation(): HostDelegationConfig | null {
 const hostClientMode = hostDelegation() !== null;
 let capturePickerDocument: ((sender: Electron.WebContents) => { signal: AbortSignal }) | undefined;
 const memberProjectPicks = new WeakMap<AbortSignal, {
-  owner: ReturnType<typeof projectWindowOwnerStamp>; root: import('@cindy/maker-core/at-resources').ProjectRootIdentity;
+  owner: ReturnType<typeof projectWindowOwnerStamp>; root: ProjectRootIdentity;
 }>();
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
@@ -7813,7 +7814,6 @@ const registerIpcHandlers = () => {
         return { canceled: true };
       }
       if (origin && owner?.dataOwnerId) {
-        const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
         const root = await captureProjectRoot(result.filePaths[0]!).catch(() => null);
         if (root && !origin.signal.aborted && matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp()))
           memberProjectPicks.set(origin.signal, { owner, root });

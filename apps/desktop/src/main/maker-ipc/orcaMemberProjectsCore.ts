@@ -8,6 +8,7 @@ import type { CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { listRegisteredProjectPaths, registrationGeneration } from '../localDb/ipc/recentWorkdirsCore.js';
 import { normalizedProjectPath, readWorkerProjectContextCore } from './orcaWorkerProjectContextCore.js';
+import { detectCwd, detectCwdForHostRead } from '../worktree/detectCwd.js';
 import { probeWorkerProject } from './orcaWorkerWorktreeCore.js';
 import { resolveWorkerInheritedDirectory, resolveSessionGitDirLive } from '../git-context/sessionDirResolver.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
@@ -90,8 +91,7 @@ export function createMemberProjectReader(profileDir: string, owner: CurrentDbCl
           check();
           return resolveSessionGitDirLive(input, { authorizeDir: async dir => { check(); return allowed(dir, roots, lead); },
             detect: async dir => { check(); if (!allowed(dir, roots, lead)) throwIpcError('PERMISSION_DENIED', 'Unknown worktree');
-              const detector = await import('../worktree/detectCwd.js');
-              return host ? detector.detectCwdForHostRead(dir, {}) : detector.detectCwd(dir); } });
+              return host ? detectCwdForHostRead(dir, {}) : detectCwd(dir); } });
         }, probe,
       }),
       recentDirectories: async limit => [...ownerRecents(profileDir, owner.userId), ...roots.slice(0, limit)],
