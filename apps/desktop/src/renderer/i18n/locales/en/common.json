@@ -10675,7 +10675,9 @@
         "browserActivated": "Browser extension selected",
         "browserActivationFailed": "The extension could not be selected. Check that it is enabled and approve any connection switch.",
         "automationHostSelect": "Use this computer for {{name}}’s automatic tasks?",
+        "automationHostSelectOther": "Use {{device}} as the automation host for {{name}}?",
         "automationHostClear": "Clear the primary computer for {{name}}’s automatic tasks?",
+        "automationHostClearCurrent": "Clear the current automation host for {{name}}?",
         "browserSwitchTitle": "Switch browser extension connection?",
         "browserSwitchMessage": "Use “{{name}}” for this browser connection?",
         "browserSwitchDetail": "Instance: {{instance}}\nRegistration: {{host}}\nThis replaces the current registration. The extension will connect to this plugin.",
@@ -14879,12 +14881,7 @@
       },
       "failureHint": {
         "title": "Buddy failed to reply",
-        "one": "{{name}} couldn’t reply",
-        "oneAnonymous": "Buddy couldn’t reply",
-        "many_one": "{{count}} failed reply",
-        "many_other": "{{count}} failed replies",
-        "inlineMany": "{{names}} and {{count}} buddies failed to reply",
-        "dismissAll": "Clear all"
+        "inlineMany": "{{names}} and {{count}} buddies failed to reply"
       },
       "topicCard": {
         "replyTopic": "Reply to topic",
@@ -20782,7 +20779,15 @@
       "deepLink": {
         "copied": "Link copied",
         "copyFailed": "Couldn’t copy the link. Copy it manually.",
-        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device"
+        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device",
+        "pluginNotFound": "Plugin “{{plugin}}” is not installed. Install it from Plugins first.",
+        "pluginAmbiguous": "Multiple instances of plugin “{{plugin}}” are installed. Choose one in Plugins.",
+        "pluginUnavailable": "Plugin “{{name}}” is currently unavailable. Check its status in Plugins.",
+        "pluginNeedsSetup": "Plugin “{{name}}” needs setup before use. Complete setup in Plugins.",
+        "replaceDraftTitle": "Replace current new-session draft?",
+        "replaceDraftDescription": "Your new session already has an unsent draft. Replace it with the question from this link?",
+        "replaceDraftConfirm": "Replace draft",
+        "replaceDraftCancel": "Keep current draft"
       },
       "railUnreadHint": "New message awaiting reply",
       "railNav": {

@@ -10599,7 +10599,9 @@
         "browserActivated": "已擇此擴充",
         "browserActivationFailed": "未能擇此擴充，請啟擴充功能並確認切換。",
         "automationHostSelect": "以此機主理「{{name}}」之自動任務乎？",
+        "automationHostSelectOther": "以「{{device}}」主理「{{name}}」之自動任務乎？",
         "automationHostClear": "解此機主理「{{name}}」自動任務之任乎？",
+        "automationHostClearCurrent": "解「{{name}}」今之自動任務主機乎？",
         "browserSwitchTitle": "切換瀏覽器擴充連線？",
         "browserSwitchMessage": "以「{{name}}」承此連線？",
         "browserSwitchDetail": "實例：{{instance}}\n註冊名：{{host}}\n將替今之註冊，擴充功能轉連此法器。",
@@ -14811,12 +14813,7 @@
       },
       "failureHint": {
         "title": "復語未遂",
-        "one": "{{name}} 未克作復",
-        "oneAnonymous": "一語未復",
-        "many_one": "{{count}} 語未復",
-        "many_other": "{{count}} 語未復",
-        "inlineMany": "{{names}} 等 {{count}} 同伴未克作復",
-        "dismissAll": "盡釋"
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作復"
       },
       "topicCard": {
         "replyTopic": "續議此題",
@@ -20673,7 +20670,15 @@
       "deepLink": {
         "copied": "連結已錄",
         "copyFailed": "錄之未成，請親手錄之",
-        "projectNotFound": "尋所對之案不得，或已封存，或不在此機"
+        "projectNotFound": "尋所對之案不得，或已封存，或不在此機",
+        "pluginNotFound": "未裝法器「{{plugin}}」，請先往法器頁裝之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有數具，請往法器頁擇其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，請先往法器頁察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未設妥，請先往法器頁設之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事輸入框尚有未發之辭，欲以外部連結之問易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新訊待答",
       "railNav": {

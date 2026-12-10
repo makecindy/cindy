@@ -10661,7 +10661,9 @@
         "browserActivated": "Ekstensi browser ini dipilih",
         "browserActivationFailed": "Ekstensi ini tidak dapat dipilih. Pastikan ekstensi aktif dan setujui perpindahan koneksi.",
         "automationHostSelect": "Pakai komputer ini untuk tugas otomatis {{name}}?",
+        "automationHostSelectOther": "Pakai {{device}} untuk tugas otomatis {{name}}?",
         "automationHostClear": "Hapus komputer utama untuk tugas otomatis {{name}}?",
+        "automationHostClearCurrent": "Hapus komputer utama saat ini untuk tugas otomatis {{name}}?",
         "browserSwitchTitle": "Ganti koneksi ekstensi browser?",
         "browserSwitchMessage": "Serahkan koneksi browser ini ke “{{name}}”?",
         "browserSwitchDetail": "Instance: {{instance}}\nRegistrasi: {{host}}\nIni menggantikan registrasi saat ini; ekstensi akan terhubung ke Plugin ini.",
@@ -14864,12 +14866,7 @@
       },
       "failureHint": {
         "title": "Rekan gagal membalas",
-        "one": "{{name}} tidak dapat membalas",
-        "oneAnonymous": "Rekan tidak dapat membalas",
-        "many_one": "{{count}} kegagalan balasan",
-        "many_other": "{{count}} kegagalan balasan",
-        "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
-        "dismissAll": "Hapus semua"
+        "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas"
       },
       "topicCard": {
         "replyTopic": "Balas topik",
@@ -20766,7 +20763,15 @@
       "deepLink": {
         "copied": "Tautan disalin",
         "copyFailed": "Gagal menyalin. Salin secara manual.",
-        "projectNotFound": "Proyek tidak ditemukan — mungkin sudah diarsipkan atau tidak ada di perangkat ini"
+        "projectNotFound": "Proyek tidak ditemukan — mungkin sudah diarsipkan atau tidak ada di perangkat ini",
+        "pluginNotFound": "Plugin \"{{plugin}}\" belum terpasang. Pasang terlebih dahulu di halaman Plugin.",
+        "pluginAmbiguous": "Ada beberapa instans plugin \"{{plugin}}\". Pilih salah satu di halaman Plugin.",
+        "pluginUnavailable": "Plugin \"{{name}}\" sedang tidak tersedia. Periksa statusnya di halaman Plugin.",
+        "pluginNeedsSetup": "Plugin \"{{name}}\" perlu dikonfigurasi sebelum digunakan. Selesaikan pengaturan di halaman Plugin.",
+        "replaceDraftTitle": "Ganti draf tugas baru saat ini?",
+        "replaceDraftDescription": "Kolom input tugas baru sudah memiliki draf yang belum dikirim. Ganti dengan pertanyaan dari tautan ini?",
+        "replaceDraftConfirm": "Ganti draf",
+        "replaceDraftCancel": "Pertahankan draf"
       },
       "railUnreadHint": "Ada pesan baru yang menunggu balasan",
       "railNav": {

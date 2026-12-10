@@ -10777,7 +10777,9 @@
         "browserActivated": "Extension de navigateur sélectionnée",
         "browserActivationFailed": "Impossible de sélectionner l'extension. Vérifiez qu'elle est activée et approuvez le changement de connexion, le cas échéant.",
         "automationHostSelect": "Utiliser cet ordinateur pour les tâches automatiques de {{name}} ?",
+        "automationHostSelectOther": "Utiliser {{device}} pour les tâches automatiques de {{name}} ?",
         "automationHostClear": "Retirer cet ordinateur comme hôte des tâches automatiques de {{name}} ?",
+        "automationHostClearCurrent": "Retirer l’ordinateur actuellement désigné pour les tâches automatiques de {{name}} ?",
         "browserSwitchTitle": "Changer la connexion de l’extension ?",
         "browserSwitchMessage": "Utiliser « {{name}} » pour cette connexion ?",
         "browserSwitchDetail": "Instance : {{instance}}\nEnregistrement : {{host}}\nRemplace l’enregistrement actuel. L’extension se connectera à ce plugin.",
@@ -15014,13 +15016,7 @@
       },
       "failureHint": {
         "title": "Réponses échouées",
-        "one": "{{name}} n’a pas pu répondre",
-        "oneAnonymous": "1 réponse échouée",
-        "many_one": "{{count}} réponse échouée",
-        "many_many": "{{count}} réponses échouées",
-        "many_other": "{{count}} réponses échouées",
-        "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre",
-        "dismissAll": "Tout effacer"
+        "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre"
       },
       "topicCard": {
         "replyTopic": "Répondre au sujet",
@@ -21013,7 +21009,15 @@
       "deepLink": {
         "copied": "Lien copié",
         "copyFailed": "Échec de la copie, veuillez copier manuellement",
-        "projectNotFound": "Projet introuvable : il a peut-être été archivé ou n'existe pas sur cet appareil"
+        "projectNotFound": "Projet introuvable : il a peut-être été archivé ou n'existe pas sur cet appareil",
+        "pluginNotFound": "Le plugin « {{plugin}} » n’est pas installé. Installez-le d’abord dans Plugins.",
+        "pluginAmbiguous": "Plusieurs instances du plugin « {{plugin}} » sont installées. Choisissez-en une dans Plugins.",
+        "pluginUnavailable": "Le plugin « {{name}} » est actuellement indisponible. Vérifiez son état dans Plugins.",
+        "pluginNeedsSetup": "Le plugin « {{name}} » doit être configuré avant utilisation. Terminez sa configuration dans Plugins.",
+        "replaceDraftTitle": "Remplacer le brouillon actuel ?",
+        "replaceDraftDescription": "Votre nouvelle tâche contient déjà un brouillon non envoyé. Le remplacer par la question de ce lien ?",
+        "replaceDraftConfirm": "Remplacer le brouillon",
+        "replaceDraftCancel": "Conserver le brouillon"
       },
       "railUnreadHint": "Nouveau message en attente de réponse",
       "railNav": {

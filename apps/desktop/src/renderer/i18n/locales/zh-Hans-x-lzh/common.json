@@ -10599,7 +10599,9 @@
         "browserActivated": "已择此扩展",
         "browserActivationFailed": "未能择此扩展，请启扩展并确认切换。",
         "automationHostSelect": "以此机独掌「{{name}}」之自动事务乎？",
+        "automationHostSelectOther": "以「{{device}}」独掌「{{name}}」之自动事务乎？",
         "automationHostClear": "撤此机所掌「{{name}}」之自动事务乎？",
+        "automationHostClearCurrent": "撤「{{name}}」今之自动事务主机乎？",
         "browserSwitchTitle": "切换浏览器扩展连接？",
         "browserSwitchMessage": "以「{{name}}」承此连接？",
         "browserSwitchDetail": "实例：{{instance}}\n注册名：{{host}}\n将替今之注册，扩展转连此法器。",
@@ -14811,12 +14813,7 @@
       },
       "failureHint": {
         "title": "复语未遂",
-        "one": "{{name}} 未克作复",
-        "oneAnonymous": "一语未复",
-        "many_one": "{{count}} 语未复",
-        "many_other": "{{count}} 语未复",
-        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复",
-        "dismissAll": "尽释"
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复"
       },
       "topicCard": {
         "replyTopic": "续议此题",
@@ -20673,7 +20670,15 @@
       "deepLink": {
         "copied": "链接已录",
         "copyFailed": "录之未成，请亲手录之",
-        "projectNotFound": "寻所对之案不得，或已封存，或不在此机"
+        "projectNotFound": "寻所对之案不得，或已封存，或不在此机",
+        "pluginNotFound": "未装法器「{{plugin}}」，请先往法器页装之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有数具，请往法器页择其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，请先往法器页察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未设妥，请先往法器页设之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事输入框尚有未发之辞，欲以外部链接之问易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新讯待答",
       "railNav": {

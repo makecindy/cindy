@@ -10613,7 +10613,9 @@
         "browserActivated": "브라우저 확장을 선택했습니다",
         "browserActivationFailed": "확장을 선택하지 못했습니다. 플러그인을 활성화하고 연결 전환을 확인하세요.",
         "automationHostSelect": "이 컴퓨터를 {{name}} 자동 작업의 기본 기기로 지정할까요?",
+        "automationHostSelectOther": "「{{device}}」을(를) {{name}} 자동 작업의 기본 기기로 지정할까요?",
         "automationHostClear": "이 컴퓨터의 {{name}} 자동 작업 기본 기기 지정을 해제할까요?",
+        "automationHostClearCurrent": "{{name}} 자동 작업에 현재 지정된 기본 기기를 해제할까요?",
         "browserSwitchTitle": "브라우저 확장 연결을 전환할까요?",
         "browserSwitchMessage": "이 연결에 “{{name}}”을(를) 사용할까요?",
         "browserSwitchDetail": "인스턴스: {{instance}}\n등록 이름: {{host}}\n현재 등록을 바꾸고 확장을 이 플러그인에 연결합니다.",
@@ -14811,12 +14813,7 @@
       },
       "failureHint": {
         "title": "답변 실패",
-        "one": "{{name}} 답변 실패",
-        "oneAnonymous": "답변 실패 1건",
-        "many_one": "답변 실패 {{count}}건",
-        "many_other": "답변 실패 {{count}}건",
-        "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
-        "dismissAll": "모두 지우기"
+        "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다"
       },
       "topicCard": {
         "replyTopic": "토픽에 답글",
@@ -20673,7 +20670,15 @@
       "deepLink": {
         "copied": "링크를 복사했습니다",
         "copyFailed": "복사에 실패했습니다. 수동으로 복사해주세요",
-        "projectNotFound": "해당 프로젝트를 찾을 수 없습니다. 보관되었거나 이 기기에 없을 수 있습니다"
+        "projectNotFound": "해당 프로젝트를 찾을 수 없습니다. 보관되었거나 이 기기에 없을 수 있습니다",
+        "pluginNotFound": "플러그인 \"{{plugin}}\"이(가) 설치되어 있지 않습니다. 플러그인 페이지에서 먼저 설치해주세요",
+        "pluginAmbiguous": "같은 이름의 플러그인 \"{{plugin}}\"이(가) 여러 개 있습니다. 플러그인 페이지에서 인스턴스를 선택해주세요",
+        "pluginUnavailable": "플러그인 \"{{name}}\"을(를) 현재 사용할 수 없습니다. 플러그인 페이지에서 상태를 확인해주세요",
+        "pluginNeedsSetup": "플러그인 \"{{name}}\"의 설정이 완료되지 않았습니다. 플러그인 페이지에서 먼저 설정해주세요",
+        "replaceDraftTitle": "현재 새 작업 초안을 바꿀까요?",
+        "replaceDraftDescription": "새 작업 입력창에 전송하지 않은 초안이 있습니다. 외부 링크의 질문으로 바꿀까요?",
+        "replaceDraftConfirm": "초안 바꾸기",
+        "replaceDraftCancel": "기존 초안 유지"
       },
       "railUnreadHint": "답변을 기다리는 새 메시지",
       "railNav": {

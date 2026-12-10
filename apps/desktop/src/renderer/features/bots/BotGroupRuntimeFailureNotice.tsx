@@ -1,8 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useMemo, useState } from 'react';
 import { ChevronDown, Copy, Check } from 'lucide-react';
-import { groupFailureNoticeReadKey, groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { acknowledgeGroupFailure } from './botReadState';
 import { useTranslation } from 'react-i18next';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -29,56 +26,6 @@ function formatLocalDiagnosticText(diagnostic: BotGroupLocalFailureDiagnostic): 
   return meta ? `[${meta}]\n${diagnostic.summary}` : diagnostic.summary;
 }
 
-interface FailureAckEntry {
-  key: string;
-  updatedAt: number;
-}
-
-function useAcknowledgeVisibleFailures(
-  target: RefObject<HTMLElement | null>,
-  entries: readonly FailureAckEntry[],
-) {
-  const signature = entries.map(entry => `${entry.key}@${entry.updatedAt}`).join('|');
-  useEffect(() => {
-    const element = target.current;
-    if (!element || !entries.length || typeof IntersectionObserver === 'undefined') return;
-    const owner = getDataOwnerGeneration();
-    let visible = false;
-    let active = true;
-    const reported = new Set<string>();
-    const acknowledge = () => {
-      if (!active || !visible || element.closest('[aria-hidden="true"], [inert]')
-        || document.visibilityState !== 'visible' || !document.hasFocus() || !isDataOwnerGenerationCurrent(owner)) return;
-      for (const entry of entries) {
-        if (reported.has(entry.key)) continue;
-        reported.add(entry.key);
-        void acknowledgeGroupFailure(entry.key, entry.updatedAt).then(persisted => {
-          if (!persisted) reported.delete(entry.key);
-        });
-      }
-    };
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = !!entry?.isIntersecting && entry.intersectionRatio >= 0.5;
-      acknowledge();
-    }, { threshold: 0.5 });
-    observer.observe(element);
-    const modalVisibility = new MutationObserver(acknowledge);
-    for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
-      modalVisibility.observe(ancestor, { attributes: true, attributeFilter: ['aria-hidden', 'inert'] });
-    }
-    window.addEventListener('focus', acknowledge);
-    document.addEventListener('visibilitychange', acknowledge);
-    return () => {
-      active = false;
-      observer.disconnect();
-      modalVisibility.disconnect();
-      window.removeEventListener('focus', acknowledge);
-      document.removeEventListener('visibilitychange', acknowledge);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by serialized signature
-  }, [target, signature]);
-}
-
 function describeFailure(
   t: ReturnType<typeof useTranslation>['t'],
   code: BotGroupRuntimeFailureCode,
@@ -98,14 +45,8 @@ export function BotGroupRuntimeFailureNotice({
   code,
   reason,
   diagnostic,
-  groupId,
-  noticeId,
   member,
-  updatedAt,
 }: {
-  groupId?: string;
-  noticeId?: string;
-  updatedAt?: number;
   name: string;
   member?: BotGroupMemberView;
   code: unknown;
@@ -113,12 +54,6 @@ export function BotGroupRuntimeFailureNotice({
   diagnostic?: BotGroupLocalFailureDiagnostic;
 }) {
   const { t } = useTranslation();
-  const notice = useRef<HTMLDivElement>(null);
-  const ackEntries = useMemo<FailureAckEntry[]>(() => {
-    const key = groupId && noticeId && groupFailureNoticeReadKey(groupId, noticeId);
-    return key && updatedAt ? [{ key, updatedAt }] : [];
-  }, [groupId, noticeId, updatedAt]);
-  useAcknowledgeVisibleFailures(notice, ackEntries);
   if (!isBotGroupRuntimeFailureCode(code)) return null;
   const detailText = diagnostic ? formatLocalDiagnosticText(diagnostic) : undefined;
   const { message, description } = splitBotGroupNoticeLines(
@@ -127,7 +62,6 @@ export function BotGroupRuntimeFailureNotice({
 
   return (
     <ErrorNotice
-      ref={notice}
       role="alert"
       tone="error"
       data-testid="bot-group-runtime-failure-notice"
@@ -177,31 +111,17 @@ function FailureDiagnosticBlock({ diagnostic }: { diagnostic: BotGroupLocalFailu
 }
 
 export function BotGroupInlineFailureNote({
-  groupId,
-  sourceCreatedAt,
   failures,
   members,
   align = 'start',
 }: {
-  groupId?: string;
-  sourceCreatedAt?: number;
   members: readonly BotGroupMemberView[];
   failures: readonly BotGroupExecutionFailureView[];
   align?: 'start' | 'end';
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const valid = useMemo(() => failures.filter(item => isBotGroupRuntimeFailureCode(item.code)), [failures]);
-  const ackEntries = useMemo<FailureAckEntry[]>(() => {
-    if (!groupId) return [];
-    return valid.flatMap(entry => {
-      const updatedAt = entry.updatedAt ?? sourceCreatedAt;
-      if (!updatedAt || !entry.executionId) return [];
-      return [{ key: groupFailureReadKey(groupId, entry.executionId, entry.epoch), updatedAt }];
-    });
-  }, [groupId, sourceCreatedAt, valid]);
-  useAcknowledgeVisibleFailures(triggerRef, ackEntries);
   if (!valid.length) return null;
 
   const describe = (entry: BotGroupExecutionFailureView) => {
@@ -222,7 +142,6 @@ export function BotGroupInlineFailureNote({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
-          ref={triggerRef}
           type="button"
           data-testid="bot-group-inline-failure"
           aria-expanded={open}
