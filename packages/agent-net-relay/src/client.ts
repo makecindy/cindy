@@ -542,15 +542,15 @@ export class AgentNetClient {
             activeAbort.abort();
             if (!switched && bodyFallback && bounds && !callerSignal?.aborted) {
               switched = true;
-              if (bodyFallback.role === 'accelerate') this.mediaRoute.preferAccelerate();
-              else this.mediaRoute.clearAccelerate();
+              if (bodyFallback.role === 'primary') this.mediaRoute.clearAccelerate();
               const nextOffset = bounds.baseOffset + delivered;
               if (bounds.expectedEnd !== undefined && nextOffset > bounds.expectedEnd) {
                 controller.close();
                 return;
               }
               activeReader = await fetchRemainingFallback(nextOffset);
-              if (bodyFallback.role === 'primary') this.mediaRoute.notePrimaryHealthy();
+              if (bodyFallback.role === 'accelerate') this.mediaRoute.preferAccelerate();
+              else this.mediaRoute.notePrimaryHealthy();
               continue;
             }
             throw error;
@@ -559,7 +559,7 @@ export class AgentNetClient {
           if (next.done) {
             activeReader = null;
             if (!switched && bodyFallback?.role === 'accelerate' && isSlowDirectUpload(delivered, Math.max(0, this.nowMs() - startedAt))) {
-              this.mediaRoute.preferAccelerate();
+              this.mediaRoute.notePrimarySlow();
             }
             controller.close();
             return;

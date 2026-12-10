@@ -513,10 +513,12 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
     let now = 500_000;
     let preferHint = true;
     let refuseAccelerate = false;
+    let slowPrimary = false;
     const f = createPortableAccelerateFixture({
       now: () => now,
       preferAccelerate: () => preferHint,
       onStorage: (kind) => {
+        if (kind === 'primary' && slowPrimary) now += 5_000;
         if (kind === 'accelerate' && refuseAccelerate) return new Response('AccessDenied', { status: 403 });
         return undefined;
       },
@@ -551,12 +553,20 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
       'POST storage.example.test/obj-1',
     ]);
 
+    slowPrimary = true;
     f.stored.clear();
     f.calls.length = 0;
     const created4 = await f.api.createMedia('peer', 5);
     await expect(f.api.putMediaChunk(created4.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
     expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage.example.test/obj-1']);
 
+    f.stored.clear();
+    f.calls.length = 0;
+    const created4b = await f.api.createMedia('peer', 5);
+    await expect(f.api.putMediaChunk(created4b.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage.example.test/obj-1']);
+
+    slowPrimary = false;
     refuseAccelerate = false;
     now += DIRECT_ACCELERATE_PREFERENCE_TTL_MS + 1;
     f.stored.clear();

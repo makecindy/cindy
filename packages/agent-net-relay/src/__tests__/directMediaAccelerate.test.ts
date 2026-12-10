@@ -687,6 +687,7 @@ describe('desktop AgentNetClient direct media acceleration and pipelining', () =
     const f = await setupRelayFixture(direct.storage, () => true);
     let now = Date.now();
     let refuseAccelerate = true;
+    let slowPrimaryUpload = false;
     const uploadRoutes: Array<'primary' | 'accelerate'> = [];
     const uploader = new AgentNetClient(f.relay.url, f.owner, f.bootstrap.ownerCertificate, f.bootstrap.rootPublicKey, undefined, {
       now: () => now,
@@ -694,6 +695,7 @@ describe('desktop AgentNetClient direct media acceleration and pipelining', () =
         const url = String(input);
         if (url.startsWith(direct.primaryBase)) {
           uploadRoutes.push('primary');
+          if (slowPrimaryUpload) now += 5_000;
         } else if (url.startsWith(direct.accelerateBase)) {
           uploadRoutes.push('accelerate');
           if (refuseAccelerate) return new Response('AccessDenied', { status: 403 });
@@ -705,10 +707,16 @@ describe('desktop AgentNetClient direct media acceleration and pipelining', () =
     const up1 = await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n));
     expect(uploadRoutes).toEqual(['accelerate', 'primary']);
 
+    slowPrimaryUpload = true;
     uploadRoutes.length = 0;
     await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n));
     expect(uploadRoutes).toEqual(['primary']);
 
+    uploadRoutes.length = 0;
+    await uploadEncryptedMedia(uploader, 'member', f.member.transportKey, plain.length, async (o, n) => plain.subarray(o, o + n));
+    expect(uploadRoutes).toEqual(['primary']);
+
+    slowPrimaryUpload = false;
     refuseAccelerate = false;
     uploader.resetMediaRoutes();
     uploadRoutes.length = 0;

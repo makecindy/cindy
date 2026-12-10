@@ -125,9 +125,17 @@ export class DirectMediaRouteState {
     this.accelerateUntil = 0;
   }
 
+  notePrimarySlow(): void {
+    if (this.now() < this.suppressAccelerateUntil) {
+      this.primaryCalibrated = true;
+      return;
+    }
+    this.preferAccelerate();
+  }
+
   notePrimaryUploadOutcome(bytes: number, elapsedMs: number, hasAccelerate: boolean): void {
     if (hasAccelerate && isSlowDirectUpload(bytes, elapsedMs)) {
-      this.preferAccelerate();
+      this.notePrimarySlow();
       return;
     }
     this.notePrimaryHealthy();

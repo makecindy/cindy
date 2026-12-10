@@ -763,16 +763,16 @@ export class PortableAgentNetClient implements SocketClient {
       try {
         const consumed = await this.consumeDirectRead(raced.outcome.response, raced.controller!, consume, signal);
         if (consumed.bytes > 0 && isSlowDirectUpload(consumed.bytes, consumed.elapsedMs)) {
-          this.mediaRoute.preferAccelerate();
+          this.mediaRoute.notePrimarySlow();
         } else {
           this.mediaRoute.notePrimaryHealthy();
         }
         return consumed.value;
       } catch (error) {
         if (signal?.aborted || isNonRetryableReadError(error)) throw error;
-        this.mediaRoute.preferAccelerate();
         const retried = await consumeTarget(grant.accelerate);
         if (retried === refused || retried === STORAGE_UNREACHABLE) throw error;
+        this.mediaRoute.preferAccelerate();
         return retried.value;
       }
     };

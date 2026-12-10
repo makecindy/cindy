@@ -113,14 +113,19 @@ it('honors server preferAccelerate hint without pinning it, suppresses broken ac
   route.clearAccelerate();
   expect(route.prefersAccelerate(true)).toBe(false);
   expect(route.shouldProbeFirstChunk(true)).toBe(true);
-  route.notePrimaryHealthy();
+  route.notePrimaryUploadOutcome(100 * 1024, 3_000, true);
   expect(route.prefersAccelerate(true)).toBe(false);
+  expect(route.prefersAccelerate(false)).toBe(false);
   expect(route.shouldProbeFirstChunk(true)).toBe(false);
+  route.notePrimarySlow();
+  expect(route.prefersAccelerate(true)).toBe(false);
 
   now += DIRECT_ACCELERATE_PREFERENCE_TTL_MS - 1;
   expect(route.prefersAccelerate(true)).toBe(false);
   now += 2;
   expect(route.prefersAccelerate(true)).toBe(true);
+  route.notePrimarySlow();
+  expect(route.prefersAccelerate(false)).toBe(true);
 
   route.clearAccelerate();
   expect(route.prefersAccelerate(true)).toBe(false);
