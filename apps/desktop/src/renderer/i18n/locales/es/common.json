@@ -463,6 +463,8 @@
     "connectionFailed": "No se puede conectar al servicio de uso compartido ni a la computadora del anfitrión. Verifica tu red e inténtalo de nuevo.",
     "requestTimedOut": "La solicitud expiró. Verifica tu red y la conexión de la computadora del anfitrión, y vuelve a intentarlo.",
     "retry": "La acción no se pudo completar. Vuelve a intentarlo más tarde o vuelve a abrir la tarea compartida si sigue fallando.",
+    "hostRemoteControlOff": "El control remoto está apagado en la computadora del anfitrión, así que ahora no se puede abrir esta tarea compartida. Activa el control remoto en Configuración > Conexión remota en esa computadora y vuelve a intentarlo.",
+    "hostControlOffHere": "El control de la computadora del anfitrión está desactivado en esta computadora. Vuelve a permitirlo en Configuración > Conexión remota y vuelve a intentarlo.",
     "upgrade": "Compartir requiere clientes y servidores actualizados.",
     "open": "Empezar a compartir",
     "host": "Anfitrión",
@@ -511,7 +513,11 @@
     "managementIntro": "Gestiona las tareas que compartes y a las que te unes.",
     "returnToTasks": "Volver a Tareas",
     "closeAllLabel": "Dejar de compartir todo",
-    "closeAllDescription": "Los invitados perderán el acceso. Se mantiene el historial de tareas."
+    "closeAllDescription": "Los invitados perderán el acceso. Se mantiene el historial de tareas.",
+    "guestDelegation": "Permitir que los invitados deleguen trabajo a otras tareas",
+    "guestDelegationHint": "Si está activado, al procesar los mensajes que envíen los invitados en una tarea compartida, el Agent también podrá crear tareas en esta computadora o enviar mensajes a tus tareas existentes en esta computadora y en tus otros dispositivos. Solo se aplica a las tareas compartidas desde esta computadora. Tus propios mensajes y las tareas programadas no se ven afectados.",
+    "guestDelegationSaveError": "No se pudo guardar. Inténtalo de nuevo.",
+    "guestDelegationLoadError": "No se pudo cargar este ajuste. Inténtalo de nuevo."
   },
   "providerShare": {
     "officialRelayNote": "Los recursos compartidos de Agent-Net usan el relé indicado en la invitación; los recursos compartidos antiguos siguen usando el relé de Cindy.",
@@ -5154,7 +5160,14 @@
           "writeFailed": "No se pudo guardar dónde se ejecuta este proveedor. Inténtalo de nuevo."
         },
         "sameAccountConnections": "Conexiones guardadas de esta cuenta",
-        "sameAccountConnectionsHint": "La cuenta aparece una sola vez. Elegir una conexión solo cambia los ajustes que gestionas; las tareas existentes conservan su conexión."
+        "sameAccountConnectionsHint": "La cuenta aparece una sola vez. Elegir una conexión solo cambia los ajustes que gestionas; las tareas existentes conservan su conexión.",
+        "googleAiPlan": {
+          "title": "Créditos mensuales de API para Google AI Pro / Ultra",
+          "description": "Canjea $10/mes (Pro) o $40–$100/mes (Ultra) en AI Studio para claves API de Gemini de pago; consulta el saldo restante en Google Cloud Billing.",
+          "viewBilling": "Ver facturación y saldo",
+          "openAntigravity": "Abrir Antigravity",
+          "connectAntigravity": "Conectar suscripción Antigravity"
+        }
       },
       "detect": {
         "groupLabel": "Detectado en este dispositivo",
@@ -5263,7 +5276,48 @@
           "signInWithGoogle": "Iniciar sesión con Google",
           "addAnotherAccount": "Iniciar sesión con otra cuenta de Google",
           "signingInHint": "Completa el inicio de sesión de Google en la ventana del navegador.",
-          "cliSetupHint": "Instala la CLI local de Antigravity abajo para pasar automáticamente al inicio de sesión de Google."
+          "cliSetupHint": "Instala la CLI local de Antigravity abajo para pasar automáticamente al inicio de sesión de Google.",
+          "planSubtitle": "Elige cómo conectar tu suscripción de Google AI Pro o Ultra.",
+          "pathGroupLabel": "Método de conexión de suscripción de Google AI",
+          "recommendedBadge": "Recomendado",
+          "perMonth": "/ mes",
+          "pathAntigravity": {
+            "title": "Complemento Antigravity",
+            "desc": "Usa directamente la cuota semanal de tu suscripción de Google AI con grupos de varias cuentas.",
+            "point1": "Mayor cuota semanal · Sin reconexión cada 7 días",
+            "point2": "Incluye búsqueda web y generación de imágenes"
+          },
+          "pathApiCredits": {
+            "title": "Créditos mensuales de API",
+            "desc": "Canjea los créditos mensuales de Google Cloud incluidos en Pro o Ultra con una clave API de pago.",
+            "point1": "Pro $10 · Ultra $40 / $100 al mes",
+            "point2": "Sin CLI · Compatible con todos los motores integrados"
+          },
+          "setupSteps": {
+            "plugin": "Instalar complemento oficial",
+            "cli": "Comprobar CLI local",
+            "signIn": "Iniciar sesión con Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Canjea tus créditos mensuales de Google Cloud en AI Studio",
+            "claimDesc": "Vincula una cuenta de Cloud Billing (prepago desde $5; cada asignación dura 12 meses y se aplica primero).",
+            "keyTitle": "Crea o copia una clave API de Gemini de pago",
+            "keyDesc": "Usa una clave del mismo proyecto vinculado a esa cuenta de facturación.",
+            "connectTitle": "Pega tu clave API en Cindy",
+            "connectDesc": "Ejecuta Gemini 4 en Pi, Claude Code y Codex con búsqueda y generación de imágenes."
+          },
+          "claimCreditsAction": "Canjear créditos mensuales",
+          "continueApiKey": "Continuar para ingresar clave API"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "¿Tienes un plan Google AI Pro o Ultra?",
+          "planHintDesc": "Los planes personales incluyen $10/mes (Pro) o $40–$100/mes (Ultra) en créditos de la API de Gemini (vigencia de 12 meses). Ingresa una clave API de pago para usar todos los motores integrados.",
+          "switchToAntigravity": "Usar complemento Antigravity"
         }
       },
       "local": {
@@ -14901,7 +14955,27 @@
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
-        "readersCount_many": "Leído por {{count}}"
+        "readersCount_many": "Leído por {{count}}",
+        "edit": {
+          "bannerTitle": "Editar mensaje",
+          "placeholder": "Editar mensaje…",
+          "save": "Guardar",
+          "cancel": "Cancelar",
+          "edited": "Editado",
+          "activeWorkWarning": "Al guardar, se detendrá la tarea en curso y se volverá a ejecutar con el mensaje actualizado.",
+          "conflictNotice": "Este mensaje se editó en otro dispositivo.",
+          "reloadLatest": "Cargar última versión",
+          "overwrite": "Guardar de todos modos",
+          "deleted": "El mensaje original se eliminó y ya no se puede editar.",
+          "notEditable": "Este mensaje no se puede editar.",
+          "tooLong": "El mensaje editado es demasiado largo.",
+          "empty": "El mensaje no puede estar vacío.",
+          "attachmentsUnsupported": "No se pueden cambiar los archivos adjuntos al editar un mensaje.",
+          "rerunPending": "Cambio guardado, pero la tarea anterior aún se está deteniendo. Reintenta en unos segundos si no se reinicia.",
+          "activeWorkStopOnly": "Al guardar, se detendrá la tarea en curso sin reiniciarla automáticamente.",
+          "rerunBlockedByPlan": "Cambio guardado, pero se omitió la reejecución automática porque hay un plan activo en este grupo.",
+          "rerunFailed": "Cambio guardado, pero no se pudo reiniciar automáticamente la tarea anterior."
+        }
       },
       "lifecycle": {
         "dissolve": "Disolver grupo",
@@ -18717,6 +18791,7 @@
       "credentialSwitchBusy": "Otra tarea de Codex sigue en ejecución, por lo que aún no se puede aplicar el proveedor de esta tarea (el proceso compartido de Codex necesita reiniciarse). Reintenta cuando terminen esas tareas.",
       "accountBoundaryPending": "Cindy aún está cambiando el estado de la cuenta, por lo que esta tarea todavía no puede iniciarse. Espera un momento y presiona Reintentar. Si el problema persiste, reinicia Cindy.",
       "codexThreadStale": "Cambió el modo de autenticación de Codex; esta tarea no puede continuar. Inicia una nueva tarea para aplicarlo.",
+      "codexStartupAuthBlocked": "Codex no pudo iniciarse porque la fuente del modelo requiere autorización. Tu mensaje aún no se ha enviado. Restablece el acceso en el equipo o servicio que proporciona el modelo para esta tarea y vuelve a intentarlo.",
       "codexTaskLoginDisconnected": "Se ha desconectado la cuenta de Codex que usa esta tarea. Vuelve a iniciar sesión en ChatGPT e inténtalo de nuevo.",
       "codexSharedAuthLinkUnavailable": "En este ordenador ya has iniciado sesión en Codex, pero esta tarea no puede acceder a ese inicio de sesión: no se puede crear el vínculo con él (con una cuenta estándar de Windows normalmente no se puede). Comprueba que {{appName}} en este ordenador puede crear ese vínculo (en Windows, ejecútalo una vez como administrador o activa el modo de desarrollador) y luego haz clic en «Reintentar». También puedes hacer clic en «Volver a iniciar sesión en ChatGPT» para que Cindy use un inicio de sesión propio para esta tarea.",
       "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
@@ -22850,6 +22925,9 @@
       "multiPrompt_one": "Investiga esta automatización bloqueada, encuentra la causa raíz e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarla.",
       "multiPrompt_other": "Investiga estas {{count}} automatizaciones bloqueadas, resume las causas comunes e individuales e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarlas."
     },
+    "groupRunPending": "Ejecución completada. El envío al grupo requiere confirmación. Abre la automatización en el equipo donde se ejecutó.",
+    "groupRunHistory": "Un resultado quedó en el historial a la espera de confirmación de envío al grupo. La confirmación se aplica a futuras ejecuciones.",
+    "groupConfirmOnDevice": "Abre esta automatización en {{device}} para revisar el grupo y el remitente.",
     "groupConfirm": "Enviar los próximos resultados a {{name}}",
     "groupUnavailable": "Los resultados se quedan en este equipo. Comprueba la conexión y el acceso al grupo.",
     "groupConfirmChanged": "La automatización o su vínculo con el grupo cambió. Vuelve a abrir los detalles para confirmarlo.",
@@ -27431,7 +27509,7 @@
       },
       "rotate": {
         "title": "Por turnos",
-        "hint": "Cada tarea nueva pasa a la siguiente fuente y reparte la carga."
+        "hint": "Cada tarea pasa a la siguiente fuente y reparte la carga."
       },
       "cheapest": {
         "title": "Lo más barato",
@@ -27447,7 +27525,7 @@
       },
       "weighted": {
         "title": "Repartir por proporción",
-        "hint": "Reparte las nuevas tareas de forma intercalada según la proporción de cada fuente; las fuentes no disponibles no participan esta vez."
+        "hint": "Reparte las tareas de forma intercalada según la proporción de cada fuente; las fuentes no disponibles no participan esta vez."
       }
     },
     "picker": {
@@ -27552,7 +27630,7 @@
       "billingRecovery": "Saldo insuficiente. La asignación se reanuda tras una prueba de conexión correcta.",
       "quotaResetOn": "Cuota agotada, se restablece el {{time}}",
       "quotaResetTime": "Cuota agotada, se restablece a las {{time}}",
-      "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",
+      "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas. 1–1000.",
       "sources": "Fuentes que puede usar",
       "sourcesEmpty": "Puede haber modelos distintos · La tarea indica cuál se usó · Añade abajo un modelo conectado",
       "sourcesEmptyMerged": "Aún no hay fuentes. Añade abajo un proveedor conectado.",
@@ -27566,6 +27644,8 @@
       "notConnected": "Sin conexión",
       "remove": "Quitar de esta ruta",
       "useSource": "Permitir que esta ruta use {{name}}",
+      "sourceOffHint": "Al desactivarla, las tareas nuevas dejan de usarla. Las tareas que ya la usan no se interrumpen y cambian automáticamente a otra fuente a partir de su siguiente mensaje.",
+      "sourceOffHintNoAlternative": "Ahora no hay otra fuente que pueda sustituirla. Al desactivarla, las tareas que la usan la seguirán usando por ahora y cambiarán automáticamente cuando haya otra fuente disponible; las tareas nuevas usarán el modelo que elegiste originalmente.",
       "try": {
         "title": "Probar",
         "hint": "Mira qué fuente usaría ahora una tarea nueva. No se envía nada ni se gasta cuota.",
@@ -27587,7 +27667,7 @@
       "exceptions": {
         "title": "Excepciones",
         "hint": "Se comprueban antes de la regla de elección, de arriba abajo.",
-        "empty": "Aún no hay excepciones. Cada tarea nueva usa la regla de elección de arriba.",
+        "empty": "Aún no hay excepciones. Cada tarea usa la regla de elección de arriba.",
         "imageRule": "Cuando el mensaje tenga imágenes, usar solo fuentes que puedan verlas",
         "hoursRule": "{{from}}–{{to}}: usar «{{name}}» en su lugar",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: usar «{{name}}» en su lugar",
@@ -27716,6 +27796,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
+      "sourceDisabled": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
       "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     },

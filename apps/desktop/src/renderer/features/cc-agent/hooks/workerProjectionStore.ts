@@ -22,6 +22,8 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  teamId?: string;
+  leadSessionId?: string;
   sessionId: string;
   role: string;
   bot?: WorkerBotIdentity;
@@ -212,6 +214,8 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const bot = mapWorkerBot(raw.bot);
   return {
     workerId: raw.id as string,
+    ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
+    ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
     role: (raw.role as string) ?? 'developer',
     ...(bot ? { bot } : {}),

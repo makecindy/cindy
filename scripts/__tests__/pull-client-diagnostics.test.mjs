@@ -7,8 +7,10 @@ import { afterEach, test } from 'node:test';
 
 import {
   CLIENT_LOG_TOPIC,
+  DEFAULT_SLS_TIMEOUT_SEC,
   DIAG_EVENT_TOPIC,
   MAX_REPEAT_COUNT,
+  SLS_REQUEST_TIMEOUT_MS,
   UsageError,
   buildGetLogsRequest,
   cacheFileBase,
@@ -125,6 +127,8 @@ test('parseArgs applies defaults and resolves the UTC calendar window', () => {
   assert.equal(options.topic, DIAG_EVENT_TOPIC);
   assert.equal(options.pruneDays, 14);
   assert.equal(options.top, 30);
+  assert.equal(options.timeoutSec, DEFAULT_SLS_TIMEOUT_SEC);
+  assert.equal(SLS_REQUEST_TIMEOUT_MS, 60_000);
   assert.equal(options.offline, false);
   assert.equal(options.out, path.join(os.homedir(), '.cindy', 'client-diagnostics'));
   assert.equal(options.fromMs, Date.UTC(2026, 11, 8));
@@ -672,4 +676,171 @@ test('offline input reads each file once and survives out-of-range timestamps', 
   assert.equal(badTs.lastSeen, null);
   assert.equal(report.clusters.find((cluster) => cluster.code === 'E_BAD_TS_STR').lastSeen, new Date(1765242000 * 1000).toISOString());
   assert.equal(normalizeRecord({ message: 'm', ts: Number.MAX_VALUE }).tsMs, null);
+});
+
+test('parseArgs validates --timeout bounds', () => {
+  assert.equal(parseArgs(['--timeout', '15'], { now: NOW }).timeoutSec, 15);
+  assert.equal(parseArgs(['--timeout=300'], { now: NOW }).timeoutSec, 300);
+  for (const bad of ['0', '4', '301', '-5', 'abc']) {
+    assert.throws(() => parseArgs(['--timeout', bad], { now: NOW }), UsageError, bad);
+  }
+});
+
+test('SLS HTTP 200 body timeout and stream reset are reported accurately instead of invalid JSON', async () => {
+  const out = makeTempDir();
+  const baseDeps = {
+    sleep: async () => {},
+    env: CREDS_ENV,
+    now: () => NOW,
+    loadTargets: () => ({ cn: TARGETS.cn }),
+    homedir: out,
+    platform: 'linux',
+    exists: async () => false,
+  };
+
+  const timeoutError = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  const timeoutRun = {
+    ...baseDeps,
+    fetchImpl: async () => ({
+      status: 200,
+      headers: new Headers({ 'x-log-progress': 'Complete' }),
+      text: async () => { throw timeoutError; },
+    }),
+    stdout: sink(),
+    stderr: sink(),
+  };
+  assert.equal(await runCli(['--out', out, '--days', '1', '--timeout', '15', '--json'], timeoutRun), 1);
+  assert.match(timeoutRun.stderr.text, /SLS 响应读取失败: 超时 15s/);
+  assert.doesNotMatch(timeoutRun.stderr.text, /不是合法 JSON/);
+
+  const wrappedTimeoutRun = {
+    ...baseDeps,
+    fetchImpl: async () => ({
+      status: 200,
+      headers: new Headers({ 'x-log-progress': 'Complete' }),
+      text: async () => { throw new TypeError('terminated', { cause: timeoutError }); },
+    }),
+    stdout: sink(),
+    stderr: sink(),
+  };
+  assert.equal(await runCli(['--out', out, '--days', '1', '--timeout', '20', '--json'], wrappedTimeoutRun), 1);
+  assert.match(wrappedTimeoutRun.stderr.text, /SLS 响应读取失败: 超时 20s/);
+  assert.doesNotMatch(wrappedTimeoutRun.stderr.text, /不是合法 JSON/);
+
+  const resetCause = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+  const resetRun = {
+    ...baseDeps,
+    fetchImpl: async () => ({
+      status: 200,
+      headers: new Headers({ 'x-log-progress': 'Complete' }),
+      text: async () => { throw new TypeError('terminated', { cause: resetCause }); },
+    }),
+    stdout: sink(),
+    stderr: sink(),
+  };
+  assert.equal(await runCli(['--out', out, '--days', '1', '--json'], resetRun), 1);
+  assert.match(resetRun.stderr.text, /SLS 响应读取失败: ECONNRESET/);
+  assert.doesNotMatch(resetRun.stderr.text, /不是合法 JSON/);
+
+  const invalidJsonRun = {
+    ...baseDeps,
+    fetchImpl: async () => new Response('<html>502</html>', { status: 200, headers: { 'x-log-progress': 'Complete' } }),
+    stdout: sink(),
+    stderr: sink(),
+  };
+  assert.equal(await runCli(['--out', out, '--days', '1', '--json'], invalidJsonRun), 1);
+  assert.match(invalidJsonRun.stderr.text, /SLS GetLogs 返回的不是合法 JSON/);
+});
+
+test('normalizeRecord unwraps SLS cindy-diag-event msg payloads and top-level repeatCount', async () => {
+  const rowA = {
+    __topic__: DIAG_EVENT_TOPIC,
+    __source__: 'ios',
+    __time__: String(Math.floor(Date.UTC(2026, 11, 9, 8, 0, 0) / 1000)),
+    '__tag__:uploadCode': 'CN-ABCD-2345',
+    '__tag__:region': 'cn',
+    '__tag__:platform': 'ios',
+    '__tag__:appVersion': '0.1.172',
+    '__tag__:buildVersion': '0.1.172+10',
+    '__tag__:deviceId': 'dev-ios-1',
+    '__tag__:userId': 'acct-1',
+    ts: '2026-12-09T08:00:00.000Z',
+    level: 'error',
+    category: 'sync-error',
+    code: 'SYNC_TIMEOUT',
+    route: '/session/:id',
+    peerId: 'peer-1',
+    repeatCount: '4',
+    src: 'ios',
+    scope: 'structured-diagnostics',
+    msg: JSON.stringify({
+      ts: Date.UTC(2026, 11, 9, 8, 0, 0),
+      level: 'error',
+      category: 'sync-error',
+      code: 'SYNC_TIMEOUT',
+      message: 'request 3f2504e0-4f89-11d3-9a0c-0305e82c3301 timed out after 1500ms',
+      stack: 'Error: sync timeout\n    at sync.ts:42',
+      route: '/session/:id',
+      peerId: 'peer-1',
+      meta: { repeatCount: 4, phase: 'history' },
+    }),
+    uploadCode: 'CN-ABCD-2345',
+    batchId: 'batch-1',
+  };
+  const rowB = {
+    ...rowA,
+    __time__: String(Math.floor(Date.UTC(2026, 11, 9, 9, 0, 0) / 1000)),
+    '__tag__:deviceId': 'dev-ios-2',
+    ts: '2026-12-09T09:00:00.000Z',
+    repeatCount: '3',
+    msg: JSON.stringify({
+      ts: Date.UTC(2026, 11, 9, 9, 0, 0),
+      level: 'error',
+      category: 'sync-error',
+      code: 'SYNC_TIMEOUT',
+      message: 'request 9b2e1c4a-0000-4000-8000-000000000001 timed out after 2400ms',
+      stack: 'Error: sync timeout\n    at sync.ts:42',
+      meta: { repeatCount: 3 },
+    }),
+  };
+
+  const clustered = clusterDiagnosticEvents([normalizeRecord(rowA), normalizeRecord(rowB)]);
+  assert.equal(clustered.clusters.length, 1);
+  assert.equal(clustered.clusters[0].platform, 'mobile');
+  assert.equal(clustered.clusters[0].category, 'sync-error');
+  assert.equal(clustered.clusters[0].code, 'SYNC_TIMEOUT');
+  assert.equal(clustered.clusters[0].count, 7);
+  assert.equal(clustered.clusters[0].records, 2);
+  assert.equal(clustered.clusters[0].normalizedMessage, 'request <uuid> timed out after <dur>');
+  assert.match(clustered.clusters[0].sampleStack, /^Error: sync timeout/);
+
+  const emptyMsgEvent = normalizeRecord({
+    __topic__: DIAG_EVENT_TOPIC,
+    src: 'darwin-arm64',
+    level: 'error',
+    category: 'react-error',
+    repeatCount: '99999999',
+    msg: JSON.stringify({ ts: Date.UTC(2026, 11, 9, 10, 0, 0), level: 'error', category: 'react-error', message: '' }),
+  });
+  assert.equal(emptyMsgEvent.platform, 'desktop');
+  assert.equal(emptyMsgEvent.message, '');
+  assert.equal(emptyMsgEvent.repeatCount, MAX_REPEAT_COUNT);
+
+  const nestedMetaOnly = normalizeRecord({
+    __topic__: DIAG_EVENT_TOPIC,
+    src: 'ios',
+    msg: JSON.stringify({
+      ts: Date.UTC(2026, 11, 9, 10, 30, 0),
+      level: 'warn',
+      category: 'media-error',
+      code: 'UPLOAD_TIMEOUT',
+      message: 'upload timed out',
+      meta: { repeatCount: 6 },
+    }),
+  });
+  assert.equal(nestedMetaOnly.platform, 'mobile');
+  assert.equal(nestedMetaOnly.category, 'media-error');
+  assert.equal(nestedMetaOnly.code, 'UPLOAD_TIMEOUT');
+  assert.equal(nestedMetaOnly.repeatCount, 6);
+  assert.equal(nestedMetaOnly.tsMs, Date.UTC(2026, 11, 9, 10, 30, 0));
 });

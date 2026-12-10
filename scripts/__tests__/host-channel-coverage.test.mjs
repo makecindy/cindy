@@ -1270,16 +1270,25 @@ test('a renderer consuming an old invoke invalidates compatibility ownership, in
     'declare const ipc: { invoke(key: string): void; send(key: string): void };',
     'const key = "maker:" + "bot-delegation:cancel"; ipc.invoke(key); ipc.send(key);',
     'window.electronAPI.cancelOldDelegation();',
+    'window.electronAPI.localDb.orcaWorkflows.getByLeadSession("lead");',
   ].join('\n');
   const program = virtualProgram(ts, { [file]: source });
   const checker = program.getTypeChecker();
   const preload = ts.createSourceFile('preload.ts',
-    'const bridge = { cancelOldDelegation: () => ipcRenderer.invoke("maker:bot-delegation:cancel") }',
+    [
+      'const bridge = { cancelOldDelegation: () => ipcRenderer.invoke("maker:bot-delegation:cancel"),',
+      'getByLeadSession: (id: string) => ipcRenderer.invoke("local-db:orca-workflows:get-by-lead", id) }',
+    ].join('\n'),
     ts.ScriptTarget.ESNext, true);
   const { constValues } = createConstResolver(checker);
   const methods = preloadOwnershipMethods(ts, [preload], constValues);
-  const issues = localInvokeUses(ts, program.getSourceFile(file), checker, constValues, methods);
-  assert.deepEqual(issues.map(issue => issue.split(': 本机')[0]), ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel']);
+  const sourceFile = program.getSourceFile(file);
+  const localIssues = localContracts => localInvokeUses(ts, sourceFile, checker, constValues, methods, localContracts)
+    .map(issue => issue.split(': 本机')[0]);
+  const oldBridges = ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel'];
+  const leadTeam = 'local-db:orca-workflows:get-by-lead';
+  assert.deepEqual(localIssues(), [...oldBridges, leadTeam]);
+  assert.deepEqual(localIssues(new Set([leadTeam])), oldBridges);
 });
 
 test('registerMakerIpc wires the retired bot delegation registrar once', () => {

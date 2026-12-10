@@ -72,6 +72,7 @@ import { fetchPublicImageBytes } from './publicImageFetch';
 import { buildPersonalBotCommandMenu } from './shared/botCommands';
 import { createPersonalTelegramTransport } from './telegram/personalTransport.js';
 import { shouldAnnounceFeishuLifecycle } from './feishu/lifecycleAnnouncements';
+import { getClientEndpoint } from '../clientEndpointsService.js';
 import './transportText';
 import { imChatMembersAllowed } from './shared/chatSettingsStore';
 import { clearPersonalChannelState } from './shared/personalChannelIpc';
@@ -177,9 +178,18 @@ const host: IMHost = {
   createLogger,
 };
 
+function safeShareBaseUrl(): string | null {
+  try {
+    return getClientEndpoint('shareBaseUrl');
+  } catch {
+    return null;
+  }
+}
+
 export const feishuIm: FeishuIM = createFeishuIM(host, {
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
+  shareBaseUrl: safeShareBaseUrl,
 });
 export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
   return createFeishuIM(host, {
@@ -187,6 +197,7 @@ export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
     ipc: false,
     guests: true,
     shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
+    shareBaseUrl: safeShareBaseUrl,
   });
 }
 

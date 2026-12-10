@@ -624,22 +624,25 @@ export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId,
 }) {
   const { t } = useTranslation();
   const title = useLinkedTaskTitle(senderSessionId, hostSessionId, senderTitle) || t('chat.botStartedTasks.untitled');
+  const showPreview = !expanded && Boolean(preview);
   return (
-    <button
-      type="button"
-      aria-expanded={expanded}
-      title={t('chat.botTaskLetter.toggle', { title })}
-      onClick={onToggle}
-      className={cn(BOT_TASK_PILL_CLASS, CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS, 'hover:bg-[var(--cmd-palette-item-hover)]')}
-    >
-      <CornerDownLeft size={14} strokeWidth={1.75} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
-      <span className="min-w-0 max-w-[45%] shrink-0 truncate font-medium">{title}</span>
-      <span className="shrink-0 text-[var(--text-secondary)]">{t('chat.botTaskLetter.replied')}</span>
-      {!expanded && preview ? <span className="min-w-0 truncate text-[var(--text-secondary)]">{preview}</span> : null}
-      {expanded
-        ? <ChevronDown size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
-        : <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
-    </button>
+    <div className="flex w-full min-w-0 items-start [container-type:inline-size]">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        title={t('chat.botTaskLetter.toggle', { title })}
+        onClick={onToggle}
+        className={cn(BOT_TASK_PILL_CLASS, CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS, 'hover:bg-[var(--cmd-palette-item-hover)]')}
+      >
+        <CornerDownLeft size={14} strokeWidth={1.75} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
+        <span className={cn('min-w-0 truncate font-medium', showPreview && 'max-w-[45cqi] shrink-0')}>{title}</span>
+        <span className="shrink-0 text-[var(--text-secondary)]">{t('chat.botTaskLetter.replied')}</span>
+        {showPreview ? <span className="min-w-0 truncate text-[var(--text-secondary)]">{preview}</span> : null}
+        {expanded
+          ? <ChevronDown size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+          : <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
+      </button>
+    </div>
   );
 }
 
