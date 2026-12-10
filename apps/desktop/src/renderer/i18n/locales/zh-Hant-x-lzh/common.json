@@ -14699,6 +14699,26 @@
           "topicPostPermissionAllHint": "合群皆可啟新題。",
           "topicPostPermissionManagersHint": "唯群長與管事可啟新題，餘者仍可於既成之題內答議。",
           "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。"
+        },
+        "edit": {
+          "bannerTitle": "改訂此言",
+          "placeholder": "改訂此言…",
+          "save": "存",
+          "cancel": "罷",
+          "edited": "已改",
+          "activeWorkWarning": "存改則止今務，復依新言重行",
+          "conflictNotice": "此言已於他器更易。",
+          "reloadLatest": "取新文",
+          "overwrite": "覆存",
+          "deleted": "原言已刪，不可存改。",
+          "notEditable": "此言不可改訂。",
+          "tooLong": "所改過長，請約之而後存。",
+          "empty": "言不可為空。",
+          "attachmentsUnsupported": "改言之際，暫不可易附件。",
+          "rerunPending": "改已存，然舊務未竟止，若未自復請少頃再試",
+          "activeWorkStopOnly": "存改則止今務，不自復行",
+          "rerunBlockedByPlan": "改已存，然群中尚有未竟之署，故未自復行",
+          "rerunFailed": "改已存，然舊務未能自復行。"
         }
       },
       "lifecycle": {

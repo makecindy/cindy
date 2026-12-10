@@ -14901,7 +14901,27 @@
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
-        "readersCount_many": "Lida por {{count}}"
+        "readersCount_many": "Lida por {{count}}",
+        "edit": {
+          "bannerTitle": "Editar mensagem",
+          "placeholder": "Editar mensagem…",
+          "save": "Salvar",
+          "cancel": "Cancelar",
+          "edited": "Editada",
+          "activeWorkWarning": "Salvar interromperá a tarefa atual e a executará novamente com a mensagem atualizada.",
+          "conflictNotice": "Esta mensagem foi editada em outro dispositivo.",
+          "reloadLatest": "Carregar mais recente",
+          "overwrite": "Salvar mesmo assim",
+          "deleted": "A mensagem original foi excluída e não pode mais ser editada.",
+          "notEditable": "Esta mensagem não pode ser editada.",
+          "tooLong": "A mensagem editada é muito longa.",
+          "empty": "A mensagem não pode ficar vazia.",
+          "attachmentsUnsupported": "Os anexos não podem ser alterados ao editar uma mensagem.",
+          "rerunPending": "Edição salva, mas a tarefa anterior ainda está parando. Tente novamente em instantes se não reiniciar.",
+          "activeWorkStopOnly": "Salvar interromperá a tarefa atual sem reiniciar automaticamente.",
+          "rerunBlockedByPlan": "Edição salva, mas a reexecução automática foi ignorada porque há um plano aberto neste grupo.",
+          "rerunFailed": "Edição salva, mas a tarefa anterior não pôde ser reiniciada automaticamente."
+        }
       },
       "lifecycle": {
         "dissolve": "Dissolver grupo",

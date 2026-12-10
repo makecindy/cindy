@@ -14768,6 +14768,26 @@
           "topicPostPermissionAllHint": "Alle Gruppenmitglieder können neue Themen starten.",
           "topicPostPermissionManagersHint": "Nur Gruppenbesitzer und Admins können neue Themen starten; andere Mitglieder können in bestehenden Themen antworten.",
           "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
+        },
+        "edit": {
+          "bannerTitle": "Nachricht bearbeiten",
+          "placeholder": "Nachricht bearbeiten…",
+          "save": "Speichern",
+          "cancel": "Abbrechen",
+          "edited": "Bearbeitet",
+          "activeWorkWarning": "Beim Speichern wird die laufende Aufgabe gestoppt und mit der aktualisierten Nachricht neu gestartet.",
+          "conflictNotice": "Diese Nachricht wurde auf einem anderen Gerät bearbeitet.",
+          "reloadLatest": "Neueste laden",
+          "overwrite": "Trotzdem speichern",
+          "deleted": "Die ursprüngliche Nachricht wurde gelöscht und kann nicht mehr bearbeitet werden.",
+          "notEditable": "Diese Nachricht kann nicht bearbeitet werden.",
+          "tooLong": "Die bearbeitete Nachricht ist zu lang.",
+          "empty": "Die Nachricht darf nicht leer sein.",
+          "attachmentsUnsupported": "Anhänge können beim Bearbeiten einer Nachricht nicht geändert werden.",
+          "rerunPending": "Bearbeitung gespeichert, aber die vorherige Aufgabe wird noch gestoppt. Falls sie nicht neu startet, versuche es gleich erneut.",
+          "activeWorkStopOnly": "Beim Speichern wird die laufende Aufgabe ohne automatischen Neustart gestoppt.",
+          "rerunBlockedByPlan": "Bearbeitung gespeichert, aber der automatische Neustart wurde übersprungen, da in dieser Gruppe ein offener Plan aktiv ist.",
+          "rerunFailed": "Bearbeitung gespeichert, aber die vorherige Aufgabe konnte nicht automatisch neu gestartet werden."
         }
       },
       "lifecycle": {

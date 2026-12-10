@@ -14752,6 +14752,26 @@
           "topicPostPermissionAllHint": "Semua anggota grup dapat membuat topik baru.",
           "topicPostPermissionManagersHint": "Hanya pemilik grup dan admin yang dapat membuat topik baru; anggota lain tetap dapat membalas di topik yang ada.",
           "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan."
+        },
+        "edit": {
+          "bannerTitle": "Edit pesan",
+          "placeholder": "Edit pesan…",
+          "save": "Simpan",
+          "cancel": "Batal",
+          "edited": "Diedit",
+          "activeWorkWarning": "Menyimpan akan menghentikan tugas saat ini dan menjalankannya ulang dengan pesan yang diperbarui.",
+          "activeWorkStopOnly": "Menyimpan akan menghentikan tugas saat ini tanpa menjalankan ulang otomatis.",
+          "conflictNotice": "Pesan ini telah diedit di perangkat lain.",
+          "reloadLatest": "Muat terbaru",
+          "overwrite": "Tetap simpan",
+          "deleted": "Pesan ini telah dihapus dan tidak dapat diedit lagi.",
+          "notEditable": "Pesan ini tidak dapat diedit.",
+          "tooLong": "Pesan yang diedit terlalu panjang.",
+          "empty": "Pesan tidak boleh kosong.",
+          "attachmentsUnsupported": "Lampiran tidak dapat diubah saat mengedit pesan.",
+          "rerunPending": "Edit tersimpan, tetapi tugas sebelumnya masih dihentikan. Coba lagi sebentar jika tidak mulai ulang otomatis.",
+          "rerunBlockedByPlan": "Edit tersimpan, tetapi jalankan ulang otomatis dilewati karena ada rencana aktif di grup ini.",
+          "rerunFailed": "Perubahan disimpan, tetapi tugas sebelumnya tidak dapat dimulai ulang secara otomatis."
         }
       },
       "lifecycle": {
