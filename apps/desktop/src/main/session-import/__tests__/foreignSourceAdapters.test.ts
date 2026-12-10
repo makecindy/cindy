@@ -121,7 +121,7 @@ describe('foreign source adapters', () => {
       const env = { ...defaultClassifyEnv({ appDataDir: null, dialogueRoots: [] }), homeDir: home };
       const groups = [1, 2, 4].map((n) => {
         const s = byId.get(id(n))!;
-        return groupFor(s.cwd, s.dialogue === true, env, () => null);
+        return groupFor(s.cwd, s.dialogue === true, env);
       });
       expect.soft(groups.map((g) => g.groupName)).toEqual(['my-app', 'another-app', '']);
       expect.soft(groups[2]!.dialogue).toBe(true);
@@ -661,7 +661,7 @@ describe('foreign source adapters', () => {
         { adapter: { id: 't3', label: 'T3 Code' }, result: t3.listed, error: null },
         { adapter: { id: 'paseo', label: 'Paseo' }, result: paseo.listed, error: null },
       ] as const;
-      const mergeOptions = { env, resolveWorktree: (cwd: string) => cwd };
+      const mergeOptions = { env };
       const merged = mergeScannedSessions({
         ...mergeOptions,
         settled: [
