@@ -345,6 +345,7 @@ export interface HostDelegatedIpcDeps {
   readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
+  readonly resolveLocalPluginInstallConsent?: (senderId: number, raw: unknown) => boolean;
   readonly relaunchActivity?: HostRelaunchActivityPolicy;
   readonly readOwner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly deferChannels?: readonly string[];
@@ -422,8 +423,13 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         return deps.forwardProjectWrite(deps.client, event, args[0]);
       }
       if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)
-        && deps.authorizePluginApproval?.(event, entry.channel, args) !== true)
+        && deps.authorizePluginApproval?.(event, entry.channel, args) !== true) {
+        if (entry.channel === 'ghosts:install-consent:resolve' && deps.resolveLocalPluginInstallConsent && deps.assertTrusted) {
+          deps.assertTrusted(event);
+          if (deps.resolveLocalPluginInstallConsent(event.sender.id, args[0])) return { handled: true };
+        }
         throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
+      }
       if (entry.channel === 'update-relaunch:blocking-activity') {
         const isLocalBusyNow = () => {
           try {

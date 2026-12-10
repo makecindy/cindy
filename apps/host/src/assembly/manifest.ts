@@ -29,6 +29,7 @@ import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSessionLifecycleFamily } from './maker-session-lifecycle.js';
 import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { makerTitlePromptAssembly } from './maker-title-prompt.js';
 import { mediaPlanAssembly } from './media-plan.js';
 import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
@@ -68,6 +69,7 @@ const families = [
   makerSessionLifecycleFamily,
   makerSessionStopAssembly,
   makerSubscriptionPoolFamily,
+  makerTitlePromptAssembly,
   mediaPlanAssembly,
   orcaWorkerIndexAssembly,
   ownerLocationResetAssembly,

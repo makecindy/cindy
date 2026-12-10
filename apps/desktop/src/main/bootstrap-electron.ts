@@ -1477,6 +1477,7 @@ import {
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
+  resolveWindowGhostInstallConsent,
 } from './cindy-brain/index.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
@@ -1730,6 +1731,7 @@ function installHostClientMode(): boolean {
     readOwnerStamp: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
     relaunchActivity: relaunchActivityPolicy,
     deferChannels: negotiatedChannels,
+    resolveLocalPluginInstallConsent: resolveWindowGhostInstallConsent,
     authorizePluginApproval: (event, channel, args) => {
       if (!isTrustedAppRendererEvent(event)) return false;
       if (channel === 'ghosts:request-task-approval') return true;

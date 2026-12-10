@@ -14,6 +14,11 @@ const baselineMatches = vi.hoisted(() => vi.fn());
 const query = vi.hoisted(() => vi.fn());
 const git = vi.hoisted(() => vi.fn());
 const physicalRm = vi.hoisted(() => vi.fn());
+const logWarn = vi.hoisted(() => vi.fn());
+
+vi.mock('../logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: logWarn, error: vi.fn() }),
+}));
 
 vi.mock('original-fs', async () => {
   const actual = await vi.importActual<typeof import('node:fs') & { default?: typeof import('node:fs') }>('node:fs');
@@ -96,6 +101,7 @@ describe('shared worktree recycling', () => {
     removable = true;
     query.mockReset().mockImplementation(async () => state.refs);
     physicalRm.mockReset();
+    logWarn.mockReset();
     snapshot.mockReset().mockResolvedValue({ head: 'actual-head', tree: 'file-tree', indexTree: 'index-tree', commit: 'saved-commit', ref: 'saved-ref', untracked: true });
     baselineMatches.mockReset().mockResolvedValue(true);
     unmergedDiscardCapture.mockReset().mockResolvedValue({ head: 'actual-head', headRef: 'refs/heads/cindy/one', indexHash: 'idx-hash', tree: 'unmerged-tree' });
@@ -857,5 +863,63 @@ describe('shared worktree recycling', () => {
       await recycleManagedWorktree(meta2, { canRemove: async () => true, isSessionRuntimeAlive: () => false }),
     ).toBe(false);
     expect((await readRecycleRecord(secondPath))?.reason).toBe('residual-files-changed');
+  });
+
+  it('classifies stale Git lock files as git-locked with structured logs, recovers once cleared, and pauses if persistent', async () => {
+    const gitDir = path.join(meta.baseRepo, '.git', 'worktrees', 'one');
+    const indexLock = path.join(gitDir, 'index.lock');
+    await fs.writeFile(indexLock, '');
+
+    expect(await recycle()).toBe(false);
+    const afterFirst = await readRecycleRecord(meta.path);
+    expect(afterFirst).toMatchObject({
+      phase: 'pending',
+      reason: 'git-locked',
+      retryPolicy: { state: 'retrying', failures: 1 },
+    });
+    expect(logWarn).toHaveBeenCalledWith('worktree recycle attempt failed', expect.objectContaining({
+      resourceId: afterFirst!.id,
+      phase: 'pending',
+      reason: 'git-locked',
+      state: 'retrying',
+      failures: 1,
+      lockName: 'index.lock',
+      errorCode: 'WORKTREE_GIT_LOCKED',
+    }));
+
+    expect(await recycle()).toBe(false);
+    expect(await recycle()).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      phase: 'pending',
+      reason: 'git-locked',
+      retryPolicy: { state: 'paused', failures: 3 },
+    });
+    expect(snapshot).not.toHaveBeenCalled();
+
+    const transientPath = path.join(meta.baseRepo, '.cindy-worktrees', 'transient-lock');
+    await fs.mkdir(transientPath, { recursive: true });
+    await createLinkedWorktreeMetadata(transientPath);
+    const transientGitDir = path.join(meta.baseRepo, '.git', 'worktrees', 'transient-lock');
+    const transientLock = path.join(transientGitDir, 'HEAD.lock');
+    await fs.writeFile(transientLock, '');
+    const transientMeta: WorktreeMeta = { ...meta, sessionId: 's-transient', name: 'transient-lock', path: transientPath, generation: 'g-transient' };
+    state.registry.set('s-transient', transientMeta);
+    state.refs.push({ id: 's-transient', status: 'archived', source: 'desktop', workingDir: transientPath, worktreePath: transientPath, currentDatabase: true });
+    git.mockImplementation(async (args: string[]) => {
+      if (args.includes('--show-toplevel')) return { stdout: transientPath };
+      if (args.includes('--git-common-dir')) return { stdout: path.join(meta.baseRepo, '.git') };
+      if (args.includes('--git-dir')) return { stdout: transientGitDir };
+      if (args.includes('remove')) await fs.rm(transientPath, { recursive: true });
+      return { stdout: '' };
+    });
+
+    expect(await recycleManagedWorktree(transientMeta, { canRemove: async () => true })).toBe(false);
+    expect(await readRecycleRecord(transientPath)).toMatchObject({
+      reason: 'git-locked',
+      retryPolicy: { state: 'retrying', failures: 1 },
+    });
+    await fs.rm(transientLock);
+    expect(await recycleManagedWorktree(transientMeta, { canRemove: async () => true })).toBe(true);
+    expect((await readRecycleRecord(transientPath))?.phase).toBe('removed');
   });
 });

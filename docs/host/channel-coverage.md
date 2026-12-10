@@ -86,6 +86,7 @@
 | W | 可信窗口发出就绪信号，由桌面启动编排接收 | `^app:ready-for-bot$` | — |
 | W | 可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口 | `^safe-storage-read$` | — |
 | C-两段式（窗口半段） | 窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口 | `^setup-migration:state$` | — |
+| W | 可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储 | `^setup-migration:reload-resume$` | — |
 | W | 客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手 | `^local-db:ensure-ready$` | — |
 | C-设备互联（两半已接通） | 远端调用由 Host 的 device-link 注册并执行 | <code>^maker:(session:handoff&#124;session-in-turn&#124;machine:status&#124;model-catalog:read)$</code> | — |
 | legacy | 旧版任务转向入口留作兼容，窗口现用 input:steer | `^maker:steer$` | — |
@@ -962,7 +963,7 @@
 | `maker:file-browser:write-file` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:fork` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
 | `maker:fork-strip-encrypted` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
-| `maker:generate-title` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
+| `maker:generate-title` | invoke | contract | — | 0 | `maker-ipc/title.ts` 等 2 个文件 |
 | `maker:get-capabilities` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
 | `maker:get-context-breakdown` | invoke | contract | — | 0 | `maker-ipc/contextBreakdown.ts` 等 2 个文件 |
 | `maker:get-context-usage` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
@@ -1144,7 +1145,7 @@
 | `maker:plugins:list` | invoke | contract | — | 1 | `maker-ipc/pluginListHandler.ts` 等 2 个文件 |
 | `maker:plugins:set-enabled` | invoke | contract | — | 0 | `maker-ipc/pluginEnableHandlers.ts` 等 2 个文件 |
 | `maker:plugins:set-project-enabled` | invoke | contract | — | 0 | `maker-ipc/projectPluginPolicyHandlers.ts` 等 2 个文件 |
-| `maker:predict-prompt` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
+| `maker:predict-prompt` | invoke | contract | — | 0 | `maker-ipc/title.ts` 等 2 个文件 |
 | `maker:project-automation:list-consents` | invoke | contract | — | 0 | `maker-ipc/project-automation.ts` 等 2 个文件 |
 | `maker:project-automation:pending-imports` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:reconcile` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
@@ -1183,7 +1184,7 @@
 | `maker:provider:test-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:redeem-composer-attachment-drag` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `mcp-apps/ipc.ts` |
 | `maker:refresh-plugin-engines` | invoke | contract | — | 0 | `maker-ipc/pluginEnginesIpc.ts` |
-| `maker:regenerate-title` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
+| `maker:regenerate-title` | invoke | contract | — | 0 | `maker-ipc/title.ts` 等 2 个文件 |
 | `maker:remote-resources:get` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/remoteResourcesCore.ts` |
 | `maker:remote-resources:invoke` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/remoteResourcesCore.ts` |
 | `maker:remote-resources:list` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/remoteResourcesCore.ts` |
@@ -1366,7 +1367,7 @@
 | `maker:worker:project-label` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
 | `maker:worker:switch-focus` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:worker:update` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` |
-| `maker:working-status` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/workingStatus.ts` |
+| `maker:working-status` | invoke | contract | — | 0 | `maker-ipc/workingStatus.ts` 等 2 个文件 |
 | `maker:write-plan-file` | invoke | contract | — | 0 | `maker-ipc/plan-write.ts` 等 2 个文件 |
 | `maker:xai-oauth:cancel` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:xai-oauth:login` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
@@ -1616,7 +1617,7 @@
 | `setup-migration:host-ready` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 1 | `setup-migration/rendererPrefsHost.ts` |
 | `setup-migration:host-reply` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 0 | `setup-migration/rendererPrefsHost.ts` |
 | `setup-migration:preview` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
-| `setup-migration:reload-resume` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
+| `setup-migration:reload-resume` | invoke | W（可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储） | 两次快照都未注册（按需注册或未走到） | 0 | `setup-migration/register.ts` |
 | `setup-migration:sources` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
 | `setup-migration:state` | invoke | C-两段式（窗口半段）（窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口） | 窗口本地照常处理 | 2 | `setup-migration/register.ts` |
 | `shared-task:account` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/sharedTaskIpc.ts` |

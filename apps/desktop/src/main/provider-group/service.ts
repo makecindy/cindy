@@ -241,7 +241,7 @@ export interface ProviderGroupService {
   ): Promise<void>;
   beforeSend(sessionId: string, options?: ProviderGroupBeforeSendOptions): Promise<void>;
   claimGuestStartSwitch(sessionId: string): boolean;
-  prepareGuestStartSwitch(sessionId: string): Promise<{ isCurrent(): boolean; dispose(): void } | null>;
+  prepareGuestStartSwitch(sessionId: string, options?: { directOnly?: true; signal?: AbortSignal }): Promise<{ isCurrent(): boolean; dispose(): void } | null>;
   trackGuestStartRecovery(sessionId: string): { signal: AbortSignal; isCurrent(): boolean; dispose(): void };
   noteUserAction(sessionId: string, ownReconnectRecoverySignal?: AbortSignal): void;
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
@@ -2345,15 +2345,16 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       return { signal: abort.signal, isCurrent: () => !run.superseded, dispose: done };
     },
 
-    async prepareGuestStartSwitch(sessionId) {
+    async prepareGuestStartSwitch(sessionId, options) {
       const recovery = deps.directGuestSession?.(sessionId)?.captureRecovery?.();
       const { run, done } = trackRun(sessionId);
       let claimed = false;
-      const isCurrent = () => !run.superseded && (recovery === undefined || (recovery !== null && recovery.isCurrent()));
+      const isCurrent = () => !run.superseded && !options?.signal?.aborted
+        && (recovery === undefined || (recovery !== null && recovery.isCurrent()));
       const dispose = () => { recovery?.dispose?.(); done(); };
       try {
-        if (!isCurrent()) return null;
-        if (!deps.guestSwitch?.hasOffer(sessionId) && recovery) {
+        if (!isCurrent() || (options?.directOnly && !recovery)) return null;
+        if ((options?.directOnly || !deps.guestSwitch?.hasOffer(sessionId)) && recovery) {
           const row = await deps.readSessionRow(sessionId);
           if (!isCurrent() || row?.agentDeviceId !== recovery.ownerRoute) return null;
           const token = await recovery.requestSwitch().catch(() => undefined);

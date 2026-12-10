@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><g id="mark" opacity=".5"><circle r="8" fill="#767676"/></g><use id="linked" href="#mark"/><g id="cycle"><use href="#cycle"/></g></defs><g opacity="2%"><use href="#linked"/></g><use href="#cycle"/></svg>

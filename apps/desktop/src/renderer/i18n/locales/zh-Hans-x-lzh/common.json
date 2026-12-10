@@ -11412,6 +11412,7 @@
         "conflict": "尚有未解之合并冲突",
         "submodule": "含已启用之 Git 子模块",
         "missing": "Git 信息已失",
+        "locked": "为 Git 锁文件所阻",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -20622,6 +20623,7 @@
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
           "worktreeRecycleSubmoduleDesc": "含已启用之 Git 子模块，自动回收已停。请手动清理或留存目录。",
           "worktreeRecycleMissingDesc": "目录之 Git 信息已失，或遭系统清理，或经移动，自动回收已停。若不复需，请手动删除，或留存目录。",
+          "worktreeRecycleLockedDesc": "目录有 Git 锁文件（如 index.lock 或 locked），自动回收已停。确无 Git 进程运行后，请清除残留锁文件再重试，或留存目录。",
           "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
           "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
           "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",
