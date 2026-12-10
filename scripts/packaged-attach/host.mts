@@ -25,7 +25,7 @@ export async function spawnWithHostLog(command: string, args: string[], options:
   }
 }
 
-export async function startHost(root: string, profile: string, env: NodeJS.ProcessEnv, log: string, deadline: number): Promise<HostRun> {
+export async function startHost(root: string, profile: string, env: NodeJS.ProcessEnv, log: string, deadline: number, signedOut = false): Promise<HostRun> {
   const entry = releaseLauncher(root, ['serve']);
   const { child, exit } = await spawnWithHostLog(entry.command, entry.args, { cwd: profile, env,
     windowsVerbatimArguments: entry.windowsVerbatimArguments, windowsHide: true }, log);
@@ -39,7 +39,8 @@ export async function startHost(root: string, profile: string, env: NodeJS.Proce
       const status = await readStatus(profile);
       const state = status.runtime?.state;
       if (state === 'error' || state === 'blocked') fail('assertion', `A1 Host runtime is ${state}: ${status.runtime?.detail ?? ''}`);
-      return state === 'ready' ? status : undefined;
+      return signedOut ? (state === 'uninitialized' && status.runtime?.detail === 'no signed-in session' ? status : undefined)
+        : state === 'ready' ? status : undefined;
     });
     const identity = verifyPackagedHost(root, endpoint.pid, child.pid!);
     const token = (await readFile(path.join(profile, 'host-api-token'), 'utf8')).trim();

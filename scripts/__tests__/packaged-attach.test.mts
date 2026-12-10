@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { PendingDesktop } from '../packaged-attach/pending-desktop.ts';
 import { request } from 'node:https';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -13,6 +15,7 @@ import { latestTurn, startAuthFixture, startModelFixture, writeEndpointManifest,
 import { readEventFrames, spawnWithHostLog } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
+import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, compareSnapshot, privateTerminalExit, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
 async function withTemp(run: (dir: string) => Promise<void>) {
@@ -99,10 +102,10 @@ test('every command that can start a Host refuses to run outside CI and creates 
   for (const key of ['CI', 'CINDY_TEST_ALLOW_GUI', 'CINDY_TEST_HEADLESS_ONLY']) delete base[key];
   const gates = [{}, { CINDY_TEST_ALLOW_GUI: '1' }, { CI: 'true' }, { CI: 'true', CINDY_TEST_ALLOW_GUI: '1', CINDY_TEST_HEADLESS_ONLY: '1' }];
   await withTemp(async dir => {
-    const runs = ['start', 'scenario host-contract', '__serve'].flatMap(command => gates.map(gate => ({ command, gate })));
+    const runs = ['start', 'scenario host-contract', 'scenario attach', '__serve', 'launch-desktop'].flatMap(command => gates.map(gate => ({ command, gate })));
     await Promise.all(runs.map(({ command, gate }, index) => new Promise<void>((resolve, reject) => {
       const run = path.join(dir, `run-${index}`);
-      const child = spawn(process.execPath, ['--experimental-strip-types', driver, ...command.split(' '), '--run-dir', run, '--host', run, '--commit', 'c'],
+      const child = spawn(process.execPath, ['--experimental-strip-types', driver, ...command.split(' '), '--run-dir', run, '--host', run, '--desktop', run, '--commit', 'c'],
         { env: { ...base, ...gate }, stdio: ['ignore', 'ignore', 'pipe'] });
       let stderr = '';
       child.stderr.on('data', chunk => { stderr += chunk; });
@@ -203,4 +206,154 @@ test('host archives are picked by commit and region, and Host event frames keep 
   const env = isolatedEnv('/h', { PATH: '/bin', LC_ALL: 'C', SSH_AUTH_SOCK: 's', NODE_OPTIONS: '--x', https_proxy: 'p' });
   assert.deepEqual(env, { PATH: '/bin', HOME: '/h', USERPROFILE: '/h', LANG: 'zh_CN.UTF-8',
     HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost' });
+});
+
+test('same PID with another start time or instance is a replacement after the window exits', () => {
+  const before = { hostPid: 81, hostStarted: 'start-1', hostInstance: 'instance-1' };
+  const same = { pid: 81, instanceId: 'instance-1' };
+  checkHostIdentity(before, same, 'start-1');
+  assert.throws(() => checkHostIdentity(before, same, 'start-2'), /A4/);
+  assert.throws(() => checkHostIdentity(before, { ...same, pid: 82 }, 'start-1'), /A4/);
+  assert.throws(() => checkHostIdentity(before, { ...same, instanceId: 'instance-2' }, 'start-1'), /A4/);
+});
+
+test('reattached window must show the same persisted message identities and queued client IDs', () => {
+  const messages = [{ id: 'user-id', clientId: 'sent', role: 'user' }, { id: 'assistant-id', role: 'assistant' }];
+  const queue = { pendingQueue: [{ clientId: 'queued' }] };
+  const snapshot = { messages, queue };
+  checkRetainedMessages(messages.slice(0, 1), messages);
+  assert.throws(() => checkRetainedMessages(messages, messages.slice(1)), /A6/);
+  for (const changed of [{ id: 'new-row' }, { clientId: 'new-input' }]) {
+    const replacement = [{ ...messages[0], ...changed }, messages[1]];
+    assert.throws(() => checkRetainedMessages(messages.slice(0, 1), replacement), /A6/);
+    assert.throws(() => compareSnapshot(snapshot, { messages: replacement, queue }), /A6/);
+  }
+  compareSnapshot(snapshot, { messages: messages.slice().reverse(), queue });
+  assert.throws(() => compareSnapshot(snapshot, { messages: messages.slice(0, 1), queue }), /A6/);
+  assert.throws(() => compareSnapshot(snapshot, { messages: [messages[0], messages[0]], queue }), /A6/);
+  assert.throws(() => compareSnapshot(snapshot, { messages, queue: { pendingQueue: [{ clientId: 'replacement' }] } }), /A6/);
+});
+
+test('only a complete terminal exit frame for this terminal and owner confirms private delivery', () => {
+  const frame = { type: 'terminal_exit', id: 'a', ownerStamp: { dataOwnerId: 'x', ownerGeneration: 2 } };
+  const packet = 'id: 38\ndata: ' + JSON.stringify(frame) + '\n\n';
+  assert.ok(privateTerminalExit(packet, 'a', 'x', 2, 37));
+  assert.ok(!privateTerminalExit(packet.slice(0, -1), 'a', 'x', 2, 37));
+  assert.ok(!privateTerminalExit(packet, 'b', 'x', 2, 37));
+  assert.ok(!privateTerminalExit(packet, 'a', 'y', 2, 37));
+  assert.ok(!privateTerminalExit(packet, 'a', 'x', 1, 37));
+  assert.ok(!privateTerminalExit(packet, 'a', 'x', 2, 38));
+  const ended = { ended: true, failed: false, text: 'id: 37\ndata: {"type":"session_changed"}\n\n' };
+  checkStaleSubscription(ended, 'private-id');
+  for (const change of [{ ended: false }, { failed: true }, { text: 'data: private-id' }])
+    assert.throws(() => checkStaleSubscription({ ...ended, ...change }, 'private-id'), /A8/);
+});
+
+test('an early EOF on the stale subscription cannot authorize the private terminal trigger', async () => {
+  const packet = 'id: 31\ndata: {"type":"session_changed","sessionId":"s","patch":{"title":"marker"}}\n\n';
+  const current = { text: packet, ended: false, failed: false };
+  let creates = 0;
+  const trigger = (stale: typeof current) => triggerPrivateTerminal(current, stale, 's', 'marker', Date.now() - 1,
+    async () => { creates++; });
+  for (const stale of [{ text: ': connected\n\n', ended: true }, { text: packet, ended: true },
+    { text: packet.slice(0, -1) }, { text: packet.replace('marker', 'older') }, { text: packet.replace('31', '32') }]) {
+    await assert.rejects(trigger({ ...current, ...stale }), /A8|public marker/);
+  }
+  assert.equal(creates, 0);
+  assert.equal(await trigger({ ...current }), 31);
+  assert.equal(creates, 1);
+});
+
+test('a spawned child is reaped before a failed attachment returns', { timeout: 10000 }, async () => {
+  const pending = new PendingDesktop();
+  let child: ReturnType<typeof spawn> | undefined;
+  let closed = false;
+  try {
+    await assert.rejects(pending.attach(() => {
+      child = spawn(process.execPath, ['-e', "process.send('ready');process.on('message', () => {})"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      child.once('close', () => { closed = true; });
+      return child;
+    }, async proc => {
+      const [ready] = await once(proc, 'message');
+      assert.equal(ready, 'ready');
+      throw new Error('attachment refused');
+    }), /attachment refused/);
+    assert.equal(closed, true, 'failed attachment left its child running');
+    await pending.reap();
+  } finally {
+    if (child && !closed) {
+      const exited = once(child, 'close');
+      child.kill('SIGKILL');
+      await exited;
+    }
+  }
+});
+
+test('stop reaps the pending child even while attachment is waiting', { timeout: 10000 }, async () => {
+  const pending = new PendingDesktop();
+  const child = spawn(process.execPath, ['-e', "process.send('ready');process.on('message', () => {})"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const ready = once(child, 'message');
+  const closed = once(child, 'close');
+  try {
+    const attaching = pending.attach(() => child, () => new Promise<never>(() => {}));
+    const rejected = assert.rejects(attaching, /exited during attachment/);
+    await ready;
+    await pending.stop();
+    await rejected;
+    assert.ok(child.signalCode !== null || child.exitCode !== null);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+});
+
+test('a handshake without a business push is partial coverage on macOS', () => {
+  assert.deepEqual(windowCoverage(true), {
+    passed: ['A1', 'A7'], partial: ['A2-handshake'], manual: ['A2', 'A3', 'A4', 'A5', 'A6', 'A8', 'A9'],
+  });
+  assert.deepEqual(windowCoverage(false), {
+    passed: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9'], partial: [], manual: [],
+  });
+});
+
+test('writer detection covers transient owner DB sidecars and nested Desktop children', () => {
+  checkWriterFiles(['Cookies', 'unrelated.db'], 'cindy');
+  for (const suffix of ['', '-wal', '-shm', '-journal'])
+    assert.throws(() => checkWriterFiles(['cindy-another-owner.db' + suffix], 'cindy'), /A9/);
+  assert.deepEqual(writerDescendants(32, [
+    { pid: 3, parent: 1, name: '/bin/node' }, { pid: 10, parent: 41, name: '/bin/node' },
+    { pid: 41, parent: 32, name: 'Cindy Helper' }, { pid: 42, parent: 32, name: 'cindy-host.exe' },
+  ]), [42, 10]);
+});
+
+test('an admitted model request stays held until the window exits and Host identity is rechecked', async () => {
+  const { completeWhileClosed } = await import('../packaged-attach/window-task-latch.ts');
+  let exit!: () => void;
+  const closed = new Promise<void>(resolve => { exit = resolve; });
+  const calls: string[] = [];
+  const before = { hostPid: 9, hostStarted: 'first', hostInstance: 'one' };
+  const input = { before, session: 'task', turn: 'first', request: 'request-2',
+    close: () => { calls.push('close'); return closed; }, started: () => 'first',
+    async control(message: Record<string, string>) {
+      calls.push(message.op);
+      if (message.op === 'status') return { host: { pid: 9, instanceId: 'one' } };
+      if (message.op === 'release') { assert.equal(message.request, 'request-2'); return { released: true }; }
+      assert.deepEqual(message, { op: 'wait', event: 'turn-committed', session: 'task', turn: 'first' });
+    },
+  };
+  const pending = completeWhileClosed(input);
+  await Promise.resolve();
+  assert.deepEqual(calls, ['close']);
+  exit();
+  await pending;
+  assert.deepEqual(calls, ['close', 'status', 'release', 'wait']);
+  calls.length = 0;
+  await assert.rejects(completeWhileClosed({ ...input, started: () => 'reused' }), /A4/);
+  assert.deepEqual(calls, ['close', 'status']);
+});
+
+test('the CLI loader imports the complete window driver without starting either application', async () => {
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+    "import {serveDriver} from './scripts/packaged-attach/daemon.mts'; if (typeof serveDriver !== 'function') process.exit(1)"],
+  { cwd: fileURLToPath(new URL('../..', import.meta.url)), env: { ...process.env, CINDY_TEST_HEADLESS_ONLY: '1' }, timeout: 20_000 });
 });
