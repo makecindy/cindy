@@ -1,6 +1,7 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
 import { createAutoReviewIntentProjection, type OrcaLeadRevocation } from '@cindy/maker-shared/auto-review-intent';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import { isHandoffSafetyRefusal } from '../maker-ipc/agentHandoff.js';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient, type CurrentDbClientSnapshot } from './client/current.js';
 import { messages, orcaTeams, orcaWorkers, sessions } from './schema.js';
@@ -33,6 +34,35 @@ function isStructuredPersistedUserContent(value: unknown): boolean {
     (record.orcaSource === 'lead' || record.orcaSource === 'worker') &&
     typeof record.content === 'string'
   );
+}
+
+const replayReceiptKeys = new Set([
+  'delivery', 'autoReviewUserText', 'dispatchRoute', 'sourceDevice', 'uuid', 'sdkSessionId', 'voiceDictation', 'queuedBatchHeadClientId',
+]);
+
+function hasMatchingReplayReceipt(row: { agentMeta: string | null; content: string }): boolean {
+  if (!row.agentMeta) return false;
+  try {
+    const meta = JSON.parse(row.agentMeta);
+    if (!meta || !Object.keys(meta).every(key => replayReceiptKeys.has(key))
+      || (meta.delivery !== 'turn' && meta.delivery !== 'steer')
+      || typeof meta.autoReviewUserText !== 'string' || !meta.autoReviewUserText.trim()) return false;
+    if (meta.autoReviewUserText === row.content) return true;
+    const envelope = JSON.parse(row.content);
+    return envelope?.text === meta.autoReviewUserText && !envelope.orcaSource;
+  } catch {
+    return false;
+  }
+}
+
+function closesReplayReceiptHistory(row: { role: string; content: string; createdAt: number }): boolean {
+  if (row.role !== 'plan_review') return isHandoffSafetyRefusal(row);
+  try {
+    const status = JSON.parse(row.content)?.status;
+    return status === 'cancelled' || status === 'revised';
+  } catch {
+    return false;
+  }
 }
 
 export interface AgentHandoffHistoryRow {
@@ -73,6 +103,10 @@ export function readAgentHandoffHistoryPage(
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   return readHistoryPage(sessionId, options);
+}
+
+export function readReplayHistoryPage(sessionId: string, before?: HistoryCursor) {
+  return readHistoryPage(sessionId, { limit: 2000, role: 'replay', before });
 }
 
 function parseRawHistoryRow(r: {
@@ -407,24 +441,50 @@ async function readHistoryPage(
   const refusedTurnStarts = new Map<string, HistoryCursor>();
   if (!complete && role === 'replay' && orderedRows.length > 0) {
     const earliest = orderedRows[0]!;
+    const beforePage = or(lt(messages.createdAt, earliest.createdAt),
+      and(eq(messages.createdAt, earliest.createdAt), lt(messageRowid, earliest.rowid)));
     const earlierDecisions = await db
       .select(selectColumns)
       .from(messages)
       .where(
         and(
           scope,
-          or(
-            lt(messages.createdAt, earliest.createdAt),
-            and(eq(messages.createdAt, earliest.createdAt), lt(messageRowid, earliest.rowid)),
-          ),
+          beforePage,
           or(inArray(messages.role, ['ask_user', 'plan_review', 'error']), answeredDelivery),
         ),
       )
       .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(200);
-    if (earlierDecisions.length > 0) {
-      const oldest = earlierDecisions[earlierDecisions.length - 1]!;
-      const decisionPoints = sql.join(earlierDecisions.map(row =>
+    const earlier = earlierDecisions.reverse();
+    const batchSize = 32;
+    let cursor: HistoryCursor = earliest;
+    let searchReceipts = !orderedRows.some(closesReplayReceiptHistory);
+    while (searchReceipts) {
+      const candidates = await db.select(selectColumns).from(messages)
+        .where(and(scope, or(inArray(messages.role, ['error', 'plan_review']),
+          and(eq(messages.role, 'user'), sql`json_valid(${messages.agentMeta})`)),
+          sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined,
+          or(lt(messages.createdAt, cursor.createdAt),
+            and(eq(messages.createdAt, cursor.createdAt), lt(messageRowid, cursor.rowid)))))
+        .orderBy(desc(messages.createdAt), desc(messageRowid)).limit(batchSize);
+      for (const candidate of candidates) {
+        if (closesReplayReceiptHistory(candidate)) {
+          searchReceipts = false;
+          break;
+        }
+        if (candidate.role === 'user' && hasMatchingReplayReceipt(candidate)) {
+          if (!earlier.some(row => row.rowid === candidate.rowid)) earlier.push(candidate);
+          earlier.sort((left, right) => left.createdAt - right.createdAt || left.rowid - right.rowid);
+          searchReceipts = false;
+          break;
+        }
+      }
+      if (candidates.length < batchSize) break;
+      cursor = candidates[batchSize - 1]!;
+    }
+    if (earlier.length > 0) {
+      const oldest = earlier[0]!;
+      const decisionPoints = sql.join(earlier.map(row =>
         sql`SELECT ${row.rowid} AS point_rowid, ${row.createdAt} AS point_at, 0 AS is_boundary`), sql` UNION ALL `);
       const boundaries = await db.select(selectColumns).from(messages).where(and(scope,
         sql`${messageRowid} IN (
@@ -448,7 +508,7 @@ async function readHistoryPage(
           )
           SELECT point_rowid FROM adjacent WHERE is_boundary = 1 AND previous_boundary = 0
         )`));
-      orderedRows = [...earlierDecisions, ...boundaries, ...orderedRows]
+      orderedRows = [...earlier, ...boundaries, ...orderedRows]
         .sort((a, b) => a.createdAt - b.createdAt || a.rowid - b.rowid);
     }
   }
