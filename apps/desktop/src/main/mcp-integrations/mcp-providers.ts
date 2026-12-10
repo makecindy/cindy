@@ -1916,7 +1916,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
         return withAccountDataAccess(params.callerSessionId, async () => {
           const svc = tryGetOrcaCollabService();
-          return svc ? svc.listAvailableModels(params)
+          return svc ? svc.listAvailableModels({ ...params, forCompanionTask: true })
             : { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
         });
       },
@@ -2630,7 +2630,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       archiveWorker: wrap((s, params) => s.archiveWorker(params)),
       updateWorker: wrap((s, params) => s.updateWorker(params)),
       setWorkerRuntime: wrap((s, params) => s.setWorkerRuntime(params)),
-      listAvailableModels: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).listAvailableModels(params)),
+      listAvailableModels: wrap((s, params) => {
+        const query = { ...params, forCompanionTask: true as const };
+        return (s.workerApprovalCatalog?.(s) ?? s).listAvailableModels(query);
+      }),
       getWorkspaceInfo: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).getWorkspaceInfo(params)),
       getWorkerStatus: wrap((s, params) => s.getWorkerStatus(params)),
       readWorker: wrap((s, params) => s.readWorker(params)),

@@ -300,7 +300,7 @@ import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelI
 import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
-import { readLocalTaskPluginEngines } from './localTaskPluginEngineCatalog.js';
+import { localPluginEngineDescriptors, readLocalTaskPluginEngines } from './localTaskPluginEngineCatalog.js';
 import { configureAppDefaultModelLocations, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
 import { configureCloudMemoryManagement, configureCloudMcpCredentials } from '../host-settings/managementData.js';
 import { cloudMcpCredentialStore } from '../secrets/providerSecretStore.js';
@@ -4540,6 +4540,7 @@ interface OrcaCollabService {
     | { ok: false; errorCode: string; message: string }
   >;
   listAvailableModels: (params: {
+    forCompanionTask?: true;
     agent?: EngineKind;
     callerSessionId?: string;
     executionDeviceId?: string;
@@ -11761,7 +11762,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, createOrcaRemoteWorkerHost({
     readModels: async (request) => {
       const owner = getCurrentDbClientSnapshot();
-      const result = await orcaCollabServiceHolder?.listAvailableModels({ ...request, agentDeviceId: request.agentDeviceId ?? null });
+      const result = await orcaCollabServiceHolder?.listAvailableModels({ agent: request.agent, agentDeviceId: request.agentDeviceId ?? null });
       if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
       if (!result?.ok) throw new Error(`[${result?.errorCode ?? 'HOST_NOT_READY'}] ${result?.message ?? 'Worker model service is not ready'}`);
       return { ...result, ...(result.agentDeviceId === null ? { modelCatalogInvalidations: true as const } : {}) };
@@ -21882,7 +21883,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         };
       }
     },
-    listAvailableModels: async ({ agent, callerSessionId, executionDeviceId, agentDeviceId: requestedAgentDeviceId }) => {
+    listAvailableModels: async ({ forCompanionTask, agent, callerSessionId, executionDeviceId, agentDeviceId: requestedAgentDeviceId }) => {
       try {
         if (executionDeviceId === 'local' || executionDeviceId === getSelfDeviceId()) {
           executionDeviceId = undefined;
@@ -21973,7 +21974,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           };
         }
         if (agent === 'acp') {
-          const pluginEngines = sshLead ? [] : pluginEngineDescriptors(await readLocalTaskPluginEngines());
+          const pluginEngines = sshLead ? [] : await localPluginEngineDescriptors(forCompanionTask);
           const localRoutes = await readLocalRouteDiscovery();
           return {
             ok: true,
@@ -22004,7 +22005,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             a,
           );
         }
-        const pluginEngines = wantPluginEngines && !sshLead ? pluginEngineDescriptors(await readLocalTaskPluginEngines()) : [];
+        const pluginEngines = wantPluginEngines && !sshLead ? await localPluginEngineDescriptors(forCompanionTask) : [];
         const localRoutes = await readLocalRouteDiscovery();
         return {
           ok: true, agentDeviceId: null, ...(locations ? { locations } : {}), ...result,

@@ -12,7 +12,7 @@ import {
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
-import { listPluginEngineViews } from './pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineDescriptors } from './pluginEnginesIpc.js';
 
 export type HostModelCatalog = {
   providers: readonly ProviderView[];
@@ -63,8 +63,14 @@ export async function readLocalTaskPluginEngines(requestedProviderId?: string | 
   if (requestedProviderId !== undefined && !pluginEngineHostProviderIdFromProviderId(requestedProviderId)) return standalone;
   if (!engines.some(engine => engine.hostModelRouting?.protocols.length)) return standalone;
   const owner = activeOwnerScopeKey();
-  await waitForModelVisibilityMirror();
-  const providers = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false });
+  if (isAppSessionBoundaryPending()) throw new Error('账号已变化，请重新查询');
+  const providers = await waitForModelVisibilityMirror()
+    .then(() => getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false }))
+    .catch(() => []);
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('账号已变化，请重新查询');
   return [...standalone, ...hostRoutedTaskEngineViews(engines, { providers, enabled: localHostModelEnabled })];
+}
+
+export async function localPluginEngineDescriptors(forCompanionTask?: boolean) {
+  return forCompanionTask ? pluginEngineDescriptors(await readLocalTaskPluginEngines()) : pluginEngineDescriptors(listPluginEngineViews());
 }
