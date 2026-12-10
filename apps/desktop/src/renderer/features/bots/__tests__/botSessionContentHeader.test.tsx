@@ -282,6 +282,7 @@ describe('BotSessionContentHeader', () => {
       deviceId: 'cloud',
       sessionId: 'remote-chat',
       ownerId: 'cindy-default',
+      stream: 'snapshot',
       phase: 'completed',
       lastActivityAtMs: 5_000,
     });
