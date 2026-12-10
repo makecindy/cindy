@@ -4037,6 +4037,7 @@
         "imported": "Already imported",
         "sourceError": "Couldn’t read {{name}} history"
       },
+      "directoryUnconfirmed": "Folder status unconfirmed",
       "missingDir": "Folder missing",
       "groupTasks_one": "1 session",
       "groupTasks_other": "{{count}} sessions",

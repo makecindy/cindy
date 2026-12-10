@@ -51,7 +51,7 @@ export interface ImportCandidate {
   updatedAt: number;
   archived: boolean;
   sizeBytes: number;
-  missingDir: boolean;
+  missingDir: boolean | null;
   hidden: HiddenCategory | null;
   unsupportedVersion: string | null;
 }

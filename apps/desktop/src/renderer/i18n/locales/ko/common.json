@@ -3998,6 +3998,7 @@
         "imported": "이미 가져온 작업",
         "sourceError": "{{name}} 기록을 읽을 수 없습니다"
       },
+      "directoryUnconfirmed": "폴더 상태 미확인",
       "missingDir": "원래 폴더 없음",
       "groupTasks_other": "작업 {{count}}개",
       "dialogue": "대화",

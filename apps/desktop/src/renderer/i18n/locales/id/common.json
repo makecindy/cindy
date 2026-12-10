@@ -4034,6 +4034,7 @@
         "imported": "Sudah pernah diimpor",
         "sourceError": "Riwayat {{name}} tidak bisa dibaca"
       },
+      "directoryUnconfirmed": "Status folder belum dikonfirmasi",
       "missingDir": "Folder asli sudah tidak ada",
       "groupTasks_one": "1 tugas",
       "groupTasks_other": "{{count}} tugas",

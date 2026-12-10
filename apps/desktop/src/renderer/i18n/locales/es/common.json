@@ -4085,6 +4085,7 @@
         "imported": "Ya importadas",
         "sourceError": "No se pudo leer el historial de {{name}}"
       },
+      "directoryUnconfirmed": "Estado de la carpeta sin confirmar",
       "missingDir": "Falta la carpeta",
       "groupTasks_one": "{{count}} tarea",
       "groupTasks_other": "{{count}} tareas",
