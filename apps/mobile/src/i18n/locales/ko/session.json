@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR 또는 GitLab MR 링크",
     "moveUp": "위로 이동",
-    "strip": "이 작업에 연결된 PR"
+    "strip": "이 작업에 연결된 PR",
+    "capsule": {
+      "short": {
+        "failed": "검사 실패",
+        "conflict": "충돌 있음",
+        "pending": "검사 중",
+        "passed": "검사 통과",
+        "open": "열림",
+        "draft": "초안",
+        "unavailable": "상태 불러오는 중",
+        "merged": "병합됨",
+        "closed": "닫힘"
+      },
+      "pendingProgress": "검사 중 {{completed}}/{{total}}",
+      "all": {
+        "failed": "모두 검사 실패",
+        "conflict": "모두 충돌 있음",
+        "pending": "검사 중",
+        "passed": "모두 검사 통과",
+        "open": "모두 열림",
+        "draft": "모두 초안",
+        "unavailable": "아직 상태 정보가 없습니다",
+        "merged": "모두 병합됨",
+        "closed": "모두 닫힘"
+      },
+      "count": {
+        "failed": "{{count}}건 실패",
+        "conflict": "{{count}}건 충돌",
+        "pending": "{{count}}건 검사 중",
+        "passed": "{{count}}건 통과",
+        "open": "{{count}}건 열림",
+        "draft": "{{count}}건 초안",
+        "unavailable": "{{count}}건 미확인",
+        "merged": "{{count}}건 병합됨",
+        "closed": "{{count}}건 닫힘"
+      },
+      "accessibilityLabel_one": "PR {{count}}개, {{summary}}",
+      "accessibilityLabel_other": "PR {{count}}개, {{summary}}",
+      "expandHint": "PR 카드 펼치기",
+      "collapse": "PR 카드 접기"
+    }
   },
   "paneResize": {
     "label": "열 너비",

@@ -3942,6 +3942,7 @@ export class AgentInputCoordinator {
       } else if (usageWait?.recoveryOwner !== 'provider-group') {
         this.ownerManualCompanionFailoverItems.delete(head);
       }
+      if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.add(head);
     }
     if (waitingQueueHead && automaticResumeInfo) {
       state.pendingQueue[0].autoResumeInfo = automaticResumeInfo;
@@ -4023,6 +4024,7 @@ export class AgentInputCoordinator {
       }
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
+      if (!automatic && isManualUiOrigin(item.origin)) this.manualUiInputs.add(item);
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
@@ -6299,7 +6301,8 @@ export class AgentInputCoordinator {
       return true;
     };
     let sharedSessionReconnectUndispatched = false;
-    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume && !head.originalSyntheticTrigger
+    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume
+      && (!head.originalSyntheticTrigger || head.originalSyntheticTrigger === 'continue')
       ? this.captureLiveQuotaRecovery?.(sessionId) : undefined;
     const liveQuotaController = liveQuotaRecovery ? new AbortController() : undefined;
     active.reconnectRecovery = liveQuotaController;
@@ -6571,6 +6574,9 @@ export class AgentInputCoordinator {
       };
       const acpRetryGeneration = this.localAcpRetryGenerations.get(head);
       this.localAcpRetryGenerations.delete(head);
+      const opts = head.createOpts;
+      const localCodexProviderId = opts?.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId
+        ? opts.providerId : null;
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
@@ -6694,7 +6700,7 @@ export class AgentInputCoordinator {
         if (this.discardOnStaleActiveTurn(sessionId, active)) return;
         this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
-          routeAtSend === state.queuedRoute,
+          routeAtSend === state.queuedRoute, localCodexProviderId,
         );
         return;
       }
@@ -7046,6 +7052,7 @@ export class AgentInputCoordinator {
     rewoundScheduler = false,
     schedulerRunCancelled = false,
     routeUnchanged = false,
+    localCodexProviderId?: string | null,
   ): void {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     this.discardDeferredResumableCandidate(sessionId, active);
@@ -7147,6 +7154,8 @@ export class AgentInputCoordinator {
       latest.recovery = {
         kind: 'queue-head',
         clientId: item.clientId,
+        ...(localCodexProviderId && message === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth'
+          ? { failedLocalCodexProviderId: localCodexProviderId } : {}),
         ...(result.kind === 'host-send' && result.code === 'WORKDIR_MISSING'
           ? { workdirFailureId: crypto.randomUUID() }
           : {}),

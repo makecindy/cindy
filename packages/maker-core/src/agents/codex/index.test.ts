@@ -18298,6 +18298,45 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it('registers the host reviewer route on startup and model changes', async () => {
+    const registerCodexReviewerRouteContext = vi.fn();
+    const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext }));
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-reviewer-route-context',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      workingDir: '/repo',
+      permissionMode: 'auto',
+    });
+
+    expect(registerCodexReviewerRouteContext).toHaveBeenLastCalledWith({
+      sessionId: 'session-reviewer-route-context',
+      threadId: handle.id,
+      model: 'gpt-5.4',
+    });
+
+    const handlers = host.getThreadHandlers();
+    handlers?.threadSettingsUpdated?.({
+      threadId: handle.id,
+      threadSettings: { serviceTier: null, model: 'gpt-5.4-codex', effort: 'high' },
+    } as never);
+    expect(handle.model).toBe('gpt-5.4-codex');
+    expect(registerCodexReviewerRouteContext).toHaveBeenLastCalledWith({
+      sessionId: 'session-reviewer-route-context',
+      threadId: handle.id,
+      model: 'gpt-5.4',
+    });
+
+    await handle.setModel?.('gpt-5.5');
+    expect(registerCodexReviewerRouteContext).toHaveBeenLastCalledWith({
+      sessionId: 'session-reviewer-route-context',
+      threadId: handle.id,
+      model: 'gpt-5.5',
+    });
+    await handle.close();
+  });
+
   it('falls back to user approvals for remote non-subscription sessions (Auto)', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);

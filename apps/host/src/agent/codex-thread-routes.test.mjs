@@ -85,4 +85,9 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
   assert.deepEqual(registered[0][3].smartSubagentRoutes, [{ ...routes[0], reasoningEffort: 'xhigh' }]);
   assert.equal(registered[1][3].smartSubagentRoutes.some(route => 'reasoningEffort' in route), false, 'no effort is stamped when none was selected');
   assert.equal(registered[2][3].smartSubagentRoutes.some(route => 'reasoningEffort' in route), false, 'an empty choice is not replaced by a default');
+
+  const reviewers = [];
+  runtime.proxy.registerReviewerRouteContext = (...args) => { reviewers.push(args); return true; };
+  runtime.deps.registerCodexReviewerRouteContext({ sessionId: 'session-review', threadId: 'thread-review', model: 'gpt-review' });
+  assert.deepEqual(reviewers, [['session-review', 'thread-review', 'gpt-review']], 'the Host registers the Guardian reviewer model, as on the desktop');
 });
