@@ -26,7 +26,7 @@ import { matchingGithubPrs, type GithubPrRefresh } from '../github';
 
 class FakeScheduler extends EventEmitter {
   schedules: Schedule[] = [];
-  runNow = vi.fn(async () => ({ runId: 'r1' }));
+  dispatchEvent = vi.fn(async () => ({ runId: 'r1' }));
   async list() { return this.schedules; }
   async get(id: string) { return this.schedules.find((s) => s.id === id) ?? null; }
   getInflightCount() { return 0; }
@@ -326,16 +326,16 @@ describe('ScheduleWebhookHost 服务器通道', () => {
       await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'duplicate-batch' }));
       expect(host.status(task)?.received).toBe(1);
       await vi.advanceTimersByTimeAsync(15_000);
-      await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
-      expect(scheduler.runNow.mock.calls[0]).toEqual(['app-script', expect.objectContaining({
-        webhook: { events: [comment], omitted: 0 }, onRunCreated: expect.any(Function),
+      await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1));
+      expect(scheduler.dispatchEvent.mock.calls[0]).toEqual(['app-script', expect.objectContaining({
+        kind: 'webhook', webhook: { events: [comment], omitted: 0 }, onRunCreated: expect.any(Function),
       })]);
       scheduler.schedules = [{ ...task, status: 'paused' }];
       scheduler.emit('changed');
       await vi.waitFor(() => expect(server.githubSubscriptionBodies.at(-1)?.repositorySubscriptions).toEqual([]));
       server.push({ ...batch, batchId: 'paused-batch', events: [{ ...comment, deliveryId: 'paused-comment' }] });
       await vi.advanceTimersByTimeAsync(300_000);
-      expect(scheduler.runNow).toHaveBeenCalledTimes(1);
+      expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1);
     } finally { await host.stop(); vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
@@ -376,7 +376,7 @@ describe('ScheduleWebhookHost 服务器通道', () => {
       vi.setSystemTime(Date.now() + 120_000);
       const before = reloads();
       await vi.advanceTimersByTimeAsync(15_000);
-      await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(3));
       expect(reloads() - before).toBe(1);
       await host.refreshStatus();
       expect(reloads() - before).toBe(1);
@@ -407,7 +407,7 @@ describe('ScheduleWebhookHost 服务器通道', () => {
       await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'limited' }));
       expect(host.status(task)?.received).toBe(1);
       await vi.advanceTimersByTimeAsync(15_000);
-      await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1));
       await vi.advanceTimersByTimeAsync(100_000);
       expect(server.requests.length - before).toBe(1);
       await vi.advanceTimersByTimeAsync(5_000);

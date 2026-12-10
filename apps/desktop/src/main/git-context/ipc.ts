@@ -233,7 +233,7 @@ const prFollowWatch = new PrFollowWatch({
   runNow: async (id, trigger, expectedSchedule, mrObservation) => {
     const scheduler = getSchedulerIfInitialized();
     if (!scheduler) return null;
-    return scheduler.runNow(id, { trigger, mrObservation, expectedSchedule, deferToCaller: true });
+    return scheduler.dispatchEvent(id, { kind: 'watch', trigger, mrObservation, expectedSchedule });
   },
   log,
 });
