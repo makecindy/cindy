@@ -14,7 +14,7 @@
   "title": "Condividi attività",
   "hostLimit": "Hai raggiunto il limite attuale di attività condivise che puoi ospitare. Interrompi la condivisione di alcune attività finché non torni sotto il limite, poi riprova.",
   "joinLimit": "Hai raggiunto il limite attuale di attività condivise a cui puoi partecipare. Abbandona alcune attività condivise finché non torni sotto il limite, poi riprova.",
-  "guestLimit": "Questa attività condivisa ha già 2 ospiti. Non puoi ancora partecipare.",
+  "guestLimit": "Questa attività condivisa ha raggiunto il limite di ospiti. Per ora non puoi partecipare.",
   "invitationUnavailable": "Questo invito non è valido oppure è scaduto. Chiedi un nuovo invito a chi ospita l'attività.",
   "invitationRenew": "Questo vecchio invito non può essere usato per partecipare di nuovo. Chiedi un nuovo invito a chi ospita l'attività.",
   "unavailable": "La condivisione è terminata oppure non hai più accesso. Chiedi un nuovo invito a chi ospita l'attività.",

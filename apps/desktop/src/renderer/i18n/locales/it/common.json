@@ -13,6 +13,8 @@
     "unsupported": "L'elaborazione per richiesta è supportata per Pi, Claude Code e Codex in locale. Il motore o la posizione di questa attività non la supporta.",
     "failed": "Impossibile caricare o salvare queste Impostazioni. Riapri questo pannello per riprovare.",
     "companionPayloadTitle": "Plugin della conversazione principale",
+    "companionDelegationPayloadTitle": "Plugin delle sessioni delegate",
+    "companionDelegationPayloadDescription": "Consenti ai plugin selezionati di leggere e ottimizzare le richieste al modello nelle sessioni delegate da questo amico.",
     "companionPayloadDescription": "Consenti ai plugin selezionati di leggere e modificare il contenuto delle richieste al modello per la conversazione principale di questo amico quando usi una connessione a un modello supportata su questo computer."
   },
   "sharedTaskRecovery": {
@@ -453,7 +455,7 @@
     "title": "Condividi attività",
     "hostLimit": "Hai raggiunto il limite attuale di attività condivise che puoi ospitare. Chiudi alcune attività condivise finché non torni sotto il limite, poi riprova.",
     "joinLimit": "Hai raggiunto il limite attuale di attività condivise a cui puoi partecipare. Esci da alcune attività condivise finché non torni sotto il limite, poi riprova.",
-    "guestLimit": "Questa attività condivisa ha già 2 ospiti. Non puoi ancora partecipare.",
+    "guestLimit": "Questa attività condivisa ha raggiunto il limite di ospiti. Per ora non puoi partecipare.",
     "invitationUnavailable": "Questo link di invito non è valido o è scaduto. Chiedi un nuovo link all'organizzatore.",
     "invitationRenew": "Questo link di invito non può essere usato per rientrare. Chiedi un nuovo link all'organizzatore.",
     "unavailable": "La condivisione è terminata o non hai più accesso. Chiedi all'host un nuovo link di invito.",
