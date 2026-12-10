@@ -160,6 +160,7 @@ import {
   pushToolStep,
   renderActivity,
   renderPlanMarkdown,
+  seedActivityPlanHistory,
   setActivityNotice,
   setActivityTokenRate,
   tokenRateFromStatus,
@@ -367,6 +368,7 @@ interface ScheduledTranspond {
   held: boolean;
   finalRouteCurrent?: () => Promise<boolean>;
   activity: TurnActivityState;
+  planHistoryReady: Promise<void> | null;
   activityTicker: ReturnType<typeof setInterval> | null;
   sentStructuredPlan: boolean;
   buffer: string;
@@ -3832,6 +3834,39 @@ export function createTurnRunner(
       .catch((err) => log.warn('transpond refresh failed (non-fatal)', err));
   }
 
+  function refreshTranspondToolActivity(state: SessionState, turn: ScheduledTranspond): void {
+    if (state.scheduledTranspond !== turn || !richIm || turn.held) return;
+    if (!turn.activityTicker) {
+      turn.activityTicker = setInterval(() => {
+        replaceTranspondStream(turn.streamingHandle, state, turn);
+      }, ACTIVITY_TICK_MS);
+    }
+    refreshTranspondCard(state);
+  }
+
+  async function seedTranspondPlanHistory(
+    state: SessionState,
+    turn: ScheduledTranspond,
+    firstTaskToolUseId: string | undefined,
+  ): Promise<void> {
+    const sessionId = state.makerSession.id;
+    try {
+      const rows = await enqueueDurableWrite(sessionId, `plan-reconcile-read:${sessionId}`, () =>
+        listMessagesForAgentHandoff(sessionId, 1000),
+      );
+      if (sessionStates.get(sessionId) !== state) return;
+      const messages = toPlanSourceMessages(rows);
+      const firstLiveIndex = firstTaskToolUseId
+        ? messages.findIndex(message => message.role === 'tool_use' && message.toolUseId === firstTaskToolUseId)
+        : -1;
+      const hadPlan = turn.activity.plan.length > 0;
+      seedActivityPlanHistory(turn.activity, firstLiveIndex < 0 ? messages : messages.slice(0, firstLiveIndex));
+      if (hadPlan || turn.activity.plan.length > 0) refreshTranspondToolActivity(state, turn);
+    } catch (err) {
+      log.warn('transpond plan history preload failed (non-fatal)', err);
+    }
+  }
+
   function transpondScheduledEvent(state: SessionState, event: AgentEvent): void {
     if (event.type === 'status') {
       if (state.scheduledTranspond) {
@@ -3857,6 +3892,7 @@ export function createTurnRunner(
         finalRouteCurrent: state.finalRouteCurrent,
         held: !!state.finalRouteCurrent || isSilencedTurnEvent(state.makerSession.id, event),
         activity: createTurnActivity(Date.now()),
+        planHistoryReady: null,
         activityTicker: null,
         sentStructuredPlan: false,
         buffer: '',
@@ -3880,7 +3916,7 @@ export function createTurnRunner(
             resultData.fullText,
           )
         ) {
-          refreshTranspondCard(state);
+          refreshTranspondToolActivity(state, t);
         }
         if (state.makerSession.remoteHostId) return;
         const paths = collectToolResultImages(t.mediaAbsPaths, event);
@@ -3908,22 +3944,16 @@ export function createTurnRunner(
           input?: unknown;
         } | null;
         if (!data || typeof data.toolName !== 'string') return;
+        const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : undefined;
         if (
-          !pushToolStep(
-            t.activity,
-            data.toolName,
-            data.input,
-            typeof data.toolUseId === 'string' ? data.toolUseId : undefined,
-          )
+          !t.planHistoryReady &&
+          ['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'].includes(data.toolName)
         ) {
-          return;
+          t.planHistoryReady = seedTranspondPlanHistory(state, t, toolUseId);
         }
-        if (richIm && !t.held && !t.activityTicker) {
-          t.activityTicker = setInterval(() => {
-            replaceTranspondStream(t.streamingHandle, state, t);
-          }, ACTIVITY_TICK_MS);
+        if (pushToolStep(t.activity, data.toolName, data.input, toolUseId)) {
+          refreshTranspondToolActivity(state, t);
         }
-        refreshTranspondCard(state);
         return;
       }
       case 'done':
@@ -3974,10 +4004,12 @@ export function createTurnRunner(
     if (aborted) clearRunningIndicators(t.activity);
     const completionPlan = completionData?.plan;
     if (Array.isArray(completionPlan)) applyPlanTerminalSnapshot(t.activity, completionPlan);
-    const abortedPlan = aborted ? buildPlanSnapshot(t.activity) : null;
     try {
+      if (silenced && !t.streamingHandlePromise) return;
+      if (t.planHistoryReady) await t.planHistoryReady;
+      if (sessionStates.get(state.makerSession.id) !== state) return;
       if (
-        !t.buffer.trim() && t.mediaAbsPaths.length === 0 && !errMsg && !abortedPlan &&
+        !t.buffer.trim() && t.mediaAbsPaths.length === 0 && !errMsg &&
         t.activity.plan.length === 0
       ) {
         if (t.streamingHandlePromise) await t.streamingHandlePromise;
@@ -3986,7 +4018,6 @@ export function createTurnRunner(
         }
         return;
       }
-      if (silenced && !t.streamingHandlePromise) return;
       if (!errMsg && output.kind === 'chunked-text' && t.origin?.kind === 'scheduler') {
         const notification = adapter.scheduledNotificationText?.(t.buffer);
         if (notification === null) return;

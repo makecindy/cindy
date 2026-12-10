@@ -8,6 +8,7 @@ import { createTurnNotificationRegistry, setTurnSilenceProbe, stampTurnCompletio
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
 import type { ChannelIM } from '@cindy/im';
+import type { AgentHandoffHistoryRow } from '../../../localDb/agentHandoffHistory';
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -52,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   resolveXdtImageUrl: vi.fn(),
   generateAndPersistFbotTitle: vi.fn(),
   dbSelect: vi.fn(),
+  listPlanHistory: vi.fn<() => Promise<AgentHandoffHistoryRow[]>>(),
   readRemoteRoute: vi.fn(),
   materializeLocalMarkdownImages: vi.fn(),
 }));
@@ -71,6 +73,9 @@ vi.mock('../../../localDb/client/current', () => ({
   })),
 }));
 vi.mock('../../../localDb/schema', () => ({ sessions: {} }));
+vi.mock('../../../localDb/agentHandoffHistory', () => ({
+  listMessagesForAgentHandoff: mocks.listPlanHistory,
+}));
 vi.mock('../../../imageCacheStore.desktop', () => ({ resolveSafe: mocks.resolveXdtImageUrl }));
 vi.mock('../sessionRepo', () => ({
   touchUserSent: mocks.touchUserSent,
@@ -275,6 +280,7 @@ function streamingHandleStub() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.listPlanHistory.mockReset().mockResolvedValue([]);
   rows.clear();
   harnesses.clear();
   mocks.readXdGatewayApiKey.mockReturnValue('sk-test');
@@ -1050,6 +1056,64 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
   });
 
+  it.each(['progress', 'done', 'cancelled', 'error'] as const)(
+    'recovers a prior task for a scheduled or relayed turn when history arrives after %s',
+    async (stage) => {
+      vi.useFakeTimers();
+      try {
+        runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards);
+        const harness = makeSessionHarness('background-plan');
+        const handle = streamingHandleStub();
+        mocks.slackIm.startStreamingText.mockResolvedValue(handle);
+        let resolveHistory!: (rows: AgentHandoffHistoryRow[]) => void;
+        mocks.listPlanHistory.mockReturnValueOnce(new Promise(resolve => { resolveHistory = resolve; }));
+        const origin = stage === 'done'
+          ? undefined
+          : { kind: 'scheduler' as const, scheduleId: 's', scheduleName: 'daily' };
+        runner.attachSessionOutput(harness.session, 'U1', { attached: Boolean(origin) }, 'other-task');
+        const emit = (event: AgentEvent) => harness.emit({ ...event, ...(origin ? { turnOrigin: origin } : {}) });
+        const update = { toolName: 'TaskUpdate', toolUseId: 'live-update', input: { taskId: '1', status: 'completed' } };
+        emit({ type: 'tool_use', data: update });
+        emit({ type: 'tool_result_full', data: { toolUseId: 'live-update', fullText: 'Updated task #1 status' } });
+        const finish = () => {
+          if (stage === 'error') emit({ type: 'error', data: { message: 'boom', isTerminal: true } });
+          else emit({ type: 'done', data: stage === 'cancelled' ? { cancelled: true } : {} });
+        };
+        if (stage !== 'progress') finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.listPlanHistory).toHaveBeenCalledExactlyOnceWith(harness.session.id, 1000);
+        expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+        const historyRow = (role: 'tool_use' | 'tool_result', toolUseId: string, content: unknown, createdAt: number) =>
+          ({ clientId: 'row-' + createdAt, role, toolUseId, content, createdAt, agentMeta: null });
+        resolveHistory([
+          historyRow('tool_use', 'old-create', { toolName: 'TaskCreate', input: { subject: '准备环境' } }, 1),
+          historyRow('tool_result', 'old-create', { content: 'Task #1 created successfully: 准备环境' }, 2),
+          historyRow('tool_use', 'live-update', update, 3),
+        ]);
+        await vi.advanceTimersByTimeAsync(0);
+
+        const plan = {
+          title: '1/1 · 准备环境',
+          items: [{ content: '准备环境', status: 'completed' }],
+        };
+        if (stage === 'progress') {
+          expect(handle.replace).toHaveBeenLastCalledWith(expect.not.stringContaining('准备环境'), { plan });
+          finish();
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          expect(handle.replace).not.toHaveBeenCalled();
+        }
+        const finalOptions = stage === 'cancelled' || stage === 'error'
+          ? { plan }
+          : { process: expect.objectContaining({ plan }) };
+        expect(handle.finalize).toHaveBeenCalledExactlyOnceWith(expect.not.stringContaining('准备环境'), finalOptions);
+      } finally {
+        await runner.disposeAllSessions();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([false, true])('cold takeover restores scheduler-only topic output (replace runtime: %s)', async (replace) => {
     const old = makeSessionHarness('cold-takeover');
     const route = { attached: true, scopeKey: '300.3' };
@@ -1070,6 +1134,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledTimes(1));
     expect(stub.finalize).toHaveBeenCalledWith(expect.stringContaining('scheduled result'));
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { threadTs: '300.3' });
+    expect(mocks.listPlanHistory).not.toHaveBeenCalled();
     expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
     expect(h.session.setInteractionListener).not.toHaveBeenCalled();
     runner.detachFromSession(h.session.id);
