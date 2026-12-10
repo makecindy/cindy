@@ -54,24 +54,28 @@ const MAX_CACHE_ENTRIES = 256;
 const MAX_ACTIVITY_ENTRIES = 128;
 
 const INTEGRATIONS = {
-  'copilot-quota-v1': { origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
-  'kimi-coding-quota-v1': { origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
+  'copilot-quota-v1': { kind: 'copilot-quota', origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
+  'kimi-coding-quota-v1': { kind: 'kimi-coding-quota', origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
   'opencode-go-quota-v1': {
+    kind: 'opencode-go-quota',
     origins: ['https://opencode.ai'],
     pathPrefixes: ['/zen/go'],
     endpoint: 'https://opencode.ai/zen/go/v1/usage',
   },
-  'stepfun-plan-quota-v1': { origins: [STEP_FUN_ORIGIN], endpoint: STEP_FUN_PLAN_USAGE_ENDPOINT },
+  'stepfun-plan-quota-v1': { kind: 'stepfun-plan-quota', origins: [STEP_FUN_ORIGIN], endpoint: STEP_FUN_PLAN_USAGE_ENDPOINT },
   'command-code-quota-v1': {
+    kind: 'command-code-quota',
     origins: [COMMAND_CODE_API_ORIGIN],
     pathPrefixes: ['/provider'],
     endpoint: COMMAND_CODE_CREDITS_ENDPOINT,
   },
   'deepseek-balance-v1': {
+    kind: 'deepseek-balance',
     origins: ['https://api.deepseek.com'],
     endpoint: 'https://api.deepseek.com/user/balance',
   },
   'zhipu-coding-plan-quota-v1': {
+    kind: 'zhipu-coding-plan-quota',
     origins: ZHIPU_CODING_PLAN_ORIGINS,
     endpointFor: (origin: string) =>
       origin === 'https://api.z.ai'
@@ -80,6 +84,7 @@ const INTEGRATIONS = {
     matchesPath: isZhipuCodingPlanPath,
   },
   'mimo-token-plan-quota-v1': {
+    kind: 'mimo-token-plan-quota',
     origins: MIMO_TOKEN_PLAN_ORIGINS,
     endpointFor: (origin: string) => `${origin}/v1/platform/token_plan`,
     matchesPath: isMimoTokenPlanPath,
@@ -852,8 +857,8 @@ export async function readProviderAccountUsage(
     if (kimiIdentities.get(scope)?.identity !== identity) kimiIdentities.set(scope, { identity });
   }
   const generation = kimiIdentities.get(scope);
-  const current = () => !shareRead || (ownerCurrent() && (!kimi || kimiIdentities.get(scope) === generation)
-    && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution));
+  const current = () => ownerCurrent() && (!kimi || kimiIdentities.get(scope) === generation)
+    && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution);
 
   const accountQuotaKey = shareRead ? JSON.stringify([
     integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, fingerprint, kimi ? epoch : resolution.generation ?? null,
@@ -895,7 +900,8 @@ export async function readProviderAccountUsage(
   if (!current()) return { status: 'unavailable', error: 'updating' };
   return {
     ...result,
-    ...(result.status === 'ready' ? { agent: resolution.agent } : {}),
+    ...(result.status === 'ready' ? { agent: resolution.agent }
+      : result.status === 'unavailable' ? { usageKind: INTEGRATIONS[integrationId].kind } : {}),
     dashboardUrl: getProviderAccountUsageDashboardUrl(resolution.endpoint),
   };
 }

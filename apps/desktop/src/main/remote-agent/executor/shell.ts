@@ -327,6 +327,7 @@ interface BackgroundJob {
 }
 
 export interface ShellSessionOptions {
+  env?: () => NodeJS.ProcessEnv;
   workingDir: string;
   isAllowedCwd: (cwd: string) => boolean;
   tempDir?: string;
@@ -377,7 +378,7 @@ export class ShellSession {
     const started = Date.now();
     let result: RunResult;
     try {
-      result = await runOnce(script, { cwd: startCwd, timeoutMs: timeout, signal });
+      result = await runOnce(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
     } catch (error) {
       await fsp.rm(cwdFile, { force: true });
       return { text: `Failed to run command: ${(error as Error).message}`, isError: true };
@@ -443,7 +444,7 @@ export class ShellSession {
     try {
       child = spawn(shell.file, shell.args, {
         cwd: file.dir,
-        env: process.env,
+        env: this.opts.env?.() ?? process.env,
         stdio: ['ignore', out, out],
         detached: process.platform !== 'win32',
         windowsHide: true,

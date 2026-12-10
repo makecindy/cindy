@@ -85,6 +85,7 @@ export interface GitExecOpts {
   maxBuffer?: number;
   lowPriority?: boolean;
   input?: string | Buffer;
+  posixUmask?: number;
   spawnEnoentDiagnosticLevel?: DiagnosticFailureLevel;
 }
 
@@ -292,9 +293,16 @@ function execFileOnce(
 
     let child: ChildProcess;
     try {
+      const posixUmask = opts?.posixUmask;
+      if (posixUmask !== undefined && (process.platform === 'win32'
+        || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
+        throw new Error('Invalid POSIX Git file creation mask');
+      }
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        'git',
-        [...args],
+        posixUmask === undefined ? 'git' : '/bin/sh',
+        posixUmask === undefined
+          ? [...args]
+          : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args],
         spawnOptions,
         (err, stdout, stderr) => {
           if (timedOut) {

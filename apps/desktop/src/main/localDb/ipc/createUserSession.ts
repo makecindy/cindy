@@ -37,8 +37,10 @@ function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
 }
 
 export interface UserSessionCreatePorts {
+  expectedWorkspaceKind?: 'dialogue' | 'project';
   assertCurrent?: () => void;
   assertBeforeInsert?: () => void;
+  didInsert?: () => void;
   ignoreLocalDraftDefaults?: boolean;
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
   senderId: number;
@@ -165,6 +167,8 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       : requestedKind === 'dialogue' ? { projectDir: null, workspaceKind: 'dialogue' as const } : undefined;
     assertOwner();
     const workspaceKind = membership?.workspaceKind ?? requestedKind;
+    if (ports.expectedWorkspaceKind && ports.expectedWorkspaceKind !== workspaceKind)
+      throwIpcError('PRECONDITION_FAILED', 'Project membership changed before task creation');
     const workingDir =
       workspaceKind === 'dialogue' && !explicitWorkingDir
         ? ensureDialogueWorkspaceDir(id, now)
@@ -210,7 +214,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     let insertRow: Awaited<ReturnType<typeof openSession>>['row'];
     let row: typeof sessions.$inferSelect | undefined;
     try {
-      ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
+      ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner, assertWritable: ports.assertBeforeInsert ? assertOwner : undefined,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
         ...(ports.ignoreLocalDraftDefaults ? { ignoreLocalDraftDefaults: true } : {}),
         ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
@@ -276,6 +280,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
           assertCurrent();
           ports.assertBeforeInsert?.();
           await db.insert(sessions).values(prepared).run();
+          ports.didInsert?.();
         };
         if (resource) await withWorktreeMutation([resource], insert);
         else await insert();
