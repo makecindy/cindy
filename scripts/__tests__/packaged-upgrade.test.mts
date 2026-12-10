@@ -12,7 +12,10 @@ import test from 'node:test';
 import { verifyOriginalInteraction, upgradeEvents } from '../packaged-attach/upgrade/interaction.ts';
 import { verifyDeferredThenApplied, withLaunchIsolation, type BannerProbe, type IsolationEvidence } from '../packaged-attach/upgrade/admission.ts';
 import { verifyRecovery, verifyReplacement, verifySafeReplacement, type HandoffPorts, type Replacement, type RecoveryAttempt } from '../packaged-attach/upgrade/handoff.ts';
-import { checkCandidatePair, serveUpgradePayload } from '../packaged-attach/upgrade/candidate.ts';
+import { checkCandidatePair, serveUpgradePayload, type PackageSource } from '../packaged-attach/upgrade/candidate.ts';
+import { preflight, guestRound, bannerNames } from '../packaged-attach/upgrade/mac-driver.ts';
+import { checkLiveWindow, isMainDocument } from '../packaged-attach/upgrade/mac-renderer.ts';
+import { runNativeRound, type RoundPorts } from '../packaged-attach/upgrade/mac-round.ts';
 import { observeMacUpdate } from '../packaged-attach/upgrade/mac-update-log.ts';
 import { Latch, replyText } from '../packaged-attach/latch.mts';
 import type { Message } from '../packaged-attach/renderer.ts';
@@ -39,7 +42,7 @@ test('original interaction survives window replacement; rejecting and rebuilding
     let original!: ReturnType<typeof ask>;
     let effects = 0, answers = 0, originalDecision = '';
     const handoff = replacement('', scope);
-    const run = verifyOriginalInteraction(scope, token, pending, {
+    const originalProbe: RoundPorts['original'] = {
       start() {
         original = ask();
         const result = original.then(decision => {
@@ -71,7 +74,11 @@ test('original interaction survives window replacement; rejecting and rebuilding
           requestId: pending.requestId, reason: 'resolved', decision });
         return answer;
       },
-    }, AbortSignal.timeout(4000));
+    };
+    const run = runNativeRound('continuity', roundFixture(originalProbe), AbortSignal.timeout(4000)).then(row => {
+      assert.ok('readySeq' in row.evidence);
+      return row.evidence;
+    });
     if (rebuild) {
       await assert.rejects(run, /original request replaced/);
       assert.deepEqual([answers, effects, originalDecision], [0, 0, 'deny']);
@@ -370,9 +377,9 @@ test('native swap evidence is scoped to fresh log bytes, the installation and th
     await assert.rejects(fresh.finish());
   }
   await t.test('rejects replacement of the initial bytes on the same inode', async () => {
-    await writeFile(file, 'original\n');
+    await writeFile(file, 'A' + 'x'.repeat(10999));
     const fresh = await witness();
-    await writeFile(file, 'replaced\n' + lines(success));
+    await writeFile(file, 'B' + 'x'.repeat(10999) + lines(success));
     await assert.rejects(fresh.finish(), /boundary/);
   });
   await t.test('requires one complete product outcome for this application', async () => {
@@ -468,6 +475,11 @@ test('the image witness measures cloned bytes and emits a guest-verifiable envel
   const binary = path.join(dir, 'image-fixture');
   await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-target', 'arm64-apple-macos15.0', '-parse-as-library',
     'scripts/packaged-attach/upgrade/MacUpgradeImageWitness.swift', 'scripts/__tests__/fixtures/mac-upgrade-image.swift', '-o', binary]);
+  const archive = path.join(dir, 'archive-fixture');
+  await promisify(execFile)('/usr/bin/xcrun', ['swiftc', '-D', 'UPGRADE_RECEIPT_TEST', '-target', 'arm64-apple-macos15.0', '-parse-as-library',
+    'scripts/packaged-attach/upgrade/MacUpgradeImageWitness.swift', 'scripts/packaged-attach/upgrade/mac-vm-run.swift',
+    'scripts/__tests__/fixtures/mac-upgrade-receipt.swift', '-o', archive]);
+  await promisify(execFile)(archive);
   const windowFixture = path.join(dir, 'window-fixture');
   const entry = path.join(dir, 'main.swift');
   await copyFile('scripts/packaged-attach/upgrade/mac-guest-observation.swift', entry);
@@ -484,4 +496,64 @@ test('the image witness measures cloned bytes and emits a guest-verifiable envel
     },
   });
   assert.deepEqual(result, { status: 'opened', result: 1 });
+});
+
+function roundFixture(original: RoundPorts['original']): RoundPorts {
+  const state = { host: original.replacement.host, pending, history: original.replacement.oldSnapshot, modelRequests: 1, modelCommits: 0 };
+  const fail: RecoveryAttempt = { source: 'updater', openExit: 1, processObserved: false, windowReady: false };
+  const ok: RecoveryAttempt = { ...fail, openExit: 0, processObserved: true, windowReady: true };
+  return { original, banner: banner(), blocker, token, log: {
+    waitForOldExit: async () => { const exit = await original.handoff.waitForOldExit(); assert.equal(exit.cause, 'self'); return { ...exit, cause: 'self' }; },
+    finish: async () => ({ firstOpenExit: 0, updaterRetried: false, processStartFailed: false }) },
+    failureSnapshot: async () => state, observeFirstFailure: async () => state, launchAttempts: async () => [fail, ok],
+    manualOpen: async () => ({ ...ok, source: 'user' }), readRecovered: async () => state };
+}
+
+test('native upgrade binds safe application, old exit, automatic retry and one eligible manual reopen', async () => {
+  for (const round of ['safe','updater-retry','manual-reopen'] as const) {
+    for (const fault of ['', 'old alive', 'wrong log', 'early manual', 'process without window', 'log observed process']) {
+      if (['early manual','process without window','log observed process'].includes(fault) && round !== 'manual-reopen') continue;
+      const { input, ports } = replacement(fault === 'old alive' ? 'killed' : '');
+      const unused = () => { throw Error('unexpected call'); };
+      const p = roundFixture({ replacement: input, handoff: ports, start: unused, pending: unused, publishMarker: unused, respond: unused,
+        confirmUpgrade: async id => ({ clickId: id, confirmationClickId: id, choice: 'continue', applyCount: 1 }) });
+      let manual = 0;
+      const open = p.manualOpen;
+      p.manualOpen = () => { manual++; return open(); };
+      const retry = round !== 'safe', failed = round === 'manual-reopen';
+      p.log.finish = async () => ({ firstOpenExit: fault === 'wrong log' ? 2 : Number(retry), updaterRetried: retry, processStartFailed: failed && fault !== 'log observed process' });
+      if (failed && fault !== 'early manual') {
+        const [first] = await p.launchAttempts();
+        p.launchAttempts = async () => [first, { ...first, processObserved: fault === 'process without window' }];
+      }
+      const run = runNativeRound(round, p, AbortSignal.timeout(3000));
+      if (fault === 'process without window') await assert.rejects(run, /^Error: window-not-ready$/);
+      else if (fault) await assert.rejects(run);
+      else assert.equal((await run).round, round);
+      assert.equal(manual, Number(failed && !fault));
+    }
+  }
+});
+
+test('pins, dedicated image and live renderer version are independent prerequisites', async () => {
+  const pins = { candidate: 'a'.repeat(40), baseline: 'b'.repeat(40), artifact: '12', candidateArtifact: '13', round: 'safe' as const };
+  const image = { driver: pins.candidate, profile: '', log: '', hostDigest: '', old: {} as PackageSource, next: {} as PackageSource,
+    share: '/fixture/share', target: { uid: 501, bundle: '/fixture/Test.app', image: 'image', policyDigest: '', tag: 'tag', publicKey: 'key' } };
+  for (const key of ['candidate','baseline','artifact','candidateArtifact','round'])
+    assert.equal(preflight({ ...pins, [key]: '' }, image)?.reason, 'immutable-candidates');
+  for (const change of [{ share: '' }, ...['image','tag','publicKey'].map(key => ({ target: { ...image.target, [key]: '' } }))])
+    assert.equal(preflight(pins, { ...image, ...change })?.reason, 'dedicated-image-or-mailbox');
+  assert.equal(preflight(pins)?.status, 'blocked');
+  if (process.env.CINDY_TEST_HEADLESS_ONLY === '1') assert.equal((await guestRound(pins)).status, 'blocked');
+  const document = 'file:///Applications/Test.app/Contents/Resources/app.asar/.vite/renderer/main_window/index.html';
+  assert.ok(isMainDocument(document + '#/cc-agent/new', document));
+  for (const url of [document + '?q=1#/cc-agent/new', document + '.bak#/cc-agent/new', 'https://localhost/#/cc-agent/new'])
+    assert.equal(isMainDocument(url, document), false);
+  assert.ok(bannerNames(['ariaExpanded'], '2.0').includes('重启以应用更新 2.0'));
+  assert.ok(bannerNames(['cancelAria'], '').includes('取消更新'));
+  const build = replacement().input.newBuild;
+  const live = { owner: host.owner, client: true, version: build.version };
+  checkLiveWindow(live, build, host);
+  assert.throws(() => checkLiveWindow({ ...live, version: '1.0' }, build, host), /running app version/);
+  assert.throws(() => checkLiveWindow({ ...live, owner: 'another' }, build, host));
 });
