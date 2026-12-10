@@ -23,7 +23,7 @@ export function* gitMarkers(cwd: string, platform: NodeJS.Platform): Generator<s
 
 export async function inspectDirectory(cwd: string): Promise<DirectoryInfo> {
   const directory = await fs.stat(cwd).catch(() => null);
-  if (!directory?.isDirectory()) return { exists: false, worktreeRoot: null };
+  const exists = directory?.isDirectory() ?? false;
   for (const marker of gitMarkers(cwd, process.platform)) {
     const stat = await fs.stat(marker).catch(() => null);
     if (!stat) continue;
@@ -33,12 +33,12 @@ export async function inspectDirectory(cwd: string): Promise<DirectoryInfo> {
       if (gitdir) {
         const absolute = path.resolve(path.dirname(marker), gitdir).replace(/\\/g, '/');
         const root = /^(.*)\/\.git\/worktrees\/[^/]+\/?$/.exec(absolute)?.[1];
-        if (root) return { exists: true, worktreeRoot: root };
+        if (root) return { exists, worktreeRoot: root };
       }
     }
     break;
   }
-  return { exists: true, worktreeRoot: null };
+  return { exists, worktreeRoot: null };
 }
 
 const port = process.parentPort;

@@ -45,6 +45,9 @@ it('distinguishes missing directories, ordinary repositories and linked worktree
     expect(await inspectDirectory(ordinary)).toEqual({ exists: true, worktreeRoot: null });
     expect(await inspectDirectory(dir)).toEqual({ exists: true, worktreeRoot: null });
     expect(await inspectDirectory(path.join(dir, 'gone'))).toEqual({ exists: false, worktreeRoot: null });
+    expect(await inspectDirectory(path.join(linked, 'removed'))).toEqual({
+      exists: false, worktreeRoot: ordinary.replace(/\\/g, '/'),
+    });
     expect(await inspectDirectory(path.join(linked, 'src'))).toEqual({
       exists: true, worktreeRoot: ordinary.replace(/\\/g, '/'),
     });
@@ -63,7 +66,7 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   }
   fixtures.sessions = [
     ...offline.map((cwd, index) => session(String(index), cwd)),
-    session('copy', offline[0]!), session('online', online), session('local', local),
+    session('copy', offline[0]!), session('crash', 'failed-helper'), session('send', 'failed-send'), session('online', online), session('local', local),
     session('dialogue', 'unused-dialogue', true), session('imported', 'unused-imported'),
   ];
   const sent: string[] = [];
@@ -72,6 +75,14 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
     kill = vi.fn(() => true);
     postMessage(cwd: string) {
       sent.push(cwd);
+      if (!recover && cwd === 'failed-helper') {
+        queueMicrotask(() => {
+          this.emit('error', new Error('fatal'));
+          this.emit('exit', 1);
+        });
+        return;
+      }
+      if (!recover && cwd === 'failed-send') throw new Error('closed');
       if (recover || !offline.includes(cwd)) {
         queueMicrotask(() => this.emit('message', { exists: true, worktreeRoot: cwd === online ? local : null }));
       }
@@ -92,11 +103,11 @@ it('bounds silent helpers, deduplicates directories and retries from the forced 
   await vi.runAllTimersAsync();
   const result = await initial;
   expect(await same).toBe(result);
-  expect(result.candidates.filter(c => c.missingDir).map(c => c.id)).toEqual(['0', '1', '2', 'copy']);
+  expect(result.candidates.filter(c => c.missingDir).map(c => c.id)).toEqual(['0', '1', '2', 'copy', 'crash', 'send']);
   expect(result.candidates.find(c => c.id === 'online')?.groupKey).toEqual(result.candidates.find(c => c.id === 'local')?.groupKey);
   expect(result.candidates.find(c => c.id === 'dialogue')?.dialogue).toBe(true);
   expect(result.hiddenCounts.imported).toBe(1);
-  expect(sent).toEqual([...offline, online, local]);
+  expect(sent).toEqual([...offline, 'failed-helper', 'failed-send', online, local]);
   expect(children.every(child => child.kill.mock.calls.length === 1)).toBe(true);
   recover = true;
   expect((await scanImportSources(true)).candidates.every(c => !c.missingDir)).toBe(true);

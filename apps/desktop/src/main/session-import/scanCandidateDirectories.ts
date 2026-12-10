@@ -30,40 +30,44 @@ export async function scanCandidateDirectories(
   const pending = directories.values();
   async function consume() {
     let child: Electron.UtilityProcess | undefined;
-    try {
-      for (const entry of pending) {
+    async function probe(cwd: string): Promise<DirectoryInfo> {
+      try {
         child ??= startProbe();
         const current = child;
-        const info = await new Promise<DirectoryInfo>((resolve, reject) => {
+        return await new Promise<DirectoryInfo>((resolve, reject) => {
           const finish = () => {
             clearTimeout(timer);
             current.removeListener('message', receive);
-            current.removeListener('exit', exited);
+            current.removeListener('exit', failed);
+            current.removeListener('error', failed);
           };
           const receive = (info: DirectoryInfo) => {
             finish();
             resolve(info);
           };
-          const exited = (code: number) => {
+          const failed = () => {
             finish();
-            child = undefined;
-            reject(new Error('Session import directory process exited: ' + code));
+            reject(new Error('Directory probe unavailable'));
           };
-          const timer = setTimeout(() => {
-            finish();
-            child = undefined;
-            current.kill();
-            resolve(unavailable);
-          }, 2000);
-          current.once('exit', exited);
+          const timer = setTimeout(failed, 2000);
+          current.once('error', failed);
+          current.once('exit', failed);
           current.once('message', receive);
           try {
-            current.postMessage(entry.cwd);
-          } catch (error) {
-            finish();
-            reject(error);
+            current.postMessage(cwd);
+          } catch {
+            failed();
           }
         });
+      } catch {
+        child?.kill();
+        child = undefined;
+        return unavailable;
+      }
+    }
+    try {
+      for (const entry of pending) {
+        const info = await probe(entry.cwd);
         for (const candidate of entry.candidates) {
           candidate.missingDir = !info.exists;
           if (info.worktreeRoot) Object.assign(candidate, groupFor(candidate.cwd, false, env, info.worktreeRoot));
@@ -73,8 +77,5 @@ export async function scanCandidateDirectories(
       child?.kill();
     }
   }
-  const outcomes = await Promise.allSettled([consume(), consume()]);
-  for (const outcome of outcomes) {
-    if (outcome.status === 'rejected') throw outcome.reason;
-  }
+  await Promise.all([consume(), consume()]);
 }
