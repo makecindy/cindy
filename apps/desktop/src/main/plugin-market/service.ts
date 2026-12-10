@@ -117,6 +117,7 @@ import {
 import {
   countRunningPluginEngineTurns,
   hasRunningPluginEngineTurn,
+  reconcilePluginHarnesses,
   waitForRevokedByokEngineStops,
   waitForRevokedByokEngineExits,
 } from '../cindy-brain/pluginHarnesses.js';
@@ -3123,16 +3124,18 @@ export class PluginMarketService {
       if (record.installed && !record.byokManaged && record.byokBindingProviderIds?.length
         && record.organizationId === directory.organizationId && record.namespace === namespace
         && !referencesByokBinding(directory.providers, record)) {
-        await this.withCapturedLedgerMutation(ledger, () => {
+        const removedAssociation = await this.withCapturedLedgerMutation(ledger, () => {
           requireSameMarketOwner(owner);
           const current = readByokPluginDirectory();
-          if (!current.live || !current.authoritative || current.organizationId !== directory.organizationId) return;
+          if (!current.live || !current.authoritative || current.organizationId !== directory.organizationId) return false;
           const latest = ledger.installationForAuthorization(record);
           if (!latest?.installed || latest.byokManaged || latest.pluginId !== record.pluginId || latest.sha256 !== record.sha256
-            || referencesByokBinding(current.providers, latest)) return;
+            || referencesByokBinding(current.providers, latest)) return false;
           const { byokBindingProviderIds: _priorProviders, ...independent } = latest;
           ledger.upsertInstallation(independent);
+          return true;
         });
+        if (removedAssociation) reconcilePluginHarnesses();
       }
       if (!record.installed || !record.byokManaged || record.organizationId !== directory.organizationId
         || record.namespace !== namespace || !mayRemove(record)) continue;

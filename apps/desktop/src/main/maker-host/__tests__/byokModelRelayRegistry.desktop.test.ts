@@ -15,7 +15,7 @@ import { configurePluginHarnessRegistry, getPluginHarnessRegistry, reconcilePlug
 import { findGhostForInstanceId } from '../../cindy-brain/index.js';
 import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
-import { boundByokModelsForRecord, readByokPluginDirectory } from '../../model-access/byokCredentials.js';
+import { boundByokModelsForRecord, readByokPluginDirectory, setByokPluginInstallState } from '../../model-access/byokCredentials.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
 import { admitPluginEngineSession } from '../../maker-ipc/pluginEngineSessionAdmission.js';
 import { listPluginEngineViews, pluginEngineModelsOf, pluginEngineSettingsOf } from '../../maker-ipc/pluginEnginesIpc.js';
@@ -69,7 +69,7 @@ const selectedModel = {
   perAgent: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
 };
 
-it('selects and admits an enterprise-market engine using its approved package receipt', async () => {
+it.each([false, true])('projects approved enterprise-market engines through the shared registry (manual=%s)', async manual => {
   const runtime = createByokRuntime();
   runtime.setOwner({ scope: 'fixture-owner', organizationId: 'org-fixture' });
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'byok-market-receipt-'));
@@ -91,10 +91,12 @@ it('selects and admits an enterprise-market engine using its approved package re
     manifest: parsed.manifest, namespace, enabled: true, localeResources: {}, skillContentSha256: {},
     trust: { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false },
     packageSha256: digest, approvedHarnesses: ['droid'],
+    ...(manual ? { approvedByokModelRelay: ['droid'] } : {}),
   }));
   const ledger = new PluginMarketLedger(path.join(root, 'ledger.json'));
   const record = { pluginId, ghostId: parsed.manifest.id, namespace, scope: 'organization' as const, organizationId: 'org-fixture',
-    source: 'market' as const, installed: true, byokManaged: true as const, byokBindingId: pluginId, byokBindingProviderIds: [providerId],
+    source: 'market' as const, installed: true,
+    ...(manual ? {} : { byokManaged: true as const, byokBindingId: pluginId, byokBindingProviderIds: [providerId] }),
     releaseId: 'release', version: '1.0.0', sha256: digest, updatedAt: new Date().toISOString() };
   ledger.upsertInstallation(record);
   const receipt = receipts.read('_ns/acme/fixture-plugin');
@@ -102,6 +104,7 @@ it('selects and admits an enterprise-market engine using its approved package re
   const installed: InstalledGhost = {
     manifest: receipt.receipt.manifest, dir: path.join(root, 'package'), enabled: true, namespace, namespaceState: 'confirmed',
     approval: { state: 'approved', revision: receipt.receipt.revision }, approvedHarnesses: receipt.receipt.approvedHarnesses,
+    approvedByokModelRelay: receipt.receipt.approvedByokModelRelay,
   };
   state.install = installed;
   const { readBoundByokModels, readByokModelRelayOrganization, loadGhostFirstPartyFactsForGhost, registryDeps } = createGhostProductionCallbacks<
@@ -153,6 +156,44 @@ it('selects and admits an enterprise-market engine using its approved package re
     }],
   });
   await expect(runtime.sync()).resolves.toBe(true);
+  if (manual) {
+    const original = { id: providerId, name: 'Enterprise', connectionRevision: 1, models: [selectedModel] };
+    const unverified = {
+      ...original, id: 'byok-mistyped', pluginEngine: { market: 'organization' as const,
+        pluginId: 'c' + 'b'.repeat(24), ghostId: record.ghostId, name: 'Other engine' },
+    };
+    const refresh = async (incoming: unknown) => {
+      state.fetch.mockResolvedValueOnce(incoming).mockResolvedValueOnce({
+        schemaVersion: 1, organizationId: record.organizationId, credentials: [{
+          providerId, connectionRevision: 1, status: 'ready', endpoint: 'https://gateway.fixture.example/v1', apiKey: 'invalid-fixture-key',
+        }],
+      });
+      await runtime.sync();
+    };
+    const pick = () => matchingHostRoutedPluginHarnesses(listPluginEngineViews(), {
+      providerId, modelId, capabilities: { 'claude-code': { outboundApi: 'anthropic-messages' } },
+    }, null, state.providers[0]);
+    await refresh({ ...directory, revision: '2', providers: [original] });
+    expect(pick().map(engine => engine.key)).toEqual([`${instanceId}:droid`]);
+    await refresh({ ...directory, revision: '3', providers: [original, unverified] });
+    expect(listPluginEngineViews()[0]?.boundByokModels).toEqual({});
+    for (const status of ['installing', 'failed'] as const) {
+      setByokPluginInstallState([unverified], status);
+      expect(pick()).toEqual([]);
+    }
+    setByokPluginInstallState([unverified], 'identity-mismatch');
+    expect(readBoundByokModels(instanceId)).toBeUndefined();
+    expect(pick().map(engine => engine.key)).toEqual([`${instanceId}:droid`]);
+
+    await refresh({ ...directory, revision: '4', providers: [original] });
+    ledger.upsertInstallation({ ...record, byokBindingProviderIds: [unverified.id] });
+    await refresh({ ...directory, revision: '5', capabilities: undefined, providers: [original] });
+    expect(listPluginEngineViews()[0]?.boundByokModels).toEqual({});
+    expect(pick()).toEqual([]);
+    await refresh({ ...directory, revision: '6', providers: [original] });
+    expect(pick().map(engine => engine.key)).toEqual([`${instanceId}:droid`]);
+    return;
+  }
   const key = `${instanceId}:droid`;
   const pick = (id: string) => matchingHostRoutedPluginHarnesses(listPluginEngineViews(), { providerId, modelId: id, capabilities: {} }, null, state.providers[0]);
   expect(pick(modelId).map(engine => engine.key)).toEqual([key]);

@@ -66,7 +66,7 @@ export function readByokPluginDirectory() {
 type PluginInstallState = NonNullable<import('@cindy/model-providers').Provider['byokPluginInstallState']> | 'identity-mismatch';
 type ByokBindingRow = Pick<ByokProvider, 'id' | 'pluginEngine'>;
 const pluginInstallStates = new Map<string, { pluginId: string; ghostId: string; state: PluginInstallState }>();
-let pluginInstallChanged = () => {};
+let pluginInstallChanged: (identityChanged: boolean) => void = () => {};
 
 export function readByokPluginInstallState(provider: ByokBindingRow): PluginInstallState | undefined {
   const entry = pluginInstallStates.get(provider.id);
@@ -76,13 +76,16 @@ export function readByokPluginInstallState(provider: ByokBindingRow): PluginInst
 
 export function setByokPluginInstallState(providers: readonly ByokBindingRow[], state: PluginInstallState): void {
   let changed = false;
+  let identityChanged = false;
   for (const provider of providers) {
     const binding = provider.pluginEngine;
-    if (!binding || readByokPluginInstallState(provider) === state) continue;
+    const previous = readByokPluginInstallState(provider);
+    if (!binding || previous === state) continue;
+    identityChanged ||= previous === 'identity-mismatch' || state === 'identity-mismatch';
     pluginInstallStates.set(provider.id, { pluginId: binding.pluginId, ghostId: binding.ghostId, state });
     changed = true;
   }
-  if (changed) pluginInstallChanged();
+  if (changed) pluginInstallChanged(identityChanged);
 }
 
 export function resetByokPluginInstallStates(providers: readonly ByokBindingRow[] = []): void {
@@ -90,7 +93,7 @@ export function resetByokPluginInstallStates(providers: readonly ByokBindingRow[
   for (const id of pluginInstallStates.keys()) if (!valid.has(id)) pluginInstallStates.delete(id);
 }
 
-export function setByokPluginInstallChanged(listener: () => void): void {
+export function setByokPluginInstallChanged(listener: typeof pluginInstallChanged): void {
   pluginInstallChanged = listener;
 }
 

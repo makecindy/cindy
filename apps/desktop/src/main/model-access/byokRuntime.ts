@@ -174,8 +174,13 @@ export function createByokRuntime(
             models: {},
           };
     });
-  setByokPluginInstallChanged(() => {
-    if (liveDirectory && installedDirectory.some(p => p.pluginEngine)) setManagedProviders(project(installedDirectory, installed));
+  setByokPluginInstallChanged(identityChanged => {
+    if (!liveDirectory || !installedDirectory.some(p => p.pluginEngine)) return;
+    try {
+      setManagedProviders(project(installedDirectory, installed));
+    } finally {
+      if (identityChanged) reconcilePluginHarnesses();
+    }
   });
   const codexHostState = (entries: readonly ByokProvider[], ready: readonly ByokConnection[]) =>
     dispatchState(entries, ready).flatMap((provider) => {
@@ -218,9 +223,10 @@ export function createByokRuntime(
         .map(p => [p.id, p.pluginEngine, p.invalidPluginEngine, p.models.filter(m => m.pluginEngine).map(m => m.id)]);
       const previousBindings = bindings(installedDirectory);
       const nextBindings = bindings(directory);
-      const bindingStateChanged = (previousBindings.length > 0 || nextBindings.length > 0)
-        && (liveDirectory !== live || installedOrganization !== (owner?.organizationId ?? null)
-          || !isDeepStrictEqual(previousBindings, nextBindings));
+      const bindingStateChanged = authoritativeDirectory !== authoritative
+        || ((previousBindings.length > 0 || nextBindings.length > 0)
+          && (liveDirectory !== live || installedOrganization !== (owner?.organizationId ?? null)
+            || !isDeepStrictEqual(previousBindings, nextBindings)));
       if (!live || installedOrganization !== (owner?.organizationId ?? null)) resetByokPluginInstallStates();
       else if (bindingStateChanged) resetByokPluginInstallStates(directory);
       installedOrganization = owner?.organizationId ?? null;
