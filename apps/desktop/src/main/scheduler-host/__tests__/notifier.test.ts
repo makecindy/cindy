@@ -5,6 +5,7 @@ import type { FeishuIM } from '@cindy/im';
 
 import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
+import { buildSessionNotifyPayload } from '../../device-link/mobileNotify';
 import { DesktopNotifier } from '../notifier.desktop';
 import { getResolvedMainLocale, t } from '../../i18n.desktop';
 
@@ -211,6 +212,7 @@ describe('DesktopNotifier desktop status mapping', () => {
       generation: 7,
       eventId: 'schedule-run:run-1',
       attentionExempt: true,
+      linkToTeammate: false,
     });
   });
 
@@ -485,6 +487,18 @@ it('forwards companion identity and avatar for companion-owned schedule runs and
     teammateBotId: 'bot-filo',
     teammateAvatar: { kind: 'preset', value: 'cindy' },
   }));
+
+  const [push] = vi.mocked(sendMobileSessionNotify).mock.lastCall!;
+  expect(buildSessionNotifyPayload({
+    ...push,
+    selfDeviceId: 'desktop-1',
+    fallbackBody: '已完成',
+  })).toMatchObject({
+    deepLink: '/sessions/session-1?deviceId=desktop-1',
+    sender: {
+      avatar: { kind: 'preset', value: 'cindy' },
+    },
+  });
 
   vi.clearAllMocks();
   readScheduleNotificationTeammate.mockResolvedValueOnce({ teammateBotId: 'bot-filo' });

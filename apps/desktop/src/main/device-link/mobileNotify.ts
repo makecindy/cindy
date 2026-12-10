@@ -114,6 +114,7 @@ export function buildSessionNotifyPayload(opts: {
   detail?: string;
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
+  linkToTeammate?: boolean;
   permission?: PermissionAlert;
   question?: QuestionAlert;
   reply?: boolean;
@@ -127,7 +128,7 @@ export function buildSessionNotifyPayload(opts: {
     category: CATEGORY_BY_KIND[opts.kind],
     title: safeTitle,
     body: permission?.body ?? question?.body ?? (detail || truncateNotificationText(opts.fallbackBody, NOTIFY_BODY_MAX_LENGTH)),
-    deepLink: sessionDeepLink(opts.sessionId, targetDeviceId, opts.teammateBotId),
+    deepLink: sessionDeepLink(opts.sessionId, targetDeviceId, opts.linkToTeammate === false ? undefined : opts.teammateBotId),
     ...(permission ? { action: { kind: 'permission' as const, requestId: permission.requestId } }
       : question ? { action: {
         kind: 'question' as const,

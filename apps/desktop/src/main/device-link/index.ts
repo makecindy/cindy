@@ -3784,6 +3784,7 @@ export function sendMobileSessionNotify(payload: {
   eventId?: string;
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
+  linkToTeammate?: boolean;
   generation?: number;
   muteExempt?: boolean;
   attentionExempt?: boolean;
@@ -3826,6 +3827,7 @@ export function sendMobileSessionNotify(payload: {
     imageFallback: getNotificationImageLabel(),
     ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
     ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
+    linkToTeammate: payload.linkToTeammate,
     ...(payload.permission ? { permission: payload.permission } : {}),
     ...(payload.question ? { question: payload.question } : {}),
     ...(payload.reply ? { reply: true } : {}),

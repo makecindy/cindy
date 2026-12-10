@@ -33,6 +33,7 @@ export interface ScheduleNotifierRuntime {
   sendMobileSessionNotify(payload: {
     sessionId: string; title: string; kind: 'done' | 'error'; generation: number; detail?: string;
     eventId: string; attentionExempt: true; teammateBotId?: string; teammateAvatar?: NotifySender['avatar'];
+    linkToTeammate: false;
   }): void;
 }
 
@@ -98,6 +99,7 @@ export class ScheduleNotifier implements Notifier {
           generation,
           eventId: `schedule-run:${run.id}`,
           attentionExempt: true,
+          linkToTeammate: false,
           ...(detail ? { detail } : {}),
           ...(teammate?.teammateBotId ? { teammateBotId: teammate.teammateBotId } : {}),
           ...(teammate?.teammateAvatar ? { teammateAvatar: teammate.teammateAvatar } : {}),
