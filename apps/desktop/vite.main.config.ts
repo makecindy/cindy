@@ -168,9 +168,10 @@ export default defineConfig(({ mode }) => {
         mode === 'development' ? { buildDelay: DEV_WATCH_BUILD_DELAY_MS } : undefined,
       rollupOptions: {
         output: {
+          onlyExplicitManualChunks: true,
           manualChunks(id: string) {
             const norm = id.replace(/\\/g, '/');
-            if (norm.includes('/packages/browser-control-runtime/')) {
+            if (norm.includes('/node_modules/playwright-core/') || norm.endsWith('/browser/local-dispatch.runtime.ts')) {
               return 'browser-control-runtime';
             }
             if (norm.includes('/packages/opencli-vendor/')) {

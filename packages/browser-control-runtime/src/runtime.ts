@@ -1,4 +1,4 @@
-import { dispatchBrowserControlRequest } from './_generated/extension/src/browser/local-dispatch.runtime.js';
+import type { BrowserDispatchRequest } from './_generated/extension/src/browser/routes/dispatcher.js';
 import { setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
 import { sanitizeNaming, sanitizeNamingString } from './shim/sanitize-naming.js';
@@ -19,6 +19,16 @@ import {
   runWithManagedLaunchGuard,
 } from './shim/managed-launch-guard.js';
 import { resolveTargetIdFromTabs } from './_generated/extension/src/browser/target-id.js';
+
+const loadDispatch = () => import('./_generated/extension/src/browser/local-dispatch.runtime.js');
+let dispatchModule: ReturnType<typeof loadDispatch> | undefined;
+async function dispatchBrowserControlRequest(request: BrowserDispatchRequest) {
+  const dispatch = await (dispatchModule ??= loadDispatch().catch(error => {
+    dispatchModule = undefined;
+    throw error;
+  }));
+  return dispatch.dispatchBrowserControlRequest(request);
+}
 
 type Method = 'GET' | 'POST' | 'DELETE';
 interface DispatchPlan {
