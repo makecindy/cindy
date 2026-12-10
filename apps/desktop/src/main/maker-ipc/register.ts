@@ -598,11 +598,9 @@ import {
   grantComputerDriverPermissions,
   installComputerDriver,
   isComputerDriverBackgroundUpdateInstalling,
-  listComputerWindowsForAtMention,
   pauseComputerDriverPermissionProbe,
   updateComputerDriver,
 } from '../mcp-integrations/computer.desktop.js';
-import { getRsbBrowserBridge } from '../rsb-browser-bridge/index.js';
 import {
   closeComputerPermissionGuideWindow,
   finishComputerPermissionAppDrag,
@@ -654,17 +652,9 @@ import {
   setSessionActivityWorkerPermissionLookup,
 } from './sessionActivityProjection.js';
 import { snapshotSessionBackgroundTasks } from './sessionBackgroundTasksSnapshot.js';
-import {
-  listAtBrowserTabs,
-  parseAtContextCatalogRequest,
-  readAtDesktopWindows,
-  resolveAtBrowserTabSessionId,
-} from './atContextCatalog.js';
-import {
-  finalizeAtProjectAgentResources,
-  listAtProjectAgentResources,
-  supportsAtProjectAgentResources,
-} from './atAgentCatalog.js';
+import { registerAtContextListIpc } from './atContextListIpc.js';
+import { listAtResourceProjectRoots } from './atResourceProjectRoots.js';
+import { readAtContextUsage, scanAtResourceCatalog } from './atResourcesCore.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as cindyChatAttachments from '../cindy-media/chatAttachments.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
@@ -893,6 +883,7 @@ import {
   readClaudeApiKey,
 } from '../maker-host/auth-adapters.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/agent.js';
+import { prepareAtResourceSkillLinks } from './atResourceSkillPreparation.js';
 import { prepareSharedProjectSkillLinks } from '../maker-host/shared-global-skills.js';
 import {
   activeCindyBuiltInAgentSkillsAsync,
@@ -9598,96 +9589,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   ipcMain.handle(
     MAKER_INVOKE.SCAN_AT_RESOURCES,
-    async (_e, agentKind: unknown, params: unknown) => {
-      try {
-        const resourceParams = params as { workingDir: string; cap?: number; query?: string };
-        await preparePaletteProjectSkillLinks(resourceParams?.workingDir);
-        const kind = requireAgentKind(agentKind);
-        const includeProjectAgents = supportsAtProjectAgentResources(kind);
-        const [result, customizationResult] = await Promise.all([
-          maker.scanAtResources(kind, resourceParams),
-          includeProjectAgents
-            ? maker
-                .listCustomizations({
-                  agentKind: 'claude-code',
-                  workingDirs: [resourceParams.workingDir],
-                  kinds: ['agent'],
-                })
-                .catch((err: unknown) => {
-                  log.warn(
-                    'Project Agent @ catalog failed; keeping workspace resources available',
-                    err,
-                  );
-                  return null;
-                })
-            : Promise.resolve(null),
-        ]);
-        const projectAgents = customizationResult
-          ? listAtProjectAgentResources(
-              customizationResult.items,
-              resourceParams.workingDir,
-              resourceParams.query,
-            )
-          : [];
-        const merged = finalizeAtProjectAgentResources(
-          kind,
-          result.items,
-          projectAgents,
-          resourceParams.cap,
-        );
-        return { success: true, items: merged.items, truncated: result.truncated || merged.capped };
-      } catch (err) {
-        return {
-          success: false,
-          error: err instanceof Error ? err.message : String(err),
-          items: [],
-          truncated: false,
-        };
-      }
+    (event, kind: unknown, params: unknown) => {
+      if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+      const remote = isDeviceLinkInvoke();
+      const owner = captureDataOwnerBroadcastScope();
+      const check = () => {
+        if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('OWNER_CHANGED', 'Account changed');
+      };
+      return scanAtResourceCatalog(kind, params, listAtResourceProjectRoots, check,
+        remote ? undefined : (root, assertCurrent) => prepareAtResourceSkillLinks(JSON.stringify(owner), root, assertCurrent,
+          warning => log.warn('shared project skill link warning', { warning })));
     },
   );
 
-  ipcMain.handle(MAKER_INVOKE.AT_CONTEXT_LIST, async (event, payload: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const request = parseAtContextCatalogRequest(payload);
-    if (!request) {
-      throwIpcError('INVALID_PARAMS', 'Invalid @ context catalog request');
-    }
-
-    const unavailable: Array<'browser-tabs' | 'desktop-windows'> = [];
-    let browserTabs: ReturnType<typeof listAtBrowserTabs> = [];
-    let desktopWindows: ReturnType<typeof readAtDesktopWindows> = [];
-    try {
-      const browserTabSessionId = resolveAtBrowserTabSessionId(
-        request.sessionId,
-        event.sender.getURL(),
-      );
-      browserTabs = listAtBrowserTabs(
-        getRsbBrowserBridge(),
-        browserTabSessionId,
-        request.query,
-        request.limit,
-      );
-    } catch (err) {
-      unavailable.push('browser-tabs');
-      log.warn('@ context browser-tab catalog failed', err);
-    }
-
-    if (request.query && getPluginRegistry().isEnabled('computer')) {
-      try {
-        desktopWindows = readAtDesktopWindows(
-          await listComputerWindowsForAtMention(),
-          request.query,
-          request.limit,
-        );
-      } catch (err) {
-        unavailable.push('desktop-windows');
-        log.warn('@ context desktop-window catalog failed', err);
-      }
-    }
-
-    return { success: true, browserTabs, desktopWindows, unavailable };
-  });
+  registerAtContextListIpc(() => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp());
 
   ipcMain.handle(MAKER_INVOKE.LIST_CUSTOMIZATIONS, async (_e, params: unknown) => {
     try {
@@ -22953,14 +22868,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   ipcMain.handle(
     MAKER_INVOKE.GET_CONTEXT_USAGE,
-    async (_e, sessionId: unknown, createOpts?: unknown): Promise<ContextUsageData> => {
+    async (event, sessionId: unknown, createOpts?: unknown): Promise<ContextUsageData> => {
       if (typeof sessionId !== 'string' || sessionId.length === 0) {
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
+      if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+      const owner = captureDataOwnerBroadcastScope();
       const sharedTaskAccess = createSharedTaskContextUsageGuard(
         getDeviceLinkInvokeContext()?.sharedTask, sessionId,
       );
-      sharedTaskAccess.assertCurrent();
+      const check = () => {
+        sharedTaskAccess.assertCurrent();
+        if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('OWNER_CHANGED', 'Account changed');
+      };
+      check();
       let sess = maker.getSession(sessionId);
       if (!sess) {
         const trustedCreateOpts = await sharedTaskAccess.resolveCreateOpts(
@@ -23007,13 +22928,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (row.length > 0) co.writableDirs = row;
         }
         try {
-          sharedTaskAccess.assertCurrent();
+          check();
           await ensureRemoteReadyForSessionStart({ createOpts: co });
           const {
             session: lazySess,
             didInjectOrcaInstructions,
             didInjectProjectContext,
-          } = await bootstrapSession(co, sharedTaskAccess.assertCurrent);
+          } = await bootstrapSession(co, check);
           await markOrcaRoleIfNeeded(lazySess.id, co.orcaRole);
           log.info('context-usage: lazy create-session', {
             sessionId,
@@ -23031,23 +22952,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           );
         }
       }
-      if (sess.agentKind !== 'claude-code' && sess.agentKind !== 'pi' && sess.agentKind !== 'acp') {
-        throwIpcError(
-          'UNSUPPORTED_CAPABILITY',
-          `Agent ${sess.agentKind} does not support context usage`,
-        );
-      }
-      try {
-        return await sess.getContextUsage();
-      } catch (err) {
-        if (err instanceof Error && err.name === 'NotSupportedError') {
-          throwIpcError('UNSUPPORTED_CAPABILITY', err.message);
-        }
-        throwIpcError(
-          'INTERNAL',
-          err instanceof Error ? err.message : 'context usage query failed',
-        );
-      }
+      return readAtContextUsage(sess, () => {
+        check();
+        if (maker.getSession(sessionId) !== sess) throwIpcError('PRECONDITION_FAILED', 'Session changed');
+      });
     },
   );
 
