@@ -33,6 +33,12 @@ function noteCustomMcpRemoval(id: string, callEpoch?: number): void {
   removedServerIds.add(id);
   liveConfigs.delete(id);
   serverGenerations.set(id, (serverGenerations.get(id) ?? 1) + 1);
+  for (const arr of registeredArrays) {
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const provider = arr[i];
+      if (provider instanceof CustomMcpProvider && provider.name === id) arr.splice(i, 1);
+    }
+  }
 }
 
 function customMcpRegistryEpoch(): number {
