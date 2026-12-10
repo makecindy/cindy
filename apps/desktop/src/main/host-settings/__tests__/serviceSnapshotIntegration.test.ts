@@ -18,12 +18,16 @@ vi.mock('../../appearance-settings-ipc.js', async () => {
     resetAppearanceFromSettings: async () => { appearanceApplied(); return store.resetAppearanceSettings(); },
   };
 });
-const appWindow = vi.hoisted(() => ({ userPrompt: '', answers: true }));
+const appWindow = vi.hoisted(() => ({ userPrompt: '', answers: true, beforeWrite: () => {} }));
 vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../app-settings/preferences.js')>(),
-  manageAppPreferences: async (operation: string, _patch?: unknown, _visibility?: unknown, { userPrompt }: { userPrompt?: string } = {}) => {
+  manageAppPreferences: async (operation: string, _patch?: unknown, _visibility?: unknown, { userPrompt, expectedUserPrompt }: { userPrompt?: string; expectedUserPrompt?: string } = {}) => {
     if (!appWindow.answers || operation !== 'user-prompt') throw new Error('PREFERENCE_WINDOW_NOT_READY');
-    if (userPrompt !== undefined) appWindow.userPrompt = userPrompt;
+    if (userPrompt !== undefined) {
+      appWindow.beforeWrite();
+      if (expectedUserPrompt !== appWindow.userPrompt) throw new Error('[CONFLICT] Preferences changed since they were read');
+      appWindow.userPrompt = userPrompt;
+    }
     return { value: {}, userPrompt: appWindow.userPrompt };
   },
 }));
@@ -59,7 +63,7 @@ async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdat
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-service-snapshot-'));
   isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false;
-  appWindow.userPrompt = ''; appWindow.answers = true;
+  appWindow.userPrompt = ''; appWindow.answers = true; appWindow.beforeWrite = () => {};
   vi.clearAllMocks(); warning.mockImplementation(() => {});
   configureHostSettingsApplication({ databaseWarning: warning });
 });
@@ -154,6 +158,13 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     appWindow.userPrompt = '实例窗口里刚改的';
     expect(await updateHostSettings(caller, request)).toMatchObject({ saved: false, code: 'CONFLICT' });
     expect(appWindow.userPrompt).toBe('实例窗口里刚改的');
+  });
+
+  it('保存请求到达窗口前正文变化时，仍以冲突返回且保留新值', async () => {
+    const request = await change('personalization', { set: { userPrompt: '控制端修改' } });
+    appWindow.beforeWrite = () => { appWindow.userPrompt = '实例窗口修改'; };
+    expect(await updateHostSettings(caller, request)).toMatchObject({ saved: false, code: 'CONFLICT' });
+    expect(appWindow.userPrompt).toBe('实例窗口修改');
   });
 
   it('启动从实例窗口读正文，拒绝控制端副本；生成上下文保持尾部拼接，旧任务不热改', async () => {
