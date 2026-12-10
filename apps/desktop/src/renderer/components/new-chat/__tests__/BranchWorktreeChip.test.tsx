@@ -2311,4 +2311,29 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith('ugc-code'));
     expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
   });
+
+  it('keeps a saved full-workspace choice usable when discovery fails', async () => {
+    window.localStorage.clear();
+    writeWorktreeSparseProfilePref(null, '/repo', null);
+    setupCheckout();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockRejectedValue(new Error('temporary failure')),
+    });
+    const onEffectiveSparseProfileChange = vi.fn();
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
+    await openPopover();
+    expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
+  });
 });

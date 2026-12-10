@@ -361,7 +361,7 @@ export function WorktreeChipsRow({
   const resolvedSparseProfile = useMemo((): string | null | undefined => {
     if (sparseProfiles.failed) {
       if (sparseProfileFailureFullCheckout) return null;
-      return typeof alignedSparseProfilePref === 'string' ? alignedSparseProfilePref : undefined;
+      return alignedSparseProfilePref === undefined ? undefined : alignedSparseProfilePref;
     }
     return resolveEffectiveSparseProfile(
       sparseProfiles.profiles,
