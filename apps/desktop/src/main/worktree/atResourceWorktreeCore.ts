@@ -1,9 +1,9 @@
 import { lstatSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { assertProjectRoot, captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { readBoundedFileNoFollowWithStat } from '../../../desktop/src/main/utils/readBoundedFile.js';
-import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
+import type { WorktreeMeta } from './types.js';
 
 const MAX_REGISTRY_BYTES = 16 * 1024 * 1024;
 
