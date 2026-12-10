@@ -206,7 +206,7 @@ import { readCompanionFailoverSnapshot } from '../../desktop/src/main/localDb/co
 import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
-import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
+import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEndedDurable, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
@@ -2462,11 +2462,9 @@ const inputQueue = createInputQueue({
   loadQueueSnapshot: loadAgentInputQueueSnapshotState,
   getPersistedClientIds: getPersistedInputClientIds,
   markStarted: markSessionTurnStartedDurable,
-  markEnded: async (sessionId: string, endedAt: number, assertAdmission?: () => void) => {
-    if (assertAdmission) return markGoalTurnEndedDurable(sessionId, endedAt, assertAdmission);
-    markSessionTurnEnded(sessionId, endedAt);
-    await drainSessionActiveTurnWrites(sessionId);
-  },
+  markEnded: (sessionId: string, endedAt: number, assertAdmission?: () => void, assertUndispatchedCurrent?: () => void) => assertAdmission
+    ? markGoalTurnEndedDurable(sessionId, endedAt, assertAdmission)
+    : markSessionTurnEndedDurable(sessionId, endedAt, assertUndispatchedCurrent),
   hasAssistantProgressAfter: hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
   loadClearBoundary: async (sessionId: string) => {

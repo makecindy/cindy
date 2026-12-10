@@ -4,7 +4,7 @@ import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import type { DbClient } from './client/DbClient.js';
-import { getDbClient, onCurrentDbClientInstalled } from './client/current';
+import { getCurrentDbClientSnapshot, getDbClient, onCurrentDbClientInstalled } from './client/current';
 import { listCindyMakePendingFailureSessionIds } from './cindyMakeAttention';
 import { undismissedSidebarError } from './sessionTerminal.js';
 import {
@@ -379,6 +379,22 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
   );
 }
 
+export async function markSessionTurnEndedDurable(sessionId: string, endedAt: number, assertUndispatchedCurrent?: () => void): Promise<boolean> {
+  const suppressed = () => _quitFrozen || (!assertUndispatchedCurrent && _endedWriteSuppressions > 0);
+  if (suppressed()) return false;
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) throw new Error('DbClient not ready');
+  const assertCurrent = () => {
+    if (getCurrentDbClientSnapshot() !== owner) throw new Error('Turn marker owner changed');
+    if (suppressed()) throw new Error('Turn markers are frozen');
+    assertUndispatchedCurrent?.();
+  };
+  assertCurrent();
+  const observedAt = captureSessionTurnEnd(sessionId, Math.min(endedAt, Date.now()));
+  await enqueueEndedWrite(sessionId, observedAt, captureTurnEndedPersistedContext(), owner.client.drizzle, true, assertCurrent);
+  return true;
+}
+
 export function markGoalTurnEndedDurable(
   sessionId: string, endedAt: number, assertAdmission: () => void,
 ): Promise<void> {
@@ -475,7 +491,7 @@ function enqueueEndedWrite(
         .where(eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
-        if (update.run().changes !== 1) throw new Error('Goal turn marker is missing');
+        if (update.run().changes !== 1) throw new Error('Turn marker is missing');
       } else {
         await update;
       }

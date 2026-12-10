@@ -31,11 +31,11 @@ import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore
 import { createHostAttachments } from '../attachments.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
-import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
+import { markSessionTurnStartedDurable, markSessionTurnEnded, markSessionTurnEndedDurable, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
 import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.ts';
-import { startupResumeQueuePorts } from './startupResumeDispatcher.ts';
+import { createStartupResumeDispatcher, startupResumeQueuePorts } from './startupResumeDispatcher.ts';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.ts';
 import { logoutHostSession } from '../auth/logout.mjs';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
@@ -10742,6 +10742,121 @@ test('releasing a queued IM reservation ends only a dispatched turn', async t =>
     assert.deepEqual(ended, dispatched ? [session.id] : []);
   }
 });
+
+async function countStartupMarkerContinuations(id, row, workingDir, isTurnRunning) {
+  let continuations = 0;
+  const coordinator = { canResumeStartupInterruptedTurn: () => true, getGeneration: () => 1 };
+  const startup = createStartupResumeDispatcher({
+    coordinator: () => coordinator, ensureQueueRestored: async () => {}, isTurnRunning,
+    readRow: async () => ({ ...row, id, status: 'active', workingDir }),
+    networkWaits: () => ({ readAllStrict: () => [] }), usageLimitWaits: () => ({ readAllStrict: () => [] }),
+    isSharedTaskActive: () => false, goalOwnsProbe: async () => false, scope: () => 'synthetic',
+    isBoundaryPending: () => false, resumeScheduled: async () => null,
+    async enqueue() { continuations++; return true; },
+  });
+  await startup.resume(id, 'synthetic-continuation', () => true, () => {});
+  return continuations;
+}
+
+test('a replaced runtime ends its committed start marker without queuing a startup continuation', async t => {
+  t = lifoCleanup(t);
+  const database = await recoveryDatabase(t);
+  const id = 'replaced-runtime-marker';
+  await database.createTask(id);
+  const maker = createFakeMaker();
+  const sessionOptions = { id, agentKind: 'claude-code', workingDir: database.root };
+  const original = await maker.createSession(sessionOptions);
+  let endWrites = 0;
+  let terminalEvents = 0;
+  const executor = createTurnExecutor({
+    getMaker: () => maker, assertCurrent() {}, isCurrent: () => true, isStoppingRuntime: () => false,
+    hub: { publish() {} }, persistMessage: database.persistMessage,
+    onPersistenceError: (_id, error) => { throw new Error(error); }, onTerminal() { terminalEvents++; },
+    async markStarted(...args) {
+      await markSessionTurnStartedDurable(...args);
+      await maker.createSession(sessionOptions);
+    },
+    async markEnded(sessionId, at) {
+      endWrites++;
+      await markSessionTurnEndedDurable(sessionId, at);
+    },
+  });
+  t.after(() => executor.close(id));
+  await assert.rejects(executor.beginHostTurn(id, () => {}), /Host Session was replaced/);
+  assert.notEqual(maker.getSession(id), original);
+  assert.equal(executor.isRunning(id), false);
+  const row = database.db.prepare('SELECT active_turn_started_at AS activeTurnStartedAt, last_turn_ended_at AS lastTurnEndedAt FROM sessions WHERE id = ?').get(id);
+  assert.ok(row.activeTurnStartedAt > 0);
+  const continuations = await countStartupMarkerContinuations(id, row, database.root, executor.isRunning);
+  assert.deepEqual({ endWrites, continuations, terminalEvents }, { endWrites: 1, continuations: 0, terminalEvents: 0 });
+  assert.ok(row.lastTurnEndedAt >= row.activeTurnStartedAt);
+});
+
+function readStartupTurnMarkers(database, id) {
+  const reader = new Database(database.db.name, { readonly: true, fileMustExist: true });
+  try {
+    return reader.prepare('SELECT active_turn_started_at AS activeTurnStartedAt, last_turn_ended_at AS lastTurnEndedAt FROM sessions WHERE id = ?').get(id);
+  } finally { reader.close(); }
+}
+
+for (const recovery of ['dispose', 'shutdown boundary', 'resume', 'owner change']) {
+  test('a replaced runtime with a locked end marker handles ' + recovery, async t => {
+    t = lifoCleanup(t);
+    const database = await recoveryDatabase(t);
+    const id = 'locked-replaced-runtime-marker';
+    await database.createTask(id);
+    database.db.pragma('busy_timeout = 0');
+    const writer = new Database(database.db.name, { fileMustExist: true });
+    const sessionOptions = { id, agentKind: 'claude-code', workingDir: database.root };
+    const attempted = [];
+    const writeFailures = [];
+    const harness = createHarness({
+      getOwner: getCurrentDbClientSnapshot,
+      async markStarted(...args) {
+        await markSessionTurnStartedDurable(...args);
+        await harness.maker.createSession(sessionOptions);
+        writer.exec('BEGIN IMMEDIATE');
+      },
+      async markEnded(sessionId, at, _assertAdmission, assertUndispatchedCurrent) {
+        attempted.push(at);
+        try { return await markSessionTurnEndedDurable(sessionId, at, assertUndispatchedCurrent); }
+        catch (error) { writeFailures.push(error.code); throw error; }
+      },
+    });
+    await harness.maker.createSession(sessionOptions);
+    try {
+      await assert.rejects(harness.queue.beginHostTurn(id), /Host Session was replaced/);
+    } finally { writer.close(); }
+    const before = readStartupTurnMarkers(database, id);
+    assert.ok(before.activeTurnStartedAt > 0);
+    assert.equal(before.lastTurnEndedAt, null);
+    assert.equal(attempted.length, 1);
+    assert.deepEqual(writeFailures, ['SQLITE_BUSY']);
+    if (recovery === 'owner change') {
+      const next = await recoveryDatabase(t);
+      await next.createTask(id);
+      await assert.rejects(harness.queue.dispose(), { name: 'AggregateError' });
+      assert.deepEqual(readStartupTurnMarkers(next, id), { activeTurnStartedAt: null, lastTurnEndedAt: null });
+      assert.deepEqual(readStartupTurnMarkers(database, id), before);
+      assert.equal(attempted.length, 1);
+      return;
+    }
+    if (recovery === 'shutdown boundary') {
+      const boundary = createOwnerBoundaryStop({ beginStop: () => harness.queue.beginStop() });
+      const result = await runOwnerBoundary(boundary, { dispose: () => harness.queue.dispose() });
+      assert.deepEqual(result.errors, []);
+    } else {
+      if (recovery === 'resume') await harness.queue.resume(id, { resumeExecution: false });
+      await harness.queue.dispose();
+    }
+    const after = readStartupTurnMarkers(database, id);
+    const continuations = await countStartupMarkerContinuations(id, after, database.root, () => false);
+    const terminalEvents = harness.events.filter(event => event.event?.type === 'done').length;
+    assert.deepEqual({ endedAt: after.lastTurnEndedAt, continuations, terminalEvents, attempted }, {
+      endedAt: attempted[0], continuations: 0, terminalEvents: 0, attempted: [attempted[0], attempted[0]],
+    });
+  });
+}
 
 for (const writerLocked of [true, false]) {
   const reason = writerLocked ? 'a SQLite writer lock refuses the start marker' : 'the reservation is cancelled';

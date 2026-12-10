@@ -236,9 +236,14 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  async function markOrdinaryTurnEnded(id, turn) {
-    await deps.markEnded?.(id, turn.endedAt);
-    turn.endDurable = Boolean(deps.markEnded);
+  async function markOrdinaryTurnEnded(id, turn, canWrite = deps.isCurrent) {
+    if (turn.endDurable) return;
+    deps.assertCurrent();
+    const assertUndispatchedCurrent = turn.undispatchedMarkerCleanup ? () => {
+      if (!canWrite() || turns.get(id) !== turn) throw new Error('Undispatched turn marker is no longer current');
+    } : undefined;
+    const written = await deps.markEnded?.(id, turn.endedAt, undefined, assertUndispatchedCurrent);
+    turn.endDurable = Boolean(deps.markEnded) && written !== false;
     if (turn.endDurable) turn.learnEnd?.resolve(true);
   }
 
@@ -1578,11 +1583,13 @@ export function createTurnExecutor(deps) {
         await finish(id, turn);
         confirmLearnDrain(turn, session, histories.get(id), 'abandoned');
       };
+      let ordinaryMarkerCommitted = false;
       turn.preparing = (async () => {
         listen(id, session);
         historyFor(id).noteTurnStarted(id);
-        if (exclusiveKind !== 'Review') {
-          await deps.markStarted?.(id, assertAdmission, markerWritten, Boolean(markerWritten), failOnWriterLock);
+        if (exclusiveKind !== 'Review' && deps.markStarted) {
+          await deps.markStarted(id, assertAdmission, markerWritten, Boolean(markerWritten), failOnWriterLock);
+          ordinaryMarkerCommitted = !markerWritten;
         }
         if (turns.get(id) !== turn) throw new Error('Host turn was replaced');
         if (assertMarkerCurrent) pendingExclusiveTurns.set(id, turn);
@@ -1592,7 +1599,20 @@ export function createTurnExecutor(deps) {
       try { await turn.preparing; }
       catch (error) {
         if (pendingExclusiveTurns.get(id) === turn) await abandon();
-        else if (turns.get(id) === turn) releaseUndispatched();
+        else if (turns.get(id) === turn) {
+          releaseUndispatched();
+          if (ordinaryMarkerCommitted) {
+            turn.undispatchedMarkerCleanup = true;
+            turn.endedAt = Date.now();
+            if (deps.isCurrent()) {
+              turn.settlement = markOrdinaryTurnEnded(id, turn).catch(failure => {
+                turn.persistenceError = errorText(failure);
+                if (deps.isCurrent()) deps.onPersistenceError(id, failure);
+              });
+              await turn.settlement;
+            }
+          }
+        }
         throw error;
       }
       return abandon;
@@ -1837,6 +1857,10 @@ export function createTurnExecutor(deps) {
             deps.onPersistenceError(id, error);
             throw error;
           }
+        }
+        const canCloseMarker = () => deps.isCurrent() && !deps.isProfileHeld?.();
+        if (turn?.undispatchedMarkerCleanup && !turn.endDurable && turns.get(id) === turn && canCloseMarker()) {
+          await markOrdinaryTurnEnded(id, turn, canCloseMarker);
         }
       }
       releaseBinding(id);
