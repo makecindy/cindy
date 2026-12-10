@@ -552,7 +552,6 @@ export interface ChatMessage {
   askUserOptions?: Array<{ label: string; description?: string }>;
   askUserPageIndicator?: string;
   isLocalSystemCard?: boolean;
-  restoredWindowSystemCard?: true;
   systemCardType?:
     | 'plugin-model-route'
     | 'voice-call'
@@ -2491,7 +2490,7 @@ function projectWindowSystemCards(
   const retained = replace && messages.some(outsideRange) ? messages.filter(message => !outsideRange(message)) : messages;
   for (const message of retained) eligible.delete(message.clientId);
   return eligible.size > 0
-    ? mergeMessages([...eligible.values()].map(card => ({ ...card, restoredWindowSystemCard: true as const })), retained)
+    ? mergeMessages([...eligible.values()], retained)
     : retained;
 }
 

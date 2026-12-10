@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Message } from '@/lib/ccAgent.types';
+import { buildMessageStreamRenderProjection } from '@/components/chat/MessageStream';
 import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
@@ -155,7 +156,6 @@ function renderedClientIds(sessionId: string): string[] {
     pendingHandoff: handoff.reconcile(snapshot, live).pending,
     precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
     isLocalMessage: (row) => row.isLocalSystemCard === true,
-    placeBeforeLaterWork: row => row.restoredWindowSystemCard === true && row.systemCardType === 'orca-team-enable',
     isLocalUser: (row) => row.role === 'user'
       && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
     build: (rows) => rows.map((row) => row.clientId),
@@ -172,6 +172,21 @@ function renderedClientIds(sessionId: string): string[] {
       rebuild: (item) => item,
     },
   });
+}
+
+function messageStreamTimeline(sessionId: string, handoff: HistoryViewHandoff<HistoryChatMessage>): string[] {
+  const view = getRemoteHistoryView(sessionId)!;
+  const snapshot = view.getSnapshot();
+  const state = makerChatStore.getSnapshot(sessionId);
+  const live = state.messages.map(row => ({
+    ...row, id: row.id ?? row.clientId, createdAt: row.createdAt ?? '',
+  }));
+  return buildMessageStreamRenderProjection({
+    historyView: view, historySnapshot: snapshot, historyLiveMessages: live,
+    isSessionStreaming: state.isStreaming, handoff: handoff.reconcile(snapshot, live),
+    generatedFilesItemCache: new Map(),
+    buildRaw: () => { throw new Error('Ready history must use the MessageStream history projection'); },
+  }).items.map(item => item.type === 'work_group' ? 'work' : item.type === 'message' ? item.message.clientId : item.key);
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -247,11 +262,53 @@ it('renders a restored team card before a later folded work group in the local H
     const snapshot = getRemoteHistoryView(sessionId)!.getSnapshot();
     const summary = historyWorkSummaries(snapshot.items)[0];
     expect(snapshot.expanded.has(summary.key)).toBe(false);
-    expect(renderedClientIds(sessionId)).toEqual(['before-work', summary.anchorClientId ?? summary.key, 'finished']);
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['before-work', 'work', 'finished']);
   } finally {
     leave();
     makerChatStore.purgeSession(sessionId);
     for (const id of others) makerChatStore.purgeSession(id);
+  }
+});
+
+it('keeps retained team cards in place around folded work while the Lead streams', async () => {
+  const sessionId = sid();
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const view = getRemoteHistoryView(sessionId)!;
+    const cardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+      clientId: 'retained-team', createdAt: '2026-09-28T00:00:01.000Z',
+    });
+    const card = makerChatStore.getSnapshot(sessionId).messages.find(row => row.clientId === cardId);
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    const project = () => messageStreamTimeline(sessionId, handoff);
+    expect(project()).toEqual([cardId]);
+
+    completedWork(sessionId, 8);
+    await view.refresh();
+    await flush();
+    expect(makerChatStore.getSnapshot(sessionId).messages.find(row => row.clientId === cardId)).toBe(card);
+    expect(view.getSnapshot().expanded.size).toBe(0);
+    expect(project()).toEqual([cardId, 'work', 'finished']);
+
+    const laterCardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'later-run' }, {
+      clientId: 'after-work', createdAt: '2026-09-28T00:00:05.000Z',
+    });
+    const afterWork = [cardId, 'work', 'finished', laterCardId];
+    expect(project()).toEqual(afterWork);
+
+    for (const text of ['Continuing', 'Continuing work']) {
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'text', persistId: 'streaming-reply', data: { text, isFinal: false },
+      });
+      expect(makerChatStore.getSnapshot(sessionId).messages.find(row => row.clientId === 'streaming-reply')?.isStreaming).toBe(true);
+      expect(project()).toEqual([...afterWork, 'streaming-reply']);
+    }
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
   }
 });
 
