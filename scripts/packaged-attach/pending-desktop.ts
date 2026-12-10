@@ -42,7 +42,24 @@ export async function reapChild(child: ReapableChild, closed: Promise<unknown>, 
   }
 }
 
-export async function closeBrowser(browser: { close(): Promise<unknown> }, ms = 2000) {
+export const DEFAULT_BROWSER_CLOSE_MS = 35_000;
+
+export interface BrowserCdpSession {
+  send(method: 'SystemInfo.getProcessInfo'): Promise<{ processInfo: { type: string; id: number }[] }>;
+  detach(): Promise<unknown>;
+}
+
+export async function readBrowserProcessPid(browser: { newBrowserCDPSession(): Promise<BrowserCdpSession> }) {
+  const session = await browser.newBrowserCDPSession();
+  try {
+    const system = await session.send('SystemInfo.getProcessInfo');
+    return system.processInfo.find(p => p.type === 'browser')?.id;
+  } finally {
+    await session.detach().catch(() => {});
+  }
+}
+
+export async function closeBrowser(browser: { close(): Promise<unknown> }, ms = DEFAULT_BROWSER_CLOSE_MS) {
   let timer: ReturnType<typeof setTimeout>;
   const close = Promise.resolve().then(() => browser.close());
   close.catch(() => {});
@@ -70,7 +87,7 @@ export interface AttachedWindowClose {
 }
 
 export async function closeAttachedWindow(input: AttachedWindowClose) {
-  const { pid, child, exit, requestQuit, browser, quitTimeoutMs, reapTimeouts, browserCloseMs = 2000, onCleanExit } = input;
+  const { pid, child, exit, requestQuit, browser, quitTimeoutMs, reapTimeouts, browserCloseMs = DEFAULT_BROWSER_CLOSE_MS, onCleanExit } = input;
   const closed = input.closed ?? new Promise<void>(() => {});
   const cleanExit = exit.then(code => {
     assert.equal(code, 0, 'Desktop exited cleanly');

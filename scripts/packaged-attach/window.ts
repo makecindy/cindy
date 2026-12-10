@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { createServer, type AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
-import { closeAttachedWindow, closeBrowser, type PendingDesktop } from './pending-desktop.ts';
+import { closeAttachedWindow, closeBrowser, DEFAULT_BROWSER_CLOSE_MS, readBrowserProcessPid, type PendingDesktop } from './pending-desktop.ts';
 import { chromium } from 'playwright-core';
 import { verifyDesktopPackage } from '../../apps/desktop/scripts/desktop-package-ci.mts';
 import { listProcesses, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
@@ -78,9 +78,7 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
     }));
     const browser = await chromium.connectOverCDP(url, { timeout: Math.max(1, deadline - Date.now()) });
     try {
-      const session = await browser.newBrowserCDPSession();
-      const system = await session.send('SystemInfo.getProcessInfo');
-      const pid = system.processInfo.find(p => p.type === 'browser')?.id;
+      const pid = await readBrowserProcessPid(browser);
       assert.ok(pid && pid === child.pid, 'A1 CDP belongs to the launched Desktop');
       const identity = readProcessIdentity(pid);
       assert.ok(identity && realpathSync(identity.executable) === realpathSync(pkg.executable), 'A1 verified Desktop executable');
@@ -113,6 +111,7 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
           requestQuit: () => page.evaluate(mac => window.electronAPI.windowClose(mac ? undefined : 'quit'), process.platform === 'darwin'),
           browser,
           quitTimeoutMs: Math.max(1, deadline - Date.now()),
+          browserCloseMs: Math.min(DEFAULT_BROWSER_CLOSE_MS, Math.max(2000, deadline - Date.now())),
           onCleanExit: async () => {
             checkWriterFiles([...observed, ...await readdir(profile)], BRAND_IDENTITY.dbFilePrefix);
             await appendTimeline(runDir, { event: 'desktop-exited', desktopPid: pid });
@@ -120,7 +119,7 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
         }).finally(() => watcher.close());
       } };
     } catch (error) {
-      await closeBrowser(browser, 2000).catch(() => {});
+      await closeBrowser(browser, Math.min(DEFAULT_BROWSER_CLOSE_MS, Math.max(2000, deadline - Date.now()))).catch(() => {});
       throw error;
     }
   }

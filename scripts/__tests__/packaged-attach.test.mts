@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { closeAttachedWindow, PendingDesktop } from '../packaged-attach/pending-desktop.ts';
+import { closeAttachedWindow, closeBrowser, DEFAULT_BROWSER_CLOSE_MS, PendingDesktop, readBrowserProcessPid } from '../packaged-attach/pending-desktop.ts';
 import { request } from 'node:https';
 import { realpathSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
@@ -513,6 +513,31 @@ test('closing an attached window waits for quit result after exit code 0 before 
   } finally {
     await expectedClosed.cleanup();
   }
+});
+
+test('browser PID lookup detaches its CDP session on success and error, and CDP close timeout stays bounded', async () => {
+  assert.equal(DEFAULT_BROWSER_CLOSE_MS, 35_000);
+  let detached = 0;
+  const pid = await readBrowserProcessPid({
+    newBrowserCDPSession: async () => ({
+      send: async () => ({ processInfo: [{ type: 'renderer', id: 10 }, { type: 'browser', id: 42 }] }),
+      detach: async () => { detached++; },
+    }),
+  });
+  assert.equal(pid, 42);
+  assert.equal(detached, 1);
+
+  let errorDetached = 0;
+  await assert.rejects(readBrowserProcessPid({
+    newBrowserCDPSession: async () => ({
+      send: async () => { throw new Error('cdp probe failed'); },
+      detach: async () => { errorDetached++; throw new Error('detach failed'); },
+    }),
+  }), /cdp probe failed/);
+  assert.equal(errorDetached, 1);
+
+  await assert.rejects(closeBrowser({ close: () => new Promise(() => {}) }, 25), (error: unknown) =>
+    exitCodeOf(error) === EXIT.cleanup && /Timed out closing Desktop CDP connection/.test(String(error)));
 });
 
 test('a handshake without a business push is partial coverage on macOS', () => {
