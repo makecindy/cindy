@@ -52,7 +52,7 @@ import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { viewPackagesEnabled } from './viewPackage.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
-import { createComposerSnapshotReceiver, type ComposerSnapshotDelivery } from './composerSnapshot.js';
+import { createComposerSnapshotReceiver, type ComposerSnapshotDelivery } from './composerSnapshotCore.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
 import {
   supplyMcpAppDocument,
@@ -224,7 +224,7 @@ export function registerMcpAppsIpc(
     }
   });
   ipcMain.removeHandler(MCP_APPS_INVOKE);
-  const receiveComposerSnapshot = composerSnapshots && createComposerSnapshotReceiver(composerSnapshots, assertSession);
+  const receiveComposerSnapshot = createComposerSnapshotReceiver(composerSnapshots, assertSession);
   const answerLog = createLogger('answer-plugin-call');
   const answerCalls = createAnswerPluginCall({
     assertSession,
@@ -261,10 +261,9 @@ export function registerMcpAppsIpc(
     const caller = remote ? `device:${remote.controllerDeviceId}` : `renderer:${event.sender.id}`;
     try {
       if (raw && typeof raw === 'object' && 'op' in raw && raw.op === 'composer-snapshot') {
-        if (remote || !receiveComposerSnapshot || typeof sessionId !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
-        const window = BrowserWindow.fromWebContents(event.sender);
-        if (!window || !isComposerWindow?.(window)) throw new Error('MCP_APP_INVALID_REQUEST');
-        await receiveComposerSnapshot(event.sender, sessionId, raw);
+        const sender = remote ? undefined : event.sender;
+        const window = sender && BrowserWindow.fromWebContents(sender);
+        await receiveComposerSnapshot(window && isComposerWindow?.(window) ? sender : undefined, sessionId, raw);
         return {};
       }
       if (!remote && raw && typeof raw === 'object' && 'op' in raw && raw.op === 'plugin-action-cancel') {

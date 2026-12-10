@@ -1,4 +1,3 @@
-import type { WebContents } from 'electron';
 import { z } from 'zod';
 import type { GhostComposerState } from '@cindy/plugin-protocol';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
@@ -7,6 +6,10 @@ import { pluginComposerAttachmentMimeType, pluginComposerAttachmentName, pluginC
 export interface ComposerSnapshotDelivery {
   interested(owner: DataOwnerPushStamp): boolean;
   publish(snapshot: GhostComposerState, owner: DataOwnerPushStamp, stillCurrent: () => boolean): void;
+}
+
+interface ComposerSnapshotSender {
+  isDestroyed(): boolean;
 }
 
 const nonnegativeInteger = z.number().int().nonnegative();
@@ -36,12 +39,13 @@ const snapshotSchema = z.object({
 });
 
 export function createComposerSnapshotReceiver(
-  delivery: ComposerSnapshotDelivery,
+  delivery: ComposerSnapshotDelivery | undefined,
   assertSession: (sessionId: string) => Promise<{ session: { remoteHostId?: string | null; source?: string | null } }>,
 ) {
   type Scope = { sessionId: string; owner: DataOwnerPushStamp };
-  const pending = new WeakMap<WebContents, Map<string, Scope>>();
-  return async (sender: WebContents, sessionId: string, raw: unknown): Promise<void> => {
+  const pending = new WeakMap<ComposerSnapshotSender, Map<string, Scope>>();
+  return async (sender: ComposerSnapshotSender | undefined, sessionId: unknown, raw: unknown): Promise<void> => {
+    if (!sender || !delivery || typeof sessionId !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
     const parsed = packetSchema.safeParse(raw);
     if (!parsed.success || !sessionId || sessionId.length > 128) throw new Error('MCP_APP_INVALID_REQUEST');
     const { subscriptionId, ownerStamp, snapshot } = parsed.data;
