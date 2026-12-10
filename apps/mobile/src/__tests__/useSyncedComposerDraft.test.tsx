@@ -766,6 +766,72 @@ describe('useSyncedComposerDraft', () => {
     expect(hostDraft.text).toBe('A');
   });
 
+  it.each(['same-device push', 'same-device GET', 'peer push'] as const)(
+    'reconciles a failed edit with a higher revision from a %s', async (incoming) => {
+      const deviceId = 'mac-mini';
+      const localDeviceId = 'mobile';
+      const sessionKey = 'failed-edit-late-record';
+      const initial = { sessionKey, text: 'initial', revision: 1, updatedAt: 1000, attachments: [] };
+      const sourceDeviceId = incoming === 'peer push' ? 'other-mobile' : localDeviceId;
+      const older = { ...initial, text: 'A1', revision: 2, updatedAt: 2000 };
+      const writes: Array<{ text: string; baseRevision: number }> = [];
+      let hostDraft = initial;
+      let recovered = false;
+      let text = initial.text;
+      let resolveInitialGet!: (draft: typeof older & { sourceDeviceId: string }) => void;
+      const initialGet = new Promise<typeof older & { sourceDeviceId: string }>((resolve) => {
+        resolveInitialGet = resolve;
+      });
+      writeSyncedComposerDraft(deviceId, sessionKey, { ...initial, deviceId }, { immediate: true });
+      const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          const draft = incoming === 'same-device GET' && !recovered ? await initialGet : hostDraft;
+          return { sessionKey, revision: draft.revision, draft };
+        }
+        const write = args[0] as { text: string; baseRevision: number };
+        writes.push({ text: write.text, baseRevision: write.baseRevision });
+        if (write.text === 'A1') hostDraft = older;
+        if (!recovered) return null;
+        hostDraft = { ...hostDraft, text: write.text, revision: 3 };
+        return { applied: true, revision: 3, draft: hostDraft };
+      };
+      const hook = mountHook({
+        deviceId, localDeviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => text, getCurrentAttachments: () => [],
+        onApplyRemoteText: next => { text = next; }, onApplyRemoteAttachments: () => {}, onRemoteCleared: () => {},
+      });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      for (const edit of ['A1', 'A2']) {
+        act(() => { text = edit; hook.current.syncText(edit); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      expect(writes).toEqual([{ text: 'A1', baseRevision: 1 }, { text: 'A2', baseRevision: 1 }]);
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'A2', dirtyText: true });
+
+      await act(async () => {
+        if (incoming === 'same-device GET') {
+          resolveInitialGet({ ...older, sourceDeviceId });
+        } else {
+          emitPush(deviceId, { sessionKey, op: 'setText', draft: older, revision: 2, updatedAt: 2000, sourceDeviceId });
+        }
+      });
+
+      const isPeer = incoming === 'peer push';
+      expect(text).toBe(isPeer ? 'A1' : 'A2');
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text, revision: 2 });
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBe(isPeer ? undefined : true);
+
+      recovered = true;
+      hook.rerender({ connected: false });
+      hook.rerender({ connected: true });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(writes.slice(2)).toEqual(isPeer ? [] : [{ text: 'A2', baseRevision: 2 }]);
+      expect(hostDraft.text).toBe(isPeer ? 'A1' : 'A2');
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+    },
+  );
+
   it('keeps a new scope edit when an old scope write is tombstoned', async () => {
     const deviceId = 'mac-mini';
     const writes: Array<{ sessionKey: string; text: string }> = [];

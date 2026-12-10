@@ -138,6 +138,10 @@ interface LocalDraftScope {
 
 const localDraftScopes = new Map<string, LocalDraftScope>();
 
+function isLocalDraftEcho(localDeviceId: string | undefined, sourceDeviceId: string | undefined): boolean {
+  return Boolean(localDeviceId && sourceDeviceId === localDeviceId);
+}
+
 function localDraftScopeKey(deviceId: string, sessionKey: string): string {
   return JSON.stringify([deviceId, sessionKey]);
 }
@@ -598,6 +602,7 @@ export function useSyncedComposerDraft(
       revisionRef.current = Math.max(revisionRef.current, record.revision);
       const retiredFailedEdit = Boolean(
         scope.failedEdit && (op === 'hydrate' || op === 'setText') &&
+        !isLocalDraftEcho(optionsRef.current.localDeviceId, record.sourceDeviceId) &&
         record.text.trim().length > 0 && record.text !== scope.failedEdit.text &&
         record.revision > (scope.failedEditBaseRevision ?? -1),
       );
@@ -1138,8 +1143,7 @@ export function useSyncedComposerDraft(
         noteClearedAt(clearedAt);
       }
       if (revision < revisionRef.current || revision <= lastAppliedClearRevisionRef.current) return;
-      const localDeviceId = optionsRef.current.localDeviceId;
-      const isLocalEcho = Boolean(localDeviceId && sourceDeviceId === localDeviceId);
+      const isLocalEcho = isLocalDraftEcho(optionsRef.current.localDeviceId, sourceDeviceId);
       const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
       if (pending) {
         locallyClearedRef.current = true;
@@ -1488,7 +1492,10 @@ export function useSyncedComposerDraft(
           applyCleared(deviceId, sessionKey, event.revision, event.sourceDeviceId, event.clearedAt);
           return;
         }
-        applyRecord(deviceId, sessionKey, event.draft, event.op);
+        const record = !event.draft.sourceDeviceId && event.sourceDeviceId
+          ? { ...event.draft, sourceDeviceId: event.sourceDeviceId }
+          : event.draft;
+        applyRecord(deviceId, sessionKey, record, event.op);
       },
     );
 
