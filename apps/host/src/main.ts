@@ -2076,6 +2076,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly),
+      shareBaseUrl: () => {
+        try {
+          return readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').shareBaseUrl;
+        } catch {
+          return null;
+        }
+      },
       isCurrent: telegramCurrent,
       taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
@@ -2346,8 +2353,16 @@ const ensureHostManagedWorktreeReady = (sessionId: string, workingDir: string) =
     assertWritable: assertHostIpcWritable,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
+const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) =>
+  (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir)).ensureAttachedReadyForSend(sessionId, workingDir, {
+    owner: getActiveDataOwnerPushStamp(),
+    client: getCurrentDbClientSnapshot(),
+    assertWritable: assertHostIpcWritable,
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  });
 const inputQueue = createInputQueue({
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
+  ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
   memoryReceipts,
   onTurnDone: hostTaskSummary.turnDone,
   beforeProfileReopen: () => {
@@ -2605,6 +2620,7 @@ const hostScheduler = createHostScheduler({
   },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
+  ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
   scriptBroker: createHostSchedulerScriptBroker({
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
@@ -3251,6 +3267,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const hostAssemblyContext = createHostAssemblyContext({
+  groupMessageEditor: () => groupEntry,
   titlePrompt: hostAutoTitle,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   billing: {
