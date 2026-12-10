@@ -203,6 +203,34 @@ describe('resuming with only a locations read in flight', () => {
     view.unmount();
   });
 });
+describe('relay reconnect while a controlled catalogue read is in flight', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    act(() => { setMobileAuthOwner('resume-locations-owner'); });
+    act(() => { setMobileAppForegroundForPluginEngines(true); });
+  });
+
+  afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+  it('wakes a host that is only known through its in-flight catalogue read', async () => {
+    const inFlightHost = 'resume-catalogue-inflight-host';
+    const pending = vi.fn(() => new Promise(() => {})) as unknown as RemoteInvoke;
+    const version = renderHook(() => useControlledPluginEngineInvalidationVersion(inFlightHost));
+    expect(version.result.current).toBe(0);
+
+    await act(async () => {
+      void loadControlledPluginEngines(inFlightHost, 'agent-in-flight', pending, { force: true, isActive: () => true });
+      await Promise.resolve();
+    });
+    expect(version.result.current).toBe(0);
+
+    await act(async () => { resetControlledPluginEnginesBackoff(); });
+
+    expect(version.result.current).toBe(1);
+    version.unmount();
+  });
+});
+
 describe('relay reconnect while a backoff retry is pending', () => {
   beforeEach(() => {
     vi.useFakeTimers();

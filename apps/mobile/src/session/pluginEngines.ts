@@ -1192,8 +1192,9 @@ export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
     const affectedDeviceIds = new Set<string>([
       ...controlledLocationsFailureBackoff.keys(),
       ...controlledDeviceBackoffEpoch.keys(),
+      ...controlledLocationsInFlight.keys(),
     ]);
-    for (const key of controlledFailureBackoff.keys()) {
+    for (const key of [...controlledFailureBackoff.keys(), ...controlledInFlight.keys()]) {
       try {
         const pair = JSON.parse(key) as unknown;
         if (Array.isArray(pair) && typeof pair[0] === 'string') affectedDeviceIds.add(pair[0]);
