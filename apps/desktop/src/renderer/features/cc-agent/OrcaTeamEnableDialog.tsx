@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { JSONContent } from '@tiptap/core';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
@@ -22,14 +22,14 @@ import type { WorkerTeamDraft } from './workerTeamDraft';
 
 const log = createLogger('OrcaTeamEnableDialog');
 
-export function useOrcaTeamEnableRun(sessionId: string | undefined) {
+export function useOrcaTeamEnableRun(sessionId: string | undefined, viewId: string) {
   const { runs, viewing } = useSyncExternalStore(orcaTeamEnableRuns.subscribe, orcaTeamEnableRuns.getSnapshot, orcaTeamEnableRuns.getSnapshot);
   const matching = isOrcaTeamModeEnabled() && sessionId
     ? runs.filter(item => isTeamEnableRunForSession(item, sessionId))
     : [];
   const blockingRun = matching.find(isTeamEnableRunBlocking);
-  const run = viewing && matching.includes(viewing) ? viewing : (blockingRun ?? matching.at(-1));
-  return { run, blockingRun, viewing: run !== undefined && viewing === run };
+  const viewedRun = viewing?.viewId === viewId && matching.includes(viewing.run) ? viewing.run : undefined;
+  return { run: viewedRun ?? blockingRun ?? matching.at(-1), blockingRun, viewing: viewedRun !== undefined };
 }
 
 export type OrcaTeamFirstRequest = NonNullable<OrcaMemberCreationQueueInput['enableFirst']>;
@@ -58,16 +58,18 @@ function captureAdoptedDraft(draftKey: string, submittedTask: string | undefined
 }
 
 export function OrcaTeamEnableDialog({
-  eligible, leadName, enableFirst, onFirstCreated, companionDraftKey, ...popover
+  eligible, leadName, enableFirst, onFirstCreated, companionDraftKey, viewId, ...popover
 }: Omit<CreateWorkerPopoverProps, 'teamEnable'> & {
   eligible: boolean;
+  viewId: string;
   leadName: string;
   enableFirst: OrcaTeamFirstRequest;
   companionDraftKey?: string;
   onFirstCreated: (result: Extract<OrcaMemberCreationResult, { status: 'created' }>, form: CreateWorkerForm) => void;
 }) {
   const { leadSessionId, open, onClose } = popover;
-  const { run, blockingRun, viewing } = useOrcaTeamEnableRun(leadSessionId);
+  const { run, blockingRun, viewing } = useOrcaTeamEnableRun(leadSessionId, viewId);
+  useEffect(() => () => orcaTeamEnableRuns.background(viewId), [viewId]);
   const [edit, setEdit] = useState<{ leadSessionId: string; owner: DataOwnerGeneration; draft: WorkerTeamDraft } | null>(null);
   const canPlan = !!leadSessionId && eligible && isOrcaTeamModeEnabled() && !blockingRun;
   const editDraft = edit && edit.leadSessionId === leadSessionId && isDataOwnerGenerationCurrent(edit.owner) ? edit.draft : undefined;
@@ -105,7 +107,7 @@ export function OrcaTeamEnableDialog({
               }
               if (result.dispatched === true) clearAdoptedDraft?.();
               onFirstCreated(result, form);
-            }, { createsCompanionLead: Boolean(popover.companionLaunchContext) });
+            }, { viewId, createsCompanionLead: Boolean(popover.companionLaunchContext) });
             if (started) closeDialog();
             return !!started;
           },
@@ -115,12 +117,12 @@ export function OrcaTeamEnableDialog({
         <OrcaTeamEnableProgress
           key={run.sourceSessionId}
           run={run}
-          onBackground={() => orcaTeamEnableRuns.background(run)}
-          onDismiss={() => orcaTeamEnableRuns.dismiss(run)}
-          onDone={() => orcaTeamEnableRuns.complete(run)}
+          onBackground={() => orcaTeamEnableRuns.background(viewId)}
+          onDismiss={() => orcaTeamEnableRuns.dismiss(run, viewId)}
+          onDone={() => orcaTeamEnableRuns.complete(run, viewId)}
           onEdit={eligible && leadSessionId === run.sourceSessionId ? () => {
             if (!run.queue.canEditFailedEnable()) return;
-            orcaTeamEnableRuns.dismiss(run);
+            orcaTeamEnableRuns.dismiss(run, viewId);
             setEdit({ leadSessionId, owner: getDataOwnerGeneration(), draft: run.draft });
           } : undefined}
         />

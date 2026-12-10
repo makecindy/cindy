@@ -21,7 +21,10 @@ interface TeamEnableRun {
   readonly draft: WorkerTeamDraft;
 }
 
-let snapshot: { runs: readonly TeamEnableRun[]; viewing: TeamEnableRun | null } = { runs: [], viewing: null };
+let snapshot: {
+  runs: readonly TeamEnableRun[];
+  viewing: { run: TeamEnableRun; viewId: string } | null;
+} = { runs: [], viewing: null };
 const listeners = new Set<() => void>();
 const runState = new Map<TeamEnableRun, {
   unsubscribe: () => void;
@@ -59,17 +62,24 @@ export function isTeamEnableRunForSession(run: TeamEnableRun, sessionId: string)
 function removeRun(run: TeamEnableRun) {
   runState.get(run)?.unsubscribe();
   runState.delete(run);
-  publish({ runs: snapshot.runs.filter(item => item !== run), viewing: snapshot.viewing === run ? null : snapshot.viewing });
+  publish({ runs: snapshot.runs.filter(item => item !== run), viewing: snapshot.viewing?.run === run ? null : snapshot.viewing });
 }
 
-function backgroundRun(run: TeamEnableRun) {
-  const state = runState.get(run);
+function isViewing(run: TeamEnableRun, viewId: string) {
+  return snapshot.viewing?.run === run && snapshot.viewing.viewId === viewId;
+}
+
+function backgroundView(viewId: string) {
+  const viewing = snapshot.viewing;
+  if (viewing?.viewId !== viewId) return;
+  const state = runState.get(viewing.run);
   if (state) state.backgrounded = true;
-  if (snapshot.viewing === run) publish({ ...snapshot, viewing: null });
+  publish({ ...snapshot, viewing: null });
 }
 
-function dismissRun(run: TeamEnableRun) {
-  if (isTeamEnableRunBlocking(run) || runState.get(run)?.released) backgroundRun(run);
+function dismissRun(run: TeamEnableRun, viewId: string) {
+  if (!isViewing(run, viewId)) return;
+  if (isTeamEnableRunBlocking(run) || runState.get(run)?.released) backgroundView(viewId);
   else removeRun(run);
 }
 
@@ -92,7 +102,7 @@ export const orcaTeamEnableRuns = {
     result: Extract<OrcaMemberCreationResult, { status: 'created' }>,
     form: CreateWorkerForm,
     foreground: boolean,
-  ) => void, { createsCompanionLead = false } = {}): TeamEnableRun | null {
+  ) => void, { viewId, createsCompanionLead = false }: { viewId: string; createsCompanionLead?: boolean }): TeamEnableRun | null {
     if (!isOrcaTeamModeEnabled() || input.members.length === 0) return null;
     const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId));
     if (previousRuns.some(isTeamEnableRunBlocking)) return null;
@@ -148,23 +158,23 @@ export const orcaTeamEnableRuns = {
       notifiedFirstCreated = true;
       queueMicrotask(() => {
         if (isDataOwnerGenerationCurrent(owner)) {
-          onFirstCreated(first, input.members[0].form, !state.backgrounded && !state.teamEnded && snapshot.viewing === run);
+          onFirstCreated(first, input.members[0].form, !state.backgrounded && !state.teamEnded && isViewing(run, viewId));
         }
       });
     }
     runState.set(run, state);
-    publish({ runs: [...snapshot.runs, run], viewing: run });
+    publish({ runs: [...snapshot.runs, run], viewing: { run, viewId } });
     void queue.start();
     return run;
   },
-  view(run: TeamEnableRun) {
-    if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: run });
+  view(run: TeamEnableRun, viewId: string) {
+    if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });
   },
-  background: backgroundRun,
+  background: backgroundView,
   dismiss: dismissRun,
-  async complete(run: TeamEnableRun) {
+  async complete(run: TeamEnableRun, viewId: string) {
     const state = runState.get(run);
-    if (!state) return;
+    if (!state || !isViewing(run, viewId)) return;
     const { queue } = run;
     if (queue.getSnapshot().status === 'finished' && isTeamEnableRunBlocking(run)) {
       const ended = state.teamEnded || await queue.confirmTeamEnded(state.deviceId ?? null);
@@ -173,11 +183,11 @@ export const orcaTeamEnableRuns = {
         queue.stop('team-changed');
         state.released = true;
         state.backgrounded = true;
-        publish({ ...snapshot, viewing: snapshot.viewing === run ? null : snapshot.viewing });
+        publish({ ...snapshot, viewing: isViewing(run, viewId) ? null : snapshot.viewing });
         return;
       }
     }
-    dismissRun(run);
+    dismissRun(run, viewId);
   },
   captureTeamEnd,
   confirmTeamEnd(leadSessionId: string, deviceId?: string) {

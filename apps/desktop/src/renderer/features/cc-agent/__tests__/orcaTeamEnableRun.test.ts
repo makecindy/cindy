@@ -12,6 +12,7 @@ const form: CreateWorkerForm = {
 const members = [{ id: 'first', form }, { id: 'next', form }];
 const draft: WorkerTeamDraft = { members: [], pinnedDevices: [], customRoles: [] };
 const noTeam: OrcaActiveTeamCreationState = { teamId: null, hardLimit: 5, workers: [] };
+const viewId = 'test-view';
 
 function firstCreated(leadSessionId: string): Extract<OrcaMemberCreationResult, { status: 'created' }> {
   return {
@@ -52,7 +53,7 @@ describe('Orca team enable progress', () => {
     const teamA = orcaTeamEnableRuns.start({
       leadSessionId: source, members, enableFirst: async () => firstCreated(leadA),
       append: requestCreateOrcaMember, readActiveTeamState: readTeamA,
-    }, draft, vi.fn(), { createsCompanionLead: true })!;
+    }, draft, vi.fn(), { viewId, createsCompanionLead: true })!;
 
     const firstAttempt = await teamA.queue.start();
     expect(firstAttempt.members.map(({ progress }) => progress.status)).toEqual(['created', 'not-created']);
@@ -62,13 +63,13 @@ describe('Orca team enable progress', () => {
     const teamB = orcaTeamEnableRuns.start({
       leadSessionId: source, members: members.slice(0, 1), enableFirst: async () => firstCreated(leadB),
       append: requestCreateOrcaMember, readActiveTeamState: async () => noTeam,
-    }, draft, vi.fn(), { createsCompanionLead: true })!;
+    }, draft, vi.fn(), { viewId, createsCompanionLead: true })!;
     expect((await teamB.queue.start()).leadSessionId).toBe(leadB);
     createWorker.mockClear();
     readTeamA.mockClear();
-    orcaTeamEnableRuns.view(teamA);
+    orcaTeamEnableRuns.view(teamA, viewId);
 
-    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBe(teamA);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(teamA);
     expect(teamA.queue.canRetry('next')).toBe(true);
     const retried = await teamA.queue.retry(['next']);
     expect(readTeamA).toHaveBeenCalledExactlyOnceWith(leadA);
@@ -89,7 +90,7 @@ describe('Orca team enable progress', () => {
         readStarted.resolve();
         return roster.promise;
       },
-    }, draft, vi.fn())!;
+    }, draft, vi.fn(), { viewId })!;
     const finishing = run.queue.start();
     await readStarted.promise;
     orcaTeamEnableRuns.confirmTeamEnd(leadSessionId);
@@ -115,7 +116,7 @@ describe('Orca team enable progress', () => {
       const run = orcaTeamEnableRuns.start({
         leadSessionId: source, members, enableFirst, append: requestCreateOrcaMember,
         readActiveTeamState: async () => enableFirst.mock.calls.length ? teamWithFirst() : noTeam,
-      }, draft, onFirstCreated, { createsCompanionLead: companion })!;
+      }, draft, onFirstCreated, { viewId, createsCompanionLead: companion })!;
       const finishing = run.queue.start();
       await firstWrite.promise;
       const confirm = orcaTeamEnableRuns.captureTeamEnd(ended ? actualLead : source);
@@ -148,7 +149,7 @@ describe('Orca team enable progress', () => {
       leadSessionId: 'source', members, enableFirst, append: requestCreateOrcaMember,
       readActiveTeamState: async () => noTeam,
       readRoster: async () => noTeam,
-    }, draft, vi.fn(), { createsCompanionLead: true })!;
+    }, draft, vi.fn(), { viewId, createsCompanionLead: true })!;
     const finishing = run.queue.start();
     await firstWrite.promise;
     orcaTeamEnableRuns.captureTeamEnd(endedLead, device)();
@@ -156,7 +157,7 @@ describe('Orca team enable progress', () => {
     await finishing;
 
     expect(isTeamEnableRunBlocking(run)).toBe(true);
-    await orcaTeamEnableRuns.complete(run);
+    await orcaTeamEnableRuns.complete(run, viewId);
     expect(isTeamEnableRunBlocking(run)).toBe(!released);
     expect(orcaTeamEnableRuns.getSnapshot().runs).toContain(run);
     expect(run.queue.getSnapshot().members[0].progress).toMatchObject({ status: 'uncertain', leadSessionId: lead });

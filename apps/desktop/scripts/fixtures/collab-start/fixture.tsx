@@ -101,7 +101,8 @@ function Fixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(scenario !== 'team-enable');
   const [enableFirst] = useState(createOrcaEnableRequest);
-  const { run } = useOrcaTeamEnableRun('fixture-lead');
+  const viewId = 'fixture-lead-view';
+  const { run } = useOrcaTeamEnableRun('fixture-lead', viewId);
   const addWorker = scenario === 'add-worker';
   const remote = scenario === 'remote' || scenario === 'permission-remote-window-unavailable';
   const props: CreateWorkerPopoverProps = {
@@ -123,12 +124,12 @@ function Fixture({ scenario }: { scenario: string }) {
   };
   return (
     <>
-    <button type="button" data-ui-page-control onClick={() => run ? orcaTeamEnableRuns.view(run) : setOpen(true)}>
+    <button type="button" data-ui-page-control onClick={() => run ? orcaTeamEnableRuns.view(run, viewId) : setOpen(true)}>
       Reopen
     </button>
     {addWorker || scenario === 'draft'
       ? <CreateWorkerPopover {...props} />
-      : <OrcaTeamEnableDialog {...props} eligible={!remote} leadName="Cindy" enableFirst={enableFirst} onFirstCreated={() => {}} />}
+      : <OrcaTeamEnableDialog {...props} viewId={viewId} eligible={!remote} leadName="Cindy" enableFirst={enableFirst} onFirstCreated={() => {}} />}
     </>
   );
 }

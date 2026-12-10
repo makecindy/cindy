@@ -542,16 +542,18 @@ describe('CreateWorkerPopover', () => {
     const user = userEvent.setup();
     const onCreateSingle = vi.fn();
     const enable = createOrcaEnableRequest();
+    const viewId = 'lead-view';
     let stopFromOtherView: () => Promise<boolean>;
     function Harness() {
       const [open, setOpen] = useState(false);
-      const { run, blockingRun } = useOrcaTeamEnableRun('lead');
+      const { run, blockingRun } = useOrcaTeamEnableRun('lead', viewId);
       const { requestStop } = useStopOrcaCollabWithoutNavigation({ leadSessionId: 'lead' });
       stopFromOtherView = requestStop;
       return <>
-        <button onClick={() => blockingRun ? orcaTeamEnableRuns.view(blockingRun) : setOpen(true)}>Open collaboration</button>
-        {run && <button onClick={() => orcaTeamEnableRuns.view(run)}>View progress</button>}
+        <button onClick={() => blockingRun ? orcaTeamEnableRuns.view(blockingRun, viewId) : setOpen(true)}>Open collaboration</button>
+        {run && <button onClick={() => orcaTeamEnableRuns.view(run, viewId)}>View progress</button>}
         <OrcaTeamEnableDialog
+          viewId={viewId}
           leadSessionId="lead"
           leadName="Task"
           leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
@@ -689,7 +691,7 @@ describe('CreateWorkerPopover', () => {
   it.each([
     'default task', 'adopted draft', 'existing attachment', 'draft edited', 'attachment added',
     'browser comment', 'composer quote', 'background', 'background refresh failed', 'not dispatched',
-    'queued instruction', 'unknown delivery', 'missing outcome',
+    'queued instruction', 'unknown delivery', 'missing outcome', 'two views',
   ] as const)(
     'finishes a companion team without losing an unsent draft or taking over the route (%s)', async scenario => {
       const source = 'companion-team-source';
@@ -744,7 +746,10 @@ describe('CreateWorkerPopover', () => {
             }],
           }),
           getByLeadSession: async () => null,
-          createWorker: async () => ({ workerId: 'second-worker', workerSessionId: 'second-worker-session', dispatched: false }),
+          createWorker: async () => {
+            if (scenario === 'two views') throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
+            return { workerId: 'second-worker', workerSessionId: 'second-worker-session', dispatched: false };
+          },
         } },
       };
       onTestFinished(() => {
@@ -757,6 +762,7 @@ describe('CreateWorkerPopover', () => {
       function Harness() {
         const [open, setOpen] = useState(true);
         return <OrcaTeamEnableDialog
+          viewId="companion-view"
           leadSessionId={source}
           leadName="Companion"
           leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
@@ -780,7 +786,25 @@ describe('CreateWorkerPopover', () => {
           eligible
         />;
       }
-      render(<Harness />);
+      function LeadPreview() {
+        const viewId = 'embedded-lead-view';
+        const { run } = useOrcaTeamEnableRun(actualLead, viewId);
+        return <>
+          {run && <button onClick={() => orcaTeamEnableRuns.view(run, viewId)}>View Lead progress</button>}
+          <OrcaTeamEnableDialog
+            viewId={viewId}
+            leadSessionId={actualLead}
+            leadName="Lead preview"
+            onCreate={vi.fn()}
+            open={false}
+            onClose={vi.fn()}
+            enableFirst={vi.fn()}
+            onFirstCreated={vi.fn()}
+            eligible={false}
+          />
+        </>;
+      }
+      render(<><Harness />{scenario === 'two views' && <LeadPreview />}</>);
       await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
       await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
       await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
@@ -799,6 +823,15 @@ describe('CreateWorkerPopover', () => {
       }
       const expectedDraft = getDraft(source);
       await act(async () => { releaseFirst.resolve(); });
+      if (scenario === 'two views') {
+        await screen.findByText('orca.teamProgress.status.uncertain');
+        expect(screen.getAllByRole('dialog')).toHaveLength(1);
+        await user.keyboard('{Escape}');
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await user.click(screen.getByRole('button', { name: 'View Lead progress' }));
+        expect(screen.getAllByRole('dialog')).toHaveLength(1);
+        expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
+      }
       if (background) {
         expect(onFirstCreated).not.toHaveBeenCalled();
         expect(listSessions).toHaveBeenCalledOnce();
@@ -813,7 +846,8 @@ describe('CreateWorkerPopover', () => {
           unknown || scenario === 'missing outcome',
         );
       }
-      expect(getDraft(source)).toEqual(scenario === 'adopted draft' ? undefined : expectedDraft);
+      const adoptedDraft = scenario === 'adopted draft' || scenario === 'two views';
+      expect(getDraft(source)).toEqual(adoptedDraft ? undefined : expectedDraft);
     },
   );
 

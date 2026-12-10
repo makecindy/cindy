@@ -34,6 +34,7 @@ import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 import {
   Profiler,
   useCallback,
+  useId,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -3583,7 +3584,8 @@ function CCAgentSessionContent({
     if (orcaDeviceId) await refreshRemoteDeviceSessions(orcaDeviceId);
   }, [botChatIdentity, collabSessionId, companionLaunchContext, isCompactRail, navigate]);
 
-  const { run: teamEnableRun, blockingRun: blockingTeamEnableRun, viewing: viewingTeamEnableRun } = useOrcaTeamEnableRun(collabSessionId);
+  const teamProgressViewId = useId();
+  const { run: teamEnableRun, blockingRun: blockingTeamEnableRun, viewing: viewingTeamEnableRun } = useOrcaTeamEnableRun(collabSessionId, teamProgressViewId);
   const teamEnableEligible = isOrcaTeamModeEnabled() && Boolean(
     allowCollabToggle && !enableBusy && !collabEnabled && !readOnly && session?.status === 'active' && session.id === collabSessionId
     && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode,
@@ -3606,9 +3608,9 @@ function CCAgentSessionContent({
   };
   const openCollaborationDialog = () => {
     if (blockingTeamEnableRun) {
-      orcaTeamEnableRuns.view(blockingTeamEnableRun);
+      orcaTeamEnableRuns.view(blockingTeamEnableRun, teamProgressViewId);
     } else {
-      if (teamEnableRun && viewingTeamEnableRun) orcaTeamEnableRuns.background(teamEnableRun);
+      if (viewingTeamEnableRun) orcaTeamEnableRuns.background(teamProgressViewId);
       setCreateWorkerOpen(true);
     }
   };
@@ -7109,7 +7111,7 @@ function CCAgentSessionContent({
                             if (enableBusy) return;
                             openCollaborationDialog();
                           },
-                          onOpenTeamProgress: teamEnableRun ? () => orcaTeamEnableRuns.view(teamEnableRun) : undefined,
+                          onOpenTeamProgress: teamEnableRun ? () => orcaTeamEnableRuns.view(teamEnableRun, teamProgressViewId) : undefined,
                           onDisabledActivate: collabPolicy.unavailable
                             ? () => {
                                 if (enableBusy) return;
@@ -7401,6 +7403,7 @@ function CCAgentSessionContent({
         </ChatDisplaySnapshotProvider>
       </SessionNavigationModeProvider>
       <OrcaTeamEnableDialog
+        viewId={teamProgressViewId}
         eligible={teamEnableEligible}
         leadName={botChatIdentity?.name || session?.title || leadPaneLabel}
         enableFirst={enableTeamFirst}
