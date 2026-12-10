@@ -27495,6 +27495,7 @@
       "invalidKey": "Chiave API non valida",
       "temporarilyUnavailable": "Temporaneamente non disponibile",
       "billingRecovery": "Saldo insufficiente. Un test di connessione riuscito ripristina l'allocazione.",
+      "quotaResetOn": "Quota esaurita · rinnovo: {{time}}",
       "quotaResetTime": "Quota esaurita · si reimposta alle {{time}}",
       "sourceTierHint": "Ogni fonte parte come primaria. Puoi impostarla come riserva o ultima risorsa."
     },
@@ -27518,7 +27519,9 @@
         "paygNote": "Paga a consumo, senza quota di abbonamento",
         "unreadable": "Impossibile leggere la quota",
         "off": "Non in uso",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} crediti",
+        "creditsUnlimited": "{{left}}% · crediti illimitati"
       },
       "recentTitle": "Scelte recenti",
       "recentEmpty": "Nessuna attività ha ancora usato un percorso.",

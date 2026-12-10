@@ -19,6 +19,7 @@
   "serverId": "ID del server MCP: {{id}}",
   "exitFullscreen": "Esci da schermo intero",
   "mobileUpdateRequired": "Aggiorna Cindy su questo telefono per aprire questa scheda.",
+  "webViewUpdateRequired": "Aggiorna Android System WebView dallo store del dispositivo per aprire questa pagina.",
   "filesOnExecutionComputer": "Visualizza il contenuto del file sul computer di esecuzione",
   "source": {
     "official": "Cindy ufficiale",

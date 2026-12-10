@@ -26,6 +26,41 @@
       "provisional": "Consegna silenziosa"
     }
   },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnostica e feedback",
+    "toggle": "Invia dati diagnostici su arresti anomali ed errori",
+    "footer": "Disattivata per impostazione predefinita nelle versioni pubblicate negli store e attiva nelle build TestFlight, Beta e Canary. Puoi disattivarla in qualsiasi momento. Vengono inviati solo tipi di errore, codici di errore e conteggi con i dati sensibili oscurati. Le chat, gli allegati e i log di debug dettagliati su questo telefono non vengono mai inviati.",
+    "unconfigured": "Il caricamento dei dati diagnostici non è disponibile in questa versione.",
+    "status": {
+      "idle": "Nessun dato diagnostico da inviare",
+      "uploading": "Invio in corso…",
+      "pending": "{{n}} in attesa di invio",
+      "lastUpload": "Ultimo invio: {{time}}",
+      "lastUploadCode": "Ultimo invio: {{time}} · #{{code}}",
+      "waitingNetwork": "Invio automatico al ritorno della connessione"
+    },
+    "snapshot": "Invia un’istantanea dello stato",
+    "upload": "Carica dati diagnostici",
+    "sending": "Invio in corso…",
+    "enabledFeedback": "Diagnostica attivata. I dati diagnostici vengono inviati automaticamente in caso di arresti anomali o errori.",
+    "disabledFeedback": "Diagnostica disattivata. I dati in attesa di invio su questo telefono sono stati cancellati.",
+    "saveFailed": "Impossibile salvare l’impostazione. Potrebbe tornare al valore precedente dopo il riavvio.",
+    "result": {
+      "uploaded": "Dati inviati. Codice di riferimento #{{code}}",
+      "uploadedCopied": "Dati inviati. Codice #{{code}} copiato",
+      "uploadedNoCode": "Dati inviati",
+      "queuedOffline": "Nessuna connessione. I dati verranno inviati al ripristino della connessione.",
+      "queuedRetry": "Dati non ancora inviati. Nuovo tentativo automatico.",
+      "offline": "Nessuna connessione. Riprova quando torni online.",
+      "unconfigured": "Il caricamento dei dati diagnostici non è disponibile in questa versione.",
+      "consentRequired": "Accetta l’informativa sulla privacy prima di caricare i dati diagnostici.",
+      "consentUnknown": "Impossibile verificare il consenso relativo alla privacy. Riprova tra poco.",
+      "authPending": "Verifica dell’accesso in corso. Riprova tra poco.",
+      "busy": "Invio già in corso. Riprova tra poco.",
+      "disabled": "Attiva prima l’invio dei dati diagnostici su arresti anomali ed errori.",
+      "failed": "Impossibile inviare i dati. Riprova più tardi."
+    }
+  },
   "localLogs": {
     "upload": "Carica log",
     "uploadResult": {
