@@ -357,6 +357,7 @@ function botTaskDispatchHarness(
     },
     markOrcaRoleIfNeeded: asyncNoop,
     assertDesktopSendDispatched: noop,
+    isUndispatchedPermissionRejection: () => false,
     isSessionRunningError: () => false,
     GroupToolAuthorizationError: class extends Error {},
     AcceptedCallbackDispatchCancelled: class extends Error {},

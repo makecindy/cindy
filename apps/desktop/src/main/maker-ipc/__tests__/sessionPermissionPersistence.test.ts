@@ -23,7 +23,7 @@ vi.mock('../../localDb/client/current.js', () => ({
 
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from '../botPermissionSync.js';
 import { persistPermissionModeWithoutRuntime, profilePermissionForSessionMode } from '../sessionPermissionPersistence.js';
-import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
+import { awaitBotPermissionDispatch, isUndispatchedPermissionRejection, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 
@@ -196,6 +196,47 @@ describe('permission persistence without a live runtime', () => {
       expect(admitted).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBe(0);
     } finally { first.resolve(); second.resolve(); await result; vi.useRealTimers(); }
+  });
+
+  it('reports a permission rejection that lands after onDispatching as confirmed-undispatched', async () => {
+    const { session, send } = welcomeRuntime();
+    let guard!: () => void;
+    let dispatched = false;
+    let landChange!: () => void;
+    const permissionChangeLanded = new Promise<void>(resolve => { landChange = resolve; });
+    session.setTurnLifecycleObserver({
+      beforeProviderStart: async () => {
+        guard = await prepareBotPermissionDispatch(session);
+        landChange();
+      },
+      onDispatching: () => { dispatched = true; guard(); },
+      onUndispatched() {},
+      onTerminal() {},
+    });
+    const gate = deferred();
+    let write: Promise<void> | undefined;
+    try {
+      const pendingSend = session.send('Fixture completion notice', { messageUuid: 'wake-1' })
+        .then(value => ({ value }), error => ({ error }));
+      await permissionChangeLanded;
+      write = withBotPermissionChangeForBot('bot-1', () => gate.promise);
+      const outcome = await pendingSend;
+      expect(dispatched).toBe(true);
+      expect(outcome).toMatchObject({ error: expect.any(Object) });
+      expect(isUndispatchedPermissionRejection((outcome as { error: unknown }).error)).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+      gate.resolve();
+      await write;
+    } finally {
+      gate.resolve();
+      await write;
+      await session.close();
+    }
+  });
+
+  it('does not claim a permission rejection for errors raised elsewhere', () => {
+    expect(isUndispatchedPermissionRejection(new Error('Bot permissions are changing before dispatch'))).toBe(false);
+    expect(isUndispatchedPermissionRejection(null)).toBe(false);
   });
 
   it('refuses permission admission under an existing send fence', async () => {

@@ -981,7 +981,7 @@ import {
   persistAgentPlanModeChangeWith,
 } from './sessionPermissionSettings.js';
 import { watchSessionPermissionChanges, withSessionPermissionChange } from './sessionPermissionChange.js';
-import { awaitBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChange } from './botPermissionDispatch.js';
+import { awaitBotPermissionDispatch, isUndispatchedPermissionRejection, retryBotWelcomePermissionDispatch, withBotPermissionChange } from './botPermissionDispatch.js';
 import { getPluginHostToolCaller } from '../mcp-integrations/hostToolCaller.js';
 import {
   BotCapabilityRefreshDeferredError,
@@ -15228,7 +15228,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
             };
           }
-          if (notDispatched || !providerDispatched) await markCompletionWakeNotDispatched();
+          if (notDispatched || !providerDispatched || isUndispatchedPermissionRejection(err)) await markCompletionWakeNotDispatched();
           if (userPromptPreviewStarted) {
             rollbackAgentIslandUserPrompt(
               targetSessionId,
@@ -15358,7 +15358,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
           };
         }
-        if (notDispatched || !providerDispatched) await markCompletionWakeNotDispatched();
+        if (notDispatched || !providerDispatched || isUndispatchedPermissionRejection(err)) await markCompletionWakeNotDispatched();
         if (userPromptPreviewStarted) {
           rollbackAgentIslandUserPrompt(
             targetSessionId,

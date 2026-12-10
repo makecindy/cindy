@@ -72,6 +72,10 @@ function rejectChangingPermission(
   throw error;
 }
 
+export function isUndispatchedPermissionRejection(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && undispatched.has(error));
+}
+
 export async function retryBotWelcomePermissionDispatch<T>(
   sessionId: string,
   signal: AbortSignal | undefined,
