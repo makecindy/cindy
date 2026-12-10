@@ -4058,6 +4058,15 @@ describe('remoteSessionStore', () => {
       expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(true);
     });
 
+    it('does not mark an ended session running on a non-retryable non-terminal error for a newer turn', () => {
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+      pushTurnEvent('status', 1, { isRunning: true });
+      pushTurnEvent('done', 1, {});
+      pushTurnEvent('error', 2, { message: 'notice', isTerminal: false, willRetry: false });
+      expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: false, runtimeTurnRunning: false });
+      expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
+    });
+
     it.each([
       ['status', { isRunning: false }],
       ['done', {}],
