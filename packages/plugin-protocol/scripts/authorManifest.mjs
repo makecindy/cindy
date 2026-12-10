@@ -133,7 +133,7 @@ function declarationType(node, depth) {
     const key = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
     if (field.description) {
       const comment = field.description.replaceAll('*/', '* /').split('\n')
-        .map(line => line ? ` ${line}` : '').join(`\n${pad} *`);
+        .map(line => line.trimEnd()).map(line => line ? ` ${line}` : '').join(`\n${pad} *`);
       lines.push(`${pad}/**${comment} */`);
     }
     lines.push(`${pad}${key}${field.optional ? '?' : ''}: ${declarationType(field.shape, depth + 1)};`);

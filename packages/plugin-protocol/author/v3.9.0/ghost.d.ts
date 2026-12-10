@@ -456,7 +456,7 @@ export type GhostSecretOauthDecl = {
   /** 可选:授权成功后拉一次身份端点给账号打展示标签(设置页"已连接为 xxx");
    * url 仅 https 且域名须命中 hosts;labelPath 为响应 JSON 的点分路径
    * (与 exchange.tokenPath 同规则)。拉取失败不阻断授权(标签降级为空)。
-   * 
+   *
    * displayTemplate(可选,2026-07-15 增补):人类可读的展示名
    * 模板,`{点分路径}` 占位符从同一份身份响应取值(如 Slack auth.test 的
    * `"{team} · {user}"`)。与 labelPath 分工:labelPath 指向**稳定且唯一**的
