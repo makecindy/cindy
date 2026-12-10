@@ -53,6 +53,7 @@ import {
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import { createOrcaEnableRequest } from '../orcaMemberCreation';
+import { createWorkerDraft } from '../workerFormDraft';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
 
@@ -522,6 +523,38 @@ describe('CreateWorkerPopover', () => {
     ], expect.objectContaining({ members: [expect.anything(), expect.anything()] }));
     expect(enableOrca).not.toHaveBeenCalled();
     expect(onCreate).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unavailable previous-host companion visible until the member is reconfigured', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      deviceLink: {
+        invoke: async (_device: string, channel: string) => {
+          if (channel === 'maker:collaboration-settings:get') return { workerHardLimit: 5, workerSoftLimit: 3 };
+          return null;
+        },
+      },
+    };
+    const submit = vi.fn(() => true);
+    const values = { ...createWorkerDraft(false), selectedBotKey: 'local:previous-bot' };
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover
+      open deviceId="host-b" onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{
+        leadName: 'Lead', newTask: { recheckMembers: new Set(['member']) },
+        editDraft: { members: [{ id: 'member', values }], pinnedDevices: [], customRoles: [] },
+        onSubmit: submit,
+      }}
+    />);
+
+    const member = await screen.findByRole('button', { name: 'orca.teamView.companionUnavailable' });
+    await user.click(member);
+    expect(screen.getByText('orca.newTaskTeam.recheckMember')).toBeTruthy();
+    const writeToLead = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    expect(writeToLead.disabled).toBe(true);
+    await user.click(writeToLead);
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it.each([

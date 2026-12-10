@@ -1,10 +1,19 @@
 import { isDataOwnerGenerationCurrent, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createLogger } from '@/lib/logger';
+import { toast } from '@/lib/toast';
 import i18n from '@/i18n';
-import { createDeferredUiAssignment, rememberDeferredUiAssignment } from './deferredUiAssignment';
+import {
+  createDeferredUiAssignment,
+  dispatchDeferredUiAssignment,
+  rememberDeferredUiAssignment,
+  type DeferredUiAssignment,
+} from './deferredUiAssignment';
 import type { NewTaskTeamDraft } from './newTaskTeamDraft';
 import { createOrcaEnableRequest, requestCreateOrcaMember } from './orcaMemberCreation';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
+
+const log = createLogger('startNewTaskTeam');
 
 export async function startNewTaskTeam(
   leadSessionId: string,
@@ -14,6 +23,17 @@ export async function startNewTaskTeam(
 ) {
   const owner = getDataOwnerGeneration();
   const enable = createOrcaEnableRequest();
+  let leadInputAccepted = false;
+  let assignment: DeferredUiAssignment | undefined;
+  const dispatchAssignment = (waitForLeadHistory: boolean) => {
+    if (!assignment || !isDataOwnerGenerationCurrent(owner)) return;
+    const task = assignment;
+    assignment = undefined;
+    void dispatchDeferredUiAssignment(leadSessionId, task, { waitForLeadHistory }).catch(err => {
+      log.warn('Could not dispatch the first Worker assignment', err);
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(i18n.t('newChat.collaboration.assignmentFailed'));
+    });
+  };
   const run = orcaTeamEnableRuns.start({
     leadSessionId,
     leadDeviceId: deviceId,
@@ -27,7 +47,22 @@ export async function startNewTaskTeam(
     })),
     enableFirst: request => enable({ ...request, deviceId, deferredLeadInput: leadInput }),
     append: request => requestCreateOrcaMember({ ...request, deviceId }),
-  }, team.draft, () => {}, {});
+  }, team.draft, (result, form) => {
+    if (result.uiAssignmentSnapshotBeforeMs === undefined) return;
+    assignment = createDeferredUiAssignment({
+      options: { workerAgent: form.agent, deferDelegateTask: true, delegateTask: form.initialTask },
+      workerSessionId: result.workerSessionId,
+      snapshotBeforeMs: result.uiAssignmentSnapshotBeforeMs,
+      deviceId,
+    });
+    rememberDeferredUiAssignment(leadSessionId, assignment);
+    if (leadInputAccepted) dispatchAssignment(false);
+  }, {
+    onLeadInputSent: () => {
+      leadInputAccepted = true;
+      dispatchAssignment(true);
+    },
+  });
   if (!run) return;
 
   const first = await new Promise<ReturnType<typeof run.queue.getSnapshot>['members'][number]['progress']>(
@@ -45,18 +80,5 @@ export async function startNewTaskTeam(
   );
   if (!isDataOwnerGenerationCurrent(owner) || first.status !== 'created') return;
 
-  const deferredUiAssignment = first.uiAssignmentSnapshotBeforeMs !== undefined
-    ? createDeferredUiAssignment({
-        options: {
-          workerAgent: team.members[0].form.agent,
-          deferDelegateTask: true,
-          delegateTask: team.members[0].form.initialTask,
-        },
-        workerSessionId: first.workerSessionId,
-        snapshotBeforeMs: first.uiAssignmentSnapshotBeforeMs,
-        deviceId,
-      })
-    : undefined;
-  rememberDeferredUiAssignment(leadSessionId, deferredUiAssignment);
-  return { workerSessionId: first.workerSessionId, deferredUiAssignment };
+  return { workerSessionId: first.workerSessionId };
 }

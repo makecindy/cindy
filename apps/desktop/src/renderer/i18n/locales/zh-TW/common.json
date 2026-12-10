@@ -23949,6 +23949,8 @@
       "lead": "Lead",
       "writeToLead": "寫給 Lead 的話",
       "createTogether": "傳送第一句話時，任務和團隊一起建立",
+      "recheckTeam": "任務電腦已更換，請先核對團隊成員的設定。",
+      "recheckMember": "請在任務電腦上核對這位成員的設定。",
       "teamCount_other": "團隊 · {{count}} 人",
       "members": "已設定成員：{{names}}",
       "sendAndEnable": "傳送並開啟協同",

@@ -47,6 +47,7 @@ const runState = new Map<TeamEnableRun, {
   newTask: boolean;
   pendingNewTaskView: boolean;
   leadInputSent: boolean;
+  onLeadInputSent?: () => void;
   noteTeamEnd: (event: TeamEndEvent) => void;
   deviceId: string | undefined;
 }>();
@@ -128,7 +129,11 @@ export const orcaTeamEnableRuns = {
     result: Extract<OrcaMemberCreationResult, { status: 'created' }>,
     form: CreateWorkerForm,
     foreground: boolean,
-  ) => void, { viewId, createsCompanionLead = false }: { viewId?: string; createsCompanionLead?: boolean }): TeamEnableRun | null {
+  ) => void, { viewId, createsCompanionLead = false, onLeadInputSent }: {
+    viewId?: string;
+    createsCompanionLead?: boolean;
+    onLeadInputSent?: () => void;
+  }): TeamEnableRun | null {
     if (!isOrcaTeamModeEnabled() || input.members.length === 0) return null;
     const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId));
     if (previousRuns.some(isTeamEnableRunBlocking)) return null;
@@ -153,6 +158,7 @@ export const orcaTeamEnableRuns = {
       newTask: viewId === undefined,
       pendingNewTaskView: viewId === undefined,
       leadInputSent: false,
+      onLeadInputSent,
       noteTeamEnd,
       deviceId,
     };
@@ -219,6 +225,7 @@ export const orcaTeamEnableRuns = {
     const state = run && runState.get(run);
     if (!state || state.leadInputSent) return;
     state.leadInputSent = true;
+    state.onLeadInputSent?.();
     publish({ ...snapshot });
   },
   hasSentLeadInput(run: TeamEnableRun) {

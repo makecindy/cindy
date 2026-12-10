@@ -23949,6 +23949,8 @@
       "lead": "Lead",
       "writeToLead": "Lead에게 메시지 쓰기",
       "createTogether": "첫 메시지를 보내면 작업과 팀이 함께 생성됩니다",
+      "recheckTeam": "새 컴퓨터에서 보내기 전에 팀 설정을 확인하세요.",
+      "recheckMember": "새 컴퓨터에서 이 멤버의 설정을 확인하세요.",
       "teamCount_other": "팀 · {{count}}명",
       "members": "팀 멤버: {{names}}",
       "sendAndEnable": "보내고 협업 시작",

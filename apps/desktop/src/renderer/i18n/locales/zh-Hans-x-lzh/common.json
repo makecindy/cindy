@@ -23949,6 +23949,8 @@
       "lead": "Lead",
       "writeToLead": "致 Lead",
       "createTogether": "首言既发，差事与团队同建",
+      "recheckTeam": "差事之机已更，先核团队成员之设。",
+      "recheckMember": "请核此成员在差事之机上的设置。",
       "teamCount_other": "团队 · {{count}} 人",
       "members": "已备成员：{{names}}",
       "sendAndEnable": "发言并启协同",

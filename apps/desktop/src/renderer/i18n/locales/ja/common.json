@@ -23949,6 +23949,8 @@
       "lead": "Lead",
       "writeToLead": "Lead にメッセージを書く",
       "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
+      "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
+      "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
       "teamCount_other": "チーム · {{count}} 人",
       "members": "チームメンバー：{{names}}",
       "sendAndEnable": "送信してコラボレーションを開始",

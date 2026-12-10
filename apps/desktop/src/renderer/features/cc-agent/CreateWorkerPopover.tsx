@@ -232,7 +232,7 @@ export interface CreateWorkerPopoverProps {
   teamEnable?: {
     leadName: string;
     editDraft?: WorkerTeamDraft;
-    newTask?: { seedDraft?: WorkerTeamDraft };
+    newTask?: { seedDraft?: WorkerTeamDraft; recheckMembers?: ReadonlySet<string> };
     onSubmit: (members: readonly TeamEnableMember[], draft: WorkerTeamDraft) => boolean;
   };
 }
@@ -257,6 +257,7 @@ interface TeamEditorContext {
   permission: OrcaWorkerPermissionPreference | null;
   updatePermission: (value: OrcaWorkerPermissionPreference) => void;
   firstMemberId?: string;
+  recheckMembers?: ReadonlySet<string>;
   readBaseContext: () => Promise<WorkerProjectContext>;
   report: (id: string, prepared: PreparedTeamMember | null) => void;
 }
@@ -532,11 +533,12 @@ function CreateWorkerPopoverForm({
     if (!open || !companionPickerEnabled || hasLoadedBotProfiles()) return;
     void ensureBotProfilesLoaded().catch(() => {});
   }, [companionPickerEnabled, open]);
+  const recheckingMember = teamMember?.context.recheckMembers?.has(teamMember.member.id) === true;
   useEffect(() => {
-    if (!open || !companionPickerEnabled) {
+    if (!recheckingMember && (!open || !companionPickerEnabled)) {
       patchDraft({ selectedBotKey: null });
     }
-  }, [companionPickerEnabled, open]);
+  }, [companionPickerEnabled, open, patchDraft, recheckingMember]);
   const excludedBotKeySet = useMemo(() => {
     const set = new Set<string>();
     const addKey = (raw: string | null | undefined) => {
@@ -1522,7 +1524,7 @@ function CreateWorkerPopoverForm({
         const roles = fromRemoteWorkerRoles(remote, modelSelectionScope);
         setRemoteRoles({ deviceId: leadDeviceId, prefs: roles, memory: 'host' });
         const stored = fromRemoteWorkerDefaults(remote, modelSelectionScope) ?? DEFAULT_WORKER_CREATION_PREFS;
-        if (interactedRef.current) {
+        if (editingTeamMember || interactedRef.current) {
           setPrefs(stored);
           return;
         }
@@ -1533,14 +1535,14 @@ function CreateWorkerPopoverForm({
         const unsupported = extractIpcError(error)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
         setRemoteRoles({ deviceId: leadDeviceId, prefs: null, memory: unsupported ? 'controller' : 'none' });
         if (unsupported) {
-          if (interactedRef.current) setPrefs(readWorkerCreationPrefs());
+          if (editingTeamMember || interactedRef.current) setPrefs(readWorkerCreationPrefs());
           else restoreFormRef.current({ stored: readWorkerCreationPrefs(), roles: EMPTY_WORKER_ROLE_PREFS, prefsFromHost: false });
         }
       });
     return () => {
       disposed = true;
     };
-  }, [leadDeviceId, modelSelectionScope, open, remoteRolesRequest]);
+  }, [editingTeamMember, leadDeviceId, modelSelectionScope, open, remoteRolesRequest]);
   const selectRole = useCallback(
     (next: string | null) => {
       if (next === selectedRole) return;
@@ -2244,6 +2246,7 @@ function CreateWorkerPopoverForm({
       }
     },
     firstMemberId: teamDraft.members[0]?.id,
+    recheckMembers: teamEnable?.newTask?.recheckMembers,
     readBaseContext: readTeamBaseContext,
     report: reportPrepared,
   } : null;
@@ -2379,6 +2382,7 @@ function CreateWorkerPopoverForm({
           changeRole={changeTeamMemberRole}
           validateMember={(values, id) => Boolean(preparedFor(values, id))}
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
+          memberNotice={id => teamEnable.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           Editor={TeamWorkerEditor}
           prepareAllMembers

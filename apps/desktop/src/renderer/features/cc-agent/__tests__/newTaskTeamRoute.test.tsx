@@ -1,0 +1,254 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { Tooltip } from '@/components/ui/tooltip';
+import { WorktreeProvider } from '@/contexts/WorktreeContext';
+import { PrRefsProvider } from '@/contexts/PrRefsContext';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import i18n from '@/i18n';
+import { registerDesktopRemoteOutboxHandlers } from '@/lib/desktopRemoteOutbox';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { patchDraft, setNewMakerDraftOwner, switchVendor } from '@/state/newMakerDraft';
+import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
+import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
+import { CCAgentSessionView } from '../CCAgentSessionView';
+import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
+import { FeatureSidebarSlotProvider } from '../../feature-context';
+
+const deviceId = 'fixture-team-host';
+const projectDir = '/fixture/team-project';
+const modelId = 'codex/gpt-5.5';
+const ownerId = 'fixture-team-owner';
+
+const hostCatalogue = vi.hoisted(() => {
+  const models = [{ id: 'codex/gpt-5.5', name: 'GPT 5.5', contextWindow: 200000, efforts: [], defaultEffort: null }];
+  return {
+    providers: [{
+      id: 'fixture-team-provider', name: 'Fixture provider', source: 'user', connected: true, auth: { method: 'none' },
+      agents: ['codex'], remoteInvocationEnabled: true, routing: { codex: {} }, models: { codex: models },
+    }],
+    capabilities: {
+      supportOrca: true, supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true,
+      supportsDeferredOrcaUiAssignment: true,
+      availableModels: models.map(model => ({ ...model, displayName: model.name })), effortLevels: [],
+      permissionModes: [{ id: 'auto', displayName: 'Auto' }], hasFastMode: false,
+    },
+    devices: [{ deviceId: 'fixture-team-host', name: 'Team Host', online: true, remoteControlEnabled: true, controlEnabled: true, platform: 'linux' }],
+  };
+});
+
+vi.mock('@/contexts/AuthContext', async importOriginal => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useAuth: () => ({ dataOwnerId: ownerId, dataOwnerGeneration: getDataOwnerGeneration().generation }),
+}));
+
+vi.mock('@/hooks/useVendorAuthGate', () => ({
+  useVendorAuthGate: () => ({ checkAndConfirm: async () => ({ proceed: true }) }),
+}));
+
+vi.mock('@/hooks/useAgentCapabilities', async importOriginal => ({
+  ...await importOriginal<typeof import('@/hooks/useAgentCapabilities')>(),
+  useAgentCapabilities: () => ({ capabilities: hostCatalogue.capabilities, loading: false, error: null }),
+}));
+
+vi.mock('@/hooks/useProviders', async importOriginal => ({
+  ...await importOriginal<typeof import('@/hooks/useProviders')>(),
+  useProviders: () => ({ providers: hostCatalogue.providers, loading: false }),
+}));
+
+vi.mock('@/hooks/useDeviceProviders', async importOriginal => ({
+  ...await importOriginal<typeof import('@/hooks/useDeviceProviders')>(),
+  useDeviceProviders: () => ({ providers: hostCatalogue.providers, loading: false, unsupported: false, error: null }),
+}));
+
+vi.mock('@/hooks/useControllableDevices', async importOriginal => ({
+  ...await importOriginal<typeof import('@/hooks/useControllableDevices')>(),
+  useSelectableDevices: () => ({ devices: hostCatalogue.devices, loaded: true }),
+}));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>(),
+  useDeviceLinkDeviceList: () => hostCatalogue.devices,
+}));
+
+vi.mock('../hooks/useCollabProjectPolicy', () => ({
+  useCollabProjectPolicy: () => ({ enabled: true, loading: false, unavailable: false }),
+}));
+
+afterEach(() => {
+  cleanup();
+  registerDesktopRemoteOutboxHandlers({ onCreationCompleted: undefined });
+  setNewMakerDraftOwner(null);
+  setDataOwnerGeneration(null);
+  window.localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+it('configures a team from a full new-task page and opens progress in its remote task', async () => {
+  vi.stubEnv('DEV', true);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('CSS', { escape: (value: string) => value });
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => document.body });
+  Object.defineProperty(HTMLElement.prototype, 'hasPointerCapture', { configurable: true, value: () => false });
+  Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
+  Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
+  const session = {
+    id: '', agentKind: 'codex', model: modelId, providerId: 'fixture-team-provider',
+    permissionMode: 'auto', workspaceKind: 'project', workingDir: projectDir, title: 'Team project',
+    deviceLinkDeviceId: deviceId, status: 'active', createdAt: '2026-12-10T19:00:00.000Z',
+  };
+  const workers: Array<{ id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: string }> = [];
+  const addWorker = (label: string) => {
+    const worker = { id: `worker-${label}`, sessionId: `session-${label}`, teamId: 'fixture-team', leadSessionId: session.id, label, status: 'idle' };
+    workers.push(worker);
+    return { workerId: worker.id, workerSessionId: worker.sessionId, dispatched: false };
+  };
+  const reply = Promise.withResolvers<void>();
+  const inputReply = Promise.withResolvers<void>();
+  const inputProjection = (): AgentInputProjection => ({
+    sessionId: session.id, turnInProgress: false, pendingQueue: [], steeringQueueClientIds: [],
+    queuePaused: false, queueExpanded: false, queueInteractionLocks: [], queueEditLocks: [],
+    queueAbortPending: false, error: null, recovery: null, errorRetryText: null, credentialSwitchWait: null,
+  });
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[] = []) => {
+    switch (channel) {
+      case 'maker:get-new-maker-defaults':
+        return { model: modelId, providerId: 'fixture-team-provider', selectedAgentKind: 'codex', permissionMode: 'auto' };
+      case 'maker:get-capabilities': return hostCatalogue.capabilities;
+      case 'maker:list-available-agents': return ['codex'];
+      case 'maker:worker-roles:get': return { roles: [] };
+      case 'maker:worker-roles:apply': return {};
+      case 'maker:worker-permission-preference': return { defaultMode: 'auto', override: null };
+      case 'maker:provider:list': return { providers: hostCatalogue.providers };
+      case 'maker:create-session':
+        session.id = (args[0] as { id: string }).id;
+        return { sessionId: session.id, workDir: projectDir };
+      case 'local-db:sessions:get': return session;
+      case 'local-db:sessions:list': return [];
+      case 'local-db:messages:list': return [];
+      case 'maker:collaboration-settings:get': return { workerHardLimit: 6, workerSoftLimit: 4 };
+      case 'local-db:orca-workflows:list-workers-by-lead': return workers;
+      case 'local-db:orca-workflows:get-by-lead': return workers.length ? { id: 'fixture-team', leadSessionId: session.id, status: 'active' } : null;
+      case 'maker:session:enable-orca':
+        await reply.promise;
+        return addWorker((args[1] as { label: string }).label);
+      case 'maker:input:enqueue':
+        await inputReply.promise;
+        return inputProjection();
+      case 'maker:input:get-projection': return inputProjection();
+      case 'maker:worker:create': return addWorker((args[0] as { label: string }).label);
+      case 'maker:orca:execution-devices': return { devices: [] };
+      case 'maker:list-agent-skills': return { success: true, skills: [] };
+      case 'maker:list-agent-commands': return { success: true, commands: [] };
+      default: return null;
+    }
+  });
+  const unsubscribe = () => () => {};
+  vi.stubGlobal('electronAPI', {
+    platform: 'linux',
+    remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
+    worktreeListAll: async () => [],
+    voiceInput: {
+      getDataSnapshot: () => ({ settings: getDefaultVoiceInputSettings('linux') }),
+      getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
+      onDataChanged: unsubscribe, onEvent: unsubscribe, onGlobalShortcutTrigger: unsubscribe,
+    },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: unsubscribe },
+    onNewMakerWorktreeBranchChanged: unsubscribe,
+    onSelectionContextMenuAddToChat: unsubscribe,
+    onUsageSessionSpendChanged: unsubscribe,
+    gitContext: { listAllPrRefs: async () => [], listPrRefs: async () => [], onPrRefsChanged: unsubscribe },
+    sidebarSettings: {
+      loadSnapshot: () => ({
+        dataOwnerId: ownerId, ownerGeneration: getDataOwnerGeneration().generation,
+        hiddenProjectKeys: [], pinnedOrder: [], pinnedOrderIsAuthoritative: false, hiddenMainViewGhostIds: [],
+      }),
+      onHiddenProjectKeysChanged: unsubscribe,
+    },
+    deviceLink: {
+      invoke, getState: async () => ({ linkStatus: 'online' }),
+      subscribe: async () => undefined, unsubscribe: async () => undefined,
+      onRemotePush: unsubscribe, onStatusChanged: unsubscribe, onPresenceChanged: unsubscribe,
+      onControlTargetChanged: unsubscribe, onPeerLinkReset: unsubscribe, onResponsivenessChanged: unsubscribe,
+    },
+    maker: {
+      listAvailableAgents: async () => ['codex'], getCapabilities: async () => hostCatalogue.capabilities,
+      silentEncryptedRetryGet: async () => ({ enabled: false }),
+      crossAgent: { onStep: unsubscribe, detect: async () => ({ items: [] }) },
+      onDesktopCommandTriggered: unsubscribe, onPiPackagesChanged: unsubscribe,
+      onSessionCredentialSwitchApplied: unsubscribe, onSessionCredentialSwitchFailed: unsubscribe,
+    },
+    localDb: {
+      sessions: { list: async () => [], get: async () => session, errorTailPending: async () => [] },
+      messages: { list: async () => [] },
+      recentWorkdirs: { list: async () => [], onChanged: unsubscribe },
+      projectAliases: { list: async () => [], onChanged: unsubscribe },
+    },
+  });
+  setDataOwnerGeneration(ownerId);
+  setNewMakerDraftOwner(ownerId);
+  registerDesktopRemoteOutboxHandlers({ onCreationCompleted: makerChatStore.resumeRemoteOptimisticSends });
+  switchVendor('codex');
+  patchDraft({ workingDir: projectDir, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Team Host' });
+  await i18n.changeLanguage('zh-CN');
+  const router = createMemoryRouter([
+    { path: '/cc-agent/new', element: <NewMakerDraftRoute /> },
+    { path: '/cc-agent/:sessionId', element: <CCAgentSessionView navigationMode="route-owner" /> },
+  ], { initialEntries: ['/cc-agent/new'] });
+  const user = userEvent.setup();
+  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}>
+      <RouterProvider router={router} />
+    </FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+
+  const editor = await waitFor(() => {
+    const input = document.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (!input) throw new Error('The Lead composer is waiting for the draft');
+    return input;
+  });
+  await user.click(editor);
+  await user.type(editor, 'Hello Lead');
+  expect(editor.textContent).toBe('Hello Lead');
+  const menu = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('extraDirs.menuAria') });
+  await waitFor(() => expect(menu.disabled).toBe(false));
+  await user.click(menu);
+  expect(menu.getAttribute('aria-expanded')).toBe('true');
+  await user.click(await screen.findByRole('menuitemcheckbox', { name: i18n.t('newChat.collaboration.modeLabel') }));
+  await user.click(await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team') }));
+  const template = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview') });
+  await waitFor(() => expect(template.disabled).toBe(false));
+  await user.click(template);
+  const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  await user.click(save);
+  await user.click(await screen.findByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: 2 }) }));
+  const reopenSave = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
+  await waitFor(() => expect(reopenSave.disabled).toBe(false));
+  await user.click(reopenSave);
+  expect(editor.textContent).toBe('Hello Lead');
+  await user.click(await screen.findByRole('button', { name: i18n.t('orca.newTaskTeam.sendAndEnable') }));
+
+  const progress = await screen.findByRole('dialog', { name: i18n.t('orca.teamProgress.title') });
+  await within(progress).findByText(i18n.t('orca.teamProgress.status.creating'), { exact: true });
+  expect(router.state.location.pathname).toBe(`/cc-agent/${session.id}`);
+  expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:session:enable-orca')).toEqual([
+    [deviceId, 'maker:session:enable-orca', [session.id, expect.objectContaining({ role: 'developer' })]],
+  ]);
+  expect(within(progress).queryByText(i18n.t('orca.newTaskTeam.firstMessageSent'))).toBeNull();
+  expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
+  await act(async () => reply.resolve());
+  await within(progress).findByText(i18n.t('orca.teamProgress.summary', { created: 2, total: 2 }));
+  await waitFor(() => expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toEqual([
+    [deviceId, 'maker:input:enqueue', [session.id, expect.objectContaining({ text: 'Hello Lead' }), expect.anything()]],
+  ]));
+  expect(within(progress).queryByText(i18n.t('orca.newTaskTeam.firstMessageSent'))).toBeNull();
+  await act(async () => inputReply.resolve());
+  await within(progress).findByText(i18n.t('orca.newTaskTeam.firstMessageSent'));
+});

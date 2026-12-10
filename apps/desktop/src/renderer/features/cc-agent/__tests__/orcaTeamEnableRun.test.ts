@@ -76,6 +76,57 @@ describe('Orca team enable progress', () => {
     expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
   });
 
+  it('dispatches the first Worker task exactly once when a retry succeeds after Lead acceptance', async () => {
+    hostCreation();
+    const leadId = 'new-task-retry';
+    const enableOrca = vi.fn()
+      .mockRejectedValueOnce(new Error('[INVALID_PARAMS] Worker model unavailable'))
+      .mockResolvedValueOnce({ ...firstCreated(leadId), dispatched: false, uiAssignmentSnapshotBeforeMs: 55 });
+    const dispatchOrcaUiAssignment = vi.fn(async () => {});
+    Object.assign(window.electronAPI, { maker: { enableOrca, dispatchOrcaUiAssignment } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState').mockResolvedValue(noTeam);
+    const team = {
+      version: 1 as const,
+      draft,
+      members: [{ id: 'first', form: { ...form, initialTask: 'Review the changes' } }],
+    };
+
+    expect(await startNewTaskTeam(leadId, team, 'First note to Lead')).toBeUndefined();
+    const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
+    await run.queue.start();
+    expect(run.queue.getSnapshot().members[0].progress.status).toBe('not-created');
+    orcaTeamEnableRuns.noteLeadInputSent(leadId);
+    expect(dispatchOrcaUiAssignment).not.toHaveBeenCalled();
+
+    await run.queue.retry(['first']);
+    await run.queue.retry(['first']);
+    expect(enableOrca).toHaveBeenCalledTimes(2);
+    expect(enableOrca).toHaveBeenLastCalledWith(leadId, expect.objectContaining({ deferDelegateTask: true }));
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledExactlyOnceWith(
+      leadId, 'first-session', 'Review the changes', 55, false,
+    );
+  });
+
+  it('shows an unconfirmed first creation after Lead acceptance and never retries it', async () => {
+    const append = hostCreation();
+    const leadId = 'new-task-uncertain';
+    const enableOrca = vi.fn().mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] creation reply lost'));
+    Object.assign(window.electronAPI, { maker: { enableOrca } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState').mockResolvedValue(noTeam);
+    vi.spyOn(creationState, 'readOrcaCreationRoster').mockResolvedValue({ teamId: null, workers: [] });
+
+    expect(await startNewTaskTeam(leadId, { version: 1, draft, members }, 'First note to Lead')).toBeUndefined();
+    const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
+    orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
+    orcaTeamEnableRuns.noteLeadInputSent(leadId);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
+    expect(run.queue.getSnapshot().members[0].progress.status).toBe('uncertain');
+    expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(true);
+    await run.queue.retry(['first']);
+    expect(enableOrca).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+  });
+
   it('retries a rejected member on its original Lead after the same companion creates another team', async () => {
     const createWorker = hostCreation().mockRejectedValueOnce(new Error('[WORKER_LIMIT_HARD_EXCEEDED] No slot'));
     const source = 'companion-source';

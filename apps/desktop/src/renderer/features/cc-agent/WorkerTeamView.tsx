@@ -63,6 +63,7 @@ export interface WorkerTeamViewProps {
   changeRole: (draft: WorkerDraftValues, role: string) => WorkerDraftValues;
   validateMember: (draft: WorkerDraftValues, id: string) => boolean;
   memberError?: (id: string) => string | undefined;
+  memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
   onSubmit: (members: readonly WorkerMemberDraft[], displayNames: readonly string[]) => void;
@@ -80,11 +81,12 @@ interface TeamMemberCard {
   companion: SelectableCompanion | null;
   valid: boolean;
   error?: string;
+  notice?: string;
 }
 
 export function WorkerTeamView({
   open, onClose, lead, draft, onDraftChange, devices, roles, companions, limits,
-  restoreMember, changeRole, validateMember, memberError, modelLabel, Editor, onSubmit, title, headerControls,
+  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, Editor, onSubmit, title, headerControls,
   prepareAllMembers = false, submitLabel, submitHint,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -131,6 +133,7 @@ export function WorkerTeamView({
       companion,
       valid: validDraft && available && companionAvailable,
       error: memberError?.(member.id),
+      notice: memberNotice?.(member.id),
     };
   });
   const selected = cards.find(({ member }) => member.id === selectedId);
@@ -295,6 +298,7 @@ export function WorkerTeamView({
           <span className="text-11 text-[var(--text-secondary)]">{t('orca.teamView.startsImmediately')}</span>
         )}
       </button>
+      {card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
       {card.error ? <p id={`${card.member.id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
         : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{t('orca.teamView.invalidMember')}</span>}
       {count > 1 && (

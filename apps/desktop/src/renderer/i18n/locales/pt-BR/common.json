@@ -24365,6 +24365,8 @@
       "members": "Membros da equipe: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
       "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "recheckTeam": "Revise as configurações da equipe antes de enviar pelo novo computador.",
+      "recheckMember": "Confira as configurações deste membro no novo computador.",
       "teamCount_one": "Equipe · {{count}} membro",
       "teamCount_many": "Equipe · {{count}} membros",
       "teamCount_other": "Equipe · {{count}} membros"

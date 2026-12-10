@@ -73,6 +73,7 @@ const queuedMember = z.object({
 }) satisfies z.ZodType<OrcaQueuedMember>;
 const teamDraftSchema = z.object({
   version: z.literal(1),
+  hostDeviceId: locationId.optional(),
   draft: z.object({
     members: z.array(editorMember).min(1),
     pinnedDevices: z.array(z.string()),
@@ -83,6 +84,7 @@ const teamDraftSchema = z.object({
 
 export interface NewTaskTeamDraft {
   version: 1;
+  hostDeviceId?: string | null;
   draft: WorkerTeamDraft;
   members: readonly OrcaQueuedMember[];
 }
@@ -94,4 +96,34 @@ export function readNewTaskTeamDraft(value: unknown): NewTaskTeamDraft | undefin
   if (members.length !== draft.members.length || new Set(members.map(member => member.id)).size !== members.length
     || members.some(({ id }, index) => draft.members[index].id !== id)) return undefined;
   return stored.data;
+}
+
+export function getNewTaskTeamMembersToRecheck(team: NewTaskTeamDraft, deviceId: string | null): string[] {
+  if ((team.hostDeviceId ?? null) === deviceId) return [];
+  return team.members.flatMap(({ id, form }, index) => {
+    const values = team.draft.members[index]?.values;
+    return form.botId || form.executionDeviceId || form.agent === 'acp' || form.workingDir || form.worktree
+      || (form.modelGroup && values?.modelGroupOrigin !== 'lead') || values?.modelSelectionChosen
+      || form.agentDeviceId ? [id] : [];
+  });
+}
+
+export function followNewTaskTeamHost(team: NewTaskTeamDraft, deviceId: string | null): NewTaskTeamDraft {
+  if ((team.hostDeviceId ?? null) === deviceId) return team;
+  return {
+    ...team,
+    hostDeviceId: deviceId,
+    members: team.members.map(({ id, form }) => ({
+      id,
+      form: {
+        ...form,
+        model: '',
+        providerId: null,
+        effort: undefined,
+        fast: undefined,
+        agentDeviceId: undefined,
+        modelGroup: undefined,
+      },
+    })),
+  };
 }
