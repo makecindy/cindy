@@ -1,4 +1,6 @@
-import { getPluginToolUi, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { staticNavIconSvg } from './navIconStatic.js';
+import { NAV_ICON_INPUT_BYTES, sanitizeNavIconFile } from '@cindy/plugin-protocol/nav-icon';
+import { getPluginToolUi, hasInvalidGhostNavIcon, pluginHasToolUi } from '@cindy/plugin-protocol';
 import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import { FeatureRetirementStore } from './featureRetirementStore.js';
@@ -430,6 +432,7 @@ export type UninstallResult = { ok: true } | { rejection: UninstallRejection };
 export interface GhostUninstallOptions {
   notify?: boolean;
   assertCurrent?: () => void;
+  confirmedPackage?: { approval: string; assertCurrent(): void };
   cleanupPrivateState?: true;
   recordBuiltinTombstone?: boolean;
 }
@@ -440,6 +443,10 @@ export interface GhostUninstallStateContext {
 }
 
 type GhostPendingUninstall = Extract<GhostPendingMutation, { kind: 'uninstall' }>;
+
+function uninstallTrashPath(installDir: string, trashId: string): string {
+  return path.join(path.dirname(installDir), '.cindy-uninstall-' + trashId);
+}
 
 export interface LegacyGhostApprovalProjection {
   manifest: GhostManifest;
@@ -656,6 +663,7 @@ function canTakeBareKey(
 }
 
 export class GhostManager {
+  private readonly navIcons = new Map<string, { stamp: string; icons: Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> }>();
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
     scan: () => this.listAsync(),
@@ -1378,7 +1386,10 @@ export class GhostManager {
     }
   }
 
+  private uninstallReadRoots: { contentRoot: string; stateRoot: string } | null = null;
+
   private ensureCurrentOwnerContextSync(): { contentRoot: string; stateRoot: string } {
+    if (this.uninstallReadRoots) return this.uninstallReadRoots;
     if (this.activeMutationContext) {
       return {
         contentRoot: this.activeMutationContext.contentRoot,
@@ -1515,6 +1526,18 @@ export class GhostManager {
       }
       try {
         if (marker.kind === 'uninstall') {
+          const trashDir = marker.trashId && uninstallTrashPath(finalDir, marker.trashId);
+          const packageDir = trashDir || finalDir;
+          const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(finalDir) !== 'missing';
+          const removePackage = () => {
+            if (this.recoveryEntryKind(packageDir) === 'directory') fs.rmSync(packageDir, { recursive: true, force: true });
+          };
+          if (replacementPresent()) {
+            removePackage();
+            this.receiptStore.clearPendingMutationSync(id);
+            this.untrustedApprovals.delete(this.isolationKey(id));
+            continue;
+          }
           const fromPart = this.prepareInterruptedUninstall(id, marker);
           this.receiptStore.removeSync(id);
           if (fromPart !== undefined) {
@@ -1527,8 +1550,12 @@ export class GhostManager {
                     JSON.stringify(this.receiptStore.readPendingMutationSync(id)) !== JSON.stringify(markerResult)) {
                   throw new Error('uninstall recovery transaction superseded');
                 }
-                const cleanupComplete = await this.cleanupUninstallSourceState(id, fromPart);
-                if (this.recoveryEntryKind(finalDir) === 'directory') fs.rmSync(finalDir, { recursive: true, force: true });
+                const assertNoReplacement = () => {
+                  if (replacementPresent()) throw new Error('plugin installation replaced during uninstall recovery');
+                };
+                const cleanupComplete = await this.cleanupUninstallSourceState(id, fromPart, assertNoReplacement);
+                assertNoReplacement();
+                removePackage();
                 if (!cleanupComplete) {
                   this.options.log?.warn('ghost uninstall left journal for private state cleanup', { id });
                   return;
@@ -1546,9 +1573,7 @@ export class GhostManager {
             }
             continue;
           }
-          if (this.recoveryEntryKind(finalDir) === 'directory') {
-            fs.rmSync(finalDir, { recursive: true, force: true });
-          }
+          removePackage();
           this.completeInterruptedUninstall(id);
           continue;
         } else {
@@ -2645,8 +2670,28 @@ export class GhostManager {
     return true;
   }
 
+  notifyRosterChanged(): void {
+    this.options.onChanged?.(this.list());
+  }
+
   list(): InstalledGhost[] {
     return this.scanInstalled().ghosts;
+  }
+
+  readUninstallRoster(): InstalledGhost[] | null {
+    const cached = this.physicalRoots;
+    if (!cached || this.ownerContextKeyForRoots(cached.contentRoot, cached.stateRoot) !== this.ownerContextKey) return null;
+    if (this.activeMutationContext && this.activeMutationContext.ownerContextKey !== this.ownerContextKey) return null;
+    const roots = this.resolvePhysicalRoots(true);
+    if (this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot) !== this.ownerContextKey) return null;
+    const previous = this.uninstallReadRoots;
+    this.uninstallReadRoots = roots;
+    try {
+      const { ghosts, registryBlocked } = this.scanInstalled(true);
+      return registryBlocked || !this.isInstallationScanComplete() ? null : ghosts;
+    } finally {
+      this.uninstallReadRoots = previous;
+    }
   }
 
   listReadOnly(locale?: string): InstalledGhost[] {
@@ -3280,6 +3325,7 @@ export class GhostManager {
         }
         result.push({
           manifest: localizedManifest,
+          ...this.readNavIcon(dir, localizedManifest),
           dir,
           ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
           enabled: !retired && enabled,
@@ -3362,8 +3408,9 @@ export class GhostManager {
       const localizedManifest = this.readInstalledLocalizedManifest(dir, v.manifest);
       result.push({
         manifest: localizedManifest,
+        ...this.readNavIcon(dir, localizedManifest),
         dir,
-        ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources),
+        ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
         enabled: false,
         approval: { state: approvalResult.state },
         ...(retired ? { retirement: { id: retired.id, eligible: false, unread: false } } : {}),
@@ -3664,6 +3711,37 @@ export class GhostManager {
     return { ok: true };
   }
 
+  private readNavIcon(dir: string, manifest: GhostManifest): Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> {
+    const file = manifest.mainView?.navIcon;
+    if (!file) return {};
+    try {
+      const target = resolveGhostContentPathSync(dir, file, { expect: 'file', label: 'navigation icon' });
+      const stampOf = (stat: fs.BigIntStats) => `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      const cached = this.navIcons.get(target);
+      if (cached && cached.stamp === stampOf(fs.lstatSync(target, { bigint: true }))) {
+        return cached.icons;
+      }
+      const read = readBoundedFileNoFollowSyncWithStat(target, NAV_ICON_INPUT_BYTES, { containWithin: fs.realpathSync(dir) });
+      if (!read) throw new Error('missing or oversized');
+      const result = sanitizeNavIconFile(read.bytes, file);
+      const icons: Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> = {};
+      const dataUrl = (svg: string) => 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+      if (result.ok) {
+        icons.navIconDataUrl = dataUrl(result.svg);
+        const paused = staticNavIconSvg(result.svg);
+        if (paused) icons.navIconStaticDataUrl = dataUrl(paused);
+      }
+      if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
+      this.navIcons.delete(target);
+      if (this.navIcons.size >= 256) this.navIcons.delete(this.navIcons.keys().next().value!);
+      this.navIcons.set(target, { stamp: stampOf(read.stat), icons });
+      return icons;
+    } catch {
+      this.options.log?.warn('ghost navigation icon unavailable', { id: manifest.id });
+      return {};
+    }
+  }
+
   private readInstalledIconDataUrl(dir: string, manifest: GhostManifest): string | null {
     if (manifest.icon === undefined) return null;
     try {
@@ -3838,6 +3916,9 @@ export class GhostManager {
     const v = manifestSource === 'stored-release' ? validateStoredGhostManifest(manifestRaw) : validateGhostManifest(manifestRaw);
     if (!v.ok) {
       return { rejection: { code: 'file-invalid', reason: `清单不合格:${v.reason}` } };
+    }
+    if (hasInvalidGhostNavIcon(manifestRaw)) {
+      this.options.log?.warn('ghost navigation icon path ignored', { id: v.manifest.id });
     }
     const transportError = ghostDeclaredNetworkTransportRejection(v.manifest);
     if (transportError) return { rejection: { code: 'file-invalid', reason: `NETWORK_INSECURE_ORIGIN: ${transportError}` } };
@@ -4452,6 +4533,7 @@ export class GhostManager {
     });
     const ghost: InstalledGhost = {
       manifest,
+      ...this.readNavIcon(finalDir, manifest),
       dir: finalDir,
       instanceKey,
       enabled: initiallyEnabled,
@@ -4951,6 +5033,7 @@ export class GhostManager {
 
     const ghost: InstalledGhost = {
       manifest,
+      ...this.readNavIcon(finalDir, manifest),
       dir: finalDir,
       enabled,
       approval: { state: 'approved', revision: receipt.revision },
@@ -5270,9 +5353,9 @@ export class GhostManager {
     return this.runExclusiveMutation((mutation) => mutation.removeInstallApproval(id));
   }
 
-  private async removeInstallApprovalUnlocked(id: string): Promise<boolean> {
+  private async removeInstallApprovalUnlocked(id: string, expectedApproval?: string): Promise<boolean> {
     try {
-      await this.receiptStore.remove(id);
+      await this.receiptStore.remove(id, expectedApproval);
       this.untrustedApprovals.delete(this.isolationKey(id));
       return true;
     } catch (err) {
@@ -5410,7 +5493,7 @@ export class GhostManager {
       this.untrustedApprovals.add(this.isolationKey(relId));
       const fromPart = this.prepareInterruptedUninstall(relId, marker);
       assertCurrent();
-      await this.receiptStore.remove(relId);
+      await this.receiptStore.remove(relId, marker.trashId ? approvalTokenFor(this.receiptStore.read(relId)) : undefined);
       assertCurrent();
       if (this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
       if (fromPart !== undefined && !await this.cleanupUninstallSourceState(relId, fromPart, assertPackageAbsent)) {
@@ -5418,6 +5501,10 @@ export class GhostManager {
       }
       assertCurrent();
       if (this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
+      if (marker.trashId) {
+        const trashDir = uninstallTrashPath(finalDir, marker.trashId);
+        if (this.recoveryEntryKind(trashDir) === 'directory') fs.rmSync(trashDir, { recursive: true, force: true });
+      }
       this.completeInterruptedUninstall(relId);
       return true;
     } catch (error) {
@@ -5463,12 +5550,13 @@ export class GhostManager {
     if (!identity) {
       return { rejection: { code: 'invalid-id', reason: '非法意识 id' } };
     }
-    const relId = this.resolvePhysicalRelId(id) ?? pluginInstallRelId(identity);
+    const confirmed = options.confirmedPackage;
+    const relId = confirmed ? id : this.resolvePhysicalRelId(id) ?? pluginInstallRelId(identity);
     const dir = this.contentPath(relId);
     const pending = this.receiptStore.readPendingMutationSync(relId);
     const existingUninstall = pending.state === 'valid' && pending.mutation.kind === 'uninstall'
       ? pending.mutation : null;
-    if (pending.state !== 'missing' && !existingUninstall) {
+    if (pending.state !== 'missing' && (!existingUninstall || confirmed || existingUninstall.trashId)) {
       this.untrustedApprovals.add(this.isolationKey(relId));
       return { rejection: { code: 'io', reason: '意识正在恢复，请稍后重试' } };
     }
@@ -5486,12 +5574,34 @@ export class GhostManager {
       (this.options.onUninstallSourceState ? this.storageKeyForContent(relId) : '');
     options.assertCurrent?.();
     const previouslyQuarantined = this.untrustedApprovals.has(this.isolationKey(relId));
+    const trashId = confirmed && crypto.randomUUID();
+    const trashDir = trashId && uninstallTrashPath(dir, trashId);
     if (!existingUninstall || (cleanupPrivateState && existingUninstall.privateStateStoragePart === undefined)) {
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'uninstall',
         ...(builtinTombstone ? { builtinTombstone: true } : {}),
         ...(cleanupPrivateState ? { privateStateStoragePart: fromPart } : {}),
+        ...(trashId ? { trashId } : {}),
       });
+    }
+    if (confirmed && trashDir) {
+      let detached = false;
+      try {
+        if (!this.isRealDirChildRel(relId) || approvalTokenFor(this.readApproval(relId)) !== confirmed.approval) {
+          return { rejection: { code: 'approval-required', reason: 'The confirmed plugin installation changed' } };
+        }
+        confirmed.assertCurrent();
+        try {
+          fs.renameSync(dir, trashDir);
+          detached = true;
+        } catch (error) {
+          return { rejection: { code: 'io', reason: error instanceof Error ? error.message : String(error) } };
+        }
+      } finally {
+        if (!detached) await this.receiptStore.clearPendingMutation(relId).catch(error => {
+          this.options.log?.warn('could not clear uncommitted plugin removal', { id: relId, code: ghostUninstallStorageErrorCode(error) });
+        });
+      }
     }
     this.untrustedApprovals.add(this.isolationKey(relId));
     if (builtinTombstone) {
@@ -5501,6 +5611,10 @@ export class GhostManager {
         }
         this.options.recordBuiltinTombstone(identity.ghostId);
       } catch (err) {
+        if (trashDir) {
+          this.options.log?.warn('detached plugin uninstall left journal for builtin tombstone', { id: relId });
+          return { ok: true };
+        }
         if (!existingUninstall) {
           const journalCleared = await this.receiptStore
             .clearPendingMutation(relId)
@@ -5513,18 +5627,36 @@ export class GhostManager {
         };
       }
     }
-    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId);
+    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId, confirmed?.approval);
     if (this.options.onUninstallSourceState) this.untrustedApprovals.add(this.isolationKey(relId));
+    const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(dir) !== 'missing';
     let cleanupComplete = true;
     try {
-      if (this.options.onUninstallSourceState) cleanupComplete = await this.cleanupUninstallSourceState(relId, fromPart);
-      await fs.promises.rm(dir, { recursive: true, force: true });
+      if (this.options.onUninstallSourceState) cleanupComplete = await this.cleanupUninstallSourceState(relId, fromPart, () => {
+        if (replacementPresent()) throw new Error('plugin installation replaced during uninstall cleanup');
+      });
     } catch (err) {
-      return {
-        rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
-      };
+      if (!trashDir) return { rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) } };
+      cleanupComplete = false;
     }
-    if (!cleanupComplete) {
+    try {
+      await fs.promises.rm(trashDir || dir, { recursive: true, force: true });
+    } catch (err) {
+      if (!trashDir) return { rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) } };
+      this.options.log?.warn('detached plugin uninstall left journal for package cleanup', { id: relId });
+      return { ok: true };
+    }
+    if (replacementPresent()) {
+      try {
+        const pending = this.receiptStore.readPendingMutationSync(relId);
+        if (pending.state === 'valid' && pending.mutation.kind === 'uninstall' && pending.mutation.trashId === trashId) {
+          this.receiptStore.clearPendingMutationSync(relId);
+        }
+        this.untrustedApprovals.delete(this.isolationKey(relId));
+      } catch (error) {
+        this.options.log?.warn('detached plugin uninstall journal cleanup failed', { id: relId, code: ghostUninstallStorageErrorCode(error) });
+      }
+    } else if (!cleanupComplete) {
       this.options.log?.warn('ghost uninstall left journal for private state cleanup', { id: relId });
     } else if (approvalRemoved) {
       try {
@@ -5542,7 +5674,7 @@ export class GhostManager {
       this.options.log?.warn('ghost uninstall left journal for approval cleanup', { id: relId });
     }
     this.options.log?.info('ghost uninstalled', { id: relId });
-    if (options.notify !== false) this.options.onChanged?.(this.list());
+    if (options.notify !== false) this.notifyRosterChanged();
     return { ok: true };
   }
 }

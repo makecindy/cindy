@@ -463,13 +463,13 @@ import {
   getDraftPresence as getComposerDraftPresence,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
-  syncRemoteComposerDraft,
+  watchRemoteComposerDraft,
   type BuiltInSkillDraftIntent,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
-import { setLastWorkingDir } from '@/state/lastWorkingDir';
+import { useLastLocalWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
 import { splitGroupStore } from './splitGroupStore';
@@ -1597,10 +1597,11 @@ function CCAgentSessionContent({
     files: readonly AttachedFile[];
   } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
+  const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   useEffect(() => {
-    if (!remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
-    void syncRemoteComposerDraft(remoteDeviceId, sessionId);
-  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp]);
+    if (!viewVisible || !remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
+    return watchRemoteComposerDraft(remoteDeviceId, sessionId);
+  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp, viewVisible, dataOwnerGeneration]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
@@ -1780,14 +1781,7 @@ function CCAgentSessionContent({
     };
   }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
 
-  useEffect(() => {
-    if (!ownsRoute) return;
-    if (session?.workspaceKind === 'project' && session.workingDir && !isRemoteSession) {
-      setLastWorkingDir(session.workingDir);
-      return;
-    }
-    setLastWorkingDir(null);
-  }, [ownsRoute, session?.workingDir, session?.workspaceKind, isRemoteSession]);
+  useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);
 
   const pendingSendRef = useRef<{
     deliveryMode: MessageDeliveryMode;
@@ -2197,7 +2191,6 @@ function CCAgentSessionContent({
   isRunningRef.current = agentStatus.isRunning;
   useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
   const { providers: localProviders, loading: localProvidersLoading, error: localProvidersError } = useProviders();
-  const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   const {
     begin: beginHistoryRecovery,
     invalidate: invalidateHistoryRecoveryNavigation,
@@ -5948,7 +5941,7 @@ function CCAgentSessionContent({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
   });
   const liveBannerErrorClientId = showLiveErrorBanner
-    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
+    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId }, sessionId)
     : null;
   const providerGroupSwitch = usePluginGroupContinueOffer({
     sessionId,

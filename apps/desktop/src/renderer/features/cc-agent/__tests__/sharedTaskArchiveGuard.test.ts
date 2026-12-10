@@ -13,6 +13,26 @@ vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadActiveBoundScheduleNames: vi.fn(),
 }));
 
+const loadArchivePreparation = callbacksFromSessionModule('hooks/useConfirmTaskArchive.ts');
+const loadInboxArchive = callbacksFromSessionModule('hooks/useInboxArchiveAction.ts');
+
+function inboxArchiveBindings(bindings: Record<string, unknown>) {
+  const prepareSessionArchive = loadArchivePreparation('prepareSessionArchive', bindings);
+  const createInboxArchiveAction = loadInboxArchive('createInboxArchiveAction', {
+    ...bindings,
+    prepareSessionArchive,
+    getDataOwnerGeneration: () => 1,
+    isDataOwnerGenerationCurrent: () => true,
+    canQueueOfflineSessionArchive: () => false,
+    readInboxArchiveBindingState: bindings.readBindingActionState,
+  });
+  return {
+    ...bindings,
+    prepareSessionArchive,
+    handleInboxArchive: createInboxArchiveAction({ ...bindings, confirmArchive: bindings.confirmTaskArchive }),
+  };
+}
+
 function harness(result: unknown, reject = false, sharedTaskId: string | undefined = 'share') {
   const account = reject ? vi.fn().mockRejectedValue(result) : vi.fn().mockResolvedValue(result);
   const runSessionAction = vi.fn();
@@ -41,11 +61,12 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
       runSessionAction(id, action, confirmedOptions);
     }, setConfirm, CONFIRM_INITIAL: { open: false },
   };
+  const actionBindings = inboxArchiveBindings(bindings);
   const closeOwnedSharedTask = callback('closeOwnedSharedTask', bindings);
   return {
     account, runSessionAction, toast, setConfirm, archiveBlockedByRunning, preflight, confirmDialog,
-    archive: () => callback('handleActionClick', { ...bindings, closeOwnedSharedTask })('task', 'archive', sharedTaskId),
-    requestDelete: () => callback('handleActionClick', { ...bindings, closeOwnedSharedTask })('task', 'delete', sharedTaskId),
+    archive: () => callback('handleActionClick', { ...actionBindings, closeOwnedSharedTask })('task', 'archive', sharedTaskId),
+    requestDelete: () => callback('handleActionClick', { ...actionBindings, closeOwnedSharedTask })('task', 'delete', sharedTaskId),
     confirm: (action: string) => callback('handleConfirm', { ...bindings, closeOwnedSharedTask,
       confirm: { sessionId: 'task', action, sharedTaskId },
     })(),
@@ -485,13 +506,13 @@ describe('archive preserves the current task until preflight and confirmation fi
       selected: () => selectedTask, visible: () => rowVisible,
       session, markSessionsRead: bindings.markSessionsRead,
       archive: () => entry.name === 'header'
-        ? entryCallback(entry.handler, bindings)()
-        : entryCallback(entry.handler, bindings)('task', 'archive'),
+        ? entryCallback(entry.handler, inboxArchiveBindings(bindings))()
+        : entryCallback(entry.handler, inboxArchiveBindings(bindings))('task', 'archive'),
       completeInHeader: async () => {
         vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(new Map(
           scheduleNames.length ? [['task', scheduleNames]] : [],
         ));
-        const handleArchive = vi.fn(entryCallback(entry.handler, bindings));
+        const handleArchive = vi.fn(entryCallback(entry.handler, inboxArchiveBindings(bindings)));
         const listener = entryCallback('unsubFallback', {
           sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: false, taskListMode: 'inbox', handleArchive,
         });

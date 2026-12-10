@@ -319,7 +319,7 @@ export class RemoteAgentRunClient implements PolledRun {
     return this.callWithId(this.newId(), method, args, undefined, undefined, assertScheduledModelCurrent);
   }
 
-  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void): Promise<unknown> {
+  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
     if (method === 'setModel') this.modelGeneration += 1;
@@ -349,7 +349,7 @@ export class RemoteAgentRunClient implements PolledRun {
         ? AbortSignal.any([schedule.signal, signal])
         : schedule?.signal ?? signal;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
-        ...(retry && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
+        ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
           assertScheduledModelCurrent: requireActive,
           ...(schedule ? { skipScheduledModelRetry: true as const } : {}),

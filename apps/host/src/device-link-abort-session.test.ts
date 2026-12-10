@@ -162,7 +162,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     await until(() => maker.getSession(id)?.isTurnRunning() === true);
     return maker.getSession(id);
   };
-  return { host, maker, queue, goalStops, client, desktop, dbClient, abort, startWorker, profile, drizzle, profileState };
+  return { host, maker, queue, goalStops, client, desktop, dbClient, abort, startWorker, profileState, profile, drizzle };
 }
 
 test('an authorized same-account controller aborts a Host turn like Desktop main and keeps the queue running', async t => {

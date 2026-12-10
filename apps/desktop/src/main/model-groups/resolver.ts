@@ -128,6 +128,11 @@ export interface ModelGroupResolverDeps {
 const builtinAgentOf = (kind: Exclude<ModelGroupCandidate['agentKind'], 'acp'>): AgentKind =>
   (kind === 'cc' ? 'claude-code' : kind);
 
+export interface ModelGroupResolveLimits {
+  readOnlyLocal?: boolean;
+  acceptLocalModel?: NonNullable<ModelGroupResolverDeps['localCandidateAvailable']>;
+}
+
 export const MODEL_GROUP_REMOTE_WAIT_MS = 2_000;
 
 export function modelGroupQuotaKey(
@@ -679,7 +684,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     return { facts, settlePending };
   }
 
-  async function resolve(request: ModelGroupResolveRequest, limits?: { readOnlyLocal?: boolean }): Promise<ModelGroupResolveResult> {
+  async function resolve(request: ModelGroupResolveRequest, limits?: ModelGroupResolveLimits): Promise<ModelGroupResolveResult> {
     const scope = deps.scope();
     const now = deps.now();
     const allViews = await deps.views();
@@ -687,13 +692,18 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     if (target.outcome === 'missing') return prepare(request, scope, { outcome: 'missing', groupName: target.groupName, trace: [] });
     const { groupName, via } = target;
     const location = request.sshHostId || limits?.readOnlyLocal ? { agentDeviceId: null } : request.location;
-    const route = location
+    const acceptLocalModel = limits?.acceptLocalModel;
+    const route = location || acceptLocalModel
       ? {
           ...target.route,
-          candidates: target.route.candidates.map((candidate) => ((candidate.agentDeviceId ?? null) === location.agentDeviceId
-            && !(limits?.readOnlyLocal && candidate.agentKind === 'acp')
-            ? candidate
-            : { ...candidate, off: true })),
+          candidates: target.route.candidates.map(candidate => {
+            if ((location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
+              || (limits?.readOnlyLocal && candidate.agentKind === 'acp')) return { ...candidate, off: true };
+            if (!acceptLocalModel || candidate.agentDeviceId || candidate.agentKind === 'acp') return candidate;
+            const view = allViews.find(provider => provider.id === candidate.providerId);
+            return view && acceptLocalModel(view, builtinAgentOf(candidate.agentKind), candidate.model)
+              ? candidate : { ...candidate, off: true };
+          }),
         }
       : target.route;
     const needsImage = request.context?.hasImages === true && !!route.exceptions?.some((item) => item.when.type === 'image');

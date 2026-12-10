@@ -3068,6 +3068,7 @@ function getCindyGhostsMcpDeps(
             version: packed.manifest.version,
             publishToken: staged.ticket,
             publishTargets: forgePublishTargets(),
+            ...(packed.navIcon ? { navIcon: packed.navIcon } : {}),
             note: `${iconNote}已打包为待发布产物。仅企业组织成员可用 ghost_forge_publish 提交;个人账号不可用。`,
           };
         }
@@ -3079,6 +3080,7 @@ function getCindyGhostsMcpDeps(
           name: packed.manifest.name,
           version: packed.manifest.version,
           publishTargets: forgePublishTargets(),
+          ...(packed.navIcon ? { navIcon: packed.navIcon } : {}),
           note: `${iconNote}已完成校验和打包；本工具不会安装或更新插件。`,
         };
       });

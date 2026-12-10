@@ -281,7 +281,7 @@ const reply = await cindy.fetch({ url: 'https://api.example.com/import', method:
   upload: { handoff: [msg.args.file] }, callId: msg.callId });
 ```
 
-### 在交互页面里使用文件
+### 在插件交互视图里使用文件
 
 工具返回 resource_link，uri 使用 Library 相对引用或本插件媒体引用；页面从该内容块的
 _meta['cindy/file'].url 取临时只读地址。不要拼地址、传本机路径或长期保存页面 URL。

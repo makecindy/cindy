@@ -95,7 +95,7 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
         invalidateSessionGetFlight();
         try {
           preSend?.();
-          const execute = () => runInprocTx(guard(deps.db), { name, args });
+          const execute = () => runInprocTx(guard(deps.db), { name, args }, preSend);
           const fence = memberWriter.getStore();
           return fence ? deps.db.transaction(() => {
             assertMemberFence(deps.db, fence);

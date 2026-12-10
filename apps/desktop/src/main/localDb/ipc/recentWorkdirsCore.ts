@@ -1,5 +1,5 @@
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { forgetProjectRoot, recordProjectRoot, withProjectRootLock } from '../../projectDirectoryStore.js';
+import { forgetProjectRoot, forgetProjectRootIdentity, recordProjectRoot, withProjectRootLock } from '../../projectDirectoryStore.js';
 import { stat } from 'node:fs/promises';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
@@ -13,6 +13,8 @@ import { createLogger } from '../../logger';
 import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
 import { normalizeWorkingDirForGrouping } from '../../../shared/workingDir';
 import { emitProjectCatalogChanged } from '../../projectCatalogEvents';
+import { loadSidebarSettingsSnapshot } from '../../sidebarSettingsStoreCore.js';
+import { projectKeyComparisonKey } from '../../../shared/projectKeys.js';
 
 const log = createLogger('recentWorkdirs');
 
@@ -101,12 +103,12 @@ export async function upsertRecentWorkdir(
       await withProjectRootLock(check, async () => {
         const existing = await hasRecentWorkdir(normalized, targetClient);
         const root = existing ? null : await captureProjectRoot(normalized).catch(() => null);
-        if (root) await recordProjectRoot(root, check);
+        const recorded = root ? await recordProjectRoot(root, check) : false;
         try {
           check();
           await write();
         } catch (error) {
-          if (root) await forgetProjectRoot(normalized, check);
+          if (recorded) await forgetProjectRootIdentity(normalized, check);
           throw error;
         }
       });
@@ -138,6 +140,8 @@ function recentWorkdirProjectIdentity(path: string, localPlatform: NodeJS.Platfo
 }
 
 export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
+  const hiddenProjects = new Set(loadSidebarSettingsSnapshot().hiddenProjectKeys
+    .map(key => projectKeyComparisonKey(key, process.platform)));
   const db = client.drizzle;
   const rows = await db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));
   const sessionRows = await db
@@ -174,6 +178,8 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
       path: r.path,
       lastUsedAt: new Date(r.lastUsedAt).toISOString(),
       exists: exists[i],
+      ...(hiddenProjects.has(projectKeyComparisonKey(`local:${r.path}`, process.platform))
+        ? { hidden: true as const } : {}),
       knownAgentKinds: Array.from((identity && knownKindsByPath.get(identity)) ?? []).sort(),
     };
   });

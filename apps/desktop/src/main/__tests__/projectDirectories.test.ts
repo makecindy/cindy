@@ -24,7 +24,7 @@ vi.mock('../localDb/client/current.js', () => ({
 }));
 import { scanAtResourceCatalog } from '../maker-ipc/atResourcesCore.js';
 import { assertProjectRoot, captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { readAtResourceRootIdentities, resolveAtResourceRoot, readProjectDirectories, recordProjectRoot, setProjectDirectories } from '../projectDirectoryStore';
+import { forgetProjectRoot, forgetProjectRootIdentity, readAtResourceRootIdentities, resolveAtResourceRoot, readProjectDirectories, recordProjectRoot, setProjectDirectories } from '../projectDirectoryStore';
 import { configureProjectDirectoryProbe, validateProjectDirectories } from '../projectDirectoryValidation';
 import { applyProjectDirectoriesForTurn, createTaskWritableDirsUpdater } from '../projectDirectoryRuntime';
 import { applyRemoteDirectoryGrantUpdate } from '../maker-ipc/remoteDirectoryGrantUpdate.js';
@@ -347,4 +347,19 @@ it('migrates only the requested physical legacy directory and preserves its firs
   expect((await scan(alias))).toMatchObject({ success: false, error: expect.stringContaining('physical directory') });
   expect((await scan(main)).success).toBe(true);
   expect(await readFile(file, 'utf8')).toBe(before);
+});
+
+it('rolls back only the root identity introduced by a failed registration', async () => {
+  await forgetProjectRoot(main, () => {});
+  await setProjectDirectories(`local:${main}`, [{ path: reference, access: 'read' }], () => {});
+  const identity = await captureProjectRoot(main);
+  expect(await recordProjectRoot(identity, () => {})).toBe(true);
+  expect(readAtResourceRootIdentities([main]).filter(root => root.path === main)).toHaveLength(1);
+  await forgetProjectRootIdentity(main, () => {});
+  expect(readAtResourceRootIdentities([main]).filter(root => root.path === main)).toHaveLength(0);
+  expect(readProjectDirectories()[`local:${main}`]).toEqual([{ path: reference, access: 'read' }]);
+  expect(await recordProjectRoot(identity, () => {})).toBe(true);
+  expect(await recordProjectRoot(identity, () => {})).toBe(false);
+  await forgetProjectRoot(main, () => {});
+  expect(readProjectDirectories()[`local:${main}`]).toBeUndefined();
 });

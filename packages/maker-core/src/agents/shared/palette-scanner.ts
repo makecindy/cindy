@@ -14,6 +14,7 @@ import { assertProjectRoot, type ProjectRootIdentity } from './project-root-iden
 export { assertProjectRoot, assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
 
 const MAX_SCAN_ITEMS = 2_000;
+const PROJECT_AGENT_DESCRIPTION_MAX_LENGTH = 500;
 const IGNORE_DIRS = new Set([
   '.git',
   'node_modules',
@@ -111,8 +112,8 @@ function extractDescriptionFromFrontmatter(raw: string, maxLength = 200): string
   return undefined;
 }
 
-function extractDescription(raw: string): string | undefined {
-  const frontmatterDesc = extractDescriptionFromFrontmatter(raw);
+function extractDescription(raw: string, maxLength = 200): string | undefined {
+  const frontmatterDesc = extractDescriptionFromFrontmatter(raw, maxLength);
   if (frontmatterDesc) return frontmatterDesc;
 
   const bodyStart = raw.startsWith('---')
@@ -123,7 +124,7 @@ function extractDescription(raw: string): string | undefined {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find((line) => line.length > 0 && !line.startsWith('#') && line !== '---');
-  return firstLine?.slice(0, 200);
+  return firstLine?.slice(0, maxLength);
 }
 
 const PALETTE_SCAN_CONCURRENCY = 4;
@@ -325,8 +326,9 @@ async function readProjectAgentDescription(file: string, checkDirectory: () => P
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
       await checkDirectory();
       const raw = buffer.toString('utf8', 0, bytesRead);
-      return (/^---[ \t]*\r?\n/.test(raw) ? parseFrontmatter(raw).description : undefined)
-        ?.replace(/\s+/g, ' ').trim() ?? extractDescription(raw);
+      const description = (/^---[ \t]*\r?\n/.test(raw) ? parseFrontmatter(raw).description : undefined)
+        ?? extractDescription(raw, PROJECT_AGENT_DESCRIPTION_MAX_LENGTH);
+      return description?.replace(/\s+/g, ' ').trim().slice(0, PROJECT_AGENT_DESCRIPTION_MAX_LENGTH);
     } finally {
       await handle.close();
     }
