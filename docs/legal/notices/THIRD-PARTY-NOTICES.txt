@@ -4482,7 +4482,7 @@ Apache License
 Only the viewer JavaScript (viewer-static.min.js) is redistributed. Upstream icon sets / stencils / templates carry an additional no-Atlassian-use restriction; none of those assets are redistributed by this product.
 
 ------------------------------------------------------------------------------
-Electron (bundled runtime) 42.11.12
+Electron (bundled runtime) 42.11.16
 License: MIT
 Source: https://github.com/electron/electron
 ------------------------------------------------------------------------------
