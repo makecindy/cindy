@@ -278,7 +278,7 @@ vi.mock('@/theme', async () => {
 
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
 import { __testing } from '@/session/homeSessionPrStore';
-import { SessionPrStrip } from '@/session/SessionPrStrip';
+import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
 import { SessionPrLinks } from '@/session/SessionPrLinks';
 import { detectPrCapsulePeek, prCapsuleRingModel, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { lightColors } from '@/theme/tokens';
@@ -544,7 +544,7 @@ describe('SessionPrStrip', () => {
     expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
   });
 
-  it('does not wedge when back-press cancels an active swipe-down mid-drag', async () => {
+  it('ignores late swipe-down frames after a back press collapses the cards', async () => {
     h.reduceMotion = false;
     h.refs = [ref(1), ref(2)];
     await renderStrip();
@@ -554,6 +554,7 @@ describe('SessionPrStrip', () => {
       cardsPan.onStart?.({});
       cardsPan.onUpdate?.({ translationY: 10 });
       h.backHandler?.();
+      cardsPan.onUpdate?.({ translationY: 20 });
       cardsPan.onEnd?.({ translationY: 10, velocityY: 0 }, false);
       cardsPan.onFinalize?.({}, false);
     });
@@ -625,6 +626,38 @@ describe('SessionPrStrip', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     await act(async () => { await vi.advanceTimersByTimeAsync(PR_STATUS_REFRESH_INTERVAL_MS); });
     expect(node.querySelector('[data-testid="session.prStrip.peek"]')).toBeNull();
+  });
+
+  it('summarizes and peeks at loaded PRs beyond the expanded card limit', async () => {
+    const merged = Array.from({ length: 10 }, (_, index) => ({
+      ref: ref(index + 1, { pinned: true }),
+      status: makeOkStatus(index + 1, { status: 'merged' }),
+    }));
+    const lastRef = ref(11);
+    await act(async () => {
+      root.render(el(SessionPrStripView, {
+        horizontalInset: 12,
+        rows: [...merged, { ref: lastRef, status: makeOkStatus(11) }],
+      }));
+    });
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')).toBeNull();
+
+    await act(async () => {
+      root.render(el(SessionPrStripView, {
+        horizontalInset: 12,
+        rows: [...merged, {
+          ref: lastRef,
+          status: makeOkStatus(11, { checks: { total: 1, passed: 0, skipped: 0, failed: 1, pending: 0 } }),
+        }],
+      }));
+    });
+    expect(node.querySelector('[data-testid="session.prStrip.headline"]')?.textContent).toBe('#11session.githubPrs.capsule.short.failed');
+    expect(node.querySelector('[data-testid="session.prStrip.peek"]')?.textContent).toBe('#11session.githubPrs.capsule.short.failed');
+    expect(capsule()?.getAttribute('aria-label')).toContain('count=11');
+    expect(capsule()?.textContent).toContain('+8');
+
+    await expandStrip();
+    expect(cardIds()).toEqual(merged.map((row) => row.ref.id));
   });
 
   it('shows at most 10 cards when expanded: explicit order first, running PRs before merged / closed', async () => {

@@ -174,14 +174,13 @@ export function orderPrCapsuleUrgency(rows: HomeSessionPrInfo[]): HomeSessionPrI
 }
 
 export function prCapsuleSummary(rows: HomeSessionPrInfo[]): PrCapsuleSummary | null {
-  const visible = rows.slice(0, MAX_PR_STRIP_CARDS);
-  if (visible.length === 0) return null;
-  const sorted = orderPrCapsuleUrgency(visible);
+  if (rows.length === 0) return null;
+  const sorted = orderPrCapsuleUrgency(rows);
   const top = sorted[0]!;
   const topKind = prCapsuleKind(top);
   const topNumber = prNumberLabel(top.ref);
   let headline: PrCapsuleHeadline;
-  if (visible.length === 1) {
+  if (rows.length === 1) {
     const checks = normalizedChecks(okStatus(top.status)?.checks);
     if (topKind === 'pending' && checks) {
       headline = {
@@ -195,7 +194,7 @@ export function prCapsuleSummary(rows: HomeSessionPrInfo[]): PrCapsuleSummary | 
     }
   } else {
     const sameCount = sorted.filter((row) => prCapsuleKind(row) === topKind).length;
-    if (sameCount === visible.length) {
+    if (sameCount === rows.length) {
       headline = { mode: 'all', kind: topKind };
     } else if (sameCount === 1) {
       headline = { mode: 'single', number: topNumber, kind: topKind };
@@ -205,10 +204,10 @@ export function prCapsuleSummary(rows: HomeSessionPrInfo[]): PrCapsuleSummary | 
   }
   return {
     beads: sorted.slice(0, MAX_PR_CAPSULE_BEADS),
-    overflowCount: Math.max(0, visible.length - MAX_PR_CAPSULE_BEADS),
+    overflowCount: Math.max(0, rows.length - MAX_PR_CAPSULE_BEADS),
     headline,
-    quiet: visible.every(isSettled),
-    total: visible.length,
+    quiet: rows.every(isSettled),
+    total: rows.length,
   };
 }
 
@@ -260,7 +259,7 @@ export function detectPrCapsulePeek(
   if (prevByKey.size === 0) return null;
   let best: PrCapsulePeek | null = null;
   let bestRank = Number.POSITIVE_INFINITY;
-  for (const row of nextRows.slice(0, MAX_PR_STRIP_CARDS)) {
+  for (const row of nextRows) {
     const key = prStatusKey(row.ref);
     const prev = prevByKey.get(key);
     const next = okStatus(row.status);

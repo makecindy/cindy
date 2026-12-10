@@ -249,7 +249,7 @@ export function SessionPrStripView({
   const [tickerHeight, setTickerHeight] = useState<number>(lineHeight.caption);
 
   const visibleRows = useMemo(() => rows.slice(0, MAX_PR_STRIP_CARDS), [rows]);
-  const summary = useMemo(() => prCapsuleSummary(visibleRows), [visibleRows]);
+  const summary = useMemo(() => prCapsuleSummary(rows), [rows]);
   const selectedRow = rows.find((item) => prStatusKey(item.ref) === selected);
   const detailsOpen = visible && selectedRow !== undefined;
 
@@ -384,6 +384,7 @@ export function SessionPrStripView({
     clearDeferredTimers();
     expandedRef.current = false;
     targetExpanded.value = false;
+    dragging.value = false;
     gestureClosing.value = false;
     suppressCardPressRef.current = false;
     setExpanded(false);
@@ -408,7 +409,7 @@ export function SessionPrStripView({
         finishCollapse(epoch);
       }
     }
-  }, [clearDeferredTimers, collapseEpochSV, finishCollapse, gestureClosing, progress, reduceMotion, targetExpanded]);
+  }, [clearDeferredTimers, collapseEpochSV, dragging, finishCollapse, gestureClosing, progress, reduceMotion, targetExpanded]);
 
   const collapseFromGesture = useCallback((epoch: number) => {
     if (epoch < collapseEpochRef.current) return;
@@ -441,13 +442,14 @@ export function SessionPrStripView({
   }, [expand]);
 
   useEffect(() => {
-    if (visibleRows.length > 0) return;
+    if (rows.length > 0) return;
     const epoch = Math.max(collapseEpochRef.current, collapseEpochSV.value) + 1;
     collapseEpochRef.current = epoch;
     collapseEpochSV.value = epoch;
     clearDeferredTimers();
     expandedRef.current = false;
     targetExpanded.value = false;
+    dragging.value = false;
     gestureClosing.value = false;
     cancelAnimation(progress);
     progress.value = 0;
@@ -457,16 +459,16 @@ export function SessionPrStripView({
     setSelected(null);
     dismissPeekNow();
     previousRowsRef.current = null;
-  }, [clearDeferredTimers, collapseEpochSV, dismissPeekNow, gestureClosing, progress, targetExpanded, visibleRows.length]);
+  }, [clearDeferredTimers, collapseEpochSV, dismissPeekNow, dragging, gestureClosing, progress, rows.length, targetExpanded]);
 
   useEffect(() => {
     const previous = previousRowsRef.current;
-    previousRowsRef.current = visibleRows;
-    if (peekKeyRef.current !== null && !visibleRows.some((row) => prStatusKey(row.ref) === peekKeyRef.current)) {
+    previousRowsRef.current = rows;
+    if (peekKeyRef.current !== null && !rows.some((row) => prStatusKey(row.ref) === peekKeyRef.current)) {
       dismissPeekNow();
     }
     if (!previous || expandedRef.current) return;
-    const detected = detectPrCapsulePeek(previous, visibleRows);
+    const detected = detectPrCapsulePeek(previous, rows);
     if (!detected) return;
     clearPeekTimers();
     peekKeyRef.current = detected.key;
@@ -497,7 +499,7 @@ export function SessionPrStripView({
         setPeek(null);
       }
     }, PEEK_HOLD_MS);
-  }, [clearPeekTimers, dismissPeekNow, peekRollSV, reduceMotion, visibleRows]);
+  }, [clearPeekTimers, dismissPeekNow, peekRollSV, reduceMotion, rows]);
 
   useOutsideTouchStart(
     expanded && !detailsOpen,
@@ -538,6 +540,7 @@ export function SessionPrStripView({
         .shouldCancelWhenOutside(false)
         .onStart(() => {
           'worklet';
+          if (!targetExpanded.value) return;
           gestureClosing.value = false;
           cancelAnimation(progress);
           dragging.value = true;
@@ -546,7 +549,7 @@ export function SessionPrStripView({
         })
         .onUpdate((event) => {
           'worklet';
-          if (!dragging.value) return;
+          if (!dragging.value || !targetExpanded.value) return;
           const next = dragStartProgress.value - Math.max(0, event.translationY) / SWIPE_DISMISS_DISTANCE;
           progress.value = Math.max(0, Math.min(1, next));
         })
