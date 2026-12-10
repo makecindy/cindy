@@ -102,7 +102,12 @@ function RemoteLiveCompanionAvatar({
     [remoteDeviceId, sessionId],
   );
   const activityKey = useSyncExternalStore(subscribeRemoteSessionActivity, readKey, readKey);
-  const activity = useMemo(() => remoteCompanionSessionActivity(activityKey), [activityKey]);
+  const activity = useMemo(() => {
+    const known = remoteCompanionSessionActivity(activityKey);
+    return known
+      ? { ...known, deviceId: remoteDeviceId, sessionId, ownerId: companion.id }
+      : null;
+  }, [activityKey, companion.id, remoteDeviceId, sessionId]);
   const ownerKey = useMemo(() => companionHubKey(companion, sessionId), [companion, sessionId]);
   return (
     <BotAvatar

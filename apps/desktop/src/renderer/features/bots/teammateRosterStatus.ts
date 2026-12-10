@@ -17,12 +17,13 @@ export function localCompanionAvatarActivity(
 }
 
 export function remoteCompanionAvatarActivity(bot: RemoteBot): CompanionAvatarActivity | null {
-  if (bot.generation) return { phase: 'running', workingPhase: bot.generation.phase };
+  const identity = { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id };
+  if (bot.generation) return { ...identity, phase: 'running', workingPhase: bot.generation.phase };
   const phase = bot.teammateActivity?.phase;
-  if (phase === 'running') return { phase: 'running' };
+  if (phase === 'running') return { ...identity, phase: 'running' };
   if (phase !== 'completed' && phase !== 'error') return null;
   const lastActivityAtMs = remoteActivityAtMs(bot);
-  return lastActivityAtMs === null ? null : { phase, lastActivityAtMs };
+  return lastActivityAtMs === null ? { ...identity, phase } : { ...identity, phase, lastActivityAtMs };
 }
 
 function remoteActivityAtMs(bot: RemoteBot): number | null {

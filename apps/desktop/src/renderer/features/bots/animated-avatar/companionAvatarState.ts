@@ -1,3 +1,4 @@
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { WorkingPhase } from '../../../../shared/workingStatus';
 
 export const COMPANION_AVATAR_STATES = ['idle', 'thinking', 'coding', 'done', 'oops'] as const;
@@ -5,12 +6,17 @@ export type CompanionAvatarState = (typeof COMPANION_AVATAR_STATES)[number];
 
 export const COMPANION_AVATAR_DONE_MS = 3600;
 export const COMPANION_AVATAR_OOPS_MS = 5200;
+export const COMPANION_AVATAR_HOLD_LIMIT = 64;
 
 export interface CompanionAvatarActivity {
   phase: string;
   workingPhase?: WorkingPhase;
   lastActivityAtMs?: number | null;
   gracefulStopState?: string;
+  sessionId?: string | null;
+  deviceId?: string | null;
+  ownerId?: string | null;
+  turnGeneration?: number | null;
 }
 
 export interface CompanionAvatarStateResolution {
@@ -21,6 +27,9 @@ export interface CompanionAvatarStateResolution {
 export interface CompanionAvatarHold {
   key: string;
   observedAtMs: number;
+  settlesAtMs: number;
+  scope: string;
+  state: CompanionAvatarState;
 }
 
 export function companionAvatarOwnerKey(companion: { id: string; deviceId?: string | null }): string {
@@ -36,20 +45,84 @@ const TERMINAL_HOLD_MS: Readonly<Partial<Record<CompanionAvatarState, number>>> 
 
 const IDLE: CompanionAvatarStateResolution = { state: 'idle', settlesAtMs: null };
 
-function activityTimestampMs(activity: CompanionAvatarActivity | null | undefined): number | null {
-  const since = activity?.lastActivityAtMs;
-  return typeof since === 'number' && Number.isFinite(since) ? since : null;
+interface CompanionAvatarSessionRecord {
+  phase: string;
+  hold: CompanionAvatarHold | null;
 }
+
+let holdOwnerKey = '';
+let holdRecords = new Map<string, CompanionAvatarSessionRecord>();
 
 function terminalState(activity: CompanionAvatarActivity | null | undefined): 'done' | 'oops' | null {
   if (activity?.phase === 'completed') return 'done';
   return activity?.phase === 'error' ? 'oops' : null;
 }
 
-export function companionAvatarTerminalKey(activity: CompanionAvatarActivity | null | undefined): string | null {
-  const state = terminalState(activity);
-  const since = activityTimestampMs(activity);
-  return state === null || since === null ? null : `${state}:${since}`;
+function terminalHoldMs(state: CompanionAvatarState): number {
+  return TERMINAL_HOLD_MS[state] ?? 0;
+}
+
+function activitySinceMs(activity: CompanionAvatarActivity | null | undefined): number | null {
+  const since = activity?.lastActivityAtMs;
+  return typeof since === 'number' && Number.isFinite(since) ? since : null;
+}
+
+function activityMarker(activity: CompanionAvatarActivity | null | undefined): string | null {
+  const generation = activity?.turnGeneration;
+  if (typeof generation === 'number' && Number.isFinite(generation)) return `t${generation}`;
+  const since = activitySinceMs(activity);
+  return since === null ? null : `s${since}`;
+}
+
+export function companionAvatarScope(activity: CompanionAvatarActivity | null | undefined): string {
+  const device = activity?.deviceId ? `device:${activity.deviceId}` : 'local';
+  const session = activity?.sessionId || activity?.ownerId || '';
+  return `${device}|${session}`;
+}
+
+function terminalHold(
+  scope: string,
+  state: CompanionAvatarState,
+  marker: string,
+  startMs: number,
+): CompanionAvatarHold {
+  return {
+    key: `${scope}|${state}|${marker}`,
+    observedAtMs: startMs,
+    settlesAtMs: startMs + terminalHoldMs(state),
+    scope,
+    state,
+  };
+}
+
+function scopedHoldRecords(): Map<string, CompanionAvatarSessionRecord> {
+  const owner = getDataOwnerGeneration();
+  const ownerKey = `${owner.dataOwnerId}:${owner.generation}`;
+  if (ownerKey !== holdOwnerKey) {
+    holdOwnerKey = ownerKey;
+    holdRecords = new Map();
+  }
+  return holdRecords;
+}
+
+function trimHoldRecords(records: Map<string, CompanionAvatarSessionRecord>, nowMs: number): void {
+  for (const record of records.values()) {
+    if (record.hold && record.hold.settlesAtMs <= nowMs) record.hold = null;
+  }
+  while (records.size > COMPANION_AVATAR_HOLD_LIMIT) {
+    const oldest = records.keys().next().value;
+    if (oldest === undefined) return;
+    records.delete(oldest);
+  }
+}
+
+function recordSessionPhase(
+  records: Map<string, CompanionAvatarSessionRecord>,
+  scope: string,
+  phase: string,
+  hold: CompanionAvatarHold | null,
+): void {
+  records.set(scope, { phase, hold });
 }
 
 export function observeCompanionAvatarTerminal(
@@ -57,30 +130,68 @@ export function observeCompanionAvatarTerminal(
   activity: CompanionAvatarActivity | null | undefined,
   nowMs: number,
 ): CompanionAvatarHold | null {
-  const key = companionAvatarTerminalKey(activity);
-  if (key === null) return previous;
-  return previous?.key === key ? previous : { key, observedAtMs: nowMs };
+  if (!activity) return previous;
+  if (activity.gracefulStopState && activity.gracefulStopState !== 'none') return previous;
+  const records = scopedHoldRecords();
+  const scope = companionAvatarScope(activity);
+  const state = terminalState(activity);
+  const known = records.get(scope);
+  if (state === null) {
+    recordSessionPhase(records, scope, activity.phase, known?.hold ?? null);
+    trimHoldRecords(records, nowMs);
+    return previous;
+  }
+  if (!activity.deviceId) {
+    const marker = activityMarker(activity);
+    const since = activitySinceMs(activity);
+    const hold = marker === null || since === null
+      ? null
+      : terminalHold(scope, state, marker, Math.min(since, nowMs));
+    recordSessionPhase(records, scope, activity.phase, hold);
+    trimHoldRecords(records, nowMs);
+    return hold && hold.settlesAtMs > nowMs ? hold : null;
+  }
+  if (!known) {
+    recordSessionPhase(records, scope, activity.phase, null);
+    trimHoldRecords(records, nowMs);
+    return null;
+  }
+  if (known.phase === activity.phase) {
+    const hold = known.hold && known.hold.settlesAtMs > nowMs ? known.hold : null;
+    recordSessionPhase(records, scope, activity.phase, hold);
+    trimHoldRecords(records, nowMs);
+    return hold;
+  }
+  const hold = terminalHold(scope, state, `#${nowMs}`, nowMs);
+  recordSessionPhase(records, scope, activity.phase, hold);
+  trimHoldRecords(records, nowMs);
+  return hold;
 }
 
-export function companionAvatarSettleDelayMs(
-  resolution: CompanionAvatarStateResolution,
-  nowMs: number,
-): number | null {
-  if (resolution.settlesAtMs === null) return null;
-  const remainingMs = resolution.settlesAtMs - nowMs;
-  return Math.min(Math.max(remainingMs, 0), TERMINAL_HOLD_MS[resolution.state] ?? 0);
+export function companionAvatarTerminalKey(activity: CompanionAvatarActivity | null | undefined): string | null {
+  const state = terminalState(activity);
+  if (state === null) return null;
+  const scope = companionAvatarScope(activity);
+  if (activity?.deviceId) {
+    const record = scopedHoldRecords().get(scope);
+    return record?.hold && record.phase === activity.phase ? record.hold.key : null;
+  }
+  const marker = activityMarker(activity);
+  return marker === null ? null : `${scope}|${state}|${marker}`;
 }
 
-function transient(
+function terminalResolution(
   state: CompanionAvatarState,
-  since: number | null,
-  holdMs: number,
+  activity: CompanionAvatarActivity,
   nowMs: number,
-  observedAtMs: number | null,
-) {
-  if (since === null) return IDLE;
-  const startMs = Math.min(since, nowMs, observedAtMs ?? Number.POSITIVE_INFINITY);
-  const settlesAtMs = startMs + holdMs;
+  hold: CompanionAvatarHold | null,
+): CompanionAvatarStateResolution {
+  if (hold && companionAvatarTerminalKey(activity) === hold.key) {
+    return hold.settlesAtMs > nowMs ? { state, settlesAtMs: hold.settlesAtMs } : IDLE;
+  }
+  const since = activitySinceMs(activity);
+  if (activity.deviceId || since === null) return IDLE;
+  const settlesAtMs = Math.min(since, nowMs) + terminalHoldMs(state);
   return settlesAtMs > nowMs ? { state, settlesAtMs } : IDLE;
 }
 
@@ -91,7 +202,6 @@ export function resolveCompanionAvatarState(
 ): CompanionAvatarStateResolution {
   if (!activity) return IDLE;
   if (activity.gracefulStopState && activity.gracefulStopState !== 'none') return IDLE;
-  const observedAtMs = hold && hold.key === companionAvatarTerminalKey(activity) ? hold.observedAtMs : null;
   switch (activity.phase) {
     case 'running':
       return {
@@ -99,12 +209,34 @@ export function resolveCompanionAvatarState(
         settlesAtMs: null,
       };
     case 'completed':
-      return transient('done', activityTimestampMs(activity), COMPANION_AVATAR_DONE_MS, nowMs, observedAtMs);
+      return terminalResolution('done', activity, nowMs, hold);
     case 'error':
-      return transient('oops', activityTimestampMs(activity), COMPANION_AVATAR_OOPS_MS, nowMs, observedAtMs);
+      return terminalResolution('oops', activity, nowMs, hold);
     default:
       return IDLE;
   }
+}
+
+export function companionAvatarSettleDelayMs(
+  resolution: CompanionAvatarStateResolution,
+  nowMs: number,
+): number | null {
+  if (resolution.settlesAtMs === null) return null;
+  const remainingMs = resolution.settlesAtMs - nowMs;
+  return Math.min(Math.max(remainingMs, 0), terminalHoldMs(resolution.state));
+}
+
+export function companionAvatarHoldStatsForTests(): { records: number; holds: number } {
+  const records = scopedHoldRecords();
+  let holds = 0;
+  for (const record of records.values()) if (record.hold) holds += 1;
+  return { records: records.size, holds };
+}
+
+export function resetCompanionAvatarHoldsForTests(): void {
+  const owner = getDataOwnerGeneration();
+  holdOwnerKey = `${owner.dataOwnerId}:${owner.generation}`;
+  holdRecords = new Map();
 }
 
 export function liveCompanionActivity<T extends CompanionAvatarActivity>(

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotAvatar } from '../BotAvatar';
-import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from '../BotPortraitPicker';
+import { BOT_PORTRAIT_COUNT, BotPortraitPicker, PORTRAIT_PICKER_OWNER_KEY, galleryPortrait } from '../BotPortraitPicker';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -323,8 +323,8 @@ describe('custom portrait crop confirmation', () => {
 });
 
 vi.mock('../animated-avatar/AnimatedCompanionPortrait', () => ({
-  AnimatedCompanionPortrait: ({ portraitIndex }: { portraitIndex: number }) => (
-    <span data-hovered-portrait={portraitIndex} />
+  AnimatedCompanionPortrait: ({ portraitIndex, ownerKey }: { portraitIndex: number; ownerKey: string }) => (
+    <span data-hovered-portrait={portraitIndex} data-preview-owner={ownerKey} />
   ),
 }));
 
@@ -354,6 +354,16 @@ describe('hovered portrait preview lifecycle', () => {
     expect(previews()).toEqual(['4']);
     fireEvent.pointerLeave(portraitTile(4));
     expect(previews()).toEqual([]);
+  });
+
+  it('namespaces the hover preview away from companion ids', () => {
+    render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(0));
+    const preview = document.querySelector('[data-hovered-portrait]');
+    expect(preview?.getAttribute('data-preview-owner')).toBe(PORTRAIT_PICKER_OWNER_KEY);
+    expect(PORTRAIT_PICKER_OWNER_KEY).toBe('#portrait-picker');
+    expect(PORTRAIT_PICKER_OWNER_KEY).not.toBe('portrait-picker');
   });
 
   it.each([

@@ -18,7 +18,7 @@ import { BOT_PORTRAIT_COUNT, galleryPortrait, portraitTileStyle } from './animat
 
 export { BOT_PORTRAIT_COUNT, galleryPortrait };
 
-const PORTRAIT_PICKER_OWNER = 'portrait-picker';
+export const PORTRAIT_PICKER_OWNER_KEY = '#portrait-picker';
 
 export function BotPortraitPicker({
   value,
@@ -226,7 +226,7 @@ export function BotPortraitPicker({
                       {open && !reducedMotion && hoveredPortrait === index && (
                         <AnimatedCompanionPortrait
                           portraitIndex={index}
-                          ownerKey={PORTRAIT_PICKER_OWNER}
+                          ownerKey={PORTRAIT_PICKER_OWNER_KEY}
                           state="idle"
                           className="absolute inset-0 h-full w-full"
                         />

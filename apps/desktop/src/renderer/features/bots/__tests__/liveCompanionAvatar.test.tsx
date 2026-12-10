@@ -71,8 +71,14 @@ vi.mock('../animated-avatar/companionPortraitRuntime', async (importOriginal) =>
 import { BotAvatar } from '../BotAvatar';
 import { AnimatedCompanionPortrait } from '../animated-avatar/AnimatedCompanionPortrait';
 import { LiveCompanionAvatar } from '../animated-avatar/LiveCompanionAvatar';
-import { companionAvatarOwnerKey } from '../animated-avatar/companionAvatarState';
+import { PORTRAIT_PICKER_OWNER_KEY } from '../BotPortraitPicker';
+import {
+  COMPANION_AVATAR_DONE_MS,
+  companionAvatarOwnerKey,
+  resetCompanionAvatarHoldsForTests,
+} from '../animated-avatar/companionAvatarState';
 import { companionPortraitHubKey } from '../animated-avatar/companionPortraitRuntime';
+import { __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import { resetCompanionAvatarCacheForTests } from '../companionAvatarCache';
 import { resetCompanionPortraitIdentityForTests } from '../animated-avatar/companionPortraitIdentity';
 import { __resetAgentIslandActivityForTests, ensureAgentIslandActivitySubscribed } from '@/state/agentIslandActivity';
@@ -119,9 +125,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   __resetAgentIslandActivityForTests();
   clearRemoteSessionActivity();
   portraitRuntime.hubs.clear();
+  dataOwnerTesting.reset();
+  resetCompanionAvatarHoldsForTests();
   resetCompanionAvatarCacheForTests();
   resetCompanionPortraitIdentityForTests();
 });
@@ -285,7 +294,7 @@ describe('live companion avatar hub isolation', () => {
   });
 
   it('keeps the selector hover preview out of the partner-level hub state cell', async () => {
-    render(<AnimatedCompanionPortrait portraitIndex={0} ownerKey="portrait-picker" state="idle" />);
+    render(<AnimatedCompanionPortrait portraitIndex={0} ownerKey={PORTRAIT_PICKER_OWNER_KEY} state="idle" />);
     render(
       <BotAvatar
         bot={CINDY}
@@ -294,7 +303,98 @@ describe('live companion avatar hub isolation', () => {
       />,
     );
     await flushPortraitSdk();
-    expect(hub('portrait-picker')?.states.get('cindy')).toBe('idle');
+    expect(hub(PORTRAIT_PICKER_OWNER_KEY)?.states.get('cindy')).toBe('idle');
     expect(hub(PARTNER_KEY)?.states.get('cindy')).toBe('coding');
+  });
+
+  it('keeps a companion whose id matches the picker name on its own hub', async () => {
+    const pickerNamed = { ...CINDY, id: 'portrait-picker', name: 'portrait-picker' };
+    const pickerNamedKey = companionAvatarOwnerKey(pickerNamed);
+    render(<AnimatedCompanionPortrait portraitIndex={0} ownerKey={PORTRAIT_PICKER_OWNER_KEY} state="idle" />);
+    render(
+      <BotAvatar
+        bot={pickerNamed}
+        size="sm"
+        motion={{ ownerKey: pickerNamedKey, activity: { phase: 'running', workingPhase: 'testing' }, animateWhenIdle: true }}
+      />,
+    );
+    await flushPortraitSdk();
+    expect(hub(PORTRAIT_PICKER_OWNER_KEY)?.states.get('cindy')).toBe('idle');
+    expect(hub(pickerNamedKey)?.states.get('cindy')).toBe('coding');
+    expect(PORTRAIT_PICKER_OWNER_KEY).not.toBe(pickerNamedKey);
+  });
+});
+
+describe('live companion avatar remote terminal holds', () => {
+  const SESSION = 'bubble-hold-1';
+  const bubbleHubKey = () => companionPortraitHubKey(companionAvatarOwnerKey(REMOTE_A), SESSION);
+
+  function remoteRunning() {
+    applyRemoteSessionActivity('device-a', {
+      sessionId: SESSION,
+      phase: 'running',
+      workingPhase: 'thinking',
+      attention: false,
+    });
+  }
+
+  function remoteCompleted() {
+    applyRemoteSessionActivity('device-a', {
+      sessionId: SESSION,
+      phase: 'completed',
+      completionToken: 'turn-1',
+      attention: true,
+    });
+  }
+
+  it('shows a witnessed completion for its nominal window and then goes idle', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    remoteRunning();
+    render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={SESSION} remoteDeviceId="device-a" />);
+    await flushPortraitSdk();
+    expect(hub(bubbleHubKey())?.states.get('cindy')).toBe('thinking');
+
+    act(() => remoteCompleted());
+    expect(portraitState()).toBe('done');
+    act(() => {
+      vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS - 1);
+    });
+    expect(portraitState()).toBe('done');
+    act(() => {
+      vi.advanceTimersByTime(2);
+    });
+    expect(portraitState()).toBeNull();
+  });
+
+  it('continues the remaining completion window after the bubble remounts', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    remoteRunning();
+    const view = render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={SESSION} remoteDeviceId="device-a" />);
+    await flushPortraitSdk();
+    act(() => remoteCompleted());
+    expect(portraitState()).toBe('done');
+    act(() => {
+      vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS / 2);
+    });
+    view.unmount();
+    expect(portraitState()).toBeNull();
+    render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={SESSION} remoteDeviceId="device-a" />);
+    await flushPortraitSdk();
+    expect(portraitState()).toBe('done');
+    act(() => {
+      vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS / 2 + 2);
+    });
+    expect(portraitState()).toBeNull();
+  });
+
+  it('stays idle when the bubble mounts on an already finished turn', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    remoteCompleted();
+    render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={SESSION} remoteDeviceId="device-a" />);
+    await flushPortraitSdk();
+    expect(portraitState()).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   companionAvatarSettleDelayMs,
   observeCompanionAvatarTerminal,
@@ -10,14 +10,12 @@ import {
 
 export function useCompanionAvatarState(activity: CompanionAvatarActivity | null | undefined): CompanionAvatarState {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [hold, setHold] = useState<CompanionAvatarHold | null>(null);
-  const nextHold = observeCompanionAvatarTerminal(hold, activity, Date.now());
-  const resolution = resolveCompanionAvatarState(activity, Math.max(nowMs, Date.now()), nextHold);
+  const previousHold = useRef<CompanionAvatarHold | null>(null);
+  const observedAtMs = Date.now();
+  const hold = observeCompanionAvatarTerminal(previousHold.current, activity, observedAtMs);
+  previousHold.current = hold;
+  const resolution = resolveCompanionAvatarState(activity, Math.max(nowMs, observedAtMs), hold);
   const delayMs = companionAvatarSettleDelayMs(resolution, Date.now());
-
-  useEffect(() => {
-    if (nextHold !== hold) setHold(nextHold);
-  }, [nextHold, hold]);
 
   useEffect(() => {
     if (delayMs === null) return;
