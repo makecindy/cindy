@@ -5145,9 +5145,16 @@ export default async function cindyBridge(piApi: any) {
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
     if (modelRequestControlActive) {
+      const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
+      const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
+      if (geminiConfig) delete request.config.abortSignal;
       const response = await runtimeModelControl(ctx, { phase: 'payload', provider: model.provider,
-        model: model.id, request: next });
-      next = response.request ?? next;
+        model: model.id, request });
+      if (response.request) {
+        next = geminiConfig ? { ...response.request,
+          config: { ...response.request.config, abortSignal: geminiConfig.abortSignal },
+        } : response.request;
+      }
     }
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
