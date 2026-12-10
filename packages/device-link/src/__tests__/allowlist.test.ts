@@ -147,6 +147,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     for (const ch of [
       'git-context:get-for-session',
       'git-context:pr-refs:list',
+      'git-context:pr-refs:list-all',
       'git-context:pr-refs:manage',
       'git-context:pr-status',
     ]) {
