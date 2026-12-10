@@ -306,6 +306,14 @@ describe('Bot candidate recovery', () => {
     expect(isBotCandidateUnavailable(signals)).toBe(true);
   });
 
+  it('allows companion fallback on a confirmed Codex request budget error only for a configured backup', () => {
+    const signals = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
+    const companion = harness();
+    const ordinary = harness(false);
+    expect(companion.isResumableTurnErrorCandidate(signals, companion.item)).toBe(true);
+    expect(ordinary.isResumableTurnErrorCandidate(signals, ordinary.item)).toBe(false);
+  });
+
   it.each([
     { errorStatus: 429, message: 'Too Many Requests' },
     { errorStatus: 429, message: 'rate limit exceeded, retry after 3s' },
@@ -784,6 +792,23 @@ describe('model group failure handling', () => {
     const h = groupHarness('disabled', false);
     expect(await h.fail({ errorStatus: 503 })).toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it.each(['switched', 'unchanged', 'exhausted'] as const)('requires a new source for a confirmed Codex request budget error when fallback is %s', async outcome => {
+    const h = groupHarness();
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome,
+      ...(outcome === 'switched' && { sourceSwitch: { from: 'A', to: 'B' } }),
+    });
+    const result = await h.fail({ reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' });
+    expect(result).toMatchObject({ requireRouteChange: true, recovery: { retrySameSource: false, accountUnavailable: true } });
+    expect(h.delays).toEqual([0]);
+    if (outcome === 'switched') {
+      expect(h.resume.mock.calls).toEqual([['s', 1, { agentSwitch: { from: 'A', to: 'B', cause: 'usage-limit' } }]]);
+    } else {
+      expect(h.resume).not.toHaveBeenCalled();
+      expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
+    }
   });
 
   it.each([
