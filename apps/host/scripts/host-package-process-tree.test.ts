@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, readFile, rm, watch } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cleanupFailedRun, holdOriginal } from './host-package-windows-observer.ts';
 import test from 'node:test';
 import { verifyExitTree, verifyStopReceipt, verifyStoppedStatus, verifySessionReadback } from './host-package-process-tree.ts';
@@ -23,6 +28,41 @@ const pairs: [ProcessBirth,ProcessBirth][] = [[host,wrapper],[terminal,host],[sh
 const check = (changes: Partial<SealedTrace> = {}) => verifyExitTree({
   eof: true, lost: [0,0,0], records: structuredClone(records), live: [unrelated], ...changes,
 }, wrapper, [host,terminal,shell], unrelated, pairs);
+
+test('lifecycle worker returns only valid challenges with a JSON response', { timeout: 10000 }, async context => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'lifecycle-worker-'));
+  const signal = AbortSignal.timeout(5000);
+  const nonce = randomUUID();
+  const challenge = randomUUID();
+  const receiptName = 'unrelated.json';
+  const ready = (async () => {
+    for await (const event of watch(dir, { signal })) {
+      if (event.eventType === 'rename' && event.filename === receiptName) {
+        return JSON.parse(await readFile(path.join(dir, receiptName), 'utf8'));
+      }
+    }
+    throw new Error('Lifecycle worker receipt was not published');
+  })();
+  const workerFile = fileURLToPath(new URL('./host-package-lifecycle-worker.ts', import.meta.url));
+  const child = spawn(process.execPath, ['--experimental-strip-types', workerFile, 'unrelated', dir, nonce], { stdio: 'ignore' });
+  const closed = once(child, 'close');
+  context.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    try { await closed; } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  const { pid, port, role } = await Promise.race([ready, closed.then(() => { throw new Error('Lifecycle worker exited before readiness'); })]);
+  const request = (route: string, query: URLSearchParams) => fetch('http://127.0.0.1:' + port + route + '?' + query,
+    { headers: { connection: 'close' }, signal });
+  const invalid = await request('/exit', new URLSearchParams({ nonce, challenge: 'not-a-uuid' }));
+  assert.equal(invalid.status, 400);
+  assert.equal(await invalid.text(), '');
+  const response = await request('/exit', new URLSearchParams({ nonce, challenge }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(await response.json(), { pid, role, nonce, challenge });
+  assert.deepEqual(await closed, [0, null]);
+});
 
 test('managed stop requires the stopping receipt and a determinate stopped status', () => {
   verifyStopReceipt('Cindy Host is stopping.\r\n');

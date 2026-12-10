@@ -16,7 +16,14 @@ if (role === 'parent' || role === 'preflight') {
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1');
   if (url.searchParams.get('nonce') !== nonce) { response.writeHead(403).end(); return; }
-  response.end(JSON.stringify({ pid: process.pid, challenge: url.searchParams.get('challenge'), nonce, role }));
+  const challenge = url.searchParams.get('challenge');
+  if (!challenge || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(challenge)) {
+    response.writeHead(400).end();
+    return;
+  }
+  response.setHeader('Content-Type', 'application/json; charset=utf-8');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.end(JSON.stringify({ pid: process.pid, challenge, nonce, role }));
   if (url.pathname === '/exit' && (role === 'unrelated' || role.startsWith('preflight'))) server.close();
 });
 server.listen(0, '127.0.0.1', async () => {
