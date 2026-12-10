@@ -64,11 +64,14 @@ export async function openDesktopByokModelRelay(
     if (!directory.live || !directory.authoritative || directory.organizationId !== organization) return false;
     const provider = directory.providers.find(p => p.id === providerId);
     if (!provider || provider.invalidPluginEngine) return false;
+    // A member catalog can omit a model after access is lost; that is not proof of an unbind.
+    const visibleModel = provider.models.find(model => model.id === modelId);
+    if (!visibleModel) return false;
+    if (visibleModel.pluginEngine?.wireProtocol !== MESSAGES) return true;
     const binding = provider.pluginEngine;
-    if (!binding) return true;
-    if (binding.pluginId !== initialBinding.pluginId) return binding.ghostId !== initialBinding.ghostId;
-    if (binding.ghostId !== initialBinding.ghostId) return false;
-    return !provider.models.some(model => model.id === modelId && model.pluginEngine?.wireProtocol === MESSAGES);
+    if (!binding) return false;
+    return binding.pluginId !== initialBinding.pluginId && binding.ghostId !== initialBinding.ghostId
+      && !readBoundByokModels(harness.ghostId)?.[providerId]?.includes(modelId);
   };
 
   const readAllowedModel = () => {

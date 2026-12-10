@@ -212,9 +212,14 @@ describe('Desktop BYOK relay authority and accounting', () => {
     await opened.close();
   });
 
-  it.each(['unbound', 'model deselected', 'supplier no longer visible', 'credentials rotated'] as const)(
+  it.each([
+    ['unbound', true], ['model deselected', true], ['model deselected with delivery alias', true],
+    ['model no longer visible with another bound model', false],
+    ['model no longer visible with only ordinary models', false],
+    ['supplier no longer visible', false], ['credentials rotated', false],
+  ] as const)(
     'reports the reason for stopping a running Desktop ACP task when %s',
-    async scenario => {
+    async (scenario, bindingRemoved) => {
       const { sync } = await setupAuthority();
       const pluginEngine = { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'fixture-plugin', name: 'Droid' };
       const bound = { ...initial, pluginEngine, models: [{
@@ -263,8 +268,21 @@ describe('Desktop BYOK relay authority and accounting', () => {
         const ended = (async () => { for await (const event of handle.events()) received.push(event); })();
         await handle.send({ type: 'user', content: [{ type: 'text', text: 'test' }] });
         await prompting;
+        // The member-visible catalog can omit the task's model while retaining the supplier.
+        const otherModel = { ...selectedModel, id: 'byok-fixture/other' };
+        const otherBoundModel = { ...otherModel, pluginEngine: { wireProtocol: 'anthropic-messages' as const } };
         if (scenario === 'unbound') await sync(initial);
         else if (scenario === 'model deselected') await sync({ ...initial, pluginEngine });
+        else if (scenario === 'model deselected with delivery alias') await sync({
+          ...initial, pluginEngine: { ...pluginEngine, pluginId: 'c' + 'b'.repeat(24) },
+          models: [selectedModel, otherBoundModel],
+        });
+        else if (scenario === 'model no longer visible with another bound model') await sync({
+          ...initial, pluginEngine, models: [otherBoundModel],
+        });
+        else if (scenario === 'model no longer visible with only ordinary models') await sync({
+          ...initial, models: [otherModel],
+        });
         else if (scenario === 'supplier no longer visible') await sync(null);
         else await sync(bound, 'invalid-rotated-fixture-key');
 
@@ -272,7 +290,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
         const failures = received.filter(event => event.type === 'error');
         expect(failures).toHaveLength(1);
         expect(failures[0]?.data).toMatchObject({
-          reason: scenario === 'unbound' || scenario === 'model deselected'
+          reason: bindingRemoved
             ? ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON : ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
           isTerminal: true,
         });
@@ -302,18 +320,28 @@ describe('Desktop BYOK relay authority and accounting', () => {
     { scenario: 'credentials remain revoked', disabled: false, withdrawn: false },
     { scenario: 'the approved plugin is disabled', disabled: true, withdrawn: false },
     { scenario: 'Messages is withdrawn after the listener opens, before spawn', disabled: false, withdrawn: true },
-  ])('retains a revoked input across Desktop relay retries when $scenario', async ({ disabled, withdrawn }) => {
+    { scenario: 'the admin removes a binding after the listener opens, before spawn', disabled: false, withdrawn: false, removed: true },
+  ])('retains a revoked input across Desktop relay retries when $scenario', async ({ disabled, withdrawn, removed }) => {
     const authority = await setupAuthority();
     const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');
     state.opened.mockImplementationOnce(actual.openByokModelRelay)
       .mockImplementationOnce(actual.openByokModelRelay);
-    if (!withdrawn) state.beforeWatch = () => {
+    const otherModelId = 'byok-fixture/other';
+    const otherModel = { ...selectedModel, id: otherModelId };
+    const pluginEngine = { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'fixture-plugin', name: 'Droid' };
+    const route = { wireProtocol: 'anthropic-messages' as const };
+    if (removed) {
+      await authority.sync({ ...initial, pluginEngine, models: [{ ...selectedModel, pluginEngine: route }, { ...otherModel, pluginEngine: route }] });
+      state.boundByokModels = { [providerId]: [modelId, otherModelId] };
+      state.byokRelayApproval = false;
+    }
+    if (!withdrawn && !removed) state.beforeWatch = () => {
       state.beforeWatch = undefined;
       authority.revoke();
     };
     const registryModule = await vi.importActual<typeof import('../../cindy-brain/pluginHarnesses.js')>('../../cindy-brain/pluginHarnesses.js');
     const spawn = vi.fn(async () => { throw new Error('Unexpected native spawn after protocol withdrawal'); });
-    let withdrawOnce = withdrawn;
+    let withdrawOnce = withdrawn || removed;
     const sid = 'fixture-task';
     const workingDir = '/fixtures/task';
     const provider = pluginEngineHostRoutedProviderId(harnessKey, providerId);
@@ -367,7 +395,10 @@ describe('Desktop BYOK relay authority and accounting', () => {
               uiLocale: () => 'en', spawn,
             });
             expect(registry.list()[0]?.hostModelRouting?.protocols).toEqual(['anthropic-messages']);
-            state.runtimeMessages = false;
+            if (removed) {
+              state.boundByokModels = { [providerId]: [otherModelId] };
+              await authority.sync({ ...initial, pluginEngine, models: [selectedModel, { ...otherModel, pluginEngine: route }] });
+            } else state.runtimeMessages = false;
             await registry.spawn(key, { hostModelProxy: relay }).finally(() => relay?.close());
           }
         } catch (error) {
@@ -401,9 +432,10 @@ describe('Desktop BYOK relay authority and accounting', () => {
     const retained = () => {
       const projection = coordinator.getProjection(sid);
       expect(projection).toMatchObject({
-        errorReason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON, pendingQueue: [], recovery: null,
-        unsentInputs: [{ item: { clientId: item.clientId, text: item.text } }],
+        errorReason: removed ? ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON : ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+        pendingQueue: [], recovery: null, unsentInputs: [{ item: { clientId: item.clientId, text: item.text } }],
       });
+      expect(projection.unsentInputs![0]!.retryBlockedByByokBinding).toBe(removed ? true : undefined);
       return projection.unsentInputs![0]!.generation;
     };
     const retry = (generation: string) =>
@@ -419,6 +451,19 @@ describe('Desktop BYOK relay authority and accounting', () => {
       await attempts[0];
       await flush();
       const first = retained();
+      if (removed) {
+        expect(spawn).not.toHaveBeenCalled();
+        coordinator.refreshQueuedRoute(sid, { model: otherModelId, providerId: provider });
+        expect(coordinator.getProjection(sid).unsentInputs![0]).not.toHaveProperty('retryBlockedByByokBinding');
+        await retry(first);
+        await flush();
+        expect(attempts).toHaveLength(2);
+        await attempts[1];
+        await flush();
+        expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: item.text }), expect.anything());
+        expect(coordinator.getProjection(sid).unsentInputs ?? []).toEqual([]);
+        return;
+      }
       if (disabled) {
         await authority.restore();
         state.pluginEnabled = false;

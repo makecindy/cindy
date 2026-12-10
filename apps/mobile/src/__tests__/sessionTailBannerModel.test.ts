@@ -4,7 +4,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
   isSessionTailContinuationSuppressed,
@@ -68,6 +68,21 @@ describe('resolveSessionTailBanner — error-tail', () => {
     if (update) expect(state && 'text' in state ? state.text : null)
       .toBe('引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。');
   });
+  // Unit compatibility: older mobile presentation accepts a newly added host reason
+  // and keeps its ordinary error banner and raw details without a new action.
+  it('preserves a Desktop BYOK binding removal reason and details on mobile', () => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, message: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+      rawError: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
+      text: i18n.t('session.tail.replyFailed'),
+      retryable: true,
+    });
+  });
+
   it('surfaces an undismissed trailing error row with retry semantics', () => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [

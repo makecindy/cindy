@@ -53,7 +53,7 @@ import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isPiImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -646,7 +646,7 @@ interface SessionInputState {
   lastUserActionAt: number | null;
   queuedRoute: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'> | null;
   pendingQueue: AgentInputQueuedMessage[];
-  unsentInputs: Map<string, UnsentInput<AgentInputQueuedMessage>>;
+  unsentInputs: Map<string, RetainedUnsentInput>;
   pendingCompacts: PendingCompactRequest[];
   steeringQueueClientIds: string[];
   steeringRequestTokens: Map<string, symbol>;
@@ -1148,6 +1148,8 @@ function sendFailureMessage(result: AgentInputSendFailure): string {
 
 const REMOTE_COMPAT_QUEUE_REFUSAL = 'REMOTE_COMPAT_MODE_UNSUPPORTED';
 const MAX_UNSENT_INPUTS = 4;
+type RetainedUnsentInput = UnsentInput<AgentInputQueuedMessage> & { byokBindingRemoved?: true };
+
 type SnapshotQueueItem = AgentInputQueueSnapshotItem & { dispatchRefusal?: unknown };
 
 function sendFailureLogFields(result: AgentInputSendFailure): Record<string, unknown> {
@@ -4139,7 +4141,7 @@ export class AgentInputCoordinator {
     this.clearErrorUnlessQueueHeadBlocked(state, clientId);
   }
 
-  private keepUnsentInput(sessionId: string, state: SessionInputState, entry: UnsentInput<AgentInputQueuedMessage>): void {
+  private keepUnsentInput(sessionId: string, state: SessionInputState, entry: RetainedUnsentInput): void {
     state.unsentInputs.set(entry.item.clientId, entry);
     if (state.unsentInputs.size <= MAX_UNSENT_INPUTS) return;
     const oldest = state.unsentInputs.values().next().value;
@@ -5558,8 +5560,12 @@ export class AgentInputCoordinator {
       sessionId,
       pendingQueue,
       ...(state.unsentInputs.size ? {
-        unsentInputs: [...state.unsentInputs.values()].map(({ item, generation }) => ({
+        unsentInputs: [...state.unsentInputs.values()].map(({ item, generation, byokBindingRemoved }) => ({
           item: this.toProjectedItem(item), generation, receivedAt: item.hostAcceptedAtMs,
+          ...(byokBindingRemoved && (!state.queuedRoute
+            || (state.queuedRoute.model === item.createOpts.model
+              && (state.queuedRoute.providerId ?? null) === (item.createOpts.providerId ?? null)))
+            ? { retryBlockedByByokBinding: true as const } : {}),
         })),
       } : {}),
       turnInProgress,
@@ -7102,7 +7108,11 @@ export class AgentInputCoordinator {
         latest.pendingQueue = latest.pendingQueue.filter(q => q.clientId !== item.clientId);
         this.removePendingCompactWaitClientId(latest, item.clientId);
         if (canKeepUnsentInput(item)) {
-          this.keepUnsentInput(sessionId, latest, { generation: crypto.randomUUID(), item });
+          this.keepUnsentInput(sessionId, latest, {
+            generation: crypto.randomUUID(), item,
+            ...(routeUnchanged && startupRevocation === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON
+              ? { byokBindingRemoved: true as const } : {}),
+          });
         } else {
           this.deps.onDiscardedQueuedMessage?.(sessionId, item);
           this.discardReplayFollowers(sessionId, item);

@@ -6127,12 +6127,17 @@ function CCAgentSessionContent({
       void makerChatStore.mutateUnsentInput(sessionId, { action, clientId: retained.item.clientId, generation: retained.generation })
         .catch(() => toast.error(t('newChat.remoteOutbox.other')));
     };
+    // The host confirmed removal for this row's old route, not for a staged model choice.
+    const currentRetryRoute = pluginEngineSwitchIntent ?? agentSwitchIntent ?? session;
+    const hideRetryDelivery = retained?.retryBlockedByByokBinding === true
+      && (!currentRetryRoute || (currentRetryRoute.model === retained.item.createOpts.model
+        && (currentRetryRoute.providerId ?? null) === (retained.item.createOpts.providerId ?? null)));
     return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={visibleIndex} count={visiblePendingQueue.length}
       stopIndex={queueStopIndex} onHold={setQueueHold} onReleaseHold={() => setQueueHold(null)}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
-      retainedUnsent={!!retained}
+      retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {

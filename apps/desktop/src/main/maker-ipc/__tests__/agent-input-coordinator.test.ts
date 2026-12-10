@@ -73,7 +73,7 @@ import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResu
 import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
 import { createSessionBindingLifecycle, createSessionCloseTeardown } from '../sessionBindingLifecycle.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate } from '../productTurnFailureOwner.js';
@@ -17017,6 +17017,53 @@ describe('Bot subscription startup admission', () => {
     }]);
     expect(h.coordinator.getProjection(h.sid).unsentInputs).toEqual(before.unsentInputs);
     expect(h.networkRecovery).not.toHaveBeenCalled();
+  });
+
+  // Unit regression: at real send-transaction startup, only the input whose route
+  // was removed loses retry. A different queued route can send the retained text.
+  it('blocks retry only for the input whose BYOK plugin binding was removed', async () => {
+    const bindingRemoved = new AgentStartupStoppedError(new AcpConnectionClosedError({
+      reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked', byokBindingRemoved: true,
+    }));
+    const h = startupHarness(false, false, false, false, { failure: bindingRemoved, byokRelay: true, failingSources: 0 });
+    h.bootstrap.mockRejectedValueOnce(bindingRemoved).mockRejectedValueOnce(revokedStartup());
+    const removedRoute = { model: h.item.createOpts.model, providerId: 'removed-provider' };
+    h.item.createOpts.providerId = removedRoute.providerId;
+    h.coordinator.refreshQueuedRoute(h.sid, removedRoute);
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value;
+    await flush();
+
+    expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+      errorReason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+      unsentInputs: [{ item: { clientId: h.item.clientId, text: h.item.text }, retryBlockedByByokBinding: true }],
+    });
+
+    h.coordinator.enqueue(h.sid, makeItem('ordinary', 'not sent either', { createOpts: { ...h.item.createOpts } }));
+    await flush();
+    await h.sendToAgent.mock.results[1].value;
+    await flush();
+    const [removed, ordinary] = h.coordinator.getProjection(h.sid).unsentInputs!;
+    expect(removed).toMatchObject({ retryBlockedByByokBinding: true });
+    expect(ordinary).toMatchObject({ item: { clientId: 'ordinary' } });
+    expect(ordinary).not.toHaveProperty('retryBlockedByByokBinding');
+    await expect(h.coordinator.mutateUnsentInput(h.sid, {
+      clientId: ordinary!.item.clientId, generation: ordinary!.generation, action: 'delete',
+    })).resolves.toMatchObject({ inputDeliveryCancelled: true, unsentInputs: [removed] });
+
+    const nextRoute = { model: 'other-model', providerId: 'other-provider' };
+    h.coordinator.refreshQueuedRoute(h.sid, nextRoute);
+    expect(h.coordinator.getProjection(h.sid).unsentInputs![0]).not.toHaveProperty('retryBlockedByByokBinding');
+    await h.coordinator.mutateUnsentInput(h.sid, {
+      clientId: removed!.item.clientId, generation: removed!.generation, action: 'retry',
+    });
+    await flush();
+    await h.sendToAgent.mock.results[2].value;
+    await flush();
+    expect(h.bootstrap).toHaveBeenLastCalledWith(expect.objectContaining({ id: h.sid, ...nextRoute }));
+    expect(h.session.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: h.item.text }), expect.anything());
+    expect(h.coordinator.getProjection(h.sid).unsentInputs ?? []).toEqual([]);
   });
 
   it('rechecks the BYOK relay grant on manual retry and only sends once it is restored', async () => {
