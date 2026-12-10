@@ -9,6 +9,7 @@ import { toast } from '@/lib/toast';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { clearBotGroupDetails } from '../botGroupDetailCache';
+import type { Session } from '@/lib/ccAgent.types';
 
 vi.mock('@/hooks/useProviderOnboarding', () => ({
   useProviderOnboarding: () => ({ visible: false }),
@@ -31,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   openWindow: vi.fn(async () => undefined),
   profiles: [] as unknown[],
   groups: [] as BotGroupSummary[],
+  sessions: [] as Session[],
   params: {} as { botId?: string; groupId?: string },
   pathname: '/bots',
   islandActivity: new Map<string, { sessionId: string; phase: string; workingPhase?: string }>(),
@@ -57,6 +59,10 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
   useLocalTurnInboxPolicies: () => new Map(),
+}));
+vi.mock('@/hooks/useCCSessions', async importOriginal => ({
+  ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),
+  useCCSessions: () => ({ sessions: mocks.sessions }),
 }));
 vi.mock('react-router-dom', async importOriginal => ({
   ...await importOriginal<typeof import('react-router-dom')>(),
@@ -169,6 +175,7 @@ beforeEach(() => {
   mocks.params = {};
   mocks.pathname = '/bots';
   mocks.groups = [];
+  mocks.sessions = [];
   mocks.islandActivity = new Map();
   mocks.profiles = [
     bot('mimi', '咪咪', [{ id: 'lane-mimi', kind: 'group', role: 'group', title: 'group lane' }]),
@@ -684,6 +691,32 @@ describe('icon strip mentions', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
   };
   afterEach(() => window.localStorage.clear());
+
+  it('keeps an assistant task error off the group row and avatar while showing group mentions', async () => {
+    writeTeammatesViewMode('owner', 'list');
+    mocks.profiles = [];
+    mocks.groups = [group({ assistantSessionIds: ['group-assistant'], teammateActivity: { phase: 'idle' },
+      serverUnread: { count: 2, mentioned: true } })];
+    mocks.sessions = [{
+      id: 'group-assistant', title: 'Group assistant', userId: 'owner', workingDir: null, workspaceKind: 'dialogue',
+      model: 'test', effort: 'medium', permissionMode: 'default', sdkSessionId: null, totalTokenUsage: 0,
+      totalCostUsd: 0, contextTokens: 0, contextWindow: 0, fastMode: false, clearedAt: null, pinnedAt: null,
+      userSendAt: null, status: 'active', agentKind: 'codex', extraDirs: [],
+      createdAt: '2026-12-10T17:00:00Z', updatedAt: '2026-12-10T17:00:00Z',
+    }];
+    mocks.islandActivity = new Map([['group-assistant', { sessionId: 'group-assistant', phase: 'error' }]]);
+
+    const view = await renderSidebar();
+    const row = view.container.querySelector('[data-bot-group-id="g1"]')!;
+    expect(row.querySelector('[data-testid="bot-nested-toggle"]')).not.toBeNull();
+    expect(row.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
+    expect(row.querySelector('[data-teammate-row-status] [data-teammate-status="error"]')).toBeNull();
+
+    switchView();
+    const avatar = screen.getByRole('button', { name: /^周末出游 ·/ });
+    expect(avatar.querySelector('[data-teammate-status="error"]')).toBeNull();
+    expect(avatar.querySelector('[data-teammate-mention]')).not.toBeNull();
+  });
 
   it('keeps the blue group unread point for mentions even while a teammate executes in the group', async () => {
     mocks.groups = [

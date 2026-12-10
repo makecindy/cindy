@@ -38,6 +38,26 @@ export function aggregateTeammateStatus(states: readonly TeammateStatus[]): Team
   return TEAMMATE_STATUS_ORDER.find(state => states.includes(state)) ?? 'idle';
 }
 
+export function mergeTeammateTaskStatus(
+  base: TeammateStatus,
+  summary?: {
+    sidebarTasks: readonly unknown[];
+    errorCount: number;
+    awaitingCount: number;
+    workingCount: number;
+    unreadDoneCount: number;
+  },
+  kind: 'bot' | 'group' = 'bot',
+): TeammateStatus {
+  if (!summary?.sidebarTasks.length) return base;
+  const statuses: TeammateStatus[] = [base];
+  if (kind === 'bot' && summary.errorCount > 0) statuses.push('error');
+  if (summary.awaitingCount > 0) statuses.push('awaiting');
+  if (summary.workingCount > 0) statuses.push('running');
+  if (summary.unreadDoneCount > 0) statuses.push('done');
+  return aggregateTeammateStatus(statuses);
+}
+
 export function resolveTeammateStatus(input: {
   activities?: readonly (TeammateActivity | null | undefined)[];
   waiting?: boolean; failed?: boolean; working?: boolean; unread?: boolean;

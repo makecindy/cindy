@@ -1,6 +1,6 @@
 import { HomeReadingRow } from './HomeReadingRow';
 import { HiddenChatGroups } from './HiddenChatGroups';
-import { TEAMMATE_AVATAR, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { TEAMMATE_AVATAR, mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
@@ -41,7 +41,6 @@ import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } fr
 import { cloudCompanionRoute } from './teammateNavigation';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
-  mergeMobileTeammateStatus,
   mobileSessionIdentityKey,
   type MobileTeammateTasksSummary,
 } from './teammateWorkspaceTasks';
@@ -668,7 +667,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
   const baseStatus = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
     online: connected, quietOffline: quiet, working, failed, unread });
-  const status = mergeMobileTeammateStatus(baseStatus, taskSummary);
+  const status = mergeTeammateTaskStatus(baseStatus, taskSummary);
   const avatar = useMemo(() => avatarKind === undefined ? undefined : {
     kind: avatarKind, value: avatarValue ?? '', fallbackText: avatarFallback ?? '', color: avatarColor,
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
