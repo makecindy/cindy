@@ -160,7 +160,6 @@ export type BackgroundCommandStartResult =
 
 export type BackgroundCommandReportRequest = SchedulerQueuedPromptRequest & {
   onSnapshotPersisted?: () => void;
-  onAcceptedCommit?: () => void;
 };
 
 export interface BackgroundCommandServiceDeps {
@@ -320,7 +319,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     });
   }
 
-  function enqueueReport(identity: CommandIdentity, report: CommandReport, persisted: () => void, discarded?: () => void) {
+  function enqueueReport(identity: CommandIdentity, report: CommandReport, persisted: () => void, discarded?: () => void, assertDispatchCurrent?: () => void) {
     return deps.enqueueReport({
       sessionId: identity.sessionId,
       ...report,
@@ -330,6 +329,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       ...(discarded ? { onDiscarded: discarded } : {}),
       onSnapshotPersisted: persisted,
       onAcceptedCommit: persisted,
+      assertDispatchCurrent,
     });
   }
 
@@ -355,9 +355,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       activeDeliveryTouches.add(stopMetaTouch);
     }
     let receiptReleased = false;
+    let retryTimer: NodeJS.Timeout | undefined;
     const releaseReceipt = (): void => {
       if (receiptReleased) return;
       receiptReleased = true;
+      clearTimeout(retryTimer);
       pendingReports.delete(params.runId);
       stopMetaTouch();
       if (params.metaPath) void unlink(params.metaPath).catch(() => undefined);
@@ -387,7 +389,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       }
       let result: Awaited<ReturnType<typeof deps.enqueueReport>>;
       try {
-        result = await enqueueReport(params, params.report, releaseReceipt, releaseReceipt);
+        result = await enqueueReport(params, params.report, releaseReceipt, releaseReceipt, () => {
+          if (receiptReleased || disposed) throw new Error('Background command report delivery is no longer current');
+        });
       } catch (error) {
         if (receiptReleased) return;
         setPending('failed');
@@ -400,6 +404,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         scheduleRetry();
         return;
       }
+      if (receiptReleased) return;
       if (result && 'retry' in result) {
         setPending('retrying');
         const delay = scheduleRetry();
@@ -426,8 +431,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       const cap = deps.reportRetryMaxDelayMs ?? REPORT_RETRY_MAX_DELAY_MS;
       const delay = Math.min(base * 2 ** (attempts - 1), cap);
       if (!disposed && !receiptReleased) {
-        const timer = setTimeout(() => void attempt(), delay);
-        timer.unref?.();
+        retryTimer = setTimeout(() => void attempt(), delay);
+        retryTimer.unref?.();
       }
       return delay;
     };

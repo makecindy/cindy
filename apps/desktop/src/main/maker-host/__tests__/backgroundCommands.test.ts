@@ -3,6 +3,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { buildService, createTestLogDir, removeTestLogDir } from './backgroundCommandsTestHarness.js';
+import { createSchedulerQueueBridge } from '../../maker-ipc/schedulerQueueBridge.js';
+import { createQueuedAcceptedCallbacks } from '../../maker-ipc/queuedAcceptedCallbacks.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { BackgroundCommandReportRequest } from '../background-commands.js';
 
 let logDir: string;
 
@@ -142,6 +146,71 @@ it('对账补投命中 duplicate：磁盘上已有同一条，凭证交接后就
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(capture).toHaveBeenCalledTimes(1);
   await service.dispose();
+});
+
+it.each(['before retry', 'during retry lookup'] as const)('committed delivery cancels snapshot-failure retry %s', async timing => {
+  const sessionId = 'sess-report-commit';
+  const runId = 'bg-report-commit';
+  const logPath = path.join(logDir, `${runId}.log`);
+  const metaPath = `${logPath}.meta.json`;
+  await writeFile(logPath, 'completed\n');
+  await writeFile(metaPath, JSON.stringify({ sessionId, runId, command: 'test', logPath,
+    startedAt: Date.now() - 60_000, state: 'settled', report: { text: 'completed', persistedContent: 'completed' } }));
+  const stale = new Date(Date.now() - 60_000);
+  await utimes(metaPath, stale, stale);
+
+  const accepted = createQueuedAcceptedCallbacks();
+  let queued: AgentInputQueuedMessage | undefined;
+  let releaseLookup!: () => void;
+  const lookupGate = new Promise<void>(resolve => { releaseLookup = resolve; });
+  const getSessionMeta = vi.fn(async () => {
+    if (timing === 'during retry lookup' && getSessionMeta.mock.calls.length > 1) await lookupGate;
+    return {};
+  });
+  const enqueue = vi.fn(async (request: Parameters<Parameters<typeof createSchedulerQueueBridge>[0]['enqueue']>[0]) => {
+    request.assertDispatchCurrent?.();
+    accepted.register(request.clientId, request.onAccepted, request.onAcceptedRollback, request.onAcceptedCommit);
+    queued = {
+      clientId: request.clientId, text: request.message, persistedContent: request.persistedContent, origin: request.origin,
+      model: 'test', effort: '', permissionMode: 'ask', workingDir: logDir,
+      createOpts: { agentKind: 'pi', model: 'test', workingDir: logDir, permissionMode: 'ask', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+      chatMessage: { clientId: request.clientId, role: 'user', content: request.persistedContent },
+    };
+  });
+  const bridge = createSchedulerQueueBridge({
+    coordinator: {
+      ensureQueueRestored: async () => {}, isQueueRestored: () => true, isQueuePaused: () => false,
+      hasPendingQueuedWork: () => !!queued, hasQueuedItemWhere: (_sid, predicate) => !!queued && predicate(queued), remove: () => {},
+    },
+    isSessionBusy: () => true, getSessionMeta,
+    getSessionRowSnapshot: async () => ({ status: 'active', title: null, userSendAt: null, workingDir: logDir, workspaceKind: null, providerId: null }),
+    createId: () => 'report-client', discardWatchers: new Map(), preparations: new Map(), enqueue,
+  });
+  const capture = vi.fn(async (request: BackgroundCommandReportRequest) => {
+    await bridge.enqueuePrompt(request);
+    throw new Error('snapshot temporarily unavailable');
+  });
+  const service = buildService(capture, logDir, { reportRetryDelayMs: 500, reportRetryMaxDelayMs: 500 });
+  try {
+    await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toMatchObject([{ runId, state: 'failed' }]));
+    if (timing === 'during retry lookup') await vi.waitFor(() => expect(getSessionMeta).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+    expect(queued).toBeDefined();
+    const original = queued!;
+    await accepted.run(sessionId, original);
+    await accepted.settle(sessionId, { persistUserMessage: { clientId: original.clientId, content: original.persistedContent } },
+      { kind: 'session-dispatch', source: 'test', dispatched: true });
+    queued = undefined;
+    releaseLookup();
+    await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow());
+    // real-wait: observe one full retry interval after durable dispatch.
+    await new Promise(resolve => setTimeout(resolve, 650));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(timing === 'before retry' ? 1 : 2);
+    expect(service.getStatusSnapshot().pendingReports).toEqual([]);
+  } finally {
+    releaseLookup();
+    await service.dispose();
+  }
 });
 
 
