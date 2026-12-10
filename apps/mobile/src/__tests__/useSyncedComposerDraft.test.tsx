@@ -471,7 +471,10 @@ describe('useSyncedComposerDraft', () => {
   });
 
 
-  it.each(['sender closes', 'editor closes', 'editor closes with newer peer draft'] as const)(
+  it.each([
+    'sender closes', 'editor closes', 'editor closes with newer peer draft',
+    'editor closes with clock skew', 'editor types after peer draft',
+  ] as const)(
     'settles a queued edit after the pending clear (%s)', async (scenario) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'handoff-during-clear';
@@ -509,15 +512,19 @@ describe('useSyncedComposerDraft', () => {
     composers[0].result!.clearSyncedDraft('sent');
     const senderCloses = scenario === 'sender closes';
     const editor = composers[senderCloses ? 0 : 1];
+    const pushPeer = (updatedAt: number) => {
+      hostDraft = { ...draft('peer draft', 3), updatedAt };
+      act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt, sourceDeviceId: 'peer' }));
+    };
+    if (scenario === 'editor types after peer draft') pushPeer(Date.now() + 1);
     editor.text = 'NEXT';
     editor.result!.syncText('NEXT');
     render(!senderCloses, senderCloses);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
-    const newerPeer = scenario === 'editor closes with newer peer draft';
+    const newerPeer = scenario === 'editor closes with newer peer draft' || scenario === 'editor closes with clock skew';
     if (newerPeer) {
-      hostDraft = { ...draft('peer draft', 3), updatedAt: Date.now() + 1 };
-      act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt: hostDraft!.updatedAt, sourceDeviceId: 'peer' }));
+      pushPeer(Date.now() + (scenario === 'editor closes with clock skew' ? -10_000 : 1));
     }
     await act(async () => { resolveClear({ applied: true, revision: 2, draft: null, clearedAt: 2000 }); });
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
@@ -959,7 +966,7 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
 
-  it.each(['cached', 'cold'] as const)('preserves a failed edit across an older hydration snapshot (%s)', async (cache) => {
+  it.each(['cached', 'cold', 'cold offline'] as const)('preserves a failed edit across an older hydration snapshot (%s)', async (cache) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'failed-edit-older-hydration';
     if (cache === 'cached') writeSyncedComposerDraft(deviceId, sessionKey, {
@@ -967,6 +974,7 @@ describe('useSyncedComposerDraft', () => {
     }, { immediate: true });
     const writes: string[] = [];
     let hostDraft = { sessionKey, text: 'old host', revision: 1, updatedAt: 1000, attachments: [] };
+    let text = 'A';
     let resolveGet!: (draft: typeof hostDraft) => void;
     const firstGet = new Promise<typeof hostDraft>(resolve => { resolveGet = resolve; });
     const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
@@ -981,19 +989,24 @@ describe('useSyncedComposerDraft', () => {
       return { applied: true, revision: 2, draft: hostDraft };
     });
     const hook = mountHook({
-      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
-      getCurrentText: () => 'A', getCurrentAttachments: () => [],
-      onApplyRemoteText: () => {}, onApplyRemoteAttachments: () => {}, onRemoteCleared: () => {},
+      deviceId, sessionKey, connected: cache !== 'cold offline', invoke: invoke as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => [],
+      onApplyRemoteText: next => { text = next; }, onApplyRemoteAttachments: () => {}, onRemoteCleared: () => {},
     });
 
-    if (cache === 'cold') {
+    if (cache !== 'cached') {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       act(() => hook.current.syncText('A'));
+    }
+    if (cache === 'cold offline') {
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      hook.rerender({ connected: true });
     }
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     resolveGet(hostDraft);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(writes).toEqual(['A']);
+    expect(text).toBe('A');
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'A', dirtyText: true });
 
     hook.rerender({ connected: false });
@@ -3269,6 +3282,31 @@ describe('useSyncedComposerDraft', () => {
     expect(race.invoke).toHaveBeenCalledWith(race.deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
       op: 'setText', sessionKey: race.sessionKey, text: 'NEXT', baseRevision: 3,
     })]);
+  });
+
+  it('restores the confirmed clear baseline before flushing a reopened draft', async () => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('NEXT');
+    await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 });
+    race.hook.rerender({ sessionKey: 'other', connected: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    const baselines: Array<number | undefined> = [];
+    race.invoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) throw new Error('GET unavailable');
+      const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
+      baselines.push(baseRevision);
+      if (baseRevision === 2) return { applied: true, revision: 3, draft: race.draft(3, text) };
+      if (baselines.length > 3) throw new Error('unchanged submission baseline');
+      return { applied: false, revision: 2, draft: null, clearedAt: 2000 };
+    });
+    race.hook.rerender({ sessionKey: race.sessionKey, connected: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect(baselines).toEqual([2]);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({ text: 'NEXT', revision: 3 });
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
   });
 
   it.each(['clear-first', 'conflict-first', 'older-record'] as const)('resends dirty text after a superseded clear invalidates its in-flight write (%s)', async order => {

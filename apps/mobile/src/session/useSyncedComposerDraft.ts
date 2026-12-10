@@ -39,7 +39,7 @@ const TEXT_SYNC_DEBOUNCE_MS = 400;
 const unsupportedDraftSyncDevices = createComposerDraftUnsupportedPeers();
 
 type ComposerDraftApplyOp = 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment';
-type DraftTextOrigin = Pick<ComposerDraftRecord, 'revision' | 'sourceDeviceId' | 'updatedAt'>;
+type DraftTextOrigin = Pick<ComposerDraftRecord, 'revision' | 'sourceDeviceId'>;
 
 interface BufferedDraftRecord {
   record: ComposerDraftRecord;
@@ -131,6 +131,7 @@ interface PendingClearFlight {
 interface PendingDraftText {
   text: string;
   updatedAt: number;
+  observedRevision: number;
   resolvedRevision?: number;
 }
 
@@ -171,6 +172,10 @@ function hasUnsettledLocalDraftClear(scope: LocalDraftScope): boolean {
   return Boolean(scope.pending || scope.outstanding);
 }
 
+function getDraftTextBaseRevision(scope: LocalDraftScope, revision: number): number {
+  return Math.max(revision, scope.clearRevision ?? 0);
+}
+
 function recordProvisionalDraftText(scope: LocalDraftScope, edit: PendingDraftText, receipt: ComposerDraftMutateResult): void {
   if (!receipt.applied && !receipt.draft) return;
   edit.resolvedRevision = receipt.revision;
@@ -192,9 +197,10 @@ function observeDraftTextWriteProgress(scope: LocalDraftScope, edit: PendingDraf
 function retireFailedDraftText(scope: LocalDraftScope, observed: BufferedDraftRecord, localDeviceId: string | undefined): boolean {
   const origin = getDraftTextOrigin(observed);
   const failed = scope.failedEdit;
-  if (!failed || failed !== scope.textEdit || hasUnsettledLocalDraftClear(scope) ||
+  const baseRevision = scope.failedEditBaseRevision;
+  if (!failed || failed !== scope.textEdit || !baseRevision || hasUnsettledLocalDraftClear(scope) ||
     !origin || isLocalDraftEcho(localDeviceId, origin.sourceDeviceId) || observed.record.text === failed.text ||
-    origin.revision <= Math.max(scope.failedEditBaseRevision ?? -1, scope.clearRevision ?? 0)) return false;
+    origin.revision <= getDraftTextBaseRevision(scope, baseRevision)) return false;
   delete scope.textEdit;
   delete scope.handoffEdit;
   delete scope.failedEdit;
@@ -420,7 +426,7 @@ export function useSyncedComposerDraft(
 
   const restorePendingText = useCallback((cached: SyncedComposerDraftCacheEntry) => {
     const scope = getOrCreateLocalDraftScope(localDraftScopeKey(cached.deviceId, cached.sessionKey));
-    pendingTextRef.current = scope.textEdit ??= { text: cached.text, updatedAt: cached.updatedAt };
+    pendingTextRef.current = scope.textEdit ??= { text: cached.text, updatedAt: cached.updatedAt, observedRevision: cached.revision };
   }, []);
 
   const persistLocalSnapshot = useCallback(
@@ -682,7 +688,7 @@ export function useSyncedComposerDraft(
     }
     scope.submittedEdit = pending;
     scope.submittedText = pending.text;
-    const baseRevision = revisionRef.current;
+    const baseRevision = getDraftTextBaseRevision(scope, revisionRef.current);
     void invokeMutate(targetDeviceId, {
       op: 'setText',
       sessionKey: targetSessionKey,
@@ -842,8 +848,8 @@ export function useSyncedComposerDraft(
     const handoff = scope.handoffEdit;
     const origin = replay && getDraftTextOrigin(replay);
     const supersededHandoff = Boolean(handoff && scope.textEdit === handoff && origin &&
-      origin.revision > confirmedClearRevision && !isLocalDraftEcho(optionsRef.current.localDeviceId, origin.sourceDeviceId) &&
-      origin.updatedAt > handoff.updatedAt);
+      origin.revision > Math.max(confirmedClearRevision, handoff.observedRevision) &&
+      !isLocalDraftEcho(optionsRef.current.localDeviceId, origin.sourceDeviceId));
     if (supersededHandoff) {
       delete scope.handoffEdit;
       forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
@@ -1074,7 +1080,7 @@ export function useSyncedComposerDraft(
         writeScope = getOrCreateLocalDraftScope(scopeKey);
         writeScope.submittedText = text;
         writeScope.submittedEdit = submittedPending;
-        baseRevision = revisionRef.current;
+        baseRevision = getDraftTextBaseRevision(writeScope, revisionRef.current);
         const res = await invokeMutate(targetDeviceId, {
           op: 'setText',
           sessionKey: targetSessionKey,
@@ -1106,7 +1112,7 @@ export function useSyncedComposerDraft(
         ) {
           return;
         }
-        if (isDraftTextReceiptBehindClear(res, baseRevision, Math.max(localClearRevisionRef.current, writeScope.clearRevision ?? 0))) {
+        if (isDraftTextReceiptBehindClear(res, baseRevision, getDraftTextBaseRevision(writeScope, localClearRevisionRef.current))) {
           retryAfterLocalClear = true;
           return;
         }
@@ -1708,7 +1714,8 @@ export function useSyncedComposerDraft(
 
       const updatedAt = Date.now();
       const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
-      pendingTextRef.current = scope.textEdit = { text, updatedAt };
+      const observedRevision = Math.max(revisionRef.current, scope.latestRemote?.record.revision ?? 0);
+      pendingTextRef.current = scope.textEdit = { text, updatedAt, observedRevision };
       delete scope.failedEdit;
       scope.failedEditAttempts = 0;
       delete scope.handoffEdit;
