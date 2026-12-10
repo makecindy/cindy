@@ -60,14 +60,29 @@ export type AcpTurnOutcome =
 
 const CONFIRMED_WORKER_WAKE_KINDS = new Set(['resumed', 'already-active', 'queued']);
 
-function confirmsWorkerDispatch(text: string): boolean {
+function confirmsWorkerDispatch(toolName: string, text: string): boolean {
+  if (toolName !== 'send_to_worker' && toolName !== 'interrupt_worker' && toolName !== 'create_worker') {
+    return false;
+  }
+  let parsed: unknown;
   try {
-    const receipt = JSON.parse(text) as { ok?: unknown; wake_kind?: unknown } | null;
-    return receipt?.ok === true
-      && typeof receipt.wake_kind === 'string'
-      && CONFIRMED_WORKER_WAKE_KINDS.has(receipt.wake_kind);
+    parsed = JSON.parse(text);
   } catch {
     return false;
+  }
+  const receipt = asRecord(parsed);
+  if (receipt.ok !== true) return false;
+  switch (toolName) {
+    case 'send_to_worker':
+      return typeof receipt.wake_kind === 'string' && CONFIRMED_WORKER_WAKE_KINDS.has(receipt.wake_kind);
+    case 'interrupt_worker':
+      return typeof receipt.queued_message_id === 'string' && receipt.queued_message_id.trim().length > 0;
+    case 'create_worker': {
+      const outcome = asRecord(receipt.dispatch_outcome);
+      return receipt.dispatched === true
+        || (typeof receipt.queued_message_id === 'string' && receipt.queued_message_id.trim().length > 0)
+        || (outcome.kind === 'session-dispatch' && outcome.dispatched === true);
+    }
   }
 }
 
@@ -571,7 +586,7 @@ export class AcpUpdateTranslator {
       }
       if (!isError) {
         const mcp = this.mountedMcpTool(tool);
-        if (mcp?.serverName === 'cindy_orca' && mcp.toolName === 'send_to_worker' && confirmsWorkerDispatch(rendered)) {
+        if (mcp?.serverName === 'cindy_orca' && confirmsWorkerDispatch(mcp.toolName, rendered)) {
           this.workerDispatched = true;
         }
       }
