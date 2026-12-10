@@ -2422,6 +2422,7 @@ function CreateWorkerPopoverForm({
           onClose={handleClose}
           lead={{
             name: teamEnable.leadName,
+            agent: leadModel?.agent,
             modelLabel: leadModel?.model,
             computer: {
               name: teamLeadComputer?.name ?? leadComputerLabel,

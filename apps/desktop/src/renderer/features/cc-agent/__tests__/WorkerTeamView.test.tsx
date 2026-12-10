@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -445,6 +446,30 @@ describe('team favorites', () => {
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
     expect(submit.mock.calls[0][0].map(({ values }) => [values.selectedRole, values.initialTask]))
       .toEqual([['reviewer', 'Check the patch.']]);
+  });
+
+  it('keeps favorite rename and removal reachable with the keyboard', async () => {
+    const user = userEvent.setup();
+    setUpFavoriteStorage();
+    await makeFavorite('Review');
+    openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    nav.getByRole('button', { name: 'Review' }).focus();
+    await user.tab();
+    expect(document.activeElement).toBe(nav.getByRole('button', { name: 'orca.teamView.favorites.renameNamed' }));
+    await user.keyboard('{Enter}');
+    const name = await screen.findByRole('textbox', { name: 'orca.teamView.favorites.name' });
+    await user.clear(name);
+    await user.type(name, 'Release review{Enter}');
+
+    const renamed = await nav.findByRole('button', { name: 'Release review' });
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'orca.teamView.favorites.name' })).toBeNull());
+    renamed.focus();
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(listOrcaTeamFavorites(ownerId)).toHaveLength(0));
   });
 
   it('marks a missing project on the restored member and keeps it from being submitted', async () => {

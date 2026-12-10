@@ -172,7 +172,8 @@ export default {
       const picker = page.getByRole('dialog', { name: addLabel, exact: true });
       await picker.getByText('MacBook Pro', { exact: false }).waitFor();
       await settings.getByText(await ui.t('orca.teamView.selectMember'), { exact: true }).waitFor();
-      assert.equal(await (await start(0)).isEnabled(), false);
+      const submit = dialog.getByRole('button', { name: await ui.t('orca.createWorker.enableCollabSubmit'), exact: true });
+      assert.equal(await submit.isEnabled(), false);
       await ui.capture('v5-add-open');
       await picker.getByRole('button', { name: await ui.t('orca.teamView.closeAddMember'), exact: true }).click();
       await add.and(page.locator(':focus')).waitFor();

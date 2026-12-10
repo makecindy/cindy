@@ -190,13 +190,14 @@ function Fixture({ scenario }: { scenario: string }) {
   return (
     <>
       <div className="flex h-screen items-center justify-center bg-[var(--surface)]">
-        <Button data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
+        <Button data-ui-page-control data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
       </div>
       <WorkerTeamView
         open={open}
         onClose={() => setOpen(false)}
         lead={{
           name: 'Cindy 桌面客户端',
+          agent: 'codex',
           modelLabel: 'Fixture Model',
           computer: scenario.startsWith('v5-')
             ? { name: 'MacBook Pro', platform: 'darwin', isCurrent: true }

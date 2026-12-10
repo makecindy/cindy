@@ -12,6 +12,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
 import { protocolKindLabel, type ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
 import { providerAgentSupportLabel } from '@/lib/providerSubtitle';
+import type { WorkerLeadModelDefault } from '@/state/workerCreationPrefs';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
 import './worker-team-view.css';
 import { cn } from '@/lib/utils';
@@ -70,6 +71,7 @@ export interface WorkerTeamViewProps {
   onClose: () => void;
   lead: {
     name: string;
+    agent?: WorkerLeadModelDefault['agent'];
     modelLabel?: string;
     computer?: { name: string; platform: string | null; isCurrent: boolean };
   };
@@ -234,6 +236,10 @@ export function WorkerTeamView({
   const localDescription = lead.computer?.isCurrent === false
     ? t('orca.createWorker.leadComputer')
     : t('orca.teamView.localComputerDescription');
+  const leadEngine = lead.agent === 'acp' ? t('orca.teamView.acpEngine')
+    : lead.agent && providerAgentSupportLabel({ agents: [lead.agent] });
+  const leadLocation = lead.computer?.isCurrent === false ? lead.computer.name : t('orca.createWorker.thisComputer');
+  const leadSubtitle = [leadEngine, lead.modelLabel, leadLocation].filter(Boolean).join(' · ');
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const visibleIds = new Set([...usedDeviceIds, ...draft.pinnedDevices]);
   const addDevice = addDeviceId == null ? undefined : deviceById.get(addDeviceId);
@@ -707,7 +713,10 @@ export function WorkerTeamView({
                       </span>
                       <div className="min-w-0">
                         <div className="truncate text-14 font-semibold" title={lead.name}>{t('orca.teamView.lead', { name: lead.name })}</div>
-                        {lead.modelLabel && <div className="truncate text-12 text-[var(--text-secondary)]">{lead.modelLabel}</div>}
+                        <div className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+                          {lead.agent && <VendorIcon vendor={engineIconKindOf(lead.agent)} size={13} colorClassName="text-[var(--text-secondary)]" />}
+                          <span className="truncate" title={leadSubtitle}>{leadSubtitle}</span>
+                        </div>
                       </div>
                     </div>
                     <div aria-hidden className="h-[26px] w-px bg-[var(--border-default)]" />
@@ -862,7 +871,7 @@ export function WorkerTeamView({
                   }
                 });
               }}>
-                {submitLabel ?? t('orca.teamView.start', { count })}
+                {submitLabel ?? (count > 0 ? t('orca.teamView.start', { count }) : t('orca.createWorker.enableCollabSubmit'))}
               </Button>
             </footer>
           </Dialog.Content>
@@ -995,7 +1004,7 @@ function TeamAddMember({
         <Button
           type="button"
           variant="secondary"
-          className="w-full rounded-lg bg-[var(--surface-chip)]"
+          className="w-full rounded-lg bg-[var(--surface-chip)] data-[state=open]:[--button-face-border:var(--focus-ring)]"
           data-team-action
           disabled={disabled}
           aria-label={label}

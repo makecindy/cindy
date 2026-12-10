@@ -511,6 +511,7 @@ describe('CreateWorkerPopover', () => {
     render(<OrcaTeamEnableDialog
       leadSessionId="lead"
       leadName="Task"
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
       eligible
       open
       onClose={onClose}
@@ -524,13 +525,18 @@ describe('CreateWorkerPopover', () => {
     await user.keyboard('{ArrowRight}');
 
     expect(screen.getByRole('radio', { name: 'orca.teamMode.team' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Codex · codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'orca.createWorker.enableCollabSubmit' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'orca.teamView.start' })).toBeNull();
     const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });
     const local = within(screen.getByRole('region', { name: 'orca.createWorker.thisComputer' }));
     const add = local.getByRole('button', { name: 'orca.teamView.addMember' });
+    expect(add.getAttribute('aria-expanded')).toBe('true');
     await waitFor(() => expect(picker.contains(document.activeElement)).toBe(true));
     await user.keyboard('{Escape}');
     await waitFor(() => expect(document.activeElement).toBe(add));
     expect(screen.queryByRole('dialog', { name: 'orca.teamView.addMember' })).toBeNull();
+    expect(add.getAttribute('aria-expanded')).toBe('false');
     expect(onClose).not.toHaveBeenCalled();
   });
 
