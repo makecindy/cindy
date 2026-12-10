@@ -27,12 +27,11 @@ import {
   SCRIPT_MAX_INFLIGHT_CALLS,
   SCRIPT_PROTOCOL_LEGACY,
   SCRIPT_RESULT_CAP,
-  parseScriptFrame,
+  createScriptFrameSession,
   serializeScriptFrame,
   type CallFrame,
   type CompleteFrame,
   type ScriptFrame,
-  type ScriptProtocolName,
 } from './script-protocol';
 import { ScriptLineBuffer, trackCall, callFailure } from './script-io';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
@@ -371,11 +370,11 @@ export class ScriptScheduleRunner {
     const seenIds = new Set<string>();
     const inflightCalls = new Set<Promise<void>>();
     let cutoffReject: ((error: Error) => void) | null = null;
-    let peerProtocol: ScriptProtocolName | null = null;
+    const session = createScriptFrameSession({ mode: 'one-shot' });
 
     const writeFrame = (frame: Record<string, unknown>): void => {
       if (!child.stdin?.writable) return;
-      child.stdin.write(serializeScriptFrame(frame, peerProtocol ?? SCRIPT_PROTOCOL_LEGACY));
+      child.stdin.write(serializeScriptFrame(frame, session.peerProtocol ?? SCRIPT_PROTOCOL_LEGACY));
     };
 
     const finalizeCompletion = (frame: CompleteFrame): void => {
@@ -441,13 +440,12 @@ export class ScriptScheduleRunner {
 
     const handleLine = (line: string): void => {
       if (!line.trim()) return;
-      const parsedFrame = parseScriptFrame(line, peerProtocol);
+      const parsedFrame = session.parse(line);
       if (!parsedFrame.ok) {
         protocolError = parsedFrame.error;
         killTree();
         return;
       }
-      peerProtocol = parsedFrame.protocol;
       const frame: ScriptFrame = parsedFrame.frame;
       if (frame.type === 'call') {
         trackCall(inflightCalls, handleCall(frame));

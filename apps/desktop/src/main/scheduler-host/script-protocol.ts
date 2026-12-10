@@ -240,41 +240,42 @@ export function serializeScriptFrame(
 }
 
 export interface ScriptFrameSession {
-  readonly mode: ScriptFrameMode;
+  readonly peerProtocol: ScriptProtocolName | null;
   expectEvent(seq: number): void;
-  parse(line: string, peerProtocol: ScriptProtocolName | null): ScriptFrameParseResult;
+  parse(line: string): ScriptFrameParseResult;
 }
 
 export function createScriptFrameSession(options: { mode: ScriptFrameMode }): ScriptFrameSession {
   const mode = options.mode;
-  let readySeen = false;
-  const expectedEventSeqs = new Set<number>();
+  let peerProtocol: ScriptProtocolName | null = null;
+  const expectedEventSeqs = mode === 'resident' ? new Set<number>() : undefined;
   return {
-    mode,
+    get peerProtocol() { return peerProtocol; },
     expectEvent(seq: number): void {
-      expectedEventSeqs.add(seq);
+      expectedEventSeqs?.add(seq);
     },
-    parse(line: string, peerProtocol: ScriptProtocolName | null): ScriptFrameParseResult {
+    parse(line: string): ScriptFrameParseResult {
       const result = parseScriptFrame(line, peerProtocol, mode);
       if (!result.ok) {
         return result;
       }
       if (mode !== 'resident') {
+        peerProtocol = result.protocol;
         return result;
       }
       const frame = result.frame;
       if (frame.type === 'ready') {
-        if (readySeen) {
+        if (peerProtocol !== null) {
           return {
             ok: false,
             fatal: false,
             error: new Error('dropping duplicate "ready" frame; the script already declared resident lifecycle'),
           };
         }
-        readySeen = true;
+        peerProtocol = result.protocol;
         return result;
       }
-      if (!readySeen) {
+      if (peerProtocol === null) {
         if (frame.type === 'call' || frame.type === 'complete') {
           const noun = frame.type === 'call' ? 'calling host methods' : 'completing';
           return {
@@ -289,7 +290,7 @@ export function createScriptFrameSession(options: { mode: ScriptFrameMode }): Sc
           error: new Error(`dropping "${frame.type}" frame received before "ready"`),
         };
       }
-      if (frame.type === 'event_result' && !expectedEventSeqs.delete(frame.seq)) {
+      if (frame.type === 'event_result' && !expectedEventSeqs?.delete(frame.seq)) {
         return {
           ok: false,
           fatal: false,

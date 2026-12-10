@@ -81,7 +81,6 @@ export class ResidentScriptExecutor {
   private stderrWindowCount = 0;
   private stderrDropped = 0;
   private readonly stderrLinesPerSecond: number;
-  private peerProtocol: 'cindy-script/1' | 'xdt-maker-script/1' | null = null;
   private readonly session = createScriptFrameSession({ mode: 'resident' });
   private eventWaiter: { seq: number; resolve: (frame: EventResultFrame) => void; reject: (error: Error) => void } | null = null;
   private abandonedSeq: number | null = null;
@@ -274,12 +273,11 @@ export class ResidentScriptExecutor {
   }
 
   private handleLine(line: string): void {
-    const parsed = this.session.parse(line, this.peerProtocol);
+    const parsed = this.session.parse(line);
     if (!parsed.ok) {
       if (parsed.fatal) this.options.onViolation(parsed.error.message);
       return;
     }
-    this.peerProtocol = parsed.protocol;
     this.lastActivityAt = Date.now();
     const frame = parsed.frame;
     switch (frame.type) {

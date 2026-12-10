@@ -301,6 +301,20 @@ describe('script wire codec (host → script serialization)', () => {
 });
 
 describe('script frame session (resident sequencing rules)', () => {
+  it.each(['one-shot', 'resident'] as const)('keeps the negotiated protocol for %s', mode => {
+    const session = createScriptFrameSession({ mode });
+    const first = mode === 'resident'
+      ? { type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 }
+      : { type: 'complete', resultText: 'done' };
+    expect(session.peerProtocol).toBeNull();
+    expect(session.parse(serializeScriptFrame(first, SCRIPT_PROTOCOL_LEGACY))).toMatchObject({ ok: true });
+    expect(session.peerProtocol).toBe(SCRIPT_PROTOCOL_LEGACY);
+    expect(session.parse(serializeScriptFrame({ type: 'complete' }, SCRIPT_PROTOCOL))).toMatchObject({
+      ok: false, fatal: true,
+    });
+    expect(session.peerProtocol).toBe(SCRIPT_PROTOCOL_LEGACY);
+  });
+
   it('rejects a complete frame before ready with a fatal, reason-carrying failure', () => {
     const session = createScriptFrameSession({ mode: 'resident' });
     session.expectEvent(1);
@@ -308,7 +322,7 @@ describe('script frame session (resident sequencing rules)', () => {
       { protocol: SCRIPT_PROTOCOL, type: 'complete', summary: 'done' } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    const result = session.parse(complete, SCRIPT_PROTOCOL);
+    const result = session.parse(complete);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.fatal).toBe(true);
@@ -320,8 +334,8 @@ describe('script frame session (resident sequencing rules)', () => {
       { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    expect(session.parse(ready, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
-    expect(session.parse(complete, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+    expect(session.parse(ready)).toMatchObject({ ok: true });
+    expect(session.parse(complete)).toMatchObject({ ok: true });
   });
 
   it('drops event_result frames whose seq has no in-flight event, without fatality', () => {
@@ -330,15 +344,15 @@ describe('script frame session (resident sequencing rules)', () => {
       { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    expect(session.parse(handshake, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+    expect(session.parse(handshake)).toMatchObject({ ok: true });
     session.expectEvent(1);
     const reply = (seq: number) =>
       serializeScriptFrame(
         { protocol: SCRIPT_PROTOCOL, type: 'event_result', seq, ok: true } as unknown as Record<string, unknown>,
         SCRIPT_PROTOCOL,
       ).trim();
-    expect(session.parse(reply(1), SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
-    const stale = session.parse(reply(1), SCRIPT_PROTOCOL);
+    expect(session.parse(reply(1))).toMatchObject({ ok: true });
+    const stale = session.parse(reply(1));
     expect(stale.ok).toBe(false);
     if (!stale.ok) {
       expect(stale.fatal).toBe(false);
@@ -346,7 +360,7 @@ describe('script frame session (resident sequencing rules)', () => {
         'dropping "event_result" frame with seq 1: no matching in-flight event',
       );
     }
-    const unknown = session.parse(reply(2), SCRIPT_PROTOCOL);
+    const unknown = session.parse(reply(2));
     expect(unknown.ok).toBe(false);
     if (!unknown.ok) {
       expect(unknown.fatal).toBe(false);
@@ -359,7 +373,7 @@ describe('script frame session (resident sequencing rules)', () => {
       { protocol: SCRIPT_PROTOCOL, type: 'complete', summary: 'done' } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    expect(session.parse(complete, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+    expect(session.parse(complete)).toMatchObject({ ok: true });
   });
 
   it('accepts event_result with a registered seq and consumes the registration', () => {
@@ -368,14 +382,14 @@ describe('script frame session (resident sequencing rules)', () => {
       { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    expect(session.parse(handshake, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+    expect(session.parse(handshake)).toMatchObject({ ok: true });
     session.expectEvent(7);
     const late = serializeScriptFrame(
       { protocol: SCRIPT_PROTOCOL, type: 'event_result', seq: 7, ok: false, error: { code: 'x', message: 'y' } } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    expect(session.parse(late, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
-    expect(session.parse(late, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: false });
+    expect(session.parse(late)).toMatchObject({ ok: true });
+    expect(session.parse(late)).toMatchObject({ ok: false, fatal: false });
   });
 
   it('drops heartbeat frames arriving before ready without killing the reader', () => {
@@ -384,7 +398,8 @@ describe('script frame session (resident sequencing rules)', () => {
       { protocol: SCRIPT_PROTOCOL, type: 'heartbeat', memoryBytes: 1024 } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    expect(session.parse(early, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: false });
+    expect(session.parse(early)).toMatchObject({ ok: false, fatal: false });
+    expect(session.peerProtocol).toBeNull();
   });
 
   it('rejects host calls before ready as fatal (spec §ready: first frame)', () => {
@@ -393,7 +408,7 @@ describe('script frame session (resident sequencing rules)', () => {
       { protocol: SCRIPT_PROTOCOL, type: 'call', id: 'c1', method: 'settings.read' } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    expect(session.parse(call, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: true });
+    expect(session.parse(call)).toMatchObject({ ok: false, fatal: true });
   });
 
   it('drops duplicate ready frames non-fatally', () => {
@@ -402,7 +417,7 @@ describe('script frame session (resident sequencing rules)', () => {
       { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 15000 } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
-    expect(session.parse(readyLine, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
-    expect(session.parse(readyLine, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: false });
+    expect(session.parse(readyLine)).toMatchObject({ ok: true });
+    expect(session.parse(readyLine)).toMatchObject({ ok: false, fatal: false });
   });
 });
