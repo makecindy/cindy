@@ -7,7 +7,7 @@ const deps = vi.hoisted(() => ({
   session: vi.fn(), owner: vi.fn(), dbOwner: vi.fn(), boundary: vi.fn(), list: vi.fn(),
   latest: vi.fn(), shared: vi.fn(), share: vi.fn(), bound: vi.fn(), poolUsage: vi.fn(), codex: vi.fn(),
   claude: vi.fn(), metered: vi.fn(), engines: vi.fn(), enginePool: vi.fn(), engineTask: vi.fn(), modelGroups: vi.fn(),
-  poolRef: vi.fn(), poolSources: vi.fn(), poolConfig: vi.fn(),
+  poolRef: vi.fn(), poolSources: vi.fn(), poolConfig: vi.fn(), engineSources: vi.fn(),
 }));
 vi.mock('../../authManager.js', () => ({ getDeviceId: () => 'self' }));
 vi.mock('../../appSessionState.js', () => ({
@@ -24,6 +24,7 @@ vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({ listPluginEngineViews: d
 vi.mock('../../model-groups/store.js', () => ({ readModelGroupsConfigForSelected: deps.modelGroups }));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   readPluginEnginePoolSnapshot: deps.enginePool, readPluginEngineTaskAccount: deps.engineTask,
+  listPluginEnginePoolSources: deps.engineSources,
 }));
 vi.mock('../../quota-overview/service.js', () => ({
   getQuotaOverviewService: () => ({ latest: deps.latest, cachedSharedQuota: deps.shared }),
@@ -49,6 +50,37 @@ const provider = (id: string, kind: 'api' | 'subscription' | 'managed'): Provide
   auth: { method: kind === 'subscription' ? 'oauth' : kind === 'api' ? 'apiKey' : 'managed' },
   access: kind === 'subscription' ? { kind, product: 'official plan' } : { kind },
 });
+
+const acpKey = 'dsh-plugin:dsh';
+const acpProviderId = `acp-plugin:${acpKey}`;
+
+function acpAccount(id: string, plan: string, remainingPercent?: number) {
+  const usage = remainingPercent === undefined ? undefined : { plugin: {
+    updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent, windowMinutes: 10080 }],
+  } };
+  return { id, status: 'ready', paused: false, plan, usage };
+}
+
+function configureEngine(providerId: string, accounts: ReturnType<typeof acpAccount>[]) {
+  deps.engines.mockReturnValue([{ key: acpKey, providerId, name: 'Example ACP', reportsUsage: true,
+    availability: { state: 'available' }, accounts: { methods: [{ id: 'login' }] },
+    ...(providerId === acpProviderId ? {} : { accountProviderOf: acpKey }) }]);
+  deps.enginePool.mockReturnValue({ providerId, configured: true, accounts });
+}
+
+function quotaSnapshot(providerId: string, accountId: string | undefined, plan: string, usedPercent: number, deviceId?: string) {
+  const id = accountId && accountId !== 'default' ? `${providerId}:account:${accountId}` : providerId;
+  return { kind: 'subscription', id: deviceId ? `remote:${deviceId}:${id}` : id, providerId, family: 'codex',
+    pooled: accountId !== undefined, plan, updatedAtMs: Date.now(),
+    windows: [{ kind: 'week', usedPercent, windowMinutes: 10080, resetsAtMs: Date.now() + 3_600_000 }],
+    ...(deviceId ? { device: { id: deviceId, name: 'Peer' } } : {}),
+  };
+}
+
+async function inspect(query: Parameters<typeof readDesktopProviderInfo>[0]) {
+  const reading = await readDesktopProviderInfo(query);
+  return projectProviderInfo(query, reading!, new Date().toISOString());
+}
 
 beforeEach(() => {
   for (const mock of Object.values(deps)) mock.mockReset();
@@ -118,6 +150,113 @@ describe('provider-info Desktop cache readers', () => {
     expect(reading).toMatchObject({ connected: true, billingMode: 'subscription', source: undefined });
     expect(deps.poolUsage).not.toHaveBeenCalled();
     expect(deps.codex).not.toHaveBeenCalled();
+  });
+
+  it.each([acpProviderId, `${acpProviderId}~separate`])('projects the uniquely serving ACP account for %s', async providerId => {
+    configureEngine(providerId, [acpAccount('serving', 'Pro', 73), { ...acpAccount('paused', 'Plus', 99), paused: true }]);
+    deps.engineSources.mockReturnValue([{ id: 'paused', usable: false }, { id: 'serving', usable: true }]);
+
+    await expect(inspect({ providerId, modelId: 'model' })).resolves.toMatchObject({
+      connected: true, accessKind: 'subscription', plan: { label: 'Pro' },
+      quota: { status: 'available', windows: [{ remainingPercent: 73 }] },
+    });
+    expect(deps.engineSources).toHaveBeenCalledWith(providerId, 'model');
+  });
+
+  it('uses an existing ACP task binding in a pool with different plans', async () => {
+    configureEngine(acpProviderId, [acpAccount('default', 'Plus', 97), acpAccount('bound', 'Pro', 73)]);
+    deps.session.mockResolvedValue({ providerId: acpProviderId, sdkSessionId: 'native' });
+    deps.engineTask.mockReturnValue({ accountId: 'bound' });
+    await expect(inspect({ providerId: acpProviderId, sessionId: 'owned-task' })).resolves.toMatchObject({
+      plan: { label: 'Pro' }, quota: { windows: [{ remainingPercent: 73 }] },
+    });
+    expect(deps.engineTask).toHaveBeenCalledWith(acpKey, 'owned-task', 'native');
+    expect(deps.engineSources).not.toHaveBeenCalled();
+  });
+
+  it('previews a separate ACP route without borrowing the old route binding', async () => {
+    const providerId = `${acpProviderId}~separate`;
+    configureEngine(providerId, [acpAccount('serving', 'Pro', 73)]);
+    deps.session.mockResolvedValue({ providerId: acpProviderId, sdkSessionId: 'old-native' });
+    deps.engineTask.mockReturnValue({ accountId: 'default' });
+    deps.engineSources.mockReturnValue([{ id: 'serving', usable: true }]);
+    await expect(inspect({ providerId, sessionId: 'owned-task' })).resolves.toMatchObject({
+      plan: { label: 'Pro' }, quota: { windows: [{ remainingPercent: 73 }] },
+    });
+    expect(deps.engineTask).toHaveBeenCalledWith(acpKey, 'owned-task', undefined);
+  });
+
+  it('leaves an unbound ACP pool with multiple available accounts unresolved', async () => {
+    configureEngine(acpProviderId, [acpAccount('default', 'Plus', 97), acpAccount('other', 'Pro', 73)]);
+    deps.engineSources.mockReturnValue([{ id: 'default', usable: true }, { id: 'other', usable: true }]);
+    await expect(inspect({ providerId: acpProviderId })).resolves.toMatchObject({
+      connected: true, plan: null, quota: { status: 'unavailable', windows: [] },
+    });
+  });
+
+  it('keeps the selected ACP plan when its usage cache is empty', async () => {
+    configureEngine(acpProviderId, [acpAccount('serving', 'Pro')]);
+    deps.engineSources.mockReturnValue([{ id: 'serving', usable: true }]);
+    await expect(inspect({ providerId: acpProviderId })).resolves.toMatchObject({
+      connected: true, accessKind: 'subscription', plan: { label: 'Pro' }, quota: { status: 'unavailable', windows: [] },
+    });
+  });
+
+  it('preserves quota for an ACP engine without an account pool', async () => {
+    deps.engines.mockReturnValue([{ key: acpKey, providerId: acpProviderId, name: 'Example ACP',
+      reportsUsage: true, availability: { state: 'available' } }]);
+    deps.enginePool.mockReturnValue({ providerId: acpProviderId, configured: false, accounts: [] });
+    deps.latest.mockReturnValue({ input: { sources: [{ ...quotaSnapshot(acpProviderId, undefined, 'Pro', 27), family: 'plugin' }] } });
+    await expect(inspect({ providerId: acpProviderId })).resolves.toMatchObject({
+      connected: true, plan: { label: 'Pro' }, quota: { windows: [{ remainingPercent: 73 }] },
+    });
+    expect(deps.engineSources).not.toHaveBeenCalled();
+  });
+
+  it.each([['unique', true, false], ['ambiguous', true, true], ['unauthorized', false, false]] as const)(
+    'uses the correct cached peer quota for a %s route', async (scenario, authorized, multiple) => {
+      const other = quotaSnapshot('openai', 'other', 'Pro', 27, 'peer');
+      const fallback = quotaSnapshot('openai', 'default', 'Plus', 3, 'peer');
+      deps.latest.mockReturnValue({ input: { sources: [] }, devices: [
+        { deviceId: 'peer', controlEnabled: true, remoteControlEnabled: authorized },
+      ], routing: {
+        subscriptions: multiple ? [fallback, other] : [other],
+        pools: [{ deviceId: 'peer', providerId: 'openai', accounts: [
+          { id: 'other', status: 'ready', paused: false },
+          { id: 'default', status: 'ready', paused: !multiple },
+        ] }],
+      } });
+      const snapshot = await inspect({ providerId: 'device:peer:openai' });
+      expect(snapshot).toMatchObject(scenario === 'unique'
+        ? { topology: 'device', connected: true, plan: { label: 'Pro' }, quota: { windows: [{ remainingPercent: 73 }] } }
+        : { topology: 'device', connected: authorized, plan: null, quota: null });
+      expect(deps.list).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still reads a peer provider with an unpooled cache', async () => {
+    deps.latest.mockReturnValue({ input: { sources: [quotaSnapshot('openai', undefined, 'Pro', 27, 'peer')] },
+      devices: [{ deviceId: 'peer', controlEnabled: true, remoteControlEnabled: true }] });
+    await expect(inspect({ providerId: 'device:peer:openai' })).resolves.toMatchObject({
+      topology: 'device', connected: true, plan: { label: 'Pro' }, quota: { windows: [{ remainingPercent: 73 }] },
+    });
+  });
+
+  it('uses the peer account specified by a model-group route even with multiple members', async () => {
+    deps.latest.mockReturnValue({ input: { sources: [] }, devices: [
+      { deviceId: 'peer', controlEnabled: true, remoteControlEnabled: true },
+    ], routing: {
+      subscriptions: [quotaSnapshot('openai', 'default', 'Plus', 3, 'peer'), quotaSnapshot('openai', 'selected', 'Pro', 27, 'peer')],
+      pools: [{ deviceId: 'peer', providerId: 'openai', accounts: [
+        { id: 'default', status: 'ready', paused: false }, { id: 'selected', status: 'ready', paused: false },
+      ] }],
+    } });
+    deps.modelGroups.mockReturnValue({ routes: [{ id: 'src:peer', parent: { id: 'auto:group', model: 'model' }, candidates: [
+      { providerId: 'openai', agentKind: 'codex', agentDeviceId: 'peer', accountId: 'selected', model: 'model' },
+    ] }] });
+    await expect(inspect({ providerId: 'src:peer', agentKind: 'codex' })).resolves.toMatchObject({
+      topology: 'group', connected: true, plan: { label: 'Pro' }, quota: { windows: [{ remainingPercent: 73 }] },
+    });
   });
 
   it('projects metered and managed billing without invoking refresh', async () => {

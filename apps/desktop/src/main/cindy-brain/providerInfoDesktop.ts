@@ -18,7 +18,7 @@ import { claudeSource, codexPoolPayload, codexSource, pluginEnginePoolSources, x
 import { poolAccountId } from '../menubar/routing.js';
 import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
 import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
-import { readPluginEnginePoolSnapshot, readPluginEngineTaskAccount } from '../plugin-engine-accounts/runtime.js';
+import { listPluginEnginePoolSources, readPluginEnginePoolSnapshot, readPluginEngineTaskAccount } from '../plugin-engine-accounts/runtime.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
 import { pinnedOwnAccount, resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { listSubscriptionPoolSources, readCachedSubscriptionPoolUsage, readSessionBoundSubscriptionAccount } from '../subscription-accounts/runtime.js';
@@ -48,7 +48,9 @@ function quotaSource(
     item.kind === 'subscription' && !item.shared && item.providerId === route.providerId
     && item.device?.id === route.deviceId
     && (item.routingAgent === undefined || agent === undefined || item.routingAgent === agent) && eligible(item));
-  return candidates.find(item => (poolAccountId(item) ?? 'default') === (route.accountId ?? 'default'));
+  const accountId = route.accountId ?? null;
+  return candidates.find(item => poolAccountId(item) === accountId)
+    ?? (accountId === 'default' ? candidates.find(item => !item.pooled) : undefined);
 }
 
 const routePlan = (provider: ProviderView, agent: AgentKind | undefined): boolean => {
@@ -169,22 +171,36 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
     if (!build?.devices?.some(item => item.deviceId === route.deviceId && item.controlEnabled && item.remoteControlEnabled)) {
       return unknown(topology);
     }
-    const source = quotaSource(build, route, agent);
-    return source ? { connected: true, topology, accessKind: 'subscription', billingMode: 'subscription', source, ...resolvedModel } : unknown(topology);
+    const pool = build.routing?.pools.find(item => item.deviceId === route.deviceId && item.providerId === route.providerId);
+    const serving = pool?.accounts.filter(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
+    const accountId = route.accountId ?? (serving?.length === 1 ? serving[0].id : undefined);
+    const source = !pool || accountId
+      ? quotaSource(build, { ...route, accountId }, agent, item => !pool || item.pooled === true) : undefined;
+    return source ? { connected: true, topology, accessKind: 'subscription', billingMode: 'subscription', source, ...resolvedModel }
+      : unknown(topology, Boolean(serving?.length));
   }
   const engine = listPluginEngineViews().find(item => item.providerId === route.providerId);
   if (engine) {
     const connected = !engine.suspended && engine.availability.state !== 'unavailable';
     const engineKey = engine.accountProviderOf ?? engine.key;
-    const binding = query.sessionId ? readPluginEngineTaskAccount(engineKey, query.sessionId,
-      row?.providerId === route.providerId ? row.sdkSessionId ?? undefined : undefined) : undefined;
-    const accountId = route.accountId ?? binding?.accountId ?? 'default';
     const pool = readPluginEnginePoolSnapshot(route.providerId, query.sessionId);
-    const source = connected ? quotaSource(build, { ...route, accountId }, agent)
+    const usesPool = Boolean(engine.accounts?.methods.length);
+    const currentRoute = row?.providerId === route.providerId;
+    const binding = query.sessionId && !route.accountId
+      ? readPluginEngineTaskAccount(engineKey, query.sessionId, currentRoute ? row?.sdkSessionId ?? undefined : undefined) : undefined;
+    const boundAccount = binding && (currentRoute || pool.accounts.some(account => account.id === binding.accountId))
+      ? binding.accountId : undefined;
+    const routedAccount = route.accountId ?? boundAccount;
+    const serving = connected && usesPool && !routedAccount
+      ? listPluginEnginePoolSources(route.providerId, route.modelId ?? query.modelId)?.filter(account => account.admissible ?? account.usable)
+      : undefined;
+    const accountId = routedAccount ?? (serving?.length === 1 ? serving[0].id : undefined) ?? (usesPool ? undefined : 'default');
+    const source = connected && accountId
+      ? quotaSource(build, { ...route, accountId }, agent, item => !usesPool || item.pooled === true)
       ?? pluginEnginePoolSources(engine, pool, now).find(item => poolAccountId(item) === accountId) : undefined;
+    const plan = source?.plan ?? (connected ? pool.accounts.find(account => account.id === accountId)?.plan : undefined);
     return {
-      connected, topology, accessKind: source?.plan ? 'subscription' : 'unknown',
-      plan: connected ? pool.accounts.find(account => account.id === accountId)?.plan : undefined,
+      connected, topology, accessKind: plan ? 'subscription' : 'unknown', plan,
       billingMode: engine.reportsUsage || source ? 'quota' : 'unknown', source, ...resolvedModel,
     };
   }
