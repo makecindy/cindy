@@ -2730,8 +2730,8 @@ SECTION 2: npm packages (948 packages)
 - jackspeak@3.4.3 — BlueOak-1.0.0 — https://github.com/isaacs/jackspeak
 - jose@6.2.3 — MIT — https://github.com/panva/jose
 - js-base64@3.9.1 — BSD-3-Clause — https://github.com/dankogai/js-base64
-- js-yaml@3.15.0 — MIT — https://github.com/nodeca/js-yaml
-- js-yaml@4.3.0 — MIT — https://github.com/nodeca/js-yaml
+- js-yaml@3.15.3 — MIT — https://github.com/nodeca/js-yaml
+- js-yaml@4.3.3 — MIT — https://github.com/nodeca/js-yaml
 - json-bigint@1.0.0 — MIT — https://github.com/sidorares/json-bigint
 - json-schema-to-ts@3.1.1 — MIT — https://github.com/ThomasAribart/json-schema-to-ts
 - json-schema-traverse@1.0.0 — MIT — https://github.com/epoberezkin/json-schema-traverse
@@ -14017,7 +14017,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[264] Applies to: npm:js-yaml@3.15.0, npm:js-yaml@4.3.0
+[264] Applies to: npm:js-yaml@3.15.3, npm:js-yaml@4.3.3
 ------------------------------------------------------------------------------
 (The MIT License)
 

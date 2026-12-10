@@ -139,7 +139,7 @@
   },
   "devDependencies": {
     "@types/ws": "^8.18.1",
-    "js-yaml": "^4.3.0",
+    "js-yaml": "^4.3.3",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "spdx-expression-parse": "3.0.1",
