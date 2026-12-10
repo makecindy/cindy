@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | `settings.read` | `settings.list_provider_share_members` | `providerId?`、`device?` |
 | `settings.read` | `settings.get_provider_share_model_access` | `providerId`、`memberId`、`device?` |
-| `usage.read` | `usage.get_subscription_usage` | `providerId?`，只读执行电脑 |
+| `usage.read` | `usage.get_subscription_usage` | `providerId?`、`device?` |
 | `usage.read` | `usage.get_provider_usage_history` | `providerId`、`device?` |
 | `usage.read` | `usage.get_provider_group` | `providerId`、`device?` |
 
@@ -29,7 +29,7 @@
 返回 `METHOD_NOT_FOUND`。异机失败不退回本机，也不自动改用模型执行。
 
 读取不启动 Agent，不消耗模型 token；原读取自身的本地、CLI 或网络成本仍存在。
-额度沿用下文 `get_subscription_usage` 的本机白名单投影，保留已知 `plan.type` / `plan.tier` 套餐字段；
+额度沿用[订阅用量](#读取订阅用量)的白名单投影，保留已知 `plan.type` / `plan.tier` 套餐字段；
 用量和组状态保留原完整性标记与可见的成员／设备信息，组自动名称沿原投影去订阅身份。
 不返回订阅登录邮箱、账号目录、内部身份指纹或凭证；账号切换和异机旧端行为沿同一宿主处理器。
 额度分配、费用、停止线、到线暂停、定时恢复、看板和提醒由插件决定，宿主不增加这些策略。
@@ -46,7 +46,7 @@
 | `control` | `cindy_helper` | 任务运行、改名、移动、标签写入与项目管理 |
 | `handoff` | `cindy_helper` | 工具目录中归属此组的协作能力 |
 | `settings` | `cindy_helper` | 应用设置与运行配置，包括普通任务的应用默认模型 |
-| `usage` | `cindy_helper` | 本机订阅配额、任务额度、已记录用量与供应商组状态，只读；任务额度可包含已授权的同账号电脑与分享供应商 |
+| `usage` | `cindy_helper` | [订阅用量、任务额度、已记录用量与供应商组状态](#供应商用量与组状态)，只读 |
 | `scheduler` | `cindy_scheduler` | 定时任务管理 |
 | `terminal` | `cindy_helper` | 宿主管理的命令、交互终端与后台作业 |
 | `files` | `cindy_helper` | 授权目录的文件操作与监听；调用 `file_request` |
@@ -124,8 +124,8 @@ const page = await cindy.host.call('model-prices', 'quote', {
 
 同一 `providerId + modelId` 在不同引擎下可能有不同价目，因此每条报价带 `agents`：只列这份价目
 在其下已确认的引擎（`claude-code` / `codex`，来自目录的 route 维度），`pi` 表示引擎无关解析
-（按 provider/模型路由，不限引擎档）。各引擎价目一致时合并为一条并列出全部引擎；价目不同则分别
-成条，按客户端手上的引擎自选，不把其中一个引擎的价格当成通用的。
+（按 provider/模型路由，不传引擎）。相同价目合并标签，不同价目分别成条。先在同一 provider 和模型
+中找 `agents` 包含当前引擎的报价，缺失时取带 `pi` 的通用价，两者都没有则显示未知。
 
 匹配大小写不敏感，支持 `provider/model` 写法：先按原名查，未命中时只剥最外一层前缀再查
 （`vendor/glm-5.4` → `glm-5.4`；`a/b/c` → `b/c`，不会削成尾段 `c`）。provider 前缀命中时优先
@@ -264,12 +264,21 @@ Node Host 的插件 computer 调用与未装配的 scheduler、SSH 和文档服�
 
 ## 供应商用量与组状态
 
+按要回答的问题选择宿主入口。
+
+| 想知道什么 | 选哪个工具 | 怎么读结果 |
+| --- | --- | --- |
+| 一台电脑上已连接的 Claude / Codex 订阅账号用了多少 | [`get_subscription_usage({providerId?,device?})`](#读取订阅用量) | 按账号返回套餐与用量窗口。支持本机或同账号已授权电脑。`resetsAt` 是秒，`updatedAt` 是毫秒，两者都可能为 `null`。 |
+| 这个任务当前实际执行来源还剩多少额度 | [`get_session_quota({sessionId})`](#读取任务额度) | 由宿主解析本机、同账号已授权电脑或获准的分享来源。返回可确认的窗口或余额，时间统一为毫秒。 |
+| 某个模型的公开参考价是多少 | [`model-prices` 的 `quote`](#模型参考价查询) | 独立只读通道，无需 `usage` 声明。按 provider 和模型先找引擎价，再回落到 `pi` 标签的通用价。 |
+
 声明 `agent.hostTools:["usage"]` 的插件与 Agent 调用同一宿主只读处理器，不需要当前任务或伪造 sessionId。
 不声明 `usage` 的旧插件权限不变；manifest 新增 `usage` 声明走既有整体安装确认。
 已声明且获整体安装批准的 `usage` 插件可调用该组内的读取，宿主新增组内工具不触发补批、分项批准或逐次确认。
-`usage` 安装说明覆盖本机订阅配额、已记录的按日/型号用量与估算费用、供应商组配置/状态和
-可见成员/设备标识、名称与头像；后两类读取含同账号已授权的其它电脑，不代表跨账号读取。
-仅声明 `settings` 不允许调用下面两个读取。订阅额度使用已有的 `get_subscription_usage`，字段与本机范围见下文「读取订阅用量」。
+`usage` 也涵盖按日/型号记录的用量和估算费用，以及供应商组配置/状态和可见成员/设备信息。
+跨电脑读取仍限同账号已授权设备。以下读取须声明 `usage`，独立于 `settings`。
+
+### 读取供应商历史用量与组状态
 
 ```js
 await cindy.host.call('cindy_helper', 'get_provider_usage_history', {
@@ -300,13 +309,61 @@ memberId/displayName/avatarUrl 和批准状态。分享来的电脑仍沿原匿�
 两个读取的 device 默认本机，异机只经既有同账号授权管理通道，旧端不支持就明确报错，不退回本机数据。
 不新增页面轮询、跨电脑额度协议或宿主聚合；额度分配、暂停/恢复策略、看板与提醒属于插件，不能保证严格零超用。
 
+### 读取订阅用量
+
+声明 `"agent": { "hostTools": ["usage"] }`，安装或扩权更新获准后调用：
+
+```js
+const result = await cindy.host.call('cindy_helper', 'get_subscription_usage', {});
+const remote = await cindy.host.call('cindy_helper', 'get_subscription_usage', { device: selectedDeviceId });
+```
+
+结果沿用 MCP `content` / `isError`。成功文本 JSON 在本机为 `{ok:true,scope:'local',accounts:[...]}`，
+跨机为 `{ok:true,scope:'remote',device,accounts:[...]}`。省略 `device` 或传 `local` 指执行插件的电脑；
+跨机请传 `list_machines` 或 `list_history_devices` 返回的同账号已授权电脑 ID。目标离线、拒绝授权
+或版本不支持时返回错误，勿回退到本机读数。可用返回的 `providerId` 筛选账号。
+
+范围限于目标电脑上当前 Cindy 账号已连接的 Claude / Codex 订阅账号。其他第三方订阅、供应商组、
+他人分享和未绑定的系统 CLI 登录均无此投影。普通本机 Agent 也能使用同一工具；Node Host 尚未接入时按不支持处理。
+
+每个账号的结构：
+
+```json
+{
+  "providerId": "anthropic", "provider": "anthropic", "accountId": "second",
+  "status": "connected", "plan": { "type": "max", "tier": "max_20x" },
+  "windows": [{ "id": "five_hour", "usedPercent": 24, "windowMinutes": 300,
+    "resetsAt": 1794844800, "updatedAt": 1794841200000 }],
+  "updatedAt": 1794841200000, "usageStatus": "available"
+}
+```
+
+- `provider` 为 `anthropic` / `openai`；`providerId` 是账号所在的供应商，包含用户单独创建的供应商。
+  `accountId` 是 Cindy 本机账号标识，和 `provider` 一起定位账号；不是邮箱、上游账号 ID 或登录凭证。
+  移动账号不改变 `accountId`。接口不返回账号目录、邮箱、内部指纹、任务内容或凭证。
+- `status` 为 `connected` / `signed-out` / `unavailable`。`plan.type`、`plan.tier` 保留上游套餐值，未知为 `null`。
+  套餐字段用于展示来源信息。勿用同名套餐（如 `pro`）推断不同供应商的权益、额度或计费等价。
+- Claude 窗口 ID 为 `five_hour`、`seven_day`、`weekly:<modelId 或名称>`；Codex 为 `<额度桶>:primary/secondary`。
+  `usedPercent` 为 0–100 **已用**百分比，未知为 `null`，不能当作 0；未知时长、重置时间也为 `null`。
+- `resetsAt` 是 Unix 秒，用 `Date` 前仅转换非 `null` 的值（乘 1000）。`updatedAt` 已是 Unix 毫秒，表示用量观测时间。
+  窗口保留各自时间，账号级时间为最新窗口时间。没有用量时 `windows:[]`、`updatedAt:null`。
+  部分 SDK 事件会保留未更新的窗口；无法证明各窗口观测时间时，保留用量值但时间为 `null`、
+  状态为 `stale`，不会用最新事件时间冒充所有窗口的更新时间。下一次完整读取恢复已知时间。
+- `usageStatus` 为 `available` / `stale` / `unavailable`。任一窗口更新时间未知、超过既有 180 秒缓存窗口
+  或重置时刻已过则为 `stale`；没有用量为 `unavailable`。过期数据不能当成当前剩余额度。
+- 与设置页共用逐账号身份校验、缓存和并发合并。不支持强制刷新、指定 owner 或账号目录。
+  失败只返回脱敏错误，不能回退读宿主数据库。插件停用、批准版本或 Cindy 账号变化后，旧调用不交付数据。
+
+`usage` 与 `settings` 权限独立：只读用量不授予改账号、登录、文件读取或设置权限。
+旧版宿主没有本工具时按不支持处理；旧插件不新增声明则权限与行为保持不变。
+
 ### 读取任务额度
 
 声明 `agent.hostTools: ["usage"]` 后可调用 `cindy.host.call('cindy_helper', 'get_session_quota', { sessionId })`。
-宿主仅在当前 Cindy 账号的任务库中定位该 ID，根据实际执行路线查找额度。调用无需 `history`。
-本机和同账号电脑返回可确认归属的订阅账号额度；分享来源沿用「允许查看剩余额度」。
-现有分享数据无法确认多账号或供应商组具体归属时，返回 `{ok:true,status:'unavailable'}`。
-任务不存在、无可用额度或读不到执行端时也返回该状态，插件应清除上一次读数。
+宿主在当前 Cindy 账号的任务库中定位该 ID，按当前生效路由查找绑定账号的额度。调用无需 `history`，也无需传设备参数。
+本机和同账号电脑返回可确认归属的订阅账号额度。分享来源沿用「允许查看剩余额度」，当前接入 `xd` 分享的单账户余额或不限额。
+任务不存在、无可确认的额度或读不到执行端时，返回 `{ok:true,status:'unavailable'}`，插件应清除该任务的旧读数。
+SSH 执行、插件引擎及跨机订阅任务尚无原生会话时也返回该状态。
 
 可用读数包含 `status`（`available`、`stale` 或 `unlimited`）、`source`（`local`、`device`、`shared`），
 以及已知的 `windows`、`balance` 和 `updatedAt`。时间是 Unix 毫秒。窗口包含类型、已用百分比、时长、
@@ -349,51 +406,6 @@ await cindy.host.call('cindy_helper', 'set_provider_share_model_access', {
 `shareVisibility`，用 `{action:'set',setting:'allowFast',value}` 或
 `{action:'set',setting:'shareVisibility',value:{quota?,usage?}}` 修改；供应商没有 Fast 开关时返回
 `UNSUPPORTED_CAPABILITY`。返回给插件的组视图与候选沿用 `get_provider_group` 的投影，不含订阅账号身份。
-
-### 读取订阅用量
-
-声明 `"agent": { "hostTools": ["usage"] }`，安装或扩权更新获准后调用：
-
-```js
-const result = await cindy.host.call('cindy_helper', 'get_subscription_usage', {});
-// 也可按返回的 providerId 筛选；内置供应商为 anthropic / openai。
-const claude = await cindy.host.call('cindy_helper', 'get_subscription_usage', { providerId: 'anthropic' });
-```
-
-结果沿用 MCP `content` / `isError`；成功文本 JSON 为 `{ok:true, scope:'local', accounts:[...]}`。
-`local` 始终指**执行插件的电脑**。只包括当前 Cindy 账号授权使用的本机 Claude/Codex
-订阅账号，不查询其他电脑、供应商组或别人分享的供应商；已移除、已断开、未授权的系统 CLI 登录不返回。
-普通本机 Agent 也能使用同一工具；Node Host 尚未接入该读取服务时目录标为不支持。
-
-每个账号的结构：
-
-```json
-{
-  "providerId": "anthropic", "provider": "anthropic", "accountId": "second",
-  "status": "connected", "plan": { "type": "max", "tier": "max_20x" },
-  "windows": [{ "id": "five_hour", "usedPercent": 24, "windowMinutes": 300,
-    "resetsAt": 1794844800, "updatedAt": 1794841200000 }],
-  "updatedAt": 1794841200000, "usageStatus": "available"
-}
-```
-
-- `provider` 为 `anthropic` / `openai`；`providerId` 是账号所在的供应商，包含用户单独创建的供应商。
-  `accountId` 是 Cindy 本机账号标识，和 `provider` 一起定位账号；不是邮箱、上游账号 ID 或登录凭证。
-  移动账号不改变 `accountId`。接口不返回账号目录、邮箱、内部指纹、任务内容或凭证。
-- `status` 为 `connected` / `signed-out` / `unavailable`；`plan.type`、`plan.tier` 保留上游已知套餐，未知为 `null`。
-- Claude 窗口 ID 为 `five_hour`、`seven_day`、`weekly:<modelId 或名称>`；Codex 为 `<额度桶>:primary/secondary`。
-  `usedPercent` 为 0–100 **已用**百分比，未知为 `null`，不能当作 0；未知时长、重置时间也为 `null`。
-- `resetsAt` 是 Unix 秒；`updatedAt` 是 Unix 毫秒，表示用量观测时间，不是插件本次读取时间。
-  窗口保留各自时间，账号级时间为最新窗口时间。没有用量时 `windows:[]`、`updatedAt:null`。
-  部分 SDK 事件会保留未更新的窗口；无法证明各窗口观测时间时，保留用量值但时间为 `null`、
-  状态为 `stale`，不会用最新事件时间冒充所有窗口的更新时间。下一次完整读取恢复已知时间。
-- `usageStatus` 为 `available` / `stale` / `unavailable`。任一窗口更新时间未知、超过既有 180 秒缓存窗口
-  或重置时刻已过则为 `stale`；没有用量为 `unavailable`。过期数据不能当成当前剩余额度。
-- 与设置页共用逐账号身份校验、缓存和并发合并，不接收强制刷新、owner、目录或设备参数。
-  失败只返回脱敏错误，不能回退读宿主数据库。插件停用、批准版本或 Cindy 账号变化后，旧调用不交付数据。
-
-`usage` 与 `settings` 权限独立：只读用量不授予改账号、登录、文件读取或设置权限。
-旧版宿主没有本工具时按不支持处理；旧插件不新增声明则权限与行为保持不变。
 
 ### 管理定时任务与应用设置
 

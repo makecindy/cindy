@@ -465,7 +465,7 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
-	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 1$/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 3$/m);
 });
 
 test("cross-app relative references stay covered by ci-changes and Desktop Vitest include stays in sync", () => {

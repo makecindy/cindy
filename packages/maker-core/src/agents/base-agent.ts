@@ -1163,6 +1163,7 @@ export class TurnDispatchRejectedError extends Error {
 }
 
 export interface DeviceHostedSession {
+  acpSkillsAllowed?: true;
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
