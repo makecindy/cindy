@@ -196,6 +196,12 @@ describe('MarkdownRenderer svg fences', () => {
     expect(drawing(container)).not.toBeNull();
   });
 
+  it('keeps an unclosed fence as source after generation ends', () => {
+    const { container } = render(<MarkdownRenderer workingDir="" content={reply(false)} isStreaming={false} />);
+    expect(drawing(container)).toBeNull();
+    expect(container.textContent).toContain('<rect');
+  });
+
   it('leaves bare svg text and other languages alone', () => {
     const { container } = render(
       <MarkdownRenderer workingDir="" content={`inline ${'<svg><rect width="1" height="1"/></svg>'} text\n\n\`\`\`xml\n${FLOWCHART}\n\`\`\`\n`} />,

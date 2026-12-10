@@ -256,7 +256,7 @@ export function SvgOriginalLightbox({
           style={{
             ...PREVIEW_PANEL_STYLE,
             zIndex: Z_INDEX_LAYERS.fullscreen,
-            transition: 'opacity 200ms ease',
+            transition: 'opacity var(--motion-base) var(--motion-ease-move)',
             opacity: isVisible ? 1 : 0,
           }}
         >
@@ -297,7 +297,7 @@ export function SvgOriginalLightbox({
                     maxWidth: 'none',
                     transform: `translate(${viewport.tx}px, ${viewport.ty}px) scale(${viewport.scale})`,
                     transformOrigin: 'center center',
-                    transition: isDragging || isWheeling ? 'none' : 'transform 80ms ease-out',
+                    transition: isDragging || isWheeling ? 'none' : 'transform var(--motion-instant) var(--motion-ease-out)',
                     userSelect: 'none',
                     pointerEvents: 'none',
                   }}

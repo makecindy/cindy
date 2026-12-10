@@ -124,6 +124,7 @@ type Paint =
   | { t: 'none' }
   | { t: 'rgb'; c: Rgb }
   | { t: 'current' }
+  | { t: 'currentcolor' }
   | { t: 'ref'; id: string; fallback?: Paint }
   | { t: 'context-stroke' }
   | { t: 'context-fill' };
@@ -263,7 +264,7 @@ function parseStyleSheet(
       continue;
     }
     if (css[index] === '@') {
-      const head = /^@[\w-]+[^;{]*/.exec(css.slice(index))![0];
+      const head = /^@[\w-]*[^;{]*/.exec(css.slice(index))?.[0] ?? '@';
       const after = index + head.length;
       if (css[after] !== '{') {
         drop('css:at-rule', false);
@@ -729,7 +730,7 @@ class Converter {
       return { t: 'ref', id: ref[1], ...(fallback ? { fallback } : {}) };
     }
     const color = parseColor(v);
-    if (color === 'current') return parent.color;
+    if (color === 'current') return { t: 'currentcolor' };
     if (color === 'transparent') return { t: 'none' };
     if (color) return { t: 'rgb', c: color };
     this.drop('paint:invalid', true);
@@ -959,27 +960,29 @@ class Converter {
     this.render(target, { ...state, transform }, depth + 1, stack);
   }
 
-  private resolvePaint(paint: Paint, context?: State): ResolvedPaint {
+  private resolvePaint(paint: Paint, owner: State, context?: State): ResolvedPaint {
     switch (paint.t) {
       case 'none':
         return NO_PAINT;
       case 'current':
         this.usesCurrentColor = true;
         return { color: THEME_COLOR, alpha: 1 };
+      case 'currentcolor':
+        return this.resolvePaint(owner.color, owner, context);
       case 'rgb':
         return paint.c.a <= 0.01 ? NO_PAINT : { color: hex(paint.c), alpha: paint.c.a };
       case 'context-stroke':
       case 'context-fill':
-        return context ? this.resolvePaint(paint.t === 'context-stroke' ? context.stroke : context.fill) : NO_PAINT;
+        return context ? this.resolvePaint(paint.t === 'context-stroke' ? context.stroke : context.fill, context) : NO_PAINT;
       case 'ref': {
         const target = this.ids.get(paint.id);
         const average = target && this.gradientColor(target, 0);
         if (average) {
           this.drop('paint:gradient', true);
-          return this.resolvePaint({ t: 'rgb', c: average });
+          return this.resolvePaint({ t: 'rgb', c: average }, owner);
         }
         this.drop(target ? `paint:${target.tagName.toLowerCase()}` : 'paint:missing', true);
-        return paint.fallback ? this.resolvePaint(paint.fallback, context) : NO_PAINT;
+        return paint.fallback ? this.resolvePaint(paint.fallback, owner, context) : NO_PAINT;
       }
     }
   }
@@ -1017,7 +1020,7 @@ class Converter {
     const props: Record<string, string | number> = {};
     let visible = false;
     if (usage !== 'line') {
-      const fill = this.resolvePaint(state.fill);
+      const fill = this.resolvePaint(state.fill, state);
       props.fill = fill.color;
       if (fill.color !== 'none') {
         visible = true;
@@ -1025,7 +1028,7 @@ class Converter {
         if (fillOpacity < 1) props.fillOpacity = round(fillOpacity);
       }
     }
-    const stroke = this.resolvePaint(state.stroke);
+    const stroke = this.resolvePaint(state.stroke, state);
     if (stroke.color !== 'none') {
       visible = true;
       props.stroke = stroke.color;
@@ -1202,8 +1205,8 @@ class Converter {
     const own = this.state(shape, shapeAttrs, markerState);
     const fillDeclared = declared.has('fill') || this.declarations(marker, attrs).has('fill');
     const fill: Paint = fillDeclared ? own.fill : line.stroke;
-    const mapped = this.resolvePaint(fill, line);
-    const strokePaint = own.stroke.t === 'none' ? undefined : this.resolvePaint(own.stroke, line);
+    const mapped = this.resolvePaint(fill, fillDeclared ? own : line, line);
+    const strokePaint = own.stroke.t === 'none' ? undefined : this.resolvePaint(own.stroke, own, line);
     const props: Record<string, string | number> = {};
     if (closed && mapped.color !== 'none') {
       props.fill = mapped.color;
@@ -1309,7 +1312,10 @@ class Converter {
       let text = part.text.replace(/\s+/g, ' ');
       if (out.length === 0 || out[out.length - 1].text.endsWith(' ')) text = text.replace(/^ /, '');
       if (!text) continue;
-      text = text.slice(0, 1000 - length);
+      if (text.length > 1000 - length) {
+        text = text.slice(0, 1000 - length);
+        this.drop('text:truncated', true);
+      }
       length += text.length;
       out.push({ text, state: part.state });
       if (length >= 1000) break;
@@ -1326,7 +1332,7 @@ class Converter {
   private textRuns(segments: Array<{ text: string; state: State }>): SvgTextRun[] | undefined {
     const runs: SvgTextRun[] = [];
     for (const segment of segments) {
-      const fill = this.resolvePaint(segment.state.fill).color;
+      const fill = this.resolvePaint(segment.state.fill, segment.state).color;
       const last = runs[runs.length - 1];
       if (last && (last.fill === fill || !segment.text.trim())) last.text += segment.text;
       else if (!last && !segment.text.trim()) runs.push({ text: segment.text });
@@ -1393,8 +1399,13 @@ export function svgSourceInfo(source: string): SvgSourceInfo {
   const viewBox = vb.length === 4 && vb[2] > 0 && vb[3] > 0 ? vb.map(num).join(' ') : undefined;
   const w = parseLength(value('width')),
     h = parseLength(value('height'));
-  const width = typeof w === 'number' && w > 0 ? round(w) : viewBox ? vb[2] : undefined;
-  const height = typeof h === 'number' && h > 0 ? round(h) : viewBox ? vb[3] : undefined;
+  const ownWidth = typeof w === 'number' && w > 0 ? w : undefined;
+  const ownHeight = typeof h === 'number' && h > 0 ? h : undefined;
+  const ratio = viewBox ? vb[3] / vb[2] : undefined;
+  const rawWidth = ownWidth ?? (ownHeight !== undefined && ratio ? ownHeight / ratio : viewBox ? vb[2] : undefined);
+  const rawHeight = ownHeight ?? (ownWidth !== undefined && ratio ? ownWidth * ratio : viewBox ? vb[3] : undefined);
+  const width = rawWidth === undefined ? undefined : round(rawWidth);
+  const height = rawHeight === undefined ? undefined : round(rawHeight);
   return { bytes, ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}), ...(viewBox ? { viewBox } : {}) };
 }
 

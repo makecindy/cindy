@@ -353,3 +353,41 @@ describe('richVector color input', () => {
     expect(label.runs).toEqual([{ text: 'a', fill: '#abcdef' }, { text: 'b' }]);
   });
 });
+
+describe('svgToRichVector — malformed and edge input', () => {
+  it('keeps drawing when a style sheet has malformed at-rules', () => {
+    for (const css of ['@', '@ media{rect{fill:red}}', '@{', '@media screen', '@;']) {
+      const result = svgToRichVector(
+        `<svg viewBox="0 0 10 10"><style>${css}</style><rect width="10" height="10" fill="#0000ff"/></svg>`,
+      );
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.shapes).toHaveLength(1);
+    }
+  });
+
+  it('resolves currentColor against the color of the shape being painted', () => {
+    const result = svgToRichVector(
+      '<svg viewBox="0 0 20 10" color="red" fill="currentColor"><rect color="blue" width="10" height="10"/><rect x="10" width="10" height="10"/></svg>',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.shapes.map((shape) => shape.fill)).toEqual(['#0000ff', '#ff0000']);
+    expect(result.themed).toBe(false);
+  });
+
+  it('marks text cut at the per-line limit as lossy', () => {
+    const result = svgToRichVector(`<svg viewBox="0 0 10 10"><text x="0" y="5">${'a'.repeat(1200)}</text></svg>`);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.lossy).toBe(true);
+    expect(result.dropped).toContain('text:truncated');
+  });
+
+  it('infers a missing dimension from the viewBox aspect ratio', () => {
+    expect(svgSourceInfo('<svg width="240" viewBox="0 0 24 24"></svg>')).toMatchObject({ width: 240, height: 240 });
+    expect(svgSourceInfo('<svg height="50" viewBox="0 0 100 50"></svg>')).toMatchObject({ width: 100, height: 50 });
+    const info = svgSourceInfo('<svg width="80"></svg>');
+    expect(info.width).toBe(80);
+    expect(info.height).toBeUndefined();
+  });
+});

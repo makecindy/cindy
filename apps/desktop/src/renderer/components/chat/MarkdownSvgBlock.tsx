@@ -160,7 +160,7 @@ export const MarkdownSvgBlock = memo(function MarkdownSvgBlock({ raw, open = fal
         data-chat-copy-exclude
         className={cn(
           'absolute right-2 top-2 flex gap-1',
-          'opacity-0 transition-opacity duration-150',
+          'opacity-0 transition-opacity duration-[var(--motion-fast)]',
           'group-hover:opacity-100 focus-within:opacity-100',
         )}
       >

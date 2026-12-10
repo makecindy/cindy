@@ -1492,8 +1492,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
   const openSvgBody = useMemo(
-    () => (svgPreview && isStreaming ? openTrailingSvgFenceBody(throttledContent) : null),
-    [svgPreview, isStreaming, throttledContent],
+    () => (svgPreview ? openTrailingSvgFenceBody(throttledContent) : null),
+    [svgPreview, throttledContent],
   );
   const openSvgBodyRef = useRef<string | null>(null);
   openSvgBodyRef.current = openSvgBody;
