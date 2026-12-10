@@ -49,6 +49,10 @@ type RecoverySnapshot = {
   snapshotMessageCount: number;
 };
 
+function isTerminalRecoveryStatus(status?: string): boolean {
+  return status === 'completed' || status === 'interrupted' || status === 'failed';
+}
+
 function alignLegacyAgentMessages(
   { threadId, turn, observed, snapshotMessageCount }: RecoverySnapshot,
   replayMessages: readonly RecoveryMessage[],
@@ -1085,18 +1089,21 @@ export class AppServerClient {
     await request(Method.Initialize, init);
     const snapshots: RecoverySnapshot[] = [];
     let recoveryFailure: Error | undefined;
-    const interactiveThreads = new Set<string>();
+    const resumedStatus = new Map<string, { waiting: boolean; messageCount: number }>();
     for (const threadId of recovery.ownedThreads) {
       if (signal.aborted) break;
       const observed = this.activeTurns.get(threadId);
       try {
+        let resumeMessageCount = 0;
         const { thread } = await request<{
           thread: { id: string; status: { type: string; activeFlags?: string[] } };
-        }>(Method.ThreadResume, { threadId, excludeTurns: true });
+        }>(Method.ThreadResume, { threadId, excludeTurns: true }, () => {
+          resumeMessageCount = recovery.messages.length;
+        });
         if (thread.id !== threadId || !['active', 'idle'].includes(thread.status.type)) {
           throw new Error('SSH recovery could not prove thread identity');
         }
-        if (thread.status.activeFlags?.length) interactiveThreads.add(threadId);
+        resumedStatus.set(threadId, { waiting: Boolean(thread.status.activeFlags?.length), messageCount: resumeMessageCount });
         if (!observed) continue;
         let snapshotMessageCount = 0;
         const { data } = await request<{ data: RecoveredTurn[] }>(Method.ThreadTurnsList, {
@@ -1106,7 +1113,7 @@ export class AppServerClient {
         });
         const [turn] = data;
         if (!turn || turn.id !== observed.id ||
-            !['inProgress', 'completed', 'interrupted', 'failed'].includes(turn.status) ||
+            (turn.status !== 'inProgress' && !isTerminalRecoveryStatus(turn.status)) ||
             !Array.isArray(turn.items) ||
             turn.items.some((item) => typeof item?.id !== 'string' || typeof item.type !== 'string')) {
           throw new Error('SSH recovery could not find the original Codex turn');
@@ -1127,8 +1134,9 @@ export class AppServerClient {
       }
       const alreadyCompleted = () => recovery.messages.some(({ message }) => {
         if (message.method !== 'turn/completed') return false;
-        const event = message.params as { threadId?: string; turn?: { id: string } } | undefined;
-        return event?.threadId === params.threadId && event.turn?.id === params.turnId;
+        const event = message.params as { threadId?: string; turn?: { id: string; status?: string } } | undefined;
+        return event?.threadId === params.threadId && event.turn?.id === params.turnId &&
+          isTerminalRecoveryStatus(event.turn.status);
       });
       if (snapshot.turn.status !== 'inProgress' || alreadyCompleted()) {
         result.resolve({});
@@ -1144,36 +1152,59 @@ export class AppServerClient {
         }
       }
       settledStops.set(params.threadId, params.turnId);
-      interactiveThreads.delete(params.threadId);
     }
     recovery.controller.signal.throwIfAborted();
     if (signal.aborted) recoveryFailure ??= new Error('SSH turn recovery timed out', { cause: signal.reason });
-    const replayableMessages = recovery.messages.filter(({ message }) => {
-      const params = message.params as { threadId?: string; turnId?: string; status?: { activeFlags?: string[] } } | undefined;
-      const isInteraction = 'id' in message ||
-        (message.method === 'thread/status/changed' && Boolean(params?.status?.activeFlags?.length));
-      if (!isInteraction) return true;
-      const stoppedTurn = params?.threadId && settledStops.get(params.threadId);
-      if (!stoppedTurn || (params?.turnId && params.turnId !== stoppedTurn)) {
+    const liveTerminals = new Map<string, string>();
+    const replayableMessages = recovery.messages.filter(({ index, message }) => {
+      const params = message.params as {
+        threadId?: string; turnId?: string; turn?: { id: string; status: string };
+        status?: { type: string; activeFlags?: string[] };
+      } | undefined;
+      const threadId = params?.threadId;
+      if ('id' in message) {
+        const stoppedTurn = threadId && settledStops.get(threadId);
+        if (!stoppedTurn || (params?.turnId && params.turnId !== stoppedTurn)) {
+          recoveryFailure ??= new Error('SSH recovery received an interactive server request');
+        }
+        return false;
+      }
+      if (message.method === 'thread/status/changed' && threadId) {
+        const status = params?.status;
+        if (status?.type === 'idle' || (status?.type === 'active' && Array.isArray(status.activeFlags))) {
+          const waiting = status.type === 'active' && Boolean(status.activeFlags?.length);
+          const prior = resumedStatus.get(threadId);
+          if (index >= (prior?.messageCount ?? 0)) {
+            resumedStatus.set(threadId, { waiting, messageCount: index + 1 });
+          }
+          return !waiting;
+        }
+      }
+      const turn = params?.turn;
+      if (message.method === 'turn/completed' && threadId && turn &&
+          this.activeTurns.get(threadId)?.id === turn.id &&
+          recovery.ownedThreads.has(threadId) && isTerminalRecoveryStatus(turn.status)) {
+        liveTerminals.set(threadId, turn.id);
+      }
+      return true;
+    });
+    const terminalSnapshots = new Set(snapshots.filter(({ turn }) => isTerminalRecoveryStatus(turn.status))
+      .map(({ threadId }) => threadId));
+    for (const [threadId, { waiting }] of resumedStatus) {
+      if (waiting && !terminalSnapshots.has(threadId) && !liveTerminals.has(threadId) && !settledStops.has(threadId)) {
         recoveryFailure ??= new Error('SSH recovery received an interactive server request');
       }
-      return false;
-    });
-    if (interactiveThreads.size) {
-      recoveryFailure ??= new Error('SSH recovery received an interactive server request');
     }
-    const liveTerminals = new Map<string, string>();
-    for (const { message } of replayableMessages) {
-      const params = message.params as { threadId?: string; turn?: { id: string; status: string } } | undefined;
-      if (message.method === 'turn/completed' && params?.threadId && params.turn &&
-          this.activeTurns.get(params.threadId)?.id === params.turn.id &&
-          recovery.ownedThreads.has(params.threadId) &&
-          ['completed', 'interrupted', 'failed'].includes(params.turn.status)) {
-        liveTerminals.set(params.threadId, params.turn.id);
+    const aligned = snapshots.flatMap(snapshot => {
+      try {
+        return [{ ...snapshot, aliases: alignLegacyAgentMessages(snapshot, replayableMessages) }];
+      } catch (error) {
+        recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
+        return [];
       }
-    }
-    const deliverable = recoveryFailure ? snapshots.filter(({ threadId, turn }) =>
-      turn.status !== 'inProgress' || liveTerminals.get(threadId) === turn.id) : snapshots;
+    });
+    const deliverable = recoveryFailure ? aligned.filter(({ threadId, turn }) =>
+      terminalSnapshots.has(threadId) || liveTerminals.get(threadId) === turn.id) : aligned;
     const replayMessages = recoveryFailure ? replayableMessages.filter(({ message }) => {
       const params = message.params as { threadId?: string; turnId?: string; turn?: { id: string } } | undefined;
       if (!params?.threadId) return false;
@@ -1182,18 +1213,11 @@ export class AppServerClient {
         ? params.turn?.id === turnId
         : message.method.startsWith('item/') && params.turnId === turnId);
     }) : replayableMessages;
-    const restoredStarts = recovery.acknowledgedStarts.flatMap(({ request, threadId, turnId }) => {
-      const snapshot = deliverable.find(({ threadId: id, turn }) => id === threadId && turn.id === turnId);
-      if (snapshot) return [{ request, turn: snapshot.turn }];
-      if (recoveryFailure) return [];
-      throw new Error('SSH recovery could not confirm the acknowledged turn start');
-    });
-    const itemAliases = deliverable.map((snapshot) => alignLegacyAgentMessages(snapshot, replayMessages));
     recovery.replaying = true;
-    for (const [index, { threadId, turn, observed }] of deliverable.entries()) {
+    for (const { threadId, turn, observed, aliases } of deliverable) {
       for (const item of turn.items) {
         if (item.type === 'userMessage') continue;
-        const id = itemAliases[index].get(item.id) ?? item.id;
+        const id = aliases.get(item.id) ?? item.id;
         if (!observed.items.get(id)?.completed) {
           const params = { threadId, turnId: turn.id, item: { ...item, id } };
           if (item.type === 'mcpToolCall' && !observed.startedMcpCalls.has(id)) {
@@ -1208,7 +1232,7 @@ export class AppServerClient {
     }
     for (const { line } of replayMessages) this.handleLine(line, true);
     for (const { threadId, turn } of deliverable) {
-      if (turn.status !== 'inProgress' && liveTerminals.get(threadId) !== turn.id) {
+      if (terminalSnapshots.has(threadId) && liveTerminals.get(threadId) !== turn.id) {
         this.handleLine(JSON.stringify({ method: 'turn/completed', params: { threadId, turn } }), true);
         if (this.restoredTerminals.size >= MAX_RECOVERY_THREADS) {
           const oldest = this.restoredTerminals.keys().next().value;
@@ -1218,7 +1242,10 @@ export class AppServerClient {
       }
     }
     recovery.controller.signal.throwIfAborted();
-    for (const { request, turn } of restoredStarts) request.resolve({ turn });
+    for (const { request, threadId, turnId } of recovery.acknowledgedStarts) {
+      const snapshot = deliverable.find(({ threadId: id, turn }) => id === threadId && turn.id === turnId);
+      if (snapshot) request.resolve({ turn: snapshot.turn });
+    }
     if (recoveryFailure) throw recoveryFailure;
     this.recovery = undefined;
     recovery.ready.resolve(undefined);

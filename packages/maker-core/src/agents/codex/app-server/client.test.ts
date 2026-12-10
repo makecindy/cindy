@@ -1163,6 +1163,86 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
+  it.each(['snapshot', 'notification'] as const)('delivers a verified %s terminal before reporting an ambiguous sibling snapshot', async terminalSource => {
+    const { client, transport, replacement, fail, completedThreads, received } = await startCase(
+      terminalSource === 'snapshot' ? 'completed' : 'inProgress', {
+        withSecondRoot: true, secondStatus: 'inProgress',
+        items: [{ ...item, id: 'item-2' }, { ...item, id: 'item-3' }],
+      },
+    );
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const { method, params } = JSON.parse(line);
+      if (method === Method.ThreadTurnsList && params.threadId === 'second-root') {
+        replacement.emitLine({ method: 'item/completed', params: { threadId: 'second-root', turnId: 'second-turn', item } });
+        if (terminalSource === 'notification') {
+          replacement.emitLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } });
+        }
+      }
+      await write(line);
+    };
+    fail.mockImplementation(() => { received.push('failure'); });
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await vi.waitFor(() => expect(fail).toHaveBeenCalledTimes(1));
+      expect(received).toEqual(['item', 'item', 'turn', 'failure']);
+      expect(completedThreads).toEqual([threadId]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([
+    { event: 'snapshot terminal', recovers: true },
+    { event: 'buffered terminal', recovers: true },
+    { event: 'status cleared', recovers: true },
+    { event: 'status cleared before resume', recovers: false },
+    { event: 'status waiting again', recovers: false },
+    { event: 'unresolved request', recovers: false },
+  ] as const)('uses current interaction evidence after $event', async ({ event, recovers }) => {
+    const { client, transport, replacement, fail, completedThreads } = await startCase(
+      event === 'snapshot terminal' ? 'completed' : 'inProgress', {
+        withSecondRoot: true, secondStatus: 'inProgress', waitingOnApproval: threadId,
+      },
+    );
+    const clear = { method: 'thread/status/changed', params: { threadId, status: { type: 'active', activeFlags: [] } } };
+    const waiting = { method: 'thread/status/changed', params: { threadId, status: { type: 'active', activeFlags: ['waitingOnApproval'] } } };
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const { method, params } = JSON.parse(line);
+      if (event === 'status cleared before resume' && method === Method.ThreadResume && params.threadId === threadId) {
+        replacement.emitLine(clear);
+      }
+      if (method === Method.ThreadTurnsList && params.threadId === 'second-root') {
+        if (event === 'buffered terminal') {
+          replacement.emitLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } });
+        } else if (event !== 'snapshot terminal' && event !== 'status cleared before resume') {
+          replacement.emitLine(waiting);
+          replacement.emitLine(clear);
+          if (event === 'status waiting again') replacement.emitLine(waiting);
+          if (event === 'unresolved request') {
+            replacement.emitLine({ id: 900, method: 'item/commandExecution/requestApproval', params: { threadId, turnId } });
+          }
+        }
+      }
+      await write(line);
+    };
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      const read = client.request(Method.ConfigRead);
+      if (recovers) {
+        await expect(read).resolves.toEqual({ config: {} });
+        expect(fail).not.toHaveBeenCalled();
+        expect(completedThreads).toEqual(event.endsWith('terminal') ? [threadId] : []);
+      } else {
+        await expect(read).rejects.toThrow('transport failure');
+        expect(fail).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
   it('delivers buffered items and terminal evidence for the verified turn when its sibling fails lookup', async () => {
     const { client, transport, replacement, fail, completedThreads, received } = await startCase('inProgress', {
       withSecondRoot: true, missingSecondTurn: true, items: [],
