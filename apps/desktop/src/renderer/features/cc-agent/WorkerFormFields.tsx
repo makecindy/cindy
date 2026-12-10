@@ -289,7 +289,7 @@ export function WorkerTaskField({
           ) : null}
         </div>
       )}
-      <div className="mb-4 rounded-xl border border-[var(--border-default)] transition-colors has-[textarea:focus]:border-[var(--text-secondary)]">
+      <div className="worker-task-field mb-4 rounded-xl border border-[var(--border-default)] transition-colors has-[textarea:focus]:border-[var(--text-secondary)]">
         <textarea
           ref={taskInputRef}
           aria-label={

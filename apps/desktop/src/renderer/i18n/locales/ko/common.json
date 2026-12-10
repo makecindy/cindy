@@ -24072,6 +24072,19 @@
       "retryFailed": "생성에 실패한 멤버 다시 시도"
     },
     "teamView": {
+      "localComputerDescription": "로컬 · 이 컴퓨터",
+      "leadAssignsWork": "모든 작업은 Lead가 배정합니다",
+      "anotherComputerHint": "컴퓨터를 선택하여 멤버 추가",
+      "onlyThisComputer": "이 컴퓨터만 사용할 수 있습니다. 모든 멤버가 여기에서 실행됩니다.",
+      "emptyTeam": "아직 멤버가 없습니다",
+      "taskDirectory": "작업 디렉터리",
+      "followLeadProject": "Lead 따르기",
+      "companionModel": "동반자의 모델",
+      "acpEngine": "ACP",
+      "companionBadge": "동반자",
+      "waitForLead": "초기 작업이 없는 멤버는 Lead의 지시를 기다립니다.",
+      "closeAddMember": "멤버 추가 닫기",
+      "addMemberHint": "역할을 선택하여 멤버를 추가하고 오른쪽에서 설정을 조정하세요.",
       "favorites": {
         "title": "즐겨찾기",
         "navigation": "즐겨찾기 및 템플릿",

@@ -24487,6 +24487,19 @@
       "retryFailed": "Réessayer pour les membres en échec"
     },
     "teamView": {
+      "localComputerDescription": "Local · Cet ordinateur",
+      "leadAssignsWork": "Lead attribue toutes les tâches",
+      "anotherComputerHint": "Choisir un ordinateur pour ajouter un membre",
+      "onlyThisComputer": "Seul cet ordinateur est disponible. Tous les membres s’exécutent ici.",
+      "emptyTeam": "Aucun membre pour le moment",
+      "taskDirectory": "Dossier de la tâche",
+      "followLeadProject": "Suivre Lead",
+      "companionModel": "Modèle de l’ami",
+      "acpEngine": "ACP",
+      "companionBadge": "Ami",
+      "waitForLead": "Les membres sans instructions initiales attendent les consignes de Lead.",
+      "closeAddMember": "Fermer l’ajout de membres",
+      "addMemberHint": "Choisissez un rôle pour ajouter un membre, puis ajustez ses réglages à droite.",
       "favorites": {
         "title": "Favoris",
         "navigation": "Favoris et modèles",

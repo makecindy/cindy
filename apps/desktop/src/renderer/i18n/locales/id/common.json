@@ -24172,6 +24172,19 @@
       "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
     },
     "teamView": {
+      "localComputerDescription": "Lokal · Komputer ini",
+      "leadAssignsWork": "Lead menetapkan semua pekerjaan",
+      "anotherComputerHint": "Pilih komputer untuk menambahkan anggota",
+      "onlyThisComputer": "Hanya komputer ini yang tersedia. Semua anggota berjalan di sini.",
+      "emptyTeam": "Belum ada anggota",
+      "taskDirectory": "Direktori tugas",
+      "followLeadProject": "Ikuti Lead",
+      "companionModel": "Model rekan",
+      "acpEngine": "ACP",
+      "companionBadge": "Rekan",
+      "waitForLead": "Anggota tanpa instruksi awal menunggu arahan dari Lead.",
+      "closeAddMember": "Tutup penambahan anggota",
+      "addMemberHint": "Pilih peran untuk menambah anggota, lalu sesuaikan pengaturannya di sebelah kanan.",
       "favorites": {
         "title": "Favorit",
         "navigation": "Favorit dan templat",

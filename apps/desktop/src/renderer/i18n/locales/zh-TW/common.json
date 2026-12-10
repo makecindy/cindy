@@ -24072,6 +24072,19 @@
       "retryFailed": "重試未建成的成員"
     },
     "teamView": {
+      "localComputerDescription": "本機 · 這台電腦",
+      "leadAssignsWork": "都由 Lead 分派工作",
+      "anotherComputerHint": "選一台電腦來加入成員",
+      "onlyThisComputer": "只有這台電腦可用，成員都在這裡執行",
+      "emptyTeam": "尚無成員",
+      "taskDirectory": "任務目錄",
+      "followLeadProject": "跟隨 Lead",
+      "companionModel": "夥伴自帶模型",
+      "acpEngine": "ACP",
+      "companionBadge": "夥伴",
+      "waitForLead": "沒有初始任務的成員會先待命，由 Lead 分派。",
+      "closeAddMember": "關閉新增成員",
+      "addMemberHint": "選擇角色加入團隊，再到右側調整設定。",
       "favorites": {
         "title": "收藏",
         "navigation": "收藏和通用範本",

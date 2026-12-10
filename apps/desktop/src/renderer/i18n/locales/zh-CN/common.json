@@ -24072,6 +24072,19 @@
       "retryFailed": "重试没建成的"
     },
     "teamView": {
+      "localComputerDescription": "本机 · 这台电脑",
+      "leadAssignsWork": "都由 Lead 派活",
+      "anotherComputerHint": "点一台，把成员放过去",
+      "onlyThisComputer": "只有这台电脑可用，成员都在这里运行",
+      "emptyTeam": "还没有成员",
+      "taskDirectory": "任务目录",
+      "followLeadProject": "跟随 Lead",
+      "companionModel": "伙伴自带模型",
+      "acpEngine": "ACP",
+      "companionBadge": "伙伴",
+      "waitForLead": "没有首条任务的成员会先待命，由 Lead 派活",
+      "closeAddMember": "关闭添加成员",
+      "addMemberHint": "点一个角色就加进团队，细节在右边改。",
       "favorites": {
         "title": "收藏",
         "navigation": "收藏和通用模板",

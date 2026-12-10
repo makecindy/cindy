@@ -24209,6 +24209,19 @@
       "retryFailed": "Retry failed members"
     },
     "teamView": {
+      "localComputerDescription": "Local · This computer",
+      "leadAssignsWork": "Lead assigns all work",
+      "anotherComputerHint": "Choose a computer for another member",
+      "onlyThisComputer": "Only this computer is available. All members run here.",
+      "emptyTeam": "No members yet",
+      "taskDirectory": "Session folder",
+      "followLeadProject": "Follow Lead",
+      "companionModel": "Buddy’s model",
+      "acpEngine": "ACP",
+      "companionBadge": "Buddy",
+      "waitForLead": "Members without initial instructions wait for the Lead.",
+      "closeAddMember": "Close add member",
+      "addMemberHint": "Choose a role to add a member, then adjust their settings on the right.",
       "favorites": {
         "title": "Favorites",
         "navigation": "Favorites and templates",

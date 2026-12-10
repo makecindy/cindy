@@ -24072,6 +24072,19 @@
       "retryFailed": "作成できなかったメンバーを再試行"
     },
     "teamView": {
+      "localComputerDescription": "ローカル · このコンピューター",
+      "leadAssignsWork": "すべての作業を Lead が割り当てます",
+      "anotherComputerHint": "コンピューターを選んでメンバーを追加",
+      "onlyThisComputer": "利用できるのはこのコンピューターだけです。メンバーはここで動作します。",
+      "emptyTeam": "メンバーはまだいません",
+      "taskDirectory": "タスクのディレクトリ",
+      "followLeadProject": "Lead に従う",
+      "companionModel": "仲間のモデル",
+      "acpEngine": "ACP",
+      "companionBadge": "仲間",
+      "waitForLead": "初期タスクのないメンバーは、Lead からの指示を待ちます。",
+      "closeAddMember": "メンバー追加を閉じる",
+      "addMemberHint": "役割を選んでメンバーを追加し、右側で設定を調整します。",
       "favorites": {
         "title": "お気に入り",
         "navigation": "お気に入りとテンプレート",

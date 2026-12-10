@@ -69,8 +69,8 @@ const projects = ['cindy', 'design-system'].map((name) => ({
   path: `/projects/${name}`, name, description: `/projects/${name}`, missing: false,
 }));
 const remoteDevices: readonly WorkerTeamDevice[] = [
-  { deviceId: 'mini', name: 'Mac mini', platform: 'darwin', online: true, supported: true, supportsCompanionWorker: true },
-  { deviceId: 'studio', name: 'Mac Studio', platform: 'darwin', online: true, supported: true },
+  { deviceId: 'mini', name: 'Mac mini', platform: 'darwin', online: true, supported: true, protocol: 'agent-net', supportsCompanionWorker: true },
+  { deviceId: 'studio', name: 'Mac Studio', platform: 'darwin', online: true, supported: true, protocol: 'device-link' },
   { deviceId: 'laptop', name: 'MacBook Air', platform: 'darwin', online: true, supported: true },
   { deviceId: 'office', name: '办公室主机', platform: 'win32', online: true, supported: false },
   { deviceId: 'spare', name: '备用电脑', platform: 'darwin', online: false, supported: true },
@@ -155,10 +155,10 @@ function Fixture({ scenario }: { scenario: string }) {
     const large = [...multi, ...moreDevices.map(({ deviceId }, index) => ({ role: roleChoices[index], executionDeviceId: deviceId }))];
     const seeds = scenario === 'many' ? large
       : scenario === 'limit' ? [...large, { role: 'tester', executionDeviceId: null }]
-        : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' ? multi
+        : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' || scenario === 'v5-canvas' ? multi
           : scenario === 'local-only' ? multi.map((seed) => ({ ...seed, executionDeviceId: null }))
             : scenario === 'invalid' ? [...base, { role: 'developer', executionDeviceId: 'mini' }]
-              : base;
+              : scenario === 'v5-add' ? [] : base;
     return {
       members: seeds.map((seed, index) => ({
         id: `fixture-${index}`,
@@ -195,7 +195,14 @@ function Fixture({ scenario }: { scenario: string }) {
       <WorkerTeamView
         open={open}
         onClose={() => setOpen(false)}
-        lead={{ name: 'Cindy 桌面客户端', modelLabel: 'Fixture Model' }}
+        lead={{
+          name: 'Cindy 桌面客户端',
+          modelLabel: 'Fixture Model',
+          computer: scenario.startsWith('v5-')
+            ? { name: 'MacBook Pro', platform: 'darwin', isCurrent: true }
+            : undefined,
+        }}
+        autoOpenAddMember={scenario === 'v5-add'}
         draft={draft}
         onDraftChange={setDraft}
         devices={devices}

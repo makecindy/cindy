@@ -24487,6 +24487,19 @@
       "retryFailed": "Reintentar con los miembros que no se crearon"
     },
     "teamView": {
+      "localComputerDescription": "Local · Este equipo",
+      "leadAssignsWork": "Lead asigna todo el trabajo",
+      "anotherComputerHint": "Elige un equipo para añadir un miembro",
+      "onlyThisComputer": "Solo está disponible este equipo. Todos los miembros se ejecutan aquí.",
+      "emptyTeam": "Todavía no hay miembros",
+      "taskDirectory": "Directorio de la tarea",
+      "followLeadProject": "Seguir a Lead",
+      "companionModel": "Modelo del amigo",
+      "acpEngine": "ACP",
+      "companionBadge": "Amigo",
+      "waitForLead": "Los miembros sin instrucciones iniciales esperan a Lead.",
+      "closeAddMember": "Cerrar la adición de miembros",
+      "addMemberHint": "Elige un rol para añadir un miembro y ajusta su configuración a la derecha.",
       "favorites": {
         "title": "Favoritos",
         "navigation": "Favoritos y plantillas",

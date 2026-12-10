@@ -19,6 +19,7 @@ import {
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { toast } from '@/lib/toast';
 import { remoteWorkerProjectFailure } from './collaborationErrors';
@@ -687,6 +688,7 @@ function CreateWorkerPopoverForm({
   const activeCaps = activeCapabilitiesState.capabilities;
   const hostCaps = useAgentCapabilities(leadDeviceId ? 'claude-code' : null, leadDeviceId);
   const linkedDevices = useDeviceLinkDeviceList();
+  const peerLinks = usePeerLinks(open && showTeam && !leadDeviceId && executionDevices.length > 0);
   const leadComputer = linkedDevices?.find(device => device.deviceId === leadDeviceId);
   const projectTargetEnabled = projectSelectionEnabled && !!leadSessionId
     && !sshRemote && !executionDeviceId && !isSidebarWindow() && !isSharedTaskPeer(leadDeviceId ?? '');
@@ -2263,8 +2265,17 @@ function CreateWorkerPopoverForm({
   }));
   const teamDevices: WorkerTeamDevice[] = showTeam ? executionDevices.map(device => {
     const linked = linkedDevices?.find(item => item.deviceId === device.deviceId);
-    return { ...device, online: linked ? linked.online && linked.remoteControlEnabled && linked.controlEnabled : device.supported };
+    const link = peerLinks.links.find(item => item.open && item.deviceId === device.deviceId);
+    const agentNetRoute = peerLinks.agentNetRoutes?.find(item => item.deviceId === device.deviceId);
+    const encrypted = link ? link.encrypted : agentNetRoute && true;
+    const protocol = leadDeviceId || encrypted === undefined ? undefined : encrypted ? 'agent-net' : 'device-link';
+    return {
+      ...device,
+      online: linked ? linked.online && linked.remoteControlEnabled && linked.controlEnabled : device.supported,
+      protocol,
+    };
   }) : [];
+  const teamLeadComputer = leadDeviceId ? leadComputer : linkedDevices?.find(device => device.isSelf);
   const teamEditorContext: TeamEditorContext | null = showTeam ? {
     props: {
       leadSessionId, deviceId: leadDeviceId, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
@@ -2306,7 +2317,8 @@ function CreateWorkerPopoverForm({
         style={WINDOW_NO_DRAG_STYLE}
       >
       <Dialog.Content
-        className="modal-panel relative z-raised max-h-[calc(100dvh-48px)] w-[500px] overflow-y-auto p-6 outline-none"
+        className={cn('modal-panel relative z-raised max-h-[calc(100dvh-48px)] max-w-[calc(100vw-32px)] overflow-y-auto p-6 outline-none',
+          teamAvailable ? 'worker-collab-panel w-[520px]' : 'w-[500px]')}
         {...(description ? {} : { 'aria-describedby': undefined })}
         onPointerDownOutside={(event) => event.preventDefault()}
         onPointerDownCapture={() => { interactedRef.current = true; }}
@@ -2327,10 +2339,11 @@ function CreateWorkerPopoverForm({
         }}
         style={WINDOW_NO_DRAG_STYLE}
       >
-        <div className="mb-5 flex items-start justify-between gap-3">
+        <div className={cn('mb-5 flex items-start justify-between gap-3',
+          teamAvailable && '-mx-6 -mt-6 min-h-[68px] items-center border-b border-[var(--border-default)] px-6 py-3')}>
           <div className="min-w-0">
             <Dialog.Title asChild>
-              <span className="block text-16 font-medium text-[var(--text-primary)]">{resolvedTitle}</span>
+              <span className={cn('block text-16 text-[var(--text-primary)]', teamAvailable ? 'font-semibold' : 'font-medium')}>{resolvedTitle}</span>
             </Dialog.Title>
             {description ? (
               <Dialog.Description className="mt-1.5 text-12 leading-snug text-[var(--text-secondary)]">
@@ -2407,7 +2420,15 @@ function CreateWorkerPopoverForm({
         <WorkerTeamView
           open={showTeam}
           onClose={handleClose}
-          lead={{ name: teamEnable.leadName, modelLabel: leadModel?.model }}
+          lead={{
+            name: teamEnable.leadName,
+            modelLabel: leadModel?.model,
+            computer: {
+              name: teamLeadComputer?.name ?? leadComputerLabel,
+              platform: teamLeadComputer?.platform ?? null,
+              isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId,
+            },
+          }}
           draft={teamDraft}
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
@@ -2424,6 +2445,7 @@ function CreateWorkerPopoverForm({
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           Editor={TeamWorkerEditor}
           prepareAllMembers
+          autoOpenAddMember
           title={resolvedTitle}
           submitLabel={teamEnable.newTask ? t('orca.newTaskTeam.writeToLead') : undefined}
           submitHint={teamEnable.newTask ? t('orca.newTaskTeam.createTogether') : undefined}

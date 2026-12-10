@@ -24072,6 +24072,19 @@
       "retryFailed": "再试未置之员"
     },
     "teamView": {
+      "localComputerDescription": "本机 · 此机",
+      "leadAssignsWork": "皆由 Lead 分事",
+      "anotherComputerHint": "择一机以增员",
+      "onlyThisComputer": "今惟此机可用，诸员皆在此运行",
+      "emptyTeam": "尚无成员",
+      "taskDirectory": "任务目录",
+      "followLeadProject": "从 Lead",
+      "companionModel": "同伴自有模型",
+      "acpEngine": "ACP",
+      "companionBadge": "同伴",
+      "waitForLead": "未有初命之员，待 Lead 分事。",
+      "closeAddMember": "闭增员窗",
+      "addMemberHint": "择一职即增其员，细目于右改之。",
       "favorites": {
         "title": "收藏",
         "navigation": "收藏与通用范式",

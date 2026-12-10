@@ -24211,6 +24211,19 @@
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
     },
     "teamView": {
+      "localComputerDescription": "Lokal · Dieser Computer",
+      "leadAssignsWork": "Lead weist alle Aufgaben zu",
+      "anotherComputerHint": "Wähle einen Computer für ein weiteres Mitglied",
+      "onlyThisComputer": "Nur dieser Computer ist verfügbar. Alle Mitglieder werden hier ausgeführt.",
+      "emptyTeam": "Noch keine Mitglieder",
+      "taskDirectory": "Aufgabenverzeichnis",
+      "followLeadProject": "Lead folgen",
+      "companionModel": "Modell des Freundes",
+      "acpEngine": "ACP",
+      "companionBadge": "Freund",
+      "waitForLead": "Mitglieder ohne Startanweisung warten auf Lead.",
+      "closeAddMember": "Mitglieder hinzufügen schließen",
+      "addMemberHint": "Wähle eine Rolle und passe die Einstellungen des Mitglieds rechts an.",
       "favorites": {
         "title": "Favoriten",
         "navigation": "Favoriten und Vorlagen",

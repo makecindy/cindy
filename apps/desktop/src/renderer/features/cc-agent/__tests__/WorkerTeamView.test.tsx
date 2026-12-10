@@ -84,7 +84,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -92,6 +92,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
   directory?: string;
   directoryDeviceId?: string;
   worktreeChecked?: boolean;
+  autoOpenAddMember?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
@@ -123,6 +124,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
         companions={[]}
         limits={limits}
         favoritesContext={favoritesContext}
+        autoOpenAddMember={autoOpenAddMember}
         restoreMember={() => createWorkerDraft(false)}
         changeRole={(values) => values}
         validateMember={() => true}
@@ -236,6 +238,30 @@ describe('team planner voice tasks', () => {
   });
 });
 
+describe('team planner device layout', () => {
+  it('opens the local add popover on entry and keeps member settings empty until selection', async () => {
+    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} autoOpenAddMember />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+
+    const device = within(screen.getByRole('region', { name: 'orca.createWorker.thisComputer' }));
+    const add = device.getByRole('button', { name: 'orca.teamView.addMember' });
+    const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+
+    expect(add.getAttribute('aria-expanded')).toBe('true');
+    expect(picker.getByText('orca.createWorker.memberLabel')).toBeTruthy();
+    expect(picker.getByText('orca.createWorker.templateLabel')).toBeTruthy();
+    expect(settings.getByText('orca.teamView.selectMember')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'orca.teamView.anotherComputer' })).toBeNull();
+    expect(screen.getByText('orca.teamView.onlyThisComputer')).toBeTruthy();
+
+    fireEvent.click(picker.getByRole('button', { name: 'orca.teamView.closeAddMember' }));
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(add);
+    expect(add.getAttribute('aria-expanded')).toBe('true');
+  });
+});
+
 
 function setUpFavoriteStorage() {
   setDataOwnerGeneration(ownerId);
@@ -268,6 +294,13 @@ function openFavorites(
   const result = render(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={context} {...options} />);
   fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
   return { result, submit };
+}
+
+function removeDeveloper() {
+  const canvas = within(screen.getByTestId('worker-team-canvas'));
+  fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+  const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+  fireEvent.click(settings.getByRole('button', { name: 'orca.teamView.removeMember' }));
 }
 
 async function makeFavorite(name: string, workingDir?: string, settings?: Partial<OrcaTeamFavoriteMember>) {
@@ -332,7 +365,7 @@ describe('team favorites', () => {
     setUpFavoriteStorage();
     const { submit } = openFavorites();
     const nav = screen.getByRole('navigation');
-    fireEvent.click(within(screen.getByTestId('worker-team-canvas')).getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    removeDeveloper();
     expect(screen.getByText('orca.teamView.favorites.customized')).not.toBeNull();
     expect(within(nav).queryByRole('button', { name: 'orca.teamView.favorites.new' })).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
@@ -577,7 +610,7 @@ describe('team favorites', () => {
     const changeContext = (favoritesContext: WorkerTeamFavoritesContext) => result.rerender(
       <Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={favoritesContext} />,
     );
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    removeDeveloper();
     await act(async () => fireEvent.click(nav().getByRole('button', { name: 'Release review' })));
     expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }).title).toBe('');
 
@@ -601,11 +634,10 @@ describe('team favorites', () => {
     await makeFavorite('Release review');
     const { result, submit } = openFavorites();
     const nav = within(screen.getByRole('navigation'));
-    const canvas = within(screen.getByTestId('worker-team-canvas'));
     const changeLead = (leadSessionId: string) => result.rerender(
       <Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={{ ...localFavoriteContext, leadSessionId }} />,
     );
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    removeDeveloper();
     await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Release review' })));
     expect(screen.queryByText('orca.teamView.favorites.customized')).toBeNull();
 
@@ -627,7 +659,7 @@ describe('team favorites', () => {
     const { submit } = openFavorites();
     const nav = within(screen.getByRole('navigation'));
     const canvas = within(screen.getByTestId('worker-team-canvas'));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    removeDeveloper();
     fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
     fireEvent.click(screen.getByTestId('collab-task-voice'));
     fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
@@ -646,8 +678,7 @@ describe('team favorites', () => {
     const { submit } = openFavorites();
     const dialog = screen.getByRole('dialog');
     const nav = within(screen.getByRole('navigation'));
-    const canvas = within(screen.getByTestId('worker-team-canvas'));
-    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    removeDeveloper();
     fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
     await act(async () => fireEvent.click(within(dialog.querySelector('footer')!).getByRole('button', {
       name: 'orca.teamView.favorites.save',
