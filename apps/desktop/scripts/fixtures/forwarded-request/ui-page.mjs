@@ -33,8 +33,6 @@ export default {
       assert.equal(await letter.getAttribute('aria-expanded'), 'false');
       await letter.click();
       assert.equal(await letter.getAttribute('aria-expanded'), 'true');
-      // Regression: expanded BotTaskLetterPill hides the preview, so its title must not stay capped
-      // to a percentage of the inline-flex button (which truncates short titles and leaves dead space).
       const pillMetrics = await letter.evaluate((button) => {
         const titleEl = button.querySelector('span');
         const chevron = button.lastElementChild;
