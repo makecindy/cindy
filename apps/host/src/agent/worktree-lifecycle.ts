@@ -15,6 +15,7 @@ import {
   getForSession,
   getRemovalPreview,
   listBranches,
+  listWorktreeSparseProfiles,
   reclaimFailedCreateResidue,
   reconcilePendingSafeDirectoryCleanups,
   suggestName,
@@ -300,6 +301,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       }).catch(() => undefined);
       return { ...branches, remoteDefaultBranch };
     },
+    listSparseProfiles: (baseRepo: string) => listWorktreeSparseProfiles(baseRepo),
     suggestName,
     async getForSession(
       sessionId: string,

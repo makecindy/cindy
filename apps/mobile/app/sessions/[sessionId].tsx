@@ -322,7 +322,7 @@ import {
   type ConversationShareSvgHandle,
 } from '@/session/ConversationShareSvg';
 import {
-  buildConversationShareHtml,
+  buildConversationShareHtmlAsync,
   buildConversationShareContentWidth,
   type ConversationShareMessage,
   type ConversationShareWebViewColors,
@@ -392,7 +392,9 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
-import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
+import { compactModelDisplayName } from '@cindy/model-providers/compact-model-name';
+import { clampEffortToSupported, nearestSupportedEffort } from '@cindy/model-providers/effort-resolution';
+import { resolveAgentCapability } from '@cindy/model-providers/unified-selection';
 import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
@@ -517,6 +519,7 @@ import {
 } from '@/session/composerDraftStore';
 import {
   appendComposerNode,
+  applyRemoteSyncedDraftText,
   composerDocumentsEqual,
   composerDocumentHasContent,
   composerDocumentFromEncodedMessage,
@@ -530,6 +533,7 @@ import {
   reconcileComposerProjectedText,
   reconcileComposerVoiceDraft,
   replaceComposerTextRange,
+  resolveComposerDraftSyncAction,
   serializeComposerDocument,
   sessionLinkComposerNode,
   slashCommandTextNode,
@@ -3334,6 +3338,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     value: ComposerDocument,
     options?: { persist?: boolean },
   ) => {
+    const previousProjected = draftRef.current;
     composerDocumentRef.current = value;
     const projected = composerDocumentProjectedText(value);
     draftRef.current = projected;
@@ -3348,10 +3353,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (options?.persist !== false) {
       saveComposerDocumentDraft(sessionId, value);
       saveComposerDraft(sessionId, projected);
-      if (sendInFlightRef.current && projected.trim().length === 0) {
-        syncedComposerDraftRef.current?.clearSyncedDraft('sent');
-      } else {
-        syncedComposerDraftRef.current?.syncText(projected);
+      const syncAction = resolveComposerDraftSyncAction(
+        previousProjected,
+        value,
+        sendInFlightRef.current,
+      );
+      if (syncAction.kind === 'clear') {
+        syncedComposerDraftRef.current?.clearSyncedDraft(syncAction.reason);
+      } else if (syncAction.kind === 'syncText') {
+        syncedComposerDraftRef.current?.syncText(syncAction.text);
       }
     }
   }, [composerDraftSource, sessionId, voiceDictationMarks, voiceDictationScope]);
@@ -5122,7 +5132,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     getCurrentText: () => draftRef.current,
     getCurrentAttachments: () => attachmentsRef.current,
     onApplyRemoteText: (text) => {
-      replaceComposerDraft(text, { persist: true });
+      const next = applyRemoteSyncedDraftText(composerDocumentRef.current, text);
+      if (next !== composerDocumentRef.current) {
+        applyComposerDocument(next, { persist: true });
+      }
     },
     onApplyRemoteAttachments: (nextAttachments) => {
       attachmentsRef.current = nextAttachments;
@@ -6608,7 +6621,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (nativeShareAssetsReady) {
       try {
         const nativeBase64 = await renderConversationShareHtmlToPng({
-          html: buildConversationShareHtml({
+          html: await buildConversationShareHtmlAsync({
             allShareableIds,
             characterSrc: shareCharacterSrc ?? undefined,
             colors: conversationShareColors,

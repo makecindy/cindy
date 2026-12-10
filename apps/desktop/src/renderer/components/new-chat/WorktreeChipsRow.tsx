@@ -58,9 +58,15 @@ import {
 } from './BranchWorkspaceSubpanes';
 import type { BranchCleanupFocusScopes } from '@/lib/branchCleanupPrompt';
 import type { ReactNode } from 'react';
-import { useBranches, useDetectCwd, useSuggestName } from '@/hooks/useWorktreeQueries';
+import { useBranches, useDetectCwd, useSparseProfiles, useSuggestName } from '@/hooks/useWorktreeQueries';
 import { getProjectPickerDisplayName } from '@/hooks/useProjectPickerOptions';
 import { toast } from '@/lib/toast';
+import {
+  readWorktreeSparseProfilePref,
+  resolveEffectiveSparseProfile,
+  writeWorktreeSparseProfilePref,
+} from '@/lib/worktreeSparseProfilePref';
+import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 
 export type FolderPickerMode = 'folder' | 'project';
 
@@ -151,6 +157,7 @@ export interface WorktreeChipsRowProps {
   onRecoveryKeyDiscardSupportChange?: (supported: boolean | null) => void;
   onConfirmedIneligibleChange?: (confirmed: boolean | null) => void;
   onSuggestedNameChange?: (name: string) => void;
+  onEffectiveSparseProfileChange?: (profileId: string | null | undefined) => void;
   worktreeDisabled?: boolean;
   sshHostId?: string | null;
   sshOwnerGeneration?: number;
@@ -197,6 +204,7 @@ export function WorktreeChipsRow({
   onRecoveryKeyDiscardSupportChange,
   onConfirmedIneligibleChange,
   onSuggestedNameChange,
+  onEffectiveSparseProfileChange,
   worktreeDisabled,
   sshHostId,
   sshOwnerGeneration,
@@ -317,6 +325,79 @@ export function WorktreeChipsRow({
     deviceLinkDeviceId,
   );
   const suggested = useSuggestName(effectiveWorktreeEnabled ? baseRepo : null, deviceLinkDeviceId);
+  const sparseProfiles = useSparseProfiles(
+    effectiveWorktreeEnabled || branchListWanted ? baseRepo : null,
+    deviceLinkDeviceId,
+  );
+  const [savedSparseProfilePref, setSavedSparseProfilePref] = useState<{
+    deviceId: string | null;
+    baseRepo: string | null;
+    value: string | null | undefined;
+  }>({ deviceId: null, baseRepo: null, value: undefined });
+  const currentSparseTargetDeviceId = deviceLinkDeviceId ?? null;
+  const [sparseProfileFailureFullCheckout, setSparseProfileFailureFullCheckout] = useState(false);
+  useEffect(() => {
+    setSparseProfileFailureFullCheckout(false);
+  }, [currentSparseTargetDeviceId, baseRepo]);
+  useEffect(() => {
+    if (!baseRepo) {
+      setSavedSparseProfilePref({ deviceId: currentSparseTargetDeviceId, baseRepo: null, value: undefined });
+      return;
+    }
+    setSavedSparseProfilePref({
+      deviceId: currentSparseTargetDeviceId,
+      baseRepo,
+      value: readWorktreeSparseProfilePref(currentSparseTargetDeviceId, baseRepo),
+    });
+  }, [currentSparseTargetDeviceId, baseRepo]);
+  const alignedSparseProfilePref =
+    savedSparseProfilePref.baseRepo === baseRepo
+    && savedSparseProfilePref.deviceId === currentSparseTargetDeviceId
+      ? savedSparseProfilePref.value
+      : baseRepo
+        ? readWorktreeSparseProfilePref(currentSparseTargetDeviceId, baseRepo)
+        : undefined;
+  const resolvedSparseProfile = useMemo((): string | null | undefined => {
+    if (sparseProfiles.failed) {
+      if (sparseProfileFailureFullCheckout) return null;
+      return alignedSparseProfilePref === undefined ? undefined : alignedSparseProfilePref;
+    }
+    return resolveEffectiveSparseProfile(
+      sparseProfiles.profiles,
+      sparseProfiles.defaultProfile,
+      alignedSparseProfilePref,
+    );
+  }, [
+    alignedSparseProfilePref,
+    sparseProfileFailureFullCheckout,
+    sparseProfiles.defaultProfile,
+    sparseProfiles.failed,
+    sparseProfiles.profiles,
+  ]);
+  const effectiveSparseProfile = !effectiveWorktreeEnabled
+    ? null
+    : sparseProfiles.loading || !baseRepo ? undefined : resolvedSparseProfile;
+  const sparseProfileLoadBlocked =
+    effectiveWorktreeEnabled && effectiveSparseProfile === undefined && sparseProfiles.failed;
+  useLayoutEffect(() => {
+    onEffectiveSparseProfileChange?.(effectiveSparseProfile);
+  }, [effectiveSparseProfile, onEffectiveSparseProfileChange]);
+  const handleSparseProfileChange = useCallback(
+    (nextProfileId: string | null) => {
+      if (!baseRepo) return;
+      writeWorktreeSparseProfilePref(currentSparseTargetDeviceId, baseRepo, nextProfileId);
+      setSavedSparseProfilePref({
+        deviceId: currentSparseTargetDeviceId,
+        baseRepo,
+        value: nextProfileId,
+      });
+    },
+    [currentSparseTargetDeviceId, baseRepo],
+  );
+  const handleSparseProfileFailureFullCheckout = useCallback(() => {
+    setSparseProfileFailureFullCheckout(true);
+    handleSparseProfileChange(null);
+  }, [handleSparseProfileChange]);
 
   const lastNameRef = useRef('');
   useEffect(() => {
@@ -621,6 +702,12 @@ export function WorktreeChipsRow({
           checkboxDisabled={switchDisabled || checkout.busy}
           exitDisabled={disabled || checkout.busy || preferenceSaving}
           cantUseReason={cantUseReason ?? undefined}
+          sparseProfiles={sparseProfiles.profiles}
+          selectedSparseProfile={resolvedSparseProfile}
+          onSparseProfileChange={handleSparseProfileChange}
+          sparseProfileLoadFailed={sparseProfileLoadBlocked}
+          onRetrySparseProfiles={sparseProfiles.retry}
+          onUseFullCheckout={handleSparseProfileFailureFullCheckout}
           onPick={handleBranchPick}
           onSelectExistingWorktree={(wt) => {
             if (wt) {
@@ -873,6 +960,12 @@ export function BranchWorktreeChip({
   checkboxDisabled,
   exitDisabled = false,
   cantUseReason,
+  sparseProfiles,
+  selectedSparseProfile,
+  onSparseProfileChange,
+  sparseProfileLoadFailed = false,
+  onRetrySparseProfiles,
+  onUseFullCheckout,
   onPick,
   onSelectExistingWorktree,
   onUseWorktreeOnce,
@@ -918,6 +1011,12 @@ export function BranchWorktreeChip({
   checkboxDisabled?: boolean;
   exitDisabled?: boolean;
   cantUseReason?: string;
+  sparseProfiles?: readonly WorktreeSparseProfileOption[];
+  selectedSparseProfile?: string | null | undefined;
+  onSparseProfileChange?: (profileId: string | null) => void;
+  sparseProfileLoadFailed?: boolean;
+  onRetrySparseProfiles?: () => void;
+  onUseFullCheckout?: () => void;
   onPick: (branch: string) => void;
   onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
   onUseWorktreeOnce?: (branch?: string) => void;
@@ -1279,7 +1378,12 @@ export function BranchWorktreeChip({
       });
     }
     if (capsuleMode === 'oneoff') {
-      return t('newChat.workspaceCapsule.tooltipOneOff');
+      return selectedSparseProfile
+        ? t('newChat.workspaceCapsule.tooltipOneOffSparse', { profile: selectedSparseProfile })
+        : t('newChat.workspaceCapsule.tooltipOneOff');
+    }
+    if (effectiveNewCopyMode && selectedSparseProfile) {
+      return t('newChat.workspaceCapsule.tooltipNewSparse', { profile: selectedSparseProfile });
     }
     return checked || branchSourceSelected
       ? t('newChat.branchChip.sourceTooltip')
@@ -1396,6 +1500,15 @@ export function BranchWorktreeChip({
           >
             <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', indicatorDotClass)} />
             <span>{indicatorLabel}</span>
+            {effectiveNewCopyMode && selectedSparseProfile && (
+              <span
+                data-testid="create-agent-worktree-sparse-badge"
+                className="max-w-[96px] truncate font-mono text-[var(--text-primary)]"
+                title={selectedSparseProfile}
+              >
+                · {selectedSparseProfile}
+              </span>
+            )}
           </span>
         </>
       )}
@@ -1553,6 +1666,12 @@ export function BranchWorktreeChip({
                   disabled={checkboxDisabled}
                   returnToMainDisabled={exitDisabled || checkoutBusy}
                   cantUseReason={cantUseReason}
+                  sparseProfiles={sparseProfiles}
+                  selectedSparseProfile={selectedSparseProfile}
+                  onSparseProfileChange={onSparseProfileChange}
+                  sparseProfileLoadFailed={sparseProfileLoadFailed}
+                  onRetrySparseProfiles={onRetrySparseProfiles}
+                  onUseFullCheckout={onUseFullCheckout}
                   onToggle={onToggle}
                   onReturnToMain={
                     existingWorktree && onSelectExistingWorktree
