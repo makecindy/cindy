@@ -11577,6 +11577,7 @@
         "conflict": "Conflitos de mesclagem não resolvidos",
         "submodule": "Contém submódulos do Git inicializados",
         "missing": "Dados do Git ausentes",
+        "locked": "Bloqueado por um arquivo de bloqueio do Git",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Na fila"
       },
@@ -20970,6 +20971,7 @@
           "worktreeRecycleConflictDesc": "Conflitos de mesclagem do Git não resolvidos interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
           "worktreeRecycleSubmoduleDesc": "Submódulos do Git inicializados interromperam a limpeza automática. Remova-os ou mantenha o diretório.",
           "worktreeRecycleMissingDesc": "Os dados do Git do diretório estão ausentes; talvez o sistema os tenha apagado ou o diretório tenha sido movido. A limpeza automática foi interrompida. Exclua-o manualmente se não precisar mais dele ou mantenha o diretório.",
+          "worktreeRecycleLockedDesc": "Um arquivo de bloqueio do Git (como index.lock ou locked) interrompeu a limpeza automática. Certifique-se de que não há nenhum processo do Git em execução, remova o arquivo de bloqueio residual e tente novamente ou mantenha o diretório.",
           "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
           "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
           "worktreeRecycleIntegrityDesc": "A verificação do backup falhou; o diretório foi mantido intacto.",

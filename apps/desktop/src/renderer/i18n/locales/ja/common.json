@@ -11412,6 +11412,7 @@
         "conflict": "未解決のマージ競合があります",
         "submodule": "初期化済みの Git サブモジュールが含まれています",
         "missing": "Git 情報が失われています",
+        "locked": "Git ロックファイルにより保留中",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -20622,6 +20623,7 @@
           "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
           "worktreeRecycleSubmoduleDesc": "初期化済みの Git サブモジュールがあるため自動クリーンアップを停止しました。手動で削除するかディレクトリを保持してください。",
           "worktreeRecycleMissingDesc": "ディレクトリの Git 情報が失われています。システムによって削除されたか、移動された可能性があります。自動クリーンアップを停止しました。不要であれば手動で削除するか、ディレクトリを保持してください。",
+          "worktreeRecycleLockedDesc": "Git ロックファイル（index.lock や locked など）があるため自動クリーンアップを停止しました。実行中の Git プロセスがないことを確認して残留ロックファイルを削除し、再試行するかディレクトリを保持してください。",
           "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
           "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
           "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",
