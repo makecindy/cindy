@@ -1490,7 +1490,7 @@ it('reconciles cached and rejected machine options only when the directory confi
 });
 
 describe('useDeviceLinkDeviceList permission denied and stopped gating', () => {
-  it('stops retrying on PERMISSION_DENIED, ignores pushes while denied, and recovers on online or owner switch', async () => {
+  it.each([false, true])('recovers from PERMISSION_DENIED while subscribed or after remount (remount: %s)', async (remount) => {
     vi.useFakeTimers();
     let presenceChanged: ((payload: DeviceLinkPresenceSnapshot) => void) | undefined;
     let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
@@ -1540,11 +1540,12 @@ describe('useDeviceLinkDeviceList permission denied and stopped gating', () => {
         useDeviceLinkDeviceListRequestState,
         useDeviceLinkDeviceListSettled,
       } = await import('@/features/device-link/useDeviceLinkDeviceList');
-      const { result, unmount } = renderHook(() => ({
+      const useDirectorySnapshot = () => ({
         devices: useDeviceLinkDeviceList(),
         request: useDeviceLinkDeviceListRequestState(),
         settled: useDeviceLinkDeviceListSettled(),
-      }));
+      });
+      const { result, unmount } = renderHook(useDirectorySnapshot);
 
       await act(async () => {
         await Promise.resolve();
@@ -1597,15 +1598,18 @@ describe('useDeviceLinkDeviceList permission denied and stopped gating', () => {
       expect(result.current.devices).toBeNull();
 
       listDevices.mockResolvedValueOnce({ devices: [peer] });
+      if (remount) unmount();
       act(() => setDataOwnerGeneration('cloud-user', 2));
+      if (remount) expect(listDevices).toHaveBeenCalledTimes(3);
+      const recovered = remount ? renderHook(useDirectorySnapshot) : { result, unmount };
       await act(async () => {
         await Promise.resolve();
         await Promise.resolve();
         await Promise.resolve();
       });
       expect(listDevices).toHaveBeenCalledTimes(4);
-      expect(result.current.devices?.map((d) => d.deviceId)).toEqual(['peer-mac']);
-      unmount();
+      expect(recovered.result.current.devices?.map((d) => d.deviceId)).toEqual(['peer-mac']);
+      recovered.unmount();
     } finally {
       ownerTesting.reset();
     }

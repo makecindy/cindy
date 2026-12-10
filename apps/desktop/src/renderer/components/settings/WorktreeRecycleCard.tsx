@@ -257,22 +257,28 @@ export function WorktreeRecycleCard() {
       void refresh();
       void refreshGovernance();
     };
+    let lastLinkStatus: 'stopped' | 'connecting' | 'online' | undefined;
     const offStatus = window.electronAPI?.deviceLink?.onStatusChanged?.((p) => {
-      if (p.dataPathChangedDeviceId && p.status !== 'stopped' && !deviceLinkDirectoryBlockedRef.current) {
+      const wasBlocked = deviceLinkDirectoryBlockedRef.current;
+      if (p.status !== 'stopped' && !wasBlocked && (p.dataPathChangedDeviceId || p.status === lastLinkStatus)) {
         return;
       }
+      lastLinkStatus = p.status;
       statusRevisionRef.current += 1;
       if (p.status === 'stopped') {
         deviceLinkDirectoryBlockedRef.current = true;
         setKnownDevices([]);
       } else {
         deviceLinkDirectoryBlockedRef.current = false;
+        if (wasBlocked || p.status === 'online') void refresh();
       }
     });
     const offOwner = subscribeDataOwnerGeneration(() => {
+      lastLinkStatus = undefined;
       statusRevisionRef.current += 1;
       deviceLinkDirectoryBlockedRef.current = false;
       setKnownDevices([]);
+      if (getDataOwnerGeneration().dataOwnerId !== null) void refresh();
     });
     window.addEventListener('focus', onFocus);
     return () => {

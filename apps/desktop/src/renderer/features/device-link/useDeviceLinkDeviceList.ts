@@ -12,6 +12,7 @@ let devicesUpdatedAt = 0;
 let cachedForApi: object | null = null;
 let cachedOwner: DataOwnerGeneration | null = null;
 let onOwnerGenerationChanged: (() => void) | null = null;
+let ownerRefreshPending = false;
 subscribeDataOwnerGeneration(() => {
   cachedOwner = null;
   cachedForApi = null;
@@ -509,6 +510,7 @@ function ensureStarted(): void {
   };
 
   const refresh = (probeState = false, background = false): void => {
+    ownerRefreshPending = false;
     clearRetryTimer();
     void runRefresh(probeState, background);
   };
@@ -517,9 +519,10 @@ function ensureStarted(): void {
     linkStatusRevision += 1;
     linkStatus = null;
     permissionDenied = false;
+    ownerRefreshPending = getDataOwnerGeneration().dataOwnerId !== null;
     clearPendingRetryState();
     clearDevices();
-    if (subs.size > 0 && getDataOwnerGeneration().dataOwnerId !== null) {
+    if (subs.size > 0 && ownerRefreshPending) {
       refresh(true);
     }
   };
@@ -561,6 +564,7 @@ function ensureStarted(): void {
 function subscribe(fn: () => void): () => void {
   subs.add(fn);
   ensureStarted();
+  if (ownerRefreshPending) refreshImpl?.();
   return () => {
     subs.delete(fn);
   };

@@ -1059,6 +1059,26 @@ export function useDeviceLinkRemoteProjects(
       directoryInvalidated = false;
       stopDirectoryRetry();
       directoryRetryDeadlineMs = 0;
+      const owner = getDataOwnerGeneration();
+      if (owner.dataOwnerId === null) return;
+      const generation = directoryGeneration;
+      const revision = statusRevision;
+      const isCurrent = () => !disposed && generation === directoryGeneration && isDataOwnerGenerationCurrent(owner);
+      void window.electronAPI.deviceLink.getState().then((state) => {
+        if (!isCurrent() || directoryInvalidated) return;
+        initialStateSettled = true;
+        if (revision === statusRevision) {
+          linkOnline = state.linkStatus === 'online';
+          linkStopped = state.linkStatus === 'stopped';
+          directDataDevices = new Set(state.directDataDeviceIds ?? []);
+        }
+        return reseed();
+      }).catch((err) => {
+        log.debug('getState after device-link owner change failed', err);
+        if (isCurrent() && revision === statusRevision && isTerminalDirectoryFailure(err)) {
+          directoryInvalidated = true;
+        }
+      });
     });
     const initialStatusRevision = statusRevision;
     const initialOwner = getDataOwnerGeneration();

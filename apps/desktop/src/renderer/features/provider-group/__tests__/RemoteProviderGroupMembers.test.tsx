@@ -512,7 +512,7 @@ describe('RemoteProviderGroupMembers', () => {
     }
   });
 
-  it('stops 15s directory version polling after stopped or PERMISSION_DENIED and recovers on online without stale poisoning', async () => {
+  it('stops blocked directory version polling and recovers on connection or account change', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let statusChanged: ((payload: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
     let rejectStale!: (error: Error) => void;
@@ -560,8 +560,8 @@ describe('RemoteProviderGroupMembers', () => {
     });
     expect(listDevices).toHaveBeenCalledTimes(2);
 
-    act(() => statusChanged?.({ status: 'online' }));
-    await flushAsync();
+    act(() => setDataOwnerGeneration('owner-b', 2));
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
     expect(listDevices).toHaveBeenCalledTimes(3);
 
     act(() => statusChanged?.({ status: 'online' }));

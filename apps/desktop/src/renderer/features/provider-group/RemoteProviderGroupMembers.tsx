@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   isDeviceLinkDirectoryStopped,
   isDeviceLinkPermissionDeniedError,
@@ -293,11 +293,20 @@ function useRemoteProviderGroupView(deviceId: string, providerId: string) {
         void reload();
       }
     });
+    const offOwner = subscribeDataOwnerGeneration(() => {
+      seq.current += 1;
+      inFlight.current = false;
+      statusRevisionRef.current += 1;
+      directoryStoppedRef.current = false;
+      directoryPermissionDeniedRef.current = false;
+      setVersions(new Map());
+    });
     document.addEventListener('visibilitychange', syncVisibility);
     syncVisibility();
     return () => {
       offHidden?.();
       offStatus?.();
+      offOwner();
       document.removeEventListener('visibilitychange', syncVisibility);
       window.clearInterval(timer);
       clearExpiry();

@@ -1419,5 +1419,23 @@ describe('late cold-start cache hydrate', () => {
     expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
   });
 
+  it('reloads the online directory for a new account without applying the previous response', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const listDevices = vi.mocked(window.electronAPI.deviceLink.listDevices);
+    const previous = deferred<Awaited<ReturnType<typeof listDevices>>>();
+    listDevices.mockReturnValueOnce(previous.promise);
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    act(() => setDataOwnerGeneration('next-owner', 2));
+    await settle();
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    previous.resolve({ devices: [] });
+    await settle();
+    expect(remoteProjectsStore.getDeviceIds().sort()).toEqual(['healthy', 'slow']);
+  });
+
 });
 
