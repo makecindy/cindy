@@ -225,7 +225,8 @@ export function useWorkerTeamFavorites({
       const savedSignature = teamSignature(target);
       const savedCurrentSetup = teamSignature(latest.current.members) === savedSignature;
       if (savedCurrentSetup) setSelection({ favoriteId: result.value.id, signature: savedSignature });
-      setScratch((previous) => previous?.members === target || (savedCurrentSetup && previous?.editing)
+      const targetHasTasks = target.some(({ values }) => values.initialTask.trim());
+      setScratch((previous) => (!targetHasTasks && previous?.members === target) || (savedCurrentSetup && previous?.editing)
         ? undefined : previous);
     } finally {
       transaction.finish();
