@@ -18893,6 +18893,24 @@
       "zoomIn": "Vergrößern",
       "close": "Schließen"
     },
+    "svg": {
+      "viewSource": "Quelltext anzeigen",
+      "viewImage": "Bild anzeigen",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "viewOriginal": "Original anzeigen",
+      "lossyHint": "Einige Effekte werden nicht angezeigt. Original anzeigen.",
+      "unsupported": "Kann nicht als Bild angezeigt werden",
+      "background": "Hintergrund",
+      "backgroundLight": "Hell",
+      "backgroundDark": "Dunkel",
+      "backgroundChecker": "Schachbrett",
+      "fit": "An Fenster anpassen",
+      "actualSize": "1:1",
+      "download": "Herunterladen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern"
+    },
     "lightbox": {
       "pathCopied": "Pfad kopiert",
       "copied": "Kopiert",

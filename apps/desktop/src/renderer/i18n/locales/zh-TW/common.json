@@ -18827,6 +18827,24 @@
       "zoomIn": "放大",
       "close": "關閉"
     },
+    "svg": {
+      "viewSource": "檢視原始碼",
+      "viewImage": "檢視圖片",
+      "copy": "複製",
+      "copied": "已複製",
+      "viewOriginal": "查看原圖",
+      "lossyHint": "部分效果未顯示，可查看原圖",
+      "unsupported": "無法顯示為圖片",
+      "background": "背景",
+      "backgroundLight": "淺色",
+      "backgroundDark": "深色",
+      "backgroundChecker": "棋盤格",
+      "fit": "符合視窗",
+      "actualSize": "1:1",
+      "download": "下載",
+      "zoomIn": "放大",
+      "zoomOut": "縮小"
+    },
     "lightbox": {
       "pathCopied": "路徑已複製",
       "copied": "已複製",

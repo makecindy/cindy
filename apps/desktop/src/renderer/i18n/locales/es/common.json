@@ -19090,6 +19090,24 @@
       "zoomIn": "Acercar",
       "close": "Cerrar"
     },
+    "svg": {
+      "viewSource": "Ver fuente",
+      "viewImage": "Ver imagen",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "viewOriginal": "Ver original",
+      "lossyHint": "Algunos efectos no se muestran. Ver el original.",
+      "unsupported": "No se puede mostrar como imagen",
+      "background": "Fondo",
+      "backgroundLight": "Claro",
+      "backgroundDark": "Oscuro",
+      "backgroundChecker": "Cuadrícula",
+      "fit": "Ajustar a la ventana",
+      "actualSize": "1:1",
+      "download": "Descargar",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar"
+    },
     "lightbox": {
       "pathCopied": "Ruta copiada",
       "copied": "Copiado",
