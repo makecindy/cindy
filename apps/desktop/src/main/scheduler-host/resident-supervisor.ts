@@ -127,6 +127,10 @@ function codeError(code: string, message: string): Error {
   return error;
 }
 
+function stopUnconfirmed(message = 'Previous resident executor has not exited'): Error {
+  return codeError('RESIDENT_STOP_UNCONFIRMED', message);
+}
+
 class ResidentAdmissionDenied extends Error {
   constructor(readonly outcome: FireResult) {
     super(outcome.resultText ?? outcome.deferReason ?? 'Resident target is unavailable');
@@ -157,7 +161,7 @@ export class ResidentSupervisor {
     const inst = this.instanceFor(input.schedule, input.config);
     if (input.signal.aborted) throw abortError();
     if (inst.stopJob || (inst.stopping && (inst.starting || (inst.executor && !inst.executor.hasExited)))) {
-      throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor has not exited');
+      throw stopUnconfirmed();
     }
     if (!inst.executor || inst.executor.hasExited) inst.stopping = false;
     inst.panelStopped = false;
@@ -176,7 +180,7 @@ export class ResidentSupervisor {
     }
     const lease = await this.deps.leaseStore.read(input.schedule.id);
     if (lease && !canTakeoverLease(lease)) {
-      throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor has not exited');
+      throw stopUnconfirmed();
     }
   }
 
@@ -301,7 +305,7 @@ export class ResidentSupervisor {
     const inst = this.instanceFor(schedule, resolveResidentConfig(schedule.residentConfig));
     if (inst.stopJob) await inst.stopJob;
     if (inst.starting && (!inst.executor || inst.executor.hasExited)) {
-      throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor start is still pending');
+      throw stopUnconfirmed('Previous resident executor start is still pending');
     }
     inst.hardCircuit = false;
     inst.circuitUntil = null;
@@ -313,7 +317,7 @@ export class ResidentSupervisor {
       inst.state = 'stopping';
       const executor = inst.executor;
       if (!await this.killAndWait(executor, inst.config.stopGraceMs)) {
-        throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor has not exited');
+        throw stopUnconfirmed();
       }
       this.clearBackoff(inst);
     }
@@ -329,7 +333,7 @@ export class ResidentSupervisor {
     const instances = [...this.instances.values()];
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(codeError('RESIDENT_STOP_UNCONFIRMED', 'Resident shutdown budget exceeded')), Math.max(1, budgetMs));
+      timer = setTimeout(() => reject(stopUnconfirmed('Resident shutdown budget exceeded')), Math.max(1, budgetMs));
     });
     const stopping = Promise.allSettled(instances.map(async inst => {
       inst.desired = false;
@@ -508,7 +512,7 @@ export class ResidentSupervisor {
     signal: AbortSignal,
     waitMs: number,
   ): Promise<void> {
-    if (inst.stopping || inst.stopJob) throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor is stopping');
+    if (inst.stopping || inst.stopJob) throw stopUnconfirmed('Previous resident executor is stopping');
     if (inst.executor && !inst.executor.hasExited && (inst.state === 'ready' || inst.state === 'busy')) {
       return;
     }
@@ -589,7 +593,7 @@ export class ResidentSupervisor {
     if (signal?.aborted) throw abortError();
     if (inst.starting) return inst.starting;
     if (inst.stopJob || (inst.executor && !inst.executor.hasExited)) {
-      throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor has not exited');
+      throw stopUnconfirmed();
     }
     const command = inst.schedule.scriptConfig?.command?.trim();
     if (!command) throw new Error('持续运行脚本缺少可执行命令');
@@ -611,7 +615,7 @@ export class ResidentSupervisor {
       if (!lease) {
         const current = await this.deps.leaseStore.read(inst.schedule.id);
         if (current && !canTakeoverLease(current)) {
-          throw codeError('RESIDENT_STOP_UNCONFIRMED', '无法接管执行体：旧租约退出未确认');
+          throw stopUnconfirmed('无法接管执行体：旧租约退出未确认');
         }
         throw codeError('RESIDENT_GENERATION_CONFLICT', '另一个实例抢先接管了执行体');
       }
@@ -965,7 +969,7 @@ export class ResidentSupervisor {
       ]).finally(() => clearTimeout(timer));
       executor = inst.executor;
       if (!executor && !settled) {
-        throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor start is still pending');
+        throw stopUnconfirmed('Previous resident executor start is still pending');
       }
     }
     if (!executor || executor.hasExited) {
@@ -983,7 +987,7 @@ export class ResidentSupervisor {
           scheduleId: inst.schedule.id,
           pid: executor.pid,
         });
-        throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor has not exited');
+        throw stopUnconfirmed();
       }
     }
     await stoppingWrite;
