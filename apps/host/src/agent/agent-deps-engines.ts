@@ -3,6 +3,7 @@ import type { AgentDeps } from '@cindy/maker-core';
 type UnreadPorts = { [K in keyof AgentDeps]?: undefined };
 
 export const PORTS_ONLY_CODEX_READS = {
+  codexReconnectSleepGate: undefined,
   closeCodexMcpSessionInstance: undefined,
   armCodexHttpRecovery: undefined,
   getObservedCodexUpstreamCapacity: undefined,
