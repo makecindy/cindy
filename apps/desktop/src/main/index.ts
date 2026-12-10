@@ -1,8 +1,7 @@
 import './personalBuildMonitor.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
-import fixPath from 'fix-path';
-import { ensureMacPackageManagerPath } from './agentToolPath.js';
+import { ensureMacPackageManagerPath, repairDesktopShellPath } from './agentToolPath.js';
 import { app, utilityProcess } from 'electron';
 import { configureGhostSnapshotProcess } from './cindy-brain/ghostSnapshotCapability.js';
 import { execFileSync } from 'node:child_process';
@@ -103,7 +102,7 @@ if (isPackagedNativeAbiSmoke()) {
 
   const log = createLogger('fix-path');
   log.debug(`[fix-path] before PATH=${process.env.PATH ?? ''}`);
-  if (!instanceConfig) fixPath();
+  if (!instanceConfig) repairDesktopShellPath();
   ensureMacPackageManagerPath();
   log.debug(`[fix-path] after PATH=${process.env.PATH ?? ''}`);
 

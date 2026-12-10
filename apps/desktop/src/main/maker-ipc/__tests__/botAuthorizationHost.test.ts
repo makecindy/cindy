@@ -1,6 +1,7 @@
 import { advanceSessionRewindGeneration, withSendToSessionLock } from '../sendToSessionLock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as crypto from 'node:crypto';
+import type { FeishuLocalHostPort } from '@cindy/mcps/feishu-local';
 import type { GhostSetupAssessment, InstalledGhost } from '../../../shared/ghost';
 import type { BotAuthorizationCard } from '../../../shared/botAuthorization';
 import type { initBotAuthorizationService } from '../botAuthorizationService';
@@ -18,6 +19,10 @@ const state = vi.hoisted(() => ({
   persistedCard: null as BotAuthorizationCard | null,
   deps: null as unknown as Parameters<typeof initBotAuthorizationService>[0],
   execute: vi.fn(async () => ({ ok: true })),
+  emit: vi.fn(),
+  headless: false as boolean | string,
+  feishuAuth: { state: 'ready', identity_alias: 'Fixture User', scopes: ['sheets:spreadsheet', 'drive:drive'] } as Record<string, unknown>,
+  feishuConnect: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
   addImConnection: vi.fn<(input: unknown) => Promise<unknown>>(async () => ({})),
 }));
 vi.mock('node:crypto', { spy: true });
@@ -64,11 +69,21 @@ vi.mock('../../cindy-brain/ghostVisibility.desktop.js', () => ({
 }));
 vi.mock('../../cindy-brain/ghostWorkdirPrefs.js', () => ({ isGhostDisabledForWorkdir: () => false }));
 vi.mock('../../cindy-brain/ghostSetupChangeBus.js', () => ({
-  getGhostSetupChangeBus: () => ({ subscribe: state.subscribe, currentRevision: () => 1 }),
+  getGhostSetupChangeBus: () => ({
+    subscribe: state.subscribe,
+    currentRevision: () => 1,
+    emit: (event: { source: string; ref?: string }) => {
+      state.emit(event);
+      for (const [, wake] of state.subscribe.mock.calls) wake(event);
+    },
+  }),
 }));
 vi.mock('../../maker-host/grok-oauth-login.desktop.js', () => ({
   getGrokAccessToken: vi.fn(), hasGrokOAuthLogin: () => false, runGrokOAuthLogin: state.login,
   getGrokOAuthCredentialGeneration: () => 0, cancelGrokOAuthLogin: vi.fn(),
+}));
+vi.mock('../../mcp-integrations/ghostSetupInteractionSurface.js', () => ({
+  isHeadlessGhostSetupTurn: (sessionId: string) => state.headless === true || state.headless === sessionId,
 }));
 vi.mock('../../im/shared/botImConnectionRuntime.js', () => ({
   parseBotImConnectionAddInput: (payload: Record<string, unknown>) => {
@@ -82,6 +97,13 @@ import { initializeBotAuthorizationHost } from '../botAuthorizationHost';
 import { createIpcError } from '../../../shared/ipc-errors';
 
 const target = { kind: 'plugin' as const, id: 'art' };
+const hostCapabilityTarget = { kind: 'host-capability' as const, id: 'feishu-local-cli' as const };
+const feishuReadyAuth = { state: 'ready', identity_alias: 'Fixture User', scopes: ['sheets:spreadsheet', 'drive:drive'] };
+const fakeFeishuPort = () => ({
+  probeBinary: async () => ({ installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true }),
+  readAuth: async () => state.feishuAuth,
+  connect: (...args: unknown[]) => state.feishuConnect(...args),
+} as never);
 describe('authorization Host live plugin policy', () => {
   beforeEach(() => {
     state.assessment.mockReturnValue({ state: 'ready', revision: 1, groups: [] });
@@ -98,6 +120,13 @@ describe('authorization Host live plugin policy', () => {
     state.login.mockClear();
     state.continued.mockClear();
     state.execute.mockClear();
+    state.emit.mockClear();
+    state.headless = false;
+    state.feishuAuth = { ...feishuReadyAuth };
+    state.feishuConnect.mockReset().mockImplementation(async () => {
+      state.feishuAuth = { ...feishuReadyAuth };
+      return { ok: true };
+    });
     initializeBotAuthorizationHost(async (_card, validate) => {
       await validate();
       state.continued();
@@ -401,5 +430,115 @@ describe('authorization Host live plugin policy', () => {
         state.save.mockReset();
       }
     });
+  });
+
+  it('opens a first-party capability card for an ordinary local task and never exposes device codes', async () => {
+    state.realService = true;
+    state.feishuAuth = { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_REQUIRED' };
+    state.save.mockImplementation(async (_sessionId, message) => {
+      state.persistedCard = structuredClone(message.agentMeta.botAuthorization);
+    });
+    const service = initializeBotAuthorizationHost(async (_card, validate) => {
+      await validate();
+      state.continued();
+    }, undefined, fakeFeishuPort);
+    try {
+      await expect(service.request('session', hostCapabilityTarget)).resolves.toMatchObject({ ok: false, errorCode: 'SETUP_REQUIRED' });
+      const card = state.persistedCard!;
+      expect(card.target).toMatchObject(hostCapabilityTarget);
+      expect(JSON.stringify(card)).not.toContain('device_code');
+      expect(JSON.stringify(card)).not.toContain('token');
+      const sender = { id: 1, isDestroyed: () => false, send: vi.fn() };
+      expect(await service.resolve(card.snapshot.requestId, { kind: 'plugin_setup', action: 'run_action',
+        actionId: card.snapshot.steps[0]!.action!.id, expectedRevision: card.snapshot.revision }, sender)).toBe(true);
+      await vi.waitFor(() => expect(state.feishuConnect).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(state.continued).toHaveBeenCalledTimes(1));
+      expect(JSON.stringify(state.persistedCard)).not.toContain('device_code');
+    } finally {
+      await service.dispose();
+      state.save.mockReset();
+    }
+  });
+
+  it('keeps plugin and Grok cards buddy-only while allowing only local interactive capability tasks', async () => {
+    state.profileStatus = 'paused';
+    initializeBotAuthorizationHost(async () => {}, undefined, fakeFeishuPort);
+    await expect(state.deps.adapter('session', { kind: 'plugin', id: 'art' })).rejects.toThrow('buddy is unavailable');
+    await expect(state.deps.adapter('session', { kind: 'host', id: 'grok' })).rejects.toThrow('buddy is unavailable');
+    await expect(state.deps.adapter('session', hostCapabilityTarget)).resolves.toMatchObject({ identity: { id: 'feishu-local-cli' } });
+    state.headless = true;
+    await expect(state.deps.adapter('session', hostCapabilityTarget)).rejects.toThrow('buddy is unavailable');
+    expect(state.feishuConnect).not.toHaveBeenCalled();
+  });
+
+  it('cancels a Feishu assessment during teardown without blocking the next account', async () => {
+    state.realService = true;
+    const started = Promise.withResolvers<void>();
+    const port: FeishuLocalHostPort = fakeFeishuPort();
+    const probeBinary = vi.fn<FeishuLocalHostPort['probeBinary']>().mockResolvedValue({
+      installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true,
+    });
+    const readAuth = vi.fn<FeishuLocalHostPort['readAuth']>()
+      .mockImplementationOnce(async (_operation, signal) => {
+        started.resolve();
+        if (!signal) throw new Error('Missing setup cancellation signal');
+        return new Promise<Awaited<ReturnType<FeishuLocalHostPort['readAuth']>>>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }).mockResolvedValue({ ...feishuReadyAuth, state: 'ready' });
+    port.probeBinary = probeBinary;
+    port.readAuth = readAuth;
+    const service = initializeBotAuthorizationHost(state.continued, undefined, () => port);
+    try {
+      const adapter = await state.deps.adapter('session', hostCapabilityTarget);
+      const cancelled = expect(adapter.assess()).rejects.toMatchObject({ name: 'AbortError' });
+      await started.promise;
+      const signal = probeBinary.mock.calls[0]?.[1];
+
+      expect(signal?.aborted).toBe(false);
+      expect(readAuth.mock.calls[0]?.[1]).toBe(signal);
+      await service.dispose();
+      await cancelled;
+      expect(signal?.aborted).toBe(true);
+
+      const nextAdapter = await state.deps.adapter('session', hostCapabilityTarget);
+      await expect(adapter.assess()).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(nextAdapter.assess()).resolves.toMatchObject({ state: 'ready' });
+      expect(probeBinary).toHaveBeenCalledTimes(2);
+      expect(probeBinary.mock.calls[1]?.[1]?.aborted).toBe(false);
+      expect(readAuth.mock.calls[1]?.[1]).toBe(probeBinary.mock.calls[1]?.[1]);
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it('cancels Feishu setup during teardown and renews the next setup signal', async () => {
+    state.realService = true;
+    const service = initializeBotAuthorizationHost(state.continued, undefined, fakeFeishuPort);
+    const adapter = await state.deps.adapter('session', hostCapabilityTarget);
+    await adapter.execute({ id: 'connect-feishu-local-cli', kind: 'oauth_connect' }, undefined);
+    const input = state.feishuConnect.mock.calls[0]?.[0] as { signal?: AbortSignal } | undefined;
+    const before = input?.signal?.aborted;
+    await service.dispose();
+
+    expect(before).toBe(false);
+    expect(input?.signal?.aborted).toBe(true);
+    const nextAdapter = await state.deps.adapter('session', hostCapabilityTarget);
+    await nextAdapter.execute({ id: 'connect-feishu-local-cli', kind: 'oauth_connect' }, undefined);
+    const nextInput = state.feishuConnect.mock.calls[1]?.[0] as { signal?: AbortSignal } | undefined;
+    expect(nextInput?.signal?.aborted).toBe(false);
+    await service.dispose();
+    expect(nextInput?.signal?.aborted).toBe(true);
+  });
+
+  it('keeps reauthorize pending until the capability port completes a new login', async () => {
+    initializeBotAuthorizationHost(async () => {}, undefined, fakeFeishuPort);
+    const adapter = await state.deps.adapter('session', { ...hostCapabilityTarget, reauthorize: true });
+    await expect(adapter.assess()).resolves.toMatchObject({ state: 'required' });
+    adapter.subscribe(vi.fn());
+    await expect(adapter.execute({ id: 'connect-feishu-local-cli', kind: 'oauth_connect' }, undefined)).resolves.toMatchObject({ ok: true });
+    expect(state.feishuConnect).toHaveBeenCalledTimes(1);
+    expect(state.emit).toHaveBeenCalledTimes(1);
+    await expect(adapter.assess()).resolves.toMatchObject({ state: 'ready' });
   });
 });

@@ -41,3 +41,5 @@
 ## 5. 原则与现状
 
 本文是长期承诺，不代表当前版本已全部实现；差距与阶段性例外显式记录并收敛，改变产品边界须经明确产品决策再同步代码与文档。
+
+2026-11-20 产品决策：本机 CLI 能力可以作为 Cindy 的一等公民能力，但必须先有 Cindy 自己登记的信任描述、能力索引条目、结构化工具面、按账号隔离的凭证与 Host 授权、执行回执；不能靠扫描 PATH、项目脚本或某个 Agent 临场探索。第一版落地为 `feishu-local-cli` 专用可信描述：一等公民 Host tool 在能力索引第一步可发现，`status` 只返回非秘密投影，`read_cells` / `set_cell_image` / `clear_cells` / `connect` 使用固定 schema；写操作用覆盖目标的整行 `expected_row_hash`、dry-run token 与按 scope 回读校验，解析失败、空矩阵或截断输出不冒充可验证行，凭证按账号隔离且不进入模型、日志或聊天。第一版仅本机执行；非本机 `device_id` 明确返回 `TARGET_DEVICE_UNAVAILABLE`，不静默假装远端执行。以后再抽象成通用框架。

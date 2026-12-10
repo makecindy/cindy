@@ -35,6 +35,7 @@ export const ESSENTIAL_PLUGIN_IDS: ReadonlySet<string> = new Set([
   'xdt_helper',
   'scheduler',
   'lsp',
+  'feishu_local_cli',
 ]);
 
 export const BOT_BASELINE_PLUGIN_IDS = ESSENTIAL_PLUGIN_IDS;

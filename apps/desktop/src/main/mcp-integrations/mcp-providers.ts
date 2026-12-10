@@ -231,6 +231,8 @@ import { readHandoffPicture } from '../input-handoff/pictureRef.js';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import type { PluginRegistry } from '../maker-host/plugins/plugin-registry.js';
 import { BUILTIN_LIZI_MCP_IDS } from '../maker-host/plugins/builtin-plugins.js';
+import { getFeishuLocalDesktopPort } from '../feishu-local/desktopPort.js';
+import { ghostSetupInteractionSessionId } from './ghostSetupInteractionSurface.js';
 import {
   type ChatHistoryReaderDeps,
 } from './remoteChatHistory.js';
@@ -755,6 +757,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
 
   const providers = createLiziMcpProviders({
     enabled: BUILTIN_LIZI_MCP_IDS,
+    feishuLocal: getFeishuLocalDesktopPort(),
+    feishuLocalSetupSessionId: ghostSetupInteractionSessionId,
     android: getAndroidMcpDeps({
       isAndroidAutomationEnabled: (context) =>
         context?.agentKind === 'codex' || deps.pluginRegistry.isEnabled('android'),

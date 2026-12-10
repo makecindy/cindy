@@ -37,6 +37,8 @@ import { createStorageToolExecutor } from '../../../desktop/src/main/cindy-brain
 import { HostServiceCatalog, createHostServiceToolExecutor } from '../../../desktop/src/main/cindy-brain/hostServiceCatalog.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { HELP_KNOWLEDGE } from '../../../desktop/src/main/maker-ipc/helpKnowledge.generated.js';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { createFeishuLocalHostPort } from '../feishu-local/hostPort.js';
 import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
@@ -49,6 +51,8 @@ interface Options {
   owner(): DataOwnerPushStamp;
   current(): boolean;
   profileHold?(): ProfileHold | null;
+  profileHoldGeneration?(): number;
+  createFeishuLocalPort?: typeof createFeishuLocalHostPort;
   hasFeishuConnection?(): boolean;
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
@@ -250,6 +254,16 @@ export function createHostToolService(options: Options) {
       getSessionProject: readCurrentSessionProject,
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
+    feishuLocal: (options.createFeishuLocalPort ?? createFeishuLocalHostPort)({
+      profileDir: options.profileDir,
+      ownerId: options.ownerId,
+      confirmations: options.confirmations,
+      current: () => current() && options.profileHold?.() == null,
+      ownerScope: () => JSON.stringify([activeOwnerScopeKey(), options.profileHoldGeneration?.() ?? 0]),
+      t: options.t,
+      ...(options.deviceId ? { deviceId: options.deviceId } : {}),
+    }),
+    feishuLocalSetupSessionId: context => context?.sessionId ?? null,
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),

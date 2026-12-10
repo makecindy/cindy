@@ -33,7 +33,8 @@ export class SafeStorageUnavailableError extends Error {
  * Resolve the OS key once, then expose the same synchronous semantics the
  * Desktop credential helpers use.
  *
- * @param {{userDataDir: string, keyringApplication?: string, keyPromise?: Promise<Buffer>,
+ * @param {{userDataDir: string, identityUserDir?: string, keyringApplication?: string,
+ *   keyPromise?: Promise<Buffer>, nativeOutputLimitBytes?: number,
  *   codec?: {encrypt(value: string): string, decrypt(value: string): string,
  *     decryptSnapshot?(value: string): Promise<string>} }} options
  * @returns {Promise<CredentialStore>}
@@ -48,7 +49,10 @@ export async function createCredentialStore(options) {
       ).catch(() => { throw new SafeStorageUnavailableError('Unlock the system keyring before connecting Cindy Host.'); });
       codec = { encrypt: value => encryptOsCryptPayload(value, key), decrypt: value => decryptOsCryptPayload(value, key) };
     } else if (platform === 'darwin' || platform === 'win32') {
-      codec = createNativeCredentialCodec(options);
+      codec = createNativeCredentialCodec({
+        ...options,
+        userDataDir: options.identityUserDir ?? options.userDataDir,
+      });
     } else {
       throw new SafeStorageUnavailableError('Unsupported host operating system');
     }

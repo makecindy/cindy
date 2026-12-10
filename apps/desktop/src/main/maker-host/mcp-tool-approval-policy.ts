@@ -27,6 +27,8 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_telegram_bot::get_chat',
   'cindy_feishu_bot::get_chat',
   'cindy_feishu_bot::get_message',
+  'cindy_feishu_local::status',
+  'cindy_feishu_local::read_cells',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
@@ -311,6 +313,10 @@ export function getDesktopMcpToolApprovalPolicy(
     return 'prompt-each-time';
   }
   if (serverName === 'cindy_feishu_bot' && (!toolName || toolName === 'call_api' || toolName === 'recall_message')) {
+    return 'prompt-each-time';
+  }
+  if (serverName === 'cindy_feishu_local' &&
+    (!toolName || toolName === 'connect' || toolName === 'set_cell_image' || toolName === 'clear_cells')) {
     return 'prompt-each-time';
   }
   if (serverName === 'cindy_orca') {

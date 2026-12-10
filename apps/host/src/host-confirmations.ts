@@ -15,12 +15,13 @@ export function createHostConfirmations(options: { current(): boolean }) {
   let closed = false;
   const current = () => !closed && options.current();
 
-  async function request(pluginId: string, kind: 'confirm' | 'install', payload: Confirm | Install): Promise<boolean> {
-    if (!current()) return false;
+  async function request(pluginId: string, kind: 'confirm' | 'install', payload: Confirm | Install, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted || !current()) return false;
     const connection = [...connections].at(-1);
     if (!connection) return false;
     const [id, target] = connection;
     const abort = new AbortController();
+    const requestSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
     const pending = requests.get(pluginId) ?? new Set<AbortController>();
     requests.set(pluginId, pending); pending.add(abort);
     const channel = kind === 'confirm' ? 'ghosts:confirm' : 'ghosts:install-consent';
@@ -32,9 +33,9 @@ export function createHostConfirmations(options: { current(): boolean }) {
     };
     try {
       const answer = kind === 'confirm'
-        ? await confirms.request(window, payload as Confirm, { signal: abort.signal })
+        ? await confirms.request(window, payload as Confirm, { signal: requestSignal })
         : await installs.request(window, payload as Install, { signal: abort.signal, key: `task-capability:${pluginId}` });
-      return answer && current();
+      return answer && !signal?.aborted && current();
     } catch { return false; }
     finally {
       pending.delete(abort);
@@ -56,7 +57,7 @@ export function createHostConfirmations(options: { current(): boolean }) {
       connections.set(id, { caller, send });
       return () => { connections.delete(id); confirms.cancelRequester(id); installs.cancelRequester(id); };
     },
-    confirm: (payload: Confirm) => request(payload.ghostId, 'confirm', payload),
+    confirm: (payload: Confirm, signal?: AbortSignal) => request(payload.ghostId, 'confirm', payload, signal),
     install: (payload: Install) => request(payload.facts.ghostId, 'install', payload),
     resolve(caller: string, kind: 'confirm' | 'install', id: string, confirmed: unknown): boolean {
       if (!current()) return false;

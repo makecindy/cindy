@@ -154,6 +154,33 @@ describe('GhostInstallConsentHost', () => {
     expect(unsubscribeDismiss).toHaveBeenCalledOnce();
   });
 
+  it('passes contentSelectable to the shared confirm dialog for authorization links', async () => {
+    type ConfirmPayload = Parameters<Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0]>[0];
+    let request: ((payload: ConfirmPayload) => void) | undefined;
+    const resolveConfirm = vi.fn(async () => ({ handled: true }));
+    Object.assign(window.electronAPI.ghosts, {
+      onConfirmRequest: (callback: typeof request) => { request = callback; return () => {}; },
+      onConfirmDismissed: () => () => {},
+      resolveConfirm,
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostConfirmDialogHost />);
+    const body = 'Authorization link: https://open.feishu.cn/verify?user_code=ABC';
+    await act(async () => request?.({
+      requestId: 'authorization',
+      ghostId: 'feishu-local-cli',
+      ghostName: 'Feishu Local CLI',
+      body,
+      confirmText: null,
+      cancelText: null,
+      danger: false,
+      contentSelectable: true,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+    expect(mocks.confirm.mock.calls[0][0]).toMatchObject({ description: body, contentSelectable: true });
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('authorization', true));
+  });
+
   it('renders custom host confirm title, multiline body spacing, and destructive button variant', async () => {
     let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
     const resolveConfirm = vi.fn(async () => ({ handled: true }));
@@ -185,6 +212,7 @@ describe('GhostInstallConsentHost', () => {
       }),
       expect.any(AbortSignal),
     );
+    expect(mocks.confirm.mock.calls[0][0]).not.toHaveProperty('contentSelectable');
     await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('library-reattach', true));
   });
 

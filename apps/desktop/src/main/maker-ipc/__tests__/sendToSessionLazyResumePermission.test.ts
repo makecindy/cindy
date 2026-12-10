@@ -23,7 +23,7 @@ import {
   assertSessionNotRestarting, SessionRestartInProgressError, withSendToSessionLock, withSessionRestartLock,
 } from '../sendToSessionLock.js';
 import { createOrcaInterAgentDispatcher, type OrcaInterAgentSendToSessionInternalResult } from '../orcaInterAgentDispatcher.js';
-import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX, INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
@@ -60,6 +60,8 @@ import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.j
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
+import { buildBotAuthorizationContinuation, commitBotAuthorizationInput, resolveBotAuthorizationDelivery } from '../botAuthorizationService.js';
+import type { BotAuthorizationCard } from '../../../shared/botAuthorization.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -236,6 +238,7 @@ function botTaskDispatchHarness(
   };
   const dbClient = { drizzle: { select: () => dbChain } };
   const stubs: Record<string, unknown> = {
+    BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX,
     INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
     UI_ACTION_TRIGGER_PREFIX,
     getPluginHostToolCaller: () => undefined,
@@ -2300,6 +2303,41 @@ describe('queued cold start keeps the persisted Plan', () => {
     };
     await reconcile('child', co);
     expect(co).toMatchObject({ permissionMode: 'auto', planMode: planModeEnabled });
+  });
+});
+
+describe('authorization continuation dispatch', () => {
+  it.each([false, true])('does not apply a queued Plan override (%s) when authorization completes', async planMode => {
+    const enqueue = vi.fn();
+    const authorizationGuard = { validate: vi.fn(async () => {}), assertCurrent: vi.fn() };
+    const continuation = buildBotAuthorizationContinuation({
+      sessionId: 'child',
+      target: { kind: 'host-capability', id: 'feishu-local-cli' },
+      snapshot: { requestId: 'feishu-setup' },
+    } as BotAuthorizationCard);
+    const h = botTaskDispatchHarness(
+      { child: { permissionMode: 'ask', planModeEnabled: planMode } },
+      { child: { id: 'child', agentKind: 'claude-code' } },
+      {
+        resolveBotAuthorizationDelivery,
+        commitBotAuthorizationInput,
+        inputCoordinator: { shouldQueueNewTurn: () => false, ensureQueueRestored: async () => {}, enqueue },
+        orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
+        buildSessionControlInputItem: async ({ clientId }: { clientId: string }) => ({
+          clientId, createOpts: { permissionMode: 'ask', planMode },
+        }),
+      },
+    );
+    h.scope.enqueueSendToSessionMessage = h.enqueueGroupMessage;
+
+    expect(await h.dispatchBotSessionMessage({ ...continuation, authorizationGuard }))
+      .toMatchObject({ ok: true, wakeKind: 'queued', queuedMessageId: continuation.clientId });
+    expect(authorizationGuard.validate).toHaveBeenCalledOnce();
+    expect(authorizationGuard.assertCurrent).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(enqueue.mock.calls[0]?.[1]).toMatchObject({ clientId: continuation.clientId, createOpts: { permissionMode: 'ask' } });
+    expect(enqueue.mock.calls[0]?.[1].createOpts).not.toHaveProperty('planMode');
+    expect(h.sentTo).toEqual([]);
   });
 });
 

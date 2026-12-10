@@ -26621,6 +26621,12 @@
       "sshHosts": "Server SSH"
     }
   },
+  "feishuLocalCli": {
+    "setup": {
+      "importTerminal": "Impor login Feishu CLI yang sudah ada dari terminal ke {{appName}} untuk akun ini? Detail otorisasi tidak ditampilkan dalam obrolan.",
+      "login": "Buka tautan HTTPS terverifikasi ini di komputer yang menjalankan Feishu CLI, setujui permintaan, lalu kembali ke sini. Pilih dan salin tautan: {{url}}"
+    }
+  },
   "featureIntro": {
     "close": "Tutup",
     "project": {

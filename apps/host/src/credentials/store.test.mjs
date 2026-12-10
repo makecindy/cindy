@@ -110,11 +110,39 @@ test('macOS and Windows retain Desktop keychain identity and pass secrets only o
     for (const { args, options } of calls) {
       assert.equal(options.env.CINDY_HOST_CREDENTIAL_APP, 'CindyDev');
       assert.equal(options.env.CINDY_HOST_DATA_DIR, userDataDir);
+      assert.equal(options.maxBuffer, 1024 * 1024);
       assert.equal(JSON.stringify(args).includes('test-only-secret'), false);
       assert.equal(options.env.ELECTRON_RUN_AS_NODE, undefined);
       assert.equal(options.env.NODE_OPTIONS, undefined);
     }
     assert.throws(() => store.write('../outside', 'x'), /invalid credential key/);
+  }
+});
+
+test('keeps owner-scoped records on the profile-root OS credential identity', async (t) => {
+  const profileDir = tempProfile(t);
+  const recordDir = path.join(profileDir, 'owners', 'fixture-owner', 'feishu-local-cli');
+  fs.writeFileSync(path.join(profileDir, 'keychain-identity'), 'CindyDev\r\n');
+  const calls = [];
+  const store = await createCredentialStore({
+    userDataDir: recordDir,
+    identityUserDir: profileDir,
+    platform: 'win32',
+    electronBinary: 'test-electron',
+    run: (_binary, _args, options) => {
+      calls.push(options);
+      const { operation, value } = JSON.parse(options.input);
+      return { status: 0, stdout: JSON.stringify({ value: operation === 'encrypt' ? `sealed:${value}` : value.slice(7) }) };
+    },
+  });
+  store.write('feishu_local_cli_profile_v1', 'fixture-archive');
+  assert.equal(store.read('feishu_local_cli_profile_v1'), 'fixture-archive');
+  assert.equal(fs.existsSync(path.join(recordDir, 'safe-storage', 'feishu_local_cli_profile_v1.enc')), true);
+  assert.equal(fs.existsSync(path.join(recordDir, 'keychain-identity')), false);
+  assert.equal(calls.length, 2);
+  for (const options of calls) {
+    assert.equal(options.env.CINDY_HOST_DATA_DIR, profileDir);
+    assert.equal(options.env.CINDY_HOST_CREDENTIAL_APP, 'CindyDev');
   }
 });
 

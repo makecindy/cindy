@@ -13,6 +13,7 @@ export interface GhostConfirmPush {
   confirmText: string | null;
   cancelText: string | null;
   danger: boolean;
+  contentSelectable?: boolean;
 }
 
 export interface GhostConfirmDelivery {

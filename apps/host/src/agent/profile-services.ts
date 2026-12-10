@@ -9,8 +9,12 @@ export function bindHostProfileServices(queue: {
   profileHoldGeneration(): number;
 }) {
   return {
-    tools(options: Omit<Parameters<typeof createHostToolService>[0], 'profileHold'>) {
-      return createHostToolService({ ...options, profileHold: () => queue.profileHoldReason() });
+    tools(options: Omit<Parameters<typeof createHostToolService>[0], 'profileHold' | 'profileHoldGeneration'>) {
+      return createHostToolService({
+        ...options,
+        profileHold: () => queue.profileHoldReason(),
+        profileHoldGeneration: () => queue.profileHoldGeneration(),
+      });
     },
     memory(options: Omit<Parameters<typeof createHostMemoryManager>[0], 'profileHold'>) {
       const profileHold = () => queue.profileHoldReason();
