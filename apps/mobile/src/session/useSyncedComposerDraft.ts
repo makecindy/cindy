@@ -1696,6 +1696,7 @@ export function useSyncedComposerDraft(
       if (unsupportedDraftSyncDevices.has(deviceId)) return;
       const clearEpochAtGet = clearEpochRef.current;
       const scopeKey = localDraftScopeKey(deviceId, sessionKey);
+      const editAtGet = localDraftScopes.get(scopeKey)?.textEdit;
       try {
         const raw = await optionsRef.current.invoke(
           deviceId,
@@ -1712,13 +1713,14 @@ export function useSyncedComposerDraft(
         }
         const parsed = parseComposerDraftGetResult(raw);
         if (!parsed) return;
+        const scope = localDraftScopes.get(scopeKey);
         if (parsed.draft) {
-          const scope = localDraftScopes.get(scopeKey);
-          const queuedBehindWrite = scope?.textEdit && scope.submittedEdit && scope.textEdit !== scope.submittedEdit;
-          const unconfirmedSource = queuedBehindWrite || isLocalDraftEcho(optionsRef.current.localDeviceId, parsed.draft.sourceDeviceId);
+          const edit = scope?.textEdit;
+          const unconfirmedSource = (edit && (edit !== editAtGet || (scope.submittedEdit && edit !== scope.submittedEdit))) ||
+            isLocalDraftEcho(optionsRef.current.localDeviceId, parsed.draft.sourceDeviceId);
           applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate', unconfirmedSource ? { textOrigin: null } : undefined);
         } else {
-          if (parsed.revision < revisionRef.current || localDraftScopes.get(scopeKey)?.textEdit) return;
+          if (parsed.revision < revisionRef.current || scope?.textEdit) return;
           if (
             parsed.clearedAt !== undefined &&
             revisionRef.current > 0 &&

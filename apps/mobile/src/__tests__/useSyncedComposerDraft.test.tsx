@@ -1105,27 +1105,31 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
 
-  it.each(['cached', 'cold', 'cold offline'] as const)('preserves a failed edit across an older hydration snapshot (%s)', async (cache) => {
+  it.each(['cached', 'cold', 'cold offline', 'cached edit during GET'] as const)('preserves a failed edit across an older hydration snapshot (%s)', async (cache) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'failed-edit-older-hydration';
+    const crossedGet = cache === 'cached edit during GET';
     if (cache === 'cached') writeSyncedComposerDraft(deviceId, sessionKey, {
       deviceId, sessionKey, text: 'A', attachments: [], revision: 1, updatedAt: 1000, dirtyText: true,
     }, { immediate: true });
+    if (crossedGet) writeSyncedComposerDraft(deviceId, sessionKey, {
+      deviceId, sessionKey, text: 'cached host', attachments: [], revision: 1, updatedAt: 1000,
+    }, { immediate: true });
     const writes: string[] = [];
-    let hostDraft = { sessionKey, text: 'old host', revision: 1, updatedAt: 1000, attachments: [] };
+    let hostDraft = { sessionKey, text: 'old host', revision: crossedGet ? 2 : 1, updatedAt: 1000, attachments: [] };
     let text = 'A';
     let resolveGet!: (draft: typeof hostDraft) => void;
     const firstGet = new Promise<typeof hostDraft>(resolve => { resolveGet = resolve; });
     const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
-        const draft = cache === 'cold' && writes.length < 2 ? await firstGet : hostDraft;
-        return { sessionKey, revision: draft.revision, draft };
+        const draft = (cache === 'cold' || crossedGet) && writes.length < 2 ? await firstGet : hostDraft;
+        return { sessionKey, revision: draft.revision, draft: { ...draft, sourceDeviceId: 'peer' } };
       }
       const { text } = args[0] as { text: string };
       writes.push(text);
       if (writes.length === 1) return null;
-      hostDraft = { sessionKey, text, revision: 2, updatedAt: 2000, attachments: [] };
-      return { applied: true, revision: 2, draft: hostDraft };
+      hostDraft = { sessionKey, text, revision: hostDraft.revision + 1, updatedAt: 2000, attachments: [] };
+      return { applied: true, revision: hostDraft.revision, draft: hostDraft };
     });
     const hook = mountHook({
       deviceId, sessionKey, connected: cache !== 'cold offline', invoke: invoke as RemoteInvoke,
@@ -1135,13 +1139,15 @@ describe('useSyncedComposerDraft', () => {
 
     if (cache !== 'cached') {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      act(() => hook.current.syncText('A'));
+      if (crossedGet) expect(invoke).toHaveBeenCalledWith(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+      act(() => { text = 'A'; hook.current.syncText('A'); });
     }
     if (cache === 'cold offline') {
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       hook.rerender({ connected: true });
     }
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    if (crossedGet) expect(writes).toEqual(['A']);
     resolveGet(hostDraft);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(writes).toEqual(['A']);
