@@ -17553,6 +17553,7 @@
         "openSettings": "Open Settings"
       },
       "permissionSwitchFailed": "Permission mode change failed; the previous setting was kept",
+      "permissionSwitched": "Permission mode switched to {{mode}}",
       "retryPluginWriteAccess": "Confirm plugin write permission again",
       "fullAccessConfirmation": {
         "title": "Enable Full access?",
@@ -27126,6 +27127,7 @@
       "invalidKey": "Invalid API key",
       "temporarilyUnavailable": "Temporarily unavailable",
       "billingRecovery": "Insufficient balance. A successful connection test restores allocation.",
+      "quotaResetOn": "Quota exhausted · resets {{time}}",
       "quotaResetTime": "Quota exhausted · resets at {{time}}",
       "weightHint": "With “Split by ratio”, a higher value gets more new sessions. 1–1000.",
       "sources": "Sources it can use",
@@ -27214,7 +27216,9 @@
         "paygNote": "Pay as you go, no subscription quota",
         "unreadable": "Quota cannot be read",
         "off": "Not in use",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · unlimited credits"
       },
       "recentTitle": "Recent choices",
       "recentEmpty": "No session has used a route yet.",

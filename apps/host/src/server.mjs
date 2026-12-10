@@ -22,6 +22,7 @@ import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const SHUTDOWN_REQUEST_GRACE_MS = 5_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 
 function send(response, status, body, extraHeaders = {}) {
@@ -88,7 +89,8 @@ export function createHostServer(input) {
   let ownerPaused = false;
   let ownerDrainGeneration = 0;
   let activeRequests = 0;
-  const drainWaiters = new Set();
+  let finishRequestDrain;
+  let stopFlight;
   const ownerRequests = new Set();
   let logoutFlight;
   let authDrain;
@@ -661,10 +663,7 @@ export function createHostServer(input) {
     } finally {
       finishOwnerRequest?.();
       activeRequests--;
-      if (!activeRequests) {
-        for (const resolve of drainWaiters) resolve();
-        drainWaiters.clear();
-      }
+      if (!activeRequests) finishRequestDrain?.();
     }
   });
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
@@ -682,7 +681,19 @@ export function createHostServer(input) {
     });
   });
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
-  const stopAccepting = async (nativeHandoff) => {
+  const waitForRequests = () => {
+    if (!activeRequests) return;
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        finishRequestDrain = undefined;
+        resolve();
+      };
+      const timer = setTimeout(finish, SHUTDOWN_REQUEST_GRACE_MS);
+      finishRequestDrain = finish;
+    });
+  };
+  const stopServer = async (nativeHandoff) => {
     stopping = true;
     deps.migrationProgress?.finish();
     deps.platformClient?.()?.close();
@@ -691,10 +702,10 @@ export function createHostServer(input) {
       if (nativeHandoff) await nativeHandoff;
     } finally {
       server.close();
-      const drained = activeRequests ? new Promise(resolve => drainWaiters.add(resolve)) : Promise.resolve();
-      await Promise.all([cancelPendingAuth(), drained]);
+      await Promise.all([cancelPendingAuth(), waitForRequests()]);
     }
   };
+  const stopAccepting = nativeHandoff => stopFlight ??= stopServer(nativeHandoff);
   const freezeOwnerRequests = () => {
     if (!ownerPaused) ownerDrainGeneration++;
     ownerPaused = true;

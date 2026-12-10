@@ -255,6 +255,8 @@ const bundle = await build({
         "export * from './packages/device-link/src/voiceCall'; export { remoteVoiceExitIntent } from './packages/device-link/src/voiceExitIntent';"}));
       b.onResolve({filter:/^@cindy\/voice-input-core$/}, ({importer}) =>
         importer.endsWith('/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
+      b.onResolve({filter:/^\.\/pluginEngines$/}, ({importer}) =>
+        importer.endsWith('/providerModelSections.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
       b.onResolve({filter:/^@\/api\/expoAndroidDnsFailure$/}, () => ({path:resolve(root,'apps/mobile/src/api/expoAndroidDnsFailure.ts')}));
       b.onResolve({filter:/^@\/debug\/mobileDebugLog$/}, ({importer})=>
         importer.endsWith('/mobileVoiceDiagnostics.ts') ? {path:'voice-diagnostic',namespace:'harmony'}:undefined);
