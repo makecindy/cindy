@@ -287,6 +287,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     onFastModeChange?: (enabled: boolean) => void;
     onNavigateToProviders?: () => void;
     modelMemory?: unknown;
+    deviceId?: string;
     remoteAgent?: { selectedDeviceId: string | null; homeDeviceId?: string; devices: Array<{ deviceId: string }> };
     agentDevice?: { deviceId: string } | null;
     pluginEngines?: { engines: readonly unknown[]; active: { providerId: string; modelId?: string } | null; onSelect(selection: { providerId: string; modelId: string; deviceId?: string }): void };
@@ -304,6 +305,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-plugin-engine-active={props.pluginEngines?.active?.providerId ?? ''}
       data-plugin-engine-model={props.pluginEngines?.active?.modelId ?? ''}
       data-model-group={props.modelGroups?.active?.id ?? ''}
+      data-catalog-device={props.deviceId ?? ''}
       data-remote-selected={props.remoteAgent ? String(props.remoteAgent.selectedDeviceId) : 'none'}
       data-remote-home={props.remoteAgent?.homeDeviceId ?? ''}
       data-remote-devices={props.remoteAgent?.devices.map(device => device.deviceId).join(',') ?? ''}
@@ -3446,13 +3448,16 @@ describe('CreateWorkerPopover remote providers', () => {
     const onCreate = vi.fn();
     render(<CreateWorkerPopover open deviceId="host-b" catalogHostDeviceId="host-b"
       leadAgentDeviceId={source} remoteAgentDevices={devices} onClose={vi.fn()} onCreate={onCreate} />);
-    expect(mocks.deviceProvidersFor).toBe(modelCatalogKey(source, 'host-b'));
+    const catalog = modelCatalogKey(source, 'host-b');
+    expect(mocks.deviceProvidersFor).toBe(catalog);
+    expect(screen.getByTestId('model-selector').dataset.catalogDevice).toBe(catalog);
     submit();
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
     expect(onCreate.mock.calls[0][0]).toMatchObject({ agentDeviceId: source, model: 'codex/gpt-5.5' });
     expect(onCreate.mock.calls[0][0]).not.toHaveProperty('executionDeviceId');
     fireEvent.click(screen.getByTestId('pick-home-codex'));
     expect(mocks.deviceProvidersFor).toBe('host-b');
+    expect(screen.getByTestId('model-selector').dataset.catalogDevice).toBe('host-b');
     submit();
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(2));
     expect(onCreate.mock.calls[1][0]).toMatchObject({ agentDeviceId: null, model: 'codex/gpt-5.5' });
@@ -3806,6 +3811,41 @@ describe('local Worker project selection', () => {
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
   });
+
+  it('keeps the current project when the native directory picker returns after an account generation change', async () => {
+    setDataOwnerGeneration('project-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    localStorage.clear();
+    mocks.modelsByAgent.codex = [model('codex/gpt-5.5')];
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'codex/gpt-5.5' }] };
+    mocks.localProviders = [];
+    const folder = Promise.withResolvers<{ canceled: false; path: string }>();
+    const dialog = vi.fn(() => folder.promise);
+    window.electronAPI.showOpenDirectoryDialog = dialog;
+    const onCreate = vi.fn();
+    const props = { open: true, leadSessionId: 'lead', onClose: vi.fn(), onCreate };
+    const view = render(<CreateWorkerPopover {...props} />);
+    await openMoreSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
+    expect(dialog).toHaveBeenCalledOnce();
+
+    const currentProject = { ...project, directory: '/current-checkout', baseRepo: '/current-checkout' };
+    projectContext.mockResolvedValueOnce({ ...context, inherited: currentProject, selected: currentProject });
+    act(() => {
+      setDataOwnerGeneration('project-owner');
+      view.rerender(<CreateWorkerPopover {...props} />);
+    });
+    await screen.findByText(/current-checkout/);
+    await act(async () => folder.resolve({ canceled: false, path: '/old-selection' }));
+
+    expect(projectContext.mock.calls).toEqual([['lead'], ['lead']]);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ workingDir: '/current-checkout' });
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
+  });
+
   function ProjectForm({ onCreate }: { onCreate: (fields: unknown) => void }) {
     const selection = useWorkerProjectSelection(true, 'lead', true);
     return <>
@@ -4219,6 +4259,9 @@ describe('controlled Lead Worker project selection', () => {
     fireEvent.click(browser);
     await screen.findByRole('button', { name: 'browsed' });
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/browsed']]);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'orca.workerProject.newWorktree' }));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.branchChip.label' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'feature' }));
     const device = screen.getByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
     fireEvent.keyDown(device, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Work PC/ }));
@@ -4227,11 +4270,17 @@ describe('controlled Lead Worker project selection', () => {
     fireEvent.keyDown(device, {key: 'ArrowDown'});
     fireEvent.click(await screen.findByRole('option', {name: 'orca.createWorker.leadComputer'}));
     await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    const worktree = screen.getByRole<HTMLInputElement>('checkbox', { name: 'orca.workerProject.newWorktree' });
+    expect(worktree.checked).toBe(false);
+    fireEvent.click(worktree);
+    expect(screen.getByRole('button', { name: 'newChat.branchChip.label' }).textContent).toContain('main');
+    fireEvent.click(worktree);
     expect(projectContext.mock.calls).toEqual([['lead-1'], ['lead-1', '/browsed']]);
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('worktree');
   });
   it('allows default creation when the initial remote context read fails', async () => {
     projectContext.mockRejectedValue(new Error('offline'));

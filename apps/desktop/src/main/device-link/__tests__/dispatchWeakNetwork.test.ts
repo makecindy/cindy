@@ -19,6 +19,7 @@ import {
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
@@ -57,6 +58,11 @@ const deviceLinkSettings = vi.hoisted(() => ({
 const diagnosticLog = vi.hoisted(() => ({
   debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), trace: vi.fn(), fatal: vi.fn(),
 }));
+const projectOwner = vi.hoisted(() => ({ current: undefined as { dataOwnerId: string; ownerGeneration: number } | undefined }));
+vi.mock('../../appSessionState', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../appSessionState')>();
+  return { ...actual, getActiveDataOwnerPushStamp: () => projectOwner.current ?? actual.getActiveDataOwnerPushStamp() };
+});
 vi.mock('../../logger', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../logger')>(),
   createLogger: () => diagnosticLog,
@@ -104,7 +110,7 @@ import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
-import { tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
+import { setBroadcastTapListener, tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
 import { guardViewPackageReply } from '../../mcp-apps/viewPackage.js';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
 import { beginAppSessionBoundary } from '../../appSessionState';
@@ -136,6 +142,13 @@ function mkClient(
 
 const backpressure = () => new DeviceLinkError('BACKPRESSURE', 'websocket send buffer is full');
 const notConnected = () => new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
 type LinkedWsHandler = (...args: never[]) => void;
 
@@ -436,6 +449,24 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     controllerName: 'background catalog reader', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
     capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
   };
+  it('forwards only a path-free project directory invalidation for the current owner', () => {
+    const stamp = { dataOwnerId: 'test-project-owner', ownerGeneration: 1 };
+    projectOwner.current = stamp;
+    try {
+      const client = mkClient();
+      const guest = sharedTaskGuestPeer('task', 'guest', 'guest-device');
+      __testing.setActiveClient(client as never);
+      __testing.handleLinkOpen(client as never, 'desktop', 'open-desktop', backgroundOpen);
+      subscriptions.subscribe('desktop', ['sessions'], 'Desktop', []);
+      subscriptions.subscribe(guest, ['sessions'], 'Guest', []);
+      const channel = RECENT_WORKDIRS_CHANGED_CHANNEL;
+      tapWindowBroadcast(channel, { path: '/private-project' }, { ...stamp, ownerGeneration: stamp.ownerGeneration - 1 });
+      tapWindowBroadcast(channel, { path: '/private-project' }, stamp);
+      expect(client.sendPush.mock.calls).toEqual([['desktop', channel, {}, stamp]]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
   it('sends diagnostic cards only to the capable live target without offline replay', () => {
     const status = vi.fn(() => 'online');
     const client = mkClient({ getStatus: status });
@@ -648,6 +679,36 @@ describe('[1] link-accept 发送失败的有限重试', () => {
       ['source-c', 'maker:model-catalog:changed', {}],
       ['controller-a', 'maker:model-catalog:changed', {}],
     ]);
+  });
+
+  it('starts a fresh host catalog read after an invalidation arrives during an in-flight read', async () => {
+    const client = mkClient();
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    const read = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    invokeRegistry.register('maker:model-catalog:read', read);
+    __testing.setActiveClient(client as never);
+    setBroadcastTapListener(__testing.forwardPush);
+    try {
+      const payload = { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] };
+      const firstInvoke = __testing.handleInvoke(client as never, 'controller-a', 'catalog-1', payload);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledOnce();
+
+      tapWindowBroadcast('maker:model-catalog:changed', {});
+      const secondInvoke = __testing.handleInvoke(client as never, 'controller-a', 'catalog-2', payload);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      first.resolve({ version: 1 });
+      second.resolve({ version: 2 });
+      await Promise.all([firstInvoke, secondInvoke]);
+    } finally {
+      setBroadcastTapListener(null);
+      invokeRegistry.reset();
+    }
   });
 
   it('notifies only the successfully accepted ordinary peer after a failed inbound open', () => {

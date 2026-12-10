@@ -122,6 +122,7 @@ import {
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -181,10 +182,12 @@ import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-stor
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CATALOG_SOURCE_PUSH_CHANNELS,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_OAUTH_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROVIDER_GROUP_REMOTE_CHANNEL,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
 } from '@cindy/device-link';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import type { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
@@ -1401,6 +1404,38 @@ const inFlightRemoteInvokeResults = new Map<string, InFlightRemoteInvoke>();
 let inFlightRemoteInvokeBytes = 0;
 let inFlightCoalescedWaiterCount = 0;
 const remoteListingFlights = new Map<string, InFlightRemoteInvoke>();
+const HOST_CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:list',
+  'maker:get-capabilities',
+  'maker:model-catalog:read',
+  'maker:list-available-agents',
+  'maker:list-plugin-engines',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
+const HOST_RESOURCE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'ghosts:composer-list',
+  'maker:remote-resources:manifest',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
+
+function invalidateHostRemoteListingFlights(
+  pushChannel: string,
+): void {
+  const channels = CATALOG_SOURCE_PUSH_CHANNELS.has(pushChannel)
+    || pushChannel === CONTROLLED_MODEL_CATALOG_CHANGED
+    || pushChannel === PLUGIN_ENGINES_CHANGED_CHANNEL
+    || pushChannel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
+    ? HOST_CATALOG_LISTING_CHANNELS
+    : pushChannel === REMOTE_RESOURCE_CHANGED_CHANNEL
+      ? HOST_RESOURCE_LISTING_CHANNELS
+      : undefined;
+  if (!channels) return;
+  for (const [key, flight] of remoteListingFlights) {
+    if (flight.channel !== undefined && channels.has(flight.channel)) remoteListingFlights.delete(key);
+  }
+}
 const remoteInvokeResultOutbox = new Map<string, QueuedRemoteInvokeResult>();
 let remoteInvokeResultOutboxBytes = 0;
 let remoteInvokeResultOutboxCoalescedWaiterCount = 0;
@@ -2782,6 +2817,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (!requiresOrcaWorkerActivity) {
     remoteExecutionTracker.observeBroadcast(channel, payload);
   }
+  invalidateHostRemoteListingFlights(channel);
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL
     || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
@@ -2792,6 +2828,13 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (!activeClient) return;
   const topic = topicForPush(channel, payload);
   if (!topic) return;
+  const recentWorkdirsChanged = channel === RECENT_WORKDIRS_CHANGED_CHANNEL;
+  if (recentWorkdirsChanged) {
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!ownerStamp?.dataOwnerId || !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)
+      || ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+      || ownerStamp.ownerGeneration !== scope.ownerStamp?.ownerGeneration) return;
+  }
   const backgroundCatalogChange = BACKGROUND_CATALOG_CHANNELS.has(channel);
   if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || backgroundCatalogChange) {
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
@@ -2805,7 +2848,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   }
   const catalogSource = (channel === CONTROLLED_MODEL_CATALOG_CHANGED || channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)
     ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
-  let remotePayload = channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+  let remotePayload = recentWorkdirsChanged || channel === PLUGIN_ENGINES_CHANGED_CHANNEL
     ? {}
     : channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
       ? (typeof catalogSource === 'string' && catalogSource && !isScopedPeer(catalogSource)
@@ -2847,6 +2890,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
+    if (recentWorkdirsChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
     if (catalogSource !== undefined) {
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);

@@ -108,9 +108,9 @@
     "cindyNotifyInherit": "跟隨全域",
     "cindyNotifyOn": "開啟",
     "cindyNotifyOff": "關閉",
-    "cindyNotifyInheritHint": "跟隨所在電腦的全域「自動操作完成提醒」設定；即使全域關閉，AI 主動上報、失敗與待確認仍會提醒，不影響封存。",
+    "cindyNotifyInheritHint": "跟隨所在電腦的全域「自動操作完成提醒」設定；即使全域關閉，AI 主動上報、失敗與待確認仍會提醒，不影響歸檔。",
     "cindyNotifyOnHint": "成功完成時始終在 Cindy 內提醒，不受全域關閉影響。",
-    "cindyNotifyOffHint": "關閉成功完成時的 Cindy 提醒與未讀提示；失敗、待確認與外部通道不受影響，也不自動封存。"
+    "cindyNotifyOffHint": "關閉成功完成時的 Cindy 提醒與未讀提示；失敗、待確認與外部通道不受影響，也不自動歸檔。"
   },
   "presentation": {
     "delete": {

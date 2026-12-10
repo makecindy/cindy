@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => ({
   providers: [] as Array<Record<string, unknown>>,
@@ -46,6 +46,7 @@ import { accountResetSoon, shareAccountLeftPercent } from '../providerAccountPoo
 import {
   buildRelationGraph,
   quotaProbes,
+  reachableCredits,
   referenceBalanceKey,
   relatedGraph,
   routeBalanceKey,
@@ -1381,4 +1382,84 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
   const customSources = customRefGraph.groups.find((group) => group.key === 'model')!.sources;
   expect(customSources.find((node) => node.id === referenceBalanceKey(claudeRefCandidate))?.left).toBe(0);
   expect(customSources.find((node) => node.id === referenceBalanceKey(geminiRefCandidate))?.left).toBe(83);
+});
+
+describe('credits left on spent OpenAI subscriptions', () => {
+  const spent = (id: string, credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null, extra: Partial<SubscriptionAccountView> = {}): SubscriptionAccountView => ({
+    ...account(id, 0, HOUR), accountKey: `codex:${id}`,
+    usage: { codex: { credits, buckets: { codex: {
+      limitId: 'codex', limitName: null, updatedAt: Date.now(),
+      primary: { usedPercent: 40, windowMinutes: 300, resetsAt: nowSec() + HOUR },
+      secondary: { usedPercent: 100, windowMinutes: 10_080, resetsAt: nowSec() + 72 * HOUR },
+    } } } },
+    ...extra,
+  });
+  const pool = (...accounts: SubscriptionAccountView[]): SubscriptionPoolView => ({ providerId: 'openai', configured: true, strategy: 'expiring', accounts });
+  const graphOf = (local: SubscriptionPoolView, remote?: SubscriptionPoolView) => {
+    const candidate = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
+    return buildRelationGraph({
+      userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [candidate, ...(remote ? [{ ...candidate, agentDeviceId: 'laptop' }] : [])] }],
+      providerRoutes: [], standalone: [], pools: new Map([['openai', local]]),
+      remotePools: new Map(remote ? [['laptop\u0000openai', remote]] : []),
+      shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
+      decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+    });
+  };
+
+  it('marks a single local account source with its remaining credits', () => {
+    const source = graphOf(pool(spent('only', { hasCredits: true, unlimited: false, balance: '33,804.31' }))).groups.flatMap((group) => group.sources)[0]!;
+    expect(source.left).toBe(0);
+    expect(source.credits).toEqual({ unlimited: false, balance: 33_804.31 });
+  });
+
+  it('marks only local accounts that still hold credits', () => {
+    const graph = graphOf(
+      pool(
+        spent('rich', { hasCredits: true, unlimited: false, balance: '120' }),
+        spent('broke', { hasCredits: false, unlimited: false, balance: '0' }),
+        spent('endless', { hasCredits: true, unlimited: true, balance: null }),
+        spent('held', { hasCredits: true, unlimited: false, balance: '50' }, { paused: true }),
+      ),
+      pool(spent('remote', { hasCredits: true, unlimited: false, balance: '900' })),
+    );
+    const cell = (id: string) => graph.accounts.find((node) => node.id.endsWith(`\u0000${id}`))!;
+    expect(cell('rich').credits).toEqual({ unlimited: false, balance: 120 });
+    expect(cell('endless').credits).toEqual({ unlimited: true, balance: 0 });
+    expect(cell('broke').credits).toBeNull();
+    expect(cell('held').credits).toBeNull();
+    expect(cell('remote').credits).toBeUndefined();
+  });
+
+  it('adds up only the credits of accounts a referenced model actually uses', () => {
+    const sourceRoute: ModelGroupSourceRoute = {
+      id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
+      sources: [{ providerId: 'openai', accountId: 'small' }, { providerId: 'openai', accountId: 'big' }],
+    };
+    const child = (model: string, accountId: string): ModelGroupRoute => ({
+      id: `src:${model}`, name: model, strategy: 'expiring', parent: { id: sourceRoute.id, name: 'OpenAI', model },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', accountId, model }],
+    });
+    const graph = buildRelationGraph({
+      userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [
+        { agentKind: 'codex', providerId: 'openai', accountId: 'small', model: 'sol', merged: { id: sourceRoute.id, model: 'sol' } },
+      ] }],
+      providerRoutes: [{ route: sourceRoute, children: [child('sol', 'small'), child('terra', 'big')] }],
+      standalone: [],
+      pools: new Map([['openai', pool(
+        spent('small', { hasCredits: true, unlimited: false, balance: '100' }),
+        spent('big', { hasCredits: true, unlimited: false, balance: '900' }),
+      )]]),
+      remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
+      decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+    });
+    const nodes = new Map<string, MapNode>();
+    for (const node of [...graph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...graph.accounts]) nodes.set(node.id, node);
+    const creditsAt = reachableCredits(graph.edges, nodes);
+    const reference = graph.groups.flatMap((group) => group.sources).find((node) => node.sameAs)!;
+    expect(creditsAt(reference.id)).toEqual({ unlimited: false, balance: 100 });
+    expect(creditsAt(routeBalanceKey('r'))).toEqual({ unlimited: false, balance: 100 });
+    expect(creditsAt(routeBalanceKey(sourceRoute.id))).toEqual({ unlimited: false, balance: 1000 });
+  });
 });

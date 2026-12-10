@@ -256,4 +256,34 @@ describe('provider group held turn errors', () => {
     expect(deps.persist).toHaveBeenCalledTimes(1);
     expect(deps.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ message: 'second' }));
   });
+
+  it('registers pending continuation before discarding the hold so synchronous projection observers stay held', () => {
+    const observedDuringDiscard: boolean[] = [];
+    const terminals = createProviderGroupHeldWorkerTerminals({
+      deliver: vi.fn(),
+      ownerKey: () => 'owner-a',
+    });
+    let recovery!: ReturnType<typeof createProviderGroupHeldRecovery>;
+    const errors = createProviderGroupHeldTurnErrors({
+      capture: () => ROW,
+      persist: vi.fn(),
+      surface: vi.fn(),
+      settleFailure: vi.fn(),
+      releaseHold: () => {
+        observedDuringDiscard.push(recovery.hasPendingContinuation('s1'));
+        return true;
+      },
+      ownerKey: () => 'owner-a',
+    });
+    recovery = createProviderGroupHeldRecovery({
+      errors,
+      terminals,
+      settleFailure: vi.fn(),
+      ownerKey: () => 'owner-a',
+    });
+    errors.stash('s1', 1, DATA);
+    recovery.discard('s1', 1);
+    expect(observedDuringDiscard).toEqual([true]);
+    expect(recovery.hasPendingContinuation('s1')).toBe(true);
+  });
 });

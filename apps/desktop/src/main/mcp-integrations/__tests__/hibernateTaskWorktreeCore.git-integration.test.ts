@@ -50,9 +50,17 @@ import { createDbClientForHandle } from '../../localDb/client/createDbClientForH
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import * as schema from '../../localDb/schema';
 import { DrizzleScheduleStorage } from '../../scheduler-host/storage';
-import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
+import { createWorkingDirectoryPreflight } from '../../maker-ipc/workingDirectoryPreflight';
+import { createWorkingDirectoryRecovery } from '../../maker-ipc/workingDirectoryRecovery';
+import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
+import { configureAppDataDir, configureUserDataDir, getUserDataDir } from '../../userDataPath';
 import { hibernateManagedWorktreeWith } from '../../worktree/hibernateWorktreeCore';
-import { getManagedWorktreeReadinessForSession } from '../../worktree/restore';
+import {
+  ensureAttachedWorktreeReadyForSession,
+  getManagedWorktreeReadinessForSession,
+  getWorktreeRestoreStatus,
+  restoreWorktreeForSession,
+} from '../../worktree/restore';
 import type { WorktreeMeta } from '../../worktree/types';
 import * as store from '../../worktree/worktreeStore';
 import { createHibernateTaskWorktreeService, type HibernateSchedulerPort } from '../hibernateTaskWorktreeCore';
@@ -657,5 +665,94 @@ describe('createHibernateTaskWorktreeService', () => {
     expect(permissive).toMatchObject({ ok: true, dirtyArchived: true });
     expect(strict).toMatchObject({ ok: false, errorCode: 'WORKTREE_DIRTY' });
     expect(unauth).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  }, 20_000);
+
+  it('auto-restores a hibernated attached worktree on normal send without changing workingDir, and exposes retry banner state on restore failure', async () => {
+    await insertSession('caller-attached');
+    const target = await createRepoWorktree('target-attached');
+    await client.drizzle
+      .update(schema.sessions)
+      .set({ workingDir: target.repoDir })
+      .where(eq(schema.sessions.id, 'target-attached'));
+
+    await fs.writeFile(path.join(target.worktreePath, 'attached-wip.txt'), 'attached-wip\n');
+    const preservedHead = git(target.worktreePath, 'rev-parse', 'HEAD');
+    const service = makeService();
+    const hib = await service({ callerSessionId: 'caller-attached', sessionId: 'target-attached' });
+    expect(hib).toMatchObject({
+      ok: true,
+      worktreePath: target.worktreePath,
+      branch: target.branch,
+      snapshotHead: preservedHead,
+      dirtyArchived: true,
+      restorable: true,
+    });
+    await expect(fs.lstat(target.worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const recovery = createWorkingDirectoryRecovery({
+      stat: (dir) => fs.stat(dir),
+      mkdir: (dir, options) => fs.mkdir(dir, options),
+    });
+    const emitMissing = vi.fn();
+    const checkWorkDirExists = createWorkingDirectoryPreflight({
+      workingDirectoryRecovery: recovery,
+      statWorkingDirectory: (dir) => fs.stat(dir),
+      readBoundWorkingDir: async () => target.repoDir,
+      getUserDataPath: getUserDataDir,
+      isCindyMakeWorktreePath: () => false,
+      assertCindyMakeWorkspace: async () => {},
+      getManagedWorktreeBasePath,
+      getManagedWorktreeReadinessForSession,
+      ensureAttachedWorktreeReadyForSession,
+      findSimilarDirOnDisk: async () => null,
+      listActiveSessions: () => [],
+      emitWorkDirMissingError: emitMissing,
+      workdirLog: { debug: vi.fn(), warn: vi.fn() },
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+
+    await expect(checkWorkDirExists('target-attached', target.repoDir, 'claude-code')).resolves.toBe(true);
+    expect(emitMissing).not.toHaveBeenCalled();
+    expect(recovery.resolve('target-attached', target.repoDir)).toBe(target.repoDir);
+    const [rowAfterRestore] = await client.drizzle
+      .select({ workingDir: schema.sessions.workingDir, worktreePath: schema.sessions.worktreePath })
+      .from(schema.sessions)
+      .where(eq(schema.sessions.id, 'target-attached'));
+    expect(rowAfterRestore).toEqual({ workingDir: target.repoDir, worktreePath: target.worktreePath });
+    expect(git(target.worktreePath, 'rev-parse', 'HEAD')).toBe(preservedHead);
+    expect(git(target.worktreePath, 'symbolic-ref', '--short', 'HEAD')).toBe(target.branch);
+    expect(git(target.repoDir, 'worktree', 'list', '--porcelain')).toContain(`branch refs/heads/${target.branch}`);
+    expect(await fs.readFile(path.join(target.worktreePath, 'attached-wip.txt'), 'utf8')).toBe('attached-wip\n');
+    await expect(getWorktreeRestoreStatus('target-attached')).resolves.toMatchObject({
+      state: 'present',
+      worktreePath: target.worktreePath,
+      hasSnapshot: false,
+    });
+
+    const hib2 = await service({ callerSessionId: 'caller-attached', sessionId: 'target-attached' });
+    expect(hib2).toMatchObject({ ok: true, restorable: true });
+    await fs.writeFile(target.worktreePath, 'blocking-file');
+    await expect(checkWorkDirExists('target-attached', target.repoDir, 'claude-code')).resolves.toBe(false);
+    expect(emitMissing).toHaveBeenCalledWith('target-attached', target.worktreePath, 'claude-code', 'not-exist');
+    expect(recovery.resolve('target-attached', target.repoDir)).toBe(target.repoDir);
+    await expect(getWorktreeRestoreStatus('target-attached')).resolves.toMatchObject({
+      state: 'restorable',
+      worktreePath: target.worktreePath,
+      hasSnapshot: true,
+      autoRestoreFailed: true,
+      autoRestoreFailureReason: 'git-error',
+    });
+
+    await fs.rm(target.worktreePath, { force: true });
+    await expect(restoreWorktreeForSession('target-attached')).resolves.toMatchObject({
+      ok: true,
+      snapshotApplied: true,
+    });
+    expect(await fs.readFile(path.join(target.worktreePath, 'attached-wip.txt'), 'utf8')).toBe('attached-wip\n');
+    await expect(getWorktreeRestoreStatus('target-attached')).resolves.toMatchObject({
+      state: 'present',
+      worktreePath: target.worktreePath,
+      hasSnapshot: false,
+    });
   }, 20_000);
 });
