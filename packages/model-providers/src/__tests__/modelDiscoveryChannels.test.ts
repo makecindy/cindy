@@ -58,6 +58,17 @@ describe('shared provider discovery', () => {
       expect(explicit[0].mode).toBe('image_generation');
     });
 
+  it('keeps a non-image inferred mode when a refresh reports different modalities', () => {
+    const discover = (output: string[]) => parseModelsListResponse({ data: [{
+      id: 'vendor/speech-test',
+      architecture: { input_modalities: ['text'], output_modalities: output },
+    }] }, 'https://openrouter.ai/api/v1/models')!;
+    const initial = mergeDiscoveredRuntimeModels([], discover(['speech']));
+    expect(initial[0].discoveredMetadata?.mode).toBe('audio_speech');
+    const refreshed = mergeDiscoveredRuntimeModels(initial, discover(['text']));
+    expect(refreshed[0].discoveredMetadata?.mode).toBe('audio_speech');
+  });
+
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
