@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { apiFetchRaw } from '@/api/client';
 import { clearMobileAgentNetMediaRoutes, resetMobileAgentNetMediaRoutes } from '@/device-link/agentNetMediaRouteStore';
-import { installPeerUpload, installPeerUploadAvailability } from '@/device-link/peerFileRegistry';
+import { installPeerUpload } from '@/device-link/peerFileRegistry';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { buildPeerAttachmentRef, parsePeerAttachmentRef, sharedTaskHostPeer } from '@cindy/device-link';
@@ -972,8 +972,7 @@ describe('OSS upload parallelization and accelerate route memory', () => {
     });
     const uploadFile = vi.fn(async () => ({ status: 200 }));
 
-    const offPeer = installPeerUpload(async () => null);
-    const offAvail = installPeerUploadAvailability(() => false);
+    const offPeer = installPeerUpload(async () => null, () => false);
     try {
       const pending = uploadMobileAttachmentFromFile(
         { name: 'parallel.bin', size: 4, mimeType: 'application/octet-stream' },
@@ -995,7 +994,6 @@ describe('OSS upload parallelization and accelerate route memory', () => {
       const attachment = await pending;
       expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('cindy/device-link/u/parallel.bin');
     } finally {
-      offAvail();
       offPeer();
     }
 
@@ -1178,6 +1176,73 @@ describe('OSS upload parallelization and accelerate route memory', () => {
       await pending;
       expect(seen).toEqual(['put', 'accelerate']);
       expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives primary a full normal timeout budget after a short primary probe times out and accelerate returns 403 or fails', async () => {
+    vi.useFakeTimers();
+    try {
+      const putUrl = 'https://oss.example/upload';
+      const accelerateUrl = 'https://bucket.oss-accelerate.example/upload';
+      const apiFetch = vi.fn(async (endpoint: string) =>
+        endpoint === '/api/device-link/media/presign-put'
+          ? { putUrl, accelerateUrl, key: 'cindy/device-link/u/probe-fallback.bin', expiresAt: 'x' }
+          : { deleted: true },
+      );
+
+      const seen: string[] = [];
+      let resolveThird!: (value: { status: number }) => void;
+      let thirdSignal!: AbortSignal;
+      const uploadFile = vi.fn((url: string, _uri: string, _headers: Record<string, string>, opts?: { signal?: AbortSignal }) => {
+        const kind = url === accelerateUrl ? 'accelerate' : 'put';
+        seen.push(kind);
+        if (seen.length === 1) {
+          return new Promise<{ status: number }>(() => {});
+        }
+        if (seen.length === 2) {
+          return Promise.resolve({ status: 403 });
+        }
+        thirdSignal = opts!.signal!;
+        return new Promise<{ status: number }>((resolve) => { resolveThird = resolve; });
+      });
+
+      const candidate = { name: 'probe-fallback.bin', size: 512 * 1024, mimeType: 'application/octet-stream' };
+      const pending = uploadMobileAttachmentFromFile(candidate, 'file:///probe-fallback.bin', {
+        token: 'token',
+        deps: {
+          apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+          uploadFile,
+          snapshotFile: async (uri: string) => ({ uri, size: candidate.size }),
+          readFileChunk: async (_uri: string, _pos: number, len: number) => Buffer.alloc(len, 1).toString('base64'),
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.waitFor(() => expect(seen).toEqual(['put', 'accelerate', 'put']));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(thirdSignal.aborted).toBe(false);
+      resolveThird({ status: 200 });
+      const attachment = await pending;
+      expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('cindy/device-link/u/probe-fallback.bin');
+      expect(vi.getTimerCount()).toBe(0);
+
+      seen.length = 0;
+      const nextUpload = vi.fn(async (url: string) => {
+        seen.push(url === accelerateUrl ? 'accelerate' : 'put');
+        return { status: 200 };
+      });
+      await uploadMobileAttachmentFromFile(candidate, 'file:///probe-fallback.bin', {
+        token: 'token',
+        deps: {
+          apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+          uploadFile: nextUpload,
+          snapshotFile: async (uri: string) => ({ uri, size: candidate.size }),
+          readFileChunk: async (_uri: string, _pos: number, len: number) => Buffer.alloc(len, 1).toString('base64'),
+        },
+      });
+      expect(seen).toEqual(['put']);
     } finally {
       vi.useRealTimers();
     }

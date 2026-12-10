@@ -229,13 +229,18 @@ async function putAttachmentWithRecovery(
   const hasAccelerate = !!opts.accelerateUrl;
   const preferAccelerateFirst = hasAccelerate && (opts.mediaRoute?.prefersAccelerate() ?? false);
   const primaryCutoffMs = hasAccelerate ? primaryUploadCutoffMs(opts.sizeBytes, reportsProgress) : undefined;
+  const plan: Array<{ viaAccelerate: boolean; probingPrimary: boolean }> = hasAccelerate
+    ? (preferAccelerateFirst
+        ? [{ viaAccelerate: true, probingPrimary: false }, { viaAccelerate: false, probingPrimary: false }]
+        : [{ viaAccelerate: false, probingPrimary: true }, { viaAccelerate: true, probingPrimary: false }])
+    : Array.from({ length: UPLOAD_TRANSPORT_ATTEMPTS }, () => ({ viaAccelerate: false, probingPrimary: false }));
+  let primaryProbeAborted = false;
   try {
-    for (let attempt = 0; attempt < UPLOAD_TRANSPORT_ATTEMPTS; attempt += 1) {
+    for (let attempt = 0; attempt < plan.length; attempt += 1) {
       if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
       opts.assertCurrent?.();
-      const viaAccelerate = hasAccelerate && (attempt === 0 ? preferAccelerateFirst : !preferAccelerateFirst);
+      const { viaAccelerate, probingPrimary } = plan[attempt]!;
       const url = viaAccelerate ? opts.accelerateUrl! : putUrl;
-      const probingPrimary = hasAccelerate && attempt === 0 && !viaAccelerate;
       const attemptStartedAt = Date.now();
       const controller = new AbortController();
       let rejectWait!: (error: Error) => void;
@@ -245,7 +250,9 @@ async function putAttachmentWithRecovery(
         controller.abort();
       };
       opts.signal?.addEventListener('abort', cancel);
+      let timedOutByProbe = false;
       const expire = () => {
+        if (probingPrimary) timedOutByProbe = true;
         rejectWait(createRetryableUploadError(uploadTimeoutMessage(), 'REQUEST_TIMEOUT'));
         controller.abort();
       };
@@ -292,6 +299,7 @@ async function putAttachmentWithRecovery(
         ]);
       } catch (error) {
         if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
+        if (timedOutByProbe) primaryProbeAborted = true;
         lastError = controller.signal.aborted
           ? createRetryableUploadError(uploadTimeoutMessage(), 'REQUEST_TIMEOUT', error)
           : createRetryableUploadError(
@@ -316,7 +324,7 @@ async function putAttachmentWithRecovery(
           } else {
             opts.mediaRoute?.noteAccelerateHealthy();
           }
-        } else if (attempt > 0 && preferAccelerateFirst) {
+        } else if (attempt > 0) {
           opts.mediaRoute?.notePrimaryHealthy();
         } else if (opts.sizeBytes !== undefined) {
           opts.mediaRoute?.notePrimaryUploadOutcome(opts.sizeBytes, elapsedMs, hasAccelerate);
@@ -325,7 +333,12 @@ async function putAttachmentWithRecovery(
         }
         return;
       }
-      if (viaAccelerate) opts.mediaRoute?.clearAccelerate();
+      if (viaAccelerate) {
+        opts.mediaRoute?.clearAccelerate();
+        if (primaryProbeAborted && attempt + 1 === plan.length) {
+          plan.push({ viaAccelerate: false, probingPrimary: false });
+        }
+      }
       if (result.status !== 0) {
         const code = extractOssErrorCode(result.body);
         const retryableHttp = result.status === 408 || result.status === 429 || result.status >= 500;
@@ -335,11 +348,11 @@ async function putAttachmentWithRecovery(
         lastError = retryableHttp
           ? createRetryableUploadError(message, 'UPLOAD_RETRYABLE_HTTP')
           : new Error(message);
-        const fallbackFromAccelerate = viaAccelerate && attempt + 1 < UPLOAD_TRANSPORT_ATTEMPTS;
+        const fallbackFromAccelerate = viaAccelerate && attempt + 1 < plan.length;
         if (!retryableHttp && !fallbackFromAccelerate) throw lastError;
       }
-      if (attempt + 1 < UPLOAD_TRANSPORT_ATTEMPTS) {
-        const nextViaAccelerate = hasAccelerate && !preferAccelerateFirst;
+      if (attempt + 1 < plan.length) {
+        const nextViaAccelerate = plan[attempt + 1]!.viaAccelerate;
         if (nextViaAccelerate === viaAccelerate) {
           await new Promise<void>((resolve) => setTimeout(resolve, PUT_RETRY_DELAY_MS));
         }

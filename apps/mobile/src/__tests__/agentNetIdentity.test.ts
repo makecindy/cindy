@@ -174,7 +174,7 @@ it('reuses a single persistent crypto engine across concurrent and sequential le
   expect(freshRecord.destroyed).toBe(true);
 });
 
-it('overflows beyond the shared crypto session cap into ephemeral engines and destroys all handles on clearMobileAgentNetIdentity', async () => {
+it('overflows beyond the shared crypto session cap into tracked ephemeral engines destroyed immediately on clearMobileAgentNetIdentity and route change', async () => {
   issuedAt = Date.now() - 60_000;
   const identity = await ensureMobileAgentNetIdentity(options);
   const createdBefore = state.created.length;
@@ -189,15 +189,73 @@ it('overflows beyond the shared crypto session cap into ephemeral engines and de
   const overflowLease = await identity.acquireCryptoEngine();
   expect(overflowLease.engine).not.toBe(sharedEngine);
   expect(state.created.length).toBe(createdBefore + 2);
-  const overflowRecord = state.created.at(-1)!;
-  await overflowLease.release();
-  expect(overflowRecord.destroyed).toBe(true);
-
-  for (const lease of sharedLeases) await lease.release();
   const sharedRecord = state.created[createdBefore]!;
-  expect(sharedRecord.destroyed).toBe(false);
+  const overflowRecord = state.created[createdBefore + 1]!;
+  expect(overflowRecord.destroyed).toBe(false);
 
   await clearMobileAgentNetIdentity();
   expect(sharedRecord.destroyed).toBe(true);
+  expect(overflowRecord.destroyed).toBe(true);
+  expect(overflowRecord.destroy).toHaveBeenCalledTimes(1);
+
+  await overflowLease.release();
+  for (const lease of sharedLeases) await lease.release();
+  expect(overflowRecord.destroy).toHaveBeenCalledTimes(1);
   expect(state.created.every(record => record.destroyed)).toBe(true);
+
+  const secondIdentity = await ensureMobileAgentNetIdentity(options);
+  const secondCreatedBefore = state.created.length;
+  const concurrentBurst = await Promise.all(
+    Array.from({ length: 13 }, () => secondIdentity.acquireCryptoEngine()),
+  );
+  expect(state.created.length).toBe(secondCreatedBefore + 2);
+  const secondSharedRecord = state.created[secondCreatedBefore]!;
+  const secondOverflowRecord = state.created[secondCreatedBefore + 1]!;
+  expect(secondOverflowRecord.destroyed).toBe(false);
+
+  state.relayGeneration += 1;
+  for (const listener of [...state.routeListeners]) listener();
+  await Promise.resolve();
+  expect(secondSharedRecord.destroyed).toBe(true);
+  expect(secondOverflowRecord.destroyed).toBe(true);
+
+  for (const lease of concurrentBurst) await lease.release();
+  expect(secondOverflowRecord.destroy).toHaveBeenCalledTimes(1);
+});
+
+it('drains active shared and overflow crypto engines across same-scope certificate renewal without interrupting in-flight transfers', async () => {
+  issuedAt = Date.now() - 13.5 * 24 * 60 * 60_000;
+  const first = await ensureMobileAgentNetIdentity(options);
+  const createdBefore = state.created.length;
+  const leases = await Promise.all(
+    Array.from({ length: 13 }, () => first.acquireCryptoEngine()),
+  );
+  const oldSharedRecord = state.created[createdBefore]!;
+  const oldOverflowRecord = state.created[createdBefore + 1]!;
+
+  issuedAt = Date.now();
+  const renewed = await ensureMobileAgentNetIdentity(options);
+  expect(renewed).not.toBe(first);
+  expect(renewed.scope).toBe(first.scope);
+  expect(oldSharedRecord.destroyed).toBe(false);
+  expect(oldOverflowRecord.destroyed).toBe(false);
+  expect(() => leases[0]!.engine.assertCurrent()).not.toThrow();
+  expect(() => leases[12]!.engine.assertCurrent()).not.toThrow();
+  await expect(first.acquireCryptoEngine()).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
+
+  await leases[12]!.release();
+  expect(oldOverflowRecord.destroyed).toBe(true);
+  expect(oldSharedRecord.destroyed).toBe(false);
+
+  for (let i = 0; i < 11; i += 1) await leases[i]!.release();
+  expect(oldSharedRecord.destroyed).toBe(false);
+  await leases[11]!.release();
+  expect(oldSharedRecord.destroyed).toBe(true);
+
+  const secondLease = await renewed.acquireCryptoEngine();
+  const renewedSharedRecord = state.created.at(-1)!;
+  issuedAt = Date.now() - 13.5 * 24 * 60 * 60_000;
+  await ensureMobileAgentNetIdentity({ ...options, rejoin: true });
+  expect(renewedSharedRecord.destroyed).toBe(true);
+  await secondLease.release();
 });

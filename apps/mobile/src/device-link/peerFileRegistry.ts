@@ -35,13 +35,15 @@ export function installPeerStreamTransport(
 }
 export function peerStreamTransport(device: string): boolean { return streamTransport?.(device) === true; }
 export function peerStreamPath(device: string): 'direct' | 'relay' | null { return streamPath?.(device) ?? null; }
-export function installPeerUpload(value: PeerUpload) {
+export function installPeerUpload(value: PeerUpload, available?: PeerUploadAvailability) {
   upload = value;
-  return () => { if (upload === value) upload = null; };
-}
-export function installPeerUploadAvailability(value: PeerUploadAvailability) {
-  uploadAvailability = value;
-  return () => { if (uploadAvailability === value) uploadAvailability = null; };
+  uploadAvailability = available ?? null;
+  return () => {
+    if (upload === value) {
+      upload = null;
+      uploadAvailability = null;
+    }
+  };
 }
 export function canAttemptMobilePeerUpload(device: string, size: number): boolean {
   if (!upload) return false;

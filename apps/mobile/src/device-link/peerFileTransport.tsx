@@ -49,7 +49,6 @@ import {
   installPeerFileDownload,
   installPeerInvoke,
   installPeerUpload,
-  installPeerUploadAvailability,
   installPeerUploadProbe,
   installPeerReset,
   recordPeerMedia,
@@ -926,11 +925,6 @@ export function PeerFileTransport() {
         )
       );
     });
-    const unregisterUploadAvailability = installPeerUploadAvailability((device, size) => {
-      if (!current() || cooldown.current.remaining(device)) return false;
-      if (connection?.device === device) return canSendPeerAttachment(connection, size);
-      return true;
-    });
     const unregisterUpload = installPeerUpload(
       (device, uri, metadata, signal, onProgress) => {
         const current = captureDevice(device);
@@ -1070,6 +1064,11 @@ export function PeerFileTransport() {
           signal,
         );
       },
+      (device, size) => {
+        if (!current() || cooldown.current.remaining(device)) return false;
+        if (connection?.device === device) return canSendPeerAttachment(connection, size);
+        return true;
+      },
     );
     const unregisterInvoke = installPeerInvoke(
       async (device, channel, args) => {
@@ -1114,7 +1113,6 @@ export function PeerFileTransport() {
       unregister();
       unregisterInvoke();
       unregisterUpload();
-      unregisterUploadAvailability();
       unregisterUploadProbe();
       unregisterReset();
       for (const p of pending.current.values()) {
