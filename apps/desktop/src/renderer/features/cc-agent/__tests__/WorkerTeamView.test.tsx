@@ -83,12 +83,13 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], directory }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits;
   favoritesContext?: WorkerTeamFavoritesContext;
   devices?: readonly WorkerTeamDevice[];
   directory?: string;
+  directoryDeviceId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
@@ -97,7 +98,9 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory }
         ...createWorkerDraft(false),
         selectedRole: 'developer',
         initialTask: 'Draft: ',
-        ...(directory ? { project: { target: { directory }, worktreeChecked: false, sourceBranch: '' } } : {}),
+        ...(directory && (directoryDeviceId
+          ? { executionDeviceId: directoryDeviceId, remoteDirMode: 'path', remoteDir: directory }
+          : { project: { target: { directory }, worktreeChecked: false, sourceBranch: '' } })),
       } },
       { id: 'second', values: { ...createWorkerDraft(false), selectedRole: 'reviewer', initialTask: 'Check the patch.' } },
     ],
@@ -255,7 +258,7 @@ function setUpFavoriteStorage() {
 
 function openFavorites(
   context: WorkerTeamFavoritesContext = localFavoriteContext,
-  options: { devices?: readonly WorkerTeamDevice[]; directory?: string } = {},
+  options: { devices?: readonly WorkerTeamDevice[]; directory?: string; directoryDeviceId?: string } = {},
 ) {
   const submit = vi.fn<(members: readonly WorkerMemberDraft[]) => void>();
   const result = render(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={context} {...options} />);
@@ -356,6 +359,31 @@ describe('team favorites', () => {
       .toBe('orca.teamView.favorites.fix.project');
     expect((screen.getByRole('button', { name: 'orca.teamView.start 1' }) as HTMLButtonElement).disabled).toBe(true);
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('rechecks an unsaved team directory after a transient failure when saving', async () => {
+    setUpFavoriteStorage();
+    const invoke = vi.fn().mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce({ kind: 'dir' });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const device = { deviceId: 'remote', name: 'Remote', platform: null, supported: true, online: true };
+    const directory = '/remote/project';
+    const { submit } = openFavorites(localFavoriteContext, { devices: [device], directory, directoryDeviceId: device.deviceId });
+    const save = () => screen.getByRole('button', { name: 'orca.teamView.favorites.save' });
+    const start = () => screen.getByRole('button', { name: 'orca.teamView.start 2' }) as HTMLButtonElement;
+
+    await act(async () => fireEvent.click(save()));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(listOrcaTeamFavorites(ownerId)).toHaveLength(0);
+    expect(start().disabled).toBe(true);
+
+    await act(async () => fireEvent.click(save()));
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith(device.deviceId, 'fs:stat-path', [{ path: directory, canonicalDirectory: true }]);
+    const [favorite] = listOrcaTeamFavorites(ownerId);
+    expect(favorite.members[0]).toMatchObject({ executionDeviceId: device.deviceId, workingDir: directory });
+    expect(start().disabled).toBe(false);
+    fireEvent.click(start());
+    expect(submit.mock.calls[0][0][0].values).toMatchObject({ executionDeviceId: device.deviceId, remoteDir: directory });
   });
 
   it('saves the selected project root separately and rejects a directory that moved to another repository', async () => {

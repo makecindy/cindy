@@ -155,10 +155,16 @@ export function useWorkerTeamFavorites({
     setSelection({ favoriteId: null, signature: teamSignature(next) });
   };
 
-  const getIssues = ({ id, values, favoriteProjectIssues }: WorkerMemberDraft): FavoriteMemberField[] => [
+  const getIssues = ({ id, values, favoriteProjectIssues }: WorkerMemberDraft, includeSaveFailures = true): FavoriteMemberField[] => [
     ...(favoriteProjectIssues ?? []),
-    ...(scope ? issues.get(id) ?? [] : []),
+    ...(scope && includeSaveFailures ? issues.get(id) ?? [] : []),
   ].filter(({ field, value }) => favoriteFieldValue(values, field) === value).map(({ field }) => field);
+
+  const canSave = (target: Members) => {
+    const validated = scratch?.members === target && !scratch.editing
+      ? scratch.validated === true : target.every(validateMember);
+    return validated && target.every((member) => memberAvailable(member) && getIssues(member, false).length === 0);
+  };
 
   const apply = async (
     favorite: OrcaTeamFavorite,
@@ -201,9 +207,7 @@ export function useWorkerTeamFavorites({
     const transaction = begin();
     if (!transaction || !context) return;
     try {
-      const validated = scratch?.members === target && !scratch.editing
-        ? scratch.validated === true : target.every(validateMember);
-      if (!validated || target.some((member) => !memberAvailable(member) || getIssues(member).length > 0)) {
+      if (!canSave(target)) {
         setFailure('invalid-input');
         return;
       }
@@ -213,10 +217,18 @@ export function useWorkerTeamFavorites({
         return check(snapshot, !snapshot.executionDeviceId || deviceAvailable(snapshot.executionDeviceId), true);
       }));
       if (!transaction.current()) return;
-      if (checked.some(({ fields }) => fields.length)) {
-        setIssues((previous) => new Map([...previous, ...checked.map(({ fields }, index): [string, WorkerFavoriteProjectIssue[]] => [
-          target[index].id, fields.map((field) => ({ field, value: favoriteFieldValue(target[index].values, field) })),
-        ])]));
+      const invalid = checked.some(({ fields }) => fields.length);
+      setIssues((previous) => {
+        if (!invalid && !previous.size) return previous;
+        const next = new Map(previous);
+        checked.forEach(({ fields }, index) => {
+          const { id, values } = target[index];
+          if (fields.length) next.set(id, fields.map((field) => ({ field, value: favoriteFieldValue(values, field) })));
+          else next.delete(id);
+        });
+        return next;
+      });
+      if (invalid) {
         setFailure('invalid-input');
         return;
       }
@@ -279,6 +291,7 @@ export function useWorkerTeamFavorites({
     isDraftCurrent,
     isCurrent,
     getIssues,
+    canSave,
     apply,
     save,
     change,

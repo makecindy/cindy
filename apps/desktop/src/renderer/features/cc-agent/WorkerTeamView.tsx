@@ -669,7 +669,7 @@ export function WorkerTeamView({
                 text
                 saved={!!favorites.matched}
                 name={favorites.matched?.name}
-                disabled={favorites.pending || settlingVoice || (invalidMember && !favorites.matched)}
+                disabled={favorites.pending || settlingVoice || (!favorites.matched && !favorites.canSave(draft.members))}
                 onClick={() => favorites.matched ? void favorites.change(favorites.matched.id) : saveFavorite(draft.members)}
               />}
               <Button size="md" variant="cta" palette="confirmation" disabled={!canSubmit || settlingVoice || favorites.pending} onClick={() => {
