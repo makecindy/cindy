@@ -15,7 +15,7 @@ import {
   teammateFolderOfProjectPath,
 } from '@cindy/maker-shared/teammate-project';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
-import { matchesTaskCreators } from '@/features/bots/botFollowScopes';
+import { groupAssistantSessionIndexKey, matchesTaskCreators } from '@/features/bots/botFollowScopes';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
@@ -149,6 +149,22 @@ export function cutoffForLastActivity(
 ): number | null {
   if (lastActivity === 'all') return null;
   return now - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
+}
+
+export function omitNestedSidebarTasks(
+  sessions: Session[],
+  nestedTaskKeys: ReadonlySet<string>,
+  mode: TaskListMode,
+  creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
+): Session[] {
+  const omit = (session: Session) => {
+    if (session.status !== 'active' || session.pinnedAt || !nestedTaskKeys.has(sessionRowKey(session))) return false;
+    if (mode === 'inbox' || session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return true;
+    const projectDir = normalizeWorkingDir(sessionTaskProjectDirectory(session));
+    return !projectDir || isTeammateProjectPath(projectDir)
+      || creatorIndex.has(groupAssistantSessionIndexKey(session.id, session.deviceLinkDeviceId));
+  };
+  return sessions.some(omit) ? sessions.filter(session => !omit(session)) : sessions;
 }
 
 export function filterSidebarTasks(

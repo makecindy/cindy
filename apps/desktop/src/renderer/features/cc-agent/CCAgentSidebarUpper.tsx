@@ -189,6 +189,7 @@ import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
 import {
   cutoffForLastActivity,
   filterSidebarTasks,
+  omitNestedSidebarTasks,
 } from './lib/sidebarTaskFilters';
 import { useTaskCreatedHideAttentionSignals } from './lib/useTaskCreatedHideAttentionSignals';
 import { matchesSidebarSessionStatus } from './lib/sidebarSessionStatusFilter';
@@ -1647,10 +1648,6 @@ function ExpandedView({
   const dedupeNestedTasks =
     filter.status === 'active' && filter.creators === 'all' && nestedTaskKeys.size > 0;
   const dedupeInboxNestedTasks = filter.inbox.creators === 'all' && nestedTaskKeys.size > 0;
-  const alreadyShownWithPartner = useCallback((session: Session) => (
-    session.status === 'active' && !session.pinnedAt &&
-    nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
-  ), [nestedTaskKeys]);
   const inboxFilter = filter.inbox;
   const tasksHideAttentionSignals = useTaskCreatedHideAttentionSignals(hideTaskCreated);
   const inboxHideAttentionSignals = useTaskCreatedHideAttentionSignals(inboxFilter.hideTaskCreated);
@@ -1666,21 +1663,12 @@ function ExpandedView({
       ? tasks
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
-  const activityFilteredSessions = useMemo(() => {
-    if (dedupeNestedTasks) {
-      let anyOmitted = false;
-      for (const session of baseActivityFilteredSessions) {
-        if (alreadyShownWithPartner(session)) {
-          anyOmitted = true;
-          break;
-        }
-      }
-      if (anyOmitted) {
-        return baseActivityFilteredSessions.filter((session) => !alreadyShownWithPartner(session));
-      }
-    }
-    return baseActivityFilteredSessions;
-  }, [baseActivityFilteredSessions, alreadyShownWithPartner, dedupeNestedTasks]);
+  const activityFilteredSessions = useMemo(
+    () => dedupeNestedTasks
+      ? omitNestedSidebarTasks(baseActivityFilteredSessions, nestedTaskKeys, 'tasks', taskCreatorIndex)
+      : baseActivityFilteredSessions,
+    [baseActivityFilteredSessions, dedupeNestedTasks, nestedTaskKeys, taskCreatorIndex],
+  );
   const deviceView = useSidebarDeviceView();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices') return EMPTY_DEVICE_LAMP_SESSIONS;
@@ -1698,7 +1686,7 @@ function ExpandedView({
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [deviceView, selectedMachineId, baseActivityFilteredSessions, sessions, remoteProjectSessions,
+  }, [deviceView, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, projectKeyScope, hideAutomations,
     hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceLamps = useMemo(
@@ -1728,21 +1716,12 @@ function ExpandedView({
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
     [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
   );
-  const inboxSourceSessions = useMemo(() => {
-    if (dedupeInboxNestedTasks) {
-      let anyOmitted = false;
-      for (const session of baseInboxSourceSessions) {
-        if (alreadyShownWithPartner(session)) {
-          anyOmitted = true;
-          break;
-        }
-      }
-      if (anyOmitted) {
-        return baseInboxSourceSessions.filter((session) => !alreadyShownWithPartner(session));
-      }
-    }
-    return baseInboxSourceSessions;
-  }, [baseInboxSourceSessions, alreadyShownWithPartner, dedupeInboxNestedTasks]);
+  const inboxSourceSessions = useMemo(
+    () => dedupeInboxNestedTasks
+      ? omitNestedSidebarTasks(baseInboxSourceSessions, nestedTaskKeys, 'inbox', taskCreatorIndex)
+      : baseInboxSourceSessions,
+    [baseInboxSourceSessions, dedupeInboxNestedTasks, nestedTaskKeys, taskCreatorIndex],
+  );
   const isInboxTeammateTask = isTeammateOwnInboxTask;
   const inboxGroups = useProjectGroups(inboxSourceSessions, projectAliases.aliases, true,
     undefined, localPlatform, undefined, projectAliasMembers);

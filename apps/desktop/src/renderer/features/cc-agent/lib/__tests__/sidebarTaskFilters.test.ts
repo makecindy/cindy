@@ -1,3 +1,5 @@
+import { withGroupAssistantSessions } from '@/features/bots/botFollowScopes';
+import { groupSessions } from '../projectGrouping';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
@@ -23,6 +25,7 @@ import {
 import {
   collectSidebarHiddenSessionIds,
   filterSidebarTasks,
+  omitNestedSidebarTasks,
   isSessionHiddenBySidebarRules,
   type SidebarTaskAttentionSignals,
   type SidebarVisibilityContext,
@@ -64,6 +67,36 @@ function makeSession(overrides: Partial<Session> & { id: string }): Session {
 }
 
 const emptyCreators = new Map<string, ReadonlySet<string>>();
+
+describe('partner tasks in sidebar project groups', () => {
+  const partner = makeSession({
+    id: 'delegated', deviceLinkDeviceId: 'host', projectDir: '/project/P',
+    workingDir: '/checkout/task', createdBySession: { sessionId: 'buddy-chat', botId: 'buddy' },
+  });
+  const dialogue = makeSession({ id: 'conversation', workspaceKind: 'dialogue' });
+  const otherDevice = { ...dialogue, deviceLinkDeviceId: 'other-host' };
+  const groupTask = makeSession({ id: 'group-owned' });
+  const pinned = makeSession({ id: 'pinned', pinnedAt: '2026-11-26T10:00:00.000Z' });
+  const ordinary = makeSession({ id: 'ordinary' });
+  const nested = new Set([partner, dialogue, groupTask, pinned].map(sessionRowKey));
+  const creators = withGroupAssistantSessions(emptyCreators, new Map([['group', [groupTask]]]));
+
+  it.each(['/project/P', '/project/Q'])('opens the delegated task from its current project %s', projectDir => {
+    const current = { ...partner, projectDir };
+    const inputs = [current, ordinary, dialogue, otherDevice, groupTask, pinned];
+    const groups = groupSessions(omitNestedSidebarTasks(inputs, nested, 'tasks', creators));
+    expect(groups.projects.map(project => [project.workingDir, project.sessions.map(sessionRowKey)]))
+      .toEqual(expect.arrayContaining([[projectDir, [sessionRowKey(current)]], ['/repo', [sessionRowKey(ordinary)]]]));
+    expect(groups.projects).toHaveLength(2);
+    expect(groups.dialogues).toEqual([otherDevice]);
+    expect(groups.pinned).toEqual([pinned]);
+  });
+
+  it('keeps delegated and group-owned tasks in their existing inbox sections', () => {
+    expect(omitNestedSidebarTasks([partner, ordinary, groupTask, pinned], nested, 'inbox', creators))
+      .toEqual([ordinary, pinned]);
+  });
+});
 
 describe('filterSidebarTasks', () => {
   it('hides scheduler, legacy [Schedule] prefix, and teammate routine tasks when hideAutomations is enabled', () => {
