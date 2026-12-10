@@ -149,7 +149,23 @@ describe('summarizeOpenPlan', () => {
       '{"tasks":[{"id":"1","subject":"Inspect logs","status":"in_progress"}]}',
     );
     expect(sourceMessages[2]?.toolUseId).toBe('tg-1');
-    expect(sourceMessages[2]?.content).toBe('{"id":"2","text":"Backup","status":"completed"}');
+    expect(sourceMessages[2]?.content).toEqual({ id: '2', text: 'Backup', status: 'completed' });
+  });
+
+  it('keeps content.id as the tool-use id and preserves text result bodies', () => {
+    const [message] = toPlanSourceMessages([
+      {
+        clientId: 'tr-4',
+        role: 'tool_result',
+        content: { id: 'toolu_01Task', text: 'Task #1 created successfully: Inspect logs' },
+        createdAt: 1_700_000_004_000,
+      },
+    ]);
+    expect(message?.toolUseId).toBe('toolu_01Task');
+    expect(message?.content).toEqual({
+      id: 'toolu_01Task',
+      text: 'Task #1 created successfully: Inspect logs',
+    });
   });
 });
 

@@ -3965,8 +3965,18 @@ export function createTurnRunner(
     clearSilentStopSettleWait(t);
     clearTranspondTicker(t);
     clearRunningIndicators(t.activity);
+    const completionData = completion?.data as {
+      cancelled?: unknown;
+      stopReason?: unknown;
+      plan?: unknown;
+    } | null | undefined;
+    const aborted = completionData?.cancelled === true || completionData?.stopReason === 'cancelled';
+    if (aborted) clearRunningIndicators(t.activity);
+    const completionPlan = completionData?.plan;
+    if (Array.isArray(completionPlan)) applyPlanTerminalSnapshot(t.activity, completionPlan);
+    const abortedPlan = aborted ? buildPlanSnapshot(t.activity) : null;
     try {
-      if (!t.buffer.trim() && t.mediaAbsPaths.length === 0 && !errMsg) {
+      if (!t.buffer.trim() && t.mediaAbsPaths.length === 0 && !errMsg && !abortedPlan) {
         if (t.streamingHandlePromise) await t.streamingHandlePromise;
         if (sessionStates.get(state.makerSession.id) === state) {
           await t.streamingHandle?.finalize('');
@@ -4011,21 +4021,20 @@ export function createTurnRunner(
       const handle = await ensureTranspondHandle(state, t);
       if (sessionStates.get(state.makerSession.id) !== state) return;
       if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
-      const completionPlan = (completion?.data as { plan?: unknown } | null | undefined)?.plan;
-      if (Array.isArray(completionPlan)) applyPlanTerminalSnapshot(t.activity, completionPlan);
       const transpondProcess =
-        !errMsg && channel === 'feishu' && body.trim() && t.activity.plan.length > 0
+        !errMsg && !aborted && channel === 'feishu' && t.activity.plan.length > 0
           ? buildActivityRecord(t.activity, Date.now())
           : null;
-      const transpondErrorPlan = errMsg ? buildPlanSnapshot(t.activity) : null;
-      const structuredTranspondErrorPlan =
-        transpondErrorPlan && channel === 'feishu' ? transpondErrorPlan : null;
+      const transpondExpandedPlan =
+        errMsg || aborted || !body.trim() ? buildPlanSnapshot(t.activity) : null;
+      const structuredTranspondPlan =
+        transpondExpandedPlan && channel === 'feishu' ? transpondExpandedPlan : null;
       const finalBody =
-        transpondErrorPlan && !structuredTranspondErrorPlan
-          ? [renderPlanMarkdown(transpondErrorPlan), body].filter(Boolean).join('\n\n')
+        transpondExpandedPlan && !structuredTranspondPlan
+          ? [renderPlanMarkdown(transpondExpandedPlan), body].filter(Boolean).join('\n\n')
           : body;
       if (transpondProcess) await handle.finalize(finalBody, { process: transpondProcess });
-      else if (structuredTranspondErrorPlan) await handle.finalize(finalBody, { plan: structuredTranspondErrorPlan });
+      else if (structuredTranspondPlan) await handle.finalize(finalBody, { plan: structuredTranspondPlan });
       else await handle.finalize(finalBody);
     } catch (err) {
       if (deliveryGeneration !== null && isImAccountGenerationCurrent(deliveryGeneration) &&
@@ -5250,9 +5259,11 @@ export function createTurnRunner(
     const abortedPlan = aborted ? turn.presenter.planSnapshot() : null;
     const structuredAbortedPlan = abortedPlan && usesStructuredPlanPanel(turn) ? abortedPlan : null;
     const rawFinalView = composeStreamingView(turn);
+    const planMarkdownFallback =
+      abortedPlan && (!structuredAbortedPlan || !turn.streamingHandle) ? abortedPlan : null;
     const finalView =
-      abortedPlan && !structuredAbortedPlan
-        ? [renderPlanMarkdown(abortedPlan), rawFinalView].filter(Boolean).join('\n\n')
+      planMarkdownFallback
+        ? [renderPlanMarkdown(planMarkdownFallback), rawFinalView].filter(Boolean).join('\n\n')
         : rawFinalView;
     if (turn.streamingOutputInvalidated) {
     } else if (output.kind === 'rich-card' && output.commitFinal && turn.userMessageId) {
@@ -5273,7 +5284,7 @@ export function createTurnRunner(
         );
       } else {
         const process =
-          !aborted && output.kind === 'rich-card' && finalView.trim()
+          !aborted && output.kind === 'rich-card' && (finalView.trim() || turn.presenter.activity.plan.length > 0)
             ? buildActivityRecord(turn.presenter.activity, Date.now())
             : null;
         await finalizeTurnStream(
@@ -5282,7 +5293,7 @@ export function createTurnRunner(
           process ? { process } : undefined,
         );
       }
-    } else if (!finalView.trim() && turn.mediaAbsPaths.length === 0) {
+    } else if (!finalView.trim() && turn.mediaAbsPaths.length === 0 && !abortedPlan) {
       try {
         if (output.kind === 'chunked-text') {
           await output.commitFinal({
@@ -5301,7 +5312,7 @@ export function createTurnRunner(
       }
     } else {
       try {
-        const fallbackText = composeStreamingView(turn);
+        const fallbackText = finalView;
         if (turn.commitChunkedFinal) {
           await turn.commitChunkedFinal({
             userId,

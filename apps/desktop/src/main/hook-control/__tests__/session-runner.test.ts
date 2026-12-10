@@ -5603,6 +5603,42 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     } finally { snapshot.mockRestore(); read.mockRestore(); }
   });
 
+  it('returns the continuation process record so official final delivery keeps the plan', async () => {
+    h.listMessagesForAgentHandoff.mockResolvedValueOnce([
+      {
+        clientId: 'plan-1',
+        role: 'tool_use',
+        content: { toolName: 'TaskCreate', input: { subject: '续跑任务' }, toolUseId: 'task-create-1' },
+        createdAt: 1_700_000_000_000,
+        agentMeta: null,
+      },
+      {
+        clientId: 'result-1',
+        role: 'tool_result',
+        content: { toolUseId: 'task-create-1', result: 'Task #1 created successfully: 续跑任务' },
+        createdAt: 1_700_000_001_000,
+        agentMeta: null,
+      },
+    ]);
+    fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+    const onEnd = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    runner.watchContinuation!(watchReq({ onEnd }).req as never);
+    await vi.waitFor(() => expect(h.listMessagesForAgentHandoff).toHaveBeenCalled());
+    await flush();
+    const emit = h.eventCbs.get('sess-live')!;
+    emit({
+      type: 'tool_use',
+      data: { toolName: 'TaskUpdate', toolUseId: 'task-update-1', input: { taskId: '1', status: 'in_progress' } },
+    });
+    emit({ type: 'text', data: { text: '续跑结果', isFinal: true } });
+    emit({ type: 'done', data: null });
+    await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+    expect(onEnd.mock.calls[0]![0].process?.plan?.items).toEqual([
+      { content: '续跑任务', status: 'in_progress' },
+    ]);
+  });
+
   it('does not stat a rejected hostless network image while finalizing the reply', async () => {
     const source = 'xdt-image:////attacker/share/100%.png';
     const snapshot = vi.spyOn(taskImages, 'materializeTaskImageTextResult').mockImplementation(async (_id, text) =>

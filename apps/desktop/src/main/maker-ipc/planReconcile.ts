@@ -24,24 +24,20 @@ function toRenderSourceMessage(row: PlanReconcileCandidateRow): MessageRenderSou
       ? row.toolUseId
       : typeof content?.toolUseId === 'string' && content.toolUseId.length > 0
         ? content.toolUseId
+        : typeof content?.id === 'string' && content.id.length > 0
+          ? content.id
         : undefined;
   const meta = row.agentMeta ?? null;
   const parentToolUseId =
     typeof content?.parentToolUseId === 'string' ? content.parentToolUseId : undefined;
-  const looksLikeTaskRecordPayload =
-    content !== null &&
-    ('tasks' in content ||
-      'task' in content ||
-      'id' in content ||
-      'taskId' in content ||
-      'task_id' in content);
+  const hasToolResultText =
+    typeof content?.content === 'string' ||
+    typeof content?.result === 'string' ||
+    typeof content?.text === 'string';
   const normalizedContent =
     row.role === 'tool_result' &&
     content !== null &&
-    (looksLikeTaskRecordPayload ||
-      (typeof content.content !== 'string' &&
-        typeof content.result !== 'string' &&
-        typeof content.text !== 'string'))
+    !hasToolResultText
       ? JSON.stringify(row.content)
       : row.content;
   return {

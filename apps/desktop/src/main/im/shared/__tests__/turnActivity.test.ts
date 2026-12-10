@@ -487,6 +487,26 @@ describe('task plan progress — distinct styling & full multi-engine lifecycle'
     expect(snapshot?.items.at(-1)?.content).toBe('步骤 11');
   });
 
+  it('names the first pending step in the header when no item is in progress', () => {
+    const activity = createTurnActivity(0);
+    pushToolStep(
+      activity,
+      'update_plan',
+      {
+        plan: [
+          { step: '已完成步骤', status: 'completed' },
+          { step: '下一条待执行', status: 'pending' },
+          { step: '更后面的步骤', status: 'pending' },
+        ],
+      },
+      'plan:no-active',
+    );
+
+    const snapshot = buildPlanSnapshot(activity);
+    expect(snapshot?.title).toBe('1/3 · 下一条待执行');
+    expect(snapshot?.items[0]?.content).toBe('已完成步骤');
+  });
+
   it('attaches the plan to buildActivityRecord both with and without regular tool steps', () => {
     const planOnly = createTurnActivity(0);
     pushToolStep(

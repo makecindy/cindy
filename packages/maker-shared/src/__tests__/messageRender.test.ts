@@ -2123,6 +2123,20 @@ describe('createLivePlanTracker', () => {
     ]);
   });
 
+  it('merges late history so a continuation TaskUpdate can resolve a previously created task', () => {
+    const tracker = createLivePlanTracker();
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '1', status: 'in_progress' }, 'tu-live')).toBe(false);
+    expect(tracker.getPlan()).toBeNull();
+
+    tracker.seedFromMessages([
+      { role: 'user', clientId: 'u1', content: 'Run migration' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: 'Backup' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: Backup' } },
+    ]);
+
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'in_progress' }]);
+  });
+
   it('applies Codex terminal plan snapshot without activating on empty non-plan turns', () => {
     const idle = createLivePlanTracker();
     expect(idle.applyTerminalSnapshot([])).toBe(false);

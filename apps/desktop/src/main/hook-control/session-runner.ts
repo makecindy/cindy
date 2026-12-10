@@ -705,6 +705,25 @@ function turnTextsFor(observer: HookTurnObserver): HookTurnTexts {
   };
 }
 
+async function seedPresenterPlanHistory(
+  sessionId: string,
+  presenter: ReturnType<typeof createTurnPresenter>,
+  log: { warn(msg: string): void },
+): Promise<void> {
+  try {
+    const rows = await readImRuntimePorts().enqueueDurableWrite(
+      sessionId,
+      `plan-reconcile-read:${sessionId}`,
+      () => listMessagesForAgentHandoff(sessionId, 1000),
+    );
+    presenter.seedPlanHistory(toPlanSourceMessages(rows));
+  } catch (err) {
+    log.warn(
+      `hook plan history preload failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 const OUTBOUND_IMAGE_SHRINK_LADDER = [
   { maxEdgePx: 4096, webpQuality: 85 },
   { maxEdgePx: 3072, webpQuality: 82 },
@@ -2778,12 +2797,19 @@ function beginContinuationWatch(
   let claimed = false;
   let settled = false;
   const useTelegramProgressParity = req.source?.im === 'telegram';
-  const observer = observeHookTurn(session, {
-    onTurnTerminal: req.onSettling,
+  const presenter = createTurnPresenter({
+    mode: 'finalized-segments',
     renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
     onProgress: (text, meta) => {
       if (claimed) req.onProgress(text, meta);
     },
+    ...(useTelegramProgressParity ? { progressBodyMode: 'whole' as const } : {}),
+  });
+  const presenterPlanHistoryReady = seedPresenterPlanHistory(session.id, presenter, log);
+  const observer = observeHookTurn(session, {
+    presenter,
+    onTurnTerminal: req.onSettling,
+    renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
     ...(useTelegramProgressParity
       ? { progressBodyMode: 'whole' as const, flushProgressOnDone: true }
       : {}),
@@ -2801,22 +2827,26 @@ function beginContinuationWatch(
     if (settled) return;
     settled = true;
     observer.stop();
+    presenter.stopProgress();
     req.onSettling?.();
     if (!claimed) {
       req.onAbandon();
       return;
     }
     if (errorMessage !== null && observer.errorReason !== 'output-limit') {
+      const process = observer.processRecord();
       req.onEnd({
         status: 'error',
         finalText: '',
         errorMessage,
         ...(observer.errorReason ? { errorReason: observer.errorReason } : {}),
         durationMs: Date.now() - startedAt,
+        ...(process ? { process } : {}),
       });
       return;
     }
     void (async () => {
+      await presenterPlanHistoryReady;
       const collected = await collectOutboundForFinalText(
         ports,
         session.id,
@@ -2826,6 +2856,7 @@ function beginContinuationWatch(
         log,
         req.source?.im,
       );
+      const process = observer.processRecord();
       req.onEnd({
         status: errorMessage === null ? 'ok' : 'error',
         finalText: collected.finalText,
@@ -2833,6 +2864,7 @@ function beginContinuationWatch(
         ...(errorMessage !== null && observer.errorReason ? { errorReason: observer.errorReason } : {}),
         durationMs: Date.now() - startedAt,
         ...(collected.attachments !== undefined ? { attachments: collected.attachments } : {}),
+        ...(process ? { process } : {}),
       });
     })();
   };

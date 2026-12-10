@@ -376,7 +376,9 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const text = this.buffer;
     if (!deps.isCurrent()) return false;
     const hasFinalPlan = Boolean(this.finalPlan && this.finalPlan.items.length > 0);
-    if (!text.trim() && this.extraImageAbsPaths.length === 0 && !hasFinalPlan) {
+    const hasProcessPlan = Boolean(this.process?.plan && this.process.plan.items.length > 0);
+    const hasStructuredPlan = hasFinalPlan || hasProcessPlan;
+    if (!text.trim() && this.extraImageAbsPaths.length === 0 && !hasStructuredPlan) {
       if (this.messageIdValue !== null) await deps.recallEmpty(this.messageIdValue);
       return true;
     }
@@ -485,7 +487,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         deps.footerNote,
         this.finalPlan,
       );
-    } else if (cardTextTrimmed.length > 0 || hasFinalPlan) {
+    } else if (cardTextTrimmed.length > 0 || hasStructuredPlan) {
       cards = buildFinalCards(
         cardText,
         null,

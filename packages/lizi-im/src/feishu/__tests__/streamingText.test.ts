@@ -317,6 +317,31 @@ describe('feishu streaming text', () => {
     });
   });
 
+  it('keeps a plan-only successful finalize when the body is empty', async () => {
+    const handle = await start('ou_owner');
+    await handle.finalize('', {
+      process: {
+        title: '过程记录 · 1/1 · 2s',
+        lines: [],
+        plan: {
+          title: '1/1 · 执行校验',
+          items: [{ content: '执行校验', status: 'completed' }],
+        },
+      },
+    });
+
+    expect(mocks.recallMessage).not.toHaveBeenCalled();
+    const els = cardElements(mocks.patchCardRaw.mock.calls[0][1]) as Array<
+      CardElement & { expanded?: boolean; header?: { title: { content: string } } }
+    >;
+    expect(els[0]).toMatchObject({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { content: '过程记录 · 1/1 · 2s' } },
+    });
+    expect(els[0]?.elements?.[0]?.content).toContain('✓ 执行校验');
+  });
+
   it('sanitizes code fences, backticks, and double asterisks inside Feishu plan items per line', async () => {
     vi.useFakeTimers();
     try {

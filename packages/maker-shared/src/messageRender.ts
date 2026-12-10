@@ -602,6 +602,7 @@ export function createLivePlanTracker(): LivePlanTracker {
   let hasCurrentTurnPlanEvent = false;
   let currentTodos: MessageRenderTodoItem[] | null = null;
   let sequence = 0;
+  let seededHistory = false;
 
   const recompute = (): boolean => {
     if (!hasCurrentTurnPlanEvent) return false;
@@ -647,34 +648,39 @@ export function createLivePlanTracker(): LivePlanTracker {
 
   return {
     seedFromMessages(history: readonly MessageRenderSourceMessageLike[]): void {
-      if (hasCurrentTurnPlanEvent || messages.length > 0) return;
+      if (seededHistory) return;
       const planToolUseIds = collectAgentPlanToolUseIds(history);
       let keptAnyPlan = false;
+      const seeded: MessageRenderSourceMessageLike[] = [];
       for (const message of history) {
         if (isPlanUserBoundary(message)) {
-          messages.push(message);
+          seeded.push(message);
           continue;
         }
         if (isAgentPlanToolName(toolNameOf(message)) && !hasSubagentParent(message)) {
-          messages.push(message);
+          seeded.push(message);
           keptAnyPlan = true;
           continue;
         }
         if (isAgentPlanToolResult(message, planToolUseIds)) {
-          messages.push(message);
+          seeded.push(message);
         }
       }
       if (!keptAnyPlan) {
-        messages.length = 0;
-        currentTurnStartIndex = 0;
         return;
       }
-      messages.push({
+      const liveTail = hasCurrentTurnPlanEvent || messages.length > 0
+        ? messages.slice(currentTurnStartIndex)
+        : [];
+      messages.length = 0;
+      messages.push(...seeded, {
         clientId: 'live-plan-turn-boundary',
         role: 'user',
         content: 'turn',
-      });
-      currentTurnStartIndex = messages.length;
+      }, ...liveTail);
+      currentTurnStartIndex = seeded.length + 1;
+      seededHistory = true;
+      recompute();
     },
 
     applyToolUse,

@@ -287,7 +287,7 @@ export function buildPlanSnapshot(
   const completed = activity.plan.filter((item) => item.status === 'completed').length;
   const activeIndex = activity.plan.findIndex((item) => item.status === 'in_progress');
   const activeItem = activeIndex >= 0 ? activity.plan[activeIndex] : undefined;
-  const summary = activeItem?.content ?? activity.plan[total - 1]?.content ?? '';
+  const summary = activeItem?.content ?? activity.plan.find((item) => item.status === 'pending')?.content ?? activity.plan[total - 1]?.content ?? '';
   const title = summary ? `${completed}/${total} · ${summary}` : `${completed}/${total}`;
 
   let start = 0;

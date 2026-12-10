@@ -1501,13 +1501,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       },
       onSettling: detach,
       onEnd: (outcome) => {
+        void (async () => {
         const wasCancelled = cancelRequested.has(requestKey);
+        const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
+        let clientFinal: TurnEndClientFinal | null = null;
         if (!revoked && claimed && isCurrentGeneration(entry.accountGeneration)) {
-          turnCarrier?.finish();
+          clientFinal = await turnCarrier?.publishFinal({
+            status,
+            finalText: outcome.finalText,
+            ...(outcome.attachments !== undefined && outcome.attachments.length > 0
+              ? { attachments: outcome.attachments }
+              : {}),
+            ...(outcome.process ? { process: outcome.process } : {}),
+          }) ?? null;
+          if (!clientFinal) turnCarrier?.finish();
         }
         cleanup();
         if (revoked || !claimed || !isCurrentGeneration(entry.accountGeneration)) return;
-        const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
         const isError = status === 'error';
         const finalIntent = messageLifecycle?.beginFinal() ?? null;
         const send = sendFns.get(entry.connectionId);
@@ -1524,6 +1534,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               ...(outcome.attachments !== undefined && outcome.attachments.length > 0
                 ? { attachments: outcome.attachments }
                 : {}),
+              ...(clientFinal ? { clientFinal } : {}),
             }),
           ) === true;
         if (!delivered) {
@@ -1553,6 +1564,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             true,
           );
         }
+        })();
       },
       onAbandon: () => {
         cleanup();
