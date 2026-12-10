@@ -116,9 +116,10 @@ export async function downloadFromCdn({ kind, version, platformKey, binPath }) {
   }
 }
 
-export async function downloadDirDistFromCdn({ kind, version, platformKey, destDir, unpack }) {
+export async function downloadDirDistFromCdn({ kind, version, platformKey, destDir, unpack, validate }) {
   const cfg = DIR_DIST_CDN[kind];
   if (!cfg) throw new Error(`Directory CDN fallback not supported for kind: ${kind} (only codex / pi)`);
+  if (typeof validate !== 'function') throw new Error(`Directory CDN fallback for ${kind} requires a validate(dir) check`);
 
   const asset = await tryGetManifestAsset(cfg.manifestField, platformKey, version);
   const expectedSha = normalizeExpectedSha256(asset?.sha256);
@@ -152,6 +153,9 @@ export async function downloadDirDistFromCdn({ kind, version, platformKey, destD
     await unpack({ archivePath, destDir: next, version, platformKey });
     fs.writeFileSync(path.join(next, '.version'), `${version}\n`);
     writeDirDistManifest(next);
+    if (!validate(next)) {
+      throw new Error(`CDN archive for ${kind} ${platformKey}@${version} failed directory validation; keeping the existing runtime`);
+    }
 
     if (fs.existsSync(destDir)) fs.renameSync(destDir, previous);
     try {

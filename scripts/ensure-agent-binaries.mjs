@@ -307,7 +307,14 @@ export async function ensureBinary(
       warn(`${kind} ${platformKey}: upstream failed/slow (${upstreamErr.message}); falling back to CDN...`);
       try {
         if (useDirDistCdn) {
-          await downloadDirDistFromCdn({ kind, version, platformKey, destDir: binDirPath, unpack: mod.unpackCdnDist });
+          await downloadDirDistFromCdn({
+            kind,
+            version,
+            platformKey,
+            destDir: binDirPath,
+            unpack: mod.unpackCdnDist,
+            validate: (dir) => isValidDirDist(dir, path.join(dir, binaryRelativePath), requiredFiles),
+          });
           log(`${kind} ${platformKey}: CDN fallback ok @ ${version} (archive sha256 verified)`);
         } else {
           const r = await downloadFromCdn({ kind, version, platformKey, binPath });

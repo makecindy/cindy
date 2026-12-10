@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 
 import { downloadDirDistFromCdn, downloadFromCdn } from '../agent-binary-cdn-fallback.mjs';
+import { isValidDirDist } from '../ensure-agent-binaries.mjs';
 import { unpackCdnDist as unpackCodexPackage } from '../../tools/codex-package/update.mjs';
 import { unpackCdnDist as unpackPi } from '../../tools/pi/update.mjs';
 import { verifyDirDistManifest } from '../../tools/shared/dir-dist-manifest.mjs';
@@ -223,6 +224,9 @@ function serveDirDist(field, archivePath, archive, overrides = {}) {
   return { hits: () => hits };
 }
 
+const validCodexDist = (dir) => isValidDirDist(dir, path.join(dir, 'bin', 'codex'));
+const validPiDist = (dir) => isValidDirDist(dir, path.join(dir, 'pi'));
+
 function previousRuntime(t, binDir) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cdn-dist-dest-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -238,7 +242,7 @@ test('downloadDirDistFromCdn(codex): 校验 sha 与包清单后整体替换旧�
   serveDirDist('codexPackage', CODEX_ARCHIVE_PATH, archive);
   const destDir = previousRuntime(t, 'codex-package-bin');
 
-  await downloadDirDistFromCdn({ kind: 'codex', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackCodexPackage });
+  await downloadDirDistFromCdn({ kind: 'codex', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackCodexPackage, validate: validCodexDist });
 
   assert.deepEqual(fs.readFileSync(path.join(destDir, 'bin', 'codex')), CODEX_ENTRYPOINT);
   assert.equal(fs.readFileSync(path.join(destDir, '.version'), 'utf8').trim(), VERSION);
@@ -252,7 +256,7 @@ test('downloadDirDistFromCdn(pi): 包里缺主题文件时按 pi 的规则补齐
   serveDirDist('pi', PI_ARCHIVE_PATH, archive);
   const destDir = previousRuntime(t, 'pi-bin');
 
-  await downloadDirDistFromCdn({ kind: 'pi', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackPi });
+  await downloadDirDistFromCdn({ kind: 'pi', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackPi, validate: validPiDist });
 
   assert.deepEqual(fs.readFileSync(path.join(destDir, 'pi')), PI_BINARY);
   assert.deepEqual(
@@ -273,7 +277,7 @@ for (const [label, files, overrides, expected] of [
     const destDir = previousRuntime(t, 'codex-package-bin');
 
     await assert.rejects(
-      downloadDirDistFromCdn({ kind: 'codex', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackCodexPackage }),
+      downloadDirDistFromCdn({ kind: 'codex', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackCodexPackage, validate: validCodexDist }),
       expected,
     );
 
@@ -289,8 +293,38 @@ test('downloadDirDistFromCdn: 清单版本与 pin 不一致时不下载', async 
   const destDir = previousRuntime(t, 'codex-package-bin');
 
   await assert.rejects(
-    downloadDirDistFromCdn({ kind: 'codex', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackCodexPackage }),
+    downloadDirDistFromCdn({ kind: 'codex', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackCodexPackage, validate: validCodexDist }),
     new RegExp(`no verifiable codexPackage@${VERSION.replaceAll('.', '\\.')} for linux-x64`),
+  );
+  assert.equal(served.hits(), 0);
+  assert.equal(fs.readFileSync(path.join(destDir, 'stale.txt'), 'utf8'), 'old');
+});
+
+test('downloadDirDistFromCdn(codex): 入口是 LFS 占位文件时在替换前拒绝，保留原目录且不留暂存目录', async (t) => {
+  const files = codexPackageFiles();
+  files['bin/codex'] = 'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'cd'.repeat(32) + '\nsize 4096\n';
+  const archive = packDist(files);
+  serveDirDist('codexPackage', CODEX_ARCHIVE_PATH, archive);
+  const destDir = previousRuntime(t, 'codex-package-bin');
+
+  await assert.rejects(
+    downloadDirDistFromCdn({ kind: 'codex', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackCodexPackage, validate: validCodexDist }),
+    /failed directory validation; keeping the existing runtime/,
+  );
+
+  assert.equal(fs.readFileSync(path.join(destDir, 'stale.txt'), 'utf8'), 'old');
+  assert.equal(fs.readFileSync(path.join(destDir, '.version'), 'utf8').trim(), '0.0.1');
+  assert.deepEqual(fs.readdirSync(path.dirname(destDir)), ['linux-x64']);
+});
+
+test('downloadDirDistFromCdn: 未提供 validate 时不下载也不动原目录', async (t) => {
+  const archive = packDist(codexPackageFiles());
+  const served = serveDirDist('codexPackage', CODEX_ARCHIVE_PATH, archive);
+  const destDir = previousRuntime(t, 'codex-package-bin');
+
+  await assert.rejects(
+    downloadDirDistFromCdn({ kind: 'codex', version: VERSION, platformKey: 'linux-x64', destDir, unpack: unpackCodexPackage }),
+    /requires a validate\(dir\) check/,
   );
   assert.equal(served.hits(), 0);
   assert.equal(fs.readFileSync(path.join(destDir, 'stale.txt'), 'utf8'), 'old');
