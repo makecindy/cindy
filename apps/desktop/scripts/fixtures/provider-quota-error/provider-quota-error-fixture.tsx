@@ -10,7 +10,10 @@ const error = '402: {"message":"OpenAIException - Insufficient Balance","type":"
 void mountPage({
   render: ctx => (
     <div className="p-4">
-      {ctx.case.startsWith('shared-resume')
+      {ctx.case === 'plugin-cooling'
+        ? <ErrorBanner error={'LAZY_CREATE_FAILED: No subscription account is available\npoolReason=cooling\nresetAtMs=1900000000000'}
+            agentKind="acp" inputNotDispatched onRetry={() => {}} retryText="original input" />
+        : ctx.case.startsWith('shared-resume')
         ? ctx.case === 'shared-resume-tail'
           ? <ErrorTailErrorBanner errorText={resumeError} agentKind="codex" agentDeviceId="share:fixture"
               onContinue={() => {}} onDismiss={() => {}} onChooseComputer={chooseComputer} />

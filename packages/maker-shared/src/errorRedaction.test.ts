@@ -534,6 +534,11 @@ describe('subscription account startup guidance', () => {
       expect(localizeSubscriptionAccountError(`[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic${metadata}`, t)).toBe('chat.subscriptionAccountError.limited');
     });
   it('keeps old ambiguous failures cause-neutral and rejects unrelated messages', () => {
+    const pool = 'LAZY_CREATE_FAILED: No subscription account is available\npoolReason=';
+    expect(localizeSubscriptionAccountError(pool + 'quota\nresetAtMs=100', t)).toBe('chat.subscriptionAccountError.poolModelLimited');
+    expect(localizeSubscriptionAccountError(pool + 'login', t)).toBe('chat.subscriptionAccountError.loginRequired');
+    expect(localizeSubscriptionAccountError(pool + 'verification', t)).toBe('chat.subscriptionAccountError.poolVerification');
+    expect(localizeSubscriptionAccountError(pool + 'some upstream text', t)).toBeNull();
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: The task subscription account requires login or quota reset', t)).toBe('chat.subscriptionAccountError.legacy');
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: No subscription account is available', t)).toBe('chat.subscriptionAccountError.poolUnavailable');
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: [SUBSCRIPTION_POOL_MODEL_LIMITED] diagnostic\nresetAtMs=1900000000000\notherAccountSignedOut=true', t, 'zh-CN'))

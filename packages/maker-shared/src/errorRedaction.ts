@@ -724,6 +724,17 @@ export function isAmbiguousLegacySubscriptionError(message: string): boolean {
   return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message);
 }
 
+export type PluginPoolRejection = 'login' | 'verification' | 'quota' | 'cooling';
+
+export function pluginPoolUnavailableMessage(reason: PluginPoolRejection, resetAtMs?: number): string {
+  return `No subscription account is available\npoolReason=${reason}`
+    + (resetAtMs !== undefined ? `\nresetAtMs=${resetAtMs}` : '');
+}
+
+export function matchSubscriptionPoolUnavailable(message: string): RegExpExecArray | null {
+  return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available(?:\npoolReason=(login|verification|quota|cooling)(?:\nresetAtMs=\d{1,16})?)?$/.exec(message);
+}
+
 export function localizeSubscriptionAccountError(
   message: string,
   translate: (key: string, options?: { resetAt: string }) => string,
@@ -767,8 +778,20 @@ export function localizeSubscriptionAccountError(
       return guidance.join(' ');
     }
   }
-  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(message))
-    return translate('chat.subscriptionAccountError.poolUnavailable');
+  const pool = matchSubscriptionPoolUnavailable(message);
+  if (pool) {
+    switch (pool[1]) {
+      case 'login': return translate('chat.subscriptionAccountError.loginRequired');
+      case 'verification': return translate('chat.subscriptionAccountError.poolVerification');
+      case 'quota':
+      case 'cooling': {
+        const reason = translate(pool[1] === 'quota' ? 'chat.subscriptionAccountError.poolModelLimited' : 'chat.subscriptionAccountError.poolCooling');
+        const resetAt = subscriptionRetryTime(message, locale);
+        return resetAt ? reason + ' ' + translate('chat.subscriptionAccountError.poolRetryUntil', { resetAt }) : reason;
+      }
+      default: return translate('chat.subscriptionAccountError.poolUnavailable');
+    }
+  }
   if (isAmbiguousLegacySubscriptionError(message))
     return translate('chat.subscriptionAccountError.legacy');
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
