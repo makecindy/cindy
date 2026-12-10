@@ -551,6 +551,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         }
         return contract.map ? contract.map(result) : result;
       };
+      if (contract.hostPath.startsWith('/api/subagent-runs/')) {
+        const { controllerDeviceId } = remoteResourceContext(contract.desktopChannel);
+        const assertAccess = captureResourceAccess(controllerDeviceId, false);
+        assertAccess();
+        const result = await invoke();
+        assertAccess();
+        return result;
+      }
       const enqueue = contract.desktopChannel === MAKER_INVOKE.INPUT_ENQUEUE;
       const options = args[2] as { durableDelivery?: unknown; unsentInput?: unknown } | undefined;
       const retainedMutation = contract.desktopChannel === MAKER_INVOKE.INPUT_REMOVE && options?.unsentInput !== undefined;
