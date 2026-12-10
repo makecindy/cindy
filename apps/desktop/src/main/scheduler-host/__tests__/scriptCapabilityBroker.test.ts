@@ -1596,6 +1596,26 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
     )).rejects.toMatchObject({ code: "STALE_GENERATION" });
   });
 
+  it.each([
+    ["missing store", undefined],
+    ["missing lease", { read: async () => null }],
+  ] as const)("rejects resident calls with a %s without affecting oneshot calls", async (_label, residentLeaseStore) => {
+    const broker = new SharedBroker({} as never, {
+      residentStateStore: new ResidentStateStore(dir),
+      residentLeaseStore,
+    } as never);
+    const request = { method: "state.set", params: { key: "k", value: 1 } };
+    const grants = new Set(["state.set"] as const);
+    const context = { schedule: schedule() };
+    await expect(broker.call(request, grants, { ...context, generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), context))
+      .resolves.toMatchObject({ found: false });
+    await broker.call(request, grants, context);
+    await expect(broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), context))
+      .resolves.toMatchObject({ found: true, value: 1 });
+  });
+
   it("stale resident generations cannot read or write state", async () => {
     const broker = new SharedBroker({} as never, {
       residentStateStore: new ResidentStateStore(dir),
@@ -1639,7 +1659,11 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
 
   it("notify is limited to 10 per executor per hour and denies without the grant", async () => {
     const notifyUser = vi.fn();
-    const broker = new SchedulerScriptCapabilityBroker({ notifyUser } as never);
+    let generation = 2;
+    const broker = new SchedulerScriptCapabilityBroker({
+      notifyUser,
+      residentLeaseStore: { read: async () => ({ generation }) },
+    } as never);
     for (let i = 0; i < 10; i += 1) {
       await broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 });
     }
@@ -1647,6 +1671,7 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
       broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 }),
     ).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(notifyUser).toHaveBeenCalledTimes(10);
+    generation = 3;
     await expect(
       broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 3 }),
     ).resolves.toBeTruthy();

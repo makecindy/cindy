@@ -262,14 +262,12 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     };
   }
 
-  private async assertResidentGeneration(context: { schedule: Schedule; generation?: number }): Promise<void> {
-    if (context.generation === undefined) return;
+  private async assertResidentGeneration(scheduleId: string, generation: number): Promise<void> {
     const raw = this.runtime.residentLeaseStore;
     const store = typeof raw === 'function' ? raw() : raw;
-    if (!store) return;
-    const lease = await store.read(context.schedule.id);
-    if (!lease || lease.generation !== context.generation) {
-      fail('STALE_GENERATION', `resident generation ${context.generation} is no longer current`);
+    const lease = await store?.read(scheduleId);
+    if (!lease || lease.generation !== generation) {
+      fail('STALE_GENERATION', `resident generation ${generation} cannot be verified as current`);
     }
   }
 
@@ -287,7 +285,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown> {
     const params = request.params;
-    if (context.generation !== undefined) await this.assertResidentGeneration(context);
+    if (context.generation !== undefined) await this.assertResidentGeneration(context.schedule.id, context.generation);
     const runId = context.runId ?? '';
     switch (request.method) {
       case 'host.capabilities':
