@@ -631,42 +631,46 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       keys.push(`${session.deviceLinkDeviceId ?? ''}:${session.id}`);
     };
     const collectPartnerRow = (rowKey: string) => {
+      if (!(nestedExpandOverrides[rowKey] ?? true)) return;
       const summary = nestedTasksByPartner.get(rowKey);
       if (!summary) return;
       for (const { session } of [...summary.allTasks, ...summary.sidebarTasks]) pushKey(session);
     };
     const collectGroupRow = (groupId: string) => {
+      if (!(nestedExpandOverrides['group:' + groupId] ?? true)) return;
       const summary = nestedTasksByGroup.get(groupId);
       if (!summary) return;
       for (const { session } of summary.sidebarTasks) pushKey(session);
     };
-    if (showIconStrip) {
-      if (!(collapsed ? collapsedTasksExpanded : iconTasksExpanded)) return keys;
-      const rowKeys = new Set<string>();
-      for (const entry of iconChats) {
-        if (entry.kind === 'group') rowKeys.add(`group:${entry.group.id}`);
-        else if (entry.kind === 'cindy') rowKeys.add('cindy-devices');
-        else rowKeys.add('deviceId' in entry.bot ? remoteBotKey(entry.bot) : `local:${entry.bot.id}`);
+    const collectEntry = (entry: (typeof visibleChats)[number]) => {
+      if (entry.kind === 'group') {
+        collectGroupRow(entry.group.id);
+        return;
       }
-      for (const rowKey of rowKeys) collectPartnerRow(rowKey);
+      collectPartnerRow(entry.kind === 'cindy' ? 'cindy-devices'
+        : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : 'local:' + entry.bot.id);
+    };
+    const taskStripExpanded = collapsed ? collapsedTasksExpanded : iconTasksExpanded;
+    if (showIconStrip) {
+      if (taskStripExpanded) {
+        for (const entry of visibleChats) collectEntry(entry);
+      }
       return keys;
     }
-    if (collapsed) return keys;
-    for (const entry of displayedChats) {
-      if (entry.kind === 'group') {
-        const groupKey = `group:${entry.group.id}`;
-        if (!(nestedExpandOverrides[groupKey] ?? true)) continue;
-        collectGroupRow(entry.group.id);
-        continue;
+    if (collapsed) {
+      const renderedEntries = new Set(attentionChats);
+      for (const entry of attentionChats) collectEntry(entry);
+      if (collapsedTasksExpanded) {
+        for (const entry of visibleChats) {
+          if (!renderedEntries.has(entry)) collectEntry(entry);
+        }
       }
-      const rowKey = entry.kind === 'cindy' ? 'cindy-devices'
-        : 'deviceId' in entry.bot ? remoteBotKey(entry.bot) : `local:${entry.bot.id}`;
-      if (!(nestedExpandOverrides[rowKey] ?? true)) continue;
-      collectPartnerRow(rowKey);
+      return keys;
     }
+    for (const entry of displayedChats) collectEntry(entry);
     return keys;
-  }, [collapsed, collapsedTasksExpanded, displayedChats, iconChats, iconTasksExpanded,
-    nestedExpandOverrides, nestedTasksByGroup, nestedTasksByPartner, showIconStrip]);
+  }, [attentionChats, collapsed, collapsedTasksExpanded, displayedChats, iconTasksExpanded,
+    nestedExpandOverrides, nestedTasksByGroup, nestedTasksByPartner, showIconStrip, visibleChats]);
   const visibleNestedTaskKeys = JSON.stringify([...new Set(renderedNestedTaskKeys)].sort());
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
