@@ -199,6 +199,7 @@ import {
   armDetachedVoiceDraftPersist,
   editorOwnsSourceDraft,
   mergeDetachedVoiceTextIntoDocument,
+  registerPendingComposerSend,
   resolveSourceOwnedComposerExtras,
   voiceLocksCurrentComposer,
 } from './composerSendOwnership';
@@ -598,6 +599,7 @@ interface ChatInputProps {
       onAccepted?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       onDeferredAccepted?: () => void;
+      captureReviewAction?: (sourceSessionId: string) => string | null;
       annotationBurnFailure?: 'abort';
     },
   ) => boolean | void | Promise<boolean | void>;
@@ -3796,6 +3798,8 @@ export function ChatInput({
     editor.commands.focus();
   }, [editor, focusRequest]);
 
+  const [pendingDraftSyncVersion, setPendingDraftSyncVersion] = useState(0);
+
   useEffect(() => {
     if (!editor || !storageKey) return;
     const dataOwnerAtSubscription = editorDataOwnerRef.current;
@@ -3813,6 +3817,9 @@ export function ChatInput({
         JSON.stringify(normalizedDraftText) ===
         JSON.stringify(composerDocIsEmpty(editor.state.doc) ? null : editor.getJSON());
       if (textUnchanged) {
+        if (source === 'local' && (draft.pendingGhostId || draft.focusAtEnd)) {
+          setPendingDraftSyncVersion((version) => version + 1);
+        }
         if (source === 'local' && !editor.isFocused) editor.commands.focus();
         return;
       }
@@ -3827,11 +3834,14 @@ export function ChatInput({
       } finally {
         isRestoringRef.current = false;
       }
+      if (source === 'local' && (draft.pendingGhostId || draft.focusAtEnd)) {
+        setPendingDraftSyncVersion((version) => version + 1);
+      }
     });
   }, [editor, storageKey]);
 
   useEffect(() => {
-    if (!editor || !storageKey || !hasHydratedRef.current) return;
+    if (!editor || !storageKey || !hasHydratedRef.current || composerTypingLocked || !editor.isEditable) return;
     const draft = getComposerDraft(storageKey);
     if (!draft) return;
 
@@ -3861,7 +3871,7 @@ export function ChatInput({
       { silent: true },
     );
     focusComposerEndNextFrame(editor);
-  }, [editor, ghostsForCommand, storageKey, deviceLinkDeviceId, remoteHostId]);
+  }, [editor, ghostsForCommand, storageKey, deviceLinkDeviceId, remoteHostId, composerTypingLocked, pendingDraftSyncVersion]);
 
   useEffect(() => {
     if (!storageKey) {
@@ -4323,6 +4333,13 @@ export function ChatInput({
       });
     }
     if (collaboration) {
+      if (collaboration.onOpenTeamProgress) {
+        actions.push({
+          id: 'collaboration-team-progress',
+          label: t('orca.teamProgress.title'),
+          run: collaboration.onOpenTeamProgress,
+        });
+      }
       const policyDisabled = collaboration.disabled === true;
       const retryable = policyDisabled && !!collaboration.onDisabledActivate;
       actions.push({
@@ -4932,14 +4949,29 @@ export function ChatInput({
   const dispatchSendRef = useRef<(deliveryMode?: MessageDeliveryMode) => void | Promise<void>>(
     () => {},
   );
+  const bindReviewAction = useCallback(() => {
+    if (!sessionId || deviceLinkDeviceId || !window.electronAPI.hostClientMode) return null;
+    const owner = getDataOwnerGeneration();
+    const { dataOwnerId, generation } = owner;
+    if (!dataOwnerId) return null;
+    return (sourceSessionId: string) => sourceSessionId === sessionId && isDataOwnerGenerationCurrent(owner)
+      ? window.electronAPI.maker.captureReviewAction(sessionId, dataOwnerId, generation)
+      : null;
+  }, [sessionId, deviceLinkDeviceId]);
   const dispatchSend = useCallback(
     async (
       deliveryMode: MessageDeliveryMode = 'queue',
+      captureReviewAction?: ReturnType<typeof bindReviewAction>,
       sendOptions?: { independentText?: string },
     ) => {
       if (!editor) return;
       const independentText = sendOptions?.independentText?.trim();
       const independent = Boolean(independentText);
+      const effectiveCaptureReviewAction = independent
+        ? null
+        : captureReviewAction !== undefined
+          ? captureReviewAction
+          : bindReviewAction();
       if (disabled || sendBlocked || sessionModelLoading) return;
       if (
         !independent &&
@@ -5709,6 +5741,7 @@ export function ChatInput({
               deliveryMode,
               providerId: sendProviderId,
               ...(independent ? { independent: true, literalText: true } : {}),
+              ...(effectiveCaptureReviewAction ? { captureReviewAction: effectiveCaptureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent
@@ -5758,6 +5791,7 @@ export function ChatInput({
       disabled,
       sendBlocked,
       sessionModelLoading,
+      bindReviewAction,
       waitForFolders,
       folderTransfers.hasPending,
       sessionId,
@@ -5878,44 +5912,51 @@ export function ChatInput({
 
   const handleClickSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue') => {
-      if (queueEditActive) {
-        await submitQueueEdit();
-        return;
-      }
-      if (voiceBusyOnCurrentComposer) {
-        const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
-        if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
-          return;
-        if (voiceInputStopAndSendPromiseRef.current) {
-          await voiceInputStopAndSendPromiseRef.current;
+      const sendRun = (async () => {
+        if (queueEditActive) {
+          await submitQueueEdit();
           return;
         }
-        const stopAndSend = (async () => {
-          try {
-            await handleVoiceInputStop({ waitForRefinement: true });
-          } catch {
+        if (voiceBusyOnCurrentComposer) {
+          const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
+          if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
+            return;
+          if (voiceInputStopAndSendPromiseRef.current) {
+            await voiceInputStopAndSendPromiseRef.current;
             return;
           }
-          await dispatchSend(deliveryMode);
-        })().finally(() => {
-          if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
-            voiceInputStopAndSendPromiseRef.current = null;
-          }
-        });
-        voiceInputStopAndSendPromiseRef.current = stopAndSend;
-        await stopAndSend;
-        return;
-      }
-      acceptPromptRecommendation();
-      await dispatchSend(deliveryMode);
+          const captureReviewAction = bindReviewAction();
+          const stopAndSend = (async () => {
+            try {
+              await handleVoiceInputStop({ waitForRefinement: true });
+            } catch {
+              return;
+            }
+            await dispatchSend(deliveryMode, captureReviewAction);
+          })().finally(() => {
+            if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
+              voiceInputStopAndSendPromiseRef.current = null;
+            }
+          });
+          voiceInputStopAndSendPromiseRef.current = stopAndSend;
+          await stopAndSend;
+          return;
+        }
+        acceptPromptRecommendation();
+        await dispatchSend(deliveryMode);
+      })();
+      if (storageKey) registerPendingComposerSend(storageKey, sendRun);
+      await sendRun;
     },
     [
       acceptPromptRecommendation,
+      bindReviewAction,
       dispatchSend,
       editor,
       handleVoiceInputStop,
       hasPreparedOrPendingAttachments,
       queueEditActive,
+      storageKey,
       submitQueueEdit,
       voiceBusyOnCurrentComposer,
       voiceInput.draftText,
@@ -5930,7 +5971,7 @@ export function ChatInput({
   const handleComposerSubmitRequest = useCallback(
     (options?: { independentText?: string }) =>
       options?.independentText
-        ? dispatchSend(defaultDeliveryMode, { independentText: options.independentText })
+        ? dispatchSend(defaultDeliveryMode, null, { independentText: options.independentText })
         : handleDefaultSend(),
     [defaultDeliveryMode, dispatchSend, handleDefaultSend],
   );

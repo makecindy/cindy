@@ -85,6 +85,7 @@
   "connecting": "Connexion…",
   "reconnecting": "Reconnexion…",
   "connectionTimeout": "Délai de connexion dépassé. Vérifiez votre réseau et que l'ordinateur est en ligne, puis reconnectez-vous.",
+  "lockScreenServiceRequired": "L’ordinateur Windows est verrouillé et « Contrôle de l’écran de verrouillage » n’est pas actif (une nouvelle autorisation est requise après une mise à jour ou un redémarrage de Cindy). Déverrouillez d’abord l’ordinateur, autorisez à nouveau « Contrôle de l’écran de verrouillage » dans Cindy sous « Paramètres → Connexion à distance → Bureau à distance », puis reconnectez-vous.",
   "screenNotRunning": "L'appareil est éteint. Démarrez-le sur l'ordinateur, puis reconnectez-vous.",
   "liveScreenTitle": "Écran de l’appareil",
   "liveScreenConnecting": "Connexion à l’écran de l’appareil…",

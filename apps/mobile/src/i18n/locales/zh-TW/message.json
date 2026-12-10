@@ -338,6 +338,24 @@
     "you": "你",
     "recentActivity": "最近活動"
   },
+  "svg": {
+    "viewSource": "檢視原始碼",
+    "viewImage": "檢視圖片",
+    "copy": "複製",
+    "copied": "已複製",
+    "copyFailed": "複製失敗",
+    "viewOriginal": "查看原圖",
+    "lossyHint": "部分效果未顯示，可查看原圖",
+    "unsupported": "無法顯示為圖片",
+    "background": "背景",
+    "backgroundLight": "淺色",
+    "backgroundDark": "深色",
+    "backgroundChecker": "棋盤格",
+    "fit": "符合視窗",
+    "actualSize": "1:1",
+    "download": "下載",
+    "downloadFailed": "下載失敗"
+  },
   "actions": {
     "attachmentsPrefix": "附件：{{names}}",
     "justNow": "剛剛",
