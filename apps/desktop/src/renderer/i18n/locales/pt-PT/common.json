@@ -4292,6 +4292,7 @@
         },
         "close": "Fechar",
         "title": "Tarefas que utilizam {{provider}}",
+        "routeTitle": "Tarefas nesta rota que utilizam {{provider}}",
         "total_many": "Total de {{count}}",
         "total_one": "Total de {{count}}",
         "total_other": "Total de {{count}}",

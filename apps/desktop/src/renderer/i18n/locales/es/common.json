@@ -4292,6 +4292,7 @@
         },
         "close": "Cerrar",
         "title": "Tareas que usan {{provider}}",
+        "routeTitle": "Tareas de esta ruta que usan {{provider}}",
         "total_many": "{{count}} en total",
         "total_one": "{{count}} en total",
         "total_other": "{{count}} en total",

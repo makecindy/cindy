@@ -1336,7 +1336,14 @@ export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   request?: Record<string, unknown>;
 }>;
 
+export const REVIEW_LIVE_DELIVERY = Symbol('reviewLiveDelivery');
+
 export interface SendOptions {
+  readonly [REVIEW_LIVE_DELIVERY]?: {
+    readonly threadId: string;
+    check(): void;
+    received(turnId: string): void;
+  };
   readonly [MODEL_REQUEST_CONTROL]?: ModelRequestControl;
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('./pi/cache-compatibility.js').PiCacheCompatibility;
   readonly [ASYNC_QUESTION_ANSWER]?: true;

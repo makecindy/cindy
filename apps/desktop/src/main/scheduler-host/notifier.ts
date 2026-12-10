@@ -1,3 +1,4 @@
+import type { NotifySender } from '@cindy/device-link';
 import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
 
@@ -22,11 +23,18 @@ export interface ScheduleNotifierRuntime {
   getMobileNotifyGeneration(): number;
   isSessionNotificationsMutedSync(sessionId: string): boolean;
   isRunProjectMuted?(target: { sessionId?: string; workingDir?: string }): Promise<boolean>;
+  resolveMobileTeammate?(target: {
+    sessionId?: string;
+    targetSessionId?: string;
+    workingDir?: string;
+    botId?: string;
+  }): Promise<{ teammateBotId: string; teammateAvatar?: NotifySender['avatar'] } | undefined>;
   showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error'; body?: string }): void;
   formatFailureNotificationBody?: (run: ScheduleRun) => string | undefined;
   sendMobileSessionNotify(payload: {
     sessionId: string; title: string; kind: 'done' | 'error'; generation: number; detail?: string;
-    eventId: string; attentionExempt: true;
+    eventId: string; attentionExempt: true; teammateBotId?: string; teammateAvatar?: NotifySender['avatar'];
+    linkToTeammate: false;
   }): void;
 }
 
@@ -77,6 +85,13 @@ export class ScheduleNotifier implements Notifier {
     }
     if (run.sessionId && !mutedByProject && (schedule.notify.desktop || schedule.notify.feishu)) {
       try {
+        const teammate = await this.runtime.resolveMobileTeammate?.({
+          sessionId: run.sessionId,
+          targetSessionId: schedule.targetSessionId,
+          workingDir: schedule.workingDir,
+          botId: schedule.groupDelivery?.botId,
+        }).catch(() => undefined);
+        if (this.runtime.getMobileNotifyGeneration() !== generation) return;
         const detail = run.status === 'success'
           ? [run.groupNeedsConfirmation && imText('scheduler.groupRunPending'), run.resultText].filter(Boolean).join('\n\n')
           : run.errorMsg;
@@ -87,7 +102,10 @@ export class ScheduleNotifier implements Notifier {
           generation,
           eventId: `schedule-run:${run.id}`,
           attentionExempt: true,
+          linkToTeammate: false,
           ...(detail ? { detail } : {}),
+          ...(teammate?.teammateBotId ? { teammateBotId: teammate.teammateBotId } : {}),
+          ...(teammate?.teammateAvatar ? { teammateAvatar: teammate.teammateAvatar } : {}),
         });
       } catch (err) {
         this.deps.logger.warn?.('mobile notify failed', err);

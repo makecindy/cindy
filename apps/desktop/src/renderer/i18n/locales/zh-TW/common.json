@@ -4176,6 +4176,7 @@
         },
         "close": "關閉",
         "title": "正在使用 {{provider}} 的任務",
+        "routeTitle": "這條路由裡正在用 {{provider}} 的任務",
         "total_other": "共 {{count}} 個",
         "menu": "正在使用的任務",
         "activeGroup_other": "活躍中 <qty>{{count}}</qty>",

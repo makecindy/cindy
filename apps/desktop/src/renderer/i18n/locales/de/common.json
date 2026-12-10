@@ -4229,6 +4229,7 @@
         },
         "close": "Schließen",
         "title": "Aufgaben mit {{provider}}",
+        "routeTitle": "Aufgaben in dieser Route mit {{provider}}",
         "total_one": "{{count}} insgesamt",
         "total_other": "{{count}} insgesamt",
         "menu": "Aufgaben in Nutzung",
