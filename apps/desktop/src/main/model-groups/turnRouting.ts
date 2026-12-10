@@ -1,5 +1,6 @@
 import {
   DEFAULT_PROMPT_CACHE_TTL_MS,
+  findModelGroupRoute,
   isAutoModelGroupId,
   MODEL_GROUP_REVISIT_CONTEXT_SHARE,
   MODEL_GROUP_REVISIT_IDLE_MS,
@@ -333,9 +334,11 @@ export async function evaluateModelGroupBeforeSend(
     };
   };
 
+  const boundRoute = !currentInRoute && hoursRedirected ? findModelGroupRoute(config, selection) : null;
   const disabledInAutoRoute = currentInRoute
-    && isAutoModelGroupId(target.route.parent?.id ?? '')
-    && target.route.candidates[currentIdx]?.off === true;
+    ? isAutoModelGroupId(target.route.parent?.id ?? '') && target.route.candidates[currentIdx]?.off === true
+    : !!boundRoute && isAutoModelGroupId(boundRoute.parent?.id ?? '')
+      && boundRoute.candidates.some((c) => c.off === true && modelGroupCandidateKey(c) === currentKey);
   if (disabledInAutoRoute) {
     const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
       const candidate = route.candidates[idx];

@@ -78,9 +78,12 @@ function fact(candidate: ModelGroupCandidate, extra: Partial<ModelGroupCandidate
 
 function setup(
   route: ModelGroupRoute,
-  options: { facts?: (candidate: ModelGroupCandidate) => Partial<ModelGroupCandidateFacts> } = {},
+  options: {
+    facts?: (candidate: ModelGroupCandidate) => Partial<ModelGroupCandidateFacts>;
+    routes?: ModelGroupRoute[];
+  } = {},
 ) {
-  const config: ModelGroupsConfig = { routes: [route] };
+  const config: ModelGroupsConfig = { routes: [route, ...(options.routes ?? [])] };
   const recordDecision = vi.fn();
   const onCommitPick = vi.fn();
   const resolver = createModelGroupResolver({
@@ -220,6 +223,35 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     const { deps } = setup(autoRoute('rotate', [LOCAL_B, SHARE], { autoSwitch: false }));
     expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
       .toEqual({ action: 'keep', reason: 'auto-switch-off' });
+  });
+
+  describe('while an hours exception points the auto route at another route', () => {
+    const night: ModelGroupRoute = { id: 'night', name: 'Night', strategy: 'order', candidates: [SHARE, LOCAL_B] };
+    const allDay: ModelGroupRoute['exceptions'] = [{ when: { type: 'hours', from: 0, to: 24 }, use: { type: 'route', routeId: 'night' } }];
+    const warm: ModelGroupTurnCurrentRoute = { ...CURRENT, sdkSessionId: 'thread', lastTurnEndedAt: NOW - 5_000 };
+
+    it('moves a task off the turned-off source and picks from the route the exception chose', async () => {
+      const { deps } = setup(
+        autoRoute('weighted', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false, exceptions: allDay }),
+        { routes: [night] },
+      );
+      const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', warm));
+      expect(decision).toMatchObject({
+        cause: 'source-disabled',
+        strategy: 'order',
+        groupName: 'OpenAI Auto',
+        target: { providerId: 'openai', agentDeviceId: 'share:peer' },
+      });
+    });
+
+    it('keeps a source that is still on while its cache is warm', async () => {
+      const { deps } = setup(
+        autoRoute('weighted', [LOCAL_A, LOCAL_B], { autoSwitch: false, exceptions: allDay }),
+        { routes: [night] },
+      );
+      expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', warm))
+        .toEqual({ action: 'keep', reason: 'cache-warm' });
+    });
   });
 
   it('leaves user-built routes unchanged', async () => {
