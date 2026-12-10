@@ -483,6 +483,7 @@ export type ControlDispatchOutcome =
     };
 
 export interface XdtHelperMcpDeps {
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   terminal?: TerminalToolCallbacks;
   files?: FileToolCallbacks;
   storage?: StorageToolCallbacks;
@@ -885,7 +886,9 @@ function createXdtHelperCore(
     getHostCaller: () => resolveLiziMcpSessionContext(sessionCtx).hostCaller,
     ...(deps.authorizeCall ? { authorizeCall: deps.authorizeCall } : {}),
   }, allowedSurface);
-  return { registry, allowedSurface, discoverySurface, call };
+  const invoke: typeof call = (name, args, signal) => name === 'send_to_session' && deps.withInputAttempt
+    ? deps.withInputAttempt(() => call(name, args, signal)) : call(name, args, signal);
+  return { registry, allowedSurface, discoverySurface, call: invoke };
 }
 
 function buildXdtHelperHostTools(

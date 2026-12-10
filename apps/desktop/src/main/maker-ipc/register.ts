@@ -1349,7 +1349,8 @@ import { registerWorkerCreationPrefsIpc } from './workerCreationPrefsIpc.js';
 import {
   containsManagedAttachment,
   createMakerSendTransaction,
-  liveSharedClaudeNativeId,
+  isSubscriptionAccountUnavailableError,
+  liveSharedNativeId,
   type MakerSendTransactionDeps,
   prepareDirectoryGrantsForBootstrap,
   stampTrustedDeviceLinkQueuedOrigin,
@@ -1753,7 +1754,7 @@ import {
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
-import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
+import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
@@ -1931,6 +1932,7 @@ import {
   isMobileControllerInvoke,
   readDeviceLinkInvokeSourceDevice,
   runOutsideDeviceLinkInvokeContext,
+  runOutsideSharedTaskInvokeContext,
   readDeviceLinkModelSelectionOrigin,
 } from '../device-link/invoke-context.js';
 import { supportsRemoteGhostGrantPlatform } from '../device-link/controllerPlatform.js';
@@ -10523,10 +10525,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (reconnect) {
           if (o.resumeSessionId && o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId) {
             if (reconnect.liveQuotaNativeId) {
-              if (o.agentKind === 'claude-code' && o.resumeSessionId === reconnect.liveQuotaNativeId && o.id) {
-                quotaProbe = await probeSharedReconnectQuota(o.id, start, assertResumeRecoveryCurrent);
-                assertResumeRecoveryCurrent();
-                quotaProbe?.offer?.();
+              const unavailableRejection = isSubscriptionAccountUnavailableError(reconnect.error);
+              if (o.resumeSessionId === reconnect.liveQuotaNativeId && o.id) {
+                if (unavailableRejection && getProviderGroupGuestSwitch().hasOffer(o.id)) {
+                  quotaProbe = { offer: () => {} };
+                } else if (unavailableRejection || o.agentKind === 'claude-code') {
+                  quotaProbe = await probeSharedReconnectQuota(o.id, start, assertResumeRecoveryCurrent);
+                  assertResumeRecoveryCurrent();
+                  quotaProbe?.offer?.();
+                }
               }
             } else reconnect.offer?.();
           }
@@ -10550,11 +10557,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               publish: id => broadcastSessionPatched(id, { sdkSessionId: null, contextTokens: 0 }),
             });
         const handoff = reconnectHandoff;
-        session = handoff && o.id ? await withSharedReconnectHandoff(o.id, {
+        session = await runOutsideSharedTaskInvokeContext(() => handoff && o.id ? withSharedReconnectHandoff(o.id, {
           signal: creationSignal,
           onOpened: nativeId => { handoff.to = nativeId; },
           assertCurrent: assertResumeRecoveryCurrent,
-        }, open) : await open();
+        }, open) : open());
         try { assertAccess?.(); assertTaskPromptCurrent(session.id); } catch (error) {
           const cancelledSession = session;
           session = undefined;
@@ -13759,7 +13766,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const device = live.agentDeviceId;
     const nativeId = live.sdkSessionId;
     const recovery = providerGroupService.trackGuestStartRecovery(session.id);
-    const permissions = liveSharedClaudeNativeId(live) && !live.hasReclaimedSharedRun()
+    const permissions = liveSharedNativeId(live) && !live.hasReclaimedSharedRun()
       ? watchSessionPermissionChanges(session.id) : undefined;
     const signal = permissions ? AbortSignal.any([recovery.signal, permissions.signal]) : recovery.signal;
     let loggedRecoveryFailure: string | null = null;
@@ -20391,7 +20398,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readSessionBoundSubscriptionAccount,
-        applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution, modelChoiceCommit }) =>
+        applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
             model,
@@ -20399,6 +20406,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             { effort: (effort || null) as SessionRuntimeProfile['effort'], fastMode },
             {
               source: 'fallback',
+              applyingUnattendedSelection,
               modelChoiceCommit: modelChoiceCommit ? await prepareSameEngineModelChoice(sid, model, providerId, modelChoiceCommit) : undefined,
               sessionLockHeld: true,
               configStaged: true,
@@ -20439,11 +20447,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentMeta: { pluginModelRoute: note } as never,
           });
         },
-        describeCause: (cause) => {
-          if (cause === 'preflight-unavailable') return t('modelGroups.turnSwitch.preflightUnavailable' as never) as string;
-          if (cause === 'image-input') return t('modelGroups.turnSwitch.imageInput' as never) as string;
-          return t('modelGroups.turnSwitch.cacheExpired' as never) as string;
-        },
+        describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(
+          (key) => t(key as never) as string,
+          cause,
+          detail,
+        ),
+        commitRoutePick: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
       },
       sessionId,
@@ -24302,7 +24311,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }),
   }, sessionId => {
     const live = maker.getSession(sessionId);
-    const nativeId = live && liveSharedClaudeNativeId(live);
+    const nativeId = live && liveSharedNativeId(live);
     if (!live || !nativeId || live.hasReclaimedSharedRun()) return undefined;
     const recovery = captureSharedReconnectRecovery(live);
     return recovery ? { session: live, nativeId, recovery } : undefined;

@@ -55,7 +55,11 @@ import {
   prependHandoffToUserMessage,
   prependNoteToWireUserMessage,
 } from '../maker-ipc/agentHandoff.js';
-import { summarizeOpenPlan, buildPlanReconcileNote } from '../maker-ipc/planReconcile.js';
+import {
+  summarizeOpenPlan,
+  buildPlanReconcileNote,
+  toPlanSourceMessages,
+} from '../maker-ipc/planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { toDesktopSessionDispatchOutcome } from '../maker-host/send-outcome.js';
 import {
@@ -699,6 +703,25 @@ function turnTextsFor(observer: HookTurnObserver): HookTurnTexts {
     publicText: observer.finalText(),
     wholeTurn,
   };
+}
+
+async function seedPresenterPlanHistory(
+  sessionId: string,
+  presenter: ReturnType<typeof createTurnPresenter>,
+  log: { warn(msg: string): void },
+): Promise<void> {
+  try {
+    const rows = await readImRuntimePorts().enqueueDurableWrite(
+      sessionId,
+      `plan-reconcile-read:${sessionId}`,
+      () => listMessagesForAgentHandoff(sessionId, 1000),
+    );
+    presenter.seedPlanHistory(toPlanSourceMessages(rows));
+  } catch (err) {
+    log.warn(
+      `hook plan history preload failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 const OUTBOUND_IMAGE_SHRINK_LADDER = [
@@ -1968,6 +1991,7 @@ export function createMakerHookSessionRunner(
               const rows = await readImRuntimePorts().enqueueDurableWrite(session.id, `plan-reconcile-read:${session.id}`, () =>
                 listMessagesForAgentHandoff(session.id, 1000),
               );
+              sharedPresenter.seedPlanHistory(toPlanSourceMessages(rows));
               const summary = summarizeOpenPlan(rows);
               return summary ? buildPlanReconcileNote(summary) : null;
             } catch {
@@ -2527,7 +2551,7 @@ export function createMakerHookSessionRunner(
     },
   } satisfies HookSessionRunner;
 
-  return {
+  const lockedRunner: HookSessionRunner = {
     ...runner,
     async run(req) {
       if (req.isNew) return runner.run(req);
@@ -2752,6 +2776,10 @@ export function createMakerHookSessionRunner(
       }
     },
   };
+  return { ...lockedRunner, run: req => {
+    const scope = readImRuntimePorts().withInputAttempt;
+    return scope ? scope(() => lockedRunner.run(req)) : lockedRunner.run(req);
+  } };
 }
 
 function beginContinuationWatch(
@@ -2773,12 +2801,19 @@ function beginContinuationWatch(
   let claimed = false;
   let settled = false;
   const useTelegramProgressParity = req.source?.im === 'telegram';
+  const presenter = createTurnPresenter({
+    mode: 'finalized-segments',
+    renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
+    onProgress: (text, meta) => {
+      if (claimed) req.onProgress(text, meta);
+    },
+    ...(useTelegramProgressParity ? { progressBodyMode: 'whole' as const } : {}),
+  });
+  const presenterPlanHistoryReady = seedPresenterPlanHistory(session.id, presenter, log);
   const observer = observeHookTurn(session, {
+    presenter,
     onTurnTerminal: req.onSettling,
     renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
-    onProgress: (text) => {
-      if (claimed) req.onProgress(text);
-    },
     ...(useTelegramProgressParity
       ? { progressBodyMode: 'whole' as const, flushProgressOnDone: true }
       : {}),
@@ -2796,22 +2831,26 @@ function beginContinuationWatch(
     if (settled) return;
     settled = true;
     observer.stop();
+    presenter.stopProgress();
     req.onSettling?.();
     if (!claimed) {
       req.onAbandon();
       return;
     }
-    if (errorMessage !== null && observer.errorReason !== 'output-limit') {
-      req.onEnd({
-        status: 'error',
-        finalText: '',
-        errorMessage,
-        ...(observer.errorReason ? { errorReason: observer.errorReason } : {}),
-        durationMs: Date.now() - startedAt,
-      });
-      return;
-    }
     void (async () => {
+      await presenterPlanHistoryReady;
+      if (errorMessage !== null && observer.errorReason !== 'output-limit') {
+        const process = observer.processRecord();
+        req.onEnd({
+          status: 'error',
+          finalText: '',
+          errorMessage,
+          ...(observer.errorReason ? { errorReason: observer.errorReason } : {}),
+          durationMs: Date.now() - startedAt,
+          ...(process ? { process } : {}),
+        });
+        return;
+      }
       const collected = await collectOutboundForFinalText(
         ports,
         session.id,
@@ -2821,6 +2860,7 @@ function beginContinuationWatch(
         log,
         req.source?.im,
       );
+      const process = observer.processRecord();
       req.onEnd({
         status: errorMessage === null ? 'ok' : 'error',
         finalText: collected.finalText,
@@ -2828,6 +2868,7 @@ function beginContinuationWatch(
         ...(errorMessage !== null && observer.errorReason ? { errorReason: observer.errorReason } : {}),
         durationMs: Date.now() - startedAt,
         ...(collected.attachments !== undefined ? { attachments: collected.attachments } : {}),
+        ...(process ? { process } : {}),
       });
     })();
   };

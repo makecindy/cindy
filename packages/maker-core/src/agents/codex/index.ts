@@ -4261,6 +4261,7 @@ assertRouteCurrent();
         data: {
           type: 'codex/usage_receipt',
           ...(isSubagent ? { isSubagent: true } : {}),
+          ...(isSubagent && turnId ? { rootTurnId: turnId } : {}),
           usage,
         },
       });
@@ -6642,6 +6643,11 @@ assertRouteCurrent();
         providerId: mutableProviderId ?? null,
         model: mutableModel,
         native: approvalsReviewerRouteSupported,
+      });
+      this.deps.registerCodexReviewerRouteContext?.({
+        sessionId: sid,
+        threadId: targetThreadId,
+        model: mutableCatalogModel ?? mutableModel,
       });
     };
 
