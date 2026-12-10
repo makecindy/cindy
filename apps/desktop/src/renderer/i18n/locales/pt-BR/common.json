@@ -27461,7 +27461,8 @@
       "notConnected": "Sem conexão",
       "remove": "Remover desta rota",
       "useSource": "Permitir que esta rota use {{name}}",
-      "sourceOffHint": "Ao desligar, as conversas que a usam trocam de fonte na próxima mensagem.",
+      "sourceOffHint": "Ao desligar, novas tarefas deixam de usá-la. As tarefas que já a usam não são interrompidas e trocam automaticamente para outra fonte a partir da próxima mensagem.",
+      "sourceOffHintNoAlternative": "No momento, nenhuma outra fonte pode substituí-la. Ao desligar, as tarefas que a usam continuam com ela por enquanto e trocam automaticamente quando outra fonte estiver disponível; novas tarefas usam o modelo que você escolheu originalmente.",
       "try": {
         "title": "Experimentar",
         "hint": "Veja qual fonte uma nova tarefa usaria agora. Nada é enviado e nenhuma cota é gasta.",
@@ -27610,9 +27611,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
-      "sourceDisabled": "{{from}} foi desligada na rota; trocada para cá por “{{strategy}}”",
-      "sourceDisabledPlain": "{{from}} foi desligada na rota; trocada para cá",
-      "sourceDisabledKept": "Esta fonte foi desligada na rota e não há outra disponível; continua em uso por enquanto",
+      "sourceDisabled": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     },

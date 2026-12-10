@@ -27460,7 +27460,8 @@
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
       "useSource": "Autoriser cette route à utiliser {{name}}",
-      "sourceOffHint": "Une fois désactivée, les discussions qui l’utilisent changent de source au message suivant.",
+      "sourceOffHint": "Une fois désactivée, les nouvelles tâches ne l’utilisent plus. Les tâches qui l’utilisent ne sont pas interrompues et passent automatiquement à une autre source dès leur prochain message.",
+      "sourceOffHintNoAlternative": "Aucune autre source ne peut la remplacer pour l’instant. Une fois désactivée, les tâches qui l’utilisent continuent avec elle pour le moment et changent automatiquement dès qu’une autre source est disponible ; les nouvelles tâches utilisent le modèle que vous aviez choisi.",
       "try": {
         "title": "Essayer",
         "hint": "Voyez quelle source une nouvelle tâche utiliserait maintenant. Rien n'est envoyé et aucun quota n'est consommé.",
@@ -27609,9 +27610,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
-      "sourceDisabled": "{{from}} a été désactivée dans la route ; bascule ici selon « {{strategy}} »",
-      "sourceDisabledPlain": "{{from}} a été désactivée dans la route ; bascule ici",
-      "sourceDisabledKept": "Cette source a été désactivée dans la route et aucune autre n’est disponible ; elle reste utilisée pour l’instant",
+      "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     },

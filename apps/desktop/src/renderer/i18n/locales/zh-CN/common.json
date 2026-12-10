@@ -26986,7 +26986,8 @@
       "notConnected": "没有连接",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
-      "sourceOffHint": "关掉后，正在用它的对话下一条消息会自动换走。",
+      "sourceOffHint": "关掉后，新任务不再用它；正在用它的任务不会被打断，从下一条消息起自动换到别的来源。",
+      "sourceOffHintNoAlternative": "现在没有别的来源能接替它。关掉后，正在用它的任务会先继续用它，等有别的来源可用了再自动换走；新任务会用你原来选的模型。",
       "try": {
         "title": "试一下",
         "hint": "看看现在开新任务会用谁。不发消息，不花配额。",
@@ -27123,9 +27124,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
-      "sourceDisabled": "{{from}} 已在路由里停用，按「{{strategy}}」换过来继续",
-      "sourceDisabledPlain": "{{from}} 已在路由里停用，已换过来继续",
-      "sourceDisabledKept": "这个来源已在路由里停用，暂时没有别的来源可换，先继续用它",
+      "sourceDisabled": "你在智能路由里关掉了 {{source}}，已自动换来源",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
       "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     },

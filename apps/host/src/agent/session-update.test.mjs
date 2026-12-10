@@ -1397,13 +1397,13 @@ test('Host smart-route recovery normalizes an offline scheduled baseline permiss
   assert.equal(sessionPatchEvents(f, id).findLast(event => Object.hasOwn(event.patch, 'permissionMode'))?.patch.permissionMode, 'ask');
 });
 
-test('Host moves a task off a source turned off in an auto route, counts the pick, and explains it', { timeout: 30_000 }, async t => {
+test('Host moves a task off a source turned off in an auto route, counts the pick, explains it, and stays quiet when nothing else can take over', { timeout: 30_000 }, async t => {
   const id = 'host-source-disabled';
   const notes = [];
   const committed = [];
   let decision = {
     action: 'switch', cause: 'source-disabled', selection: { type: 'route', id: 'src:auto' },
-    groupName: 'OpenAI Auto', fromLabel: 'Big · prov-a', toLabel: 'Big · prov-b', strategy: 'weighted', decisionId: 'pick-1',
+    groupName: 'OpenAI Auto', fromLabel: 'Big · prov-a', toLabel: 'Big · prov-b', fromSource: 'Provider A', decisionId: 'pick-1',
     crossEngine: false, crossLocation: false,
     target: { agentKind: 'cc', providerId: 'prov-b', model: 'big', agentDeviceId: null },
   };
@@ -1412,7 +1412,7 @@ test('Host moves a task off a source turned off in an auto route, counts the pic
     modelGroups: readTask => ({
       projectBinding: () => null,
       readBeforeSendSessionRow: readTask,
-      describeTurnSwitchCause: (cause, detail) => `${cause}:${detail?.fromLabel}:${detail?.strategy ?? ''}:${detail?.kept ? 'kept' : 'moved'}`,
+      describeTurnSwitchCause: (cause, detail) => `${cause}:${detail?.source}`,
       commitTurnRoutePick: decisionId => { committed.push(decisionId); },
       evaluateTurnRouting: async () => decision,
     }),
@@ -1424,18 +1424,15 @@ test('Host moves a task off a source turned off in an auto route, counts the pic
   assert.deepEqual(committed, ['pick-1']);
   assert.deepEqual(notes.at(-1), [id, {
     pluginName: 'OpenAI Auto', outcome: 'routed', modelName: 'Big · prov-b',
-    reason: 'source-disabled:Big · prov-a:weighted:moved', source: 'model-group',
+    reason: 'source-disabled:Provider A', source: 'model-group',
   }]);
 
-  decision = { action: 'keep', reason: 'source-disabled-no-alternative', selection: { type: 'route', id: 'src:auto' },
-    groupName: 'OpenAI Auto', fromLabel: 'Big · prov-b', strategy: 'rotate' };
+  const notesBeforeKeep = notes.length;
+  decision = { action: 'keep', reason: 'no-alternative' };
   await f.selection.applyPendingAgentSwitch(id);
   assert.equal((await f.row(id)).providerId, 'prov-b');
   assert.deepEqual(committed, ['pick-1']);
-  assert.deepEqual(notes.at(-1), [id, {
-    pluginName: 'OpenAI Auto', outcome: 'routed', modelName: 'Big · prov-b',
-    reason: 'source-disabled:Big · prov-b:rotate:kept', source: 'model-group',
-  }]);
+  assert.equal(notes.length, notesBeforeKeep);
 });
 
 test('Host can recover an ACP companion task to a built-in engine without enabling ACP automation targets', { timeout: 30_000 }, async t => {

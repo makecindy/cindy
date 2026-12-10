@@ -123,13 +123,26 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
     expect(decision).toMatchObject({
       cause: 'source-disabled',
-      strategy: 'order',
       selection: SELECTION,
       fromLabel: 'GPT · openai-a',
       toLabel: 'GPT · openai-b',
       target: { agentKind: 'codex', providerId: 'openai-b', agentDeviceId: null },
     });
     expect(decision.decisionId).toEqual(expect.any(String));
+  });
+
+  it('names the turned-off source by its display name, without the model', async () => {
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false }), {
+      facts: (candidate) => (candidate.providerId === 'openai-a' ? { sourceName: 'OpenAI-Codex' } : {}),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
+    expect(decision.fromSource).toBe('OpenAI-Codex');
+  });
+
+  it('names the source group instead of a raw provider id when the source has no display name', async () => {
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false }));
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
+    expect(decision.fromSource).toBe('OpenAI Auto');
   });
 
   it('follows the route strategy strictly instead of preferring this computer', async () => {
@@ -236,27 +249,20 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
     expect(decision).toMatchObject({
       cause: 'source-disabled',
-      strategy: 'rotate',
       target: { agentKind: 'cc', providerId: 'claude' },
       crossEngine: true,
     });
   });
 
-  it('keeps the current source and asks for a note when the only alternative has exhausted its subscription quota', async () => {
+  it('keeps the current source when the only alternative has exhausted its subscription quota', async () => {
     const route = autoRoute('rotate', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false });
     const { deps } = setup(route, {
       facts: (candidate) => candidate.providerId === LOCAL_B.providerId
         ? { windows: [{ usedPercent: 100, resetAtMs: NOW + 3_600_000, windowMs: 604_800_000 }] }
         : {},
     });
-    expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT)).toEqual({
-      action: 'keep',
-      reason: 'source-disabled-no-alternative',
-      selection: SELECTION,
-      groupName: 'OpenAI Auto',
-      fromLabel: 'GPT · openai-a',
-      strategy: 'rotate',
-    });
+    expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
+      .toEqual({ action: 'keep', reason: 'no-alternative' });
   });
 
   it('leaves a source that dropped out of the route alone when automatic switching is off', async () => {
@@ -278,8 +284,8 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
       const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', warm));
       expect(decision).toMatchObject({
         cause: 'source-disabled',
-        strategy: 'order',
         groupName: 'OpenAI Auto',
+        fromSource: 'OpenAI Auto',
         target: { providerId: 'openai', agentDeviceId: 'share:peer' },
       });
     });
@@ -333,7 +339,7 @@ describe('applying a disabled-source switch before sending', () => {
     groupName: 'OpenAI Auto',
     fromLabel: 'GPT · openai-a',
     toLabel: 'GPT · openai-b',
-    strategy: 'weighted',
+    fromSource: 'OpenAI-Codex',
     decisionId: 'decision-1',
     target: { agentKind: 'codex', providerId: 'openai-b', model: 'gpt', agentDeviceId: null },
     crossEngine: false,
@@ -341,10 +347,7 @@ describe('applying a disabled-source switch before sending', () => {
   };
 
   const translate = (key: string) => ({
-    'modelGroups.turnSwitch.sourceDisabled': '{{from}} off, moved by {{strategy}}',
-    'modelGroups.turnSwitch.sourceDisabledPlain': '{{from}} off, moved',
-    'modelGroups.turnSwitch.sourceDisabledKept': 'off, nothing else, kept',
-    'modelGroups.strategy.weighted.title': 'Ratio',
+    'modelGroups.turnSwitch.sourceDisabled': 'turned off {{source}}, moved',
   } as Record<string, string>)[key] ?? key;
 
   function ports(decision: ModelGroupTurnDecision, applied = true) {
@@ -363,7 +366,7 @@ describe('applying a disabled-source switch before sending', () => {
     return { value, commitRoutePick, writeSwitchNote, applySameEngineRoute };
   }
 
-  it('commits the pick and writes a note naming the strategy after the switch lands', async () => {
+  it('commits the pick and writes a note naming only the turned-off source after the switch lands', async () => {
     const { value, commitRoutePick, writeSwitchNote, applySameEngineRoute } = ports(switchDecision);
     await expect(runModelGroupBeforeSend(value, 's1')).resolves.toMatchObject({ switched: true });
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
@@ -375,7 +378,7 @@ describe('applying a disabled-source switch before sending', () => {
       pluginName: 'OpenAI Auto',
       outcome: 'routed',
       modelName: 'GPT · openai-b',
-      reason: 'GPT · openai-a off, moved by Ratio',
+      reason: 'turned off OpenAI-Codex, moved',
     }), expect.any(String));
   });
 
@@ -386,38 +389,32 @@ describe('applying a disabled-source switch before sending', () => {
     expect(writeSwitchNote).not.toHaveBeenCalled();
   });
 
-  it('keeps sending on the current source with a note when nothing else can take over', async () => {
-    const { value, commitRoutePick, writeSwitchNote, applySameEngineRoute } = ports({
-      action: 'keep',
-      reason: 'source-disabled-no-alternative',
-      selection: SELECTION,
-      groupName: 'OpenAI Auto',
-      fromLabel: 'GPT · openai-a',
-      strategy: 'rotate',
+  it('keeps sending on the current source without any note when nothing else can take over', async () => {
+    const { deps } = setup(autoRoute('rotate', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false }), {
+      facts: (candidate) => candidate.providerId === LOCAL_B.providerId
+        ? { windows: [{ usedPercent: 100, resetAtMs: NOW + 3_600_000, windowMs: 604_800_000 }] }
+        : {},
     });
+    const decision = await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT);
+    const { value, commitRoutePick, writeSwitchNote, applySameEngineRoute } = ports(decision);
     await expect(runModelGroupBeforeSend(value, 's1')).resolves.toEqual({ switched: false });
     expect(applySameEngineRoute).not.toHaveBeenCalled();
     expect(commitRoutePick).not.toHaveBeenCalled();
-    expect(writeSwitchNote).toHaveBeenCalledWith('s1', expect.objectContaining({
-      pluginName: 'OpenAI Auto',
-      outcome: 'routed',
-      modelName: 'GPT · openai-a',
-      reason: 'off, nothing else, kept',
-    }), expect.any(String));
+    expect(writeSwitchNote).not.toHaveBeenCalled();
   });
 
-  it('fills in the note with the real main-process translations', () => {
-    const { t } = createMainI18n(() => ['zh-CN']);
-    const translate = (key: string) => t(key);
-    expect(describeModelGroupTurnSwitchCause(translate, 'source-disabled', { fromLabel: 'GPT · Codex', strategy: 'weighted' }))
-      .toBe('GPT · Codex 已在路由里停用，按「按比例分配」换过来继续');
-    expect(describeModelGroupTurnSwitchCause(translate, 'source-disabled', { fromLabel: 'GPT · Codex', strategy: 'rotate', kept: true }))
-      .toBe('这个来源已在路由里停用，暂时没有别的来源可换，先继续用它');
+  it('fills in the note with the real main-process translations, naming only the source', () => {
+    const zh = createMainI18n(() => ['zh-CN']);
+    expect(describeModelGroupTurnSwitchCause((key) => zh.t(key), 'source-disabled', { source: 'OpenAI-Codex' }))
+      .toBe('你在智能路由里关掉了 OpenAI-Codex，已自动换来源');
+    const en = createMainI18n(() => ['en']);
+    expect(describeModelGroupTurnSwitchCause((key) => en.t(key), 'source-disabled', { source: 'OpenAI-Codex' }))
+      .toBe('You turned off OpenAI-Codex in Smart routing; switched to another source automatically');
   });
 
   it('keeps the existing wording for the other causes', () => {
     expect(describeModelGroupTurnSwitchCause(translate, 'preflight-unavailable')).toBe('modelGroups.turnSwitch.preflightUnavailable');
-    expect(describeModelGroupTurnSwitchCause(translate, 'source-disabled', { fromLabel: 'X' }))
-      .toBe('X off, moved');
+    expect(describeModelGroupTurnSwitchCause(translate, 'image-input')).toBe('modelGroups.turnSwitch.imageInput');
+    expect(describeModelGroupTurnSwitchCause(translate, 'cache-expired')).toBe('modelGroups.turnSwitch.cacheExpired');
   });
 });

@@ -16,7 +16,6 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSelection,
-  type ModelGroupStrategy,
 } from '../../shared/modelGroups.js';
 import {
   pickModelGroupCandidate,
@@ -35,9 +34,7 @@ export type ModelGroupTurnSwitchCause =
   | 'cache-expired';
 
 export interface ModelGroupTurnSwitchNoteDetail {
-  fromLabel: string;
-  strategy?: ModelGroupStrategy;
-  kept?: true;
+  source: string;
 }
 
 export interface ModelGroupTurnCurrentRoute {
@@ -69,15 +66,6 @@ export interface ModelGroupTurnDecisionKeep {
   reason: 'unbound' | 'excluded-source' | 'route-missing' | 'auto-switch-off' | 'cache-warm' | 'current-optimal' | 'no-alternative';
 }
 
-export interface ModelGroupTurnDecisionKeepDisabled {
-  action: 'keep';
-  reason: 'source-disabled-no-alternative';
-  selection: ModelGroupSelection;
-  groupName: string;
-  fromLabel: string;
-  strategy: ModelGroupStrategy;
-}
-
 export interface ModelGroupTurnDecisionSwitch {
   action: 'switch';
   cause: ModelGroupTurnSwitchCause;
@@ -85,7 +73,7 @@ export interface ModelGroupTurnDecisionSwitch {
   groupName: string;
   fromLabel: string;
   toLabel: string;
-  strategy?: ModelGroupStrategy;
+  fromSource?: string;
   decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
@@ -104,7 +92,6 @@ export interface ModelGroupTurnDecisionSwitch {
 
 export type ModelGroupTurnDecision =
   | ModelGroupTurnDecisionKeep
-  | ModelGroupTurnDecisionKeepDisabled
   | ModelGroupTurnDecisionSwitch;
 
 export interface ModelGroupStatefulPickInput {
@@ -295,7 +282,7 @@ export async function evaluateModelGroupBeforeSend(
   const switchTo = (
     cause: ModelGroupTurnSwitchCause,
     picked: ReturnType<typeof pickModelGroupCandidate>,
-    extra: Pick<ModelGroupTurnDecisionSwitch, 'strategy' | 'decisionId'> = {},
+    extra: Pick<ModelGroupTurnDecisionSwitch, 'fromSource' | 'decisionId'> = {},
   ): ModelGroupTurnDecision => {
     if (picked.index === null) return { action: 'keep', reason: 'no-alternative' };
     const chosen = route.candidates[picked.index];
@@ -316,7 +303,7 @@ export async function evaluateModelGroupBeforeSend(
       groupName: target.groupName,
       fromLabel,
       toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
-      ...(extra.strategy ? { strategy: extra.strategy } : {}),
+      ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
       ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
       target: {
         agentKind: chosen.agentKind,
@@ -365,18 +352,10 @@ export async function evaluateModelGroupBeforeSend(
         : { pick: pickModelGroupCandidate(route, eligibleFacts, { now, needsImage: pickInput.needsImage }) })
       : null;
     const picked = stateful ? usablePick(stateful.pick) : null;
-    if (!stateful || !picked) {
-      return {
-        action: 'keep',
-        reason: 'source-disabled-no-alternative',
-        selection,
-        groupName: target.groupName,
-        fromLabel,
-        strategy: route.strategy,
-      };
-    }
+    if (!stateful || !picked) return { action: 'keep', reason: 'no-alternative' };
+    const traceSourceName = currentTrace?.sourceName;
     return switchTo('source-disabled', picked, {
-      strategy: route.strategy,
+      fromSource: traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
       ...(stateful.decisionId ? { decisionId: stateful.decisionId } : {}),
     });
   }

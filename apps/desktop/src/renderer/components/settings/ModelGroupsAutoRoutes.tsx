@@ -942,6 +942,10 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                 ].filter(Boolean).join(' · ') || null;
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
+                const offHint = !route.auto ? null
+                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !wholeSourceStatus(options, other, t, localProvidersLoaded))
+                    ? t('modelGroups.settings.sourceOffHint')
+                    : t('modelGroups.settings.sourceOffHintNoAlternative');
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
                 const sameModels = source.sameModelsOnly
@@ -999,7 +1003,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                           <RowIconButton label={t('modelGroups.sources.removeAria', { name: label })}
                             onClick={() => void setSources((sources) => sources.filter((item) => optionKey(item) !== key))}><X size={15} /></RowIconButton>
                         )}
-                        <Tip text={route.auto ? t('modelGroups.settings.sourceOffHint') : null}>
+                        <Tip text={offHint}>
                           <span className="ml-2 inline-flex">
                             <Switch
                               data-settings-search-action="Turns one source of this route on or off"
