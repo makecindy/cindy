@@ -17538,6 +17538,7 @@
       "inputNotSupported": "Dieser Computer unterstützt diesen Nachrichtentyp für die Aufgabe nicht.",
       "taskClearedBeforeSend": "Die Aufgabe wurde oder wird gerade geleert. Die Nachricht bleibt auf diesem Gerät gespeichert.",
       "invalidInput": "Der Computer hat die Nachricht wegen ungültiger Inhalte abgelehnt.",
+      "maintenanceRetry": "Der Cindy-Hintergrunddienst bereitet die Wartung vor. Dein Entwurf bleibt erhalten. Versuche es später erneut.",
       "profileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
       "other": "Diese Aktion wurde nicht abgeschlossen. Versuche es gleich erneut.",
       "deleteConfirmTitle": "Diese Nachricht löschen?",

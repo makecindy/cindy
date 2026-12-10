@@ -25,7 +25,6 @@ export interface HostFeishuPorts {
   attach(im: Feishu): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
   onStatusInvalidated?(): void;
-  shareBaseUrl?: () => string | null | undefined;
   createIm?: typeof createPersonalFeishuTransport;
 }
 
@@ -72,7 +71,6 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   const im = (ports.createIm ?? createPersonalFeishuTransport)(host, {
     shouldAnnounceLifecycle: () => ports.isCurrent(),
     guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),
-    shareBaseUrl: ports.shareBaseUrl,
   });
   const attached = ports.attach(im);
   const unsubscribe = ports.onStatusInvalidated && im.onSettingsStateChange(ports.onStatusInvalidated);

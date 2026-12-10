@@ -5645,7 +5645,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-pi coding agent (runtime-downloaded binary) 1.8.0
+pi coding agent (runtime-downloaded binary) 1.9.0
 License: MIT
 Source: https://github.com/earendil-works/pi
 ------------------------------------------------------------------------------
@@ -6048,7 +6048,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (1740 packages)
+SECTION 2: npm packages (1738 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -7324,7 +7324,6 @@ SECTION 2: npm packages (1740 packages)
 - multicast-dns@7.2.5 — MIT — https://github.com/mafintosh/multicast-dns
 - multitars@1.0.2 — MIT — https://github.com/expo/multitars
 - nan@2.28.0 — MIT — https://github.com/nodejs/nan
-- nanoid@3.3.16 — MIT — https://github.com/ai/nanoid
 - nanoid@3.3.18 — MIT — https://github.com/ai/nanoid
 - nanoid@3.3.20 — MIT — https://github.com/ai/nanoid
 - nanoid@5.1.16 — MIT — https://github.com/ai/nanoid
@@ -7416,7 +7415,6 @@ SECTION 2: npm packages (1740 packages)
 - pngjs@5.0.0 — MIT — https://github.com/lukeapage/pngjs
 - points-on-curve@0.2.0 — MIT — https://github.com/pshihn/bezier-points
 - points-on-path@0.2.1 — MIT — https://github.com/pshihn/points-on-path
-- postcss@8.5.19 — MIT — https://github.com/postcss/postcss
 - postcss@8.5.28 — MIT — https://github.com/postcss/postcss
 - postcss@8.5.34 — MIT — https://github.com/postcss/postcss
 - postcss-nested@7.0.2 — MIT — https://github.com/postcss/postcss-nested
@@ -46569,7 +46567,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[568] Applies to: npm:nanoid@3.3.16, npm:nanoid@3.3.18, npm:nanoid@3.3.20
+[568] Applies to: npm:nanoid@3.3.18, npm:nanoid@3.3.20
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -48652,7 +48650,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[615] Applies to: npm:postcss@8.5.19, npm:postcss@8.5.28, npm:postcss@8.5.34
+[615] Applies to: npm:postcss@8.5.28, npm:postcss@8.5.34
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 

@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/827cb8fb7aa00c2af4e20e2145570eaddec60bbbdba002da58fee1071c54c36b",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/32d371674bb0894bd5c0c79a59361fc8436fd7ed79199c7bc863130e5732253d",
   "creationInfo": {
-    "created": "2026-12-10T11:58:35Z",
+    "created": "2026-12-10T13:56:41Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -193,8 +193,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-47d74db32d1e3e49",
-      "versionInfo": "1.8.0",
+      "SPDXID": "SPDXRef-Package-c1ceca2f2838f34b",
+      "versionInfo": "1.9.0",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -17239,8 +17239,8 @@
     },
     {
       "name": "nanoid",
-      "SPDXID": "SPDXRef-Package-80ad184a0e4c0576",
-      "versionInfo": "3.3.16",
+      "SPDXID": "SPDXRef-Package-f1f7e9b95d53e9e2",
+      "versionInfo": "3.3.18",
       "downloadLocation": "https://github.com/ai/nanoid",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -17250,7 +17250,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/nanoid@3.3.16"
+          "referenceLocator": "pkg:npm/nanoid@3.3.18"
         }
       ]
     },
@@ -18089,8 +18089,8 @@
     },
     {
       "name": "postcss",
-      "SPDXID": "SPDXRef-Package-de2734fc17053fb9",
-      "versionInfo": "8.5.19",
+      "SPDXID": "SPDXRef-Package-1434cfbc120afcc9",
+      "versionInfo": "8.5.28",
       "downloadLocation": "https://github.com/postcss/postcss",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -18100,7 +18100,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/postcss@8.5.19"
+          "referenceLocator": "pkg:npm/postcss@8.5.28"
         }
       ]
     },
@@ -21429,7 +21429,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-47d74db32d1e3e49"
+      "relatedSpdxElement": "SPDXRef-Package-c1ceca2f2838f34b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26459,7 +26459,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-80ad184a0e4c0576"
+      "relatedSpdxElement": "SPDXRef-Package-f1f7e9b95d53e9e2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26709,7 +26709,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-de2734fc17053fb9"
+      "relatedSpdxElement": "SPDXRef-Package-1434cfbc120afcc9"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

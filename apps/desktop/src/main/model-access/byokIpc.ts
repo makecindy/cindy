@@ -1,4 +1,5 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import { runByokAction } from './byokAction.js';
 import type { ByokStatus } from '../../shared/modelAccess.js';
 
 interface ByokControl {
@@ -16,7 +17,6 @@ export function registerByokIpc(
   });
   ipc.handle('model-access:byok-retry', async (event) => {
     assertSender(event);
-    await control.sync();
-    return control.getStatus();
+    return runByokAction(control, 'retry');
   });
 }
