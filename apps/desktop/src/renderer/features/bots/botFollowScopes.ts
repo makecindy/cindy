@@ -282,16 +282,14 @@ export function resolveSessionCreatorKeys(
 ): ReadonlySet<string> | undefined {
   const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
   const createdByBotId = session.createdBySession?.botId;
+  const creatorKeys = (id: string, deviceId?: string) =>
+    index.get(`creator:${taskBotKey({ id, deviceId })}`)
+    ?? (deviceId ? undefined : index.get(`creator-id:${id}`));
   const createdByCreators = createdByBotId
-    ? (index.get(`creator:${taskBotKey({ id: createdByBotId, deviceId: session.createdBySession?.deviceId ?? session.deviceLinkDeviceId })}`)
-      ?? index.get(`creator:${taskBotKey({ id: createdByBotId, deviceId: session.deviceLinkDeviceId })}`)
-      ?? index.get(`creator-id:${createdByBotId}`))
+    ? creatorKeys(createdByBotId, session.createdBySession?.deviceId ?? session.deviceLinkDeviceId)
     : undefined;
   if ((isTeammateTaskSession(session) || isCompanionCollabLead(session)) && session.companion) {
-    return (
-      index.get(`creator:${taskBotKey({ id: session.companion.id, deviceId: session.deviceLinkDeviceId })}`)
-      ?? index.get(`creator-id:${session.companion.id}`)
-    );
+    return creatorKeys(session.companion.id, session.deviceLinkDeviceId);
   }
   if (folder !== null) {
     return index.get(taskCreatorProjectKey(folder, session.deviceLinkDeviceId));
@@ -303,29 +301,35 @@ export function resolveSessionCreatorKeys(
   return directCreators ?? createdByCreators;
 }
 
-export function isSessionOwnedByExplicitPartner(
+function hasPartnerOwnership(
   session: Session,
   index: ReadonlyMap<string, ReadonlySet<string>>,
+  includeDefaultWorkspace: boolean,
 ): boolean {
   if (isTeammateTaskSession(session) || isCompanionCollabLead(session)) return true;
   if (session.createdBySession?.botId) return true;
   const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
-  if (folder !== null && folder !== 'cindy-default') return true;
+  if (folder !== null && (includeDefaultWorkspace || folder !== 'cindy-default')
+    && (session.status !== 'archived' || index.has(taskCreatorProjectKey(folder, session.deviceLinkDeviceId)))) return true;
   const direct = index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId));
   return Boolean(direct && direct.size > 0);
+}
+
+export function isSessionOwnedByExplicitPartner(
+  session: Session,
+  index: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  return hasPartnerOwnership(session, index, false);
 }
 
 export function isSessionOwnedByAnyPartner(
   session: Session,
   index: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
-  if (isSessionOwnedByExplicitPartner(session, index)) return true;
+  if (hasPartnerOwnership(session, index, true)) return true;
   if (session.createdBySession?.groupId) return true;
-  if (teammateFolderOfProjectPath(sessionProjectDirectory(session)) !== null) return true;
   const groupAssistant = index.get(groupAssistantSessionIndexKey(session.id, session.deviceLinkDeviceId));
-  if (groupAssistant && groupAssistant.size > 0) return true;
-  const creators = resolveSessionCreatorKeys(session, index);
-  return Boolean(creators && creators.size > 0);
+  return Boolean(groupAssistant && groupAssistant.size > 0);
 }
 
 export function matchesTaskCreators(
@@ -334,10 +338,10 @@ export function matchesTaskCreators(
   index: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
   if (selected === 'all') return true;
-  const creators = resolveSessionCreatorKeys(session, index);
   if (selected === 'none') {
     return !isSessionOwnedByAnyPartner(session, index);
   }
+  const creators = resolveSessionCreatorKeys(session, index);
   return selected.some(key => creators?.has(key));
 }
 
@@ -408,9 +412,7 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
       if (session.orcaRole === 'worker') return undefined;
       const createdByBotId = session.createdBySession?.botId;
       if (createdByBotId) {
-        return findBotById(createdByBotId, session.createdBySession?.deviceId ?? session.deviceLinkDeviceId)
-          ?? findBotById(createdByBotId, session.deviceLinkDeviceId)
-          ?? findBotById(createdByBotId);
+        return findBotById(createdByBotId, session.createdBySession?.deviceId ?? session.deviceLinkDeviceId);
       }
       const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
       if (folder !== null) {

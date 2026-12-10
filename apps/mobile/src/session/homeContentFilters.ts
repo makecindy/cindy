@@ -1,3 +1,4 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
 import { groupAutomationListItems, isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
@@ -49,7 +50,8 @@ export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowM
     if (filters.hideIm && isImSidebarSession(session)) return false;
     if (filters.hideTaskCreated && isTaskCreatedSession(session) && !isTaskCreatedRowWaitingOrError(row)) return false;
     if (filters.teammates === 'none') {
-      if (teammateKey() || session.createdBySession?.groupId || isGroupAssistant?.()) return false;
+      if (!isSharedTaskPeer(session.deviceLinkDeviceId)
+        && (teammateKey() || session.createdBySession?.groupId || isGroupAssistant?.())) return false;
     } else if (filters.teammates && filters.teammates !== 'all'
       && !filters.teammates.includes(teammateKey() ?? '')) return false;
     if (!matchesPluginSessionSource(session, filters.plugins)) return false;

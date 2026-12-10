@@ -45,6 +45,7 @@ import {
   useTaskCreatorOptions,
 } from '../botFollowScopes';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
+import { taskCreatorFilterKey } from '../cindyDeviceRoster';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 function Row({ session: value }: { session: Session }) {
@@ -284,6 +285,23 @@ it('offers one Cindy across computers without merging a custom namesake or unrel
   expect(matchesTaskCreators(session({ id: 'new-child', deviceLinkDeviceId: 'new-host' }), selected, result.current.index)).toBe(true);
 });
 
+it('keeps detached archived histories visible while hiding archived tasks still owned by a teammate', async () => {
+  const { result } = renderHook(useTaskCreatorIndex);
+  await act(async () => {});
+  const retained = session({
+    id: 'retained-after-deletion',
+    status: 'archived',
+    projectDir: '/Users/me/Cindy/owners/ab12/bots/deleted-bot/workspace',
+  });
+  const owned = session({
+    id: 'archived-partner-task',
+    status: 'archived',
+    projectDir: '/Users/me/Cindy/owners/ab12/bots/bot-1/workspace',
+  });
+  expect(matchesTaskCreators(retained, 'none', result.current)).toBe(true);
+  expect(matchesTaskCreators(owned, 'none', result.current)).toBe(false);
+});
+
 it('hides retired copies and filters one cloud companion across its old and current computers', async () => {
   h.profiles = [bot('cindy-default', 'Cindy'), bot('cloud-bot', 'Cindy')];
   h.remote = [{ ...bot('cloud-bot', 'Cindy'), deviceId: 'laptop', delegatedSessionIds: ['remote-child'] }];
@@ -450,4 +468,31 @@ it('resolves originating partner badge from createdBySession.botId and teammate 
   expect(folderResult.current).toEqual([
     expect.objectContaining({ id: 'bot-b', name: 'Beta', taskRelation: 'created' }),
   ]);
+});
+
+it('uses only the specified origin for a device-qualified partner badge and creator filter', async () => {
+  h.profiles = [bot('cindy-default', 'Local Cindy')];
+  const task = session({
+    deviceLinkDeviceId: 'task-host',
+    createdBySession: { kind: 'session', sessionId: 'remote-chat', botId: 'cindy-default', deviceId: 'creator-host' },
+  });
+  const { result, rerender } = renderHook(() => ({
+    followers: useSessionFollowers(task),
+    index: useTaskCreatorIndex(),
+  }));
+  await act(async () => {});
+  expect(result.current.followers).toEqual([]);
+  const cindyKey = taskCreatorFilterKey({ id: 'cindy-default' });
+  expect(matchesTaskCreators(task, [cindyKey], result.current.index)).toBe(false);
+
+  h.remote = [{ ...bot('cindy-default', 'Task host Cindy'), deviceId: 'task-host' }];
+  rerender();
+  expect(result.current.followers).toEqual([]);
+
+  h.remote = [...h.remote, { ...bot('cindy-default', 'Creator Cindy'), deviceId: 'creator-host' }];
+  rerender();
+  expect(result.current.followers).toEqual([
+    expect.objectContaining({ name: 'Creator Cindy', deviceId: 'creator-host', taskRelation: 'created' }),
+  ]);
+  expect(matchesTaskCreators(task, [cindyKey], result.current.index)).toBe(true);
 });

@@ -1,3 +1,4 @@
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import { readFileSync } from 'node:fs';
@@ -144,6 +145,27 @@ describe('home content filters (desktop 筛选 parity)', () => {
   it('returns the same presentation when nothing is filtered', () => {
     expect(applyHomeContentFilters(fixture, NO_FILTERS, NOW)).toBe(fixture);
     expect(activeContentFilterCount(NO_FILTERS)).toBe(0);
+  });
+
+  it('keeps joined partner tasks in Shared when the lower task list hides partner tasks', () => {
+    const ordinaryPartnerTask = item('owned-routine', { agentKind: 'codex' });
+    const joinedItem = item('joined-routine', { agentKind: 'pi' });
+    const joined = {
+      ...joinedItem,
+      session: {
+        ...joinedItem.session,
+        deviceLinkDeviceId: sharedTaskHostPeer('shared-routine', 'other-computer'),
+      },
+    };
+    const rows = [{ item: ordinaryPartnerTask }, { item: joined }];
+    const filters: HomeContentFilters = {
+      ...NO_FILTERS,
+      teammates: 'none',
+      teammateKey: () => 'partner-key',
+    };
+    expect(filterSharedHomeRows(rows, filters, NOW)).toEqual([rows[1]]);
+    expect(filterSharedHomeRows(rows, { ...filters, vendor: ['codex'] }, NOW)).toEqual([]);
+    expect(filterSharedHomeRows(rows, { ...filters, teammates: ['different-partner'] }, NOW)).toEqual([]);
   });
 
   it('narrows by multi-select harness and specific plugin providerId outside pinned rows', () => {
