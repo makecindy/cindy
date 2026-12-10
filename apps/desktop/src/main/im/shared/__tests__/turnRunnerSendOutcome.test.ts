@@ -979,6 +979,37 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     });
   });
 
+  it('falls back to Markdown for a plan-only Feishu turn when the stream cannot be created', async () => {
+    mocks.feishuIm.startStreamingText.mockRejectedValueOnce(new Error('card create denied'));
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+    h.emit({
+      type: 'tool_use',
+      data: {
+        toolName: 'update_plan',
+        toolUseId: 'plan:fallback',
+        input: { plan: [{ step: '执行核对', status: 'in_progress' }] },
+      },
+    });
+    await flushMicrotasks();
+    h.emit({ type: 'done', data: {} });
+    await waitForAssertion(() => expect(mocks.feishuIm.sendText).toHaveBeenCalledWith(
+      'ou_user', expect.stringContaining('执行核对'), { threadTs: undefined },
+    ));
+  });
+
+  it('delivers a plan supplied only by the terminal snapshot without a streaming handle', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+    h.emit({
+      type: 'done',
+      data: { plan: [{ step: '收尾核对', status: 'completed' }] },
+    });
+    await waitForAssertion(() => expect(mocks.feishuIm.sendText).toHaveBeenCalledWith(
+      'ou_user', expect.stringContaining('收尾核对'), { threadTs: undefined },
+    ));
+  });
+
   it.each(['stream', 'start-failed', 'storage-failed'] as const)('commits terminal text to the channel sink before terminal delivery: %s', async mode => {
     const previous = fakeAdapter.output;
     const handle = { messageId: 'progress', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };

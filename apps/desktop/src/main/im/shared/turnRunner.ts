@@ -4014,7 +4014,7 @@ export function createTurnRunner(
       const body = errMsg ? [base, ui.agent.runtimeError(errMsg)].filter(Boolean).join('\n\n') : base;
       if (output.kind === 'chunked-text') {
         const chunkedPlan =
-          errMsg || aborted || !body.trim() ? buildPlanSnapshot(t.activity) : null;
+          errMsg || aborted || !t.buffer.trim() ? buildPlanSnapshot(t.activity) : null;
         const chunkedBody = chunkedPlan
           ? [renderPlanMarkdown(chunkedPlan), body].filter(Boolean).join('\n\n')
           : body;
@@ -4036,7 +4036,7 @@ export function createTurnRunner(
           ? buildActivityRecord(t.activity, Date.now())
           : null;
       const transpondExpandedPlan =
-        errMsg || aborted || !body.trim() ? buildPlanSnapshot(t.activity) : null;
+        errMsg || aborted || !t.buffer.trim() ? buildPlanSnapshot(t.activity) : null;
       const structuredTranspondPlan =
         transpondExpandedPlan && channel === 'feishu' ? transpondExpandedPlan : null;
       const finalBody =
@@ -5269,8 +5269,14 @@ export function createTurnRunner(
     const abortedPlan = aborted ? turn.presenter.planSnapshot() : null;
     const structuredAbortedPlan = abortedPlan && usesStructuredPlanPanel(turn) ? abortedPlan : null;
     const rawFinalView = composeStreamingView(turn);
+    const planSnapshot = turn.presenter.planSnapshot();
+    const planOnly = planSnapshot !== null && !rawFinalView.trim();
     const planMarkdownFallback =
-      abortedPlan && (!structuredAbortedPlan || !turn.streamingHandle) ? abortedPlan : null;
+      !turn.streamingHandle && (planOnly || aborted)
+        ? planSnapshot
+        : abortedPlan && !structuredAbortedPlan
+          ? abortedPlan
+          : null;
     const finalView =
       planMarkdownFallback
         ? [renderPlanMarkdown(planMarkdownFallback), rawFinalView].filter(Boolean).join('\n\n')

@@ -1584,6 +1584,31 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     }));
   });
 
+  it('successful chunked-text background work with only a plan keeps the checklist', async () => {
+    const previousOutput = fakeAdapter.output;
+    fakeAdapter.output = {
+      kind: 'chunked-text',
+      im: mocks.slackIm as unknown as ChannelIM,
+      commitFinal: vi.fn(async () => undefined),
+    };
+    await runner.disposeAllSessions();
+    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+    try {
+      const h = await attachAndIdle();
+      h.emit(withOrigin({
+        type: 'tool_use',
+        data: { toolName: 'update_plan', toolUseId: 'plan:chunk', input: { plan: [{ step: '计划步骤', status: 'in_progress' }] } },
+      }));
+      h.emit(withOrigin({ type: 'done', data: {} }));
+      await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
+        'U1', expect.stringContaining('计划步骤'), { threadTs: '300.3' },
+      ));
+    } finally {
+      await runner.disposeAllSessions();
+      fakeAdapter.output = previousOutput;
+    }
+  });
+
   it('does not forward child output or settle on a child terminal during scheduled turns', async () => {
     const stub = streamingHandleStub();
     mocks.slackIm.startStreamingText.mockResolvedValue(stub);
