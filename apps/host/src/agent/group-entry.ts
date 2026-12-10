@@ -632,6 +632,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (!stillCurrent()) throwIpcError('OWNER_CHANGED', 'Group account changed');
       return { ok: true as const, ...result };
     } catch (error) {
+      if (action.data.type === 'restore' && stillCurrent()
+        && (error instanceof InvalidConversationListReceipt || (isIpcError(error) && error.code === 'RESULT_UNKNOWN'))) {
+        clearGroupReads();
+      }
       if (isIpcError(error)) throw error;
       const retryAt = rateLimitDeadline(error, LIST_TTL_MS, now());
       if (error instanceof InvalidConversationListReceipt) throwIpcError('RESULT_UNKNOWN', 'The group restore receipt could not be verified');
