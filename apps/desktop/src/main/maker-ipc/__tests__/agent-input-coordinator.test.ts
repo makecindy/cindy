@@ -195,20 +195,28 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
 
-it('retains the original clientId across rehydrate failure and explicit retry', async () => {
+it.each([
+  ['REHYDRATE_FAILED', 'Could not complete the project operation.'],
+  ['LAZY_CREATE_FAILED', 'codex not authenticated: no_oauth'],
+] as const)('retains the original clientId across %s until an explicit retry succeeds', async (code, reason) => {
   const h = createHarness(), sid = 'rehydrate-unsent-retry';
   await h.coordinator.ensureQueueRestored(sid);
-  h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+  const rejected = hostSendFailure(code, reason);
+  h.sendToAgent.mockResolvedValueOnce(rejected).mockResolvedValueOnce(rejected);
   h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
   await flush();
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await flush();
   expect(h.coordinator.getProjection(sid)).toMatchObject({
+    error: `${code}: ${reason}`,
     recovery: { kind: 'queue-head', clientId: 'original-client' },
     pendingQueue: [{ clientId: 'original-client' }],
   });
   expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
   await h.coordinator.retryLastError(sid, 'original-client');
   await flush();
-  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+    .toEqual(['original-client', 'original-client', 'original-client']);
   expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   expect(h.onUserMessagePersisted).toHaveBeenCalledOnce();
 });
