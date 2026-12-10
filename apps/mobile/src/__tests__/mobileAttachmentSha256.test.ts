@@ -2,11 +2,31 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const nativeMock = vi.hoisted(() => ({
   sha256File: undefined as undefined | ReturnType<typeof vi.fn>,
+  expoFileBytes: new Uint8Array([97, 98, 99]),
+  expoFileClosed: vi.fn(),
 }));
 
 vi.mock('../../modules/cindy-agent-net/src', () => ({
   agentNetNative: {
     get sha256File() { return nativeMock.sha256File; },
+  },
+}));
+
+vi.mock('expo-file-system', () => ({
+  File: class {
+    open() {
+      let currentOffset = 0;
+      return {
+        get offset() { return currentOffset; },
+        set offset(next: number | null) { currentOffset = next ?? 0; },
+        async readBytes(length: number) {
+          const slice = nativeMock.expoFileBytes.subarray(currentOffset, currentOffset + length);
+          currentOffset += slice.byteLength;
+          return slice;
+        },
+        close: nativeMock.expoFileClosed,
+      };
+    }
   },
 }));
 
@@ -163,5 +183,19 @@ describe('mobile attachment SHA-256', () => {
       }),
     ).resolves.toBe(ABC_SHA256);
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('supports >2 GiB files natively and falls back to JS chunk hashing on AGENT_NET_INVALID_FILE_SIZE', async () => {
+    const overTwoGib = 2 * 1024 * 1024 * 1024 + 4096;
+    const sha256File = vi.fn(async () => ({ sha256: ABC_SHA256, bytesRead: overTwoGib }));
+    nativeMock.sha256File = sha256File;
+
+    await expect(sha256MobileAttachmentFile('file:///large.mov', overTwoGib)).resolves.toBe(ABC_SHA256);
+    expect(sha256File).toHaveBeenCalledExactlyOnceWith('file:///large.mov', overTwoGib);
+
+    nativeMock.expoFileClosed.mockClear();
+    sha256File.mockRejectedValueOnce(Object.assign(new Error('AGENT_NET_INVALID_FILE_SIZE'), { code: 'AGENT_NET_INVALID_FILE_SIZE' }));
+    await expect(sha256MobileAttachmentFile('file:///fallback.bin', 3)).resolves.toBe(ABC_SHA256);
+    expect(nativeMock.expoFileClosed).toHaveBeenCalledOnce();
   });
 });

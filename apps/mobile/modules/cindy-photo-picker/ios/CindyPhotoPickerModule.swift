@@ -355,10 +355,9 @@ public final class CindyPhotoPickerModule: Module {
 
   private static func photoManagerExportTargetSize(for asset: PHAsset, options: PhotoLoadOptions) -> CGSize? {
     guard asset.pixelWidth > 0, asset.pixelHeight > 0 else { return nil }
-    let uti = primaryPhotoResourceUti(for: asset)
-    if let uti, utiPreservesOriginalFormat(uti) { return nil }
+    guard let uti = primaryPhotoResourceUti(for: asset) else { return nil }
+    if utiPreservesOriginalFormat(uti) || utiIsJpeg(uti) { return nil }
     let targetLong = effectiveTargetLongEdge(width: asset.pixelWidth, height: asset.pixelHeight, options: options)
-    if targetLong == nil, let uti, utiIsJpeg(uti) { return nil }
     if let targetLong {
       let longEdge = max(asset.pixelWidth, asset.pixelHeight)
       let scale = Double(targetLong) / Double(longEdge)
@@ -407,7 +406,13 @@ public final class CindyPhotoPickerModule: Module {
     options: PhotoLoadOptions
   ) -> (url: URL, width: Int, height: Int)? {
     guard let source = CGImageSourceCreateWithURL(sourceUrl as CFURL, nil) else { return nil }
-    if let sourceUti = CGImageSourceGetType(source) as String?, utiPreservesOriginalFormat(sourceUti) {
+    let sourceUti = CGImageSourceGetType(source) as String?
+    if let sourceUti, utiPreservesOriginalFormat(sourceUti) {
+      return nil
+    }
+    let sourceIsJpeg = sourceUti.map(utiIsJpeg) ?? false
+    let sourceSize = (try? sourceUrl.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    if sourceIsJpeg && sourceSize <= 0 {
       return nil
     }
     guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -420,7 +425,7 @@ public final class CindyPhotoPickerModule: Module {
     let width = rotated ? rawHeight : rawWidth
     let height = rotated ? rawWidth : rawHeight
     let targetLong = effectiveTargetLongEdge(width: width, height: height, options: options)
-    if targetLong == nil, let sourceUti = CGImageSourceGetType(source) as String?, utiIsJpeg(sourceUti) {
+    if targetLong == nil && sourceIsJpeg {
       return nil
     }
     let maxPixelSize = targetLong ?? max(width, height)
@@ -442,7 +447,28 @@ public final class CindyPhotoPickerModule: Module {
       try? FileManager.default.removeItem(at: target)
       return nil
     }
+    let exportedSize = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    guard shouldKeepOptimizedExport(
+      sourceIsWhitelisted: sourceIsJpeg,
+      sourceSize: sourceSize,
+      exportedSize: exportedSize
+    ) else {
+      try? FileManager.default.removeItem(at: target)
+      return nil
+    }
     return (target, thumbnail.width, thumbnail.height)
+  }
+
+  private static func shouldKeepOptimizedExport(
+    sourceIsWhitelisted: Bool,
+    sourceSize: Int,
+    exportedSize: Int
+  ) -> Bool {
+    guard exportedSize > 0 else { return false }
+    if sourceIsWhitelisted {
+      return sourceSize > 0 && exportedSize < sourceSize
+    }
+    return true
   }
 
   private static func cgImageHasAlpha(_ image: CGImage) -> Bool {

@@ -137,7 +137,16 @@ async function trySha256FileNative(
 ): Promise<{ sha256: string; bytesRead: number } | null> {
   const { agentNetNative } = await import('../../modules/cindy-agent-net/src');
   if (typeof agentNetNative?.sha256File !== 'function') return null;
-  return agentNetNative.sha256File(uri, expectedSize);
+  try {
+    return await agentNetNative.sha256File(uri, expectedSize);
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    if (code === 'AGENT_NET_INVALID_FILE_SIZE' || message.includes('AGENT_NET_INVALID_FILE_SIZE')) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 async function openFileHandleNative(uri: string): Promise<MobileAttachmentFileHandle> {

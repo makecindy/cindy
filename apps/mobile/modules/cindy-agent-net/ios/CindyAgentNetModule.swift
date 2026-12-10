@@ -7,6 +7,7 @@ import CindyAgentNetNative
 public final class CindyAgentNetModule: Module {
   private static let maxMediaEncryptBytes = 1024 * 1024
   private static let maxMediaFileBytes: Int64 = 2 * 1024 * 1024 * 1024
+  private static let maxHashFileBytes: Int64 = 9_007_199_254_740_991
   private static let maxHashBytes = 16 * 1024 * 1024
   private static let sha256FileChunkBytes = 256 * 1024
   private let queue = DispatchQueue(label: "cindy.agent-net.native")
@@ -279,7 +280,7 @@ public final class CindyAgentNetModule: Module {
   }
   private func hashFileSha256(_ rawUri: String, expectedSize: Double) throws -> [String: Any] {
     guard expectedSize.isFinite, expectedSize > 0, expectedSize.rounded() == expectedSize,
-          expectedSize <= Double(Self.maxMediaFileBytes)
+          expectedSize <= Double(Self.maxHashFileBytes)
     else { throw failure("AGENT_NET_INVALID_FILE_SIZE") }
     guard let url = Self.parseFileUrl(rawUri) else { throw failure("AGENT_NET_INVALID_FILE_URI") }
     let targetSize = Int64(expectedSize)

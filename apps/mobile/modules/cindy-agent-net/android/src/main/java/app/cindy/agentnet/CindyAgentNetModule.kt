@@ -25,6 +25,7 @@ class CindyAgentNetModule : Module() {
   companion object {
     private const val MAX_MEDIA_ENCRYPT_BYTES = 1024 * 1024
     private const val MAX_MEDIA_FILE_BYTES = 2L * 1024L * 1024L * 1024L
+    private const val MAX_HASH_FILE_BYTES = 9_007_199_254_740_991L
     private const val MAX_HASH_BYTES = 16 * 1024 * 1024
     private const val SHA256_FILE_CHUNK_BYTES = 256 * 1024
     init { System.loadLibrary("cindy_agent_net_bridge") }
@@ -168,7 +169,7 @@ class CindyAgentNetModule : Module() {
   }
   private fun hashFileSha256(rawUri: String, expectedSize: Double): Map<String, Any> {
     if (!expectedSize.isFinite() || expectedSize <= 0.0 || Math.rint(expectedSize) != expectedSize
-      || expectedSize > MAX_MEDIA_FILE_BYTES.toDouble()) {
+      || expectedSize > MAX_HASH_FILE_BYTES.toDouble()) {
       failure("AGENT_NET_INVALID_FILE_SIZE")
     }
     val targetSize = expectedSize.toLong()

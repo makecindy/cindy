@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
+import { preprocessMobileImageForUpload } from '@/session/mobileImagePreprocess';
 import { createMobileLocalAttachmentUploadController } from '@/session/mobileLocalAttachmentUpload';
 import type { PendingLocalAttachmentUpload } from '@/session/mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from '@/session/types';
@@ -349,5 +350,47 @@ describe('deferred photo library', () => {
     const legacyCandidates = (await pickDeferredLibraryPhotos(1))!;
     await legacyCandidates[0].resolve!();
     expect(mock.native.load).toHaveBeenCalledExactlyOnceWith('legacy');
+  });
+
+  it('preserves the original JPEG when native export declines a larger output and preprocess also produces a larger JPEG', async () => {
+    const originalUri = 'file:///cache/compact-3000x2000.jpg';
+    const largerUri = 'file:///cache/reencoded-larger.jpg';
+    const loadWithOptions = vi.fn(async () => ({
+      uri: originalUri,
+      fileName: 'compact.jpg',
+      mimeType: 'image/jpeg',
+      fileSize: 1_271_817,
+      width: 3000,
+      height: 2000,
+    }));
+    mock.native.loadWithOptions = loadWithOptions;
+    mock.native.pick.mockResolvedValue([{ ...selection('compact'), width: 3000, height: 2000 }]);
+
+    const upload = vi.fn(async (c: { name: string }) => ({ id: c.name, name: c.name } as RemoteSerializedAttachment));
+    const controller = createMobileLocalAttachmentUploadController({
+      preprocess: (img) => preprocessMobileImageForUpload(img, {
+        run: async () => ({ uri: largerUri }),
+        statSize: async () => 2_072_155,
+      }),
+      statSize: async () => 1_271_817,
+      assertSize: () => {},
+      upload,
+      discard: vi.fn(),
+      onPendingChange: () => {},
+      onUploaded: vi.fn(),
+      onFailed: vi.fn(),
+    });
+    try {
+      controller.enqueue((await pickDeferredLibraryPhotos(1))!, { token: 'token' });
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
+      expect(upload).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'compact.jpg', size: 1_271_817, mimeType: 'image/jpeg' }),
+        originalUri,
+        expect.anything(),
+      );
+      expect(mock.deleteAsync).toHaveBeenCalledWith(largerUri, { idempotent: true });
+    } finally {
+      controller.dispose();
+    }
   });
 });
