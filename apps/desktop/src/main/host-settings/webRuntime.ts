@@ -10,8 +10,19 @@ import { readSettingsBatch } from './webBatch.js';
 import { SETTINGS_WEB_CHANNELS, type SettingsWebCommand, type SettingsWebEnvelope, type SettingsWebResult } from '../../shared/settingsWeb.js';
 import { executeWebHostCall, isWebHostCall, type WebHostCallDeps } from './webHostCalls.js';
 import { isMaintenanceRetry, MAINTENANCE_RETRY, runRemoteChange } from '../instance-runtime/maintenance.js';
+import { revokeWebPersonalizationGrants } from './personalization-host-client.js';
+import { onAppSessionPreInvalidation } from '../appSessionState.js';
 
 let webHostCallDeps: WebHostCallDeps | null = null;
+
+export function webAuthorizationDeadline(requestDeadline: number, token: string | undefined): number {
+  try {
+    const claims = JSON.parse(Buffer.from(token?.split('.')[1] ?? '', 'base64url').toString('utf8')) as { exp?: unknown };
+    if (!Number.isSafeInteger(claims.exp) || typeof claims.exp !== 'number') return 0;
+    const expiry = claims.exp * 1000;
+    return Number.isSafeInteger(expiry) ? Math.min(requestDeadline, expiry) : 0;
+  } catch { return 0; }
+}
 
 export async function executeHostSettingsCoreCommand(
   caller: HostSettingsCaller,
@@ -55,7 +66,8 @@ export async function executeHostSettingsCoreCommand(
 
 export async function executeWebSettingsRequest(request: SettingsWebEnvelope, assertCurrent: () => void): Promise<SettingsWebResult> {
   assertCurrent();
-  const caller = { id: `web:${request.sessionKey}`, assertCurrent };
+  const caller = { id: `web:${request.sessionKey}`, assertCurrent,
+    webPersonalizationAuthority: { expiresAtMs: webAuthorizationDeadline(request.expiresAtMs, getCloudSettingsSnapshotContext()?.accessToken), assertCurrent } };
   try {
     if (isWebHostCall(request.command)) {
       if (!webHostCallDeps) return { ok: false, code: 'SETTINGS_REQUEST_FAILED' };
@@ -75,6 +87,7 @@ export function startCloudSettingsWebTransport(hostCalls: WebHostCallDeps): () =
     fetch: (input, init) => net.fetch(input as string, init), execute: executeWebSettingsRequest, managementV1: true,
     hostCalls: { channels: [...SETTINGS_WEB_CHANNELS], desktopV1: true } });
   const stopManagement = startCloudManagementMaintenance();
+  const removeRevocationHook = onAppSessionPreInvalidation(revokeWebPersonalizationGrants);
   transport.start();
-  return () => { transport.stop(); stopManagement(); webHostCallDeps = null; };
+  return () => { revokeWebPersonalizationGrants(); removeRevocationHook(); transport.stop(); stopManagement(); webHostCallDeps = null; };
 }

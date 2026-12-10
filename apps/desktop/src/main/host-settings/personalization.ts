@@ -13,9 +13,11 @@ import { getUserDataDir } from '../userDataPath.js';
 export interface DelegatedPersonalization {
   inspect(owner: SettingsOwnerStamp): Promise<PersonalizationWire>;
   migrate(owner: SettingsOwnerStamp, legacy: string | null): Promise<PersonalizationWire>;
-  save(owner: SettingsOwnerStamp, value: string, revision: string, authority: RemotePersonalizationAuthority): Promise<PersonalizationWire>;
+  save(owner: SettingsOwnerStamp, value: string, revision: string, authority: PersonalizationAuthority): Promise<PersonalizationWire>;
 }
 export interface RemotePersonalizationAuthority { controller: string; epoch: string }
+export interface WebPersonalizationAuthority { expiresAtMs: number; assertCurrent(): void }
+export type PersonalizationAuthority = RemotePersonalizationAuthority | WebPersonalizationAuthority;
 
 let delegatedPersonalization: DelegatedPersonalization | null = null;
 export function configureDelegatedPersonalization(value: DelegatedPersonalization | null): void {
@@ -98,7 +100,7 @@ export async function windowUserPrompt(attempts = 3, pause = (ms: number) => new
   }
 }
 
-export async function commitPersonalization(mutation: OverrideSettingsMutation<PersonalizationSettings>, options: OverrideSettingsCommitOptions = {}, authority?: RemotePersonalizationAuthority) {
+export async function commitPersonalization(mutation: OverrideSettingsMutation<PersonalizationSettings>, options: OverrideSettingsCommitOptions = {}, authority?: PersonalizationAuthority) {
   if (!isManagedCloudInstance()) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
   const owner = currentSettingsOwner();
   if (!owner) throw new HostSettingsError('OWNER_CHANGED');
@@ -128,13 +130,13 @@ export async function commitPersonalization(mutation: OverrideSettingsMutation<P
   const commit = async () => {
     const check = () => {
       assertCurrent();
-      if (authority && readDeviceAccessEpoch(getUserDataDir()) !== authority.epoch)
+      if (authority && 'epoch' in authority && readDeviceAccessEpoch(getUserDataDir()) !== authority.epoch)
         throw new Error('[ACCESS_REVOKED] remote control authorization changed');
     };
     check();
     return personalizationService.save({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }, next,
       options.expectedRevision ?? before.revision, check);
   };
-  const saved = authority ? await withDeviceAccessFence(getUserDataDir(), commit) : await commit();
+  const saved = authority && 'epoch' in authority ? await withDeviceAccessFence(getUserDataDir(), commit) : await commit();
   return state(saved.value.userPrompt, saved.revision);
 }

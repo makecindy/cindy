@@ -23,6 +23,7 @@ export interface OverrideSettingsCommitOptions {
   assertCurrent?: () => void;
   assertWritable?: () => void;
   beforePublish?: () => Promise<void>;
+  publishFence?: <T>(publish: () => T) => T;
 }
 
 export class OverrideSettingsError extends Error {
@@ -301,9 +302,13 @@ export function createOverrideSettingsFile<T>(options: {
         const receipt = { ...clone(toPublicState(prepared)), status: 'ready' as const,
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
         if (commitOptions.beforePublish) await commitOptions.beforePublish();
-        checkWritable();
-        commitOptions.assertCurrent?.();
-        writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);
+        const publish = () => {
+          checkWritable();
+          commitOptions.assertCurrent?.();
+          writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);
+        };
+        if (commitOptions.publishFence) commitOptions.publishFence(publish);
+        else publish();
         return receipt;
       },
     );

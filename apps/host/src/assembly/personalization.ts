@@ -9,21 +9,23 @@ import type { HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
 import { readDeviceAccessEpoch, readDeviceAccessProof, withDeviceAccessFence } from '../../../desktop/src/main/device-link/deviceAccessFence.js';
 import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
+import { assertWebGrantLive, withWebPersonalizationFence } from '../../../desktop/src/main/host-settings/web-personalization-fence.js';
 
 const GET = 'personalization:get';
 const MIGRATE = 'personalization:migrate';
 const SAVE = 'personalization:save';
 const PROFILE_PROOF = 'personalization:profile-proof';
 const DEVICE_SAVE = 'personalization:device-save';
+const WEB_SAVE = 'personalization:web-save';
 const CHANGED = 'personalization:changed';
 const wireFields = { initialized: 'required', userPrompt: 'required', revision: 'required', acceptsLegacy: 'required' } as const;
 
 export const personalizationAssembly = {
   family: 'personalization',
   resultFields: { [GET]: { result: wireFields }, [MIGRATE]: { result: wireFields }, [SAVE]: { result: wireFields },
-    [PROFILE_PROOF]: { result: { proof: 'required' } }, [DEVICE_SAVE]: { result: wireFields } },
+    [PROFILE_PROOF]: { result: { proof: 'required' } }, [DEVICE_SAVE]: { result: wireFields }, [WEB_SAVE]: { result: wireFields } },
   nativeOwnerPushChannels: [CHANGED],
-  replyChannels: [GET, MIGRATE, SAVE, PROFILE_PROOF, DEVICE_SAVE],
+  replyChannels: [GET, MIGRATE, SAVE, PROFILE_PROOF, DEVICE_SAVE, WEB_SAVE],
   replyScope: () => captureReplyIdentity(),
   bind: ctx => {
     const deviceSettings = createDeviceLinkSettingsStore({ getUserDataDir: () => ctx.profileDir,
@@ -79,6 +81,27 @@ export const personalizationAssembly = {
           };
           authorized();
           try { return wire(await service.save(owner, value as string, revision as string, authorized)); }
+          catch (error) {
+            if (error instanceof OverrideSettingsError && error.code === 'CONFLICT') throwIpcError('PRECONDITION_FAILED', 'Personalization changed; reload and retry');
+            throw error;
+          }
+        });
+      },
+      [WEB_SAVE]: async ([raw, value, revision, expiresAt, nonce], call) => {
+        const { owner, check } = capture(raw, call, true);
+        return withDeviceAccessFence(ctx.profileDir, async () => {
+          const authorized = () => {
+            check();
+            readDeviceAccessProof(ctx.profileDir, nonce as string);
+            const remaining = (expiresAt as number) - Date.now();
+            if (remaining <= 0 || remaining > 35_000) throwIpcError('PERMISSION_DENIED', 'settings request expired');
+          };
+          authorized();
+          try { return wire(await service.save(owner, value as string, revision as string, authorized,
+            publish => withWebPersonalizationFence(ctx.profileDir, () => {
+              assertWebGrantLive(ctx.profileDir, nonce as string);
+              return publish();
+            }))); }
           catch (error) {
             if (error instanceof OverrideSettingsError && error.code === 'CONFLICT') throwIpcError('PRECONDITION_FAILED', 'Personalization changed; reload and retry');
             throw error;

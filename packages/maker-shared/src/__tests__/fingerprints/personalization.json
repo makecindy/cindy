@@ -3,5 +3,6 @@
   "personalization:get": "5daceafafd8ffe02",
   "personalization:migrate": "8972dd804cc2ea0e",
   "personalization:profile-proof": "43edf1920ceb4182",
-  "personalization:save": "515fa19fc28015be"
+  "personalization:save": "515fa19fc28015be",
+  "personalization:web-save": "64b733386e289b0d"
 }

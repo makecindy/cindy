@@ -37,9 +37,9 @@ export function createPersonalizationService(deps: {
       if (before.status !== 'ready') throw new Error('PERSONALIZATION_UNREADABLE');
       return store.migrate(legacy, { assertCurrent });
     },
-    async save(owner: PersonalizationOwner, value: string, expectedRevision: string, assertCaller: () => void) {
+    async save(owner: PersonalizationOwner, value: string, expectedRevision: string, assertCaller: () => void, publishFence?: <T>(publish: () => T) => T) {
       const { store, assertCurrent } = capture(owner, assertCaller);
-      return store.save(value, { expectedRevision, assertCurrent });
+      return store.save(value, { expectedRevision, assertCurrent, publishFence });
     },
   };
 }

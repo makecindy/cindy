@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
-import { withCrossProcessLock } from './crossProcessLock.js';
+import { withSecurityBoundaryLock } from './crossProcessLock.js';
 
 const EPOCH_FILE = 'device-control-access-epoch';
 const INITIAL_EPOCH = 'uninitialized';
@@ -34,7 +34,7 @@ export function readDeviceAccessEpoch(profileDir: string): string {
 }
 
 export async function withDeviceAccessFence<T>(profileDir: string, work: () => Promise<T>): Promise<T> {
-  return withCrossProcessLock(path.join(profileDir, `${EPOCH_FILE}.lock`), { label: 'device-access-fence' }, async status => {
+  return withSecurityBoundaryLock(path.join(profileDir, `${EPOCH_FILE}.lock`), { label: 'device-access-fence' }, async status => {
     if (!status.held) throw new Error('device access fence unavailable');
     return work();
   });
