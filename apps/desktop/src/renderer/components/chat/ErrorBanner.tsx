@@ -1,4 +1,4 @@
-import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
+import type { AgentInputCreateOpts, ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
@@ -94,6 +94,7 @@ interface ErrorBannerProps {
   getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   inputNotDispatched?: boolean;
+  queueHeadRoute?: Pick<AgentInputCreateOpts, 'agentKind' | 'providerId' | 'agentDeviceId' | 'remoteHostId'>;
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
@@ -158,6 +159,7 @@ export function ErrorBanner({
   getRecoveryClientId,
   queuedSendRecovery,
   inputNotDispatched = false,
+  queueHeadRoute,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
@@ -312,6 +314,10 @@ export function ErrorBanner({
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
   const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
     && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+  const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
+    && queueHeadRoute?.agentKind === 'codex' && !queueHeadRoute.agentDeviceId && !queueHeadRoute.remoteHostId
+    && queueHeadRoute.providerId === normalizedProviderId && normalizedProviderId === authProviderId
+    && hasExplicitOpenAiProvider ? normalizedProviderId : null;
   const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   const {
     state: openAiAuthState,
@@ -975,8 +981,8 @@ export function ErrorBanner({
           {isCodexLocalOAuthAuthMissing && !isOpenAiConnectionExpired && !openAiConnectionRecoveredSinceError && (
             <OpenAiConnectionSettingsAction providerId={authProviderId ?? 'openai'} />
           )}
-          {codexStartupAuthBlocked && isLocalAuthSession && authProviderId && hasExplicitOpenAiProvider && (
-            <OpenAiConnectionSettingsAction providerId={authProviderId} />
+          {localStartupAuthProvider && (
+            <OpenAiConnectionSettingsAction providerId={localStartupAuthProvider} />
           )}
           {canReloginLocalCodex && (
             <Button

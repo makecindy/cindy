@@ -566,7 +566,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     const onRetry = vi.fn();
     render(<MemoryRouter><ErrorBanner error="LAZY_CREATE_FAILED: codex not authenticated: no_oauth"
       agentKind="codex" queuedSendRecovery inputNotDispatched retryText="original message" onRetry={onRetry}
-      getRecoveryClientId={() => 'original-id'} {...source} /><Location /></MemoryRouter>);
+      getRecoveryClientId={() => 'original-id'} {...source} queueHeadRoute={{ agentKind: 'codex', ...source }} /><Location /></MemoryRouter>);
     expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
     expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
     expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
@@ -581,6 +581,18 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
     expect(onRetry.mock.calls).toEqual([['original message', 'original-id']]);
   });
+
+  it.each([{}, { providerId: 'openai', agentDeviceId: 'other-computer' }])(
+    'keeps the original authorization guidance after switching to local OpenAI (%j)', original => {
+      const props = { agentKind: 'codex', error: 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth',
+        inputNotDispatched: true, queuedSendRecovery: true, retryText: 'original', onRetry: vi.fn(),
+        queueHeadRoute: { agentKind: 'codex', ...original } } as const;
+      const { rerender } = render(<MemoryRouter><ErrorBanner {...props} {...original} /></MemoryRouter>);
+      rerender(<MemoryRouter><ErrorBanner {...props} providerId="openai" /></MemoryRouter>);
+      expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'logic.confirm.goToSettings' })).toBeNull();
+    },
+  );
 
   it('replaces an unsettled account boundary error with retry guidance', () => {
     const error =
