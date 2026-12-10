@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -8,7 +8,9 @@ import { SystemCard } from '@/components/chat/SystemCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
+import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
 import { OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
+import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
@@ -37,7 +39,7 @@ const activeTeam = { teamId: 'team', hardLimit: 5, workers: [
 const send = vi.fn();
 const persist = vi.fn();
 
-function created(lead: string, number: number, dispatched: boolean): OrcaMemberCreationResult {
+function created(lead: string, number: number, dispatched: boolean): Extract<OrcaMemberCreationResult, { status: 'created' }> {
   return {
     status: 'created', leadSessionId: lead, workerId: `worker-${number}`, workerSessionId: `worker-session-${number}`,
     label: number === 1 ? 'developer' : 'developer-2', dispatched,
@@ -129,6 +131,78 @@ it('updates the same local card in the background and retries only a definite fa
   expect(persist).not.toHaveBeenCalled();
 });
 
+it('rebuilds the Lead timeline with the original card after eviction and leaves the run in the menu', async () => {
+  const lead = 'evicted-lead';
+  const clearSession = vi.fn(async (sessionId: string): Promise<AgentInputProjection> => ({
+    sessionId, pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
+    queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null, recovery: null,
+    errorRetryText: null, credentialSwitchWait: null,
+  }));
+  vi.stubGlobal('electronAPI', {
+    maker: { send, input: { clearSession }, closeSession: async () => undefined },
+    localDb: { messages: { create: persist }, sessions: { update: async () => ({ id: lead }) } },
+  });
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, true),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  await run.queue.start();
+  const menu = renderHook(() => useOrcaTeamEnableRun(lead, viewId));
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+  expect(menu.result.current).toMatchObject({ run, viewing: false });
+
+  const initialSnapshot = makerChatStore.getSnapshot(lead);
+  const [card] = initialSnapshot.messages;
+  for (let index = 0; index < 24; index++) makerChatStore.getSnapshot(`other-session-${index}`);
+  const restored = makerChatStore.getSnapshot(lead);
+  expect(restored).not.toBe(initialSnapshot);
+  expect(restored.messages).toHaveLength(1);
+  expect(restored.messages[0]).toBe(card);
+
+  const timeline = render(<LeadTimeline sessionId={lead} />);
+  expect(screen.getAllByRole('region', { name: '团队全部建好' })).toHaveLength(1);
+  await act(async () => makerChatStore.clearSession(lead));
+  expect(clearSession).toHaveBeenCalledExactlyOnceWith(lead, expect.any(String));
+  expect(screen.queryByRole('region')).toBeNull();
+  timeline.unmount();
+  for (let index = 0; index < 24; index++) makerChatStore.getSnapshot(`other-session-${index}`);
+  expect(makerChatStore.getSnapshot(lead).messages).toEqual([]);
+  expect(send).not.toHaveBeenCalled();
+  expect(persist).not.toHaveBeenCalled();
+});
+
+it('distinguishes a queued first task, an unconfirmed delivery, and a member with no task', async () => {
+  const lead = 'task-delivery-lead';
+  const queued = {
+    ...created(lead, 1, false),
+    dispatchOutcome: { kind: 'session-dispatch', source: 'create-worker', dispatched: true, wakeKind: 'queued' },
+  } as const;
+  const unconfirmed = {
+    ...created(lead, 2, false),
+    dispatchOutcome: {
+      kind: 'host-send', source: 'create-worker', context: 'first task', accepted: false,
+      code: 'DELIVERY_UNKNOWN', message: 'No receipt',
+    },
+  } as const;
+  const enableFirst = vi.fn(async () => queued);
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead,
+    members: [members[0], { ...members[1], form: { ...members[1].form, initialTask: 'Review the issue' } }, members[2]],
+    enableFirst,
+    append: vi.fn().mockResolvedValueOnce(unconfirmed).mockResolvedValueOnce(created(lead, 3, false)),
+    readActiveTeamState: async () => enableFirst.mock.calls.length ? activeTeam : noTeam,
+    readRoster: async () => activeTeam,
+  }, draft, vi.fn(), { viewId })!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  const [first, second, third] = screen.getAllByRole('listitem');
+  expect(within(first).getByText('就绪 · 首条任务已排队')).toBeTruthy();
+  expect(within(second).getByText('首条任务是否派发尚未确认')).toBeTruthy();
+  expect(within(second).queryByText('就绪 · 待命')).toBeNull();
+  expect(within(third).getByText('就绪 · 待命')).toBeTruthy();
+});
+
 it.each([false, true])('binds the card to the confirmed companion Lead and ignores an old owner receipt (switch=%s)', async switchOwner => {
   const source = `companion-source-${switchOwner}`;
   const lead = `new-lead-${switchOwner}`;
@@ -160,5 +234,6 @@ it.each([false, true])('binds the card to the confirmed companion Lead and ignor
     expect(within(card).getByText('1 / 1 就绪')).toBeTruthy();
     act(() => setDataOwnerGeneration('another-owner'));
     expect(within(timeline.container).queryByRole('region')).toBeNull();
+    expect(makerChatStore.getSnapshot(lead).messages).toEqual([]);
   }
 });

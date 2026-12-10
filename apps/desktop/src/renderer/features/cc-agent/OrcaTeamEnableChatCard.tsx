@@ -19,14 +19,19 @@ function MemberStatus({ member, progress }: { member: TeamEnableMember; progress
   const { form } = member;
   switch (progress.status) {
     case 'created': {
-      const dispatched = progress.dispatched === true;
       const outcome = progress.dispatchOutcome;
       const confirmed = outcome?.kind === 'session-dispatch' && outcome.dispatched;
+      const queued = confirmed && 'wakeKind' in outcome && outcome.wakeKind === 'queued';
+      const dispatched = progress.dispatched === true || confirmed;
+      const showDispatchWarning = Boolean(form.initialTask?.trim()) && !dispatched;
       const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
         || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
+      const status = queued ? 'orca.teamChatCard.readyQueued'
+        : dispatched ? 'orca.teamChatCard.readyWorking'
+          : showDispatchWarning ? 'orca.teamProgress.status.created' : 'orca.teamChatCard.readyWaiting';
       return <span className="flex min-w-0 flex-col items-end gap-0.5 text-[var(--status-success)]">
-        <span className="inline-flex items-center gap-1"><Check size={13} aria-hidden />{t(dispatched ? 'orca.teamChatCard.readyWorking' : 'orca.teamChatCard.readyWaiting')}</span>
-        {form.initialTask && !dispatched && !confirmed && <span className="text-[var(--warning-fg)]">
+        <span className="inline-flex items-center gap-1"><Check size={13} aria-hidden />{t(status)}</span>
+        {showDispatchWarning && <span className="text-[var(--warning-fg)]">
           {t(rejected ? 'orca.teamProgress.initialInstructionNotSent' : 'orca.teamProgress.initialInstructionUnconfirmed')}
         </span>}
       </span>;

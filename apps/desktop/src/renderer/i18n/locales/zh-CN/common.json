@@ -23964,6 +23964,7 @@
       "count": "{{ready}} / {{total}} 就绪",
       "readyWaiting": "就绪 · 待命",
       "readyWorking": "就绪 · 已开始干活",
+      "readyQueued": "就绪 · 首条任务已排队",
       "failed": "没建成：{{reason}}",
       "unconfirmed": "待核实：{{reason}}",
       "notStarted": "未开始：{{reason}}",

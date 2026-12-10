@@ -24100,11 +24100,12 @@
       "count": "{{ready}} / {{total}} ready",
       "readyWaiting": "Ready · Standing by",
       "readyWorking": "Ready · Work started",
+      "readyQueued": "Ready · First instruction queued",
       "failed": "Not created: {{reason}}",
       "unconfirmed": "Unconfirmed: {{reason}}",
       "notStarted": "Not started: {{reason}}",
       "branchUnavailable": "Branch unavailable",
-      "companionModel": "Companion’s own model",
+      "companionModel": "Buddy’s own model",
       "leadMemberUpdates": "Lead will receive member updates and can view the full list",
       "viewProgress": "View progress",
       "retryFailed": "Retry failed members"

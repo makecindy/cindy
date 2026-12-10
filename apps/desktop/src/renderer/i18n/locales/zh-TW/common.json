@@ -23964,6 +23964,7 @@
       "count": "{{ready}} / {{total}} 就緒",
       "readyWaiting": "就緒 · 待命",
       "readyWorking": "就緒 · 已開始工作",
+      "readyQueued": "就緒 · 首項任務已排隊",
       "failed": "未建成：{{reason}}",
       "unconfirmed": "待確認：{{reason}}",
       "notStarted": "未開始：{{reason}}",

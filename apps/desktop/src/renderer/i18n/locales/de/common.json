@@ -24102,6 +24102,7 @@
       "count": "{{ready}} / {{total}} bereit",
       "readyWaiting": "Bereit · Wartet",
       "readyWorking": "Bereit · Arbeit begonnen",
+      "readyQueued": "Bereit · Erste Aufgabe in der Warteschlange",
       "failed": "Nicht erstellt: {{reason}}",
       "unconfirmed": "Nicht bestätigt: {{reason}}",
       "notStarted": "Nicht gestartet: {{reason}}",

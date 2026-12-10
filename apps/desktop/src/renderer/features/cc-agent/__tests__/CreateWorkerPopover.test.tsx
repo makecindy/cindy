@@ -247,7 +247,7 @@ vi.mock('react-i18next', () => ({
     (key.startsWith('orca.workerProject.') || key === 'orca.createWorker.errors.dirRejected') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
 }));
 
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { insertSystemCard: vi.fn() } }));
+vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { insertSystemCard: vi.fn(), forgetWindowSystemCard: vi.fn() } }));
 
 vi.mock('@/hooks/useAgentCapabilities', () => ({
   useAgentCapabilities: (agent: 'codex' | 'claude-code' | null, deviceId?: string) => ({

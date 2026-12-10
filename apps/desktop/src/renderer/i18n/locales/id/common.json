@@ -24064,6 +24064,7 @@
       "count": "{{ready}} / {{total}} siap",
       "readyWaiting": "Siap · Menunggu",
       "readyWorking": "Siap · Mulai bekerja",
+      "readyQueued": "Siap · Tugas pertama masuk antrean",
       "failed": "Gagal dibuat: {{reason}}",
       "unconfirmed": "Belum dikonfirmasi: {{reason}}",
       "notStarted": "Belum dimulai: {{reason}}",

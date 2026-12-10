@@ -23964,11 +23964,12 @@
       "count": "{{ready}} / {{total}} 员已置",
       "readyWaiting": "已置 · 候命",
       "readyWorking": "已置 · 已任事",
+      "readyQueued": "已置 · 首务已列次",
       "failed": "未置：{{reason}}",
       "unconfirmed": "待核：{{reason}}",
       "notStarted": "未始：{{reason}}",
       "branchUnavailable": "分支不可用",
-      "companionModel": "伙伴自备模型",
+      "companionModel": "同伴自备模型",
       "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
       "viewProgress": "观进度",
       "retryFailed": "再试未置之员"

@@ -24378,11 +24378,12 @@
       "count": "{{ready}} / {{total}} listos",
       "readyWaiting": "Listo · En espera",
       "readyWorking": "Listo · Ya está trabajando",
+      "readyQueued": "Listo · Primera tarea en cola",
       "failed": "No se creó: {{reason}}",
       "unconfirmed": "Sin confirmar: {{reason}}",
       "notStarted": "No iniciado: {{reason}}",
       "branchUnavailable": "Rama no disponible",
-      "companionModel": "Modelo propio del compañero",
+      "companionModel": "Modelo propio del amigo",
       "leadMemberUpdates": "El Lead recibirá avisos sobre los cambios en el equipo y podrá consultar la lista completa de miembros",
       "viewProgress": "Ver progreso",
       "retryFailed": "Reintentar con los miembros que no se crearon"

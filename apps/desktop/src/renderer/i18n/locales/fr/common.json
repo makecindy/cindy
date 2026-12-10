@@ -24378,11 +24378,12 @@
       "count": "{{ready}} / {{total}} prêts",
       "readyWaiting": "Prêt · En attente",
       "readyWorking": "Prêt · Travail commencé",
+      "readyQueued": "Prêt · Première tâche en file d’attente",
       "failed": "Création impossible : {{reason}}",
       "unconfirmed": "À vérifier : {{reason}}",
       "notStarted": "Non démarré : {{reason}}",
       "branchUnavailable": "Branche indisponible",
-      "companionModel": "Modèle du compagnon",
+      "companionModel": "Modèle de l’ami",
       "leadMemberUpdates": "Le responsable sera informé des changements dans l’équipe et pourra consulter la liste complète des membres",
       "viewProgress": "Voir la progression",
       "retryFailed": "Réessayer pour les membres en échec"

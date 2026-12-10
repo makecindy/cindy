@@ -31,6 +31,8 @@ interface TeamEnableRun {
   readonly draft: WorkerTeamDraft;
 }
 
+type TeamChatCard = { leadSessionId: string; clientId: string; createdAt: string };
+
 let snapshot: {
   runs: readonly TeamEnableRun[];
   viewing: { run: TeamEnableRun; viewId: string } | null;
@@ -41,8 +43,7 @@ const runState = new Map<TeamEnableRun, {
   backgrounded: boolean;
   teamEnded: boolean;
   released: boolean;
-  dismissed: boolean;
-  cardLeadSessionId: string | null;
+  card: TeamChatCard | null;
   noteTeamEnd: (event: TeamEndEvent) => void;
   deviceId: string | undefined;
 }>();
@@ -54,7 +55,9 @@ function publish(next: typeof snapshot) {
 
 subscribeDataOwnerGeneration(() => {
   for (const run of snapshot.runs) {
-    runState.get(run)?.unsubscribe();
+    const state = runState.get(run);
+    state?.unsubscribe();
+    if (state?.card) makerChatStore.forgetWindowSystemCard(state.card.leadSessionId, state.card.clientId);
     run.queue.stop();
   }
   runState.clear();
@@ -69,10 +72,6 @@ export function isTeamEnableRunBlocking(run: TeamEnableRun) {
 
 export function isTeamEnableRunForSession(run: TeamEnableRun, sessionId: string) {
   return run.sourceSessionId === sessionId || run.queue.getSnapshot().leadSessionId === sessionId;
-}
-
-export function isTeamEnableRunDismissed(run: TeamEnableRun) {
-  return runState.get(run)?.dismissed === true;
 }
 
 function removeRun(run: TeamEnableRun) {
@@ -97,10 +96,7 @@ function dismissRun(run: TeamEnableRun, viewId: string) {
   if (!isViewing(run, viewId)) return;
   const state = runState.get(run);
   if (!state) return;
-  if (isTeamEnableRunBlocking(run) || state.released) {
-    backgroundView(viewId);
-  } else if (state.cardLeadSessionId) {
-    state.dismissed = true;
+  if (isTeamEnableRunBlocking(run) || state.released || state.card) {
     backgroundView(viewId);
   } else {
     removeRun(run);
@@ -123,7 +119,7 @@ export const orcaTeamEnableRuns = {
   },
   getSnapshot: () => snapshot,
   findChatCardRun(sessionId: string, runId: string) {
-    return snapshot.runs.find(run => run.id === runId && runState.get(run)?.cardLeadSessionId === sessionId);
+    return snapshot.runs.find(run => run.id === runId && runState.get(run)?.card?.leadSessionId === sessionId);
   },
   start(input: EnableTeamInput, draft: WorkerTeamDraft, onFirstCreated: (
     result: Extract<OrcaMemberCreationResult, { status: 'created' }>,
@@ -150,15 +146,15 @@ export const orcaTeamEnableRuns = {
       backgrounded: false,
       teamEnded: false,
       released: false,
-      dismissed: false,
-      cardLeadSessionId: null as string | null,
+      card: null as TeamChatCard | null,
       noteTeamEnd,
       deviceId,
     };
     function insertChatCard(leadSessionId: string) {
-      if (state.cardLeadSessionId || !isDataOwnerGenerationCurrent(owner) || !runState.has(run)) return;
-      state.cardLeadSessionId = leadSessionId;
-      makerChatStore.insertSystemCard(leadSessionId, 'orca-team-enable', { runId: run.id });
+      if (state.card || !isDataOwnerGenerationCurrent(owner) || !runState.has(run)) return;
+      const card = { leadSessionId, clientId: run.id, createdAt: new Date().toISOString() };
+      state.card = card;
+      makerChatStore.insertSystemCard(leadSessionId, 'orca-team-enable', { runId: run.id }, card);
     }
     function stopEndedTeam() {
       state.teamEnded = true;
