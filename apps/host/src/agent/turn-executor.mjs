@@ -964,12 +964,14 @@ export function createTurnExecutor(deps) {
     wireNotes.reset(id);
   }
 
-  async function closeRuntime(id, onlyIfCurrent = false) {
+  async function closeRuntime(id, onlyIfCurrent = false, reason = 'requested') {
     const maker = deps.getMaker();
     const session = maker.getSession(id);
     const turn = turns.get(id);
+    const archiveClose = reason === 'orca-archive' ? maker.closeSession(id, reason) : undefined;
     releaseRuntimeBinding(id);
-    if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
+    if (archiveClose) await archiveClose;
+    else if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
   }
@@ -1453,6 +1455,13 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
     closeRuntime: id => closeRuntime(id),
+    async archiveWorkerRuntime(id, origin, assertAuthority) {
+      const turn = turns.get(id);
+      deps.interactions?.cancelHostWaits?.(id);
+      await turn?.preparing?.catch(() => {});
+      assertAuthority();
+      await closeRuntime(id, false, origin);
+    },
     refreshRuntimeIfIdle,
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,

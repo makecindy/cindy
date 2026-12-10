@@ -24121,6 +24121,7 @@
       "turnFailed": "La tarea falló (el modelo no devolvió detalles del error); inténtalo de nuevo.",
       "sessionInterrupted": "La tarea se interrumpió de forma inesperada antes de que terminara este turno, así que no se puede confirmar que se haya completado. Revisa lo que ya se haya hecho.",
       "sessionClosedMidTurn": "La tarea se cerró antes de que terminara este turno, así que no se puede confirmar que se haya completado. Revisa lo que ya se haya hecho.",
+      "orcaWorkerArchivedMidTurn": "El Lead de Orca solicitó archivar este Worker antes de que terminara el turno. Revisa el trabajo ya realizado.",
       "sendFailed": "Error al enviar: {{message}}",
       "steerNoActiveTurn": "No hay ninguna tarea en ejecución, por lo que este mensaje no se puede usar para redirigirla",
       "steerRequiresRestart": "Debes reiniciar la aplicación de escritorio para que la redirección surta efecto; este mensaje no se borró",

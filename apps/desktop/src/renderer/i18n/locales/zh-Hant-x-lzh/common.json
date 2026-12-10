@@ -23710,6 +23710,7 @@
       "turnFailed": "差事行之未成（模型未報謬誤詳情），請再試。",
       "sessionInterrupted": "差事忽遭中斷，此輪尚未可定，請先察已得之結果。",
       "sessionClosedMidTurn": "差事已閉，此輪尚未可定，請先察已得之結果。",
+      "orcaWorkerArchivedMidTurn": "此輪未竟，Orca Lead 已請歸檔此 Worker。請核已成之事。",
       "sendFailed": "遣之未成：{{message}}",
       "steerNoActiveTurn": "今無方行之差事，無從插話",
       "steerRequiresRestart": "插話須重啟桌面端方生效；此訊未清",

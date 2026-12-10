@@ -24121,6 +24121,7 @@
       "turnFailed": "A tarefa falhou (o modelo não retornou detalhes do erro) — tente novamente.",
       "sessionInterrupted": "A tarefa foi interrompida inesperadamente antes de este turno terminar — não é possível confirmar que ele foi concluído. Verifique o que já foi feito.",
       "sessionClosedMidTurn": "A tarefa foi fechada antes de este turno terminar — não é possível confirmar que ele foi concluído. Verifique o que já foi feito.",
+      "orcaWorkerArchivedMidTurn": "O Lead do Orca solicitou o arquivamento deste Worker antes do fim do turno. Confira o trabalho já realizado.",
       "sendFailed": "Falha ao enviar: {{message}}",
       "steerNoActiveTurn": "Nenhuma tarefa está em execução, então esta mensagem não pode ser usada para redirecioná-la",
       "steerRequiresRestart": "É necessário reiniciar o aplicativo desktop para que o redirecionamento tenha efeito; esta mensagem não foi apagada",

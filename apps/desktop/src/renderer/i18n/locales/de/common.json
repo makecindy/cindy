@@ -23848,6 +23848,7 @@
       "turnFailed": "Die Aufgabe ist fehlgeschlagen (das Modell hat keine Fehlerdetails zurückgegeben) — versuche es erneut.",
       "sessionInterrupted": "Die Aufgabe wurde unerwartet unterbrochen, bevor diese Runde endete — deshalb lässt sich nicht bestätigen, ob sie abgeschlossen wurde. Prüfe, was bereits erledigt ist.",
       "sessionClosedMidTurn": "Die Aufgabe wurde geschlossen, bevor diese Runde endete — deshalb lässt sich nicht bestätigen, ob sie abgeschlossen wurde. Prüfe, was bereits erledigt ist.",
+      "orcaWorkerArchivedMidTurn": "Der Orca Lead hat die Archivierung dieses Workers angefordert, bevor die Runde beendet war. Prüfe die bereits erledigte Arbeit.",
       "sendFailed": "Senden fehlgeschlagen: {{message}}",
       "steerNoActiveTurn": "Derzeit läuft keine Aufgabe, daher kann diese Nachricht nicht zur Steuerung verwendet werden",
       "steerRequiresRestart": "Die Steuerung wird erst nach einem Neustart der Desktop-App wirksam; diese Nachricht wurde nicht entfernt",

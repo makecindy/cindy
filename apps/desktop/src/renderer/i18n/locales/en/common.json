@@ -23847,6 +23847,7 @@
       "turnFailed": "The task failed (the model returned no error detail). Try again.",
       "sessionInterrupted": "The session stopped unexpectedly before this turn finished, so the result is unconfirmed. Check what has already been done.",
       "sessionClosedMidTurn": "The session was closed before this turn finished, so the result is unconfirmed. Check what has already been done.",
+      "orcaWorkerArchivedMidTurn": "The Orca Lead requested that this Worker be archived before the turn finished. Check the work already completed.",
       "sendFailed": "Send failed: {{message}}",
       "steerNoActiveTurn": "No task is currently running, so this message cannot be steered",
       "steerRequiresRestart": "Steer needs a desktop restart before it can take effect; this message was not cleared",

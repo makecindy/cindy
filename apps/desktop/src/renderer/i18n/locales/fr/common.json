@@ -24121,6 +24121,7 @@
       "turnFailed": "La tâche a échoué (le modèle n'a fourni aucun détail sur l'erreur). Veuillez réessayer.",
       "sessionInterrupted": "La tâche a été interrompue de façon inattendue avant la fin de ce tour : impossible de confirmer qu'il est terminé. Vérifiez ce qui a déjà été fait.",
       "sessionClosedMidTurn": "La tâche a été fermée avant la fin de ce tour : impossible de confirmer qu'il est terminé. Vérifiez ce qui a déjà été fait.",
+      "orcaWorkerArchivedMidTurn": "Le Lead Orca a demandé l’archivage de ce Worker avant la fin du tour. Vérifiez le travail déjà effectué.",
       "sendFailed": "Échec de l'envoi : {{message}}",
       "steerNoActiveTurn": "Aucune tâche n'est en cours d'exécution, ce message ne peut donc pas réorienter la tâche",
       "steerRequiresRestart": "La réorientation nécessite un redémarrage de l'application de bureau pour prendre effet ; ce message n'a pas été effacé",

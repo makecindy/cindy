@@ -727,7 +727,7 @@ export function createInputQueue(deps) {
         return project(coordinator.getProjection(id));
       });
     }
-    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
+    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority, stopRuntime) {
       assertAuthority?.();
       if (lifecycle !== 'service-shutdown') turnNotificationRegistry.onUserAction(id);
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
@@ -742,7 +742,7 @@ export function createInputQueue(deps) {
       await coordinator.ensureQueueRestored(id);
       assertAuthority?.();
       holdIfHeld(id);
-      coordinator.stop(id, options, lifecycle);
+      coordinator.stop(id, options, lifecycle, stopRuntime);
       await state.aborting;
       await goalPause;
       await state.commands.catch(() => {});
@@ -949,6 +949,14 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      archiveWorkerRuntime(id, origin, assertAuthority) {
+        return stop(id, undefined, undefined, assertAuthority, sessionId => {
+          autoResume.resetForExplicitStop(sessionId);
+          const closing = executor.archiveWorkerRuntime(sessionId, origin, assertAuthority);
+          stateFor(sessionId).aborting = closing;
+          return closing;
+        });
+      },
       refreshCompanionResources(id) {
         assertCurrent();
         companionResourceRefreshes.set(id, {});
