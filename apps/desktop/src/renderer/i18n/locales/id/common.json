@@ -20384,6 +20384,7 @@
         "custom": "Seret baris proyek"
       },
       "filterCreatorsHeading": "Rekan",
+      "showTeammateTasks": "Tampilkan tugas rekan",
       "filterCreatorsAny": "Semua",
       "hideHeading": "Sembunyikan",
       "hideOptions": {

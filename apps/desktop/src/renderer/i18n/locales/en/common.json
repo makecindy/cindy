@@ -20400,6 +20400,7 @@
         "custom": "Drag project rows"
       },
       "filterCreatorsHeading": "Buddies",
+      "showTeammateTasks": "Show buddy sessions",
       "filterCreatorsAny": "All",
       "hideHeading": "Hide",
       "hideOptions": {

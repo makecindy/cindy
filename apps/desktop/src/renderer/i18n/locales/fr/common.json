@@ -20622,6 +20622,7 @@
         "custom": "Faites glisser les lignes"
       },
       "filterCreatorsHeading": "Amis",
+      "showTeammateTasks": "Afficher les tâches des amis",
       "filterCreatorsAny": "Tous",
       "hideHeading": "Masquer",
       "hideOptions": {
