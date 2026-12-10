@@ -1,0 +1,32 @@
+export const svgElements = new Set([
+  'a altglyph altglyphdef altglyphitem circle clippath defs desc ellipse enterkeyhint exportparts',
+  'feblend fecolormatrix fecomponenttransfer fecomposite feconvolvematrix fediffuselighting',
+  'fedisplacementmap fedistantlight fedropshadow feflood fefunca fefuncb fefuncg fefuncr',
+  'fegaussianblur femerge femergenode femorphology feoffset fepointlight fespecularlighting',
+  'fespotlight fetile feturbulence filter font g glyph glyphref hkern inputmode line lineargradient',
+  'marker mask mpath part path pattern polygon polyline radialgradient rect stop style svg switch',
+  'symbol text textpath title tref tspan use view vkern',
+].join(' ').split(' '));
+
+export const svgAttributes = new Set([
+  'accent-height accumulate additive alignment-baseline amplitude ascent attributename attributetype',
+  'azimuth basefrequency baseline-shift begin bias by class clip clip-path clip-rule clippathunits',
+  'color color-interpolation color-interpolation-filters color-profile color-rendering cx cy d',
+  'diffuseconstant direction display divisor dominant-baseline dur dx dy edgemode elevation end',
+  'exponent fill fill-opacity fill-rule filter filterunits flood-color flood-opacity font-family',
+  'font-size font-size-adjust font-stretch font-style font-variant font-weight fx fy g1 g2 glyph-name',
+  'glyphref gradienttransform gradientunits height href id image-rendering in in2 intercept k k1 k2',
+  'k3 k4 kernelmatrix kernelunitlength kerning keypoints keysplines keytimes lang lengthadjust',
+  'letter-spacing lighting-color local marker-end marker-mid marker-start markerheight markerunits',
+  'markerwidth mask mask-type maskcontentunits maskunits max media method min mode name numoctaves',
+  'offset opacity operator order orient orientation origin overflow paint-order path pathlength',
+  'patterncontentunits patterntransform patternunits points preservealpha preserveaspectratio',
+  'primitiveunits r radius refx refy repeatcount repeatdur restart result rotate rx ry scale seed',
+  'shape-rendering slope specularconstant specularexponent spreadmethod startoffset stddeviation',
+  'stitchtiles stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap',
+  'stroke-linejoin stroke-miterlimit stroke-opacity stroke-width style surfacescale systemlanguage',
+  'tabindex tablevalues targetx targety text-anchor text-decoration text-orientation text-rendering',
+  'textlength transform transform-origin type u1 u2 unicode values version vert-adv-y vert-origin-x',
+  'vert-origin-y viewbox visibility width word-spacing wrap writing-mode x x1 x2 xchannelselector',
+  'xlink:href xlink:title xml:id xml:space xmlns xmlns:xlink y y1 y2 ychannelselector z zoomandpan',
+].join(' ').split(' '));

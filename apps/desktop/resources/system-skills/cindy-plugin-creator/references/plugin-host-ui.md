@@ -58,6 +58,7 @@ Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，
 原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一插件交互视图资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
 正文位置与更多菜单保持各自承载方式。页面在弹层打开后才加载，关闭、入口离开视口或区域隐藏即释放。
+弹层也按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)实现，加载和重试留在弹层内，关闭时取消未完成的读取。
 弹层方式在安装/更新时随声明展示，不需要为入口单独授权。例：
 `{"id":"quick","title":"快捷面板","position":"composer.toolbar","view":"board","presentation":"popover"}`。
 
@@ -216,6 +217,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 
 `statusbar` 等原生控件位置支持 `button`、`select` 和 `status`。需要点击打开页面或调用工具时，
 声明 `kind:"button"` 并指定 `view` 或 `tool`；示例的底部「示例已就绪」按钮会打开当前任务页。
+空闲时既无内容也无需保留手动入口的控件可用 `visible: false` 隐藏。用[按需状态更新](#原生小控件按需更新)
+在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 
@@ -367,15 +370,19 @@ const focused = cindy?.window?.focused ?? false;
 将返回的 nextOffset 和 revision 用于后续读取，直到 nextOffset 为 null，再拼接各 chunk 并 JSON.parse。
 完整文档不截断；读取期间版本变化会拒绝旧 revision，应重新从 0 读取。仅实际读取时序列化，关闭页面释放缓存。
 
+以下片段展示上下文和能力探测，页面的失败反馈与重试按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)接入。
+
 ```js
 import { App } from '@modelcontextprotocol/ext-apps';
 const app = new App({ name: '工作台', version: '1.0.0' }, {}, { autoResize: true });
 app.onhostcontextchanged = () => render(app.getHostContext());
 app.onteardown = async () => ({});
-await app.connect();
+await app.connect(undefined, { timeout: 10_000, maxTotalTimeout: 10_000 });
 render(app.getHostContext());
 if (app.getHostContext()?.cindy?.capabilities?.includes('draft')) {
-  await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'append', text: '追加内容' } });
+  await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'read', offset: 0 } }, {
+    timeout: 10_000, maxTotalTimeout: 10_000
+  });
 }
 ```
 
@@ -454,6 +461,7 @@ await publish();
 省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。
 需求消息含本插件的 `{id,sessionId,clientId?}`。传 `target:{sessionId,clientId?}` 精确更新对象，
 省略 target 则更新该入口的实际消费者。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
+多窗、分屏以最近一条 `ui-consumers` 的 `consumers` 活跃集合为准。按目标更新需要展示状态的窗口和任务，勿用单个聚焦任务覆盖所有消费者。
 消息和回合插槽随原消息区域进入、离开视口登记和释放状态需求，窗口隐藏时也释放；更多菜单中的入口仅在菜单打开时登记。
 每个窗口最多订阅 512 个不同的原生状态目标（插件、入口、任务、消息的组合），按已挂载且活跃入口的登记顺序截取。
 超出上限的入口仍按清单默认值显示、可以点击，但暂不接收实时状态；前面的入口离屏、隐藏或卸载释放需求后，后续入口自动补位。
@@ -466,9 +474,9 @@ await publish();
 用包含本章实现的宿主执行 `ghost_forge_pack`；安装另需用户指示。验收应覆盖安装/更新整版确认、无分项记录的已装插件能力可用、旧插件无感兼容、
 无候选历史消息不通信，以及关闭/撤权后停止投递。
 
-## 本机页面加载随包静态文件
+## 页面加载随包静态文件
 
-在 `mcpApps.ui.resources[]` 声明 `"file":"ui/pages/board.html","assetRoot":"ui"`，页面即可用相对 URL 加载该子目录内的 JS 模块、CSS、字体、图片、JSON 和 WebAssembly 文件（`.wasm`，`application/wasm`）。目录必须是包含入口的包内子目录。入口和声明目录沿用清单路径规则。目录内的资源名也支持中文、带重音的字母和词间空格。请在 URL 中使用打包时的文件名拼写，以便在区分 Unicode 写法的文件系统上读取同一文件。`assetRoot` 目录只放页面运行所需的前端文件，不要放配置、密钥或不打算公开的素材，因为将来整个目录都可能被发送到插件使用者本人登录的其他设备上，用于显示页面。隐藏文件、链接、ghost.json 和 main.js 不供应。目录内每个文件限 4 MiB。每次打开页面累计供应上限为 32 MiB（含入口 HTML，重复请求静态文件也计入）。超限返回 HTTP 413。
+在 `mcpApps.ui.resources[]` 声明 `"file":"ui/pages/board.html","assetRoot":"ui"`，页面即可用相对 URL 加载该子目录内的 JS 模块、CSS、字体、图片、JSON 和 WebAssembly 文件（`.wasm`，`application/wasm`）。目录必须是包含入口的包内子目录。入口和声明目录沿用清单路径规则。目录内的资源名也支持中文、带重音的字母和词间空格。请在 URL 中使用打包时的文件名拼写，以便在区分 Unicode 写法的文件系统上读取同一文件。`assetRoot` 目录只放页面运行所需的前端文件，不要放配置、密钥或不打算公开的素材，因为整个目录可能通过代码包发送到插件使用者本人登录的其他设备上，用于显示页面。隐藏文件、链接、ghost.json 和 main.js 不供应。目录内每个文件限 4 MiB。电脑端每次打开页面累计供应上限为 32 MiB（含入口 HTML，重复请求静态文件也计入）。电脑端读取超限返回 HTTP 413。
 
 使用包内文件的单页应用请用 hash 路由（如 `#/settings`），更改入口 URL 的路径或查询参数后，读取包内文件会失败。
 
@@ -500,7 +508,9 @@ await publish();
 </script>
 ```
 
-工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。声明了 `assetRoot` 的页面仅在运行插件的电脑上打开。远程打开时，新宿主会在读取入口 HTML 前提示用户前往该电脑，卡片仍可展示已有的文字摘要。要在手机、远程电脑或旧宿主上提供完整功能，请提供不声明该字段的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
+工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。同账号的远程电脑和手机在执行端、查看端都支持且已启用代码包时，可以打开声明了 `assetRoot` 的页面。每份代码包最多 512 个文件，单文件最多 4 MiB，解压后总计最多 8 MiB，压缩后最多 4 MiB。超限、未启用或任一端不支持时，查看端提示去执行电脑打开，卡片仍可展示已有文字摘要。需要兼容旧客户端，继续使用不声明 `assetRoot` 的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
+
+远程电脑和手机可以读包里的 `.wasm` 文件，但不能执行 WASM 或启动后台线程。请在页面运行时探测能力并降级。大体积音视频建议放到已获批准的 HTTPS CDN，通过 `resourceDomains` 声明来源，并纳入插件批准的 `network.hosts`，避免随代码包分发。
 
 ## 页面内的后台计算与音频处理
 

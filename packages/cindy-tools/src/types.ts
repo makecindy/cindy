@@ -1,3 +1,4 @@
+import type { NavIconResult, NavIconWarning } from '@cindy/plugin-protocol/nav-icon';
 import type { z } from 'zod';
 import type { ForgeSimulationScenario } from './ghost/forgeSimulationSchema.js';
 
@@ -182,11 +183,12 @@ export type CindyForgePackResult =
       id: string;
       name: string;
       version: string;
+      navIcon?: { changes: string[]; warnings: NavIconWarning[] };
       publishToken?: string;
       publishTargets?: Array<'organization' | 'public'> | null;
       note: string;
     }
-  | { ok: false; errorCode: CindyForgePackErrorCode; message: string };
+  | { ok: false; errorCode: CindyForgePackErrorCode; message: string; navIcon?: Extract<NavIconResult, { ok: false }> & { file: string } };
 
 export type CindyForgeInstallResult =
   | {
@@ -295,8 +297,10 @@ export type CindyMediaToolRequest =
 export interface CindyEvaluateToolRequest {
   action: 'list_models' | 'decisions' | 'rerank';
   api?: 'decisions' | 'rerank';
+  include_remote?: boolean;
   model_id?: string;
   provider_id?: string;
+  agent_device_id?: string;
   questions?: Record<string, unknown>;
   state?: unknown;
   query?: string;

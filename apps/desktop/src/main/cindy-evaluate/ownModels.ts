@@ -10,6 +10,7 @@ export interface OwnDecisionModel {
   id: string;
   provider_id: string;
   name: string;
+  modelName?: string;
   source: 'own';
   subscription: boolean;
   agentKind: AgentKind;
@@ -26,7 +27,7 @@ export function listOwnDecisionModels(): OwnDecisionModel[] {
     if (!isModelVisible(getModelVisibilityOverride(option.agentKind, option.providerId, option.modelId), option.defaultEnabled)) continue;
     seen.add(key);
     models.push({ id: option.modelId, provider_id: option.providerId, name: `${option.modelName} · ${option.group}`,
-      source: 'own', subscription: option.subscription, agentKind: option.agentKind });
+      modelName: option.modelName, source: 'own', subscription: option.subscription, agentKind: option.agentKind });
   }
   return [...models.filter(model => model.subscription), ...models.filter(model => !model.subscription)];
 }
