@@ -390,7 +390,7 @@ describe('historical schedule failure notice', () => {
     ],
     [
       'plugin selection guidance preserves the previous pool recovery category',
-      { failureKind: 'execution' as const, errorMsg: 'LAZY_CREATE_FAILED: No subscription account is available\npoolReason=cooling\nresetAtMs=2000000005000' },
+      { failureKind: 'execution' as const, errorMsg: 'LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] cooling\nresetAtMs=2000000005000\nCause: Error: No subscription account is available' },
       { category: 'subscription-auth' },
     ],
     [

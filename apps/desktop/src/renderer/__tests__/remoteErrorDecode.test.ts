@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 
 import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, makerChatStore } from '@/lib/makerChatStore';
 import { sharedTaskRecoveryError, sharedTaskRecoveryFor } from '../../shared/sharedTaskRecovery';
@@ -23,7 +24,7 @@ describe('decodeRemoteErrorMessage', () => {
   });
   it.each(['bound account', 'plugin cooldown'])('preserves %s guidance through the actual enqueue rejection', async scenario => {
     const raw = 'LAZY_CREATE_FAILED: ' + (scenario === 'bound account'
-      ? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset' : 'No subscription account is available\npoolReason=cooling') + '\nresetAtMs=1900000000000';
+      ? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=1900000000000' : pluginPoolUnavailableMessage('cooling', 1900000000000));
     const enqueue = vi.fn().mockRejectedValue(new Error(raw));
     vi.stubGlobal('window', { dispatchEvent: vi.fn(), electronAPI: { maker: { input: { enqueue },
       autoTitle: vi.fn().mockResolvedValue({ applied: true, done: true }) } } });

@@ -1020,13 +1020,14 @@ export async function acquirePluginEngineAccount(
       let rejection: PluginPoolRejection | null = null;
       let retryAt: number | null = null;
       if (!loggingIn && modelSupported && snapshot?.status && !snapshot.failed) {
-        if (!admissible) {
-          if (needsVerification(snapshot)) rejection = 'verification';
-          else if (snapshot.status.state === 'signed-out' || displayIdentity(snapshot.status)) rejection = 'login';
-        } else if (usage.limited && !cooling) {
+        if (!admissible && !cooling && !usage.limited) {
+          if (needsVerification(snapshot)) {
+            if (signedInFor(snapshot, account)) rejection = 'verification';
+          } else if (snapshot.status.state === 'signed-out' || displayIdentity(snapshot.status)) rejection = 'login';
+        } else if (admissible && usage.limited && !cooling) {
           rejection = 'quota';
           retryAt = usage.resetAtMs;
-        } else if (cooling && !usage.limited) {
+        } else if (admissible && cooling && !usage.limited) {
           rejection = 'cooling';
           retryAt = cooling.until;
         }

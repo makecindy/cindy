@@ -10,7 +10,6 @@ import {
   isAcpSignInRequiredStartupError,
   isAmbiguousLegacySubscriptionError,
   localizeSubscriptionAccountError,
-  matchSubscriptionPoolUnavailable,
   parseAgentErrorCode,
   parseSubscriptionResetAtMs,
 } from './errorRedaction.js';
@@ -903,7 +902,7 @@ export function classifyScheduleFailureReason(
   ) {
     return { category: 'model-unavailable', errorCode: code };
   }
-  if (matchSubscriptionPoolUnavailable(detail)) {
+  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)) {
     return { category: 'subscription-auth' };
   }
   if (isAmbiguousLegacySubscriptionError(detail)) {

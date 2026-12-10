@@ -589,6 +589,7 @@ export function canOfferCodexHistoryRecovery(input: {
 }
 
 const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PLUGIN_ENGINE_POOL_UNAVAILABLE',
   'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
   'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
   'SUBSCRIPTION_ACCOUNT_LIMITED',
@@ -727,12 +728,9 @@ export function isAmbiguousLegacySubscriptionError(message: string): boolean {
 export type PluginPoolRejection = 'login' | 'verification' | 'quota' | 'cooling';
 
 export function pluginPoolUnavailableMessage(reason: PluginPoolRejection, resetAtMs?: number): string {
-  return `No subscription account is available\npoolReason=${reason}`
-    + (resetAtMs !== undefined ? `\nresetAtMs=${resetAtMs}` : '');
-}
-
-export function matchSubscriptionPoolUnavailable(message: string): RegExpExecArray | null {
-  return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available(?:\npoolReason=(login|verification|quota|cooling)(?:\nresetAtMs=\d{1,16})?)?$/.exec(message);
+  return `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}`
+    + (resetAtMs !== undefined ? `\nresetAtMs=${resetAtMs}` : '')
+    + '\nCause: Error: No subscription account is available';
 }
 
 export function localizeSubscriptionAccountError(
@@ -742,6 +740,17 @@ export function localizeSubscriptionAccountError(
 ): string | null {
   const parsed = parseAgentErrorCode(message);
   switch (parsed?.code) {
+    case 'PLUGIN_ENGINE_POOL_UNAVAILABLE': {
+      const reason = parsed.fallback.split('\n', 1)[0];
+      if (reason === 'login') return translate('chat.subscriptionAccountError.loginRequired');
+      if (reason === 'verification') return translate('chat.subscriptionAccountError.poolVerification');
+      if (reason === 'quota' || reason === 'cooling') {
+        const guidance = translate(reason === 'quota' ? 'chat.subscriptionAccountError.poolModelLimited' : 'chat.subscriptionAccountError.poolCooling');
+        const resetAt = subscriptionRetryTime(parsed.fallback, locale);
+        return resetAt ? guidance + ' ' + translate('chat.subscriptionAccountError.poolRetryUntil', { resetAt }) : guidance;
+      }
+      return translate('chat.subscriptionAccountError.poolUnavailable');
+    }
     case 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED': return translate('chat.subscriptionAccountError.loginRequired');
     case 'SUBSCRIPTION_ACCOUNT_SIGNING_IN': return translate('chat.subscriptionAccountError.signingIn');
     case 'CODEX_ACCOUNT_SERVICE_UNREACHABLE': return translate('chat.subscriptionAccountError.unreachable');
@@ -778,20 +787,8 @@ export function localizeSubscriptionAccountError(
       return guidance.join(' ');
     }
   }
-  const pool = matchSubscriptionPoolUnavailable(message);
-  if (pool) {
-    switch (pool[1]) {
-      case 'login': return translate('chat.subscriptionAccountError.loginRequired');
-      case 'verification': return translate('chat.subscriptionAccountError.poolVerification');
-      case 'quota':
-      case 'cooling': {
-        const reason = translate(pool[1] === 'quota' ? 'chat.subscriptionAccountError.poolModelLimited' : 'chat.subscriptionAccountError.poolCooling');
-        const resetAt = subscriptionRetryTime(message, locale);
-        return resetAt ? reason + ' ' + translate('chat.subscriptionAccountError.poolRetryUntil', { resetAt }) : reason;
-      }
-      default: return translate('chat.subscriptionAccountError.poolUnavailable');
-    }
-  }
+  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(message))
+    return translate('chat.subscriptionAccountError.poolUnavailable');
   if (isAmbiguousLegacySubscriptionError(message))
     return translate('chat.subscriptionAccountError.legacy');
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
