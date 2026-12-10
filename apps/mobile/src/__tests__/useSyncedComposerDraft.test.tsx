@@ -301,6 +301,46 @@ describe('useSyncedComposerDraft', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
   });
 
+  it('keeps a queued revert when an older matching GET arrives during a different write', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'queued-revert';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let text = 'initial text';
+    let resolveGet!: (value: unknown) => void;
+    let resolveFirstWrite!: (value: unknown) => void;
+    const writes: string[] = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return new Promise(resolve => { resolveGet = resolve; });
+      const { text: submitted } = args[0] as { text: string };
+      writes.push(submitted);
+      if (writes.length === 1) return new Promise(resolve => { resolveFirstWrite = resolve; });
+      return { applied: true, revision: 3, draft: draft(submitted, 3) };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { text = ''; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    text = 'temporary edit';
+    hook.current.syncText(text);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes).toEqual(['temporary edit']);
+    text = 'initial text';
+    hook.current.syncText(text);
+    await act(async () => { resolveGet({ sessionKey, revision: 1, draft: draft('initial text', 1) }); });
+    expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBe(true);
+
+    const first = draft('temporary edit', 2);
+    act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: first, revision: 2, updatedAt: 2000 }));
+    await act(async () => { resolveFirstWrite({ applied: true, revision: 2, draft: first }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes).toEqual(['temporary edit', 'initial text']);
+    expect(text).toBe('initial text');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'initial text', revision: 3 });
+  });
+
   it.each(['receipt first', 'peer first'])('accepts a peer draft across an empty no-op without a matching push (%s)', async (order) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'empty-no-op';
@@ -1741,7 +1781,7 @@ describe('useSyncedComposerDraft', () => {
     },
   );
 
-  it.each(['buffered-push', 'conflict-ack', 'initiator-next-preserved'] as const)(
+  it.each(['buffered-push', 'conflict-ack', 'initiator-next-preserved', 'unmounted-push', 'unmounted-conflict', 'unmounted-timeout'] as const)(
     'replays settled clear drafts to retained same-scope composers without clobbering active edits (%s)',
     async mode => {
       const deviceId = 'mac-mini';
@@ -1753,13 +1793,14 @@ describe('useSyncedComposerDraft', () => {
         sessionKey, text: 'peer draft', attachments: [], revision: 3, updatedAt: 3000,
       };
       let resolveClear!: (value: unknown) => void;
+      let rejectClear!: (reason: Error) => void;
       const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
         if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
           return { sessionKey, revision: 1, draft: initialDraft };
         }
         const mutation = args[0] as { op: string; text?: string };
         if (mutation.op === 'clear') {
-          return new Promise(resolve => { resolveClear = resolve; });
+          return new Promise((resolve, reject) => { resolveClear = resolve; rejectClear = reject; });
         }
         return {
           applied: true,
@@ -1791,7 +1832,11 @@ describe('useSyncedComposerDraft', () => {
         });
         return null;
       }
-      act(() => root.render(<><Composer index={0} /><Composer index={1} /></>));
+      const render = (showSender: boolean) => act(() => root.render(<>
+        <Composer key="retained" index={0} />
+        {showSender && <Composer key="sender" index={1} />}
+      </>));
+      render(true);
       await act(async () => { await Promise.resolve(); });
       const [retained, initiating] = composers;
       expect(retained.text).toBe('sent text');
@@ -1806,8 +1851,9 @@ describe('useSyncedComposerDraft', () => {
         }
       });
       expect(retained.text).toBe('');
+      if (mode.startsWith('unmounted-')) render(false);
 
-      if (mode !== 'conflict-ack') {
+      if (mode !== 'conflict-ack' && mode !== 'unmounted-conflict') {
         act(() => emitPush(deviceId, {
           sessionKey, op: 'setText', revision: 3, draft: peerDraft, updatedAt: 3000, sourceDeviceId: 'peer',
         }));
@@ -1815,14 +1861,21 @@ describe('useSyncedComposerDraft', () => {
         expect(initiating.text).toBe(mode === 'initiator-next-preserved' ? 'NEXT' : '');
       }
 
+      if (mode === 'unmounted-timeout') {
+        act(() => emitPush(deviceId, {
+          sessionKey, op: 'clear', revision: 2, draft: null, updatedAt: 2000, sourceDeviceId: 'mobile',
+        }));
+      }
       await act(async () => {
-        resolveClear(
-          mode === 'conflict-ack'
+        if (mode === 'unmounted-timeout') rejectClear(new Error('timeout'));
+        else resolveClear(
+          mode === 'conflict-ack' || mode === 'unmounted-conflict'
             ? { applied: false, revision: 3, draft: peerDraft }
             : { applied: true, revision: 2, draft: null, clearedAt: 2000 },
         );
         await Promise.resolve();
       });
+      expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.pendingClear).toBeUndefined();
 
       if (mode === 'initiator-next-preserved') {
         expect(initiating.text).toBe('NEXT');
@@ -1839,7 +1892,7 @@ describe('useSyncedComposerDraft', () => {
         });
         expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
       } else {
-        expect(initiating.text).toBe('peer draft');
+        expect(initiating.text).toBe(mode.startsWith('unmounted-') ? '' : 'peer draft');
         expect(retained.text).toBe('peer draft');
         expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
           text: 'peer draft', revision: 3,
