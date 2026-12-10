@@ -19,6 +19,7 @@ export function personalScheduleChannel(im: FeishuToolTransport, route: CardRout
     return { chatId, replyTo: message.message_id, thread: true };
   }
   return { route, caller: (requestId, check) => ({ route, requestId, assertCurrent,
+    shareBaseUrl: () => im.getShareBaseUrl?.() ?? null,
     async apply(state, req, save) {
       if (lane) {
         await check(); assertCurrent();
