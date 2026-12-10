@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins de la conversation principale",
+    "companionDelegationPayloadTitle": "Plugins des tâches déléguées",
+    "companionDelegationPayloadDescription": "Autorisez les plugins sélectionnés à lire et à optimiser les requêtes au modèle dans les tâches déléguées par cet ami.",
     "companionPayloadDescription": "Avec une connexion à un modèle prise en charge sur cet ordinateur, autorisez les plugins sélectionnés à lire et à modifier le contenu des requêtes au modèle pour la conversation principale de cet ami.",
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",
@@ -1616,7 +1618,19 @@
     "description": "Impossible d'afficher cette vue. Essayez de recharger ; si le problème persiste, partagez le détail de l'erreur ci-dessous avec l'équipe.",
     "reload": "Recharger",
     "backHome": "Retour à l'accueil",
-    "details": "Détails de l'erreur"
+    "details": "Détails de l'erreur",
+    "diagnostics": {
+      "autoSending": "Envoi automatique du diagnostic d'erreur…",
+      "autoSent": "Diagnostic d'erreur envoyé automatiquement #{{batchId}}",
+      "autoQueued": "Diagnostic d'erreur enregistré. Il sera envoyé dès que vous serez en ligne",
+      "summarySending": "Envoi du résumé d'erreur…",
+      "summarySent": "Résumé d'erreur envoyé. Code d'envoi {{code}}",
+      "summaryConsentRequired": "Acceptez d'abord la Politique de confidentialité dans les Réglages",
+      "summaryUnavailable": "Impossible d'envoyer le résumé d'erreur pour le moment. Réessayez plus tard",
+      "summaryFailed": "Échec de l'envoi du résumé d'erreur",
+      "sendSummaryHint": "Envoyez-nous un résumé d'erreur expurgé pour nous aider à corriger plus vite",
+      "sendSummary": "Envoyer le résumé d'erreur"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3230,10 +3244,11 @@
       "openLogsDir": "Ouvrir",
       "openLogsDirTooltip": "Ouvrir le répertoire des journaux dans le gestionnaire de fichiers du système",
       "logUpload": {
-        "crashAutoLabel": "Envoyer automatiquement les journaux en cas de plantage",
-        "crashAutoDescription": "Si activé, Cindy envoie automatiquement à nos serveurs les enregistrements d'exécution entourant un plantage, pour que vous n'ayez pas à les envoyer vous-même. Désactivé par défaut et désactivable à tout moment ; les enregistrements de plantage encore en attente d'envoi sont alors immédiatement effacés.",
-        "crashAutoEnabledToast": "Envoi automatique des journaux en cas de plantage activé",
-        "crashAutoDisabledToast": "Envoi automatique des journaux en cas de plantage désactivé",
+        "crashAutoLabel": "Envoyer automatiquement les diagnostics de plantage et d'erreur",
+        "crashAutoDescription": "Si activé, Cindy envoie automatiquement à nos serveurs les enregistrements d'exécution entourant un plantage, ainsi qu'un résumé d'erreur expurgé (code, type d'erreur et endroit de l'app concerné), pour que vous n'ayez rien à envoyer vous-même. Les conversations, le contenu des fichiers, les prompts et les chemins ne sont jamais inclus. Désactivé par défaut dans les versions stables et désactivable à tout moment ; les diagnostics en attente sont effacés immédiatement si vous le désactivez ou vous déconnectez.",
+        "crashAutoPrereleaseDefault": "Activé par défaut car vous utilisez une version préliminaire : en cas de plantage ou d'erreur, Cindy envoie automatiquement à nos serveurs les enregistrements d'exécution associés et un résumé d'erreur expurgé, pour que nous puissions corriger plus vite. Les conversations, le contenu des fichiers, les prompts et les chemins ne sont jamais inclus. Désactivable à tout moment ; les diagnostics en attente sont effacés immédiatement si vous le désactivez ou vous déconnectez.",
+        "crashAutoEnabledToast": "Envoi automatique des diagnostics de plantage et d'erreur activé",
+        "crashAutoDisabledToast": "Envoi automatique des diagnostics de plantage et d'erreur désactivé. Les diagnostics en attente ont été effacés",
         "saveFailed": "Impossible d'enregistrer les paramètres d'envoi des journaux",
         "uploadLabel": "Envoyer les journaux",
         "uploadButton": "Envoyer",
@@ -3280,7 +3295,31 @@
           "filterWarn": "Avert. ({{count}})",
           "filterError": "Erreurs ({{count}})",
           "noMatches": "Aucune entrée correspondante.",
-          "showMore": "Afficher plus ({{count}} restantes)"
+          "showMore": "Afficher plus ({{count}} restantes)",
+          "tabLogs": "Journaux d'exécution",
+          "tabEvents": "Événements structurés",
+          "tabsAria": "Choisir le contenu à prévisualiser",
+          "eventsDescription": "Événements structurés expurgés envoyés par les diagnostics automatiques (sujet {{topic}}), y compris ceux en attente et ceux envoyés récemment. L'aperçu reste local et n'envoie rien.",
+          "eventsContextNote": "Chaque envoi inclut aussi la version de l'app, la version du système et l'identifiant de l'appareil, ainsi que votre identifiant de compte si vous êtes connecté.",
+          "eventsEmpty": "Aucun événement de diagnostic structuré pour le moment.",
+          "eventsDisabledNotice": "L'envoi automatique des diagnostics de plantage et d'erreur est désactivé : aucun nouvel événement structuré n'est enregistré.",
+          "eventsLoadFailed": "Impossible de charger les événements structurés",
+          "eventSent": "Envoyé",
+          "eventPending": "En attente",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "{{count}} en attente",
+          "uploading": "Envoi…",
+          "awaitingNetwork": "Nouvel essai au retour de la connexion",
+          "lastUploaded": "Dernier envoi {{time}} #{{batchId}}",
+          "noUploads": "Rien envoyé pour le moment",
+          "snapshotButton": "Envoyer un instantané d'état",
+          "snapshotTooltip": "N'envoie que des compteurs (éléments en attente, fenêtres, durée d'exécution, état du réseau, plateforme). Aucun contenu n'est inclus.",
+          "snapshotSent": "Instantané d'état envoyé #{{batchId}}",
+          "snapshotQueued": "Connexion impossible pour le moment. L'instantané est en file d'attente et sera envoyé dès que vous serez en ligne",
+          "snapshotUnavailable": "Impossible d'envoyer l'instantané d'état pour le moment",
+          "aria": "État des diagnostics automatiques"
         }
       },
       "openLogsDirError": "Impossible d'ouvrir le répertoire des journaux",
@@ -4253,6 +4292,7 @@
         },
         "close": "Fermer",
         "title": "Tâches utilisant {{provider}}",
+        "routeTitle": "Tâches de cette route utilisant {{provider}}",
         "total_many": "{{count}} au total",
         "total_one": "{{count}} au total",
         "total_other": "{{count}} au total",
@@ -10868,7 +10908,10 @@
       "modelPicker": {
         "useConfiguration": "Utiliser cette configuration",
         "title": "Choisir un modèle pour le plugin « {{name}} »",
-        "unavailable": "Cette configuration de modèle n'est pas disponible. Choisissez-en une autre et confirmez."
+        "unavailable": "Cette configuration de modèle n'est pas disponible. Choisissez-en une autre et confirmez.",
+        "otherOptions": "Autres options",
+        "loadingRemote": "Chargement des fournisseurs distants et partagés…",
+        "remoteSearchResults": "Fournisseurs distants et partagés"
       },
       "workspace": {
         "dialogTitle": "Choisir un dossier de projet",
@@ -14858,7 +14901,27 @@
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
-        "readersCount_many": "Lu par {{count}}"
+        "readersCount_many": "Lu par {{count}}",
+        "edit": {
+          "bannerTitle": "Modifier le message",
+          "placeholder": "Modifier le message…",
+          "save": "Enregistrer",
+          "cancel": "Annuler",
+          "edited": "Modifié",
+          "activeWorkWarning": "L’enregistrement arrêtera la tâche en cours et la relancera avec votre message modifié.",
+          "conflictNotice": "Ce message a été modifié sur un autre appareil.",
+          "reloadLatest": "Charger la dernière version",
+          "overwrite": "Enregistrer quand même",
+          "deleted": "Le message d'origine a été supprimé et ne peut plus être modifié.",
+          "notEditable": "Ce message ne peut pas être modifié.",
+          "tooLong": "Le message modifié est trop long.",
+          "empty": "Le message ne peut pas être vide.",
+          "attachmentsUnsupported": "Les pièces jointes ne peuvent pas être modifiées lors de l'édition d'un message.",
+          "rerunPending": "Modification enregistrée, mais la tâche précédente est encore en cours d’arrêt. Réessayez bientôt si elle ne redémarre pas.",
+          "activeWorkStopOnly": "L’enregistrement arrêtera la tâche en cours sans la relancer automatiquement.",
+          "rerunBlockedByPlan": "Modification enregistrée, mais la relance automatique a été ignorée car un plan actif est en cours dans ce groupe.",
+          "rerunFailed": "Modification enregistrée, mais la tâche précédente n’a pas pu être relancée automatiquement."
+        }
       },
       "lifecycle": {
         "dissolve": "Dissoudre le groupe",
@@ -18117,7 +18180,7 @@
       "guideLocalDesc": "Idéal pour poursuivre des modifications encore uniquement sur votre ordinateur.",
       "guideProHint": "À l’aise avec Git ? Ouvrez « Détails techniques » dans la barre d’état à tout moment.",
       "worktreeOneOffDesc": "Crée une copie pour cette tâche uniquement sans modifier le réglage du projet",
-      "worktreeExistingDesc": "Travaille directement dans le worktree sélectionné sans nouvelle copie",
+      "worktreeExistingDesc": "Activez pour créer une nouvelle copie au lieu d’ouvrir le dossier existant",
       "oneOffBadge": "Cette fois",
       "oneOffDefaultUnchanged": "Défaut inchangé",
       "setAsDefault": "Définir par défaut",
@@ -18126,11 +18189,10 @@
       "compareExistingNote": "Poursuit dans la copie existante avec vos modifications non validées",
       "compareIsolatedNote": "Crée une copie distincte pour les tâches en parallèle",
       "pillExisting": "worktree existant",
-      "pillNew": "Nouveau worktree",
+      "pillNew": "worktree",
       "pillOneOff": "worktree ponctuel",
-      "exitExistingAria": "Quitter le worktree et revenir au dossier principal",
-      "exitNewAria": "Désactiver le nouveau worktree et revenir au dossier principal",
-      "exitOneOffAria": "Annuler ce worktree ponctuel et revenir au dossier principal",
+      "existingActiveTitle": "Worktree existant actif",
+      "returnToMainAction": "Revenir au dossier principal",
       "tooltipExisting": "S’exécute directement dans le worktree existant ({{path}})",
       "tooltipOneOff": "Crée un worktree pour cette tâche uniquement ; le défaut du projet reste inactif",
       "dirtySourceTitle": "{{count}} modifications non validées dans le worktree existant de cette branche",
@@ -18149,7 +18211,16 @@
       "enterAnyway": "Ouvrir quand même",
       "enteredExistingToast": "worktree existant sélectionné pour {{branch}}",
       "enteredExistingDirtyToast": "worktree existant sélectionné pour {{branch}} ({{count}} non validées)",
-      "returnedToMainToast": "Retour au dossier principal ({{branch}})"
+      "returnedToMainToast": "Retour au dossier principal ({{branch}})",
+      "sparseScopeLabel": "Périmètre de checkout",
+      "sparseScopeFastBadge": "Léger",
+      "sparseScopeFullLabel": "Espace de travail complet",
+      "sparseScopeFullDesc": "Extraire tous les fichiers et caches locaux",
+      "sparsePathCount": "{{count}} dossiers",
+      "sparseScopeLoadFailed": "Impossible de lire les portées de checkout de ce dépôt. Réessayez ou continuez avec l’espace de travail complet.",
+      "sparseScopeRetry": "Réessayer",
+      "tooltipNewSparse": "Démarre dans un worktree léger ({{profile}})",
+      "tooltipOneOffSparse": "Crée un worktree léger ({{profile}}) pour cette tâche uniquement ; le défaut du projet reste inactif"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Nettoyer worktrees et branches inactifs",
@@ -19928,6 +19999,8 @@
       "retryIn": "Nouvelle tentative automatique dans {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "Les comptes pour ce modèle sont temporairement en pause. Réessayez à la fin du délai.",
+      "poolVerification": "Ouvrez les paramètres du fournisseur de modèles sur l’ordinateur qui exécute la tâche, terminez la vérification du compte, puis réessayez.",
       "unreachable": "Le service de comptes Codex est temporairement inaccessible.",
       "rechecking": "Le service de comptes Codex est temporairement inaccessible. Nouvel essai à {{resetAt}}.",
       "poolModelLimited": "La limite d’utilisation de l’abonnement pour ce modèle est atteinte. Vous pouvez changer de modèle.",
@@ -24069,6 +24142,7 @@
       "turnFailed": "La tâche a échoué (le modèle n'a fourni aucun détail sur l'erreur). Veuillez réessayer.",
       "sessionInterrupted": "La tâche a été interrompue de façon inattendue avant la fin de ce tour : impossible de confirmer qu'il est terminé. Vérifiez ce qui a déjà été fait.",
       "sessionClosedMidTurn": "La tâche a été fermée avant la fin de ce tour : impossible de confirmer qu'il est terminé. Vérifiez ce qui a déjà été fait.",
+      "orcaWorkerArchivedMidTurn": "Le Lead Orca a demandé l’archivage de ce Worker avant la fin du tour. Vérifiez le travail déjà effectué.",
       "sendFailed": "Échec de l'envoi : {{message}}",
       "steerNoActiveTurn": "Aucune tâche n'est en cours d'exécution, ce message ne peut donc pas réorienter la tâche",
       "steerRequiresRestart": "La réorientation nécessite un redémarrage de l'application de bureau pour prendre effet ; ce message n'a pas été effacé",
@@ -24182,6 +24256,38 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "Modèles d’équipe",
+      "developmentReview": "Développement + revue",
+      "developmentTest": "Développement + tests",
+      "delivery": "Livraison complète",
+      "members": "Membres de l’équipe",
+      "memberCount_one": "{{count}} membre",
+      "memberCount_many": "{{count}} membres",
+      "memberCount_other": "{{count}} membres",
+      "computerCount_one": "{{count}} ordinateur",
+      "computerCount_many": "{{count}} ordinateurs",
+      "computerCount_other": "{{count}} ordinateurs",
+      "addMember": "Ajouter un membre",
+      "addToComputer": "Ajouter un membre sur {{name}}",
+      "removeMember": "Retirer {{name}}",
+      "removeComputer": "Retirer l’ordinateur {{name}}",
+      "anotherComputer": "Utiliser un autre ordinateur",
+      "memberSettings": "Paramètres du membre",
+      "selectMember": "Sélectionnez un membre à modifier",
+      "selectMemberHint": "Modifiez ici la tâche, le modèle, les autorisations, le projet et l’ordinateur. Cliquez dans une zone vide pour effacer la sélection.",
+      "startsImmediately": "Démarre immédiatement",
+      "companionUnavailable": "Ami indisponible",
+      "invalidMember": "Vérifiez les paramètres du membre signalé.",
+      "limitsUnavailable": "La limite de membres est indisponible.",
+      "hardLimit": "Limite de l’équipe atteinte ({{count}}).",
+      "lead": "Lead · {{name}}",
+      "changeRole": "Modifier le rôle de {{name}}",
+      "start_one": "Démarrer la collaboration · {{count}} membre",
+      "start_many": "Démarrer la collaboration · {{count}} membres",
+      "start_other": "Démarrer la collaboration · {{count}} membres",
+      "close": "Fermer la planification de l’équipe"
+    },
     "createWorker": {
       "title": "Créer un Worker",
       "submit": "Créer le Worker",
@@ -27446,6 +27552,7 @@
       "invalidKey": "Clé API invalide",
       "temporarilyUnavailable": "Temporairement indisponible",
       "billingRecovery": "Solde insuffisant. Un test de connexion réussi rétablit la répartition.",
+      "quotaResetOn": "Quota épuisé, réinitialisation le {{time}}",
       "quotaResetTime": "Quota épuisé, réinitialisation à {{time}}",
       "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
       "sources": "Sources utilisables",
@@ -27534,7 +27641,9 @@
         "paygNote": "Facturation à l’usage, pas de quota d’abonnement",
         "unreadable": "Quota illisible",
         "off": "Non utilisé",
-        "memberNote": "{{name}} : {{note}}"
+        "memberNote": "{{name}} : {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} crédits",
+        "creditsUnlimited": "{{left}}% · crédits illimités"
       },
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",

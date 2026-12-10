@@ -46,6 +46,10 @@
 根据用户请求选交付工具。只需要 `.cindy` 产物时用 `ghost_forge_pack`。用户明确要求安装
 或更新时直接用 `ghost_forge_install`，它已经包含校验和打包。
 
+`ghost_forge_install` 安装到当前会话所在的 Cindy 实例。若另启了独立 Dev 实例用于联调，
+用 `ghost_forge_pack` 生成 `.cindy`，再在目标 Dev 实例中导入。需要在 Dev 预演事件时，从 Dev
+自己的本机会话按授权走 Forge 安装，并使用该实例的回执。
+
 依赖宿主服务的插件沿用 `agent.hostTools` 的声明和批准；动态更新、启停与换版的资源退出规则见
 [宿主服务依赖与生命周期](plugin-host-tools.md#服务依赖与生命周期)。开发迭代继续安装明确选择的本地实例，不新增插件管理写入口。
 
@@ -89,7 +93,8 @@
    本地安装另有一条临时例外，只对 root 实例生效，见 §4.7：仅 `ghostId` 精确等于 `mivo-canvas`、namespace 为 null 或尚未确认，且精确 oidc-token host 仅为 `mivo-canvas.dsworks.cn` 的组织成员本地安装可解析 audience；
 4. 安装后用本次回执中的实例和版本核对实际入口。有 `command` 时可用
    `$<command> <内容>`，原生按钮和面板按实际位置打开，需要配置时先验证设置或 Setup，
-   依赖事件的插件则用对应的事件验证。界面按约定检查语言和深浅主题。
+   声明 `subscribe.topics` 或 `controlPoints` 的插件用 [`ghost_forge_simulate`（§4.6.5）](plugin-forge-simulation.md)
+   和 Forge 安装回执的 `instanceId` 先预演投递与批准边界，再用真实入口验证插件处理逻辑。界面按约定检查语言和深浅主题。
    交付时区分已打包、已安装或更新以及已运行验证，并说明尚未验证的场景。
 
 发布先沿用用户已选的目标，再用 `ghost_forge_pack`、`ghost_forge_install` 或

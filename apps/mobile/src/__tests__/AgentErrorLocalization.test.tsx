@@ -541,6 +541,18 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
   });
 });
 
+it('shows plugin cooldown and viewer-local retry time in the mobile queue', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const until = Date.now() + 120_000;
+  const error = `LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] cooling\nresetAtMs=${until}\nCause: Error: No subscription account is available`;
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('订阅账号正在冷却');
+  expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
+  expect(host.textContent).not.toContain('PLUGIN_ENGINE_POOL_UNAVAILABLE');
+});
+
 it('explains a mixed subscription pool failure in the mobile queue', async () => {
   await i18n.changeLanguage('zh-CN');
   const until = Date.now() + 3_600_000;

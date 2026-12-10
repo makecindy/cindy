@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Complementos de la conversación principal",
+    "companionDelegationPayloadTitle": "Complementos de tareas delegadas",
+    "companionDelegationPayloadDescription": "Permite que los complementos seleccionados lean y optimicen las solicitudes al modelo de las tareas que delegue este amigo.",
     "companionPayloadDescription": "Al usar una conexión de modelo compatible en este equipo, permite que los complementos seleccionados lean y modifiquen el contenido de las solicitudes al modelo de la conversación principal de este amigo.",
     "save": "Guardar",
     "promptUnsupported": "Esta ubicación de ejecución de Pi no admite fragmentos de instrucciones del sistema.",
@@ -1616,7 +1618,19 @@
     "description": "Esta vista no se pudo mostrar. Prueba a recargar; si sigue ocurriendo, comparte con el equipo los detalles del error que aparecen abajo.",
     "reload": "Recargar",
     "backHome": "Volver al inicio",
-    "details": "Detalles del error"
+    "details": "Detalles del error",
+    "diagnostics": {
+      "autoSending": "Enviando el diagnóstico del error automáticamente…",
+      "autoSent": "Diagnóstico del error enviado automáticamente #{{batchId}}",
+      "autoQueued": "Diagnóstico del error guardado. Se enviará cuando tengas conexión",
+      "summarySending": "Enviando el resumen del error…",
+      "summarySent": "Resumen del error enviado. Código de carga {{code}}",
+      "summaryConsentRequired": "Acepta la Política de privacidad en Ajustes antes de enviarlo",
+      "summaryUnavailable": "No se puede enviar el resumen del error ahora. Inténtalo más tarde",
+      "summaryFailed": "No se pudo enviar el resumen del error",
+      "sendSummaryHint": "Envíanos un resumen anonimizado del error para ayudarnos a solucionarlo antes",
+      "sendSummary": "Enviar resumen del error"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3230,10 +3244,11 @@
       "openLogsDir": "Abrir",
       "openLogsDirTooltip": "Abrir el directorio de registros en el administrador de archivos del sistema",
       "logUpload": {
-        "crashAutoLabel": "Subir registros automáticamente en caso de fallo",
-        "crashAutoDescription": "Cuando está activado, Cindy envía automáticamente a nuestro backend los registros de ejecución de alrededor de un fallo, así no tienes que subirlos tú. Está desactivado de forma predeterminada y puedes desactivarlo en cualquier momento; al hacerlo, se borran de inmediato los registros de fallos que aún estén en cola para subirse.",
-        "crashAutoEnabledToast": "Carga automática de registros en caso de fallo habilitada",
-        "crashAutoDisabledToast": "Carga automática de registros en caso de fallo deshabilitada",
+        "crashAutoLabel": "Enviar diagnósticos de fallos y errores automáticamente",
+        "crashAutoDescription": "Cuando está activado, Cindy envía automáticamente a nuestro backend los registros de ejecución de alrededor de un fallo y un resumen anonimizado del error (código, tipo de error y en qué parte de la app ocurrió), así no tienes que subir nada tú. Nunca se incluyen conversaciones, contenido de archivos, prompts ni rutas. Desactivado de forma predeterminada en las versiones estables y puedes desactivarlo en cualquier momento; al desactivarlo o cerrar sesión, los diagnósticos en cola se borran de inmediato.",
+        "crashAutoPrereleaseDefault": "Activado de forma predeterminada porque usas una versión preliminar: cuando Cindy falla o encuentra un error, envía automáticamente a nuestro backend los registros de ejecución de alrededor del fallo y un resumen anonimizado del error para que podamos solucionarlo antes. Nunca se incluyen conversaciones, contenido de archivos, prompts ni rutas. Puedes desactivarlo en cualquier momento; al desactivarlo o cerrar sesión, los diagnósticos en cola se borran de inmediato.",
+        "crashAutoEnabledToast": "Envío automático de diagnósticos de fallos y errores activado",
+        "crashAutoDisabledToast": "Envío automático de diagnósticos de fallos y errores desactivado. Se borraron los diagnósticos en cola",
         "saveFailed": "No se pudo guardar la configuración de carga de registros",
         "uploadLabel": "Cargar registros",
         "uploadButton": "Subir",
@@ -3280,7 +3295,31 @@
           "filterWarn": "Avisos ({{count}})",
           "filterError": "Errores ({{count}})",
           "noMatches": "No hay registros coincidentes.",
-          "showMore": "Mostrar más ({{count}} restantes)"
+          "showMore": "Mostrar más ({{count}} restantes)",
+          "tabLogs": "Registros de ejecución",
+          "tabEvents": "Eventos estructurados",
+          "tabsAria": "Elige qué previsualizar",
+          "eventsDescription": "Eventos estructurados anonimizados que envían los diagnósticos automáticos (tema {{topic}}), incluidos los pendientes y los enviados recientemente. La vista previa es local y no envía nada.",
+          "eventsContextNote": "Cada lote enviado incluye también la versión de la app, la versión del sistema y el ID del dispositivo, y tu ID de cuenta si has iniciado sesión.",
+          "eventsEmpty": "Ahora no hay eventos de diagnóstico estructurados.",
+          "eventsDisabledNotice": "El envío automático de diagnósticos de fallos y errores está desactivado, así que no se registran nuevos eventos estructurados.",
+          "eventsLoadFailed": "No se pudieron cargar los eventos estructurados",
+          "eventSent": "Enviado",
+          "eventPending": "Pendiente",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "{{count}} pendientes",
+          "uploading": "Enviando…",
+          "awaitingNetwork": "Se reintentará cuando vuelvas a tener conexión",
+          "lastUploaded": "Último envío {{time}} #{{batchId}}",
+          "noUploads": "Aún no se ha enviado nada",
+          "snapshotButton": "Enviar resumen de estado",
+          "snapshotTooltip": "Solo envía recuentos (elementos pendientes, ventanas, tiempo de actividad, estado de la red, plataforma). No incluye ningún contenido.",
+          "snapshotSent": "Resumen de estado enviado #{{batchId}}",
+          "snapshotQueued": "No hay conexión ahora. El resumen quedó en cola y se enviará cuando tengas conexión",
+          "snapshotUnavailable": "No se pudo enviar el resumen de estado ahora",
+          "aria": "Estado de los diagnósticos automáticos"
         }
       },
       "openLogsDirError": "No se pudo abrir el directorio de registros",
@@ -4253,6 +4292,7 @@
         },
         "close": "Cerrar",
         "title": "Tareas que usan {{provider}}",
+        "routeTitle": "Tareas de esta ruta que usan {{provider}}",
         "total_many": "{{count}} en total",
         "total_one": "{{count}} en total",
         "total_other": "{{count}} en total",
@@ -10868,7 +10908,10 @@
       "modelPicker": {
         "useConfiguration": "Usar esta configuración",
         "title": "Elige un modelo para el complemento “{{name}}”",
-        "unavailable": "Esta configuración de modelo no está disponible. Vuelve a elegir y confirma."
+        "unavailable": "Esta configuración de modelo no está disponible. Vuelve a elegir y confirma.",
+        "otherOptions": "Otras opciones",
+        "loadingRemote": "Cargando proveedores remotos y compartidos…",
+        "remoteSearchResults": "Proveedores remotos y compartidos"
       },
       "workspace": {
         "dialogTitle": "Elige una carpeta de proyecto",
@@ -14858,7 +14901,27 @@
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
-        "readersCount_many": "Leído por {{count}}"
+        "readersCount_many": "Leído por {{count}}",
+        "edit": {
+          "bannerTitle": "Editar mensaje",
+          "placeholder": "Editar mensaje…",
+          "save": "Guardar",
+          "cancel": "Cancelar",
+          "edited": "Editado",
+          "activeWorkWarning": "Al guardar, se detendrá la tarea en curso y se volverá a ejecutar con el mensaje actualizado.",
+          "conflictNotice": "Este mensaje se editó en otro dispositivo.",
+          "reloadLatest": "Cargar última versión",
+          "overwrite": "Guardar de todos modos",
+          "deleted": "El mensaje original se eliminó y ya no se puede editar.",
+          "notEditable": "Este mensaje no se puede editar.",
+          "tooLong": "El mensaje editado es demasiado largo.",
+          "empty": "El mensaje no puede estar vacío.",
+          "attachmentsUnsupported": "No se pueden cambiar los archivos adjuntos al editar un mensaje.",
+          "rerunPending": "Cambio guardado, pero la tarea anterior aún se está deteniendo. Reintenta en unos segundos si no se reinicia.",
+          "activeWorkStopOnly": "Al guardar, se detendrá la tarea en curso sin reiniciarla automáticamente.",
+          "rerunBlockedByPlan": "Cambio guardado, pero se omitió la reejecución automática porque hay un plan activo en este grupo.",
+          "rerunFailed": "Cambio guardado, pero no se pudo reiniciar automáticamente la tarea anterior."
+        }
       },
       "lifecycle": {
         "dissolve": "Disolver grupo",
@@ -18117,7 +18180,7 @@
       "guideLocalDesc": "Ideal para continuar cambios que aún solo están en tu equipo.",
       "guideProHint": "Si dominas Git, abre «Detalles técnicos» para ver refs y comandos en cualquier momento.",
       "worktreeOneOffDesc": "Crea una copia solo para esta tarea sin cambiar el valor predeterminado del proyecto",
-      "worktreeExistingDesc": "Trabaja directamente en el worktree seleccionado sin crear otra copia",
+      "worktreeExistingDesc": "Actívalo para crear una copia nueva en lugar de usar la carpeta existente",
       "oneOffBadge": "Solo esta vez",
       "oneOffDefaultUnchanged": "Predeterminado sin cambios",
       "setAsDefault": "Usar siempre",
@@ -18126,11 +18189,10 @@
       "compareExistingNote": "Sigue en la copia existente conservando cambios sin confirmar",
       "compareIsolatedNote": "Crea una copia aparte para tareas en paralelo",
       "pillExisting": "worktree existente",
-      "pillNew": "Nuevo worktree",
+      "pillNew": "worktree",
       "pillOneOff": "worktree único",
-      "exitExistingAria": "Salir del worktree y volver a la carpeta principal",
-      "exitNewAria": "Desactivar nuevo worktree y volver a la carpeta principal",
-      "exitOneOffAria": "Cancelar este worktree y volver a la carpeta principal",
+      "existingActiveTitle": "Usando worktree existente",
+      "returnToMainAction": "Volver a la carpeta principal",
       "tooltipExisting": "Se ejecutará en el worktree existente ({{path}})",
       "tooltipOneOff": "Crea un worktree solo para esta tarea; el valor del proyecto no cambia",
       "dirtySourceTitle": "{{count}} cambios sin confirmar en el worktree existente de esta rama",
@@ -18149,7 +18211,16 @@
       "enterAnyway": "Entrar de todos modos",
       "enteredExistingToast": "worktree existente seleccionado para {{branch}}",
       "enteredExistingDirtyToast": "worktree existente seleccionado para {{branch}} ({{count}} sin confirmar)",
-      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})"
+      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})",
+      "sparseScopeLabel": "Alcance del checkout",
+      "sparseScopeFastBadge": "Ligero",
+      "sparseScopeFullLabel": "Espacio de trabajo completo",
+      "sparseScopeFullDesc": "Descargar todos los archivos y cachés locales",
+      "sparsePathCount": "{{count}} directorios",
+      "sparseScopeLoadFailed": "No se pudieron leer los ámbitos de checkout de este repositorio. Reintenta o continúa con el espacio de trabajo completo.",
+      "sparseScopeRetry": "Reintentar",
+      "tooltipNewSparse": "Inicia en un worktree ligero ({{profile}})",
+      "tooltipOneOffSparse": "Crea un worktree ligero ({{profile}}) solo para esta tarea; el valor del proyecto no cambia"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpiar worktrees y ramas inactivos",
@@ -19928,6 +19999,8 @@
       "retryIn": "Reintento automático en {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "Las cuentas de este modelo están en período de espera. Vuelve a intentarlo cuando termine.",
+      "poolVerification": "Abre los ajustes del proveedor de modelos en el equipo que ejecuta la tarea, completa la verificación de la cuenta y vuelve a intentarlo.",
       "unreachable": "El servicio de cuentas de Codex no responde.",
       "rechecking": "El servicio de cuentas de Codex no responde. Se reintentará a las {{resetAt}}.",
       "poolModelLimited": "Se ha alcanzado el límite de uso de la suscripción para este modelo. Puedes cambiar de modelo.",
@@ -24069,6 +24142,7 @@
       "turnFailed": "La tarea falló (el modelo no devolvió detalles del error); inténtalo de nuevo.",
       "sessionInterrupted": "La tarea se interrumpió de forma inesperada antes de que terminara este turno, así que no se puede confirmar que se haya completado. Revisa lo que ya se haya hecho.",
       "sessionClosedMidTurn": "La tarea se cerró antes de que terminara este turno, así que no se puede confirmar que se haya completado. Revisa lo que ya se haya hecho.",
+      "orcaWorkerArchivedMidTurn": "El Lead de Orca solicitó archivar este Worker antes de que terminara el turno. Revisa el trabajo ya realizado.",
       "sendFailed": "Error al enviar: {{message}}",
       "steerNoActiveTurn": "No hay ninguna tarea en ejecución, por lo que este mensaje no se puede usar para redirigirla",
       "steerRequiresRestart": "Debes reiniciar la aplicación de escritorio para que la redirección surta efecto; este mensaje no se borró",
@@ -24182,6 +24256,38 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "Plantillas",
+      "developmentReview": "Desarrollo + revisión",
+      "developmentTest": "Desarrollo + pruebas",
+      "delivery": "Entrega completa",
+      "members": "Miembros del equipo",
+      "memberCount_one": "{{count}} miembro",
+      "memberCount_many": "{{count}} miembros",
+      "memberCount_other": "{{count}} miembros",
+      "computerCount_one": "{{count}} equipo",
+      "computerCount_many": "{{count}} equipos",
+      "computerCount_other": "{{count}} equipos",
+      "addMember": "Añadir miembro",
+      "addToComputer": "Añadir un miembro a {{name}}",
+      "removeMember": "Quitar a {{name}}",
+      "removeComputer": "Quitar el equipo {{name}}",
+      "anotherComputer": "Usar otro equipo",
+      "memberSettings": "Configuración del miembro",
+      "selectMember": "Selecciona un miembro para editarlo",
+      "selectMemberHint": "Aquí puedes editar la tarea, el modelo, los permisos, el proyecto y el equipo. Haz clic en una zona vacía del lienzo para quitar la selección.",
+      "startsImmediately": "Empieza de inmediato",
+      "companionUnavailable": "Amigo no disponible",
+      "invalidMember": "Revisa la configuración del miembro marcado.",
+      "limitsUnavailable": "El límite de miembros no está disponible.",
+      "hardLimit": "Se alcanzó el límite del equipo ({{count}}).",
+      "lead": "Lead · {{name}}",
+      "changeRole": "Cambiar el rol de {{name}}",
+      "start_one": "Iniciar colaboración · {{count}} miembro",
+      "start_many": "Iniciar colaboración · {{count}} miembros",
+      "start_other": "Iniciar colaboración · {{count}} miembros",
+      "close": "Cerrar la planificación del equipo"
+    },
     "createWorker": {
       "title": "Crear nuevo Worker",
       "submit": "Crear Worker",
@@ -27446,6 +27552,7 @@
       "invalidKey": "Clave API no válida",
       "temporarilyUnavailable": "Temporalmente no disponible",
       "billingRecovery": "Saldo insuficiente. La asignación se reanuda tras una prueba de conexión correcta.",
+      "quotaResetOn": "Cuota agotada, se restablece el {{time}}",
       "quotaResetTime": "Cuota agotada, se restablece a las {{time}}",
       "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",
       "sources": "Fuentes que puede usar",
@@ -27534,7 +27641,9 @@
         "paygNote": "Pago por uso, sin cuota de suscripción",
         "unreadable": "No se puede leer la cuota",
         "off": "Sin usar",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",

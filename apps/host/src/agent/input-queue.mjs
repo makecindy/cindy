@@ -1,5 +1,6 @@
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
-import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
+import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
@@ -29,7 +30,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
-import { bindTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
@@ -37,7 +38,7 @@ import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
-import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -396,7 +397,7 @@ export function createInputQueue(deps) {
       assertCurrent();
       if (!stored?.companionEligible) return snapshot;
       const upgraded = items.map(item => legacyControllerInput(item) ? { ...item, durableDelivery: true } : item);
-      return Array.isArray(snapshot) ? upgraded : { ...snapshot, items: upgraded };
+      return Array.isArray(snapshot) ? upgraded : inheritSnapshotLoadedDbClient({ ...snapshot, items: upgraded }, snapshot);
     });
     function sealDiscardedInput(id, item) {
       if (stateFor(id).deleted || (closing && profileHold && !ownerStopping)) return;
@@ -694,11 +695,11 @@ export function createInputQueue(deps) {
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
     }
-    function commandWithRouteLock(id, fn, callerSignal) {
+    function commandWithRouteLock(id, fn, callerSignal, options) {
       const route = inputRouteSignal(id);
       const signal = callerSignal ? AbortSignal.any([route, callerSignal]) : route;
       return command(id, (state, admission) =>
-        withSessionRouteLock(id, () => fn(state, admission, signal), signal));
+        withSessionRouteLock(id, () => fn(state, admission, signal), signal), options);
     }
     async function mutate(id, fn, boundary, readAfterUnlock = false) {
       return command(id, async (state, admission) => {
@@ -715,7 +716,7 @@ export function createInputQueue(deps) {
         return project(coordinator.getProjection(id));
       });
     }
-    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
+    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority, stopRuntime) {
       assertAuthority?.();
       if (lifecycle !== 'service-shutdown') turnNotificationRegistry.onUserAction(id);
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
@@ -730,7 +731,7 @@ export function createInputQueue(deps) {
       await coordinator.ensureQueueRestored(id);
       assertAuthority?.();
       holdIfHeld(id);
-      coordinator.stop(id, options, lifecycle);
+      coordinator.stop(id, options, lifecycle, stopRuntime);
       await state.aborting;
       await goalPause;
       await state.commands.catch(() => {});
@@ -815,13 +816,21 @@ export function createInputQueue(deps) {
       }
       return projection;
     }
-    function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind) {
+    function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind, expectedSession) {
+      if (expectedSession && exclusiveTurnBlocked(id)) return;
       return commandWithRouteLock(id, async (state, admission, routeSignal) => {
+        let storedReview;
         const check = () => {
           routeSignal.throwIfAborted();
           refuseWhileHeld();
           assertCurrent();
           assertAuthority();
+          if (expectedSession && (coordinator.hasExternalInputBlock(id) || deps.interactions?.pending(id)?.length))
+            throw new ReviewInputPausedError('Review source input is paused');
+          if (expectedSession && (deps.getMaker().getSession(id) !== expectedSession ||
+              isSessionSharedTaskActive(id) || deps.readDispatchRoute?.(expectedSession) || deps.hasPendingCredentialSwitch?.(id)))
+            throwIpcError('PRECONDITION_FAILED', 'Review source changed');
+          if (storedReview) deps.assertProviderExecutionSupported?.(id, storedReview.providerId, storedReview.sdkSessionId);
           assertTaskNotBeingRemoved(id);
           if (closing || state.closed || state.admission !== admission) {
             throwIpcError('PRECONDITION_FAILED', `${kind} input was cancelled`);
@@ -829,19 +838,29 @@ export function createInputQueue(deps) {
         };
         check();
         if (exclusiveTurnBlocked(id)) return;
-        const row = await deps.readSession(id);
+        const row = await deps.readSession(id, expectedSession ? { forHandoff: true } : undefined);
         check();
         if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId || row.groupLane
             || !mayStartQueuedDispatch(id)) {
           throwIpcError('PRECONDITION_FAILED', `${kind} requires an active local task`);
         }
-        await deps.applyPendingAgentSwitch?.(id, {
-          routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
-        });
-        check();
-        const next = await deps.readSession(id);
-        check();
-        const session = await executor.restoreSession(id, storedSessionOptions(next), check);
+        let session;
+        if (expectedSession) {
+          storedReview = row;
+          session = deps.getMaker().getSession(id);
+          if (!session || session !== expectedSession || row.source !== 'desktop' || row.agentKind !== 'codex' ||
+              row.botId || row.orcaRole || row.orcaRemoteLead || row.sdkSessionId !== session.sdkSessionId ||
+              !Object.hasOwn(row, 'activeTurnStartedAt') || row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0))
+            return;
+        } else {
+          await deps.applyPendingAgentSwitch?.(id, {
+            routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
+          });
+          check();
+          const next = await deps.readSession(id);
+          check();
+          session = await executor.restoreSession(id, storedSessionOptions(next), check);
+        }
         check();
         if (exclusiveTurnBlocked(id)) return;
         const assertMarkerCurrent = () => {
@@ -862,10 +881,12 @@ export function createInputQueue(deps) {
         });
         if (kind === 'Learn' && result) executor.recheckLearnDrain(id, result);
         return result;
-      }, signal);
+      }, signal, expectedSession ? { restoreQueue: false } : undefined);
     }
     const api = {
       goalInputBlocked: exclusiveTurnBlocked,
+      withReviewTurn: (session, signal, assertAuthority, dispatch) =>
+        withExclusiveTurn(session.id, signal, assertAuthority, dispatch, 'Review', session),
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
         withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Goal'),
       withLearnTurn: (id, signal, assertAuthority, dispatch) =>
@@ -937,6 +958,14 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      archiveWorkerRuntime(id, origin, assertAuthority) {
+        return stop(id, undefined, undefined, assertAuthority, sessionId => {
+          autoResume.resetForExplicitStop(sessionId);
+          const closing = executor.archiveWorkerRuntime(sessionId, origin, assertAuthority);
+          stateFor(sessionId).aborting = closing;
+          return closing;
+        });
+      },
       refreshCompanionResources(id) {
         assertCurrent();
         companionResourceRefreshes.set(id, {});
@@ -1697,13 +1726,32 @@ export function createInputQueue(deps) {
           assertEditBoundary(id, boundary);
           assertLearnRevisionAvailable(id);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-            remote ? updated => {
-              const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
-              return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-            } : undefined, sessionRefDevices);
+            (updated, previous) => {
+              const stamped = remote
+                ? stampTrustedDeviceLinkQueuedOrigin(
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    true,
+                    source,
+                  )
+                : updated;
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
+              if (rebind) {
+                const generation = coordinator.getGeneration(id);
+                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
+                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                  }
+                  await rebind();
+                }, rebind));
+              }
+              return stamped;
+            }, sessionRefDevices);
         }, boundary);
       },
       updateContent(id, clientId, item) {
+        const remote = isDeviceLinkInvoke();
+        const source = readDeviceLinkInvokeSourceDevice();
+        const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id);
         return command(id, async (state, admission) => {
           const assertEditAdmitted = () => {
@@ -1725,7 +1773,26 @@ export function createInputQueue(deps) {
           const pausedBeforeWrite = pauseForWrite(id);
           try {
             assertEditAdmitted();
-            const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
+            const result = coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
+              const stamped = remote
+                ? stampTrustedDeviceLinkQueuedOrigin(
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    true,
+                    source,
+                  )
+                : updated;
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
+              if (rebind) {
+                const generation = coordinator.getGeneration(id);
+                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
+                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                  }
+                  await rebind();
+                }, rebind));
+              }
+              return stamped;
+            });
             accepted = result.updated;
             if (accepted) {
               const refs = attachments?.collectRefs(prepared.item) ?? new Set();

@@ -128,6 +128,7 @@ async function supervise() {
       let bytes: number;
       if (process.platform === 'linux') {
         const status = await readFile('/proc/' + pid + '/status', 'utf8');
+        if (/^State:\s+Z(?:\s|$)/m.test(status)) return;
         bytes = Number(/^VmRSS:\s+(\d+)\s+kB$/m.exec(status)?.[1]) * 1024;
       } else if (process.platform === 'win32') {
         sampleWindows(pid);

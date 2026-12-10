@@ -430,4 +430,3 @@ describe('persistent task inbox ingress', () => {
     } finally { db.close(); }
   });
 });
-

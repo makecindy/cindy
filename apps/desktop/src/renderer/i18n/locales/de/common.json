@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins für die Hauptunterhaltung",
+    "companionDelegationPayloadTitle": "Plugins für delegierte Aufgaben",
+    "companionDelegationPayloadDescription": "Ausgewählte Plugins dürfen Modellanfragen in Aufgaben lesen und optimieren, die dieser Freund delegiert.",
     "companionPayloadDescription": "Erlaube ausgewählten Plugins, den Inhalt der Modellanfragen in der Hauptunterhaltung dieses Freundes zu lesen und zu ändern, wenn auf diesem Computer eine unterstützte Modellverbindung verwendet wird.",
     "save": "Speichern",
     "promptUnsupported": "Dieser Pi-Ausführungsort unterstützt keine Systemanweisungsfragmente.",
@@ -1597,7 +1599,19 @@
     "description": "Diese Ansicht konnte nicht dargestellt werden. Versuch, sie neu zu laden. Falls das weiterhin passiert, teile die Fehlerdetails unten mit dem Team.",
     "reload": "Neu laden",
     "backHome": "Zurück zur Startseite",
-    "details": "Fehlerdetails"
+    "details": "Fehlerdetails",
+    "diagnostics": {
+      "autoSending": "Fehlerdiagnose wird automatisch gesendet…",
+      "autoSent": "Fehlerdiagnose automatisch gesendet #{{batchId}}",
+      "autoQueued": "Fehlerdiagnose gespeichert. Sie wird gesendet, sobald du online bist",
+      "summarySending": "Fehlerzusammenfassung wird gesendet…",
+      "summarySent": "Fehlerzusammenfassung gesendet. Upload-Code {{code}}",
+      "summaryConsentRequired": "Akzeptiere zuerst die Datenschutzerklärung in den Einstellungen",
+      "summaryUnavailable": "Die Fehlerzusammenfassung kann gerade nicht gesendet werden. Versuche es später erneut",
+      "summaryFailed": "Fehlerzusammenfassung konnte nicht gesendet werden",
+      "sendSummaryHint": "Sende uns eine geschwärzte Fehlerzusammenfassung, damit wir das schneller beheben können",
+      "sendSummary": "Fehlerzusammenfassung senden"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3182,10 +3196,11 @@
       "openLogsDir": "Öffnen",
       "openLogsDirTooltip": "Protokollverzeichnis im Dateimanager des Systems öffnen",
       "logUpload": {
-        "crashAutoLabel": "Protokolle bei Absturz automatisch hochladen",
-        "crashAutoDescription": "Wenn aktiviert, sendet Cindy die Ausführungsprotokolle rund um einen Absturz automatisch an unser Backend, damit du sie nicht selbst hochladen musst. Standardmäßig deaktiviert und jederzeit abschaltbar; dabei werden alle noch zum Hochladen vorgemerkten Absturzprotokolle sofort gelöscht.",
-        "crashAutoEnabledToast": "Automatischer Protokollupload bei Abstürzen aktiviert",
-        "crashAutoDisabledToast": "Automatischer Protokollupload bei Abstürzen deaktiviert",
+        "crashAutoLabel": "Absturz- und Fehlerdiagnosen automatisch senden",
+        "crashAutoDescription": "Wenn aktiviert, sendet Cindy die Ausführungsprotokolle rund um einen Absturz sowie eine geschwärzte Fehlerzusammenfassung (Fehlercode, Fehlertyp, betroffene Stelle in der App) automatisch an unser Backend, damit du nichts selbst hochladen musst. Unterhaltungen, Dateiinhalte, Prompts und Pfade werden nie übertragen. In stabilen Versionen standardmäßig deaktiviert und jederzeit abschaltbar; beim Abschalten oder Abmelden werden wartende Diagnosen sofort gelöscht.",
+        "crashAutoPrereleaseDefault": "Standardmäßig aktiviert, weil du eine Vorabversion verwendest: Stürzt Cindy ab oder tritt ein Fehler auf, werden die Ausführungsprotokolle rund um das Ereignis und eine geschwärzte Fehlerzusammenfassung automatisch an unser Backend gesendet, damit wir schneller beheben können. Unterhaltungen, Dateiinhalte, Prompts und Pfade werden nie übertragen. Jederzeit abschaltbar; beim Abschalten oder Abmelden werden wartende Diagnosen sofort gelöscht.",
+        "crashAutoEnabledToast": "Automatische Absturz- und Fehlerdiagnosen aktiviert",
+        "crashAutoDisabledToast": "Automatische Absturz- und Fehlerdiagnosen deaktiviert. Wartende Diagnosen wurden gelöscht",
         "saveFailed": "Einstellungen zum Protokollupload konnten nicht gespeichert werden",
         "uploadLabel": "Protokolle hochladen",
         "uploadButton": "Hochladen",
@@ -3232,7 +3247,31 @@
           "filterWarn": "Warnung ({{count}})",
           "filterError": "Fehler ({{count}})",
           "noMatches": "Keine passenden Einträge.",
-          "showMore": "Mehr anzeigen ({{count}} verbleibend)"
+          "showMore": "Mehr anzeigen ({{count}} verbleibend)",
+          "tabLogs": "Ausführungsprotokolle",
+          "tabEvents": "Strukturierte Ereignisse",
+          "tabsAria": "Vorschauinhalt auswählen",
+          "eventsDescription": "Geschwärzte strukturierte Ereignisse, die die automatischen Diagnosen senden (Thema {{topic}}), einschließlich ausstehender und kürzlich gesendeter Ereignisse. Die Vorschau bleibt lokal und sendet nichts.",
+          "eventsContextNote": "Jeder Upload enthält außerdem App-Version, Betriebssystemversion und Geräte-ID sowie deine Konto-ID, wenn du angemeldet bist.",
+          "eventsEmpty": "Derzeit keine strukturierten Diagnoseereignisse.",
+          "eventsDisabledNotice": "Automatische Absturz- und Fehlerdiagnosen sind deaktiviert, daher werden keine neuen strukturierten Ereignisse erfasst.",
+          "eventsLoadFailed": "Strukturierte Ereignisse konnten nicht geladen werden",
+          "eventSent": "Gesendet",
+          "eventPending": "Ausstehend",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "{{count}} ausstehend",
+          "uploading": "Wird gesendet…",
+          "awaitingNetwork": "Neuer Versuch, sobald du wieder online bist",
+          "lastUploaded": "Zuletzt gesendet {{time}} #{{batchId}}",
+          "noUploads": "Noch nichts gesendet",
+          "snapshotButton": "Statusübersicht senden",
+          "snapshotTooltip": "Sendet nur Zählwerte (ausstehende Einträge, Fenster, Laufzeit, Netzwerkstatus, Plattform). Es werden keine Inhalte übertragen.",
+          "snapshotSent": "Statusübersicht gesendet #{{batchId}}",
+          "snapshotQueued": "Gerade keine Verbindung. Die Statusübersicht wurde vorgemerkt und wird gesendet, sobald du online bist",
+          "snapshotUnavailable": "Die Statusübersicht kann gerade nicht gesendet werden",
+          "aria": "Status der automatischen Diagnosen"
         }
       },
       "openLogsDirError": "Protokollverzeichnis konnte nicht geöffnet werden",
@@ -4190,6 +4229,7 @@
         },
         "close": "Schließen",
         "title": "Aufgaben mit {{provider}}",
+        "routeTitle": "Aufgaben in dieser Route mit {{provider}}",
         "total_one": "{{count}} insgesamt",
         "total_other": "{{count}} insgesamt",
         "menu": "Aufgaben in Nutzung",
@@ -10767,7 +10807,10 @@
       "modelPicker": {
         "useConfiguration": "Diese Konfiguration verwenden",
         "title": "Modell für Plugin „{{name}}“ auswählen",
-        "unavailable": "Diese Modellkonfiguration ist nicht verfügbar. Wähle erneut und bestätige."
+        "unavailable": "Diese Modellkonfiguration ist nicht verfügbar. Wähle erneut und bestätige.",
+        "otherOptions": "Weitere Optionen",
+        "loadingRemote": "Remote- & geteilte Anbieter werden geladen…",
+        "remoteSearchResults": "Remote- & geteilte Anbieter"
       },
       "workspace": {
         "dialogTitle": "Projektordner auswählen",
@@ -14725,6 +14768,26 @@
           "topicPostPermissionAllHint": "Alle Gruppenmitglieder können neue Themen starten.",
           "topicPostPermissionManagersHint": "Nur Gruppenbesitzer und Admins können neue Themen starten; andere Mitglieder können in bestehenden Themen antworten.",
           "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
+        },
+        "edit": {
+          "bannerTitle": "Nachricht bearbeiten",
+          "placeholder": "Nachricht bearbeiten…",
+          "save": "Speichern",
+          "cancel": "Abbrechen",
+          "edited": "Bearbeitet",
+          "activeWorkWarning": "Beim Speichern wird die laufende Aufgabe gestoppt und mit der aktualisierten Nachricht neu gestartet.",
+          "conflictNotice": "Diese Nachricht wurde auf einem anderen Gerät bearbeitet.",
+          "reloadLatest": "Neueste laden",
+          "overwrite": "Trotzdem speichern",
+          "deleted": "Die ursprüngliche Nachricht wurde gelöscht und kann nicht mehr bearbeitet werden.",
+          "notEditable": "Diese Nachricht kann nicht bearbeitet werden.",
+          "tooLong": "Die bearbeitete Nachricht ist zu lang.",
+          "empty": "Die Nachricht darf nicht leer sein.",
+          "attachmentsUnsupported": "Anhänge können beim Bearbeiten einer Nachricht nicht geändert werden.",
+          "rerunPending": "Bearbeitung gespeichert, aber die vorherige Aufgabe wird noch gestoppt. Falls sie nicht neu startet, versuche es gleich erneut.",
+          "activeWorkStopOnly": "Beim Speichern wird die laufende Aufgabe ohne automatischen Neustart gestoppt.",
+          "rerunBlockedByPlan": "Bearbeitung gespeichert, aber der automatische Neustart wurde übersprungen, da in dieser Gruppe ein offener Plan aktiv ist.",
+          "rerunFailed": "Bearbeitung gespeichert, aber die vorherige Aufgabe konnte nicht automatisch neu gestartet werden."
         }
       },
       "lifecycle": {
@@ -17948,7 +18011,7 @@
       "guideLocalDesc": "Ideal, wenn du lokale Änderungen weiterführen möchtest.",
       "guideProHint": "Für Git-Details einfach jederzeit „Technische Details“ in der Statuszeile aufklappen.",
       "worktreeOneOffDesc": "Erstellt nur für diese Aufgabe eine Kopie; Projektstandard bleibt unverändert",
-      "worktreeExistingDesc": "Arbeitet direkt im gewählten Worktree ohne neue Kopie",
+      "worktreeExistingDesc": "Aktivieren, um statt des vorhandenen Ordners eine neue Kopie anzulegen",
       "oneOffBadge": "Nur diesmal",
       "oneOffDefaultUnchanged": "Standard unverändert",
       "setAsDefault": "Als Standard",
@@ -17957,11 +18020,10 @@
       "compareExistingNote": "In bestehender Kopie inkl. uncommitteter Änderungen weiterarbeiten",
       "compareIsolatedNote": "Eigene Kopie für parallele Aufgaben anlegen",
       "pillExisting": "Vorhandenes Worktree",
-      "pillNew": "Neues Worktree",
+      "pillNew": "Worktree",
       "pillOneOff": "Einmaliges Worktree",
-      "exitExistingAria": "Worktree verlassen und zum Hauptordner zurückkehren",
-      "exitNewAria": "Neues Worktree deaktivieren und zum Hauptordner zurückkehren",
-      "exitOneOffAria": "Einmaliges Worktree abbrechen und zum Hauptordner zurückkehren",
+      "existingActiveTitle": "Vorhandenes Worktree aktiv",
+      "returnToMainAction": "Zum Hauptordner",
       "tooltipExisting": "Läuft direkt im vorhandenen Worktree ({{path}})",
       "tooltipOneOff": "Erstellt nur für diese Aufgabe ein Worktree; Projektstandard bleibt aus",
       "dirtySourceTitle": "{{count}} uncommittete Änderungen im vorhandenen Worktree dieses Branches",
@@ -17980,7 +18042,16 @@
       "enterAnyway": "Trotzdem öffnen",
       "enteredExistingToast": "Vorhandenes Worktree für {{branch}} gewählt",
       "enteredExistingDirtyToast": "Vorhandenes Worktree für {{branch}} gewählt ({{count}} uncommittet)",
-      "returnedToMainToast": "Zurück zum Hauptordner ({{branch}})"
+      "returnedToMainToast": "Zurück zum Hauptordner ({{branch}})",
+      "sparseScopeLabel": "Checkout-Umfang",
+      "sparseScopeFastBadge": "Schlank",
+      "sparseScopeFullLabel": "Vollständiger Arbeitsbereich",
+      "sparseScopeFullDesc": "Alle Dateien und lokalen Caches auschecken",
+      "sparsePathCount": "{{count}} Verzeichnisse",
+      "sparseScopeLoadFailed": "Die Checkout-Umfänge dieses Repositorys konnten nicht gelesen werden. Erneut versuchen oder mit dem vollständigen Arbeitsbereich fortfahren.",
+      "sparseScopeRetry": "Erneut versuchen",
+      "tooltipNewSparse": "Startet in einem schlanken Worktree ({{profile}})",
+      "tooltipOneOffSparse": "Erstellt nur für diese Aufgabe ein schlankes Worktree ({{profile}}); Projektstandard bleibt aus"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Inaktive Worktrees & Branches bereinigen",
@@ -19716,6 +19787,8 @@
       "retryIn": "Automatischer Versuch in {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "Die Konten für dieses Modell befinden sich in einer Wartezeit. Versuche es danach erneut.",
+      "poolVerification": "Öffne auf dem Computer, auf dem die Aufgabe läuft, die Modellanbieter-Einstellungen. Schließe die Kontoverifizierung ab und versuche es erneut.",
       "unreachable": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar.",
       "rechecking": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar. Neuer Versuch um {{resetAt}}.",
       "poolModelLimited": "Das Nutzungslimit des Abos für dieses Modell ist erreicht. Sie können das Modell wechseln.",
@@ -23796,6 +23869,7 @@
       "turnFailed": "Die Aufgabe ist fehlgeschlagen (das Modell hat keine Fehlerdetails zurückgegeben) — versuche es erneut.",
       "sessionInterrupted": "Die Aufgabe wurde unerwartet unterbrochen, bevor diese Runde endete — deshalb lässt sich nicht bestätigen, ob sie abgeschlossen wurde. Prüfe, was bereits erledigt ist.",
       "sessionClosedMidTurn": "Die Aufgabe wurde geschlossen, bevor diese Runde endete — deshalb lässt sich nicht bestätigen, ob sie abgeschlossen wurde. Prüfe, was bereits erledigt ist.",
+      "orcaWorkerArchivedMidTurn": "Der Orca Lead hat die Archivierung dieses Workers angefordert, bevor die Runde beendet war. Prüfe die bereits erledigte Arbeit.",
       "sendFailed": "Senden fehlgeschlagen: {{message}}",
       "steerNoActiveTurn": "Derzeit läuft keine Aufgabe, daher kann diese Nachricht nicht zur Steuerung verwendet werden",
       "steerRequiresRestart": "Die Steuerung wird erst nach einem Neustart der Desktop-App wirksam; diese Nachricht wurde nicht entfernt",
@@ -23909,6 +23983,35 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "Vorlagen",
+      "developmentReview": "Entwicklung + Prüfung",
+      "developmentTest": "Entwicklung + Tests",
+      "delivery": "Vollständige Umsetzung",
+      "members": "Mitglieder des Teams",
+      "memberCount_one": "{{count}} Mitglied",
+      "memberCount_other": "{{count}} Mitglieder",
+      "computerCount_one": "{{count}} Computer",
+      "computerCount_other": "{{count}} Computer",
+      "addMember": "Mitglied hinzufügen",
+      "addToComputer": "Mitglied auf {{name}} hinzufügen",
+      "removeMember": "{{name}} entfernen",
+      "removeComputer": "Computer {{name}} entfernen",
+      "anotherComputer": "Anderen Computer verwenden",
+      "memberSettings": "Mitgliedseinstellungen",
+      "selectMember": "Mitglied zum Bearbeiten auswählen",
+      "selectMemberHint": "Hier kannst du Aufgabe, Modell, Berechtigungen, Projekt und Computer ändern. Ein Klick in einen freien Bereich hebt die Auswahl auf.",
+      "startsImmediately": "Startet sofort",
+      "companionUnavailable": "Begleiter nicht verfügbar",
+      "invalidMember": "Prüfe die Einstellungen des markierten Mitglieds.",
+      "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
+      "hardLimit": "Teamgrenze erreicht ({{count}}).",
+      "lead": "Lead · {{name}}",
+      "changeRole": "Rolle von {{name}} ändern",
+      "start_one": "Zusammenarbeit starten · {{count}} Mitglied",
+      "start_other": "Zusammenarbeit starten · {{count}} Mitglieder",
+      "close": "Teamplanung schließen"
+    },
     "createWorker": {
       "title": "Neuen Worker erstellen",
       "submit": "Worker erstellen",
@@ -27129,6 +27232,7 @@
       "invalidKey": "Ungültiger API-Schlüssel",
       "temporarilyUnavailable": "Vorübergehend nicht verfügbar",
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
+      "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
@@ -27217,7 +27321,9 @@
         "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
         "unreadable": "Kontingent nicht lesbar",
         "off": "Nicht in Verwendung",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",

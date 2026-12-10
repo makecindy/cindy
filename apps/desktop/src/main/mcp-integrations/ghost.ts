@@ -748,6 +748,8 @@ const GRANT_CONFIRM_TIMEOUT_MESSAGE =
 const LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE =
   `本机路径确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
 
+type GrantConfirmFailure = { ok: false; errorCode?: string; message: string };
+
 async function requestGrantConfirm(params: {
   ghostId: string;
   target?: GhostGrantTarget;
@@ -761,7 +763,7 @@ async function requestGrantConfirm(params: {
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
 }): Promise<
   | { ok: true; approvalSource: GhostGrantApprovalSource; allowDirs?: boolean; isCurrent?: () => boolean }
-  | { ok: false; message: string }
+  | GrantConfirmFailure
 > {
   const targetIsCurrent = params.target?.isCurrent;
   let isCurrent = targetIsCurrent;
@@ -836,6 +838,10 @@ async function requestGrantConfirm(params: {
     ...(params.toolName ? { sourceTool: params.toolName } : {}),
     ...(params.operation ? { operation: params.operation } : {}),
   });
+  if (!decision.confirmed && decision.reason === 'lifecycle_invalidated') {
+    return { ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED',
+      message: 'Cindy 已因执行生命周期失效结束本次确认（lifecycle_invalidated），并非用户手动拒绝；本次没有授予文件权限。' };
+  }
   if (expired()) return denied;
   if (decision.confirmed) {
     return { ok: true, approvalSource: 'user', allowDirs: decision.allowDirs, isCurrent };
@@ -929,6 +935,10 @@ async function requestMediaPathRevealConfirm(params: {
       },
     ],
   });
+  if (!decision.confirmed && decision.reason === 'lifecycle_invalidated') {
+    return { ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED',
+      message: 'Cindy 已因执行生命周期失效结束本次确认（lifecycle_invalidated），并非用户手动拒绝；本次没有授予文件权限。' };
+  }
   if (expired()) return denied;
   if (decision.confirmed) return { ok: true, isCurrent };
   if (decision.reason === 'timeout') {
@@ -955,7 +965,7 @@ async function prepareLocalPathAttachments(params: {
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
   maxCount: number;
 }): Promise<
-  { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | { ok: false; message: string }
+  { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | GrantConfirmFailure
 > {
   const resolved = new Map<string, ResolvedGrantSource>();
   let isCurrent = params.target.isCurrent;
@@ -1174,7 +1184,7 @@ async function prepareHandoffAttachments(params: {
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
 }): Promise<
   | { ok: true; files: Array<{ name: string; bytes: Uint8Array }>; isCurrent?: () => boolean }
-  | { ok: false; message: string }
+  | GrantConfirmFailure
 > {
   const candidates: Array<Extract<ReturnType<typeof classifyLocalAttachmentPath>, { absPath: string }> & { url: string }> = [];
   let total = 0;
@@ -1247,7 +1257,7 @@ async function confirmDepositOutsideWorkdir(params: {
 }): Promise<
   | { ok: true; userGranted: false; isCurrent?: () => boolean }
   | { ok: true; userGranted: true; approvedRealPath: string; isCurrent?: () => boolean }
-  | { ok: false; message: string }
+  | GrantConfirmFailure
 > {
   if (!params.target.isCurrent()) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
   if (!path.isAbsolute(params.dirAbs)) return { ok: true, userGranted: false };
@@ -1334,7 +1344,7 @@ async function prepareManagedToolGrantSources(params: {
   sessionInstanceId: string | null;
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
 }): Promise<
-  { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | { ok: false; message: string }
+  { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | GrantConfirmFailure
 > {
   if (params.urls.length > params.maxCount) return { ok: true, resolved: new Map() };
 
@@ -1477,7 +1487,7 @@ async function grantAttachmentUrls(params: {
   sessionInstanceId: string | null;
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
   maxCount: number;
-}): Promise<{ ok: true; hashes: string[]; isCurrent: () => boolean } | { ok: false; message: string }> {
+}): Promise<{ ok: true; hashes: string[]; isCurrent: () => boolean } | GrantConfirmFailure> {
   const { ghostId } = params;
   const localGrant = await prepareLocalPathAttachments({
     urls: params.urls,
@@ -2619,7 +2629,7 @@ function getCindyGhostsMcpDeps(
           maxCount: MAX_GRANT_ONLY_ATTACHMENTS,
         });
         if (!grant.ok) {
-          return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: grant.message };
+          return { ok: false, errorCode: grant.errorCode ?? 'ATTACHMENT_INVALID', message: grant.message };
         }
         const postGrantVisibility = classifyInstalledGhostVisibility(
           target,
@@ -2677,7 +2687,7 @@ function getCindyGhostsMcpDeps(
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
-        if (!prepared.ok) return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: prepared.message };
+        if (!prepared.ok) return { ok: false, errorCode: prepared.errorCode ?? 'ATTACHMENT_INVALID', message: prepared.message };
         if (prepared.isCurrent) handoffChecks.push(prepared.isCurrent);
         if (handoffExpired()) return handoffDenied;
         handoffPrepared = prepared;
@@ -2695,7 +2705,7 @@ function getCindyGhostsMcpDeps(
           maxCount: MAX_GRANT_ATTACHMENTS,
         });
         if (!grant.ok) {
-          return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: grant.message };
+          return { ok: false, errorCode: grant.errorCode ?? 'ATTACHMENT_INVALID', message: grant.message };
         }
         handoffChecks.push(grant.isCurrent);
         if (handoffExpired()) return handoffDenied;
@@ -2721,7 +2731,7 @@ function getCindyGhostsMcpDeps(
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!dirConfirm.ok) {
-          return { ok: false, errorCode: 'DIR_INVALID', message: dirConfirm.message };
+          return { ok: false, errorCode: dirConfirm.errorCode ?? 'DIR_INVALID', message: dirConfirm.message };
         }
         if (dirConfirm.isCurrent) handoffChecks.push(dirConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
@@ -2751,7 +2761,7 @@ function getCindyGhostsMcpDeps(
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!saveConfirm.ok) {
-          return { ok: false, errorCode: 'DIR_INVALID', message: saveConfirm.message };
+          return { ok: false, errorCode: saveConfirm.errorCode ?? 'DIR_INVALID', message: saveConfirm.message };
         }
         if (saveConfirm.isCurrent) handoffChecks.push(saveConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;

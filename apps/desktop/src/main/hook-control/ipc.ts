@@ -33,7 +33,8 @@ import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
 import { getMaker } from '../maker-host/index.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import { resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { WorktreeManager } from '../worktree/index.js';
+import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { prepareHandoffWorktree } from '../maker-ipc/handoffWorktree.js';
 import {
   onUiContinuation,
@@ -715,7 +716,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
               resolveCommit: WorktreeManager.revParseCommit,
               createWorktree: WorktreeManager.createWorktree,
               createId: () => options?.sessionId ?? randomUUID(),
-              resolveFreshSource: resolveFreshSourceBranch,
+              ...handoffSourceResolvers,
             },
             undefined,
             workingDir,
