@@ -19,9 +19,10 @@ type Action = {
   source: string; doc: Document; current(): boolean; check(): void; description: Promise<{ databaseId: string; workingDir: string; sourceStamp: string | null }>;
   digest?: string; result?: Promise<unknown>; observe?: () => Promise<unknown>;
   ownerId: string; generation: number; uncertain?: boolean; admitting?: boolean;
-  operation?: string; child?: string; manifest?: string; handoffPending?: boolean;
+  operation?: string; child?: string; manifest?: string; handoffPending?: boolean; consumed?: boolean; retired?: boolean;
   request?: (method: string, payload: unknown) => Promise<unknown>;
   consume?: (operation: string, child: string) => 'consumed' | 'unknown';
+  retire?: () => void;
 };
 const actions = new Map<string, Action>();
 const lastSequence = new WeakMap<AbortSignal, number>();
@@ -37,10 +38,22 @@ export function consumeWindowReview(ticket: string, operation: string, child: st
   const action = actions.get(ticket);
   if (!action) return 'never-granted';
   if (action.operation !== operation || action.child !== child) return 'unknown';
-  if (!action.current()) return action.handoffPending ? 'never-granted' : 'unknown';
+  if (!action.current() || action.retired) return action.consumed ? 'unknown' : 'never-granted';
   const result = action.consume?.(operation, child) ?? 'never-granted';
-  if (result === 'consumed') action.handoffPending = false;
+  if (result === 'consumed') {
+    action.consumed = true;
+    action.handoffPending = false;
+  }
   return result;
+}
+
+export function releaseWindowReview(ticket: string, operation: string, child: string) {
+  const action = actions.get(ticket);
+  if (!action || action.operation !== operation || action.child !== child) return false;
+  action.retired = true;
+  action.handoffPending = false;
+  action.retire?.();
+  return true;
 }
 
 export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document, owner: () => HostIpcOwnerStamp | null,
@@ -158,6 +171,7 @@ export async function windowReviewStart(event: IpcMainInvokeEvent, doc: Document
     requireArtifact(grants.bind(binding, child));
     action.operation = binding.operationId; action.child = child;
     action.consume = (operation, id) => operation === binding.operationId && grants.consume(binding, id) ? 'consumed' : 'unknown';
+    action.retire = () => { grants.retire(); };
     const scope: ReviewArtifactScope = { ownerId, generation: ownerGeneration, databaseId, sourceId: action.source,
       documentId: doc.id, operationId: binding.operationId };
     const invoke = (step: string, fields: Record<string, unknown> = {}) => checkedCall(step, { scope, child, ticket, ...fields });

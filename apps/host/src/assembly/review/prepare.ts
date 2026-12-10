@@ -28,7 +28,7 @@ export async function readReviewSource(id: string) {
 
 export async function prepareHostReview(sourceId: string, child: string, focus: string | undefined, files: ReviewArtifact[],
   reader: ReviewEvidence, ports: PrivateReviewPorts, check: () => void, window: (method: string, payload?: unknown) => Promise<unknown>,
-  basis: PrivateReviewAction['basis']): Promise<PreparedReviewRun> {
+  basis: PrivateReviewAction['basis'], authorizeWorkspace?: (dir: string) => void): Promise<PreparedReviewRun> {
   check();
   const source = await readReviewSource(sourceId);
   const active = async () => {
@@ -43,7 +43,13 @@ export async function prepareHostReview(sourceId: string, child: string, focus: 
   const prepared = await prepareReviewEvidence({ sourceSessionId: sourceId, workingDir: source.workingDir!, focus, attachments,
     confirmedInlineKeys: new Set(attachments.map(reviewInlineAttachmentGrantKey)), deviceLinkInvoke: false, releaseInputAttachments: null }, {
     owner: ports.processOwner, evidence: reader, inReviewWorkspace: inWorkspace, resolveRepoRoot: resolveReviewRepoRoot,
-    listTouchedDirs: listSessionTouchedDirsLive, selectWorkspace: async () => await window('workspace') as string | null,
+    listTouchedDirs: listSessionTouchedDirsLive, selectWorkspace: async () => {
+      const selected = await window('workspace');
+      if (selected == null) return null;
+      requireArtifact(typeof selected === 'string' && path.isAbsolute(selected));
+      authorizeWorkspace?.(path.resolve(selected));
+      return selected;
+    },
     confirmArtifacts: async items => (await window('confirm', items)) === true,
     loadAdditionalRepositories: args => loadAdditionalReviewRepositories({ ...args, evidence: reader, warn: ports.warn }),
   });

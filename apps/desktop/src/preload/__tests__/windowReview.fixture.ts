@@ -26,7 +26,7 @@ vi.mock('electron', () => ({
   ipcRenderer: { invoke: ipc.invoke, on: vi.fn(), removeListener: vi.fn(), send: vi.fn(), sendSync: () => ({}) },
 }));
 vi.mock('../../main/reviewer/reviewArtifactConfirmWindow', () => ({ showReviewArtifactConfirmWindow: ipc.decision }));
-import { consumeWindowReview, requestWindowReview, windowReviewStart } from '../../main/reviewer/windowReviewStart';
+import { consumeWindowReview, releaseWindowReview, requestWindowReview, windowReviewStart } from '../../main/reviewer/windowReviewStart';
 
 export let root: string;
 export async function setupWindow() {
@@ -88,6 +88,7 @@ export async function checkWindowDelivery(click: (f: Awaited<ReturnType<typeof w
       try {
         const {method, ticket, operation, child: id, payload} = request;
         const value = method === 'review.consume' ? consumeWindowReview(ticket,operation,id) :
+          method === 'review.release' ? releaseWindowReview(ticket,operation,id) :
           await requestWindowReview(ticket,operation,id,method,payload);
         if (method === 'review.consume' && value === 'consumed') expect(consumeWindowReview(ticket,operation,id)).toBe('unknown');
         child.send({ nonce, value });

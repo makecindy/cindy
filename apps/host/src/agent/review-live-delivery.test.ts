@@ -560,8 +560,18 @@ describe('public review recovery', { concurrency: 2 }, () => {
     const {databaseId, sourceStamp} = await call({step:'describe'}) as {databaseId:string; sourceStamp:string | null};
     const grants = createReviewTransferGrants(() => ready.owner);
     let consume: (id: string) => boolean = () => false, consumed = 0, allowed = true;
+    const released = new Set<string>();
+    const waitReleased = async (id: string) => {
+      const signal = AbortSignal.timeout(30000);
+      while (!released.has(id)) await once(child, 'message', { signal });
+    };
     child.on('message', async ({nonce,request}: {nonce:string; request?: {method:string;child:string}}) => {
       if (!request) return;
+      if (request.method === 'review.release') {
+        released.add(request.child);
+        child.send({ nonce, value: true });
+        return;
+      }
       if (allowed && request.method === 'review.consume') {
         await db.backup('s0'); await fs.copyFile('source-history','s0.history'); consumed++;
       }
@@ -596,12 +606,20 @@ describe('public review recovery', { concurrency: 2 }, () => {
     assert.match(await waitCard(normal.card,'delivery','delivered'),/Synthetic finding/);
     assert.deepEqual(await normal.observe(), {ok:true, runId:normal.binding.operationId, reviewerSessionId:normal.child});
     assert.equal(consumed,1);
+    assert.equal(released.has(normal.child), false);
     await fs.unlink('snapshot-db-path');
     const received = await readWire(), thread = received[1]?.threadId;
     assert.equal(received.length,2); assert.match(JSON.stringify(received[1].input),/Synthetic finding/);
+    await fs.writeFile('zero-findings', '');
+    const zero = await start();
+    assert.match(await waitCard(zero.card, 'status', 'completed'), /No issues found/);
+    await waitReleased(zero.child);
+    await fs.unlink('zero-findings');
+    assert.equal(consumed, 1);
     allowed = false;
     const missing = await start();
     assert.match(await waitCard(missing.card,'delivery','not-sent'),/Synthetic finding/);
+    await waitReleased(missing.child);
     await fs.unlink('finish-turn');
     const stopping = await start();
     const denial = await fetch('http://127.0.0.1:'+ready.port+'/api/input/enqueue', {method:'POST',
@@ -612,6 +630,7 @@ describe('public review recovery', { concurrency: 2 }, () => {
     assert.equal(db.prepare("SELECT count(*) FROM messages WHERE client_id='ordinary-message'").pluck().get(),0);
     child.send({stopReviewer:stopping.child});
     assert.equal(await waitCard(stopping.card,'failureCode','reviewer-closed'),'');
+    await waitReleased(stopping.child);
     await fs.writeFile('finish-turn','');
     await fs.unlink('finish-turn');
     allowed = true;
@@ -633,6 +652,8 @@ describe('public review recovery', { concurrency: 2 }, () => {
     const newReceipts = (await readWire()).filter(r => r.threadId === replacement).length;
     assert.deepEqual({ decision, newReceipts, grants: consumed-beforeReplacement }, {decision:'not-sent', newReceipts:0, grants:0});
     assert.match(await waitCard(original.card,'delivery','not-sent'), /Synthetic finding/);
+    await waitReleased(original.child);
+    assert.equal(released.has(normal.child), false);
     const wire = await readWire();
     assert.deepEqual(wire.filter(item=>item.threadId===thread),[received[1]]);
     const restored = await openSource(dir, resources.track, thread);

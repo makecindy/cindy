@@ -1,4 +1,4 @@
-import { requestWindowReview, consumeWindowReview } from '../reviewer/windowReviewStart.js';
+import { requestWindowReview, consumeWindowReview, releaseWindowReview } from '../reviewer/windowReviewStart.js';
 import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
 import { registeredDesktopClientId } from '../devStartupStatus.js';
 import { runSshWindowRequest } from './ssh-window.desktop.js';
@@ -123,6 +123,10 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
         case 'review.consume': {
           check(); signal.throwIfAborted();
           return consumeWindowReview(op.ticket, op.operation, op.child);
+        }
+        case 'review.release': {
+          check(); signal.throwIfAborted();
+          return releaseWindowReview(op.ticket, op.operation, op.child);
         }
         case 'project.check': return checkForwardedProjectWrite(op.requestId, op.check, signal);
         case 'computer.status': return computer.getStatus();

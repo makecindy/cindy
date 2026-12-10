@@ -54,7 +54,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     await record(threadId, turn.id, input, 'native-' + turn.id);
     if (threadId === 'reviewer-thread') {
-      const text = 'Synthetic finding\n<review-findings count="1"/>';
+      const text = existsSync('zero-findings') ? 'No issues found\n<review-findings count="0"/>' : 'Synthetic finding\n<review-findings count="1"/>';
       reply({ method: 'item/agentMessage/delta', params: { threadId, turnId: turn.id, itemId: 'result', delta: text } });
       reply({ method: 'item/completed', params: { threadId, turnId: turn.id, item: { id: 'result', type: 'agentMessage', text } } });
     }

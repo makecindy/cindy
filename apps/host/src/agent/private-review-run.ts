@@ -28,6 +28,7 @@ export interface PrivateReviewPorts {
 
 export interface PrivateReviewAction {
   deliver?(input: Parameters<NonNullable<ReviewStartHandlerDeps['forwardResultToSource']>>[0], assertCurrent: () => void): Promise<'unknown' | 'delivered' | 'not-sent'>;
+  releaseGrant?(): void;
   sourceSessionId: string;
   operationId: string;
   childId: string;
@@ -82,6 +83,12 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
   let accepted = false;
   let mayDeliver = false;
   let unresolved = false;
+  let grantReleased = false;
+  const releaseGrant = () => {
+    if (grantReleased) return;
+    grantReleased = true;
+    action.releaseGrant?.();
+  };
   const canSettle = () => {
     if (unresolved) return false;
     try { captured.assertCurrent(); action.assertSource(); return true; } catch { return false; }
@@ -98,6 +105,7 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
   const close = () => {
     if (!receipt) return;
     interrupted = true;
+    releaseGrant();
     if (closing || !runtime) return;
     closing = true;
     const original = runtime;
@@ -137,6 +145,7 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
     if (next) {
       if (command.step === 'finish') mayDeliver = !!command.needsDelivery && next.phase === 'completed';
       remember(next);
+      if (isTerminalPhase(next.phase) && !mayDeliver) releaseGrant();
       ports.changed?.(sourceSessionId);
     } else {
       if (!cleanup && command.step !== 'finish') throw new Error('Review receipt changed');
@@ -146,6 +155,7 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
         return;
       }
       if (!isTerminalPhase(current.phase)) throw new Error('Review terminal transition rejected');
+      if (!mayDeliver) releaseGrant();
       if (command.step === 'release' && current.holderToken) throw new Error('Review lease still held');
     }
     if (command.step === 'finish' && command.status === 'completed' && receipt?.phase !== 'completed')
@@ -165,6 +175,7 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
       return receipt !== null;
     },
     async releaseSourceLease() {
+      if (!mayDeliver) releaseGrant();
       if (!receipt) return;
       if (unresolved || !sameOwnerScope()) { close(); return; }
       if (receipt.phase === 'reserved') {
@@ -229,16 +240,23 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
         error: meta.error, completedAt: meta.completedAt ?? Date.now() });
     },
     async forwardResultToSource(input) {
-      const original = receipt;
-      if (!mayDeliver || !action.deliver || original?.phase !== 'completed' || original.childId !== childId || original.holderToken) return;
-      mayDeliver = false;
-      check();
-      const result = await action.deliver(input, check);
-      if (result === 'unknown') return;
-      if (await tx({ ...key, action: 'transition', token: original.originalToken, revision: original.revision,
-        command: { step: 'delivery', result } })) ports.changed?.(sourceSessionId);
+      let delivered = false;
+      try {
+        const original = receipt;
+        if (!mayDeliver || !action.deliver || original?.phase !== 'completed' || original.childId !== childId || original.holderToken) return;
+        mayDeliver = false;
+        check();
+        const result = await action.deliver(input, check);
+        delivered = result === 'delivered';
+        if (result === 'unknown') return;
+        if (await tx({ ...key, action: 'transition', token: original.originalToken, revision: original.revision,
+          command: { step: 'delivery', result } })) ports.changed?.(sourceSessionId);
+      } finally {
+        if (delivered) grantReleased = true;
+        else releaseGrant();
+      }
     },
-    async closeReviewer() { close(); },
+    async closeReviewer() { close(); releaseGrant(); },
   }, id => 'host-review-card:' + id);
   return { noteReviewerStopRequested: control.noteReviewerStopRequested, async start() {
     const observe = () => tx({ ...key, action: 'read' });

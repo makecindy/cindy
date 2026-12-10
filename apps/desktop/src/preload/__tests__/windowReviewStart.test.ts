@@ -2,7 +2,7 @@ import path from 'node:path';
 import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setupWindow, disposeWindow, ipc, openedFiles, root, windowFixture, checkWindowDelivery } from './windowReview.fixture';
-import { consumeWindowReview } from '../../main/reviewer/windowReviewStart';
+import { consumeWindowReview, releaseWindowReview } from '../../main/reviewer/windowReviewStart';
 
 beforeEach(setupWindow);
 afterEach(disposeWindow);
@@ -66,6 +66,51 @@ it.each(['owner', 'peer', 'document'])('definitely denies an unused handoff afte
   if (mode === 'peer') peer.id = 'replacement';
   if (mode === 'document') abort.abort();
   expect(consume()).toBe('never-granted');
+});
+
+it.each(['owner', 'peer'] as const)('definitely denies an unused handoff when %s retires after start is accepted', async mode => {
+  ipc.decision.mockResolvedValue(true);
+  let retire: () => void = () => {};
+  const fixture = await windowFixture(request => {
+    if (request.step === 'start') {
+      retire();
+      return { ok: true };
+    }
+    return true;
+  });
+  retire = () => {
+    if (mode === 'owner') fixture.owner.ownerGeneration++;
+    else fixture.peer.id = 'replacement';
+  };
+  await expect(fixture.send(fixture.click())).rejects.toThrow();
+  const start = fixture.actions.find(request => request.step === 'start') as {
+    ticket: string; child: string; scope: { operationId: string };
+  };
+  expect(consumeWindowReview(start.ticket, start.scope.operationId, start.child)).toBe('never-granted');
+});
+
+it('keeps consumed handoff ambiguous after retirement or release', async () => {
+  const { owner, actions, consume } = await startWindowReview();
+  const start = actions.find(request => request.step === 'start') as {
+    ticket: string; child: string; scope: { operationId: string };
+  };
+  expect(consume()).toBe('consumed');
+  expect(releaseWindowReview(start.ticket, start.scope.operationId, start.child)).toBe(true);
+  owner.ownerGeneration++;
+  expect(consume()).toBe('unknown');
+});
+
+it('releases no-delivery handoff grants so more than 256 completed reviews stay within the capture cap', async () => {
+  ipc.decision.mockResolvedValue(true);
+  const fixture = await windowFixture(request => request.step === 'start' ? { ok: true } : true);
+  for (let index = 0; index < 260; index++) {
+    await fixture.send(fixture.click());
+    const start = [...fixture.actions].reverse().find(request => request.step === 'start') as {
+      ticket: string; child: string; scope: { operationId: string };
+    };
+    expect(releaseWindowReview(start.ticket, start.scope.operationId, start.child)).toBe(true);
+    expect(consumeWindowReview(start.ticket, start.scope.operationId, start.child)).toBe('never-granted');
+  }
 });
 
 it('reuses the original operation when a second click follows a lost observation', async () => {

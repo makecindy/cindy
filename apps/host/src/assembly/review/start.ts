@@ -31,7 +31,7 @@ type Transfer = { digest: string; scope: ReviewArtifactScope; child: string; tic
 const dbIds = new WeakMap<object, string>();
 const instanceIds = new WeakMap<Session, string>();
 function liveSourceStamp(session: Session | undefined) {
-  if (!session?.sdkSessionId || session.sdkSessionId === '<pending>') return null;
+  if (!session?.sdkSessionId || session.sdkSessionId === '<pending>' || session.agentKind !== 'codex' || session.remoteHostId || session.agentDeviceId) return null;
   const id = instanceIds.get(session) ?? randomUUID();
   instanceIds.set(session, id);
   return id + '/' + session.sdkSessionId;
@@ -130,7 +130,8 @@ export function bindHostReview(ctx: HostAssemblyContext): HostIpcBinding {
     const basis = { version: 1 as const, scope, materials: files.map(({ digest, kind, label }) => ({ digest, kind, label })) };
     const focus = data.focus;
     const prepared = await evidence.withEvidence({ ...caller, signal: new AbortController().signal }, source,
-      reader => prepareHostReview(source, child, focus, files, reader, ports, sameSource, (method, payload) => window(method, caller.signal, payload), basis));
+      (reader, authorizeWorkspace) => prepareHostReview(source, child, focus, files, reader, ports, sameSource,
+        (method, payload) => window(method, caller.signal, payload), basis, authorizeWorkspace));
     let claimed = false;
     try {
       entering();
@@ -140,6 +141,9 @@ export function bindHostReview(ctx: HostAssemblyContext): HostIpcBinding {
       entering();
       const run = createPrivateReviewRun(ports, { sourceSessionId: source, operationId: id, childId: child, owner: caller.owner,
         basis, assertSource: sameSource, prepare: async () => { claimed = true; return prepared; },
+        releaseGrant() {
+          if (data.sourceStamp) void window('release', AbortSignal.timeout(5000)).catch(() => undefined);
+        },
         async deliver(input, check) {
           const current = () => original && ctx.reviewStart.session(source) === original && liveStamp &&
             data.sourceStamp === liveStamp && liveSourceStamp(original) === liveStamp;
