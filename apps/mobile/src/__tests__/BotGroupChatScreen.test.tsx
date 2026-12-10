@@ -4513,6 +4513,7 @@ it('locates unmounted rows and forgets their old content coordinates', async () 
   expect(byId('botGroup.row.first')).toBeNull();
   await act(async () => (byId('botGroup.row.target') as any).nativeLayout({ nativeEvent: { layout: { y: 1000, height: 100 } } }));
   expect(h.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ animated: false }));
+  expect(byId('botGroup.highlight.target')).toBeNull();
   h.scrollToItem.mockClear(); h.scrollTo.mockClear();
   await act(async () => root.render(el(BotGroupChatScreen, { ...props, messageId: 'first' })));
   expect(h.scrollToItem).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ kind: 'message', value: first }), animated: false }));

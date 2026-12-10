@@ -322,6 +322,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const jumpingToBottom = useRef(false);
   const [jumpTarget, setJumpTarget] = useState(messageId ?? '');
   const [highlightId, setHighlightId] = useState('');
+  const [highlightIsMention, setHighlightIsMention] = useState(false);
   const [mentionReading, setMentionReading] = useState(!mentionLocate);
   const pauseMentionReading = useCallback(() => setMentionReading(false), []);
   const [locateSpace, setLocateSpace] = useState(0);
@@ -812,14 +813,16 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     jumpingToBottom.current = false; stickToBottom.current = false;
     const restoring = restoreOffset.current;
     const original = previewVisibility.layoutFor(personalMentionVisibilityKey(id));
-    if (personalLocate.current === id && (!original || original.height <= 0 || locateSpace === 0)) return;
+    const isMention = personalLocate.current === id;
+    if (isMention && (!original || original.height <= 0 || locateSpace === 0)) return;
     const top = floatingHeader ? headerHeight : 0;
-    const centered = original && original.height > 0
+    const centered = isMention && original && original.height > 0
       ? original.y + original.height / 2 - (top + viewport.current.viewportHeight) / 2
       : y - (top + spacing.md);
     activeScroll()?.scrollToOffset({ offset: Math.max(0, restoring === null ? centered : y - restoring), animated: false });
     if (restoring === null) {
       setHighlightId(id);
+      setHighlightIsMention(isMention);
       setMentionReading(true);
     }
     personalLocate.current = null;
@@ -1805,6 +1808,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       unreadBoundary,
       olderError,
       highlightId,
+      highlightIsMention,
       onLocateMessage: locateMessage,
       onPendingAction: pendingAction,
       onReply: groupExecutionAvailable && (topicMode ? !!threadRootId : !threadRootId) && (chat.server || group.serverBacked) && !group.archived && !group.dissolvedAt ? reply : undefined,
@@ -2222,7 +2226,7 @@ function GroupMessageOriginal({ children, highlighted, continued = false, style,
   useLayoutEffect(measure, [measure]);
   return <View ref={ref} collapsable={false} style={style} testID={testID ?? `botGroup.original.${messageId}`} onLayout={measure}>
     {highlighted && <View pointerEvents="none" testID={`botGroup.highlight.${messageId}`} style={[
-      styles.locatedMessage, continued && { left: BOT_GROUP_MESSAGE_AVATAR_SIZE + REPLY_AVATAR_GAP },
+      styles.locatedMention, continued && { left: BOT_GROUP_MESSAGE_AVATAR_SIZE + REPLY_AVATAR_GAP },
     ]} />}
     {children}
   </View>;
@@ -2293,7 +2297,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
-  onMessageLayout, onInlineFailureLayout, onOriginalLayout, onLocateMessage, highlightId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
+  onMessageLayout, onInlineFailureLayout, onOriginalLayout, onLocateMessage, highlightId, highlightIsMention = false, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
   onOpenTopic, onRevealShare, onShare, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures,
 }: {
   group: BotGroupRemoteChatData;
@@ -2317,6 +2321,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onInlineFailureLayout?: GroupInlineFailureLayout;
   onLocateMessage?: (id: string) => void;
   highlightId?: string;
+  highlightIsMention?: boolean;
   onReply?: (message: BotGroupMessageView) => void;
   onMentionMember?: (botId: string) => void;
   onOpenThread?: (message: BotGroupMessageView) => void;
@@ -2464,7 +2469,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       now: timelineDay,
     },
   ), [displayMessages, firstNewId, threadRootId, timelineDay]);
-  const listExtraData = useMemo(() => ({ firstNewId, highlightId, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, expandedJoinedIds, timelineDay]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightIsMention, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, highlightIsMention, expandedJoinedIds, timelineDay]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -2601,7 +2606,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       ) : undefined;
       const itemNode = (
         <BotGroupTimelineItem onChooseComputer={group.assistantComputers && !group.assistantDeviceId ? onChooseComputer : undefined} groupId={group.id} historyRevision={group.historyRevision}
-          highlighted={message.id === highlightId}
+          highlighted={highlightIsMention && message.id === highlightId}
           topicCardMode={topicCardMode}
           onOpenTopicCard={topicCardMode && !selectedImages && !queued && onOpenThread ? () => onOpenThread(message) : undefined}
           footer={messageFooter}
@@ -2672,7 +2677,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   const renderEntry = ({ item, index }: { item: GroupTimelineEntry; index: number }) => {
     const message = item.kind === 'message';
     return <View testID={message ? undefined : 'botGroup.work'}
-      style={message && styles.item}>
+      style={[message && styles.item, message && !highlightIsMention && item.value.id === highlightId && styles.locatedMessage]}>
       {message ? renderMessage(item, index) : item.value.node}
     </View>;
   };
@@ -3233,7 +3238,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   mentionHintText: { color: colors.textPrimary, fontSize: typeScale.bodySmall, flexShrink: 1 },
   mentionHintDot: { width: 6, height: 6, backgroundColor: colors.botUnread, borderRadius: radius.pill },
   mentionHintClose: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  locatedMessage: { position: 'absolute', top: -4, bottom: -4, left: 0, right: 0, backgroundColor: colors.surfaceElevated, borderRadius: radius.container },
+  locatedMessage: { backgroundColor: colors.surfaceElevated, borderRadius: radius.container },
+  locatedMention: { position: 'absolute', top: -4, bottom: -4, left: 0, right: 0, backgroundColor: colors.surfaceElevated, borderRadius: radius.container },
   replyDraft: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
     backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.container, marginHorizontal: spacing.md, marginBottom: spacing.xs,
