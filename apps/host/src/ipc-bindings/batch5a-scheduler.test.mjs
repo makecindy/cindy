@@ -43,6 +43,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { makerScheduleIpcBindings } from './maker-schedule.ts';
 import { runWithScheduleSignal } from '../agent/scheduler-call-context.ts';
 import { createHostScheduler } from '../agent/scheduler.ts';
+import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from '../agent/working-directory.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
@@ -325,9 +326,16 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
   let holdCalls = 0;
   let holdFrom = Number.POSITIVE_INFINITY;
   const unusable = () => { throw new Error('This fixture does not run an Agent'); };
+  const workingDirectory = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [],
+    listActiveSessions: () => [],
+    isProfileHeld: () => holdNow || holdOnSelect,
+    log: { debug() {}, info() {}, warn() {} },
+  });
   const runtime = createHostScheduler({
     ...groupPorts,
     readyWaitMs: 50,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
     profileHold: () => {
       holdCalls += 1;
       const held = holdNow || holdOnSelect || holdCalls >= holdFrom;
@@ -354,6 +362,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     noteSilentStopUserSend: () => {},
     onSilentStopSettled: () => {},
     agentHandoffPending: { peek: () => false, consume: () => {} },
+    getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
   });
   await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
   t.after(async () => {

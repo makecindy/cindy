@@ -1531,6 +1531,7 @@
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "A preferência de desativação da versão anterior não está associada a uma conta. Desliga a ligação ao serviço em segundo plano do Cindy e repõe a predefinição com a mesma conta na aplicação de computador que tenha acesso exclusivo a este perfil.",
     "TERMINAL_JOB_LIMIT": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
@@ -6724,6 +6725,7 @@
         "description": "Um navegador dedicado aos Agents — separado do Chrome que usa diariamente",
         "toggleAria": "Ativar/desativar automatização do navegador",
         "toggleHint": "A definição do navegador deste projeto aplica-se ao iniciar ou reiniciar as suas sessões do Agent.",
+        "userDefaultScopeHint": "Esta opção altera a predefinição neste computador. Para alterar a definição de um projeto remoto, abre as Definições no computador onde o projeto é executado.",
         "userDefaultToggleHint": "Ao alterar a predefinição do navegador, o Codex local é atualizado automaticamente quando fica inativo. As suas sessões e o histórico de conversas são preservados. O Codex volta a carregar as definições de todas as ferramentas integradas e dá prioridade às do projeto. O Pi e os restantes Agents usam a predefinição do navegador ao iniciar ou reiniciar as respetivas sessões.",
         "noProjectHint": "Abra as Definições a partir de uma sessão de projeto para ativar ou desativar a automatização do navegador nesse projeto.",
         "detected": "{{browser}} detetado",
@@ -11579,6 +11581,7 @@
         "conflict": "Conflitos de fusão por resolver",
         "submodule": "Contém submódulos do Git inicializados",
         "missing": "Dados do Git em falta",
+        "locked": "Bloqueado por um ficheiro de bloqueio do Git",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Em fila"
       },
@@ -20972,6 +20975,7 @@
           "worktreeRecycleConflictDesc": "Conflitos de fusão do Git por resolver interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
           "worktreeRecycleSubmoduleDesc": "Submódulos do Git inicializados interromperam a limpeza automática. Remova-os ou mantenha o diretório.",
           "worktreeRecycleMissingDesc": "Os dados do Git do diretório estão em falta; talvez o sistema os tenha apagado ou o diretório tenha sido movido. A limpeza automática foi interrompida. Elimine-o manualmente se já não precisar dele ou mantenha o diretório.",
+          "worktreeRecycleLockedDesc": "Um ficheiro de bloqueio do Git (como index.lock ou locked) interrompeu a limpeza automática. Certifique-se de que não existe nenhum processo do Git em execução, remova o ficheiro de bloqueio residual e tente novamente ou mantenha o diretório.",
           "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
           "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
           "worktreeRecycleIntegrityDesc": "A verificação da cópia de segurança falhou; o diretório foi mantido intacto.",

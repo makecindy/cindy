@@ -1499,6 +1499,7 @@
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "舊版的停用設定尚未歸屬帳號。請離開連線至 Cindy 背景服務的模式，以同一帳號在獨佔這份設定檔的桌面版恢復預設值。",
     "TERMINAL_JOB_LIMIT": "同時執行的終端機數量已達上限。請關閉一個執行中的終端機後再試一次。",
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
@@ -6583,6 +6584,7 @@
         "description": "一個 Agent 專用的獨立瀏覽器，與你日常的 Chrome 互不影響",
         "toggleAria": "切換瀏覽器自動化",
         "toggleHint": "此專案的瀏覽器設定在該專案的 Agent 會話啟動或重新啟動時生效。",
+        "userDefaultScopeHint": "這裡修改的是本機預設值。若要修改遠端專案的設定，請在專案所在的電腦開啟設定。",
         "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他 Agent 在下次啟動或重新啟動時採用瀏覽器預設值。",
         "noProjectHint": "從專案任務中開啟「設定」可針對該專案開關瀏覽器自動化。",
         "detected": "已偵測到 {{browser}}",
@@ -11414,6 +11416,7 @@
         "conflict": "存在未解決的合併衝突",
         "submodule": "包含已初始化的 Git 子模組",
         "missing": "Git 資訊已遺失",
+        "locked": "存在 Git 鎖定檔案",
         "failed": "回收未能完成",
         "pending": "已排入佇列"
       },
@@ -20624,6 +20627,7 @@
           "worktreeRecycleConflictDesc": "存在未解決的 Git 合併衝突，已暫停自動回收。請解決衝突或選擇保留目錄。",
           "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模組，已暫停自動回收。請手動清理或選擇保留目錄。",
           "worktreeRecycleMissingDesc": "目錄裡的 Git 資訊已遺失，可能被系統清理或被移動過，已暫停自動回收。不再需要時請手動刪除，或選擇保留目錄。",
+          "worktreeRecycleLockedDesc": "存在 Git 鎖定檔案（如 index.lock 或 locked），已暫停自動回收。確認無 Git 行程執行後清理殘留鎖定檔案，再重試或選擇保留目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需要確認，已暫停自動回收。",
           "worktreeRecycleStorageDesc": "磁碟空間或權限不足，已暫停自動回收。",
           "worktreeRecycleIntegrityDesc": "備份驗證失敗，已保留原目錄等待處理。",

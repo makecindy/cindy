@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "57fd22a7-148c-4436-ab09-06ee941b0bee",
+  "id": "8c16cdc8-8ef5-4bc5-a726-8e20bdf885a2",
   "prevId": "5c691448-11b2-4fe0-a043-adbf9d5b79dc",
   "tables": {
     "account_usage_snapshots": {
@@ -2109,13 +2109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'{}'"
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "sort_order": {
           "name": "sort_order",
@@ -4721,6 +4714,139 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
+    },
+    "review_start_receipts": {
+      "name": "review_start_receipts",
+      "columns": {
+        "source_session_id": {
+          "name": "source_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "operation_id": {
+          "name": "operation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "child_id": {
+          "name": "child_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "card_id": {
+          "name": "card_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "owner_scope": {
+          "name": "owner_scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "original_token": {
+          "name": "original_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "holder_token": {
+          "name": "holder_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "phase": {
+          "name": "phase",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "publish_basis": {
+          "name": "publish_basis",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "uniq_review_start_receipts_child": {
+          "name": "uniq_review_start_receipts_child",
+          "columns": [
+            "child_id"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "review_start_receipts_source_session_id_sessions_id_fk": {
+          "name": "review_start_receipts_source_session_id_sessions_id_fk",
+          "tableFrom": "review_start_receipts",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "source_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "review_start_receipts_source_session_id_operation_id_pk": {
+          "columns": [
+            "source_session_id",
+            "operation_id"
+          ],
+          "name": "review_start_receipts_source_session_id_operation_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "review_start_basis_envelope": {
+          "name": "review_start_basis_envelope",
+          "value": "\"review_start_receipts\".\"publish_basis\" IS NULL OR (\n    length(CAST(\"review_start_receipts\".\"publish_basis\" AS BLOB)) <= 1048576 AND json_valid(\"review_start_receipts\".\"publish_basis\")\n    AND json_type(\"review_start_receipts\".\"publish_basis\", '$.version') IS 'integer' AND json_extract(\"review_start_receipts\".\"publish_basis\", '$.version') > 0)"
+        },
+        "review_start_outcome_envelope": {
+          "name": "review_start_outcome_envelope",
+          "value": "\"review_start_receipts\".\"outcome\" IS NULL OR (\n    length(CAST(\"review_start_receipts\".\"outcome\" AS BLOB)) <= 1048576 AND json_valid(\"review_start_receipts\".\"outcome\")\n    AND json_type(\"review_start_receipts\".\"outcome\", '$.version') IS 'integer' AND json_extract(\"review_start_receipts\".\"outcome\", '$.version') > 0)"
+        }
+      }
     },
     "right_sidebar_tabs": {
       "name": "right_sidebar_tabs",
