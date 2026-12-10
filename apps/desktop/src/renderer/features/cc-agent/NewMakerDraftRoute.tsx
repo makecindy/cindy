@@ -52,7 +52,7 @@ import { readLegacyTeamMember } from './workerTeamDraft';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { startNewTaskTeam } from './startNewTaskTeam';
-import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck } from './newTaskTeamDraft';
+import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from './newTaskTeamDraft';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
@@ -7123,7 +7123,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               files: rehydratedFiles,
               mentions,
               ...(shouldEnableCollab && effectiveCollab.team
-                ? { remoteCollab: { deviceId, pendingLeadInput: message, team: effectiveCollab.team } }
+                ? { firstMessageIdentity, remoteCollab: { deviceId, pendingLeadInput: message, team: effectiveCollab.team } }
                 : remoteCollabOptions
                   ? { remoteCollab: { deviceId, pendingLeadInput: message, options: remoteCollabOptions } }
                   : {}),
@@ -7383,7 +7383,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
                 let deferredUiAssignment: DeferredUiAssignment | undefined;
                 if (shouldEnableCollab && effectiveCollab.team) {
-                  const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message);
+                  const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message, { firstMessageIdentity });
                   if (!isCurrentDataOwner()) return;
                   if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
                     void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
@@ -7808,8 +7808,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           let orcaNavTarget: string | null = null;
           let orcaWorkersRevealState: { focusWorkerSessionId: string } | null = null;
           let deferredUiAssignment: DeferredUiAssignment | undefined;
+          const teamFirstMessageIdentity = shouldEnableCollab && effectiveCollab.team
+            ? { clientId: makeDraftSessionId(), createdAt: new Date().toISOString() } : undefined;
           if (shouldEnableCollab && effectiveCollab.team) {
-            const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message);
+            const team = await startNewTaskTeam(newSession.id, effectiveCollab.team, message, { firstMessageIdentity: teamFirstMessageIdentity });
             if (!isCurrentDataOwner()) return;
             if (team) orcaWorkersRevealState = { focusWorkerSessionId: team.workerSessionId };
           } else if (shouldEnableCollab) {
@@ -7903,6 +7905,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   ? { slashCommandRanges: opts.slashCommandRanges }
                   : {}),
                 ...(shouldEnableCollab && effectiveCollab.team ? { newTaskTeam: true as const } : {}),
+                ...(teamFirstMessageIdentity ? { firstMessageIdentity: teamFirstMessageIdentity } : {}),
                 ...(deferredUiAssignment ? { deferredUiAssignment } : {}),
               });
               writePluginRouteNote(newSession.id);
@@ -7937,6 +7940,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               rehydratedFiles,
               mentions,
               {
+                ...(teamFirstMessageIdentity ? { firstMessageIdentity: teamFirstMessageIdentity } : {}),
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
                 ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
                 ...(opts?.agentReferences?.length
@@ -9779,7 +9783,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }}
           teamEnable={teamDraftAvailable ? {
             leadName: t('orca.newTaskTeam.lead'),
-            newTask: { seedDraft: readLegacyTeamMember(collab), recheckMembers: teamMembersToRecheck },
+            newTask: {
+              seedDraft: readLegacyTeamMember(collab),
+              recheckMembers: teamMembersToRecheck,
+              recheckPermissionDefaults: collab.team?.members.some(({ id, form }) =>
+                teamMembersToRecheck.has(id) && hasWorkerPermissionSnapshot(form)),
+            },
             editDraft: collab.team?.draft,
             onSubmit: (members, teamDraft) => {
               patchCollab({

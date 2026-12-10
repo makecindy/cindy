@@ -37,6 +37,7 @@ import {
 import { prepareLocalGoalWorktree } from '../localGoalWorktree';
 import { parseReleasedRemoteWorktreeCreateResult } from './releasedRemoteWorktreeCreateParser';
 import { create as createSessionViaIpc } from '@/lib/sessionService';
+import type { makerChatStore } from '@/lib/makerChatStore';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
 import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
@@ -519,7 +520,7 @@ async function submit(options: {
     }
     catch (error) { errors.push(error); return null; }
   });
-  const sendMessage = vi.fn(async (_id, _text, model, effort) => {
+  const sendMessage = vi.fn<typeof makerChatStore.sendMessage>(async (_id, _text, model, effort) => {
     if (!options.activePluginEngine) {
       admit({ model, effort, agentKind, providerId: createSession.mock.calls.at(-1)?.[0]?.providerId ?? selectedProviderId });
     }
@@ -875,7 +876,15 @@ describe('new-task team submission', () => {
 
     expect(result.errors).toEqual([]);
     expect(result.enableOrca).not.toHaveBeenCalled();
-    expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('created', team, input);
+    if (params.entry === 'goal') {
+      expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('created', team, input);
+    } else {
+      const options = result.sendMessage.mock.calls[0][8];
+      expect(options?.firstMessageIdentity).toEqual({ clientId: expect.any(String), createdAt: expect.any(String) });
+      expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('created', team, input, {
+        firstMessageIdentity: options?.firstMessageIdentity,
+      });
+    }
     expect(delivery).toHaveBeenCalledOnce();
     expect(result.environment.startNewTaskTeam.mock.invocationCallOrder[0]).toBeLessThan(delivery.mock.invocationCallOrder[0]);
     expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).toHaveBeenCalledWith('created');
@@ -985,7 +994,9 @@ describe('new-task team submission', () => {
     await finished.promise;
 
     expect(errors).not.toHaveBeenCalled();
-    expect(startTeam).toHaveBeenCalledExactlyOnceWith(sessionId, remoteTeam, message, 'host-b');
+    expect(startTeam).toHaveBeenCalledExactlyOnceWith(sessionId, remoteTeam, message, {
+      deviceId: 'host-b', firstMessageIdentity: pending.firstMessageIdentity,
+    });
     expect(startReview).toHaveBeenCalledExactlyOnceWith({ sourceSessionId: sessionId, focus: 'inspect' }, 'host-b');
     expect(send).not.toHaveBeenCalled();
     expect(noteLeadInputSent).not.toHaveBeenCalled();
@@ -1032,6 +1043,36 @@ describe('new-task team submission', () => {
     expect(result.environment.setCreateWorkerOpen).toHaveBeenCalledWith(true);
     expect(result.invokeRemote).not.toHaveBeenCalled();
     expect(result.setPending).not.toHaveBeenCalled();
+  });
+
+  it('requires review for a default permission pinned on the previous computer without blocking explicit or unpinned permissions', async () => {
+    const [developer, reviewer] = members;
+    const third = { ...reviewer, id: 'tester', form: { ...reviewer.form, role: 'tester', workerPermissionMode: 'bypassPermissions' as const } };
+    const switched = {
+      ...team,
+      hostDeviceId: 'host-a',
+      members: [
+        { ...developer, form: { ...developer.form, workerPermissionMode: 'auto' as const } },
+        { ...reviewer, form: { ...reviewer.form, followsWorkerPermissionDefault: true as const, workerPermissionMode: 'bypassPermissions' as const } },
+        third,
+      ],
+      draft: {
+        ...team.draft,
+        members: [...team.draft.members, { id: third.id, values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
+      },
+    };
+    expect(getNewTaskTeamMembersToRecheck(switched, 'host-b')).toEqual([reviewer.id]);
+    const result = await submit({
+      entry: 'send', collab: { ...collab, team: switched }, deviceId: 'host-b', workingDir: '/host-b/project',
+    });
+    expect(result.environment.setCreateWorkerOpen).toHaveBeenCalledWith(true);
+    expect(result.invokeRemote).not.toHaveBeenCalled();
+    expect(result.setPending).not.toHaveBeenCalled();
+    expect(getNewTaskTeamMembersToRecheck({
+      ...switched, members: switched.members.map(member => ({
+        ...member, form: { ...member.form, workerPermissionMode: undefined, followsWorkerPermissionDefault: true as const },
+      })),
+    }, 'host-b')).toEqual([]);
   });
 });
 

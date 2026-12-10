@@ -232,7 +232,11 @@ export interface CreateWorkerPopoverProps {
   teamEnable?: {
     leadName: string;
     editDraft?: WorkerTeamDraft;
-    newTask?: { seedDraft?: WorkerTeamDraft; recheckMembers?: ReadonlySet<string> };
+    newTask?: {
+      seedDraft?: WorkerTeamDraft;
+      recheckMembers?: ReadonlySet<string>;
+      recheckPermissionDefaults?: boolean;
+    };
     onSubmit: (members: readonly TeamEnableMember[], draft: WorkerTeamDraft) => boolean;
   };
 }
@@ -2212,6 +2216,7 @@ function CreateWorkerPopoverForm({
     };
   };
   const preparedFor = (values: WorkerDraftValues, id: string) => {
+    if (teamEnable?.newTask?.recheckPermissionDefaults && leadDeviceId && !permissionState && !values.permissionChosen) return null;
     const prepared = preparedMembers.get(id);
     return prepared && Object.keys(prepared.values).every((key) => key === 'initialTask'
       || prepared.values[key as keyof WorkerDraftValues] === values[key as keyof WorkerDraftValues]) ? prepared : null;

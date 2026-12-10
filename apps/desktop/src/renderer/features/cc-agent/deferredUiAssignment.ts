@@ -6,6 +6,7 @@ export interface DeferredUiAssignment {
   workerSessionId: string;
   initialTask: string;
   snapshotBeforeMs: number;
+  leadMessageClientId?: string;
   deviceId?: string;
 }
 
@@ -79,6 +80,7 @@ export function createDeferredUiAssignment(params: {
   options: EnableOrcaOptions;
   workerSessionId: string;
   snapshotBeforeMs: number;
+  leadMessageClientId?: string;
   deviceId?: string;
 }): DeferredUiAssignment | undefined {
   if (params.options.deferDelegateTask !== true) return undefined;
@@ -88,6 +90,7 @@ export function createDeferredUiAssignment(params: {
     workerSessionId: params.workerSessionId,
     initialTask,
     snapshotBeforeMs: params.snapshotBeforeMs,
+    ...(params.leadMessageClientId ? { leadMessageClientId: params.leadMessageClientId } : {}),
     ...(params.deviceId ? { deviceId: params.deviceId } : {}),
   };
 }
@@ -95,6 +98,7 @@ export function createDeferredUiAssignment(params: {
 export function getRecoverableDeferredUiAssignment(params: {
   leadSessionId: string;
   messages: ReadonlyArray<{
+    clientId?: string;
     role: string;
     createdAt?: string;
     isPendingPersist?: boolean;
@@ -115,6 +119,7 @@ export function getRecoverableDeferredUiAssignment(params: {
   }
   const hasDurableUserAfterSnapshot = params.messages.some((message) => {
     if (message.role !== 'user' || message.isPendingPersist === true) return false;
+    if (stored.assignment.leadMessageClientId && message.clientId !== stored.assignment.leadMessageClientId) return false;
     const createdAtMs = typeof message.createdAt === 'string'
       ? Date.parse(message.createdAt)
       : Number.NaN;

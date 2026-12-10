@@ -195,6 +195,25 @@ describe('deferredUiAssignment', () => {
     ).toEqual(expect.objectContaining({ deviceId: 'device-1' }));
   });
 
+  it('recovers a new-task assignment only from its persisted first message', () => {
+    const assignment = createDeferredUiAssignment({
+      options: { workerAgent: 'codex', delegateTask: 'Review once', deferDelegateTask: true },
+      workerSessionId: 'worker-1',
+      snapshotBeforeMs: 1_000,
+      leadMessageClientId: 'first-input',
+    });
+    rememberDeferredUiAssignment('lead-1', assignment);
+    const otherUserMessage = { role: 'user', clientId: 'later-input', createdAt: new Date(1_300).toISOString() };
+    const firstUserMessage = { role: 'user', clientId: 'first-input', createdAt: new Date(1_000).toISOString() };
+
+    expect(getRecoverableDeferredUiAssignment({
+      leadSessionId: 'lead-1', messages: [otherUserMessage], remoteRouteUnavailable: false,
+    })).toBeUndefined();
+    expect(getRecoverableDeferredUiAssignment({
+      leadSessionId: 'lead-1', messages: [firstUserMessage, otherUserMessage], remoteRouteUnavailable: false,
+    })).toEqual(assignment);
+  });
+
   it('不恢复无 receipt 或已进入 uncertain 的派单', async () => {
     expect(
       getRecoverableDeferredUiAssignment({

@@ -3,16 +3,20 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
+import { COMPOSER_DRAFT_NEW_SESSION_KEY } from '@cindy/device-link';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import { WorktreeProvider } from '@/contexts/WorktreeContext';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import i18n from '@/i18n';
+import { clearDraft } from '@/lib/composerDraftStore';
 import { registerDesktopRemoteOutboxHandlers } from '@/lib/desktopRemoteOutbox';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { patchDraft, setNewMakerDraftOwner, switchVendor } from '@/state/newMakerDraft';
-import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
+import { createOrcaUiAssignmentDispatchClaims, createOrcaUiAssignmentHistoryGate } from '../../../../main/maker-ipc/orcaUiAssignmentHistoryGate';
+import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
 import { CCAgentSessionView } from '../CCAgentSessionView';
 import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
@@ -80,6 +84,7 @@ vi.mock('../hooks/useCollabProjectPolicy', () => ({
 
 afterEach(() => {
   cleanup();
+  clearDraft(COMPOSER_DRAFT_NEW_SESSION_KEY);
   registerDesktopRemoteOutboxHandlers({ onCreationCompleted: undefined });
   setNewMakerDraftOwner(null);
   setDataOwnerGeneration(null);
@@ -88,7 +93,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it('configures a team from a full new-task page and opens progress in its remote task', async () => {
+it.each([
+  { retry: false, workerSnapshotDelay: 255 },
+  { retry: true, workerSnapshotDelay: 276 },
+])('delivers the first Worker task from the full remote new-task route (retry: $retry)', async ({ retry, workerSnapshotDelay }) => {
   vi.stubEnv('DEV', true);
   vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -111,6 +119,18 @@ it('configures a team from a full new-task page and opens progress in its remote
   };
   const reply = Promise.withResolvers<void>();
   const inputReply = Promise.withResolvers<void>();
+  const assign = vi.fn<(lead: string, worker: string, task: string, cutoff: number) => Promise<{ ok: true }>>(
+    async () => ({ ok: true }),
+  );
+  const assignmentClaims = createOrcaUiAssignmentDispatchClaims();
+  let leadIdentity: { clientId: string; createdAt: string };
+  let durableInput: AgentInputQueuedMessage | undefined;
+  let enableAttempts = 0;
+  const history = createOrcaUiAssignmentHistoryGate({
+    timeoutMs: 0,
+    hasUserMessageSince: async (id, since) => id === session.id
+      && Date.parse(durableInput?.chatMessage.createdAt ?? '') >= since,
+  });
   const inputProjection = (): AgentInputProjection => ({
     sessionId: session.id, turnInProgress: false, pendingQueue: [], steeringQueueClientIds: [],
     queuePaused: false, queueExpanded: false, queueInteractionLocks: [], queueEditLocks: [],
@@ -126,9 +146,12 @@ it('configures a team from a full new-task page and opens progress in its remote
       case 'maker:worker-roles:apply': return {};
       case 'maker:worker-permission-preference': return { defaultMode: 'auto', override: null };
       case 'maker:provider:list': return { providers: hostCatalogue.providers };
-      case 'maker:create-session':
+      case 'maker:create-session': {
         session.id = (args[0] as { id: string }).id;
+        const preview = remoteProjectsStore.getCreationPreview(session.id)!;
+        leadIdentity = { clientId: preview.message.clientId, createdAt: preview.row.createdAt };
         return { sessionId: session.id, workDir: projectDir };
+      }
       case 'local-db:sessions:get': return session;
       case 'local-db:sessions:list': return [];
       case 'local-db:messages:list': return [];
@@ -137,10 +160,24 @@ it('configures a team from a full new-task page and opens progress in its remote
       case 'local-db:orca-workflows:get-by-lead': return workers.length ? { id: 'fixture-team', leadSessionId: session.id, status: 'active' } : null;
       case 'maker:session:enable-orca':
         await reply.promise;
-        return addWorker((args[1] as { label: string }).label);
+        enableAttempts += 1;
+        if (retry && enableAttempts === 1) throw new Error('[INVALID_PARAMS] Worker configuration rejected');
+        return {
+          ...addWorker((args[1] as { label: string }).label),
+          uiAssignmentSnapshotBeforeMs: Date.parse(leadIdentity.createdAt) + workerSnapshotDelay,
+        };
       case 'maker:input:enqueue':
         await inputReply.promise;
+        durableInput = args[1] as AgentInputQueuedMessage;
         return inputProjection();
+      case 'maker:worker:dispatch-ui-assignment': {
+        const [leadSessionId, workerSessionId, task, snapshotBeforeMs, wait] = args as [string, string, string, number, boolean];
+        if (wait && !(await history.waitUntilQueryable(leadSessionId, snapshotBeforeMs))) {
+          throw new Error('[PRECONDITION_FAILED] Lead input was not queryable');
+        }
+        return assignmentClaims.runOnce({ leadSessionId, workerSessionId, snapshotBeforeMs }, () =>
+          assign(leadSessionId, workerSessionId, task, snapshotBeforeMs));
+      }
       case 'maker:input:get-projection': return inputProjection();
       case 'maker:worker:create': return addWorker((args[0] as { label: string }).label);
       case 'maker:orca:execution-devices': return { devices: [] };
@@ -225,6 +262,10 @@ it('configures a team from a full new-task page and opens progress in its remote
   const template = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview') });
   await waitFor(() => expect(template.disabled).toBe(false));
   await user.click(template);
+  await user.click(await screen.findByRole('button', { name: name =>
+    name.split(' ')[0] === i18n.t('orca.createWorker.templates.developer.name') && !name.includes(' + '),
+  }));
+  await user.type(await screen.findByRole('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') }), 'Review the changes');
   const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
   await waitFor(() => expect(save.disabled).toBe(false));
   await user.click(save);
@@ -239,16 +280,33 @@ it('configures a team from a full new-task page and opens progress in its remote
   await within(progress).findByText(i18n.t('orca.teamProgress.status.creating'), { exact: true });
   expect(router.state.location.pathname).toBe(`/cc-agent/${session.id}`);
   expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:session:enable-orca')).toEqual([
-    [deviceId, 'maker:session:enable-orca', [session.id, expect.objectContaining({ role: 'developer' })]],
+    [deviceId, 'maker:session:enable-orca', [session.id, expect.objectContaining({ role: 'developer', deferDelegateTask: true })]],
   ]);
   expect(within(progress).queryByText(i18n.t('orca.newTaskTeam.firstMessageSent'))).toBeNull();
   expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
   await act(async () => reply.resolve());
+  if (retry) {
+    await waitFor(() => expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1));
+    await user.click(await within(progress).findByRole('button', { name: i18n.t('orca.teamProgress.retry') }));
+  }
   await within(progress).findByText(i18n.t('orca.teamProgress.summary', { created: 2, total: 2 }));
   await waitFor(() => expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toEqual([
     [deviceId, 'maker:input:enqueue', [session.id, expect.objectContaining({ text: 'Hello Lead' }), expect.anything()]],
   ]));
   expect(within(progress).queryByText(i18n.t('orca.newTaskTeam.firstMessageSent'))).toBeNull();
+  expect(assign).not.toHaveBeenCalled();
+  if (retry) {
+    await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.done') }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: i18n.t('orca.teamProgress.title') })).toBeNull());
+  }
   await act(async () => inputReply.resolve());
-  await within(progress).findByText(i18n.t('orca.newTaskTeam.firstMessageSent'));
+  if (!retry) await within(progress).findByText(i18n.t('orca.newTaskTeam.firstMessageSent'));
+  expect(durableInput).toMatchObject({ clientId: leadIdentity!.clientId, chatMessage: { createdAt: leadIdentity!.createdAt } });
+  const [firstWorker] = workers;
+  const cutoff = Date.parse(leadIdentity!.createdAt);
+  await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(session.id, firstWorker.sessionId, 'Review the changes', cutoff));
+  expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([
+    [deviceId, 'maker:worker:dispatch-ui-assignment', [session.id, firstWorker.sessionId, 'Review the changes', cutoff, true]],
+  ]);
+  expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
 });

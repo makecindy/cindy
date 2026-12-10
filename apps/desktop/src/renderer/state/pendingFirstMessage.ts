@@ -14,8 +14,14 @@ export type PendingRemoteCollab = {
   | { options?: never; team: NewTaskTeamDraft }
 );
 
+export interface FirstMessageIdentity {
+  clientId: string;
+  createdAt: string;
+}
+
 export interface PendingPayload {
   text: string;
+  firstMessageIdentity?: FirstMessageIdentity;
   builtInSkillIntent?: BuiltInSkillDraftIntent;
   selectedSlashCommand?: UnifiedCommand;
   files?: AttachedFile[];

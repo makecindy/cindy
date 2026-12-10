@@ -5644,6 +5644,8 @@ function CCAgentSessionContent({
     if (creationPreview) remoteProjectsStore.setCreationPreview({ ...creationPreview, dispatching: true });
     const handoffOwner = getDataOwnerGeneration();
     const hasNewTaskTeam = Boolean(pending.newTaskTeam || pending.remoteCollab?.team);
+    const firstMessageIdentity = pending.firstMessageIdentity ?? (creationPreview
+      ? { clientId: creationPreview.message.clientId, createdAt: creationPreview.row.createdAt } : undefined);
     void (async () => {
       let sentFirstMessage = false;
       let deferredUiAssignment = pending.deferredUiAssignment;
@@ -5662,7 +5664,9 @@ function CCAgentSessionContent({
       };
       try {
         if (pending.remoteCollab?.team) {
-          const team = await startNewTaskTeam(sessionId, pending.remoteCollab.team, pending.text, pending.remoteCollab.deviceId);
+          const team = await startNewTaskTeam(sessionId, pending.remoteCollab.team, pending.text, {
+            deviceId: pending.remoteCollab.deviceId, firstMessageIdentity,
+          });
           if (team && isDataOwnerGenerationCurrent(handoffOwner)) {
             void revealOrcaWorkersTab(sessionId).catch(err => log.warn('Could not reveal the new team', err));
           }
@@ -5753,7 +5757,7 @@ function CCAgentSessionContent({
             workingDir,
             pending.files,
             pending.mentions,
-            (acceptTeamLeadInput && remoteDeviceId) || creationPreview || pending.vendorOptions ||
+            (acceptTeamLeadInput && remoteDeviceId) || firstMessageIdentity || pending.vendorOptions ||
               pending.quotesEncoded ||
               pending.voiceDictation ||
               pendingAgentReferences?.length ||
@@ -5761,7 +5765,7 @@ function CCAgentSessionContent({
               pendingSlashCommandRanges !== undefined
               ? {
                   ...(acceptTeamLeadInput && remoteDeviceId ? { onRemoteAccepted: acceptTeamLeadInput } : {}),
-                  ...(creationPreview ? { firstMessageIdentity: { clientId: creationPreview.message.clientId, createdAt: creationPreview.row.createdAt } } : {}),
+                  ...(firstMessageIdentity ? { firstMessageIdentity } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
                   ...(pending.voiceDictation ? { voiceDictation: true } : {}),
@@ -5839,7 +5843,7 @@ function CCAgentSessionContent({
         }
         if (pendingGoal.remoteCollab?.team) {
           if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
-          const team = await startNewTaskTeam(sessionId, pendingGoal.remoteCollab.team, pendingGoal.objective, pendingGoal.remoteCollab.deviceId);
+          const team = await startNewTaskTeam(sessionId, pendingGoal.remoteCollab.team, pendingGoal.objective, { deviceId: pendingGoal.remoteCollab.deviceId });
           if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
           if (team && isDataOwnerGenerationCurrent(handoffOwner)) {
             void revealOrcaWorkersTab(sessionId).catch(err => log.warn('Could not reveal the new team', err));

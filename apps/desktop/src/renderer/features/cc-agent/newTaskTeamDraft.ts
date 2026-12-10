@@ -98,11 +98,15 @@ export function readNewTaskTeamDraft(value: unknown): NewTaskTeamDraft | undefin
   return stored.data;
 }
 
+export function hasWorkerPermissionSnapshot(form: OrcaQueuedMember['form']): boolean {
+  return form.followsWorkerPermissionDefault === true && form.workerPermissionMode !== undefined;
+}
+
 export function getNewTaskTeamMembersToRecheck(team: NewTaskTeamDraft, deviceId: string | null): string[] {
   if ((team.hostDeviceId ?? null) === deviceId) return [];
   return team.members.flatMap(({ id, form }, index) => {
     const values = team.draft.members[index]?.values;
-    return form.botId || form.executionDeviceId || form.agent === 'acp' || form.workingDir || form.worktree
+    return hasWorkerPermissionSnapshot(form) || form.botId || form.executionDeviceId || form.agent === 'acp' || form.workingDir || form.worktree
       || (form.modelGroup && values?.modelGroupOrigin !== 'lead') || values?.modelSelectionChosen
       || form.agentDeviceId ? [id] : [];
   });
