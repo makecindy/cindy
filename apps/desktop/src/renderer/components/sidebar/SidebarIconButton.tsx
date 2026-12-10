@@ -26,6 +26,7 @@ export interface SidebarIconButtonProps
   showDot?: boolean;
   dotTone?: DotTone;
   badge?: ReactNode;
+  tooltipOpen?: boolean;
 }
 
 export function SidebarIconButton({
@@ -35,6 +36,7 @@ export function SidebarIconButton({
   showDot = false,
   dotTone = 'done',
   badge,
+  tooltipOpen,
   className,
   disabled,
   title,
@@ -62,7 +64,7 @@ export function SidebarIconButton({
   );
 
   return (
-    <Tip text={title ?? label} side="right">
+    <Tip text={title ?? label} side="right" controlledOpen={tooltipOpen}>
       {disabled ? (
         <span
           role="button"

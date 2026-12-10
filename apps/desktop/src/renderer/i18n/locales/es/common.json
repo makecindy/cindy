@@ -20857,7 +20857,9 @@
       "railNav": {
         "pinned": "Fijado",
         "projects": "Proyectos",
-        "dialogues": "Conversaciones"
+        "dialogues": "Conversaciones",
+        "allBots": "Todos los amigos",
+        "noBots": "Aún no hay amigos"
       },
       "railNavCount": "Tareas: {{count}}",
       "groupSummary": {

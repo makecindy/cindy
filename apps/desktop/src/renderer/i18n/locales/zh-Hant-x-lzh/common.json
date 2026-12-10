@@ -20520,7 +20520,9 @@
       "railNav": {
         "pinned": "置頂",
         "projects": "案",
-        "dialogues": "言談"
+        "dialogues": "言談",
+        "allBots": "諸同伴",
+        "noBots": "尚無同伴"
       },
       "railNavCount": "{{count}} 個差事",
       "groupSummary": {

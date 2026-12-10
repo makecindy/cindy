@@ -98,6 +98,7 @@ import {
 } from './botListDisplay';
 import {
   botDeviceLabel,
+  buildVisibleTeammateChats,
   partitionBotRoster,
   partitionRemoteBotRoster,
   pruneHiddenRemoteBotKeys,
@@ -466,33 +467,12 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [groups, visibleGroups]);
-  const visibleChats = [
-    ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
-      pinned: 'pinnedAt' in bot && Boolean(bot.pinnedAt),
-      localPinnedAt: 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0,
-      pinTieKey: bot.id,
-      activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt })),
-    ...visibleGroups.map(group => {
-      const groupPinnedAt = pinnedGroups[group.id] ?? 0;
-      return { kind: 'group' as const, group, pinned: groupPinnedAt > 0,
-        localPinnedAt: groupPinnedAt,
-        pinTieKey: group.id,
-        activityAt: botGroupActivityAt(group) };
-    }),
-    ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, pinned: cindyOptions.some(option => 'pinnedAt' in option.bot && Boolean(option.bot.pinnedAt)),
-      localPinnedAt: 0,
-      pinTieKey: 'cindy-devices',
-      activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : option.bot.lastMessageAt ?? option.bot.createdAt)) }] : []),
-  ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
-
-  const localPinnedChats = visibleChats
-    .filter(entry => entry.localPinnedAt > 0)
-    .sort((a, b) => b.localPinnedAt - a.localPinnedAt || a.pinTieKey.localeCompare(b.pinTieKey) || a.kind.localeCompare(b.kind));
-  let localPinnedIndex = 0;
-  visibleChats.forEach((entry, index) => {
-    if (entry.localPinnedAt > 0) {
-      visibleChats[index] = localPinnedChats[localPinnedIndex++]!;
-    }
+  const visibleChats = buildVisibleTeammateChats({
+    visibleBots,
+    visibleGroups,
+    pinnedGroups,
+    cindyOptions,
+    showCindy: Boolean(showCindy && currentCindy),
   });
 
   const selectedChat = visibleChats.find(entry => entry.kind === 'group'

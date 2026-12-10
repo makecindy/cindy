@@ -20613,7 +20613,9 @@
       "railNav": {
         "pinned": "Disematkan",
         "projects": "Proyek",
-        "dialogues": "Obrolan"
+        "dialogues": "Obrolan",
+        "allBots": "Semua rekan",
+        "noBots": "Belum ada rekan"
       },
       "railNavCount": "{{count}} tugas",
       "groupSummary": {

@@ -20629,7 +20629,9 @@
       "railNav": {
         "pinned": "Pinned",
         "projects": "Projects",
-        "dialogues": "Chats"
+        "dialogues": "Chats",
+        "allBots": "All buddies",
+        "noBots": "No buddies yet"
       },
       "railNavCount": "{{count}} sessions",
       "groupSummary": {

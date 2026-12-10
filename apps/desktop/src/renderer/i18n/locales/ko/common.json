@@ -20520,7 +20520,9 @@
       "railNav": {
         "pinned": "고정됨",
         "projects": "프로젝트",
-        "dialogues": "대화"
+        "dialogues": "대화",
+        "allBots": "모든 동반자",
+        "noBots": "동반자가 없습니다"
       },
       "railNavCount": "작업 {{count}}개",
       "groupSummary": {

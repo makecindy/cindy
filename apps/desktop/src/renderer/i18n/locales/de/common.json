@@ -20631,7 +20631,9 @@
       "railNav": {
         "pinned": "Angeheftet",
         "projects": "Projekte",
-        "dialogues": "Chats"
+        "dialogues": "Chats",
+        "allBots": "Alle Freunde",
+        "noBots": "Noch keine Freunde"
       },
       "railNavCount": "{{count}} Aufgaben",
       "groupSummary": {
