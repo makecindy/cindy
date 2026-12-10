@@ -279,12 +279,16 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       !input.exit.spawnError &&
       !input.exit.timedOut &&
       input.exit.code !== null;
+    const releaseUnconfirmed = input.exit.hostTerminated || input.exit.treeUnconfirmed;
     const logLine = input.logTruncated
-      ? `输出超过 ${BACKGROUND_COMMAND_LOG_CAP_BYTES} 字节上限，${input.exit.hostTerminated || input.exit.treeUnconfirmed ? '已请求终止，进程树终止未确认' : '已执行进程树终止，无法保证所有后代进程均已退出'}。日志文件（终止前的记录）：${input.logPath}`
-      : `完整日志：${input.logPath}`;
+      ? `输出超过 ${BACKGROUND_COMMAND_LOG_CAP_BYTES} 字节上限，${releaseUnconfirmed ? '已请求终止，进程树终止未确认' : '已执行进程树终止，无法保证所有后代进程均已退出'}。日志文件（终止前的记录）：${input.logPath}`
+      : `${releaseUnconfirmed ? '当前日志' : '完整日志'}：${input.logPath}`;
+    const title = input.exit.hostTerminated ? '后台命令观察中断' : input.exit.treeUnconfirmed ? '后台命令释放未确认' : '后台命令完成';
     const intro = input.exit.hostTerminated
-      ? `〔后台命令观察中断〕宿主退出/重启/崩溃，不再观察这条命令：它可能仍在运行、可能已完成、也可能已终止。不要凭空重跑；先核实副作用（读日志尾部、查进程或产物），确认已停止且未完成才重新启动。`
-      : `〔后台命令完成〕这条消息由宿主在后台命令结束时自动发来，不是用户输入。`;
+      ? `〔${title}〕宿主退出/重启/崩溃，不再观察这条命令：它可能仍在运行、可能已完成、也可能已终止。不要凭空重跑；先核实副作用（读日志尾部、查进程或产物），确认已停止且未完成才重新启动。`
+      : input.exit.treeUnconfirmed
+        ? `〔${title}〕宿主尚未确认受管理的进程树已停止。不要凭空重跑；先核实资源状态及副作用。`
+        : `〔${title}〕这条消息由宿主在后台命令结束时自动发来，不是用户输入。`;
     const text =
       `${intro}\n` +
       `命令：${head}\n状态：${status}\n耗时：${duration}\n` +
@@ -297,7 +301,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       `请根据结果继续推进任务；不需要用户决策时向用户简短汇报即可。`;
     return {
       text,
-      persistedContent: `${input.exit.hostTerminated ? '后台命令观察中断' : '后台命令完成'} · ${status} · ${duration} · ${digest} · ${shortHead}`,
+      persistedContent: `${title} · ${status} · ${duration} · ${digest} · ${shortHead}`,
     };
   }
 

@@ -714,9 +714,15 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
       { runId: started.runId, state: 'discarded' },
     ]), { timeout: 15_000 });
     expect(kill).toHaveBeenCalledTimes(2);
-    const report = JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8')).report.text;
-    expect(report).not.toContain('观察中断');
-    if (process.platform === 'win32') expect(report).toContain('进程树终止未确认');
+    const report = JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8')).report;
+    expect(report.text).not.toContain('观察中断');
+    if (process.platform === 'win32') {
+      expect(report.text).toContain('进程树终止未确认');
+      expect(report.text).toContain('当前日志：');
+      expect(report.text).not.toContain('完整日志：');
+      expect(report.persistedContent).toContain('后台命令释放未确认');
+      expect(report.persistedContent).not.toContain('后台命令完成');
+    }
     pendingCallback?.(true);
     await service.dispose();
     expect(kill).toHaveBeenCalledTimes(2);
