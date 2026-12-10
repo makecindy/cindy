@@ -1132,6 +1132,55 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'B', revision: 3 });
   });
 
+  it.each([
+    ['mounted', 'newer push'], ['unmounted', 'newer push'],
+    ['mounted', 'newer receipt'], ['unmounted', 'newer receipt'],
+  ] as const)('reconciles the retained composer with the settled snapshot (%s writer, %s)', async (lifecycle, source) => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'shared-restored-edit-settlement';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    writeSyncedComposerDraft(deviceId, sessionKey, { ...draft('A', 1), deviceId, dirtyText: true }, { immediate: true });
+    const newer = source === 'newer push' ? draft('B', 3) : draft('C', 4);
+    const displayed = { writer: '', retained: '' };
+    let resolveWrite!: (result: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { revision: 0, draft: null };
+      return new Promise<unknown>(resolve => { resolveWrite = resolve; });
+    });
+    function Composer({ role }: { role: keyof typeof displayed }) {
+      useSyncedComposerDraft({
+        deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => displayed[role], getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { displayed[role] = text; }, onApplyRemoteAttachments: () => {},
+        onRemoteCleared: () => { displayed[role] = ''; },
+      });
+      return null;
+    }
+    const render = (showWriter: boolean) => act(() => root.render(<>
+      {showWriter && <Composer key="writer" role="writer" />}
+      <Composer key="retained" role="retained" />
+    </>));
+    render(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(displayed).toEqual({ writer: 'A', retained: 'A' });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
+
+    if (lifecycle === 'unmounted') render(false);
+    act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: draft('B', 3), revision: 3, updatedAt: 3000 }));
+    expect(displayed.retained).toBe('A');
+    await act(async () => {
+      resolveWrite(source === 'newer push'
+        ? { applied: true, revision: 2, draft: draft('A', 2) }
+        : { applied: false, revision: 4, draft: newer });
+    });
+
+    expect(displayed.retained).toBe(newer.text);
+    if (lifecycle === 'mounted') expect(displayed.writer).toBe(newer.text);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: newer.text, revision: newer.revision });
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+    expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
+  });
+
   it('wakes a queued edit after a superseded handoff receipt', async () => {
     const deviceId = 'mac-mini';
     const sessionKey = 'superseded-handoff';

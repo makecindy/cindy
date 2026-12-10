@@ -1258,11 +1258,20 @@ export function useSyncedComposerDraft(
         return;
       }
       if (notice.type === 'text-write-finished') {
+        const previousRevision = revisionRef.current;
         if (notice.revision !== undefined) revisionRef.current = Math.max(revisionRef.current, notice.revision);
         const waitingForWriter = textFlushRef.current === 'waiting-for-writer';
         if (waitingForWriter) textFlushRef.current = 'idle';
-        const hasHandoff = Boolean(localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey))?.handoffEdit);
-        if ((waitingForWriter || notice.forceTextFlush || hasHandoff) && textFlushRef.current !== 'running') {
+        const scope = localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey));
+        if (!scope?.textEdit && notice.revision !== undefined && !notice.forceTextFlush) {
+          const settled = readSyncedComposerDraftSync(deviceId, sessionKey);
+          if (settled && !settled.dirtyText && !settled.pendingClear &&
+            (settled.revision > previousRevision || deferredRemoteTextRef.current)) {
+            applyRecord(deviceId, sessionKey, settled, 'setText', { persist: false });
+          }
+          return;
+        }
+        if ((waitingForWriter || notice.forceTextFlush || scope?.handoffEdit) && textFlushRef.current !== 'running') {
           resumePendingTextRef.current(deviceId, sessionKey, epoch, notice.forceTextFlush === true);
         }
         return;
