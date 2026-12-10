@@ -69,11 +69,11 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses }),
   readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
-  readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null): void }) => {
+  readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void }) => {
     const id = dir ? path.basename(dir) : 'default';
     const usage = h.usage.get(id);
     const fallback = h.usageFallback.get(id);
-    if (usage !== undefined || !fallback) options?.onProbeResult?.(usage ?? null);
+    if (usage !== undefined || !fallback) options?.onProbeResult?.(usage ?? null, Date.now());
     return usage ?? fallback ?? null;
   },
   invalidatePluginHarnessUsage: h.invalidateUsage,
@@ -140,6 +140,50 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  it('keeps quota rows visible when a shared probe finishes after the confirmed tier changes', async () => {
+    const engine = 'antigravity:agy';
+    const provider = `acp-plugin:${engine}`;
+    const scope = pluginCapacityAccountKey(engine, 'default');
+    const store = getSubscriptionCapacityStore();
+    const status = (plan: string) => ({ state: 'signed-in' as const, identity: { email: 'qa@example.test' }, plan });
+    const start = Date.now() - 1000;
+    let now = start + 1000;
+    const windows = ['Gemini', 'Claude & GPT'].map(name => ({ label: `${name} · weekly`, remainingPercent: 75, windowMinutes: 10_080 }));
+    h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true }];
+    h.status.set('default', status('Pro'));
+    h.usage.set('default', { updatedAt: start, windows });
+    const refresh = () => readPluginEnginePoolView(provider, undefined, true);
+    await refresh();
+    const pending = Promise.withResolvers<GhostHarnessUsage>();
+    const changedTier = Promise.withResolvers<void>();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    h.status.set('default', status('Ultra'));
+    const unsubscribe = onPluginEngineAccountsChanged(() => changedTier.resolve());
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async (_engine, _dir, options) => {
+      const result = await pending.promise;
+      if (h.invalidateUsage.mock.calls.length) return null;
+      options?.onProbeResult?.(result, start);
+      return result;
+    });
+    try {
+      const crossing = refresh();
+      await changedTier.promise;
+      const late = { updatedAt: ++now, windows };
+      pending.resolve(late);
+      const view = await crossing;
+      expect(view.accounts[0]).toMatchObject({ plan: 'Ultra', usage: { plugin: late },
+        capacity: [{ status: 'warming', fullUsd: null }, { status: 'warming', fullUsd: null }] });
+      await refresh();
+      expect(store.readPoolRecords(scope)).toEqual([]);
+    } finally {
+      clock.mockRestore();
+      probe.mockRestore();
+      unsubscribe();
+      store.clearAccount(scope);
+      store.flush();
+    }
+  });
+
   it('recalibrates both Google quota pools only from fresh readings after confirmed upgrades and downgrades', async () => {
     const engine = 'antigravity:agy';
     const provider = `acp-plugin:${engine}`;

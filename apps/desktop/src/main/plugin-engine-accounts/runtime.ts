@@ -596,9 +596,7 @@ async function readStatus(
     const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
     if (!snapshot.failed && snapshot.confirmedPlan && poolAccount && signedInFor(snapshot, poolAccount)) {
       const { email, plan } = snapshot.confirmedPlan;
-      const calibration = reconcilePluginCapacityPlan(ref.engineKey, accountId, email, plan, snapshot.at);
-      snapshot.capacityPlan = calibration?.plan;
-      if (calibration?.changed) invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+      snapshot.capacityPlan = reconcilePluginCapacityPlan(ref.engineKey, accountId, email, plan, snapshot.at);
     }
     const admissibilityChanged = poolAccount
       ? admissibleFor(previous, poolAccount) !== admissibleFor(snapshot, poolAccount)
@@ -679,10 +677,14 @@ async function readUsage(
   const read = (async () => {
     let usage: GhostHarnessUsage | null = null;
     let probeResult: GhostHarnessUsage | null | undefined;
+    let probeStartedAtMs = 0;
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
-        onProbeResult: result => { probeResult = result; },
+        onProbeResult: (result, startedAtMs) => {
+          probeResult = result;
+          probeStartedAtMs = startedAtMs;
+        },
       });
     } catch {
       usage = cached?.usage ?? null;
@@ -709,7 +711,8 @@ async function readUsage(
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: readAt });
-    if (usage && state.status.get(key)?.capacityPlan === planAtRequest && (!planAtRequest || usage === probeResult)) {
+    if (usage && state.status.get(key)?.capacityPlan === planAtRequest
+      && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
       observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
     }
     if (JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');

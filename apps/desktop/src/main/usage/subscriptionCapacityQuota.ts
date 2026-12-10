@@ -802,19 +802,18 @@ export function clearCodexProviderCapacityQuota(
 
 export function reconcilePluginCapacityPlan(
   engineKey: string, accountId: string, email: string, label: string, atMs: number,
-): { plan: GoogleCapacityPlan; changed: boolean } | undefined {
+): GoogleCapacityPlan | undefined {
   if (!isAntigravityProviderId(`acp-plugin:${engineKey}`) || isAppSessionBoundaryPending()) return;
   const tier = /^(?:google\s+(?:ai\s+)?)?(pro|ultra)$/i.exec(label.trim())?.[1]?.toLowerCase();
   if (!tier) return;
   const scope = pluginCapacityAccountKey(engineKey, accountId);
   const previous = defaultStore.googlePlan(scope);
   const plan = defaultStore.reconcileGooglePlan(scope, email, tier, atMs);
-  const changed = previous !== undefined && previous !== plan;
-  if (changed) {
+  if (previous && previous !== plan) {
     ensurePluginWindowsOwner();
     latestPluginWindowsByAccount.delete(scope);
   }
-  return { plan, changed };
+  return plan;
 }
 
 export function observePluginEngineCapacityQuota(
