@@ -108,6 +108,48 @@ describe('Windows local cursor frames', () => {
       cursor: null,
     });
   });
+  it('decodes unchanged frames and optional change ratios without requiring a JPEG payload', () => {
+    const encode = vi.fn(() => png);
+    const raster = {
+      ...cursor,
+      width: 1,
+      height: 1,
+      hotX: 0,
+      hotY: 0,
+      bgra: undefined,
+      png: png.toString('base64'),
+    };
+    expect(
+      decodeWindowsCursorFrame(JSON.stringify({ same: true, cursor: raster }), 2, encode),
+    ).toEqual({
+      unchanged: true,
+      cursor: {
+        visible: true,
+        x: 0.25,
+        y: 0.75,
+        width: 0.5,
+        height: 0.5,
+        hotX: 0,
+        hotY: 0,
+        png: raster.png,
+      },
+    });
+    expect(
+      decodeWindowsCursorFrame(
+        JSON.stringify({ jpeg: 'anBlZw==', cursor: null, change: 0.125 }),
+        1,
+        encode,
+      ),
+    ).toEqual({ jpeg: 'anBlZw==', cursor: null, change: 0.125 });
+    expect(
+      decodeWindowsCursorFrame(
+        JSON.stringify({ jpeg: 'anBlZw==', cursor: null, change: 2 }),
+        1,
+        encode,
+      ),
+    ).toEqual({ jpeg: 'anBlZw==', cursor: null });
+    expect(encode).not.toHaveBeenCalled();
+  });
   it.each([
     '[]',
     '{}',

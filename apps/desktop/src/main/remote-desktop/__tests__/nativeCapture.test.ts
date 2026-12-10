@@ -115,3 +115,22 @@ it('closes malformed frame streams but does not close a stream for an unavailabl
   await expect(capture.frame('1', true)).resolves.toBeNull();
   expect(connections[0].close).toHaveBeenCalledOnce();
 });
+it('skips resending unchanged Windows overlay frames unless a keyframe is requested and preserves change share', async () => {
+  await expect(
+    capture.frame('1', true, undefined, { unchanged: true, keyframe: true }),
+  ).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+  connections[0].request.mockResolvedValueOnce(JSON.stringify({ same: true, cursor: null }));
+  await expect(
+    capture.frame('1', true, undefined, { unchanged: true, keyframe: false }),
+  ).resolves.toEqual({ unchanged: true, cursor: null });
+  connections[0].request.mockResolvedValueOnce(JSON.stringify({ same: true, cursor: null }));
+  await expect(
+    capture.frame('1', true, undefined, { unchanged: true, keyframe: true }),
+  ).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+  connections[0].request.mockResolvedValueOnce(
+    JSON.stringify({ jpeg: 'bmV3', cursor: null, change: 0.25 }),
+  );
+  await expect(
+    capture.frame('1', true, undefined, { unchanged: true, keyframe: false }),
+  ).resolves.toEqual({ jpeg: 'bmV3', cursor: null, change: 0.25 });
+});

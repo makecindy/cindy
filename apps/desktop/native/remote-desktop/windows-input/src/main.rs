@@ -276,8 +276,8 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
-        for e in events {
-            if desktop.bind() != Ok(false) {
+        for (index, e) in events.into_iter().enumerate() {
+            if index > 0 && desktop.bind() != Ok(false) {
                 break 'input;
             }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) {

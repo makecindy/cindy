@@ -27,5 +27,5 @@ default = ["windows-sys/Win32_System_JobObjects", "windows-sys/Win32_System_Regi
 [profile.release]
 panic = "abort"
 lto = true
-opt-level = "s"
+opt-level = 3
 strip = true

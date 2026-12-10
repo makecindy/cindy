@@ -931,7 +931,38 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     cursorImage.removeAttribute("src");
     render();
   }
-  function queue(event) {
+  let dcFlushTimer = null;
+  let lastDcFlush = -Infinity;
+  const DIRECT_INPUT_COALESCE_MS = 8;
+  function directChannelReady() {
+    return (
+      !pasteOnHost &&
+      pc?.connectionState === "connected" &&
+      dc &&
+      dc.readyState === "open" &&
+      dc.bufferedAmount < 16384
+    );
+  }
+  function scheduleDirectFlush(immediate) {
+    if (!directChannelReady() || sending || hostPaste || inputGateUntil) return;
+    const now = performance.now();
+    const wait = immediate
+      ? 0
+      : Math.max(0, DIRECT_INPUT_COALESCE_MS - (now - lastDcFlush));
+    if (wait === 0) {
+      clearTimeout(dcFlushTimer);
+      dcFlushTimer = null;
+      flush();
+      return;
+    }
+    if (dcFlushTimer === null) {
+      dcFlushTimer = setTimeout(() => {
+        dcFlushTimer = null;
+        flush();
+      }, wait);
+    }
+  }
+  function queue(event, deferFlush = false) {
     if (!control) return;
     if (!pending.length) pendingSince = performance.now();
     if (event.kind === "move" && (mode === "pointer" || nativeTouchpad)) localCursorAwake = true;
@@ -960,6 +991,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       pending = [{ kind: "release" }];
       control = false;
       post({ type: "inputOverflow" });
+      return;
+    }
+    if (!deferFlush) {
+      const coalesced =
+        event.kind === "move" ||
+        event.kind === "scroll" ||
+        (event.kind === "touch" && onlyMoves(event));
+      scheduleDirectFlush(!coalesced);
     }
   }
   let tapRelease = null;
@@ -990,13 +1029,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       sequence = ++seq;
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
-    if (
-      !pasteOnHost &&
-      pc?.connectionState === "connected" &&
-      dc &&
-      dc.readyState === "open" &&
-      dc.bufferedAmount < 16384
-    ) {
+    if (directChannelReady()) {
+      clearTimeout(dcFlushTimer);
+      dcFlushTimer = null;
+      lastDcFlush = performance.now();
       try {
         dc.send(JSON.stringify({ sequence, events }));
         if (fieldTap) post({ type: "fieldTap", sequence });
@@ -1019,7 +1055,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     flush();
   }, 33);
-  cleanups.push(() => clearInterval(inputTimer));
+  cleanups.push(() => {
+    clearInterval(inputTimer);
+    clearTimeout(dcFlushTimer);
+    dcFlushTimer = null;
+  });
   function release() {
     deviceContacts.clear();
     nativeTouchpad = null;
@@ -1312,7 +1352,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         render();
       }, 450);
     }
-    queue({ kind: "button", button, down: true, x: cx, y: cy });
+    queue({ kind: "button", button, down: true, x: cx, y: cy }, true);
     const up = { kind: "button", button, down: false, x: cx, y: cy };
     if (!config.desktop && control && button === 0) tapRelease = up;
     queue(up);
@@ -1685,7 +1725,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (code === "MetaLeft") {
       for (const held of commandKeys)
         if (hardwareKeys.delete(held) && send)
-          queue({ kind: "key", code: held, down: false });
+          queue({ kind: "key", code: held, down: false }, true);
       commandKeys.clear();
     }
     if (send) queue({ kind: "key", code, down: false });
@@ -2205,6 +2245,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }, 1000);
       rtc.ontrack = (e) => {
         if (g !== generation) return;
+        const receiver = e.receiver;
+        if (receiver) {
+          try {
+            const targetMs = e.track.kind === "video" ? 0 : 20;
+            if ("jitterBufferTarget" in receiver)
+              receiver.jitterBufferTarget = targetMs;
+            if ("playoutDelayHint" in receiver)
+              receiver.playoutDelayHint = targetMs / 1000;
+          } catch {}
+        }
         if (e.track.kind === "video") resetStats();
         video.srcObject = e.streams[0] || new MediaStream([e.track]);
         video.play().catch(() => {});

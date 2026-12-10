@@ -11,6 +11,7 @@ function setup() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const track = {
     readyState: 'live',
+    requestFrame: vi.fn(),
     stop: vi.fn(() => {
       track.readyState = 'ended';
     }),
@@ -99,7 +100,8 @@ it('subtracts capture/decode time from the interval without overlapping reads', 
   expect(maximum).toBe(1);
   expect(times.length).toBeGreaterThanOrEqual(5);
   expect(times[2] - times[1]).toBeLessThanOrEqual(34);
-  expect(h.canvas.captureStream).toHaveBeenCalledWith(30);
+  expect(h.canvas.captureStream).toHaveBeenCalledWith(0);
+  expect(h.track.requestFrame).toHaveBeenCalledTimes(times.length);
   expect(h.track.stop).toHaveBeenCalled();
 });
 it('drops an in-flight decoded image after stop', async () => {

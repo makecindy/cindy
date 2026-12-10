@@ -959,46 +959,126 @@ it('routes native input failure to control release rather than capture teardown'
   expect(h.dispose).not.toHaveBeenCalled();
 });
 
-it.each(['darwin', 'win32'])(
-  'negotiates cursor-free capture on %s only when requested',
-  async (platform) => {
-    vi.stubGlobal('process', { ...process, platform });
-    expect((await h.deps.capabilities()).cursorOverlay).toBe(true);
-    for (const overlay of [false, true]) {
-      const pending = h.deps.offer(
-        { lease: h.lease, display: { id: '1' } },
-        'sdp',
-        undefined,
-        overlay,
-        'attempt',
-      );
-      h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-      await flush();
-      const command = h.owner.send.mock.calls[0][1];
-      expect(command.cursorOverlay).toBe(overlay);
-      expect(command.nativeCapture).toBe(true);
-      h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
-      await pending;
-      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease);
-      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
-      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, false);
-      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
-        unchanged: true,
-        keyframe: false,
-      });
-      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, true);
-      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
-        unchanged: true,
-        keyframe: true,
-      });
-      await h.deps.frame('1', overlay);
-      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
-    }
-    h.powerHandlers.get('unlock-screen')!();
-    if (platform === 'darwin') expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
-    else expect(h.deferRestart).not.toHaveBeenCalled();
-  },
-);
+it('negotiates cursor-free capture on darwin only when requested', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
+  expect((await h.deps.capabilities()).cursorOverlay).toBe(true);
+  for (const overlay of [false, true]) {
+    const pending = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      undefined,
+      overlay,
+      'attempt',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await flush();
+    const command = h.owner.send.mock.calls[0][1];
+    expect(command.cursorOverlay).toBe(overlay);
+    expect(command.nativeCapture).toBe(true);
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+    await pending;
+    await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
+    await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, false);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
+      unchanged: true,
+      keyframe: false,
+    });
+    await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, true);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
+      unchanged: true,
+      keyframe: true,
+    });
+    await h.deps.frame('1', overlay);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
+  }
+  h.powerHandlers.get('unlock-screen')!();
+  expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
+});
+
+it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-screen fallback', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const caps = await h.deps.capabilities();
+  expect(caps.cursorOverlay).toBe(false);
+  expect(caps.liveDisplaySwitch).toBe(false);
+
+  const unlocked = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    { fps: 60, quality: 'auto', audio: true },
+    true,
+    'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const command = h.owner.send.mock.calls[0][1];
+  expect(command).toMatchObject({
+    op: 'offer',
+    sourceId: 'screen:1',
+    nativeCapture: true,
+    cursorOverlay: false,
+  });
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await unlocked;
+
+  h.powerHandlers.get('lock-screen')!();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+    op: 'capture-reset',
+    lease: h.lease,
+  });
+  expect(h.owner.send.mock.calls.at(-1)[1].restoreDisplayCapture).toBeUndefined();
+
+  h.getSources.mockClear();
+  h.powerHandlers.get('unlock-screen')!();
+  await flush();
+  expect(h.deferRestart).not.toHaveBeenCalled();
+  expect(h.getSources).toHaveBeenCalledOnce();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+    op: 'capture-reset',
+    lease: h.lease,
+    restoreDisplayCapture: true,
+    sourceId: 'screen:1',
+  });
+  const displayMediaHandler =
+    h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+  const granted = vi.fn();
+  displayMediaHandler(
+    { frame: h.owner.mainFrame, videoRequested: true, audioRequested: true },
+    granted,
+  );
+  expect(granted).toHaveBeenCalledWith({
+    video: expect.objectContaining({ id: 'screen:1' }),
+    audio: 'loopback',
+  });
+  const second = vi.fn();
+  displayMediaHandler(
+    { frame: h.owner.mainFrame, videoRequested: true, audioRequested: false },
+    second,
+  );
+  expect(second).toHaveBeenCalledWith({});
+
+  h.idleState = 'locked';
+  h.getSources.mockClear();
+  const locked = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    true,
+    'attempt-locked',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const lockedCommand = h.owner.send.mock.calls[0][1];
+  expect(h.getSources).not.toHaveBeenCalled();
+  expect(lockedCommand).toMatchObject({
+    op: 'offer',
+    nativeCapture: true,
+    cursorOverlay: false,
+  });
+  expect(lockedCommand.sourceId).toBeUndefined();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), lockedCommand.id, 'answer');
+  await locked;
+});
 
 it('holds native video across a display change and resumes it on the new display', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin' });

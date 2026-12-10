@@ -1,6 +1,6 @@
 use crate::win::*;
 use base64::Engine;
-use std::{mem, ptr};
+use std::{io::Write, mem, ptr};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -10,7 +10,11 @@ use windows_sys::Win32::{
 mod desktop;
 const OVERLAY_JPEG_LIMIT: usize = 1_000_000;
 const LEGACY_JPEG_LIMIT: usize = 180_000;
+#[cfg(test)]
 const OVERLAY_MAX_EDGE: i32 = 4096;
+const OVERLAY_HD_MAX_EDGE: i32 = 3840;
+const OVERLAY_AUTO_MAX_EDGE: i32 = 2560;
+const OVERLAY_SAVER_MAX_EDGE: i32 = 1920;
 const LEGACY_MAX_EDGE: i32 = 1280;
 const OVERLAY_FALLBACK_EDGE: i32 = 1280;
 
@@ -21,10 +25,28 @@ struct OverlayBudget {
 }
 
 impl OverlayBudget {
+    #[cfg(test)]
     fn new(quality: u8) -> Self {
         Self {
             quality,
             max_edge: OVERLAY_MAX_EDGE,
+        }
+    }
+
+    fn for_bitrate(bitrate: Option<u64>) -> Self {
+        match bitrate {
+            Some(20_000_000) => Self {
+                quality: 90,
+                max_edge: OVERLAY_HD_MAX_EDGE,
+            },
+            Some(8_000_000) => Self {
+                quality: 80,
+                max_edge: OVERLAY_AUTO_MAX_EDGE,
+            },
+            _ => Self {
+                quality: 65,
+                max_edge: OVERLAY_SAVER_MAX_EDGE,
+            },
         }
     }
 
@@ -35,6 +57,38 @@ impl OverlayBudget {
     fn keep_fallback_edge(&mut self) {
         self.max_edge = OVERLAY_FALLBACK_EDGE;
         self.quality = 10;
+    }
+}
+
+fn changed_share(previous: &[u8], next: &[u8], width: usize, height: usize) -> f64 {
+    if previous.len() != next.len() || width == 0 || height == 0 {
+        return 1.0;
+    }
+    let step = 8usize;
+    let mut total = 0usize;
+    let mut changed = 0usize;
+    let stride = width * 4;
+    let mut y = 0;
+    while y < height {
+        let row = y * stride;
+        let mut x = 0;
+        while x < width {
+            let offset = row + x * 4;
+            let p0 = previous[offset].abs_diff(next[offset]);
+            let p1 = previous[offset + 1].abs_diff(next[offset + 1]);
+            let p2 = previous[offset + 2].abs_diff(next[offset + 2]);
+            if p0 > 10 || p1 > 10 || p2 > 10 {
+                changed += 1;
+            }
+            total += 1;
+            x += step;
+        }
+        y += step;
+    }
+    if total == 0 {
+        1.0
+    } else {
+        changed as f64 / total as f64
     }
 }
 
@@ -85,7 +139,10 @@ struct FrameEncoder {
     columns: Vec<usize>,
     jpeg: Vec<u8>,
     line: Vec<u8>,
+    same_line: Vec<u8>,
     jpeg_end: usize,
+    unchanged: bool,
+    change: Option<f64>,
 }
 
 struct CaptureSurface {
@@ -118,7 +175,7 @@ impl CaptureSurface {
         if let Some(pixels) = pixels.filter(|_| !dib.is_null()) {
             let old = SelectObject(target, dib);
             if !old.is_null() && old as isize != -1 {
-                SetStretchBltMode(target, HALFTONE);
+                SetStretchBltMode(target, COLORONCOLOR);
                 return Ok(Self {
                     target,
                     dib,
@@ -151,6 +208,7 @@ pub struct Capture {
     desktop: desktop::InputDesktop,
     rect: [i32; 4],
     overlay: bool,
+    same_frame: bool,
     budget: OverlayBudget,
     encoder: FrameEncoder,
     cursor: crate::cursor::CursorCache,
@@ -185,16 +243,13 @@ impl Capture {
             desktop: desktop::InputDesktop::new(),
             rect: values,
             overlay: init["cursorOverlay"] == true,
+            same_frame: init["sameFrame"] == true,
             encoder: FrameEncoder::default(),
             cursor: crate::cursor::CursorCache::default(),
             cursor_png: init["cursorPng"] == true,
             monitor: ptr::null_mut(),
             surface: None,
-            budget: OverlayBudget::new(match init["bitrate"].as_u64() {
-                Some(20_000_000) => 95,
-                Some(8_000_000) => 80,
-                _ => 65,
-            }),
+            budget: OverlayBudget::for_bitrate(init["bitrate"].as_u64()),
         })
     }
     pub fn frame(&mut self) -> Result<&[u8]> {
@@ -202,7 +257,11 @@ impl Capture {
             self.clear_cache();
             return Err(err);
         }
-        Ok(&self.encoder.line)
+        Ok(if self.overlay && self.same_frame && self.encoder.unchanged {
+            &self.encoder.same_line
+        } else {
+            &self.encoder.line
+        })
     }
     fn clear_cache(&mut self) {
         self.surface = None;
@@ -261,19 +320,23 @@ impl Capture {
             }
             let surface = self.surface.as_ref().unwrap();
             let target = surface.target;
-            let ok = StretchBlt(
-                target,
-                0,
-                0,
-                w,
-                h,
-                source,
-                x,
-                y,
-                width,
-                height,
-                SRCCOPY | CAPTUREBLT,
-            );
+            let ok = if w == width && h == height {
+                BitBlt(target, 0, 0, w, h, source, x, y, SRCCOPY | CAPTUREBLT)
+            } else {
+                StretchBlt(
+                    target,
+                    0,
+                    0,
+                    w,
+                    h,
+                    source,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SRCCOPY | CAPTUREBLT,
+                )
+            };
             ReleaseDC(ptr::null_mut(), source);
             let mut cursor: CURSORINFO = mem::zeroed();
             cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
@@ -314,7 +377,7 @@ impl Capture {
             } else {
                 None
             };
-            self.encoder.finish(self.overlay, cursor)
+            self.encoder.finish(self.overlay, self.same_frame, cursor)
         }
     }
 }
@@ -361,8 +424,26 @@ impl FrameEncoder {
         budget: &mut OverlayBudget,
     ) -> Result<()> {
         if self.key == Some((width, height, overlay, *budget)) && self.previous == data {
+            self.unchanged = true;
+            self.change = None;
             return Ok(());
         }
+        let change = if overlay
+            && self
+                .key
+                .is_some_and(|(w, h, o, _)| (w, h, o) == (width, height, overlay))
+        {
+            Some(changed_share(
+                &self.previous,
+                data,
+                width as usize,
+                height as usize,
+            ))
+        } else {
+            None
+        };
+        self.unchanged = false;
+        self.change = change;
         self.key = None;
         let mut attempt = |next_width: i32, next_height: i32, quality: u8| -> Result<bool> {
             let pixels = if (width, height) == (next_width, next_height) {
@@ -380,7 +461,9 @@ impl FrameEncoder {
                 &self.resized
             };
             self.jpeg.clear();
-            jpeg_encoder::Encoder::new(&mut self.jpeg, quality)
+            let mut encoder = jpeg_encoder::Encoder::new(&mut self.jpeg, quality);
+            encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+            encoder
                 .encode(
                     pixels,
                     next_width as u16,
@@ -426,11 +509,29 @@ impl FrameEncoder {
         Ok(())
     }
 
-    fn finish(&mut self, overlay: bool, cursor: Option<&serde_json::Value>) -> Result<()> {
+    fn finish(
+        &mut self,
+        overlay: bool,
+        same_frame: bool,
+        cursor: Option<&serde_json::Value>,
+    ) -> Result<()> {
+        if overlay && same_frame && self.unchanged {
+            self.same_line.clear();
+            self.same_line
+                .extend_from_slice(br#"{"same":true,"cursor":"#);
+            serde_json::to_writer(&mut self.same_line, &cursor)?;
+            self.same_line.extend_from_slice(b"}\n");
+            return Ok(());
+        }
         self.line.truncate(self.jpeg_end);
         if overlay {
             self.line.extend_from_slice(br#"","cursor":"#);
             serde_json::to_writer(&mut self.line, &cursor)?;
+            if same_frame {
+                if let Some(change) = self.change {
+                    write!(&mut self.line, r#","change":{change:.4}"#)?;
+                }
+            }
             self.line.push(b'}');
         }
         self.line.push(b'\n');
@@ -451,7 +552,7 @@ mod tests {
             budget.quality = quality;
             encoder.update(pixels, w, h, true, &mut budget).unwrap();
             encoder
-                .finish(true, Some(&serde_json::json!({"x": x})))
+                .finish(true, false, Some(&serde_json::json!({"x": x})))
                 .unwrap();
             serde_json::from_slice::<serde_json::Value>(&encoder.line).unwrap()
         };
@@ -468,11 +569,58 @@ mod tests {
         assert_ne!(reshaped["jpeg"], lower["jpeg"]);
 
         encoder.update(&pixels, 32, 8, false, &mut budget).unwrap();
-        encoder.finish(false, None).unwrap();
+        encoder.finish(false, false, None).unwrap();
         let legacy = base64::engine::general_purpose::STANDARD
             .decode(encoder.line.strip_suffix(b"\n").unwrap())
             .unwrap();
         assert!(legacy.starts_with(&[0xff, 0xd8]) && legacy.ends_with(&[0xff, 0xd9]));
+    }
+
+    #[test]
+    fn same_frame_emits_compact_unchanged_reply_and_reports_change_share() {
+        let mut encoder = FrameEncoder::default();
+        let mut budget = OverlayBudget::for_bitrate(Some(8_000_000));
+        assert_eq!(
+            budget,
+            OverlayBudget {
+                quality: 80,
+                max_edge: OVERLAY_AUTO_MAX_EDGE
+            }
+        );
+        assert_eq!(
+            OverlayBudget::for_bitrate(Some(20_000_000)),
+            OverlayBudget {
+                quality: 90,
+                max_edge: OVERLAY_HD_MAX_EDGE
+            }
+        );
+        let mut pixels: Vec<u8> = vec![10; 16 * 16 * 4];
+        encoder.update(&pixels, 16, 16, true, &mut budget).unwrap();
+        encoder
+            .finish(true, true, Some(&serde_json::json!({"x": 0.1})))
+            .unwrap();
+        assert!(!encoder.unchanged);
+        let first: serde_json::Value = serde_json::from_slice(&encoder.line).unwrap();
+        assert!(first["jpeg"].is_string());
+        assert!(first.get("change").is_none());
+
+        encoder.update(&pixels, 16, 16, true, &mut budget).unwrap();
+        encoder
+            .finish(true, true, Some(&serde_json::json!({"x": 0.5})))
+            .unwrap();
+        assert!(encoder.unchanged);
+        let same: serde_json::Value = serde_json::from_slice(&encoder.same_line).unwrap();
+        assert_eq!(same, serde_json::json!({"same": true, "cursor": {"x": 0.5}}));
+
+        pixels[0] = 240;
+        encoder.update(&pixels, 16, 16, true, &mut budget).unwrap();
+        encoder
+            .finish(true, true, Some(&serde_json::json!({"x": 0.6})))
+            .unwrap();
+        assert!(!encoder.unchanged);
+        let updated: serde_json::Value = serde_json::from_slice(&encoder.line).unwrap();
+        assert!(updated["jpeg"].is_string());
+        assert_eq!(updated["change"].as_f64(), Some(0.25));
     }
 
     #[test]

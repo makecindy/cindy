@@ -103,9 +103,12 @@ export async function nativeCaptureStream(
   let lastFrame = performance.now();
   let needPicture = true;
   let held = false;
+  let pushFrame: () => void = () => {};
   const refresh = () => {
-    if (!stopped && !paused && !held && !needPicture)
+    if (!stopped && !paused && !held && !needPicture) {
       context.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+      pushFrame();
+    }
   };
   const draw = async () => {
     const current = epoch;
@@ -130,6 +133,7 @@ export async function nativeCaptureStream(
         canvas.height = bitmap.height;
       }
       context.drawImage(bitmap, 0, 0);
+      pushFrame();
       const now = performance.now();
       const change = typeof frame === 'string' ? undefined : frame.change;
       if (typeof change === 'number') report(now, change > DESKTOP_MOTION.changedShare);
@@ -143,7 +147,12 @@ export async function nativeCaptureStream(
     }
   };
   if (!(await draw())) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
-  const stream = canvas.captureStream(fps);
+  const stream = canvas.captureStream(0);
+  const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
+  if (typeof track?.requestFrame === 'function') {
+    pushFrame = () => track.requestFrame();
+    pushFrame();
+  }
   const stop = () => {
     stopped = true;
     lastThumb = null;
