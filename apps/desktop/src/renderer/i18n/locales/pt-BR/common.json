@@ -24203,7 +24203,7 @@
       "selectMember": "Selecione um membro para editar",
       "selectMemberHint": "Altere aqui a tarefa, o modelo, as permissões, o projeto e o computador. Clique em uma área vazia para cancelar a seleção.",
       "startsImmediately": "Começa imediatamente",
-      "companionUnavailable": "Parceiro indisponível",
+      "companionUnavailable": "Amigo indisponível",
       "invalidMember": "Verifique as configurações do membro destacado.",
       "limitsUnavailable": "O limite de membros está indisponível.",
       "hardLimit": "Limite da equipe atingido ({{count}}).",

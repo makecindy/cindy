@@ -23790,7 +23790,7 @@
       "selectMember": "擇一員以設之",
       "selectMemberHint": "於此改其任事、模型、權限、專案及所用之機。點空處，可釋所選。",
       "startsImmediately": "即行",
-      "companionUnavailable": "夥伴暫不可用",
+      "companionUnavailable": "同伴暫不可用",
       "invalidMember": "請察所標之成員設定。",
       "limitsUnavailable": "暫不可知人數之限。",
       "hardLimit": "已至 {{count}} 員之限。",

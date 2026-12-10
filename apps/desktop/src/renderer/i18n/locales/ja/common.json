@@ -23790,7 +23790,7 @@
       "selectMember": "メンバーを選択して設定",
       "selectMemberHint": "タスク、モデル、権限、プロジェクト、実行コンピューターを変更できます。キャンバスの空白をクリックすると選択を解除できます。",
       "startsImmediately": "すぐに開始",
-      "companionUnavailable": "バディは利用できません",
+      "companionUnavailable": "仲間は利用できません",
       "invalidMember": "マークされたメンバーの設定を確認してください。",
       "limitsUnavailable": "チームの上限を取得できません。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
