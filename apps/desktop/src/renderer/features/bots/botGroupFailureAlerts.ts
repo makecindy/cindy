@@ -82,6 +82,23 @@ export function dismissGroupFailureKeys(
   notify();
 }
 
+export function restoreGroupFailureKeys(
+  groupId: string,
+  alerts: readonly Pick<BotGroupFailureAlert, 'key'>[],
+): void {
+  if (!groupId || !alerts.length) return;
+  const key = scopeKey(groupId);
+  const current = dismissedByScope.get(key);
+  if (!current?.size) return;
+  let changed = false;
+  for (const alert of alerts) {
+    if (alert.key && current.delete(alert.key)) changed = true;
+  }
+  if (!changed) return;
+  if (current.size === 0) dismissedByScope.delete(key);
+  notify();
+}
+
 export function resetBotGroupFailureAlertsForTest(): void {
   dismissedByScope.clear();
   notify();

@@ -133,7 +133,7 @@ export function GroupMaskCatchupSheet({
         {!hasAny && <Text style={styles.secondary}>{t(key('catchup.empty'))}</Text>}
         {failures.length > 0 && onSelectFailure ? (
           <GroupAttentionSection
-            icon={<CircleAlert size={13} strokeWidth={iconStroke.regular} color={colors.statusError} />}
+            icon={<CircleAlert size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.statusError} />}
             title={t('groupChat.failureHint.title')}
             count={failures.length}
             testID="botGroup.attention.failures"
@@ -143,7 +143,7 @@ export function GroupMaskCatchupSheet({
         ) : null}
         {displayMentions.length > 0 ? (
           <GroupAttentionSection
-            icon={<AtSign size={13} strokeWidth={iconStroke.regular} color={colors.botUnread} />}
+            icon={<AtSign size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.botUnread} />}
             title={stripLeadingAt(t(key('catchup.title')))}
             count={displayMentions.length}
             testID="botGroup.attention.mentions"
@@ -156,7 +156,7 @@ export function GroupMaskCatchupSheet({
         ) : null}
         {threads.length > 0 && onSelectThread ? (
           <GroupAttentionSection
-            icon={<MessagesSquare size={13} strokeWidth={iconStroke.regular} color={colors.textSecondary} />}
+            icon={<MessagesSquare size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} />}
             title={t('groupChat.thread.hintOne')}
             count={threads.length}
             testID="botGroup.attention.threads"
@@ -238,7 +238,7 @@ function MentionRows({ entries, onLocate }: { entries: readonly ChatMaskMention[
         </Pressable>
         {expanded === mention.messageId && mention.reply ? <View style={styles.reply}>
           <BotGroupAvatar deviceId="" identity={maskIdentity(mention.reply.companion)} size={avatarSizes.reply} online />
-          <Text numberOfLines={3} ellipsizeMode="tail" style={[styles.body, { color: colors.textSecondary }]}>{mention.reply.text}</Text>
+          <Text style={[styles.body, { color: colors.textSecondary }]}>{mention.reply.text}</Text>
         </View> : null}
       </View>)}
   </>;

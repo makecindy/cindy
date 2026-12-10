@@ -102,19 +102,19 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
           onClick={() => setExpanded(value => !value)}
           className={cn('flex min-h-6 shrink-0 items-center gap-1 rounded-lg px-1.5 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS)}>
           <span>{t('bots.groupChat.mask.catchup.answered')}</span>
-          <ChevronRight size={12} aria-hidden className={cn('shrink-0 transition-transform duration-150', expanded && 'rotate-90')} />
+          <ChevronRight size={12} aria-hidden className={cn('shrink-0 transition-transform duration-[var(--motion-fast)]', expanded && 'rotate-90')} />
         </button>}
       </div>
       <button type="button" data-mention-message={entry.messageId} onClick={onLocate}
         className={cn('group -mx-1.5 mt-0.5 flex min-h-7 w-[calc(100%+12px)] items-start gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-hover)]', FOCUS)}>
         <span className={cn('line-clamp-2 min-w-0 flex-1 break-words text-13 leading-snug', unread ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}>{entry.text}</span>
-        <ArrowUpRight size={13} aria-hidden className="mt-0.5 shrink-0 text-[var(--text-tertiary)] opacity-70 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)] group-hover:opacity-100" />
+        <ArrowUpRight size={13} aria-hidden className="mt-0.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
       </button>
       {entry.reply && <div id={replyId} hidden={!expanded} className="mb-1 mt-1.5 space-y-1 border-l border-[var(--border-default)] py-1 pl-3">
         <div className="flex items-center gap-1.5 text-12 font-medium text-[var(--text-secondary)]">
           <BotAvatar bot={entry.reply.companion} size="xs" /><span>{entry.reply.companion.name}</span>
         </div>
-        <p className="line-clamp-3 break-words text-12 leading-snug text-[var(--text-secondary)]">{entry.reply.text}</p>
+        <p className="whitespace-pre-wrap break-words text-12 leading-snug text-[var(--text-secondary)]">{entry.reply.text}</p>
       </div>}
     </div>
   );
@@ -144,7 +144,7 @@ function FailureRow({
       data-failure-alert={entry.key}
       onClick={onLocate}
       className={cn(
-        'group flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors duration-150',
+        'group flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors duration-[var(--motion-fast)]',
         'hover:bg-[var(--surface-hover)] active:opacity-85',
         FOCUS,
       )}
@@ -157,7 +157,7 @@ function FailureRow({
         )}
       </span>
       <span className="min-w-0 flex-1 space-y-0.5">
-        <span className="flex items-center gap-1.5 text-12 leading-4">
+        <span className="flex items-center gap-1.5 text-12 leading-[1.333]">
           {entry.botName ? (
             <span className={cn('truncate', unread ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}>{entry.botName}</span>
           ) : null}
@@ -175,7 +175,7 @@ function FailureRow({
       <ArrowUpRight
         size={13}
         aria-hidden
-        className="mt-0.5 shrink-0 text-[var(--text-tertiary)] opacity-60 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)] group-hover:opacity-100"
+        className="mt-0.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]"
       />
     </button>
   );
@@ -236,6 +236,9 @@ export function BotGroupThreadHint({
   const [dismissal, setDismissal] = useState<SessionDismissal>(() => (scope ? sessionDismissals.get(scope) : undefined) ?? EMPTY_DISMISSAL);
 
   const isOpen = open && !suppressed;
+  useEffect(() => {
+    if (suppressed && open) setOpen(false);
+  }, [suppressed, open]);
   useEffect(() => {
     if (!isOpen) return;
     onMentionListOpenChange?.(true);
@@ -376,7 +379,7 @@ export function BotGroupThreadHint({
       <PopoverAnchor asChild>
         <div data-group-attention-actions="" data-thread-hint="" className={cn(
           'absolute bottom-3 right-2 z-raised flex h-8 max-w-[calc(100%-16px)] items-center overflow-hidden rounded-full text-12 font-medium text-[var(--text-primary)]',
-          'pointer-events-auto border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[shadow:var(--shadow-menu)] animate-float-in motion-reduce:animate-none',
+          'pointer-events-auto border border-[var(--border-default)] bg-[var(--surface-elevated)] animate-float-in motion-reduce:animate-none',
         )}>
           <button type="button" data-testid="group-attention-hint" data-count={total}
             aria-haspopup="dialog" aria-expanded={isOpen} aria-label={triggerAriaLabel}

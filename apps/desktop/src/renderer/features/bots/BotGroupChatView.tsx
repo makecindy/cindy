@@ -161,6 +161,7 @@ import { applyOptimisticBotGroupMainRead, botGroupApi, editBotGroupPlanStep, get
 import {
   dismissGroupFailureKeys,
   getPendingInChatGroupFailures,
+  restoreGroupFailureKeys,
   useBotGroupFailureAlertsRevision,
 } from './botGroupFailureAlerts';
 import { groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
@@ -1430,66 +1431,25 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   );
   const readFailures = useCallback((alerts: readonly BotGroupFailureAlert[]) => {
     if (!group || !alerts.length) return;
-    dismissGroupFailureKeys(group.id, alerts);
+    const groupId = group.id;
+    const owner = getDataOwnerGeneration();
+    dismissGroupFailureKeys(groupId, alerts);
     for (const alert of alerts) {
       if (!alert.executionId) continue;
       void acknowledgeGroupFailure(
-        groupFailureReadKey(group.id, alert.executionId, alert.epoch),
+        groupFailureReadKey(groupId, alert.executionId, alert.epoch),
         alert.updatedAt > 0 ? alert.updatedAt : Date.now(),
-      );
+      ).then(persisted => {
+        if (!persisted && isDataOwnerGenerationCurrent(owner)) {
+          restoreGroupFailureKeys(groupId, [alert]);
+        }
+      }, () => {
+        if (isDataOwnerGenerationCurrent(owner)) {
+          restoreGroupFailureKeys(groupId, [alert]);
+        }
+      });
     }
   }, [group]);
-  const dismissVisibleFailures = useCallback(() => {
-    if (!group || pendingFailures.length === 0 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    const scroller = scrollRef.current;
-    const scrollRect = scroller?.getBoundingClientRect();
-    const hasViewport = !!scrollRect && scrollRect.height > 0;
-    const visible: BotGroupFailureAlert[] = [];
-    for (const alert of pendingFailures) {
-      if (alert.threadRootId) {
-        if (effectiveThreadRootId === alert.threadRootId) visible.push(alert);
-        continue;
-      }
-      if (!hasViewport || !contentRef.current) continue;
-      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(alert.sourceMessageId)
-        : alert.sourceMessageId.replace(/["\\]/g, '\\$&');
-      const element = contentRef.current.querySelector<HTMLElement>(`[data-bot-group-message-id="${escaped}"]`);
-      if (!element) continue;
-      const rect = element.getBoundingClientRect();
-      if (rect.height > 0 && rect.bottom > scrollRect.top && rect.top < scrollRect.bottom) {
-        visible.push(alert);
-      }
-    }
-    if (visible.length > 0) {
-      readFailures(visible);
-    }
-  }, [group, pendingFailures, effectiveThreadRootId, readFailures]);
-  const scrollDismissRafRef = useRef<number | null>(null);
-  const scheduleDismissVisibleFailures = useCallback(() => {
-    if (scrollDismissRafRef.current !== null) return;
-    scrollDismissRafRef.current = requestAnimationFrame(() => {
-      scrollDismissRafRef.current = null;
-      dismissVisibleFailures();
-    });
-  }, [dismissVisibleFailures]);
-  useEffect(() => () => {
-    if (scrollDismissRafRef.current !== null) {
-      cancelAnimationFrame(scrollDismissRafRef.current);
-      scrollDismissRafRef.current = null;
-    }
-  }, []);
-  useEffect(() => {
-    if (!pendingFailures.length) return;
-    const frame = requestAnimationFrame(dismissVisibleFailures);
-    window.addEventListener('focus', dismissVisibleFailures);
-    document.addEventListener('visibilitychange', dismissVisibleFailures);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('focus', dismissVisibleFailures);
-      document.removeEventListener('visibilitychange', dismissVisibleFailures);
-    };
-  }, [pendingFailures.length, dismissVisibleFailures, realMessages.length]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
     if (!group) return;
     const locateOwner = getDataOwnerGeneration();
@@ -2225,7 +2185,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           setNearBottom(atBottom);
           jumpDown.onScroll(element.scrollTop - previousScrollTop.current, atBottom);
           previousScrollTop.current = element.scrollTop;
-          scheduleDismissVisibleFailures();
           if (atBottom) acknowledgeSoon();
         }}
         className="min-h-0 flex-1 overflow-y-auto pb-4 pt-4 [scrollbar-gutter:stable_both-edges]"
@@ -2386,15 +2345,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         </div>
       </div>
       <div className="relative shrink-0">
-        <div data-group-bottom-bubbles inert={messageNavigationVisible}
-          className={cn('shrink-0', messageNavigationVisible && 'invisible')}>
-          {!sharing && !group.archived ? (
+        <div data-group-bottom-bubbles inert={sharing || messageNavigationVisible}
+          className={cn('shrink-0', (sharing || messageNavigationVisible) && 'invisible')}>
+          {!group.archived ? (
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
                 <BotGroupThreadHint
                   groupId={group.id}
                   members={group.members}
-                  suppressed={messageNavigationVisible}
+                  suppressed={sharing || messageNavigationVisible}
                   threadListOpen={effectiveThreadListOpen}
                   key={group.id}
                   threads={group.threads ?? []}

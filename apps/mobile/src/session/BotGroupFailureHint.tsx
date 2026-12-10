@@ -156,7 +156,7 @@ export function BotGroupAttentionCapsule({
       kind: 'failure',
       count: failureCount,
       label: t('groupChat.failureHint.title'),
-      icon: <CircleAlert size={13} strokeWidth={iconStroke.regular} color={colors.statusError} />,
+      icon: <CircleAlert size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.statusError} />,
     });
   }
   if (mentionCount > 0) {
@@ -164,7 +164,7 @@ export function BotGroupAttentionCapsule({
       kind: 'mention',
       count: mentionCount,
       label: t('groupChat.mask.catchup.me'),
-      icon: <AtSign size={13} strokeWidth={iconStroke.regular} color={colors.botUnread} />,
+      icon: <AtSign size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.botUnread} />,
     });
   }
   if (threadCount > 0) {
@@ -172,7 +172,7 @@ export function BotGroupAttentionCapsule({
       kind: 'thread',
       count: threadCount,
       label: t('groupChat.thread.indexTitle'),
-      icon: <MessagesSquare size={13} strokeWidth={iconStroke.regular} color={colors.textSecondary} />,
+      icon: <MessagesSquare size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} />,
     });
   }
   if (!segments.length) return null;
@@ -284,7 +284,7 @@ export function GroupFailureRows({
           >
             <View style={styles.listRowBody}>
               <View style={styles.listRowHeader}>
-                <CircleAlert size={13} strokeWidth={iconStroke.regular} color={colors.statusError} />
+                <CircleAlert size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.statusError} />
                 <Text numberOfLines={1} style={styles.listRowTitle}>{name}</Text>
                 {scopeLabel ? <Text numberOfLines={1} style={styles.listRowScope}>· {scopeLabel}</Text> : null}
               </View>

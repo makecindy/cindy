@@ -30,6 +30,7 @@ import {
   dismissGroupFailureKeys,
   getPendingInChatGroupFailures,
   resetBotGroupFailureAlertsForTest,
+  restoreGroupFailureKeys,
 } from '../botGroupFailureAlerts';
 import { BotGroupThreadHint } from '../BotGroupThreadHint';
 import { BotGroupInlineFailureNote } from '../BotGroupRuntimeFailureNotice';
@@ -66,6 +67,12 @@ describe('botGroupFailureAlerts (optimistic in-chat hide state)', () => {
     expect(getPendingInChatGroupFailures(group)).toEqual([recentMain, oldBuried]);
 
     dismissGroupFailureKeys('g-1', [recentMain, oldBuried]);
+    expect(getPendingInChatGroupFailures(group)).toEqual([]);
+
+    restoreGroupFailureKeys('g-1', [recentMain]);
+    expect(getPendingInChatGroupFailures(group)).toEqual([recentMain]);
+
+    dismissGroupFailureKeys('g-1', [recentMain]);
     expect(getPendingInChatGroupFailures(group)).toEqual([]);
 
     const brandNew = makeAlert({ key: 'new:1', updatedAt: 4_000 });
@@ -115,6 +122,30 @@ describe('BotGroupThreadHint failure locate pill', () => {
     expect(screen.getByTestId('group-attention-hint').textContent).toContain('bots.groupChat.failureHint.title');
     fireEvent.click(screen.getByTestId('group-attention-hint'));
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('1');
+    rerender(
+      <BotGroupThreadHint
+        threads={[]}
+        openRootId={null}
+        onOpen={vi.fn()}
+        failures={[]}
+        suppressed
+        onLocateFailure={onLocate}
+        onReadFailures={onReadFailures}
+      />,
+    );
+    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
+    rerender(
+      <BotGroupThreadHint
+        threads={[]}
+        openRootId={null}
+        onOpen={vi.fn()}
+        failures={[]}
+        suppressed={false}
+        onLocateFailure={onLocate}
+        onReadFailures={onReadFailures}
+      />,
+    );
     expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('1');
     fireEvent.click(screen.getByTestId('group-attention-hint'));
     expect(onReadFailures).toHaveBeenCalledTimes(1);
