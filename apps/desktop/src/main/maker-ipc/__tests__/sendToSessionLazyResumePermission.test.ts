@@ -2197,6 +2197,50 @@ describe('a completion wake the provider never accepted', () => {
     expect(result).toMatchObject({ ok: false });
     expect(patchMeta).not.toHaveBeenCalled();
   });
+
+  it('marks the wake as not dispatched when the git baseline fails before dispatch', async () => {
+    const patchMeta = vi.fn(async () => true);
+    const live = {
+      ...liveBuddy(),
+      send: async (_message: unknown, opts: SessionSendOptions) => {
+        await opts.onAccepted?.(new AbortController().signal);
+        throw new Error('Snapshot operation deadline exceeded');
+      },
+    };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, { child: live }, {
+      patchMessageAgentMeta: patchMeta,
+      assertDesktopSendDispatched,
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'child',
+      message: 'Fixture completion notice',
+      clientId: wakeClientId,
+    });
+    expect(result).toMatchObject({ ok: false });
+    expect(patchMeta).toHaveBeenCalledWith('child', wakeClientId, { botCompletionNotDispatched: true });
+  });
+
+  it('leaves a wake already handed to the provider unmarked when a late step fails', async () => {
+    const patchMeta = vi.fn(async () => true);
+    const live = {
+      ...liveBuddy(),
+      send: async (_message: unknown, opts: SessionSendOptions) => {
+        await opts.onAccepted?.(new AbortController().signal);
+        opts.onDispatching?.();
+        throw new Error('post-dispatch bookkeeping failed');
+      },
+    };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, { child: live }, {
+      patchMessageAgentMeta: patchMeta,
+      assertDesktopSendDispatched,
+    });
+    await h.sendToSessionInternal({
+      targetSessionId: 'child',
+      message: 'Fixture completion notice',
+      clientId: wakeClientId,
+    });
+    expect(patchMeta).not.toHaveBeenCalledWith('child', wakeClientId, { botCompletionNotDispatched: true });
+  });
 });
 
 describe('cold start of a plugin engine task', () => {

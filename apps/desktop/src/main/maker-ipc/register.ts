@@ -14128,12 +14128,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
 
     let dispatchRejectedForDemotion = false;
+    let providerDispatched = false;
     const onInternalDispatching = () => {
       if (isShadowedCompanionSession(dispatchCompanionLink, isCompanionShadowed)) {
         dispatchRejectedForDemotion = true;
         throw new TurnDispatchRejectedError(SHADOWED_COMPANION_INPUT_MESSAGE);
       }
       dispatchAgentIslandUserPrompt(targetSessionId!);
+      providerDispatched = true;
     };
 
     let deferredBeforeSendUntilIdle = false;
@@ -15226,7 +15228,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
             };
           }
-          if (notDispatched) await markCompletionWakeNotDispatched();
+          if (notDispatched || !providerDispatched) await markCompletionWakeNotDispatched();
           if (userPromptPreviewStarted) {
             rollbackAgentIslandUserPrompt(
               targetSessionId,
@@ -15356,7 +15358,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
           };
         }
-        if (notDispatched) await markCompletionWakeNotDispatched();
+        if (notDispatched || !providerDispatched) await markCompletionWakeNotDispatched();
         if (userPromptPreviewStarted) {
           rollbackAgentIslandUserPrompt(
             targetSessionId,
