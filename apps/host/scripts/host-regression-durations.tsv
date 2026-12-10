@@ -38,6 +38,9 @@ src/agent/orca.test.mjs	16291
 src/agent/outbound-path-fact.test.mjs	11725
 src/agent/pi-kernel.test.ts	1272
 src/agent/pi-subagent-runner.test.mjs	20828
+src/agent/private-review-cards.test.ts	75000
+src/agent/private-review-run.test.ts	70000
+src/agent/private-review-settlement.test.ts	32000
 src/agent/provider-credentials.test.mjs	1944
 src/agent/provider-group-cores.test.ts	48099
 src/agent/provider-mutation-core.test.ts	12771
