@@ -8,6 +8,7 @@ import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@ci
 import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { normalizeWorkingDirForGrouping } from '../../../../shared/workingDir';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import {
   deviceLinkProjectKey,
   normalizeProjectKey,
@@ -315,6 +316,13 @@ export function pinnedSessionIdsInDisplayOrder(sessions: readonly Session[]): st
     .map((s) => s.id);
 }
 
+function isDialogueTask(session: Session): boolean {
+  if (session.workspaceKind !== 'dialogue') return false;
+  const companion = session.companion;
+  if (!companion || (companion.role !== 'canonical' && companion.role !== 'history' && companion.role !== 'thread')) return false;
+  return isTeammateProjectPath(sessionTaskProjectDirectory(session));
+}
+
 export function groupSessions(
   sessions: readonly Session[],
   options: GroupSessionsOptions = {},
@@ -411,7 +419,7 @@ export function groupSessions(
   const groups = new Map<string, Session[]>();
   const identityByKey = new Map<string, ProjectIdentity>();
   for (const s of remaining) {
-    if (s.workspaceKind === 'dialogue' && !s.companion?.taskProjectDir) {
+    if (!s.companion?.taskProjectDir || isDialogueTask(s)) {
       dialogues.push(s);
       continue;
     }

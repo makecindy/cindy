@@ -1350,3 +1350,33 @@ it('groups a group lane under its buddy before the first message without changin
   expect(result.projects[0].workingDir).toBe('/buddy/workspace');
   expect(result.projects[0].sessions[0].workingDir).toBe('/group/repo');
 });
+it('keeps a teammate main dialogue in the dialogue list, with or without a companion', () => {
+  const teammateDir = '/Users/u/Cindy/owners/acct/bots/engineer-bot/workspace';
+  const companion = { id: 'engineer-bot', role: 'canonical' as const, taskProjectDir: teammateDir };
+  const withCompanion = { ...s({ id: 'canonical', workingDir: teammateDir, workspaceKind: 'dialogue' }), companion };
+  const plain = s({ id: 'plain', workingDir: teammateDir, workspaceKind: 'dialogue' });
+  const project = s({ id: 'task', workingDir: teammateDir });
+  const result = groupSessions([withCompanion, plain, project]);
+  expect(result.dialogues.map((item) => item.id).sort()).toEqual(['canonical', 'plain']);
+  expect(result.projects).toHaveLength(1);
+  expect(result.projects[0].sessions.map((item) => item.id)).toEqual(['task']);
+});
+
+it('keeps teammate automation runs and group lanes inside their teammate project', () => {
+  const teammateDir = '/Users/u/Cindy/owners/acct/bots/engineer-bot/workspace';
+  const run = { ...s({ id: 'run', workingDir: teammateDir, workspaceKind: 'dialogue', source: 'scheduler' }),
+    companion: { id: 'engineer-bot', role: 'routine' as const, taskProjectDir: teammateDir } };
+  const lane = { ...s({ id: 'lane', workingDir: teammateDir, workspaceKind: 'dialogue' }),
+    companion: { id: 'engineer-bot', role: 'group' as const, taskProjectDir: teammateDir } };
+  const result = groupSessions([run, lane]);
+  expect(result.dialogues).toHaveLength(0);
+  expect(result.projects[0].workingDir).toBe(teammateDir);
+});
+
+it('keeps a canonical companion outside a teammate workspace in its project', () => {
+  const session = { ...s({ id: 'custom', workingDir: '/buddy/workspace', workspaceKind: 'dialogue' }),
+    companion: { id: 'buddy', role: 'canonical' as const, taskProjectDir: '/buddy/workspace' } };
+  const result = groupSessions([session]);
+  expect(result.dialogues).toHaveLength(0);
+  expect(result.projects[0].workingDir).toBe('/buddy/workspace');
+});
