@@ -102,17 +102,17 @@ function textContent(element: Element): string {
   return text;
 }
 
-const NUMBER = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y;
-const NUMBER_GLOBAL = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
+const NUMBER = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
+const NUMBER_GLOBAL = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/g;
 const numberList = (value: string): number[] => (value.match(NUMBER_GLOBAL) ?? []).map(Number).filter(Number.isFinite);
 
 const ABSOLUTE_UNITS: Record<string, number> = { '': 1, px: 1, pt: 4 / 3, pc: 16, mm: 96 / 25.4, cm: 96 / 2.54, in: 96, q: 96 / 101.6 };
 
 function parseLength(value: string | undefined): number | 'relative' | undefined {
   if (value === undefined) return undefined;
-  const match = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z%]*)\s*$/.exec(value);
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*([a-zA-Z%]+))?$/.exec(value.trim());
   if (!match) return undefined;
-  const unit = match[2].toLowerCase();
+  const unit = (match[2] ?? '').toLowerCase();
   const n = Number(match[1]);
   if (!Number.isFinite(n)) return undefined;
   if (unit in ABSOLUTE_UNITS) return n * ABSOLUTE_UNITS[unit];
@@ -218,7 +218,7 @@ function parseDeclarations(text: string, drop: Dropper): Declarations {
     const colon = part.indexOf(':');
     if (colon < 0) continue;
     const name = part.slice(0, colon).trim().toLowerCase();
-    let value = part.slice(colon + 1).trim().replace(/\s*!important\s*$/i, '');
+    let value = part.slice(colon + 1).trim().replace(/!important$/i, '').trimEnd();
     if (!name || !value) continue;
     if (/url\s*\(/i.test(value) && !/^url\(\s*['"]?#[\w.:-]+['"]?\s*\)(?:\s+\S+)?$/i.test(value)) {
       drop('css:url', false);
@@ -323,7 +323,7 @@ const TRANSFORM_ARITY: Record<string, number[]> = {
 
 function normalizeTransform(value: string): string | undefined {
   const parts: string[] = [];
-  const re = /\s*,?\s*([a-zA-Z]+)\s*\(([^)]*)\)/y;
+  const re = /\s*(?:,\s*)?([a-zA-Z]+)\s*\(([^)]*)\)/y;
   let index = 0;
   const trimmed = value.trim();
   while (index < trimmed.length) {
@@ -725,9 +725,10 @@ class Converter {
     if (lower === 'none') return { t: 'none' };
     if (lower === 'context-stroke') return { t: 'context-stroke' };
     if (lower === 'context-fill') return { t: 'context-fill' };
-    const ref = /^url\(\s*['"]?#([\w.:-]+)['"]?\s*\)\s*(.*)$/i.exec(v);
+    const ref = /^url\(\s*['"]?#([\w.:-]+)['"]?\s*\)([\s\S]*)$/i.exec(v);
     if (ref) {
-      const fallback = ref[2] ? this.paint(ref[2], parent, inheritFrom) : undefined;
+      const rest = ref[2].trim();
+      const fallback = rest ? this.paint(rest, parent, inheritFrom) : undefined;
       return { t: 'ref', id: ref[1], ...(fallback ? { fallback } : {}) };
     }
     const color = parseColor(v);
@@ -776,7 +777,7 @@ class Converter {
         }
         case 'font-size': {
           const keywords: Record<string, number> = { 'xx-small': 9, 'x-small': 10, small: 13, medium: 16, large: 18, 'x-large': 24, 'xx-large': 32 };
-          const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(em|rem|%)$/.exec(lower);
+          const m = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(em|rem|%)$/.exec(lower);
           const n = parseLength(value);
           if (typeof n === 'number' && n > 0) next.fontSize = n;
           else if (m) next.fontSize = (m[2] === '%' ? Number(m[1]) / 100 : Number(m[1])) * (m[2] === 'rem' ? 16 : parent.fontSize);
@@ -1412,9 +1413,16 @@ export type SvgSourceInfo = {
   viewBox?: string;
 };
 
+function openingSvgTag(text: string): { index: number; tag: string } | undefined {
+  const start = /<svg\b/i.exec(text);
+  if (!start) return undefined;
+  const end = text.indexOf('>', start.index);
+  return end < 0 ? undefined : { index: start.index, tag: text.slice(start.index, end + 1) };
+}
+
 export function svgSourceInfo(source: string): SvgSourceInfo {
   const bytes = utf8ByteLength(source);
-  const tag = /<svg\b[^>]*>/i.exec(source)?.[0];
+  const tag = openingSvgTag(source)?.tag;
   if (!tag) return { bytes };
   const attr = (name: string) => new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag);
   const value = (name: string) => {
@@ -1437,13 +1445,13 @@ export function svgSourceInfo(source: string): SvgSourceInfo {
 
 export function svgDataUrl(source: string): string {
   let text = source.replace(/^﻿/, '').trim();
-  const open = /<svg\b[^>]*>/i.exec(text);
+  const open = openingSvgTag(text);
   if (open) {
-    let tag = open[0];
+    let tag = open.tag;
     if (!/\sxmlns\s*=/i.test(tag)) tag = tag.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
     if (/\bxlink:/i.test(text) && !/\sxmlns:xlink\s*=/i.test(tag))
       tag = tag.replace(/^<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
-    text = text.slice(0, open.index) + tag + text.slice(open.index + open[0].length);
+    text = text.slice(0, open.index) + tag + text.slice(open.index + open.tag.length);
   }
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
 }

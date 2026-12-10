@@ -438,6 +438,31 @@ describe('svgToRichVector — malformed and edge input', () => {
     expect(result.dropped).toContain('text:truncated');
   });
 
+  it('keeps lengths, transforms, paint fallbacks and relative font sizes working', () => {
+    expect(svgSourceInfo('<svg width=" 10 px " height="20" viewBox="0 0 10 20"></svg>')).toMatchObject({ width: 10, height: 20 });
+    const result = svgToRichVector(
+      '<svg viewBox="0 0 20 20"><rect width="10" height="10" transform=" translate(1 2) , scale(2)" fill="url(#none) #0000ff"/><text y="10" font-size="1.5em">a</text></svg>',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.shapes[0].transform).toContain('translate(1 2)');
+    expect(result.shapes[0].transform).toContain('scale(2)');
+    expect(result.shapes[0].fill).toBe('#0000ff');
+    expect(result.shapes[1].fontSize).toBe(24);
+  });
+
+  it('reads hostile attribute and style text in linear time', () => {
+    const started = performance.now();
+    svgSourceInfo(`<svg width=".0${'\t'.repeat(60_000)}!">`);
+    svgSourceInfo('<svg'.repeat(30_000));
+    svgDataUrl('<svg'.repeat(30_000));
+    const result = svgToRichVector(
+      `<svg viewBox="0 0 10 10"><style>rect{color:a${' '.repeat(25_000)}b}</style><rect width="10" height="10" transform="${' '.repeat(25_000)}!" fill="url(#a)${' \n'.repeat(12_500)}x\ny"/><text font-size="${'1'.repeat(25_000)}x">a</text></svg>`,
+    );
+    expect(result.ok).toBe(true);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it('infers a missing dimension from the viewBox aspect ratio', () => {
     expect(svgSourceInfo('<svg width="240" viewBox="0 0 24 24"></svg>')).toMatchObject({ width: 240, height: 240 });
     expect(svgSourceInfo('<svg height="50" viewBox="0 0 100 50"></svg>')).toMatchObject({ width: 100, height: 50 });
