@@ -782,7 +782,7 @@ describe('clearing Pending', () => {
     vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
     try {
       const refresh = refreshRemoteDeviceSessions('studio', 'Studio');
-      const reply = Promise.withResolvers<typeof saved & Pick<Session, 'userSendAt'>>();
+      const reply = Promise.withResolvers<typeof saved & Partial<Pick<Session, 'userSendAt'>>>();
       patchMeta.mockImplementationOnce(() => reply.promise);
       const sendPush = () => remoteProjectsStore.applyPatch('studio', row.id, { userSendAt: laterSend });
       const mirror = (id: string) => remoteProjectsStore.getDeviceSessions('studio').find(item => item.id === id);

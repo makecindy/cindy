@@ -1374,7 +1374,7 @@ const actions = {
           actions.getDeviceLifecycleEpoch(deviceId) !== epoch) return;
         const current = currentRow();
         if (!current || current.status !== status) return;
-        const latestSend = latestUserSendAt(current.userSendAt, userSendAt);
+        const latestSend = latestUserSendAt(current.userSendAt, userSendAt ?? null);
         const advancedSend = latestSend != null && latestSend !== current.userSendAt;
         const sendPatch = advancedSend ? { userSendAt: latestSend } : {};
         if (receipt.snoozeSuperseded) {
