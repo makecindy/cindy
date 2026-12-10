@@ -18508,6 +18508,7 @@
       "acpImagePromptTooLarge": "信未發。請分次傳圖，或縮圖再試。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
+      "requestBudgetExceeded": "此請逾可用之資。",
       "upstreamServerError": "模型供方返異（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未發。",

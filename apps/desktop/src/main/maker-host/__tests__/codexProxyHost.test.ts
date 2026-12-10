@@ -11453,6 +11453,48 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
   }
 });
 
+it('keeps the budget request ID only for an explicit 429 on the matching attempt', async () => {
+  const host = await freshCodexProxyHost();
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43211', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  host.registerComposed('session-a', 'thread-a', '');
+  host.registerComposed('session-b', 'thread-b', '');
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  let sequence = 0;
+  const start = async (thread: string, id: string, type: string) => {
+    const requestHeaders = { 'thread-id': thread, 'x-codex-turn-metadata': JSON.stringify({
+      thread_id: thread, turn_id: 'turn', request_kind: 'turn',
+    }) };
+    const ctx = { method: 'POST', url: '/v1/responses', reqId: ++sequence };
+    await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
+    const sink = proxy.responseObserver({ ...ctx, status: 429, requestHeaders, upstreamBase: 'https://example.test',
+      responseHeaders: { 'content-type': 'application/json', 'x-request-id': id }, requestBody: Buffer.from('{}') });
+    return () => {
+      sink?.onData?.(Buffer.from(JSON.stringify({ error: { type, message: 'budget_exceeded' } })));
+      sink?.onEnd?.();
+      for (const transform of proxy.transformRequest) transform.onRequestSettled?.(ctx.reqId);
+    };
+  };
+  try {
+    const a = await start('thread-a', 'request-a', 'budget_exceeded');
+    const b = await start('thread-b', 'request-b', 'rate_limit_exceeded');
+    b();
+    a();
+    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBe('request-a');
+    expect(host.getCodexBudgetRequestId('session-a', 'thread-b', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetRequestId('session-b', 'thread-b', 'turn')).toBeUndefined();
+    const stale = await start('thread-a', 'stale', 'budget_exceeded');
+    const current = await start('thread-a', 'current', 'rate_limit_exceeded');
+    current();
+    stale();
+    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBeUndefined();
+  } finally {
+    host.unregister('session-a');
+    host.unregister('session-b');
+    await host.disposeCodexProxy();
+  }
+});
+
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {
   const host = await freshCodexProxyHost();
   const { extractCodexUpstreamCapacitySignal } = await import('../codex-proxy-host.js');

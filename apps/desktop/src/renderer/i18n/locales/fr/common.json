@@ -18769,6 +18769,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
       "messageNotSent": "Message non envoyé.",
