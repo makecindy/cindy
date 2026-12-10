@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "기본 대화 플러그인",
+    "companionDelegationPayloadTitle": "위임 작업 플러그인",
+    "companionDelegationPayloadDescription": "선택한 플러그인이 이 동반자가 위임한 작업의 모델 요청을 읽고 최적화하도록 허용합니다.",
     "companionPayloadDescription": "이 컴퓨터에서 지원되는 모델 연결을 사용할 때 선택한 플러그인이 이 동반자의 기본 대화에서 모델 요청 본문을 읽고 수정하도록 허용합니다.",
     "save": "저장",
     "promptUnsupported": "이 Pi 실행 위치는 시스템 지시 추가를 지원하지 않습니다.",
@@ -17885,7 +17887,16 @@
       "enterAnyway": "그래도 들어가기",
       "enteredExistingToast": "{{branch}}의 기존 worktree를 선택했습니다",
       "enteredExistingDirtyToast": "{{branch}}의 기존 worktree 선택됨 (미커밋 {{count}}개)",
-      "returnedToMainToast": "메인 디렉터리({{branch}})로 돌아왔습니다"
+      "returnedToMainToast": "메인 디렉터리({{branch}})로 돌아왔습니다",
+      "sparseScopeLabel": "체크아웃 범위",
+      "sparseScopeFastBadge": "경량",
+      "sparseScopeFullLabel": "전체 작업 공간",
+      "sparseScopeFullDesc": "모든 파일과 로컬 캐시 체크아웃",
+      "sparsePathCount": "{{count}}개 디렉터리",
+      "sparseScopeLoadFailed": "이 저장소의 체크아웃 범위를 읽지 못했습니다. 다시 시도하거나 전체 작업 공간으로 계속하세요.",
+      "sparseScopeRetry": "다시 시도",
+      "tooltipNewSparse": "경량 worktree({{profile}})에서 시작합니다",
+      "tooltipOneOffSparse": "이번 작업에만 경량 worktree({{profile}})를 생성하며 프로젝트 기본값은 유지됩니다"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "유휴 worktree 및 브랜치 정리",
@@ -26973,6 +26984,7 @@
       "invalidKey": "유효하지 않은 API 키",
       "temporarilyUnavailable": "일시적으로 사용할 수 없음",
       "billingRecovery": "잔액이 부족합니다. 연결 테스트에 성공하면 재개됩니다",
+      "quotaResetOn": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "quotaResetTime": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "weightHint": "비율대로 배분할 때 숫자가 클수록 작업을 더 많이 받습니다. 1–1000.",
       "sources": "쓸 수 있는 소스",
@@ -27063,7 +27075,9 @@
         "paygNote": "종량제라 구독 잔여량이 없습니다",
         "unreadable": "잔여량을 읽을 수 없습니다",
         "off": "사용 안 함",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 무제한"
       },
       "recentTitle": "최근 선택",
       "recentEmpty": "아직 라우트를 사용한 작업이 없습니다.",

@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "メイン会話のプラグイン",
+    "companionDelegationPayloadTitle": "委任タスクのプラグイン",
+    "companionDelegationPayloadDescription": "選択したプラグインが、この仲間が委任したタスクでモデルへのリクエストを読み取り、最適化できるようにします。",
     "companionPayloadDescription": "このコンピューターで対応するモデル接続を使うとき、この仲間のメイン会話のモデルリクエスト本文を、選択したプラグインが読み取り、書き換えることを許可します。",
     "save": "保存",
     "promptUnsupported": "この Pi の実行場所ではシステム指示の追加に対応していません。",
@@ -17885,7 +17887,16 @@
       "enterAnyway": "このまま入る",
       "enteredExistingToast": "{{branch}} の既存 worktree を選択しました",
       "enteredExistingDirtyToast": "{{branch}} の既存 worktree を選択（未コミット {{count}} 件）",
-      "returnedToMainToast": "メインディレクトリ（{{branch}}）に戻りました"
+      "returnedToMainToast": "メインディレクトリ（{{branch}}）に戻りました",
+      "sparseScopeLabel": "チェックアウト範囲",
+      "sparseScopeFastBadge": "軽量",
+      "sparseScopeFullLabel": "フルワークスペース",
+      "sparseScopeFullDesc": "すべてのファイルとローカルキャッシュをチェックアウト",
+      "sparsePathCount": "{{count}} ディレクトリ",
+      "sparseScopeLoadFailed": "このリポジトリのチェックアウト範囲を読み取れませんでした。再試行するか、フルワークスペースで続行してください。",
+      "sparseScopeRetry": "再試行",
+      "tooltipNewSparse": "軽量 worktree（{{profile}}）を新規作成して開始します",
+      "tooltipOneOffSparse": "今回のみ軽量 worktree（{{profile}}）を作成します（プロジェクト既定は変更されません）"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "未使用の worktree とブランチを整理",
@@ -26973,6 +26984,7 @@
       "invalidKey": "API キーが無効です",
       "temporarilyUnavailable": "一時的に利用できません",
       "billingRecovery": "残高不足です。接続テストに成功すると再開します",
+      "quotaResetOn": "利用枠を使い切りました。{{time}} にリセットされます",
       "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
       "weightHint": "比率で配分するとき、数値が大きいほど多くのタスクを割り振ります。1–1000。",
       "sources": "使えるソース",
@@ -27063,7 +27075,9 @@
         "paygNote": "従量課金のため、サブスクリプションのクォータはありません",
         "unreadable": "クォータを読み取れません",
         "off": "使用していません",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 無制限"
       },
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",
