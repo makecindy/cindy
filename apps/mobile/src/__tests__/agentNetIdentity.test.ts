@@ -3,7 +3,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { identityFromSeed, issueCertificate, publicBytes, signature } from '../../../../packages/agent-net-relay/src/index.js';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
-const state = vi.hoisted(() => ({ vault: new Map<string, string>(), writes: vi.fn(), destroy: vi.fn() }));
+const state = vi.hoisted(() => ({
+  vault: new Map<string, string>(),
+  writes: vi.fn(),
+  destroy: vi.fn(),
+  created: [] as Array<{ id: number; destroyed: boolean; destroy: ReturnType<typeof vi.fn> }>,
+  relayGeneration: 0,
+  routeListeners: new Set<() => void>(),
+}));
 vi.mock('expo-crypto', () => ({ randomUUID: () => randomUUID(), getRandomBytes: (size: number) => new Uint8Array(randomBytes(size)) }));
 vi.mock('@/config/env', () => ({ getOfficialAgentNetApiBaseUrl: () => 'https://agent-net.example.test' }));
 vi.mock('@/auth/secureStorage', () => ({
@@ -11,16 +18,32 @@ vi.mock('@/auth/secureStorage', () => ({
   setSecureItem: async (key: string, value: string) => { state.writes(); state.vault.set(key, value); },
 }));
 vi.mock('@/device-link/selfHostedRelay', () => ({ completeSelfHostedAgentNetMembership: vi.fn() }));
-vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => null, getSelfHostedRelayRouteGeneration: () => 0 }));
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({
+  getActiveSelfHostedRelay: () => null,
+  getSelfHostedRelayRouteGeneration: () => state.relayGeneration,
+  subscribeSelfHostedRelayRoute: (listener: () => void) => {
+    state.routeListeners.add(listener);
+    return () => { state.routeListeners.delete(listener); };
+  },
+}));
 vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: class {
   identity: ReturnType<typeof identityFromSeed>; assertCurrent: () => void;
+  private record: { id: number; destroyed: boolean; destroy: ReturnType<typeof vi.fn> };
+  get isDestroyed() { return this.record.destroyed; }
   constructor(options: { context: string; seed: string; deviceId: string }, guard: () => void) {
     this.identity = identityFromSeed(options.context, options.seed, options.deviceId); this.assertCurrent = guard;
+    this.record = { id: state.created.length + 1, destroyed: false, destroy: vi.fn() };
+    state.created.push(this.record);
   }
   static async create(options: { context: string; seed: string; deviceId: string }, guard: () => void) { guard(); return new this(options, guard); }
   async sign(text: string) { this.assertCurrent(); return signature(this.identity.signingPrivateKey, text); }
   async random() { return randomBytes(32).toString('base64url'); }
-  async destroy() { state.destroy(); }
+  async destroy() {
+    if (this.record.destroyed) return;
+    this.record.destroyed = true;
+    this.record.destroy();
+    state.destroy();
+  }
 } }));
 import { clearMobileAgentNetIdentity, ensureMobileAgentNetIdentity } from '@/device-link/agentNetIdentity';
 
@@ -29,6 +52,7 @@ let root = generateKeyPairSync('ed25519').privateKey;
 let issuedAt = Date.now(), status = 200, failure: Error | null = null, changeOwner = false;
 beforeEach(async () => {
   await clearMobileAgentNetIdentity(); state.vault.clear(); state.writes.mockClear(); state.destroy.mockClear();
+  state.created.length = 0; state.relayGeneration = 0; state.routeListeners.clear();
   setMobileAuthOwner('member'); root = generateKeyPairSync('ed25519').privateKey;
   issuedAt = Date.now() - 13.5 * 24 * 60 * 60_000; status = 200; failure = null; changeOwner = false;
   vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
@@ -108,4 +132,72 @@ it('rejoins at once with an unexpired revoked certificate and never falls back t
   expect(JSON.parse(String(vi.mocked(fetch).mock.calls.at(-1)![1]!.body))).toMatchObject({ deviceId: 'phone', rejoin: true });
   expect(rejoined.api.certificate.issuedAt).toBeGreaterThan(revoked.issuedAt);
   expect(JSON.parse([...state.vault.values()][0]).certificate).toEqual(rejoined.api.certificate);
+});
+
+it('reuses a single persistent crypto engine across concurrent and sequential leases and cleans up on dispose and route change', async () => {
+  issuedAt = Date.now() - 60_000;
+  const identity = await ensureMobileAgentNetIdentity(options);
+  const createdBefore = state.created.length;
+
+  const [leaseA, leaseB] = await Promise.all([
+    identity.acquireCryptoEngine(),
+    identity.acquireCryptoEngine(),
+  ]);
+  expect(leaseA.engine).toBe(leaseB.engine);
+  expect(state.created.length).toBe(createdBefore + 1);
+  const sharedRecord = state.created.at(-1)!;
+
+  await leaseA.release();
+  await leaseB.release();
+  expect(sharedRecord.destroyed).toBe(false);
+
+  const leaseC = await identity.acquireCryptoEngine();
+  expect(leaseC.engine).toBe(leaseA.engine);
+  expect(state.created.length).toBe(createdBefore + 1);
+  await leaseC.release();
+
+  const brokenLease = await identity.acquireCryptoEngine();
+  const concurrentLease = await identity.acquireCryptoEngine();
+  await brokenLease.release(true);
+  expect(sharedRecord.destroyed).toBe(false);
+  await concurrentLease.release();
+  expect(sharedRecord.destroyed).toBe(true);
+
+  const freshLease = await identity.acquireCryptoEngine();
+  expect(freshLease.engine).not.toBe(leaseA.engine);
+  const freshRecord = state.created.at(-1)!;
+  await freshLease.release();
+  expect(freshRecord.destroyed).toBe(false);
+
+  state.relayGeneration += 1;
+  for (const listener of [...state.routeListeners]) listener();
+  expect(freshRecord.destroyed).toBe(true);
+});
+
+it('overflows beyond the shared crypto session cap into ephemeral engines and destroys all handles on clearMobileAgentNetIdentity', async () => {
+  issuedAt = Date.now() - 60_000;
+  const identity = await ensureMobileAgentNetIdentity(options);
+  const createdBefore = state.created.length;
+
+  const sharedLeases = await Promise.all(
+    Array.from({ length: 12 }, () => identity.acquireCryptoEngine()),
+  );
+  expect(state.created.length).toBe(createdBefore + 1);
+  const sharedEngine = sharedLeases[0]!.engine;
+  expect(sharedLeases.every(lease => lease.engine === sharedEngine)).toBe(true);
+
+  const overflowLease = await identity.acquireCryptoEngine();
+  expect(overflowLease.engine).not.toBe(sharedEngine);
+  expect(state.created.length).toBe(createdBefore + 2);
+  const overflowRecord = state.created.at(-1)!;
+  await overflowLease.release();
+  expect(overflowRecord.destroyed).toBe(true);
+
+  for (const lease of sharedLeases) await lease.release();
+  const sharedRecord = state.created[createdBefore]!;
+  expect(sharedRecord.destroyed).toBe(false);
+
+  await clearMobileAgentNetIdentity();
+  expect(sharedRecord.destroyed).toBe(true);
+  expect(state.created.every(record => record.destroyed)).toBe(true);
 });

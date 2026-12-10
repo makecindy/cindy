@@ -11,8 +11,15 @@ import { getMobileAgentNetPreferences } from './agentNetPreferences';
 import { MobileAgentNetEngine, type NativeAgentNetOptions } from './agentNetNative';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
 import { completeSelfHostedAgentNetMembership } from './selfHostedRelay';
-import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
+import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 import { clearMobileAgentNetMediaRoutes, mobileAgentNetMediaRoute } from './agentNetMediaRouteStore';
+
+const MAX_SHARED_CRYPTO_SESSIONS = 12;
+
+export interface MobileAgentNetCryptoLease {
+  engine: MobileAgentNetEngine;
+  release(broken?: boolean): Promise<void>;
+}
 
 export interface MobileAgentNetEnrollmentOptions {
   deviceId: string;
@@ -29,6 +36,7 @@ export interface PreparedMobileAgentNetIdentity {
   legacySigning: boolean;
   newTransportEngine(extraGuard: () => void, enhancedTransport: boolean): Promise<MobileAgentNetEngine>;
   newCryptoEngine(extraGuard: () => void): Promise<MobileAgentNetEngine>;
+  acquireCryptoEngine(extraGuard?: () => void): Promise<MobileAgentNetCryptoLease>;
   dispose(): Promise<void>;
 }
 interface OfficialRecord { version: 2; seed: string; rootPublicKey?: string; certificate?: DeviceCertificate; }
@@ -144,10 +152,116 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
     mediaRoute: mobileAgentNetMediaRoute(base),
   });
   if (existing) existing.replaceCredentials(signer, certificate);
+  let sharedCrypto: MobileAgentNetEngine | null = null;
+  let sharedCryptoPending: Promise<MobileAgentNetEngine> | null = null;
+  let disposed = false;
+  const leases = new Map<MobileAgentNetEngine, number>();
+  const destroyEngine = (engine: MobileAgentNetEngine | null): Promise<void> => {
+    if (!engine) return Promise.resolve();
+    leases.delete(engine);
+    return engine.destroy().catch(() => undefined);
+  };
+  const leaseShared = (engine: MobileAgentNetEngine): MobileAgentNetCryptoLease => {
+    leases.set(engine, (leases.get(engine) ?? 0) + 1);
+    let released = false;
+    return {
+      engine,
+      release: async (broken = false) => {
+        if (released) return;
+        released = true;
+        const remaining = Math.max(0, (leases.get(engine) ?? 1) - 1);
+        if (remaining === 0) leases.delete(engine);
+        else leases.set(engine, remaining);
+        if (broken && sharedCrypto === engine) sharedCrypto = null;
+        if (sharedCrypto !== engine && (remaining === 0 || disposed || engine.isDestroyed === true)) {
+          await destroyEngine(engine);
+        }
+      },
+    };
+  };
+  const unsubscribeRoute = typeof subscribeSelfHostedRelayRoute === 'function'
+    ? subscribeSelfHostedRelayRoute(() => {
+        try { guard(); }
+        catch {
+          const activeEngines = new Set<MobileAgentNetEngine>(leases.keys());
+          if (sharedCrypto) activeEngines.add(sharedCrypto);
+          sharedCrypto = null;
+          for (const engine of activeEngines) void destroyEngine(engine);
+        }
+      })
+    : () => {};
+  const cryptoGuard = () => {
+    if (disposed) throw new Error('AGENT_NET_OWNER_CHANGED');
+    guard();
+  };
+  const acquireCryptoEngine = async (extraGuard?: () => void): Promise<MobileAgentNetCryptoLease> => {
+    cryptoGuard();
+    extraGuard?.();
+    if (sharedCrypto && sharedCrypto.isDestroyed === true) {
+      leases.delete(sharedCrypto);
+      sharedCrypto = null;
+    }
+    if (sharedCrypto && (leases.get(sharedCrypto) ?? 0) < MAX_SHARED_CRYPTO_SESSIONS) {
+      return leaseShared(sharedCrypto);
+    }
+    if (sharedCrypto && (leases.get(sharedCrypto) ?? 0) >= MAX_SHARED_CRYPTO_SESSIONS) {
+      const ephemeral = await MobileAgentNetEngine.create({ ...native, udp: false }, () => { cryptoGuard(); extraGuard?.(); });
+      return { engine: ephemeral, release: () => ephemeral.destroy().catch(() => undefined) };
+    }
+    if (!sharedCryptoPending) {
+      const creation = MobileAgentNetEngine.create({ ...native, udp: false }, cryptoGuard).then(
+        engine => {
+          if (sharedCryptoPending === creation) sharedCryptoPending = null;
+          if (disposed) {
+            void engine.destroy().catch(() => undefined);
+            throw new Error('AGENT_NET_OWNER_CHANGED');
+          }
+          try {
+            cryptoGuard();
+          } catch (error) {
+            void engine.destroy().catch(() => undefined);
+            throw error;
+          }
+          sharedCrypto = engine;
+          return engine;
+        },
+        error => {
+          if (sharedCryptoPending === creation) sharedCryptoPending = null;
+          throw error;
+        },
+      );
+      sharedCryptoPending = creation;
+    }
+    const engine = await sharedCryptoPending;
+    if (disposed || engine.isDestroyed === true) throw new Error('AGENT_NET_OWNER_CHANGED');
+    cryptoGuard();
+    extraGuard?.();
+    if (sharedCrypto !== engine || (leases.get(engine) ?? 0) >= MAX_SHARED_CRYPTO_SESSIONS) {
+      const ephemeral = await MobileAgentNetEngine.create({ ...native, udp: false }, () => { cryptoGuard(); extraGuard?.(); });
+      return { engine: ephemeral, release: () => ephemeral.destroy().catch(() => undefined) };
+    }
+    return leaseShared(engine);
+  };
   return { scope, api, signer, seed: native.seed, context: native.context, legacySigning: native.legacySigning === true,
     newTransportEngine(extraGuard, enhancedTransport) { return MobileAgentNetEngine.create({ ...native, udp: true, enhancedTransport }, () => { guard(); extraGuard(); }); },
     newCryptoEngine(extraGuard) { return MobileAgentNetEngine.create({ ...native, udp: false }, () => { guard(); extraGuard(); }); },
-    dispose: () => signer.destroy() };
+    acquireCryptoEngine,
+    dispose: async () => {
+      if (disposed) return;
+      disposed = true;
+      unsubscribeRoute();
+      const pending = sharedCryptoPending;
+      sharedCryptoPending = null;
+      const activeEngines = new Set<MobileAgentNetEngine>(leases.keys());
+      if (sharedCrypto) activeEngines.add(sharedCrypto);
+      sharedCrypto = null;
+      leases.clear();
+      await Promise.all([
+        signer.destroy().catch(() => undefined),
+        ...[...activeEngines].map(engine => engine.destroy().catch(() => undefined)),
+        pending ? pending.then(engine => engine.destroy().catch(() => undefined), () => undefined) : Promise.resolve(),
+      ]);
+    } };
 }
 
 export async function ensureMobileAgentNetIdentity(options: MobileAgentNetEnrollmentOptions): Promise<PreparedMobileAgentNetIdentity> {

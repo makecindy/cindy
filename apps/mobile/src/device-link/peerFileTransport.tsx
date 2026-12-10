@@ -49,6 +49,7 @@ import {
   installPeerFileDownload,
   installPeerInvoke,
   installPeerUpload,
+  installPeerUploadAvailability,
   installPeerUploadProbe,
   installPeerReset,
   recordPeerMedia,
@@ -193,8 +194,9 @@ export function PeerFileTransport() {
     if (action === "close") { streams.current.delete(String(args[0])); return Promise.resolve(undefined); }
     if (action === "stats") return Promise.resolve(undefined);
     if (action === "invoke") {
-      const [, payload, timeoutMs] = args as [string, string, number | undefined];
+      const [, payload, timeoutMs, body] = args as [string, string, number | undefined, string | undefined];
       return link.invoke<unknown>(stream.device, FILE_PEER_CHANNEL, [{ action: "stream-rpc", connection: stream.remote, payload,
+        ...(body !== undefined ? { body } : {}),
         ...(timeoutMs ? { timeoutMs } : {}) }]).then((result) => {
         if (typeof result !== "string") throw new Error("FILE_PEER_UNAVAILABLE");
         return result;
@@ -353,6 +355,7 @@ export function PeerFileTransport() {
       rpc: boolean;
       attachments: boolean;
       largeAttachments: boolean;
+      streamAttachments: boolean;
       rangeReads: boolean;
       path: FileTransferPath;
       reuseMs: number | null;
@@ -469,6 +472,7 @@ export function PeerFileTransport() {
             streaming?: boolean;
             attachments?: boolean;
             largeAttachments?: boolean;
+            streamAttachments?: boolean;
             rangeReads?: boolean;
             idleMs?: number;
             sessionBound?: boolean;
@@ -546,6 +550,7 @@ export function PeerFileTransport() {
             rpc: caps.streaming === true,
             attachments: caps.attachments === true,
             largeAttachments: caps.largeAttachments === true,
+            streamAttachments: caps.streamAttachments === true,
             rangeReads: caps.rangeReads === true,
             path: 'unknown',
             reuseMs: filePeerReuseMs(caps.idleMs, caps.sessionBound),
@@ -921,8 +926,13 @@ export function PeerFileTransport() {
         )
       );
     });
+    const unregisterUploadAvailability = installPeerUploadAvailability((device, size) => {
+      if (!current() || cooldown.current.remaining(device)) return false;
+      if (connection?.device === device) return canSendPeerAttachment(connection, size);
+      return true;
+    });
     const unregisterUpload = installPeerUpload(
-      (device, uri, metadata, signal) => {
+      (device, uri, metadata, signal, onProgress) => {
         const current = captureDevice(device);
         return queueRead(
           "connection",
@@ -930,6 +940,24 @@ export function PeerFileTransport() {
             const check = () => {
               if (!current() || signal?.aborted)
                 throw new Error("FILE_PEER_CANCELLED");
+            };
+            const awaitUpload = <T,>(work: Promise<T>): Promise<T> => {
+              if (!signal) return work;
+              if (signal.aborted) return Promise.reject(new Error("FILE_PEER_CANCELLED"));
+              return new Promise<T>((resolve, reject) => {
+                const onAbort = () => reject(new Error("FILE_PEER_CANCELLED"));
+                signal.addEventListener("abort", onAbort, { once: true });
+                work.then(
+                  (value) => {
+                    signal.removeEventListener("abort", onAbort);
+                    resolve(value);
+                  },
+                  (error) => {
+                    signal.removeEventListener("abort", onAbort);
+                    reject(error);
+                  },
+                );
+              });
             };
             check();
             if (cooldown.current.remaining(device)) return null;
@@ -948,6 +976,26 @@ export function PeerFileTransport() {
               busy = true;
               handle = new File(uri).open();
               const transferStartedAt = Date.now();
+              const sendAttachment = (
+                request: Record<string, unknown>,
+                timeoutMs?: number,
+                body?: string,
+              ) => {
+                const payload = JSON.stringify({
+                  channel: FILE_PEER_CHANNEL,
+                  args: [
+                    {
+                      action: "attachment",
+                      connection: active.remote,
+                      request,
+                    },
+                  ],
+                });
+                const invokeArgs = body === undefined
+                  ? [active.id, payload, timeoutMs]
+                  : [active.id, payload, timeoutMs, body];
+                return command("invoke", invokeArgs, timeoutMs);
+              };
               const result = await uploadPeerAttachment(
                 metadata,
                 async (offset, length) => {
@@ -957,37 +1005,50 @@ export function PeerFileTransport() {
                     throw new Error("FILE_PEER_CHANGED");
                   return encodePeerAttachmentChunkBase64(bytes);
                 },
-                async (request, timeoutMs) => {
+                async (request, timeoutMs, body) => {
+                  if (request.op === "cancel") {
+                    if (!current()) throw new Error("FILE_PEER_CANCELLED");
+                    const raw = await sendAttachment(request, timeoutMs);
+                    const response = JSON.parse(String(raw));
+                    if (!response.ok) throw new Error("FILE_PEER_UPLOAD");
+                    return response.result;
+                  }
                   check();
-                  const raw = await command(
-                    "invoke",
-                    [
-                      active.id,
-                      JSON.stringify({
-                        channel: FILE_PEER_CHANNEL,
-                        args: [
-                          {
-                            action: "attachment",
-                            connection: active.remote,
-                            request,
-                          },
-                        ],
-                      }),
-                      timeoutMs,
-                    ],
-                    timeoutMs,
-                  );
+                  const sent = sendAttachment(request, timeoutMs, body);
+                  if (request.op === "begin") {
+                    void sent
+                      .then((raw) => {
+                        const ticket = signal?.aborted
+                          ? JSON.parse(String(raw))?.result?.ticket
+                          : undefined;
+                        if (typeof ticket === "string" && current()) {
+                          return sendAttachment({ op: "cancel", ticket });
+                        }
+                        return undefined;
+                      })
+                      .catch(() => {});
+                  }
+                  const raw = await awaitUpload(sent);
                   check();
                   const response = JSON.parse(String(raw));
                   if (!response.ok) throw new Error("FILE_PEER_UPLOAD");
                   return response.result;
                 },
                 check,
+                onProgress
+                  ? (bytes) => {
+                      try {
+                        onProgress(bytes, metadata.size);
+                      } catch {}
+                    }
+                  : undefined,
+                active.streamAttachments === true,
               );
               const ms = Date.now() - transferStartedAt;
               mobileDebugLog("debug", "files", "peer attachment uploaded", {
                 bytes: metadata.size,
                 transferMs: ms,
+                stream: active.streamAttachments === true,
                 bytesPerSecond: Math.round(
                   (metadata.size * 1000) / Math.max(1, ms),
                 ),
@@ -996,6 +1057,7 @@ export function PeerFileTransport() {
             } catch {
               check();
               cooldown.current.fail(device);
+              if (connection?.device === device) close();
               return null;
             } finally {
               try {
@@ -1052,6 +1114,7 @@ export function PeerFileTransport() {
       unregister();
       unregisterInvoke();
       unregisterUpload();
+      unregisterUploadAvailability();
       unregisterUploadProbe();
       unregisterReset();
       for (const p of pending.current.values()) {
