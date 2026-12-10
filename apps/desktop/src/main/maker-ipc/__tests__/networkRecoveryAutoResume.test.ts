@@ -1184,17 +1184,27 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       id: 'acp-wait', sessionId, kind: 'queue-head', item, error: 'ETIMEDOUT', reason: 'network',
       firstFailedAt: now, savedAt: now, expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0, route: 'local',
     };
-    const token = coordinator.restoreNetworkRecovery(sessionId, record, coordinator.getGeneration(sessionId))!;
+    const root = mkdtempSync(join(tmpdir(), 'acp-recovery-'));
+    dirs.push(root);
+    const makeStore = () => createNetworkRecoveryStore({
+      filePath: () => join(root, 'waits.json'), scopeKey: () => 'owner',
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const store = makeStore();
+    expect(await store.save(record, () => true)).toBe(true);
+    const [restored] = makeStore().readAll();
+    expect(restored?.item.clientId).toBe(item.clientId);
+    const token = coordinator.restoreNetworkRecovery(sessionId, restored!, coordinator.getGeneration(sessionId))!;
     expect(coordinator.armNetworkRecoveryWait(sessionId, token, record.expiresAt, 'network')).toBe(true);
     const saved = new Map([[sessionId, { token, record }]]);
-    const take = vi.fn(async () => true);
+    const take = vi.spyOn(store, 'take');
     const probe = Promise.withResolvers<boolean>();
     const entered = Promise.withResolvers<void>();
     const check = vi.fn().mockResolvedValueOnce(false).mockImplementationOnce(() => { entered.resolve(); return probe.promise; });
     const wake = createStartupNetworkWake({
       activeOwnerScopeKey: () => 'owner', agentInputCoordinatorHolder: coordinator, networkRecoverySuspended: false,
       savedNetworkRecoveryWaits: saved, isSavedNetworkRecoveryWaitValid: async () => true,
-      pendingSchedulerAutoResumeRunBySession: new Map(), networkRecoveryStore: { take },
+      pendingSchedulerAutoResumeRunBySession: new Map(), networkRecoveryStore: store,
       isLocalSleepWait: () => true, isLocalSleepExecution, getSelfDeviceId: () => 'local',
       readSubscriptionRuntimeSession: async () => ({ agentKind: 'acp', providerId: 'acp-plugin:test:harness' }),
       checkBoundPluginAccountForNetworkRecovery: check,
@@ -1212,6 +1222,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     if (outcome === 'ready') {
       await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
       expect(take).toHaveBeenCalledOnce();
+      expect(makeStore().readAll()).toEqual([]);
     } else {
       expect(sent).not.toHaveBeenCalled();
       expect(take).not.toHaveBeenCalled();

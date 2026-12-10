@@ -85,6 +85,7 @@ const {
   acquirePluginEngineAccount,
   canSwitchHostedPluginEngineAccount,
   checkBoundPluginAccountForNetworkRecovery,
+  refreshPluginEngineAccountForSend,
   checkLocalPluginEngineCandidateAvailable,
   listPluginEnginePoolSources,
   probeLocalPluginEngineCandidateAvailable,
@@ -201,12 +202,15 @@ describe('plugin engine account pool', () => {
     await writePluginEngineBindings(ENGINE, keys, A, PROVIDER);
     const old = Promise.withResolvers<Awaited<ReturnType<typeof pluginHarnesses.readPluginHarnessAccountStatus>>>();
     const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
-    probe.mockClear().mockReturnValueOnce(old.promise);
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      const offline = expect(acquirePluginEngineAccount(PROVIDER, undefined, keys)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
-      expect(probe).toHaveBeenCalledOnce();
+      probe.mockResolvedValueOnce({ state: 'signed-out' });
+      await expect(acquirePluginEngineAccount(PROVIDER, undefined, keys)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
       vi.setSystemTime(Date.now() + 61_000);
+      probe.mockClear().mockReturnValueOnce(old.promise);
+      const offline = refreshPluginEngineAccountForSend(ENGINE, A);
+      expect(probe).toHaveBeenCalledOnce();
+      vi.setSystemTime(Date.now() + 1);
       const afterReconnect = checkBoundPluginAccountForNetworkRecovery(sessionId, { providerId: PROVIDER }, Date.now());
       old.resolve({ state: 'signed-out' });
       await offline;
@@ -217,6 +221,19 @@ describe('plugin engine account pool', () => {
       expect(probe.mock.calls.map(([, dir]) => path.basename(dir!))).toEqual([A, A]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('leaves healthy accounts and unrelated failed reads to ordinary admission', async () => {
+    const sessionId = 'healthy-bound';
+    await writePluginEngineBindings(ENGINE, [`task:${sessionId}`], A, PROVIDER);
+    const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    for (const status of [{ state: 'signed-in' as const }, null]) {
+      probe.mockResolvedValueOnce(status);
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+      probe.mockClear();
+      expect(await checkBoundPluginAccountForNetworkRecovery(sessionId, { providerId: PROVIDER }, Date.now())).toBe(true);
+      expect(probe).not.toHaveBeenCalled();
     }
   });
 
