@@ -5,6 +5,7 @@ import { createRemoteBotSettingsTarget } from '@/features/bots/remoteBotSettings
 import { hostDeclaresBotSettings, readBotSettingsCaps } from '@/features/bots/remoteBotSettingsClient';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
+  Archive,
   ArrowUpRight,
   BookOpen,
   GitPullRequest,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { MemoryRouter, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { prNumberLabel, prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -35,6 +37,10 @@ import {
 } from '@/features/bots/useBotWorkspaceData';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
+import {
+  usePartnerInboxTaskAction,
+  type PartnerInboxTaskActionKind,
+} from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { groupSessions } from '@/features/cc-agent/lib/projectGrouping';
 import { buildSessionSourceLabelMap } from '@/features/cc-agent/lib/sessionSourceLabel';
@@ -68,6 +74,7 @@ import {
   BotPanelMemoryTab,
 } from './BotGlanceSubTabs';
 import { BotTaskDetailPane } from './BotTaskDetailPane';
+import { canToggleTaskArchive, useBotInboxArchive } from './useBotInboxArchive';
 
 const PREVIEW_LIMIT = 5;
 const ROOT_CLASS_NAME = 'app-wallpaper-surface flex h-full min-h-0 w-full flex-col bg-[var(--surface)]';
@@ -81,17 +88,23 @@ function TaskRow({
   sourceLabel,
   onDrillIn,
   onOpenInMain,
+  onArchive,
+  onTaskAction,
 }: {
   item: BotWorkspaceTaskItem;
   variant: SidebarMainViewMode;
   sourceLabel?: string;
   onDrillIn: () => void;
   onOpenInMain: () => void;
+  onArchive: () => void;
+  onTaskAction: (session: BotWorkspaceTaskItem['session'], action: PartnerInboxTaskActionKind) => void;
 }) {
   const { t } = useTranslation();
   const rowProps = {
     session: item.session,
     inboxMode: true,
+    hideInboxActions: item.bucket === 'working',
+    allowInboxActions: !isSharedTaskPeer(item.session.deviceLinkDeviceId ?? ''),
     taskInfoMode: 'inbox',
     sourceLabel,
     navigationOnly: true,
@@ -100,15 +113,26 @@ function TaskRow({
     inboxAttention: item.attention ?? undefined,
     hasAttentionNotification: item.attention != null,
     onClick: onDrillIn,
-    onAction: ignoreTaskMutation,
+    onAction: (_id: string, action: Parameters<SessionItemProps['onAction']>[1]) => {
+      if (action === 'complete' || action === 'unarchive') {
+        onTaskAction(item.session, action);
+      }
+    },
     onRename: ignoreTaskMutation,
     onTogglePin: ignoreTaskMutation,
     registerPrInfo: false,
-    navigationAction: !isSidebarWindow() ? (
-      <SessionAction label={t('bots.workspace.openInMain')} onClick={onOpenInMain} isActive={false}>
-        <ArrowUpRight size={13} aria-hidden />
-      </SessionAction>
-    ) : null,
+    navigationActions: [
+      ...(item.session.status === 'active' && canToggleTaskArchive(item.session) ? [
+        <SessionAction key="archive" label={t('ccAgent.sidebar.sessionMenu.archived')} onClick={onArchive} isActive={false}>
+          <Archive size={13} aria-hidden />
+        </SessionAction>,
+      ] : []),
+      ...(!isSidebarWindow() ? [
+        <SessionAction key="open" label={t('bots.workspace.openInMain')} onClick={onOpenInMain} isActive={false}>
+          <ArrowUpRight size={13} aria-hidden />
+        </SessionAction>,
+      ] : []),
+    ],
   } satisfies SessionItemProps;
   return (
     <div data-testid="bot-glance-panel-task">
@@ -247,6 +271,8 @@ function BotGlanceTabBodyInner({
   const [computersOpen, setComputersOpen] = useState(false);
   const expansion = useTaskInboxSectionExpansion();
   const { mode: sessionVariant } = useSidebarMainViewMode('inbox');
+  const handlePartnerTaskAction = usePartnerInboxTaskAction();
+  const toggleArchive = useBotInboxArchive();
 
   const matchedLocalProfile = useMemo(
     () => (!state.deviceId ? localProfiles.find((b) => b.id === state.botId) : undefined),
@@ -669,6 +695,11 @@ function BotGlanceTabBodyInner({
                   sourceLabel={sourceLabels.get(taskRowKey(item))}
                   onDrillIn={() => selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)}
                   onOpenInMain={() => void openTaskInMain(item)}
+                  onArchive={() => void toggleArchive(item.session)}
+                  onTaskAction={(session, action) => {
+                    if (action === 'unarchive') void toggleArchive(session);
+                    else void handlePartnerTaskAction(session, action);
+                  }}
                 />
               )}
               {...preview}

@@ -1196,7 +1196,12 @@ export function useSyncedComposerDraft(
             return;
           }
           if (!res) break;
-          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          const hasPendingTextToValidate =
+            pendingTextRef.current !== null ||
+            readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText === true;
+          if (res.applied || res.draft || !hasPendingTextToValidate) {
+            revisionRef.current = Math.max(revisionRef.current, res.revision);
+          }
           pendingRemovedIdsRef.current.delete(attachmentId);
           clearPendingRemoteDraftAttachmentRemoval(deviceId, sessionKey, attachmentId);
         } catch {
@@ -1529,7 +1534,12 @@ export function useSyncedComposerDraft(
           ) {
             return;
           }
-          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          const hasPendingTextToValidate =
+            pendingTextRef.current !== null ||
+            readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.dirtyText === true;
+          if (res.applied || res.draft || !hasPendingTextToValidate) {
+            revisionRef.current = Math.max(revisionRef.current, res.revision);
+          }
           pendingRemovedIdsRef.current.delete(attachmentId);
           clearPendingRemoteDraftAttachmentRemoval(targetDeviceId, targetSessionKey, attachmentId);
         })

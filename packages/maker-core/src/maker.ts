@@ -119,6 +119,11 @@ export class SessionCreationCleanupPendingError extends Error {
   }
 }
 
+interface SessionCreationObserver {
+  assertStartCurrent(): void;
+  onCreated(session: Session): void;
+}
+
 export interface CreateSessionOptions extends StartSessionOptions {
   preserveStartupStoppedError?: boolean;
   hostStartupPreferences?: SessionStartupPreferences;
@@ -519,12 +524,12 @@ export class Maker {
     }
   }
 
-  async createSession(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  async createSession(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     if (this.shutdownStarted) {
       throw new Error('Maker is shutting down; refusing to create a new session');
     }
-    const creation = this.createSessionWhileRunning(opts, signal);
+    const creation = this.createSessionWhileRunning(opts, signal, observer);
     this.pendingSessionCreations.add(creation);
     try {
       return await creation;
@@ -552,10 +557,10 @@ export class Maker {
     });
   }
 
-  private async createSessionWhileRunning(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  private async createSessionWhileRunning(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     if (!opts.id) {
-      return this.createSessionOnce(opts, signal);
+      return this.createSessionOnce(opts, signal, observer);
     }
 
     if (this.failedHandleCleanups.has(opts.id)) {
@@ -566,13 +571,13 @@ export class Maker {
     const cancelled = this.inFlightSessionCreations.get(opts.id);
     if (cancelled?.signal?.aborted) {
       await this.waitForSessionCleanup(cancelled.promise.then(() => undefined, () => undefined), signal);
-      return this.createSessionWhileRunning(opts, signal);
+      return this.createSessionWhileRunning(opts, signal, observer);
     }
 
     const existing = this.activeSessions.get(opts.id);
     if (existing?.hasStartedClosing()) {
       await this.waitForSessionCleanup(existing.close(), signal);
-      return this.createSessionWhileRunning(opts, signal);
+      return this.createSessionWhileRunning(opts, signal, observer);
     }
     if (existing?.getStatus() === 'error') {
       try {
@@ -589,7 +594,7 @@ export class Maker {
     const inFlight = this.inFlightSessionCreations.get(opts.id);
     if (inFlight) return inFlight.promise;
 
-    const creation = { promise: this.createSessionOnce(opts, signal), signal };
+    const creation = { promise: this.createSessionOnce(opts, signal, observer), signal };
     this.inFlightSessionCreations.set(opts.id, creation);
     try {
       return await creation.promise;
@@ -600,7 +605,7 @@ export class Maker {
     }
   }
 
-  private async createSessionOnce(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+  private async createSessionOnce(opts: CreateSessionOptions, signal?: AbortSignal, observer?: SessionCreationObserver): Promise<Session> {
     signal?.throwIfAborted();
     const agent = opts.agentDeviceId && (this.startDeviceAgentSession || opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp')
       ? this.agents[opts.agentKind] : this.requireAgent(opts.agentKind);
@@ -741,6 +746,7 @@ export class Maker {
           threadId: startOpts.resumeSessionId,
         });
       }
+      observer?.assertStartCurrent();
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
       if (opts.agentKind === 'acp') {
@@ -893,6 +899,7 @@ export class Maker {
       existingRowBeforePersistence = opts.id ? await this.storage.get(opts.id) : null;
       signal?.throwIfAborted();
       checkPluginOwner(existingRowBeforePersistence);
+      observer?.assertStartCurrent();
       if (existingRowBeforePersistence) {
         if (opts.agentKind !== 'acp') nativeOwner.sdkSessionId = existingRowBeforePersistence.sdkSessionId;
         updatedSdkSessionId = handle.id !== '<pending>'
@@ -1141,6 +1148,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
+    observer?.onCreated(session);
     return session;
   }
 

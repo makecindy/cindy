@@ -37,7 +37,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-vi.mock('../pre-run-hook', () => ({
+vi.mock('../pre-run-hook', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pre-run-hook')>()),
   executePreRunHook: executePreRunHookMock,
   buildSkipResultText: (hook: { exitCode?: number | null }) => `exit ${hook.exitCode ?? '?'}`,
   formatPreRunHookFailure: (hook: { error?: string; exitCode?: number | null }) =>
@@ -252,6 +253,7 @@ describe('ScriptScheduleRunner', () => {
   it('restores an archived script owner and leaves it active after an idle check', async () => {
     const owner = { status: 'archived' };
     const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
+    getSessionRowSnapshotStrict.mockImplementation(async () => ({ ...owner }));
     restoreArchivedSessionForSend.mockImplementation(async () => { owner.status = 'active'; });
     executePreRunHookMock.mockImplementation(async () => {
       expect(owner.status).toBe('active');
@@ -1274,6 +1276,88 @@ describe('ScriptScheduleRunner', () => {
         expect(executePreRunHookMock).not.toHaveBeenCalled();
       }
       expect(spawnMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { relation: 'separate-project', expectsFallback: true },
+      { relation: 'same-dir', expectsFallback: false },
+      { relation: 'child-dir', expectsFallback: false },
+    ] as const)('handles missing non-managed owner directory for $relation without mkdir', async ({ relation, expectsFallback }) => {
+      priorUserDataDir = getUserDataDir();
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-script-ext-fallback-'));
+      tempRoots.push(tempRoot);
+      const ownerRoot = path.join(tempRoot, 'owners', 'owner-1');
+      await fs.mkdir(ownerRoot, { recursive: true });
+      configureUserDataDir(tempRoot);
+      ownerPathSpy = vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockImplementation((...parts: string[]) =>
+        path.join(ownerRoot, ...parts),
+      );
+
+      const separateDir = path.join(tempRoot, 'separate-project');
+      await fs.mkdir(separateDir, { recursive: true });
+      const missingExternalDir = path.join(tempRoot, 'removed-external-worktree');
+      const scriptWorkingDir =
+        relation === 'separate-project'
+          ? separateDir
+          : relation === 'same-dir'
+            ? missingExternalDir
+            : path.join(missingExternalDir, 'packages', 'app');
+
+      const owner = { status: 'active', workingDir: missingExternalDir, remoteHostId: null };
+      const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
+      getSessionRowSnapshotStrict.mockResolvedValue(owner);
+      executePreRunHookMock.mockResolvedValue({
+        decision: 'skip',
+        exitCode: 2,
+        durationMs: 1,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+      });
+
+      const runner = new ScriptScheduleRunner({
+        broker: { call: vi.fn() },
+        logger: {},
+        getDb: () => db as never,
+        scheduler: { pause: vi.fn() } as never,
+      });
+
+      const call = runner.fire(
+        {
+          ...schedule(),
+          targetSessionId: `script-ext-owner-${relation}`,
+          workingDir: scriptWorkingDir,
+          preRunHook: { command: 'node check.mjs' },
+        },
+        { runId: `run-ext-${relation}`, firedAt: 1, signal: new AbortController().signal },
+      );
+
+      if (expectsFallback) {
+        await expect(call).resolves.toMatchObject({ skipped: true });
+        expect(executePreRunHookMock).toHaveBeenCalledWith(
+          expect.objectContaining({ cwd: scriptWorkingDir }),
+        );
+      } else {
+        await expect(call).rejects.toThrow(/working directory does not exist/i);
+        expect(executePreRunHookMock).not.toHaveBeenCalled();
+      }
+      await expect(fs.stat(missingExternalDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(spawnMock).not.toHaveBeenCalled();
+    });
+
+    it('diagnoses script spawn ENOENT as missing working directory instead of spawn /bin/sh ENOENT', async () => {
+      const missingDir = path.join(os.tmpdir(), `cindy-script-missing-cwd-${process.pid}-${Date.now()}`);
+      const child = childProcess();
+      spawnMock.mockReturnValue(child);
+      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      const pending = runner.fire(
+        { ...schedule(), workingDir: missingDir },
+        { runId: 'run-missing-cwd', firedAt: 1, signal: new AbortController().signal },
+      );
+      await vi.waitFor(() => expect(spawnMock).toHaveBeenCalled());
+      child.emit('error', Object.assign(new Error('spawn /bin/sh ENOENT'), { code: 'ENOENT' }));
+      child.emit('close', null);
+      await expect(pending).rejects.toThrow(`script spawn failed: working directory does not exist: ${missingDir}`);
     });
   });
 
