@@ -1408,6 +1408,7 @@ describe('model group session bindings', () => {
       releaseForeignProviderGroup,
       applySameEngineRoute,
       performCrossSwitch,
+      commitRoutePick: () => {},
     }, sessionId);
 
     expect(applied.switched).toBe(switched);
@@ -1452,6 +1453,7 @@ describe('model group session bindings', () => {
       evaluateTurnRouting: vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const })),
       applySameEngineRoute: vi.fn(async () => ({})),
       performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: () => {},
     }, sessionId);
 
     expect(applied).toEqual({ switched: false });
