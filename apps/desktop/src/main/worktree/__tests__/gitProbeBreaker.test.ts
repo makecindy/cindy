@@ -91,62 +91,73 @@ describe('createConsecutiveTimeoutBreaker', () => {
     expect(breaker.timeoutCount).toBe(3);
   });
 
-  it('serializes confirmation probes one at a time after timeouts and resumes full concurrency after success or non-timeout error', async () => {
-    const breaker = createConsecutiveTimeoutBreaker(3);
-    const t1 = deferred<string>();
-    const t2 = deferred<string>();
-    const confirm = deferred<string>();
-    const resumedA = deferred<string>();
-    const resumedB = deferred<string>();
-    const startedLabels: string[] = [];
+  it.each(['success', 'non-timeout-error'] as const)(
+    'serializes confirmation probes one at a time after timeouts and resets consecutive count on %s',
+    async (outcome) => {
+      const breaker = createConsecutiveTimeoutBreaker(3);
+      const t1 = deferred<string>();
+      const t2 = deferred<string>();
+      const confirm = deferred<string>();
+      const resumedA = deferred<string>();
+      const resumedB = deferred<string>();
+      const startedLabels: string[] = [];
 
-    const p1 = breaker.run(() => {
-      startedLabels.push('t1');
-      return t1.promise;
-    });
-    const p2 = breaker.run(() => {
-      startedLabels.push('t2');
-      return t2.promise;
-    });
-    await Promise.resolve();
-    expect(startedLabels).toEqual(['t1', 't2']);
+      const p1 = breaker.run(() => {
+        startedLabels.push('t1');
+        return t1.promise;
+      });
+      const p2 = breaker.run(() => {
+        startedLabels.push('t2');
+        return t2.promise;
+      });
+      await Promise.resolve();
+      expect(startedLabels).toEqual(['t1', 't2']);
 
-    t1.reject(timeoutError());
-    await expect(p1).rejects.toMatchObject({ timedOut: true });
+      t1.reject(timeoutError());
+      await expect(p1).rejects.toMatchObject({ timedOut: true });
 
-    const pConfirm = breaker.run(() => {
-      startedLabels.push('confirm');
-      return confirm.promise;
-    });
-    const pResumedA = breaker.run(() => {
-      startedLabels.push('resumedA');
-      return resumedA.promise;
-    });
-    const pResumedB = breaker.run(() => {
-      startedLabels.push('resumedB');
-      return resumedB.promise;
-    });
-    await Promise.resolve();
-    expect(startedLabels).toEqual(['t1', 't2']);
+      const pConfirm = breaker.run(() => {
+        startedLabels.push('confirm');
+        return confirm.promise;
+      });
+      const pResumedA = breaker.run(() => {
+        startedLabels.push('resumedA');
+        return resumedA.promise;
+      });
+      const pResumedB = breaker.run(() => {
+        startedLabels.push('resumedB');
+        return resumedB.promise;
+      });
+      await Promise.resolve();
+      expect(startedLabels).toEqual(['t1', 't2']);
 
-    t2.reject(timeoutError());
-    await expect(p2).rejects.toMatchObject({ timedOut: true });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(startedLabels).toEqual(['t1', 't2', 'confirm']);
+      t2.reject(timeoutError());
+      await expect(p2).rejects.toMatchObject({ timedOut: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(startedLabels).toEqual(['t1', 't2', 'confirm']);
 
-    confirm.resolve('healthy');
-    await expect(pConfirm).resolves.toEqual({ skipped: false, value: 'healthy' });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(startedLabels).toEqual(['t1', 't2', 'confirm', 'resumedA', 'resumedB']);
-    expect(breaker.tripped).toBe(false);
+      if (outcome === 'success') {
+        confirm.resolve('healthy');
+        await expect(pConfirm).resolves.toEqual({ skipped: false, value: 'healthy' });
+      } else {
+        confirm.reject(new GitExecError({ args: ['status'], exitCode: 128, stdout: '', stderr: 'corrupt' }));
+        await expect(pConfirm).rejects.toMatchObject({ exitCode: 128 });
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(startedLabels).toEqual(['t1', 't2', 'confirm', 'resumedA', 'resumedB']);
+      expect(breaker.tripped).toBe(false);
 
-    resumedA.resolve('a');
-    resumedB.reject(new GitExecError({ args: ['status'], exitCode: 128, stdout: '', stderr: 'corrupt' }));
-    await expect(pResumedA).resolves.toEqual({ skipped: false, value: 'a' });
-    await expect(pResumedB).rejects.toMatchObject({ exitCode: 128 });
-    expect(breaker.tripped).toBe(false);
-    expect(breaker.trySkip()).toBe(false);
-  });
+      resumedA.reject(timeoutError());
+      await expect(pResumedA).rejects.toMatchObject({ timedOut: true });
+      expect(breaker.tripped).toBe(false);
+
+      resumedB.resolve('b');
+      await expect(pResumedB).resolves.toEqual({ skipped: false, value: 'b' });
+      expect(breaker.tripped).toBe(false);
+      expect(breaker.trySkip()).toBe(false);
+      expect(breaker.timeoutCount).toBe(3);
+    },
+  );
 });
