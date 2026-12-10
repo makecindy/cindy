@@ -503,6 +503,7 @@ export interface ImTurnRunner {
     botContextId: string,
     userId: string,
     scopeKey?: string,
+    beforeRotate?: () => Promise<unknown>,
   ): Promise<'unbound' | 'owner-dm' | 'rotated' | { unavailable: string }>;
   peekCompanionRouteTarget?(botContextId: string, userId: string, scopeKey?: string): Promise<ImSessionRow | null>;
   vendorOptionsForSession(sessionId: string): Record<string, unknown> | undefined;
@@ -855,6 +856,7 @@ export function createTurnRunner(
     botContextId: string,
     userId: string,
     scopeKey?: string,
+    beforeRotate?: () => Promise<unknown>,
   ): Promise<'unbound' | 'owner-dm' | 'rotated' | { unavailable: string }> {
     const companion = deps.companion;
     const botId = companionBotIdFor(botContextId, userId);
@@ -872,6 +874,7 @@ export function createTurnRunner(
     if (lane.kind === 'owner-dm') {
       return settle(await resolveCompanionRouteTarget(botContextId, userId, scopeKey, true), 'owner-dm');
     }
+    await beforeRotate?.();
     const routeKey = companionLaneRouteKey(channel, botContextId, lane);
     const archived = channel === 'imessage' ? await companion.archiveLane(routeKey, botId) : await companion.archiveLane(routeKey);
     for (const sessionId of archived) await disposeOneSession(sessionId);

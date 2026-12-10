@@ -128,6 +128,7 @@ export function createDurableImInbox(options: {
   const readInbox = options.inbox ?? getTaskInboxIngress;
   let closed = false, requested = false;
   let running: Promise<void> | undefined;
+  const activeInputs = new Map<string, () => void>();
   const resume = async () => { await drain().catch(retryDrain); };
   const wake = options.availability?.(resume) ?? new TaskEventInbox<TaskEvent>({
     policy: { eligible: () => !closed, deliver: async () => { await resume(); return { ok: true }; } },
@@ -168,8 +169,10 @@ export function createDurableImInbox(options: {
   }
 
   async function processRow(inbox: TaskInboxIngress, row: InboxIngressRecord, input: StoredInput, binding: Binding, generation: number): Promise<string | undefined> {
+    let cancelled = false;
     const check = () => {
       current(binding, generation);
+      if (cancelled) throw new Error('IM input cancelled');
       if (authority(input.event, binding) !== row.authority) throw new Error('IM lane authorization changed');
     };
     if (row.phase === 'claimed') {
@@ -185,6 +188,9 @@ export function createDurableImInbox(options: {
       check();
       await options.removeQueuedReaction?.(input.event, reaction);
     }
+    const pending = await inbox.read(row.source, row.messageId);
+    check();
+    if (!pending || pending.phase !== 'pending') return;
     let sessionId = input.sessionId, awaiting = false, accepted = false;
     const event: IMMessageEvent = { ...input.event, attachments: input.event.attachments.map(a => ({ ...a })), assertCurrent: check,
       delivery: {
@@ -193,12 +199,17 @@ export function createDurableImInbox(options: {
         accept() { check(); accepted = true; },
       },
     };
-    await options.process(event, async target => {
-      sessionId = target;
-      const latest = await inbox.read(row.source, row.messageId);
-      if (!latest) throw new Error('IM inbox input missing');
-      return prepareStoredImInputReceipt(inbox, latest, target, check);
-    });
+    activeInputs.set(row.messageId, () => { cancelled = true; });
+    try {
+      await options.process(event, async target => {
+        sessionId = target;
+        const latest = await inbox.read(row.source, row.messageId);
+        if (!latest) throw new Error('IM inbox input missing');
+        return prepareStoredImInputReceipt(inbox, latest, target, check);
+      });
+    } finally {
+      activeInputs.delete(row.messageId);
+    }
     check();
     const latest = await inbox.read(row.source, row.messageId);
     if (!latest || latest.phase !== 'pending') return;
@@ -342,6 +353,7 @@ export function createDurableImInbox(options: {
         const input = decode(row);
         if (input && inputLane(input.event) === inputLane(event) && authority(input.event, binding) === row.authority &&
             await inbox.settleRecord(row, () => current(binding, generation))) {
+          activeInputs.get(row.messageId)?.();
           count++;
           if (input.queuedReactionId) {
             current(binding, generation);

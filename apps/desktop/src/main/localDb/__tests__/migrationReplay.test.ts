@@ -40,7 +40,6 @@ function drizzleDir(): string {
   return path.join(desktopRoot(), 'drizzle');
 }
 
-// These older fixtures model only the tables needed through migration 177.
 function replaySparseFixture(db: Database.Database, currentVersion: number) {
   const pending = listMigrations(drizzleDir()).filter(migration => migration.seq > currentVersion && migration.seq <= 177);
   return runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion, pending });

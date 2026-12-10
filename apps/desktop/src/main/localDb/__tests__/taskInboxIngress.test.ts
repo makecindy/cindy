@@ -90,6 +90,38 @@ it('upgrades existing queue snapshots without breaking the deleted-task cleanup 
 });
 
 describe('persistent task inbox ingress', () => {
+  it('cancels in-flight and queued inputs only in the selected lane across restart', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'durable-im-cancel-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const source = 'im:feishu';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const first: IMMessageEvent = { channelName: 'feishu', contextId: 'bot', chatId: 'chat', senderId: 'owner',
+      messageId: 'first', text: 'first', attachments: [], unsupported: [] };
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const process = vi.fn(async (event: IMMessageEvent) => {
+      if (event.messageId === 'first') await blocked;
+      event.assertCurrent?.();
+      event.delivery!.accept();
+    });
+    const create = () => createDurableImInbox({ source, channel: 'feishu', binding: () => binding, process, isInteractionReply: () => false });
+    let inbox = create();
+    try {
+      expect(await inbox.admit(first)).toBe(true);
+      await vi.waitFor(() => expect(process).toHaveBeenCalledTimes(1));
+      expect(await inbox.admit({ ...first, messageId: 'second' })).toBe(true);
+      expect(await inbox.admit({ ...first, messageId: 'other', scopeKey: 'feishu-topic:root:thread:chat', replyThread: { rootMessageId: 'root', threadId: 'thread', parentMessageId: 'parent' } })).toBe(true);
+      expect(await inbox.cancelPending(first)).toBe(2);
+      release();
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'first']))).toMatchObject({ phase: 'settled' }));
+      inbox.close(); db.close(); db = connect(file);
+      process.mockClear(); inbox = create();
+      await inbox.restore();
+      expect(process.mock.calls.map(([event]) => event.messageId)).toEqual(['other']);
+    } finally { release(); inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
+  });
+
   it('restores unbound messages without changing the legacy session snapshot', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-test-'));
     const file = path.join(folder, 'test.sqlite');

@@ -174,7 +174,7 @@ export function createMessageHandler(
     }
 
     if (pureTextCommandInput && (isStopCommand(event.text) ||
-      (event.delivery && event.text.trim().toLowerCase() === '/stop'))) {
+      ((event.delivery || durable) && event.text.trim().toLowerCase() === '/stop'))) {
       let reply: string;
       let droppedExternal = 0;
       let cancellationError: string | undefined;
@@ -251,6 +251,7 @@ export function createMessageHandler(
           userId: event.senderId,
           ...(event.replyThread && event.scopeKey ? { scopeKey: event.scopeKey } : {}),
           ...(directChat ? { directChat: { chatId: event.chatId, generation: accountGeneration } } : {}),
+          ...(durable ? { cancelPendingInputs: () => durable!.cancelPending(event) } : {}),
           consumePendingOpener: sink,
         });
       } catch (err) {
