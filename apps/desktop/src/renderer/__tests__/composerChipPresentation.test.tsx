@@ -211,7 +211,7 @@ describe('composer atomic chip presentation', () => {
     if (mentionPos === null) throw new Error('Mention atom was not found');
 
     const originalPosAtCoords = editor.view.posAtCoords;
-    editor.view.posAtCoords = () => ({ pos: mentionPos!, inside: mentionPos! });
+    editor.view.posAtCoords = () => ({ pos: mentionPos!, inside: mentionPos!, affinity: 0 });
     const dataTransfer = new TestDataTransfer();
     await act(async () => {
       fireEvent.mouseDown(mention, { clientX: 1, clientY: 1 });
@@ -223,6 +223,7 @@ describe('composer atomic chip presentation', () => {
     editor.view.posAtCoords = () => ({
       pos: editor.state.doc.content.size - 1,
       inside: -1,
+      affinity: 0,
     });
     try {
       await act(async () => {

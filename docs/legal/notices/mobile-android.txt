@@ -1284,7 +1284,7 @@ SECTION 2: npm packages (603 packages)
 - balanced-match@4.0.4 — MIT — https://github.com/juliangruber/balanced-match
 - barcode-detector@3.2.5 — MIT — https://github.com/Sec-ant/barcode-detector
 - base64-js@1.5.1 — MIT — https://github.com/beatgammit/base64-js
-- baseline-browser-mapping@2.10.43 — Apache-2.0 — https://github.com/web-platform-dx/baseline-browser-mapping
+- baseline-browser-mapping@2.11.43 — Apache-2.0 — https://github.com/web-platform-dx/baseline-browser-mapping
 - big-integer@1.6.52 — Unlicense — https://github.com/peterolson/BigInteger.js
 - bonjour-service@1.4.4 — MIT — https://github.com/onlxltd/bonjour-service
 - boolbase@1.0.0 — ISC — https://github.com/fb55/boolbase
@@ -1293,12 +1293,12 @@ SECTION 2: npm packages (603 packages)
 - bplist-parser@0.3.2 — MIT — https://github.com/nearinfinity/node-bplist-parser
 - brace-expansion@5.1.4 — MIT — https://github.com/juliangruber/brace-expansion
 - braces@3.0.3 — MIT — https://github.com/micromatch/braces
-- browserslist@4.28.6 — MIT — https://github.com/browserslist/browserslist
+- browserslist@4.29.6 — MIT — https://github.com/browserslist/browserslist
 - bser@2.1.1 — Apache-2.0 — https://github.com/facebook/watchman
 - buffer-from@1.1.2 — MIT — https://github.com/LinusU/buffer-from
 - bytes@3.1.2 — MIT — https://github.com/visionmedia/bytes.js
 - camelcase@6.3.0 — MIT — https://github.com/sindresorhus/camelcase
-- caniuse-lite@1.0.30001805 — CC-BY-4.0 — https://github.com/browserslist/caniuse-lite
+- caniuse-lite@1.0.30001832 — CC-BY-4.0 — https://github.com/browserslist/caniuse-lite
 - chalk@2.4.2 — MIT — https://github.com/chalk/chalk
 - chalk@4.1.2 — MIT — https://github.com/chalk/chalk
 - ci-info@3.9.0 — MIT — https://github.com/watson/ci-info
@@ -1344,7 +1344,7 @@ SECTION 2: npm packages (603 packages)
 - domhandler@5.0.3 — BSD-2-Clause — https://github.com/fb55/domhandler
 - domutils@3.2.2 — BSD-2-Clause — https://github.com/fb55/domutils
 - ee-first@1.1.1 — MIT — https://github.com/jonathanong/ee-first
-- electron-to-chromium@1.5.392 — ISC — https://github.com/Kilian/electron-to-chromium
+- electron-to-chromium@1.5.504 — ISC — https://github.com/Kilian/electron-to-chromium
 - emoji-regex@8.0.0 — MIT — https://github.com/mathiasbynens/emoji-regex
 - encodeurl@1.0.2 — MIT — https://github.com/pillarjs/encodeurl
 - encodeurl@2.0.0 — MIT — https://github.com/pillarjs/encodeurl
@@ -1530,7 +1530,7 @@ SECTION 2: npm packages (603 packages)
 - node-fetch@2.7.0 — MIT — https://github.com/bitinn/node-fetch
 - node-forge@1.4.0 — BSD-3-Clause — https://github.com/digitalbazaar/forge
 - node-int64@0.4.0 — MIT — https://github.com/broofa/node-int64
-- node-releases@2.0.51 — MIT — https://github.com/chicoxyzzy/node-releases
+- node-releases@2.0.67 — MIT — https://github.com/chicoxyzzy/node-releases
 - noxcturnal@0.1.12 — MIT — https://github.com/expo/noxcturnal
 - npm-package-arg@11.0.3 — ISC — https://github.com/npm/npm-package-arg
 - nth-check@2.1.1 — BSD-2-Clause — https://github.com/fb55/nth-check
@@ -1659,7 +1659,7 @@ SECTION 2: npm packages (603 packages)
 - unicode-match-property-value-ecmascript@2.2.1 — MIT — https://github.com/mathiasbynens/unicode-match-property-value-ecmascript
 - unicode-property-aliases-ecmascript@2.2.0 — MIT — https://github.com/mathiasbynens/unicode-property-aliases-ecmascript
 - unpipe@1.0.0 — MIT — https://github.com/stream-utils/unpipe
-- update-browserslist-db@1.2.3 — MIT — https://github.com/browserslist/update-db
+- update-browserslist-db@1.4.0 — MIT — https://github.com/browserslist/update-db
 - use-latest-callback@0.2.6 — MIT — https://github.com/satya164/use-latest-callback
 - use-sync-external-store@1.6.0 — MIT — https://github.com/facebook/react
 - utils-merge@1.0.1 — MIT — https://github.com/jaredhanson/utils-merge
@@ -1676,8 +1676,8 @@ SECTION 2: npm packages (603 packages)
 - whatwg-url-minimum@0.2.0 — MIT — https://github.com/expo/whatwg-url-minimum
 - which@2.0.2 — ISC — https://github.com/isaacs/node-which
 - wrap-ansi@7.0.0 — MIT — https://github.com/chalk/wrap-ansi
-- ws@7.5.12 — MIT — https://github.com/websockets/ws
-- ws@8.21.1 — MIT — https://github.com/websockets/ws
+- ws@7.5.14 — MIT — https://github.com/websockets/ws
+- ws@8.23.1 — MIT — https://github.com/websockets/ws
 - xcode@4.0.0 — Apache-2.0 — https://github.com/apache/cordova-node-xcode
 - xml2js@0.6.0 — MIT — https://github.com/Leonidas-from-XIV/node-xml2js
 - xmlbuilder@11.0.1 — MIT — https://github.com/oozcitak/xmlbuilder-js
@@ -3135,7 +3135,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[50] Applies to: npm:baseline-browser-mapping@2.10.43, npm:xcode@4.0.0
+[50] Applies to: npm:baseline-browser-mapping@2.11.43, npm:xcode@4.0.0
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -3469,7 +3469,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[56] Applies to: npm:browserslist@4.28.6
+[56] Applies to: npm:browserslist@4.29.6
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3545,7 +3545,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[59] Applies to: npm:caniuse-lite@1.0.30001805
+[59] Applies to: npm:caniuse-lite@1.0.30001832
 ------------------------------------------------------------------------------
 Attribution 4.0 International
 
@@ -4825,7 +4825,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[90] Applies to: npm:electron-to-chromium@1.5.392
+[90] Applies to: npm:electron-to-chromium@1.5.504
 ------------------------------------------------------------------------------
 Copyright 2018 Kilian Valkhof
 
@@ -7428,7 +7428,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[154] Applies to: npm:node-releases@2.0.51
+[154] Applies to: npm:node-releases@2.0.67
 ------------------------------------------------------------------------------
 The MIT License
 
@@ -9162,11 +9162,11 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[225] Applies to: npm:update-browserslist-db@1.2.3
+[225] Applies to: npm:update-browserslist-db@1.4.0
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
-Copyright 2022 Andrey Sitnik <andrey@sitnik.ru> and other contributors
+Copyright 2022 Andrey Sitnik <andrey@sitnik.es> and other contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in
@@ -9475,7 +9475,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[239] Applies to: npm:ws@7.5.12
+[239] Applies to: npm:ws@7.5.14
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -9500,7 +9500,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[240] Applies to: npm:ws@8.21.1
+[240] Applies to: npm:ws@8.23.1
 ------------------------------------------------------------------------------
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors
