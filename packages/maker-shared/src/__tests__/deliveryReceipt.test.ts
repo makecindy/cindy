@@ -218,6 +218,27 @@ describe('buildDeliveryReceipt', () => {
       text: 'renders AssertionError as plain text',
     })).toBeUndefined();
     expect(judgeCommandOutcome({
+      text: 'ok 1 - renders 2 tests failed as plain text\n# fail 0\n# tests 1\n# pass 1',
+    })).toBeUndefined();
+    const titled = buildDeliveryReceipt({
+      title: 'Checks',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'title',
+          content: { toolName: 'bash', toolUseId: 'title', input: { command: 'node --test' } },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 'title',
+          content: 'ok 1 - renders 2 tests failed as plain text',
+        },
+      ],
+    });
+    expect(titled.verification.items).toEqual([
+      { command: 'node --test', outcome: '', failed: false },
+    ]);
+    expect(judgeCommandOutcome({
       text: 'not ok\nAssertionError: expected 1 to equal 2',
     })).toBe('tests failed');
     expect(judgeCommandOutcome({ text: 'ok\nProcess exited with code 1' })).toBe('exit 1');
