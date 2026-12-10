@@ -414,6 +414,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         trimmed = [request, ...trimmed.slice(1)];
       }
     }
+    if (entry.channel === 'git-context:pr-status' || entry.channel === 'git-context:mr-status') {
+      const options = trimmed[1];
+      if (options && typeof options === 'object' && !Array.isArray(options)) {
+        trimmed = (options as { refresh?: unknown }).refresh === true
+          ? [trimmed[0], { refresh: true }]
+          : [trimmed[0]];
+      }
+    }
     if (entry.channel === 'maker:create-session') {
       const body = trimmed[0] as Record<string, unknown> | undefined;
       if (body && typeof body === 'object' && 'intentScope' in body) {

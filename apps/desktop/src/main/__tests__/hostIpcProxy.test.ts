@@ -185,6 +185,32 @@ describe('host IPC proxy', () => {
     expect(host.ipc).toHaveLength(3);
   });
 
+  it('asks Host for pull-request status with only the refresh option it accepts', async () => {
+    const { host, proxy } = fakeHost();
+    const client = proxy();
+    const query = [{ owner: 'makecindy', repo: 'cindy', prNumber: 1 }];
+    const channels = ['git-context:pr-status', 'git-context:mr-status'] as const;
+    for (const channel of channels) {
+      const entry = findHostIpcEntry(channel)!;
+      host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    }
+    for (const channel of channels) {
+      const entry = findHostIpcEntry(channel)!;
+      for (const [input, expected] of [
+        [[{ waitForFresh: true }], [query]],
+        [[{ refresh: true, waitForFresh: true }], [query, { refresh: true }]],
+        [[{ refresh: true }], [query, { refresh: true }]],
+      ] as const) {
+        host.replies.push(({ body }) => {
+          expect(checkHostIpcArgs(entry, body.args)).toBeNull();
+          expect(body.args).toEqual(expected);
+          return { status: 200, body: { ok: true, result: [] } };
+        });
+        await expect(client.invoke(entry, [query, ...input])).resolves.toEqual([]);
+      }
+    }
+  });
+
   it.each(['maker:create-session', 'maker:persist-turn-error-deferred'])(
     'session lifecycle negotiation rejects unavailable %s before dispatch', async channel => {
       const entry = findHostIpcEntry(channel)!;
