@@ -824,4 +824,62 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       }),
     );
   });
+
+  it('releases a foreign provider-group binding after in-place fallback detachment on the same remote computer', async () => {
+    const id = 'remote-inplace-detach-provider-group';
+    const current: FallbackRouteProfile = {
+      agentKind: 'claude-code', agentDeviceId: 'studio', model: 'claude-opus-5-5', providerId: 'anthropic', effort: null, fastMode: false,
+    };
+    const bindCommittedRoute = vi.fn();
+    const releaseProviderGroup = vi.fn(async () => {});
+    const apply = vi.fn(async () => ({
+      deferred: false,
+      superseded: false,
+      persistedRoute: true as const,
+      effectiveModelId: 'claude-opus-5-5',
+      effectiveProviderId: 'anthropic',
+    }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({
+        candidate: current,
+        labels: { from: 'Mac mini', to: 'Mac Studio' },
+        bindCommittedRoute,
+      }),
+      readSessionAgentDeviceId: async () => 'studio',
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: apply as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: vi.fn() as never,
+      releaseProviderGroup,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: true,
+      providerGroupMemberBlocked: true,
+      hasImages: false,
+    }, 'fallback');
+
+    expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'Mac mini', to: 'Mac Studio' } });
+    expect(bindCommittedRoute).toHaveBeenCalledWith(expect.objectContaining({
+      agentDeviceId: 'studio',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+    }));
+    expect(releaseProviderGroup).toHaveBeenCalledExactlyOnceWith(id, {
+      agentDeviceId: 'studio',
+      providerId: 'anthropic',
+    });
+  });
 });

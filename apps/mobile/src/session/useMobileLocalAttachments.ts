@@ -8,7 +8,7 @@ import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
+import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -40,6 +40,7 @@ import {
   getSentAttachmentThumbUri,
 } from '@/session/sentAttachmentThumbStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 
 export interface UseMobileLocalAttachmentsOptions {
   upload?: MobileLocalAttachmentUploadDeps['upload'];
@@ -260,6 +261,16 @@ export function useMobileLocalAttachments(
         optionsRef.current.attachmentScopeKey !== candidateScopeKey
         || candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current
       )) return;
+      const diagnostic = attachmentFailureDiagnostic(err, (key) => i18n.t(key));
+      if (diagnostic.report) {
+        recordMediaUploadFailureDiagnostic({
+          error: diagnostic.error,
+          uploadKind: candidate.kind,
+          mimeType: candidate.mimeType,
+          sizeBytes: candidate.size,
+          stage: 'composer',
+        });
+      }
       const failureKey = attachmentUploadFailureKey(err);
       optionsRef.current.onError(
         failureKey ? i18n.t(failureKey) : formatRemoteError(err),

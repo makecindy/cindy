@@ -1,4 +1,4 @@
-import { staticNavIconSvg } from './navIconStatic.js';
+import { navIconMotion } from './navIconStatic.js';
 import { NAV_ICON_INPUT_BYTES, sanitizeNavIconFile } from '@cindy/plugin-protocol/nav-icon';
 import { getPluginToolUi, hasInvalidGhostNavIcon, pluginHasToolUi } from '@cindy/plugin-protocol';
 import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
@@ -662,8 +662,10 @@ function canTakeBareKey(
   return allowInactiveRootHolder && holders.every((record) => !record.active && record.namespace === null);
 }
 
+type NavIconSources = Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl' | 'navIconPlaybackDurationMs'>;
+
 export class GhostManager {
-  private readonly navIcons = new Map<string, { stamp: string; icons: Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> }>();
+  private readonly navIcons = new Map<string, { stamp: string; icons: NavIconSources }>();
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
     scan: () => this.listAsync(),
@@ -3711,7 +3713,7 @@ export class GhostManager {
     return { ok: true };
   }
 
-  private readNavIcon(dir: string, manifest: GhostManifest): Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> {
+  private readNavIcon(dir: string, manifest: GhostManifest): NavIconSources {
     const file = manifest.mainView?.navIcon;
     if (!file) return {};
     try {
@@ -3724,12 +3726,15 @@ export class GhostManager {
       const read = readBoundedFileNoFollowSyncWithStat(target, NAV_ICON_INPUT_BYTES, { containWithin: fs.realpathSync(dir) });
       if (!read) throw new Error('missing or oversized');
       const result = sanitizeNavIconFile(read.bytes, file);
-      const icons: Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> = {};
+      const icons: NavIconSources = {};
       const dataUrl = (svg: string) => 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
       if (result.ok) {
-        icons.navIconDataUrl = dataUrl(result.svg);
-        const paused = staticNavIconSvg(result.svg);
-        if (paused) icons.navIconStaticDataUrl = dataUrl(paused);
+        const motion = navIconMotion(result.svg);
+        icons.navIconDataUrl = motion?.playback
+          ? 'data:image/svg+xml,' + encodeURIComponent(motion.playback.svg)
+          : dataUrl(motion?.staticSvg ?? result.svg);
+        if (motion) icons.navIconStaticDataUrl = dataUrl(motion.staticSvg);
+        if (motion?.playback) icons.navIconPlaybackDurationMs = motion.playback.durationMs;
       }
       if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
       this.navIcons.delete(target);

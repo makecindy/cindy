@@ -17469,6 +17469,7 @@
         "openSettings": "前往設定"
       },
       "permissionSwitchFailed": "權限模式切換失敗，已保留原設定",
+      "permissionSwitched": "權限模式已切換為「{{mode}}」",
       "retryPluginWriteAccess": "重新確認插件寫入權限",
       "fullAccessConfirmation": {
         "title": "開啟完全存取？",
@@ -26972,6 +26973,7 @@
       "invalidKey": "金鑰失效",
       "temporarilyUnavailable": "暫時無法使用",
       "billingRecovery": "餘額不足，測試連線成功後恢復",
+      "quotaResetOn": "配額用完，{{time}} 重設",
       "quotaResetTime": "配額用完，{{time}} 重設",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
       "sources": "可以用的來源",
@@ -27060,7 +27062,9 @@
         "paygNote": "按量計費，沒有訂閱餘額",
         "unreadable": "讀不到餘額",
         "off": "沒在用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的選擇",
       "recentEmpty": "還沒有任務用過路由。",

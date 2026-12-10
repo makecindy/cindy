@@ -4,6 +4,12 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createCheckoutService, type CheckoutActivity } from '../checkout';
+import {
+  inspectWorktreeStatus,
+  isIncompleteCheckoutWorktreeDirty,
+  listNonReproducibleIgnoredFiles,
+} from '../dirty';
+import { listWorktreeCleanupCandidates } from '../idleWorktreeCleanup';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -311,4 +317,91 @@ it('restores absorbed index and working content without touching untracked files
   expect(fs.readFileSync(path.join(f.repo, 'base'), 'utf8')).toBe('target\n');
   expect(fs.readFileSync(path.join(f.repo, 'loose'), 'utf8')).toBe('precious\n');
   expect(git(f.repo, 'ls-files', '--others', '--exclude-standard')).toBe('loose');
+});
+
+it('does not spawn fsmonitor daemon or execute core.fsmonitor hook on cold linked worktrees during cleanup or menu probes', async () => {
+  const f = fixture();
+  const coldWorktree = path.join(f.repo, '.cindy-worktrees', 'cold-probe');
+  const markerPath = path.join(root, `fsmonitor-hook-${++sequence}.marker`);
+  const hookScriptPath = path.join(root, `fsmonitor-hook-${sequence}.cjs`);
+  fs.mkdirSync(path.dirname(coldWorktree), { recursive: true });
+  git(f.repo, 'worktree', 'add', '-b', 'cindy/cold-probe', coldWorktree, 'main');
+  fs.writeFileSync(path.join(coldWorktree, 'local-edit.txt'), 'dirty\n');
+
+  const isDaemonRunning = (cwd: string): boolean => {
+    try {
+      git(cwd, 'fsmonitor--daemon', 'status');
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const stopDaemonQuietly = (cwd: string): void => {
+    try {
+      git(cwd, 'fsmonitor--daemon', 'stop');
+    } catch {
+    }
+  };
+
+  try {
+    git(f.repo, 'config', 'core.fsmonitor', 'true');
+    const candidates = await listWorktreeCleanupCandidates(f.repo, {
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      readRuntimeLeasePaths: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 0, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      usesMultibox: false,
+      readDiskSpace: async () => null,
+    });
+    expect(candidates.items).toHaveLength(1);
+    expect(candidates.items[0]).toMatchObject({ category: 'caution', dirtyFiles: 1 });
+    expect(isDaemonRunning(coldWorktree)).toBe(false);
+
+    fs.writeFileSync(
+      hookScriptPath,
+      `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');\n`,
+    );
+    git(f.repo, 'config', 'extensions.worktreeConfig', 'true');
+    git(coldWorktree, 'config', '--worktree', 'core.fsmonitor', `${JSON.stringify(process.execPath)} ${JSON.stringify(hookScriptPath)}`);
+    git(f.repo, 'config', '--unset', 'core.fsmonitor');
+
+    const cleanupRes = await listWorktreeCleanupCandidates(f.repo, {
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      readRuntimeLeasePaths: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 0, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      usesMultibox: false,
+      readDiskSpace: async () => null,
+    });
+    expect(cleanupRes.items[0]).toMatchObject({ category: 'caution', dirtyFiles: 1 });
+    expect(fs.existsSync(markerPath)).toBe(false);
+
+    const checkoutStatus = await f.service.status(f.repo);
+    expect(checkoutStatus.linkedWorktrees).toEqual([
+      expect.objectContaining({ branch: 'cindy/cold-probe', dirtyFiles: 1 }),
+    ]);
+    expect(await inspectWorktreeStatus(coldWorktree)).toEqual({ status: 'dirty' });
+    expect(await isIncompleteCheckoutWorktreeDirty(coldWorktree)).toBe(true);
+    expect(await listNonReproducibleIgnoredFiles(f.repo, coldWorktree)).toEqual([]);
+    expect(fs.existsSync(markerPath)).toBe(false);
+    expect(isDaemonRunning(coldWorktree)).toBe(false);
+
+    git(coldWorktree, 'config', '--worktree', '--unset', 'core.fsmonitor');
+    git(f.repo, 'config', 'core.fsmonitor', 'true');
+    expect(await inspectWorktreeStatus(coldWorktree)).toEqual({ status: 'dirty' });
+    expect(await isIncompleteCheckoutWorktreeDirty(coldWorktree)).toBe(true);
+    expect(await listNonReproducibleIgnoredFiles(f.repo, coldWorktree)).toEqual([]);
+    expect(isDaemonRunning(coldWorktree)).toBe(false);
+  } finally {
+    stopDaemonQuietly(coldWorktree);
+    stopDaemonQuietly(f.repo);
+  }
 });

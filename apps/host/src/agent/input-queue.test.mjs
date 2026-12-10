@@ -1,3 +1,4 @@
+import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
@@ -4819,6 +4820,19 @@ test('route admission: a plugin page restore is refused on a disabled copy, or s
   const restored = await r.h.queue.restoreSession('restore-reroute', async () => {});
   assert.equal(restored.options.providerId, 'prov-a');
   assert.equal(r.row('restore-reroute').provider_id, 'prov-a');
+});
+
+test('cold restore supplies the persisted read and write directories to session creation', async t => {
+  const r = await modelChangeRuntime(t, { queue: {
+    readSessionExtraDirs: readSessionExtraDirsFromDb,
+    readSessionWritableDirs: readSessionWritableDirsFromDb,
+  } });
+  await r.createTask('context');
+  r.db.db.prepare('UPDATE sessions SET extra_dirs = ?, writable_dirs = ? WHERE id = ?')
+    .run(JSON.stringify(['/read', 'cindy-library:/library']), JSON.stringify(['/write']), 'context');
+  const restored = await r.h.queue.restoreSession('context', async () => {});
+  assert.deepEqual(restored.options.extraDirs, ['/read', '/library']);
+  assert.deepEqual(restored.options.writableDirs, ['/write']);
 });
 
 test('route admission: a restore revoked while its runtime starts saves no provider', { timeout: 30_000 }, async t => {
