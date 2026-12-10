@@ -368,6 +368,7 @@ import {
   NAV_RAIL_BACKFILL_MAX_ROUNDS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
   shouldBackfillForNavRail,
+  shouldFetchFullNavIndex,
   type NavRailEntry,
 } from './messageNavRailModel';
 import { createMessageNavigationProjection } from './messageNavigationProjection';
@@ -5858,6 +5859,7 @@ export function MessageStream({
   const prevUserMsgVisible = prevUserMsgId !== null;
 
   const { enabled: navRailEnabled } = useMessageNavRailPreference();
+  const navIndexEnabled = navRailEnabled && !simplifiedBotConversation;
   const loadedNavRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
@@ -5871,7 +5873,7 @@ export function MessageStream({
   const [navIndexRefreshTick, setNavIndexRefreshTick] = useState(0);
 
   useEffect(() => {
-    if (!navRailEnabled || !sessionId) return;
+    if (!navIndexEnabled || !sessionId) return;
     if (typeof makerChatStore.subscribeToMessageRemovals !== 'function') return;
     return makerChatStore.subscribeToMessageRemovals(sessionId, (removedClientIds) => {
       const removed = new Set(removedClientIds);
@@ -5882,17 +5884,25 @@ export function MessageStream({
       }
       setNavIndexRefreshTick((n) => n + 1);
     });
-  }, [navRailEnabled, sessionId]);
+  }, [navIndexEnabled, sessionId]);
 
   useEffect(() => {
-    if (!navRailEnabled || !sessionId || !historyLoaded) {
+    if (
+      !shouldFetchFullNavIndex({
+        navRailEnabled,
+        simplifiedBotConversation,
+        sessionId,
+        historyLoaded,
+      })
+    ) {
       setIndexedNavRailEntries(null);
       setNavIndexStatus('idle');
       return;
     }
+    const activeSessionId = sessionId!;
     let cancelled = false;
     setNavIndexStatus('idle');
-    void navIndexFor(sessionId, { clearedAtMs: historyClearedAtMs }).then(
+    void navIndexFor(activeSessionId, { clearedAtMs: historyClearedAtMs }).then(
       (rows) => {
         if (cancelled) return;
         if (Array.isArray(rows)) {
@@ -5921,6 +5931,7 @@ export function MessageStream({
     };
   }, [
     navRailEnabled,
+    simplifiedBotConversation,
     sessionId,
     historyLoaded,
     historyCleared,

@@ -30,6 +30,20 @@ export function shouldBackfillForNavRail(input: {
   return input.entryCount < NAV_RAIL_BACKFILL_TARGET_ENTRIES;
 }
 
+export function shouldFetchFullNavIndex(input: {
+  navRailEnabled: boolean;
+  simplifiedBotConversation: boolean;
+  sessionId?: string;
+  historyLoaded: boolean;
+}): boolean {
+  return (
+    input.navRailEnabled &&
+    !input.simplifiedBotConversation &&
+    Boolean(input.sessionId) &&
+    input.historyLoaded
+  );
+}
+
 export const NAV_RAIL_MIN_GUTTER_PX = 44;
 
 export const NAV_RAIL_TICK_PITCH_PX = 9;

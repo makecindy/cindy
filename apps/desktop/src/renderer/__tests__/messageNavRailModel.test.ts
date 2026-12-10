@@ -30,6 +30,7 @@ import {
   nearestOwnNavIndex,
   previousOwnNavIndex,
   shouldBackfillForNavRail,
+  shouldFetchFullNavIndex,
   stepNavRailWindow,
 } from '@/components/chat/messageNavRailModel';
 import { forwardNavRailWheel } from '@/components/chat/messageNavRailWheel';
@@ -918,5 +919,50 @@ describe('pickActiveNavIdFromMounted / pickVisibleNavRangeFromMounted', () => {
     });
     expect(pickActiveNavIdFromMounted(ids, 40, [])).toBeNull();
     expect(pickVisibleNavRangeFromMounted(ids, 0, 600, [])).toBeNull();
+  });
+});
+
+describe('shouldFetchFullNavIndex', () => {
+  it('普通任务开启导航且历史就绪时才拉取全量索引，伙伴私聊不额外读取全量历史', () => {
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: false,
+        sessionId: 'task-1',
+        historyLoaded: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: true,
+        sessionId: 'buddy-dm-1',
+        historyLoaded: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: false,
+        simplifiedBotConversation: false,
+        sessionId: 'task-1',
+        historyLoaded: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: false,
+        sessionId: undefined,
+        historyLoaded: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: false,
+        sessionId: 'task-1',
+        historyLoaded: false,
+      }),
+    ).toBe(false);
   });
 });

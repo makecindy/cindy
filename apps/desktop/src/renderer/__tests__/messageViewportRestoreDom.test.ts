@@ -27,6 +27,8 @@ import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../li
 import * as makerChatModule from '../lib/makerChatStore';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
+import { remoteProjectsStore } from '../features/device-link/remoteProjectsStore';
+import type { Session } from '../lib/ccAgent.types';
 
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
@@ -680,5 +682,134 @@ describe('MessageStream follow-latest lifecycle', () => {
       mounted.dispose();
       history.mockRestore();
     }
+  });
+});
+
+describe('MessageStream buddy DM nav-index scope', () => {
+  const buddyMessages: ChatMessage[] = Array.from({ length: 5 }, (_, index) => ({
+    clientId: `dm-u${index + 1}`,
+    role: 'user',
+    content: `伙伴私聊提问 ${index + 1}`,
+    createdAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+  }));
+
+  async function runCase(opts: {
+    sessionId: string;
+    simplifiedBotConversation: boolean;
+    remoteDeviceId?: string;
+  }) {
+    const navIndex = vi.fn().mockResolvedValue([]);
+    const invoke = vi.fn().mockResolvedValue([]);
+    const onLoadMore = vi.fn().mockResolvedValue(false);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    vi.stubGlobal('electronAPI', {
+      onSelectionContextMenuAddToChat: () => () => {},
+      localDb: {
+        messages: { navIndex, onDeleted: () => () => {} },
+      },
+      deviceLink: { invoke, onRemotePush: () => () => {} },
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    }));
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-scroll-container')) return new DOMRect(0, 0, 1100, 700);
+      return originalRect.call(this);
+    });
+    const originalClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get() {
+        return this.hasAttribute('data-scroll-container') ? 700 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get() {
+        return this.hasAttribute('data-scroll-container') ? 2400 : 0;
+      },
+    });
+    if (opts.remoteDeviceId) {
+      remoteProjectsStore.setDeviceSessions(opts.remoteDeviceId, 'RemoteMac', [
+        { id: opts.sessionId } as unknown as Session,
+      ]);
+    }
+    try {
+      await act(async () => {
+        const stream = createElement(MessageStream, {
+          sessionId: opts.sessionId,
+          ownerDeviceId: opts.remoteDeviceId ?? null,
+          simplifiedBotConversation: opts.simplifiedBotConversation,
+          messages: buddyMessages,
+          workingDir: '',
+          historyLoaded: true,
+          hasMoreMessages: true,
+          onLoadMore,
+        });
+        root.render(
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(ConfirmDialogProvider, {
+              children: createElement(TooltipProvider, null, stream),
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+      const tickCount = container.querySelectorAll('[data-message-nav-index]').length;
+      const invokedChannels = invoke.mock.calls.map((call) => call[1]);
+      return { tickCount, navIndex, invokedChannels, onLoadMore };
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      remoteProjectsStore.clear();
+      geometry.mockRestore();
+      if (originalClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
+      if (originalScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', originalScrollHeight);
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it('本机伙伴私聊保留已载入提问刻度，不触发全量索引或历史分页', async () => {
+    const result = await runCase({
+      sessionId: 'local-buddy-dm-nav',
+      simplifiedBotConversation: true,
+    });
+    expect(result.tickCount).toBe(5);
+    expect(result.navIndex).not.toHaveBeenCalled();
+    expect(result.invokedChannels).not.toContain('local-db:messages:nav-index');
+    expect(result.invokedChannels).not.toContain('local-db:history:messages');
+    expect(result.onLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('远端伙伴私聊保留已载入提问刻度，不触发远端全量索引或旧端历史分页', async () => {
+    const result = await runCase({
+      sessionId: 'remote-buddy-dm-nav',
+      simplifiedBotConversation: true,
+      remoteDeviceId: 'remote-buddy-host',
+    });
+    expect(result.tickCount).toBe(5);
+    expect(result.navIndex).not.toHaveBeenCalled();
+    expect(result.invokedChannels).not.toContain('local-db:messages:nav-index');
+    expect(result.invokedChannels).not.toContain('local-db:history:messages');
+    expect(result.onLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('普通任务保持拉取全量导航索引', async () => {
+    const result = await runCase({
+      sessionId: 'ordinary-task-nav',
+      simplifiedBotConversation: false,
+    });
+    expect(result.navIndex).toHaveBeenCalledWith('ordinary-task-nav');
   });
 });
