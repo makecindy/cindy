@@ -12,6 +12,7 @@ import {
   BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_REMOTE_COLLECTION_ID,
 } from '@cindy/maker-shared/botGroupChat';
+import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -110,6 +111,7 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
     state: 'joined',
     role: 'owner',
     response_mode: 'mentioned',
+    speaking_mode: 'auto',
     revision: 1,
     archived: false,
     dissolved_at: null,
@@ -121,8 +123,8 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
   const snapshotPayload = {
     room,
     members: [
-      { id: selfId, kind: 'human', name: 'Chris', state: 'joined', role: 'owner' },
-      { id: assistantId, kind: 'bot', name: 'Cindy', state: 'joined', role: 'member' },
+      { id: selfId, kind: 'human', name: 'Chris', nickname: 'Chris', avatar: null, state: 'joined', role: 'owner' },
+      { id: assistantId, kind: 'bot', name: 'Cindy', nickname: 'Cindy', avatar: null, state: 'joined', role: 'member' },
     ],
     messages: [],
     cursor: '1',
@@ -248,6 +250,11 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
     'host-pending-child',
     'host-private-child',
   ]);
+  const listEntry = findHostIpcEntry('maker:bot-group:list');
+  assert.ok(listEntry, 'expected maker:bot-group:list host IPC entry');
+  const okVariant = listEntry.result.type === 'oneOf' ? listEntry.result.variants[0]! : listEntry.result;
+  assert.equal(checkHostIpcValue(okVariant, desktopList, 'result'), null);
+  assert.equal(checkHostIpcValue(listEntry.result, desktopList, 'result'), null);
 
   entry.stopExecution();
   clock += 60_000;

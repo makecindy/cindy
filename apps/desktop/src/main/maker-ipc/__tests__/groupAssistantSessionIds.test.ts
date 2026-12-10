@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createChatServerAgentTools } from '../chatServerAgentTools.js';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import {
   collectGroupAssistantSessionIds,
@@ -221,5 +222,46 @@ describe('collectGroupAssistantSessionIds', () => {
     expect(findAssistantSessionRoomId(records, 'main-1')).toBe(ROOM_A);
     expect(findAssistantSessionRoomId(records, 'thread-1')).toBe(ROOM_B);
     expect(findAssistantSessionRoomId(records, 'unknown')).toBeUndefined();
+  });
+
+  it('resolves previousSessionIds in chatServerAgentTools defaultGroupForSession and resolveSessionGroupBinding', () => {
+    const THREAD_ROOT = '00000000-0000-4000-8000-000000000099';
+    const tools = createChatServerAgentTools({
+      ensureReady: async () => {},
+      ensureAssistantSessionsReady: async () => {},
+      selfId: () => '00000000-0000-4000-8000-000000000003',
+      supportsMessageSearch: () => false,
+      caps: () => ({
+        independentReplies: false,
+        supportsMemberMentionAll: false,
+        supportsMentionAudiences: false,
+        supportsPersonalMentionHistory: false,
+      }),
+      assistantActorId: () => ASSISTANT,
+      localBot: () => undefined,
+      isHiddenRoom: () => false,
+      api: async () => [] as never,
+      postMessage: async () => ({} as never),
+      changed: () => {},
+      recentSnapshot: async () => ({} as never),
+      quoteSnapshot: async () => ({} as never),
+      projection: {
+        memberName: () => '',
+        shownMessages: (messages) => messages,
+        isAssistant: () => false,
+      },
+      assistantSessions: () => ({
+        [ROOM_A]: { sessionId: 'main-2', previousSessionIds: ['main-1'] },
+        [`${ROOM_B}:thread:${THREAD_ROOT}`]: { sessionId: 'thread-2', previousSessionIds: ['thread-1'] },
+      }),
+    });
+
+    expect(tools.defaultGroupForSession('main-1')).toBe(ROOM_A);
+    expect(tools.defaultGroupForSession('main-2')).toBe(ROOM_A);
+    expect(tools.resolveSessionGroupBinding('thread-1')).toEqual({
+      groupId: ROOM_B,
+      threadRootId: THREAD_ROOT,
+      sender: 'assistant',
+    });
   });
 });
