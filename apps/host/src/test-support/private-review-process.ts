@@ -1,3 +1,5 @@
+import { settlementProbe } from './private-review-settlement.js';
+import type { ReviewStartTransaction } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
 import Database from 'better-sqlite3';
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
@@ -60,6 +62,9 @@ async function main() {
 async function runParticipant(opened: OpenedOwnerDatabase) {
   const sqlite = opened.db;
   const db = createDbClientForHandle({ db: sqlite, drizzle: opened.drizzle });
+  const probe = mode === 'settlement' ? settlementProbe(pause, sqlite, operationId) : undefined;
+  let admissionOwner = owner;
+  let held = false;
   const write = db.tx.bind(db);
   const abort = new AbortController();
   let replaced = false;
@@ -68,6 +73,7 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   const released = Promise.withResolvers<void>();
   db.tx = (async (...args: Parameters<typeof db.tx>) => {
     const command = args[1] as { action?: string; command?: { step: string } };
+    if (args[0] === 'reviewStart.receipt') probe?.beforeReceipt(args[1] as ReviewStartTransaction);
     if (pause === 'replaced-at-commit' && command.command?.step === 'finish') replaced = true;
     if (busyOnce && command.command?.step === 'finish') {
       busyOnce = false;
@@ -94,6 +100,7 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
     const out = await write(...args);
     if (args[0] === 'reviewStart.receipt' && out) {
       const step = command.command?.step ?? command.action;
+      if (step === 'reserveNew') probe?.reserve();
       if (step === 'release' || step === 'interrupt') released.resolve();
       if (step === 'createCard' && pause === 'cancel-before') abort.abort(new Error('window left'));
       if (step === 'accept' && pause === 'cancel-after') abort.abort(new Error('window left'));
@@ -141,12 +148,17 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
     isPiSelectionInvalid: () => false, assertProviderExecutionSupported() {}, async admitLocalRoute() {} };
   let holdGeneration = 0;
   const ports = { processOwner, userDataDir: profile, runtime, currentSession: (id: string) => replaced ? undefined : maker.getSession(id),
-    admission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => holdGeneration, assertWritable() {} },
+    admission: { readOwnerStamp: () => admissionOwner, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => holdGeneration,
+      assertWritable() { if (held || probe?.held) throw Object.assign(new Error('Profile held'), { code: 'PRECONDITION_FAILED' }); } },
     readResult: async () => {
-      if (pause.startsWith('hold-terminal')) holdGeneration += 2;
+      probe?.readResult();
+      if (pause.startsWith('hold-terminal') || pause === 'released-hold') holdGeneration += 2;
+      held = pause.startsWith('hold-terminal-');
+      if (pause === 'switch-owner') admissionOwner = { dataOwnerId: 'new-account', ownerGeneration: 2 };
+      if (probe && pause === 'replace-database') setCurrentDbClient({ ...db, tx: probe.foreignTransaction }, owner.dataOwnerId);
       if (pause === 'replaced-at-publish') replaced = true;
       return 'Finding in the fixture\n<review-findings count="1"/>';
-    }, drain: async () => {}, warn(message: string, fields: unknown) { console.error(message, fields); } };
+    }, drain: async () => {}, warn(message: string, fields: unknown) { probe?.warn(); console.error(message, fields); } };
   if (mode === 'recover') {
     const row = await reconcilePrivateReview(ports, owner, source, operationId);
     process.send!({ phase: row?.phase, token: row?.holderToken });
@@ -159,19 +171,28 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
     prepareLaunch: async () => { await checkpoint('card-created'); return { message: { type: 'user', content: 'review the fixture' },
       reviewerCreateOpts: opts, verifyBeforeStart: async () => null, verifyBeforePublish: async () => pause === 'stale' ? { code: 'artifact-changed', message: 'fixture changed' } : null }; },
   });
-  if (mode === 'host' || mode === 'observe') {
+  if (mode === 'host' || mode === 'observe' || probe) {
     const run = createPrivateReviewRun(ports, { sourceSessionId: source, operationId, childId, owner, prepare,
       assertSource() { if (pause === 'unauthorized') throw new Error('source denied'); }, basis: { version: 1, source } }, abort.signal);
     if (pause === 'owner') owner.ownerGeneration += 2;
     if (pause === 'hold') holdGeneration += 2;
     const observed = await run.start().catch(error => {
-      if (!pause.startsWith('hold-terminal') || error.code !== 'PRECONDITION_FAILED') throw error;
+      if ((pause.startsWith('hold-terminal') || probe) && error.code === 'PRECONDITION_FAILED') return;
+      if (pause === 'switch-owner' && error.code === 'OWNER_CHANGED') return;
+      if (pause === 'replace-database' && error.message === 'Review database replaced') return;
+      throw error;
     });
+    if (probe) {
+      if (pause !== 'reserved-hold') await closed.promise;
+      await probe.observe();
+      return;
+    }
     if (pause.startsWith('hold-terminal')) {
       await closeEntered.promise;
       if (pause === 'hold-terminal-archived' || pause === 'hold-terminal-closing') await db.tx('sessions.setStatus', { sessionIds: [childId], status: 'archived', closeSharedTasks: true });
       if (pause === 'hold-terminal-deleted') sqlite.prepare("UPDATE sessions SET status='deleted' WHERE id=?").run(childId);
       if (pause === 'hold-terminal-missing') sqlite.prepare('DELETE FROM sessions WHERE id=?').run(childId);
+      held = false;
       await reconcilePrivateReview(ports, owner, source, operationId);
       if (pause === 'hold-terminal-closing') process.send!({ settled: true });
     }

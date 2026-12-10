@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Session } from '@cindy/maker-core';
-import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createReviewStartHandler, type PreparedReviewRun } from '../../../desktop/src/main/maker-ipc/reviewStartHandler.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -42,6 +42,10 @@ interface LocalReviewRun {
 const runsByDatabase = new WeakMap<object, Map<string, LocalReviewRun>>();
 const runKey = (r: ReviewStartReceipt) => JSON.stringify([r.sourceSessionId, r.operationId, r.originalToken]);
 
+function isTerminalPhase(phase: string) {
+  return ['completed', 'failed', 'interrupted'].includes(phase);
+}
+
 function capture(ports: PrivateReviewPorts, owner: HostIpcOwnerStamp) {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot || snapshot.userId !== owner.dataOwnerId) throw new Error('Review database unavailable');
@@ -54,7 +58,7 @@ function capture(ports: PrivateReviewPorts, owner: HostIpcOwnerStamp) {
     snapshot.client.tx<ReviewStartReceipt | null>('reviewStart.receipt', args, undefined, guard);
   const runs = runsByDatabase.get(snapshot) ?? new Map<string, LocalReviewRun>();
   runsByDatabase.set(snapshot, runs);
-  return { assertCurrent, tx, ownerScope: snapshot.userId, runs };
+  return { snapshot, assertCurrent, tx, ownerScope: snapshot.userId, runs };
 }
 
 export function createPrivateReviewRun(ports: PrivateReviewPorts, action: PrivateReviewAction, signal?: AbortSignal) {
@@ -72,6 +76,13 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
   const canSettle = () => {
     if (unresolved) return false;
     try { captured.assertCurrent(); action.assertSource(); return true; } catch { return false; }
+  };
+  const sameOwnerScope = () => captured.snapshot === getCurrentDbClientSnapshot() &&
+    matchesHostIpcOwnerStamp(action.owner, ports.admission.readOwnerStamp());
+  const settleTx = () => {
+    const fresh = capture(ports, action.owner);
+    if (fresh.snapshot !== captured.snapshot) throw new Error('Review database replaced');
+    return fresh.tx;
   };
   const sameRuntime = () => !!maker && maker === ports.runtime.getAgentGraph()?.maker &&
     (!runtime || (ports.currentSession(childId) === runtime && !runtime.hasStartedClosing()));
@@ -91,19 +102,43 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
     if (interrupted || !sameRuntime()) throw new Error('Review runtime replaced');
   };
   const tx = (args: ReviewStartTransaction) => { check(); return captured.tx(args, check); };
+  const remember = (current: ReviewStartReceipt) => {
+    receipt = current;
+    if (!current.holderToken) captured.runs.delete(runKey(current));
+  };
+  const readOriginal = async (original: ReviewStartReceipt) => {
+    const current = await settleTx()({ ...key, action: 'read' });
+    if (!current || current.originalToken !== original.originalToken) {
+      captured.runs.delete(runKey(original));
+      return null;
+    }
+    remember(current);
+    return current;
+  };
   const step = async (command: ReviewRunStep) => {
-    if (!receipt) throw new Error('Review reservation unavailable');
-    const terminal = command.step === 'finish' || command.step === 'release';
-    if (terminal && !canSettle()) return;
-    if (command.step === 'finish' && (interrupted || !sameRuntime() || command.failureCode === 'interrupted'))
+    const original = receipt;
+    if (!original) throw new Error('Review reservation unavailable');
+    if (command.step === 'finish' && command.failureCode === 'interrupted' && !command.result)
       command = { step: 'interrupt', completedAt: command.completedAt };
-    const mutation = { ...key, action: 'transition' as const, token: receipt.originalToken, revision: receipt.revision, command };
-    const write = command.step === 'release' || command.step === 'interrupt' ? captured.tx : tx;
-    const next = await write(mutation);
-    if (!next && terminal) return;
-    if (!next) throw new Error('Review receipt changed');
-    receipt = next;
-    if (!receipt.holderToken) captured.runs.delete(runKey(receipt));
+    const cleanup = command.step === 'release' || command.step === 'interrupt';
+    if (cleanup && (unresolved || !sameOwnerScope())) { close(); return; }
+    if (command.step === 'finish' && unresolved) throw new Error('Review child unresolved');
+    const write = cleanup ? settleTx() : tx;
+    const next = await write({ ...key, action: 'transition', token: original.originalToken, revision: original.revision, command });
+    if (next) {
+      remember(next);
+    } else {
+      if (!cleanup && command.step !== 'finish') throw new Error('Review receipt changed');
+      const current = await readOriginal(original);
+      if (!current) {
+        if (command.step === 'finish' && command.status === 'completed') throw new Error('Review receipt changed');
+        return;
+      }
+      if (!isTerminalPhase(current.phase)) throw new Error('Review terminal transition rejected');
+      if (command.step === 'release' && current.holderToken) throw new Error('Review lease still held');
+    }
+    if (command.step === 'finish' && command.status === 'completed' && receipt?.phase !== 'completed')
+      throw new Error('Review did not complete');
   };
   const control = createReviewStartHandler({
     onTerminalWriteError: close, assertCaller: check, captureSourceAccessGuard: () => async () => check(), waitUntilReady: async () => check(),
@@ -118,9 +153,13 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
       return receipt !== null;
     },
     async releaseSourceLease() {
-      if (!receipt || !canSettle()) return;
+      if (!receipt) return;
+      if (unresolved || !sameOwnerScope()) { close(); return; }
       if (receipt.phase === 'reserved') {
-        if (await captured.tx({ ...key, action: 'abandonReservation', revision: receipt.revision, token: receipt.originalToken })) captured.runs.delete(runKey(receipt));
+        const original = receipt;
+        const abandoned = await settleTx()({ ...key, action: 'abandonReservation', revision: original.revision, token: original.originalToken });
+        if (abandoned) remember(abandoned);
+        else if ((await readOriginal(original))?.holderToken) throw new Error('Review lease still held');
       } else if (receipt.holderToken) await step({ step: 'release' });
     },
     async createSourceCard({ meta, sourceAgentKind }) {
@@ -203,7 +242,7 @@ export async function reconcilePrivateReview(ports: PrivateReviewPorts, owner: H
   const original = row?.ownerJson && readReviewRunOwner(JSON.parse(row.ownerJson));
   if (!row || !original) return row;
   const id = runKey(row);
-  const terminal = ['completed', 'failed', 'interrupted'].includes(row.phase);
+  const terminal = isTerminalPhase(row.phase);
   const own = original.processId === ports.processOwner.processId && original.instanceId === ports.processOwner.instanceId;
   const evidence = own ? runs.get(id) : undefined;
   if (own && (!evidence || (!terminal && evidence.revision !== row.revision))) return row;
