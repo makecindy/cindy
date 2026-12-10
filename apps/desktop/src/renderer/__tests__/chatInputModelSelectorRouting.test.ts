@@ -14,6 +14,16 @@ describe('ChatInput model source switching wiring', () => {
     expect(chatInputSource).toContain('providerId: sendProviderId');
     expect(chatInputSource).not.toContain('effectiveSourceIdForModel(sendProviders, activeProviderId');
   });
+
+  it('fills an omitted composer snapshot provider from the resolved local source', () => {
+    const snapshot = chatInputSource.slice(
+      chatInputSource.indexOf('<PluginComposerSnapshot'),
+      chatInputSource.indexOf('permissionMode: activePermissionMode,', chatInputSource.indexOf('<PluginComposerSnapshot')),
+    );
+    expect(snapshot).toMatch(
+      /providerId: pluginEngineSwitchIntent\s*\? pluginEngineSwitchIntent\.providerId\s*:\s*composerSelection\.display\.providerId\s*\?\?\s*\(!catalogDeviceId \|\| catalogDeviceId === selfDeviceId \? effectiveSourceId : null\)/,
+    );
+  });
   it('normalizes Windows checkout line endings before matching guard order', () => {
     const windowsCheckoutSource = chatInputSource.replace(/\n/g, '\r\n');
     expect(normalizeSourceText(windowsCheckoutSource)).toBe(chatInputSource);

@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/bd96a819a801b226d96b51233403a66bdc9093dc55047725affd155f1327dbc3",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/ab6f7ee67e4fbdbd2d672795de22128f49cc68d1afc43cbe90ba86cbf5381807",
   "creationInfo": {
-    "created": "2026-12-10T13:56:41Z",
+    "created": "2026-12-10T16:17:13Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -7644,8 +7644,8 @@
     },
     {
       "name": "node-forge",
-      "SPDXID": "SPDXRef-Package-948fd4180a578a6d",
-      "versionInfo": "1.4.0",
+      "SPDXID": "SPDXRef-Package-534cb60f87a316f1",
+      "versionInfo": "1.4.4",
       "downloadLocation": "https://github.com/digitalbazaar/forge",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -7655,7 +7655,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/node-forge@1.4.0"
+          "referenceLocator": "pkg:npm/node-forge@1.4.4"
         }
       ]
     },
@@ -12632,7 +12632,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-948fd4180a578a6d"
+      "relatedSpdxElement": "SPDXRef-Package-534cb60f87a316f1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

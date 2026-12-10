@@ -32,7 +32,9 @@ export function BotGroupListRow({ row, online, last = false, statusOverride, tra
   const preview = display.preview ? parseMobileMarkdownInlines(resolveRemoteText(display.preview, i18n.language))
     .map((inline) => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim() : '';
   const summary = preview || t(!row.host.deviceId && display.preview === undefined ? 'groupChat.server.previewUnavailable' : 'groupChat.list.noMessages');
-  const activity = display.teammateActivity?.phase === 'running' ? undefined : display.teammateActivity;
+  const activity = display.teammateActivity?.phase === 'running' || display.teammateActivity?.phase === 'error'
+    ? undefined
+    : display.teammateActivity;
   const baseStatus = resolveTeammateStatus({ online, unread, activities: [activity] });
   const status = statusOverride ?? baseStatus;
   const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>

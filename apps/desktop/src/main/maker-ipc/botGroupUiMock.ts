@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { z } from 'zod';
-import { groupFailureReadKey, isRelevantBotGroupFailure, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
+import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { getActiveAppSession, LOCAL_DATA_OWNER_ID } from '../appSessionState.js';
 import { isUiMockDataEnabled } from '../localDb/uiMockSeed.js';
 import type { BotGroupDetail, BotGroupMessageView, ChatServerApi } from '../../shared/botGroupChat.js';
@@ -37,7 +37,7 @@ function mockFailureData(data: Input) {
   return { plans, executions };
 }
 
-function detail(data: Input, acknowledgements: Readonly<Record<string, number>>): BotGroupDetail {
+function detail(data: Input): BotGroupDetail {
   const steps = [{ position: 0, botId: 'ui-mock-member', botName: 'Nova', task: '整理检查结果', status: 'failed' as const },
     { position: 1, botId: 'ui-mock-member', botName: 'Nova', task: '复核结果', status: 'pending' as const }];
   const plans = [{ id: planId, status: data.status, organizerBotId: 'ui-mock-member', organizerName: 'Nova',
@@ -52,9 +52,7 @@ function detail(data: Input, acknowledgements: Readonly<Record<string, number>>)
     replyMode: 'all', speakingMode: 'auto', organizerBotId: 'ui-mock-member', projectDir: null,
     members,
     serverUnread: { count: 0, mentioned: false },
-    teammateActivity: teammateChatActivity({ executions, plans: activityPlans, lastMessageAt: at,
-      isRelevantFailure: row => isRelevantBotGroupFailure(row, { selfId: selfActorId, member: members.find(member => member.botId === row.bot_id) }),
-      isAcknowledgedFailure: row => !!row.id && row.epoch !== undefined && !!acknowledgements[groupFailureReadKey(groupId, row.id, row.epoch)] }),
+    teammateActivity: teammateChatActivity({ executions, plans: activityPlans, lastMessageAt: at }),
     executionFailures: executions.flatMap(row => row.status === 'failed' && row.id && row.epoch !== undefined ? [{
       executionId: row.id, epoch: row.epoch, sourceMessageId: 'ui-mock-plan-card', botId: row.bot_id,
       botName: row.bot_id === 'ui-mock-member' ? 'Nova' : 'Echo', code: 'RUNTIME_ERROR', planId: row.plan_id ?? null,
@@ -76,7 +74,7 @@ export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupC
   const changed = () => deps.onChanged?.({ groupId, change: 'plan' }, deps.captureOwnerScope?.());
   const sent = new Map<string, BotGroupMessageView>();
   const project = (fixture: { data: Input }): BotGroupDetail => {
-    const base = detail(fixture.data, deps.readGroupFailureAcknowledgements?.() ?? {});
+    const base = detail(fixture.data);
     return { ...base, messages: [
       ...base.messages, ...[...sent.values()].filter(message => !message.threadRootId),
     ] };
