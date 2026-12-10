@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -89,16 +90,18 @@ test('only the bound peer can append or cancel and an owner change before commit
 test('confirmed files and inline strings cross both endpoints, while cancellation of a concurrent transfer leaves no snapshots', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-transfer-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.mock.method(os, 'tmpdir', () => root);
   const directory = await reviewTransferDirectory(root);
   const file = path.join(directory.path, 'owned.bin');
   const raw = Buffer.alloc(256 * 1024 + 1, 0xfe);
   await fs.writeFile(file, raw);
-  const attachments = [{ name: '原文', base64: 'YQ==' }, { name: '第二份', base64: 'YQ' }, { name: '附件', path: file }];
+  const attachments = [{ name: '原文', base64: 'YQ==', url: 'synthetic:unresolved' }, { name: '第二份', base64: 'YQ' }, { name: '附件', path: file, base64: 'YQ' }];
   const grant = await authorizeReviewExplicitArtifacts({ workingDir: directory.path, attachments,
     resolvePath: async name => name === file ? { absPath: file, managed: true } : null, confirm: async () => true });
   const snapshotNames = async () => (await fs.readdir(os.tmpdir())).filter(name => name.startsWith('cindy-review-artifacts-v2-' + process.pid + '-'));
   const initial = await snapshotNames();
-  async function transfer(cancel: boolean, canRead = true) {
+  let opened = 0;
+  async function transfer(cancel: boolean, canRead = true, source: string | null = file) {
     const peer = { ...scope, operationId: cancel ? 'cancel' : 'keep' };
     const controller = new AbortController();
     const sizes: number[] = [];
@@ -109,9 +112,10 @@ test('confirmed files and inline strings cross both endpoints, while cancellatio
         assert.equal(current.ownerId, scope.ownerId);
         if (!canRead) throw new Error('Source cannot read this attachment');
         assert.equal(attachment.path, file);
-        return file;
+        return source;
       },
       open(current, wire, digest, signal) {
+        opened++;
         const assembly = openReviewArtifactAssembly(current, () => {}, signal, wire, digest);
         return { ...assembly, append(caller, frame) {
           const payload = JSON.parse(Buffer.from(frame).toString());
@@ -125,10 +129,30 @@ test('confirmed files and inline strings cross both endpoints, while cancellatio
         } };
       } });
     assert.deepEqual(sizes, [256 * 1024, 1]);
-    assert.deepEqual(result.map(row => row.content), ['YQ==', 'YQ', raw]);
+    assert.deepEqual(result.slice(0, 2).map(row => row.content), ['YQ==', 'YQ']);
+    assert.ok(Buffer.isBuffer(result[2].content) && result[2].content.equals(raw));
     assert.deepEqual(result.map(row => row.label), attachments.map(row => row.name));
   }
   await Promise.all([transfer(false), assert.rejects(transfer(true), { name: 'AbortError' })]);
+  const successfulAdmissions = opened;
+  await assert.rejects(transfer(false, true, null), /Invalid or expired/);
+  for (const change of ['replace', 'link', 'rewrite']) {
+    const original = fs.lstat.bind(fs);
+    const probe = t.mock.method(fs, 'lstat', async (name: string, options?: { bigint: true }) => {
+      if (options?.bigint && name.startsWith(root + path.sep) && name.endsWith('.bin')) {
+        probe.mock.restore();
+        if (change === 'rewrite') await fs.writeFile(name, Buffer.alloc(raw.length));
+        else {
+          await fs.unlink(name);
+          if (change === 'link') await fs.symlink(file, name);
+          else await fs.writeFile(name, raw);
+        }
+      }
+      return original(name, options);
+    });
+    try { await assert.rejects(transfer(false), /Private review snapshot/); } finally { probe.mock.restore(); }
+  }
+  assert.equal(opened, successfulAdmissions);
   await assert.rejects(transfer(false, false), /Source cannot read/);
   attachments[2]!.path = 'x'.repeat(256 * 1024);
   await assert.rejects(transfer(false), /Invalid or expired/);
@@ -144,19 +168,46 @@ test('confirmed files and inline strings cross both endpoints, while cancellatio
   assert.deepEqual(await fs.readdir(root), []);
 });
 
-test('two maximum inline attachments retain every original character through transfer and assembly', async t => {
+test('inline limits and in-flight receipts retain their operation boundary', async t => {
   const path = await fs.mkdtemp(os.tmpdir() + '/review-inline-');
   t.after(() => fs.rm(path, { recursive: true, force: true }));
   const value = 'YQ=='.repeat(8 * Mi);
   const attachments = [{ name: 'a', base64: value }, { name: 'b', base64: value }];
   const grant = await authorizeReviewExplicitArtifacts({ workingDir: path, attachments, resolvePath: async () => null, confirm: async () => true });
-  const signal = new AbortController().signal;
-  const input = { scope, grant, signal, attachments, directory: await reviewTransferDirectory(path),
+  const controller = new AbortController();
+  const input = { scope, grant, signal: controller.signal, attachments, directory: await reviewTransferDirectory(path),
     owner: { instanceId: 'inline', processId: process.pid }, assertCurrent() {},
     resolveGrantedPath: async (): Promise<string> => assert.fail(),
-    open: (peer: ReviewArtifactScope, wire: Uint8Array, digest: string) => openReviewArtifactAssembly(peer, () => {}, signal, wire, digest) };
+    open: (peer: ReviewArtifactScope, wire: Uint8Array, digest: string, signal: AbortSignal) => openReviewArtifactAssembly(peer, () => {}, signal, wire, digest) };
   const result = await sendConfirmedReviewArtifacts(input);
   assert.ok(result.length === 2 && result.every(row => row.content === value));
   attachments.push({ name: 'overflow', base64: 'A' });
   await assert.rejects(sendConfirmedReviewArtifacts(input), /Invalid or expired/);
+  const small = [{ name: 'approved', base64: 'YQ' }];
+  const approved = await authorizeReviewExplicitArtifacts({ workingDir: path, attachments: small, resolvePath: async () => null, confirm: async () => true });
+  for (const step of ['open', 'append', 'finish', 'lost']) {
+    const doc = new AbortController(), reached = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
+    let lifetime!: AbortSignal, assembly!: ReturnType<typeof openReviewArtifactAssembly>;
+    const pause = async (at: string) => { if (step === at) { reached.resolve(); await held.promise; } };
+    const result = sendConfirmedReviewArtifacts({ ...input, attachments: small, grant: approved, signal: doc.signal,
+      async open(peer, wire, digest, signal) {
+        lifetime = signal;
+        assembly = input.open(peer, wire, digest, signal);
+        if (step === 'lost') throw new Error('Lost admission receipt');
+        await pause('open');
+        return { async append(caller, frame) { assembly.append(caller, frame); await pause('append'); },
+          async finish(caller) { await pause('finish'); return assembly.finish(caller); } };
+      } });
+    if (step === 'lost') await assert.rejects(result, /Lost admission receipt/);
+    else {
+      await reached.promise;
+      doc.abort();
+      const rejected = assert.rejects(result, { name: 'AbortError' });
+      try { await Promise.race([rejected, new Promise<void>((_, reject) => setImmediate(() => reject(new Error('Receipt still pending'))))]); }
+      finally { held.resolve(); }
+    }
+    assert.equal(getEventListeners(lifetime, 'abort').length, 0);
+    assert.equal(getEventListeners(doc.signal, 'abort').length, 0);
+    assert.throws(() => assembly.append(scope, chunk()));
+  }
 });

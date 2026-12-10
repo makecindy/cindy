@@ -1,12 +1,12 @@
-import { open, readFile, realpath, stat } from 'node:fs/promises';
+import { open, realpath, stat } from 'node:fs/promises';
 import {
   artifactDigest, checkArtifactList, checkArtifactScope, encodeArtifactEnvelope, inlineChunkChars, managedChunkBytes, requireArtifact,
   type ArtifactDescriptor, type ReviewArtifactScope as Scope,
 } from '@cindy/maker-shared/review-artifact-transfer';
 import type { ReviewRunOwner } from '../../shared/reviewRun.js';
 import {
-  assertReviewExplicitPathGranted, assertReviewInlineAttachmentGranted,
-  type ReviewArtifactAuthorizationAttachment as Attachment, type ReviewExplicitArtifactGrant,
+  assertReviewInlineAttachmentGranted, type authorizeReviewExplicitArtifacts,
+  type ReviewArtifactAuthorizationAttachment as Attachment,
 } from './reviewArtifactAuthorization.js';
 import { materializeReviewArtifactSnapshots } from './reviewArtifactSnapshot.js';
 
@@ -19,14 +19,13 @@ export async function reviewTransferDirectory(path: string) {
 type Sink<T> = {
   append(peer: Scope, wire: Uint8Array): void | Promise<void>;
   finish(peer: Scope): T | Promise<T>;
-  cancel(peer: Scope): void | Promise<void>;
 };
 
 export async function sendConfirmedReviewArtifacts<T>(input: {
   scope: Scope; directory: Awaited<ReturnType<typeof reviewTransferDirectory>>; owner: ReviewRunOwner;
-  grant: ReviewExplicitArtifactGrant; attachments: readonly Attachment[]; signal: AbortSignal;
+  grant: Awaited<ReturnType<typeof authorizeReviewExplicitArtifacts>>; attachments: readonly Attachment[]; signal: AbortSignal;
   assertCurrent(scope: Scope): void;
-  resolveGrantedPath(scope: Scope, attachment: Attachment): Promise<string>;
+  resolveGrantedPath(scope: Scope, attachment: Attachment): Promise<string | null>;
   open(scope: Scope, wire: Uint8Array, confirmedDigest: string, signal: AbortSignal): Sink<T> | Promise<Sink<T>>;
 }): Promise<T> {
   const scope = Object.freeze({ ...input.scope });
@@ -45,20 +44,15 @@ export async function sendConfirmedReviewArtifacts<T>(input: {
   const metadataChars = attachments.reduce((total, a) => total + [a.name, a.originalName, a.category, a.mimeType, a.path, a.url]
     .reduce((count, field) => count + (field?.length ?? 0), 0), 0);
   requireArtifact(metadataChars <= 256 * 1024);
-  const paths: (string | undefined)[] = [];
-  const items: ArtifactDescriptor[] = [];
-  for (const attachment of attachments) {
-    await recheck();
-    const path = attachment.url || attachment.path ? await input.resolveGrantedPath(scope, attachment) : undefined;
-    check();
-    if (attachment.url || attachment.path) requireArtifact(path);
-    if (path) assertReviewExplicitPathGranted(path, input.grant);
-    const length = path ? input.grant.pathIdentities.get(path)?.size : attachment.base64?.length;
+  const paths = [...input.grant.attachmentPaths];
+  requireArtifact(paths.length === attachments.length);
+  const items = attachments.map((a, index): ArtifactDescriptor => {
+    const path = paths[index];
+    const length = path ? input.grant.pathIdentities.get(path)?.size : a.base64?.length;
     requireArtifact(length !== undefined);
-    items.push({ kind: path ? 'managed' : 'inline', label: attachment.originalName || attachment.name,
-      category: attachment.category ?? null, mimeType: attachment.mimeType ?? null, length, digest: '0'.repeat(64) });
-    paths.push(path);
-  }
+    return { kind: path ? 'managed' : 'inline', label: a.originalName || a.name, category: a.category ?? null,
+      mimeType: a.mimeType ?? null, length, digest: '0'.repeat(64) };
+  });
   checkArtifactList(items);
   await recheck();
   const data: (string | Buffer)[] = [];
@@ -66,20 +60,14 @@ export async function sendConfirmedReviewArtifacts<T>(input: {
     const path = paths[index];
     let value: string | Buffer = attachment.base64 ?? '';
     if (path) {
+      requireArtifact(await input.resolveGrantedPath(scope, attachment) === path);
       const snapshot = await materializeReviewArtifactSnapshots({ workingDir: directory.path, owner: input.owner,
         grant: { ...input.grant, paths: [path] }, openFile: async (file, flags) => {
           await recheck();
           const handle = await open(file, flags);
           try { check(); return handle; } catch (error) { await handle.close(); throw error; }
-        } });
-      try {
-        await recheck();
-        const file = snapshot.grant.snapshotPaths?.get(path);
-        requireArtifact(file);
-        value = await readFile(file);
-      } finally {
-        await snapshot.cleanup();
-      }
+        }, consume: async read => { await recheck(); value = await read(); } });
+      await snapshot.cleanup();
     } else assertReviewInlineAttachmentGranted(attachment, input.grant);
     await recheck();
     requireArtifact(value.length === items[index]!.length);
@@ -88,23 +76,30 @@ export async function sendConfirmedReviewArtifacts<T>(input: {
   }
   const manifest = encodeArtifactEnvelope({ scope, step: 'manifest', items });
   check();
-  const sink = await input.open(scope, manifest, artifactDigest(manifest), input.signal);
+  const lifetime = new AbortController();
+  const cancelled = Promise.withResolvers<never>();
+  const stop = () => { lifetime.abort(); cancelled.reject(lifetime.signal.reason); };
+  input.signal.addEventListener('abort', stop, { once: true });
   try {
+    const wait = <R>(request: () => R | Promise<R>) => Promise.race([cancelled.promise, Promise.resolve().then(() => {
+      lifetime.signal.throwIfAborted();
+      check();
+      return request();
+    })]);
+    const sink = await wait(() => input.open(scope, manifest, artifactDigest(manifest), lifetime.signal));
     for (const [index, value] of data.entries()) {
       const stride = typeof value === 'string' ? inlineChunkChars : managedChunkBytes;
       for (let offset = 0; offset < value.length; offset += stride) {
         await recheck();
-        check();
         const part = value.slice(offset, offset + stride);
-        await sink.append(scope, encodeArtifactEnvelope({ scope, step: 'chunk', index, offset,
-          data: typeof part === 'string' ? part : part.toString('base64'), digest: artifactDigest(part) }));
+        await wait(() => sink.append(scope, encodeArtifactEnvelope({ scope, step: 'chunk', index, offset,
+          data: typeof part === 'string' ? part : part.toString('base64'), digest: artifactDigest(part) })));
       }
     }
     await recheck();
-    check();
-    return await sink.finish(scope);
-  } catch (error) {
-    await sink.cancel(scope);
-    throw error;
+    return await wait(() => sink.finish(scope));
+  } finally {
+    input.signal.removeEventListener('abort', stop);
+    lifetime.abort();
   }
 }
