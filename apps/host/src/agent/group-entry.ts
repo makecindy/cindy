@@ -27,7 +27,7 @@ import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.j
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
-import { botGroupListMessage } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupListMessage, readBotGroupListMessagePage } from '@cindy/maker-shared/botGroupPresentation';
 import { createConversationListState, InvalidConversationListReceipt } from '@cindy/maker-shared/chatConversationList';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { settleBounded, settledValues } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
@@ -466,6 +466,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     }
   };
 
+  const mainChatForPreview = (read: ChatRequest, s: Snapshot, mainChat: Message[] = []) =>
+    !inactiveRoom(s.room) && s.messages.length && !botGroupListMessage(s.messages) && !botGroupListMessage(mainChat)
+      ? readBotGroupListMessagePage(query => readChatMessages(read, s.room.id, query))
+      : Promise.resolve(mainChat);
+
   async function detail(id: string, summaryOnly: boolean, includeExecution = false): Promise<BotGroupDetail> {
     const current = captureScope();
     const [person, value] = await Promise.all([identity(), snapshot(id)]);
@@ -505,12 +510,13 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         }
       }
     }
+    const mainChat = summaryOnly || page.length === MAX_MESSAGES ? await mainChatForPreview(request, s, page) : page;
     if (!current()) throw new Error('OWNER_CHANGED');
     if (!summaryOnly && !writeAuthority.getStore()) changes?.watchRoom(person.self, id, s.cursor);
     return {
       ...projection.summary(s, false, summaryOnly || includeExecution
         ? { ...person.capabilities, groupAssistant: person.assistant !== null }
-        : person.capabilities),
+        : person.capabilities, mainChat),
       ...(!summaryOnly ? projection.readPosition(s) : {}),
       projectDir: null, speakingBotIds: [], planningBotId: null, openPlan: null,
       messages, hasMoreBefore: !summaryOnly && page.length === MAX_MESSAGES,
@@ -586,10 +592,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         const snapshot = inactiveRoom(room)
           ? { room: { ...room, topic: room.topic ?? '', description: room.description ?? '' }, members: [], messages: [], cursor: '' }
           : projection.shownSnapshot(await validatedSnapshot(read, room.id));
-        const mainChat = !inactiveRoom(snapshot.room) && snapshot.messages.length && !botGroupListMessage(snapshot.messages)
-          ? await readChatMessages(read, room.id, new URLSearchParams({ limit: '20' }))
-          : [];
-        if (!Array.isArray(mainChat)) throw new Error('INVALID_CHAT_RESPONSE');
+        const mainChat = await mainChatForPreview(read, snapshot);
         const cursor = inactiveRoom(snapshot.room) ? null : snapshot.cursor;
         if (cursor !== null && !/^\d+$/.test(cursor)) throw new Error('INVALID_CHAT_RESPONSE');
         return { summary: desktopGroupSummary(projection, desktopCapabilities, snapshot, mainChat), cursor };
