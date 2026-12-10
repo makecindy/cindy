@@ -84,10 +84,12 @@ export function settleContextRecoveryTerminal(ports: ContextRecoveryTerminalPort
           reason?: unknown;
           sdkError?: unknown;
         } | null;
+        const overflowTurnScope = event.turnScope === 'background' ? 'background' : 'turn';
         const overflowPersistId = ports.reserveTurnErrorPersistId(
           session.id,
           overflowErrorPayload,
           eventAgentMeta,
+          overflowTurnScope,
         );
         if (ports.getSuppressedBroadcasts().get(session.id)?.event === broadcastEvent) {
           ports.getSuppressedBroadcasts().delete(session.id);
@@ -99,7 +101,7 @@ export function settleContextRecoveryTerminal(ports: ContextRecoveryTerminalPort
           });
           ports.handleAgentIslandEventAfterBroadcast(session, ownedBroadcast.event);
         }
-        ports.onTurnErrorEvent(session.id, overflowErrorPayload, eventAgentMeta, overflowPersistId);
+        ports.onTurnErrorEvent(session.id, overflowErrorPayload, eventAgentMeta, overflowPersistId, overflowTurnScope);
         notifyUnsuccessfulProductTurn();
       };
       void ports.getRollover()

@@ -4709,6 +4709,19 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
 });
 
 describe('reserveTurnErrorPersistId — 广播前预留与 waiter', () => {
+  it('重复的后台终态错误按后台键去重，只落一行', async () => {
+    const first = reserveTurnErrorPersistId(SESSION, { message: 'Stream ended' }, null, 'background');
+    const second = reserveTurnErrorPersistId(SESSION, { message: 'Stream ended' }, null, 'background');
+    expect(first).toBeTruthy();
+    expect(second).toBeUndefined();
+
+    onTurnErrorEvent(SESSION, { message: 'Stream ended' }, null, first, 'background');
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect((vi.mocked(createMessage).mock.calls[0][1] as { content: unknown }).content)
+      .toMatchObject({ message: 'Stream ended', turnScope: 'background' });
+  });
+
   it('预留 id 不写库,onTurnErrorEvent 复用同一 id', async () => {
     const reserved = reserveTurnErrorPersistId(SESSION, { message: 'boom' });
     expect(reserved).toBeTruthy();

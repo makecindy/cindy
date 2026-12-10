@@ -539,6 +539,9 @@ describe('production Session event pipeline', () => {
     try {
       h.emit(event('error', { message: 'background boom' }, { turnScope: 'background' }));
       await microtasks();
+      expect(effects.fn('reserveTurnErrorPersistId')).toHaveBeenCalledWith(
+        'task', { message: 'background boom' }, null, 'background',
+      );
       expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith(
         'task', { message: 'background boom' }, null, 'error-row', 'background',
       );

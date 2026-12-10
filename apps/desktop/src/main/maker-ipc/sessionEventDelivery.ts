@@ -123,6 +123,7 @@ export function deliverSessionEvent(
         sdkError?: unknown;
       } | null,
       eventAgentMeta,
+      event.turnScope === 'background' ? 'background' : 'turn',
     );
   }
   if (persistId && event.type === 'error') {
