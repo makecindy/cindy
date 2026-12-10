@@ -154,8 +154,15 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
   const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
-  expect(report.persistedContent).toContain('后台命令完成');
-  expect(report.text).toContain('被宿主终止');
+  if (process.platform === 'win32') {
+    expect(report.persistedContent).toContain('后台命令释放未确认');
+    expect(report.text).toContain('资源状态：进程树终止未确认');
+    expect(report.text).not.toContain('完整日志：');
+    expect(report.text).not.toContain('被宿主终止');
+  } else {
+    expect(report.persistedContent).toContain('后台命令完成');
+    expect(report.text).toContain('被宿主终止');
+  }
   expect(report.text).not.toContain('观察中断');
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   await revived.dispose();

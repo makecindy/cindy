@@ -658,7 +658,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             const physical = await owner.waitForPhysical(Math.max(0, deadline - Date.now()));
             if (!physical) return finish(false);
             if (physical.kind === 'spawn-failure') return finish(true);
-            if (process.platform === 'win32') return finish(delivered);
+            if (windows) return finish(false);
             while (delivered && !groupGone() && Date.now() < deadline) {
               await new Promise(resolve => setTimeout(resolve, 100));
             }
