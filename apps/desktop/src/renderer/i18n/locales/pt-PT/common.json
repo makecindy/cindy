@@ -10870,7 +10870,10 @@
       "modelPicker": {
         "useConfiguration": "Usar esta configuração",
         "title": "Escolher um modelo para o plugin “{{name}}”",
-        "unavailable": "Esta configuração de modelo não está disponível. Escolha novamente e confirme."
+        "unavailable": "Esta configuração de modelo não está disponível. Escolha novamente e confirme.",
+        "otherOptions": "Outras opções",
+        "loadingRemote": "A carregar fornecedores remotos e partilhados…",
+        "remoteSearchResults": "Fornecedores remotos e partilhados"
       },
       "workspace": {
         "dialogTitle": "Escolher uma pasta de projeto",
