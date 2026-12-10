@@ -156,12 +156,14 @@ export function buildBotGroupNotifyPayload(opts: {
   title: string;
   body: string;
   selfDeviceId: string;
+  eventId: string;
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
 }): NotifyPayload {
   const title = truncateNotificationText(opts.title.trim() || opts.groupId.slice(0, 8), NOTIFY_TITLE_MAX_LENGTH);
   return {
     category: 'session-needs-reply',
+    notificationId: mobileNotificationIdentity(opts.selfDeviceId, `bot-group:${opts.groupId}`, 'needs-reply', opts.eventId),
     title,
     body: notificationPreview(opts.body, NOTIFY_BODY_MAX_LENGTH),
     deepLink: `/companions/groups/${encodeURIComponent(opts.groupId)}?deviceId=${encodeURIComponent(opts.selfDeviceId)}`

@@ -3877,6 +3877,7 @@ export function sendMobileBotGroupNotify(payload: {
     title: payload.title,
     body: payload.body,
     selfDeviceId,
+    eventId: payload.eventId,
     ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
     ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
   });
