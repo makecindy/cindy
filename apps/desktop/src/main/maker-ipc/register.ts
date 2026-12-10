@@ -1603,7 +1603,10 @@ import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeSummary,
 } from './startupInterruptedAutoResume.js';
-import { createStartupWorkerProviderReachability } from './startupWorkerProviderReachability.js';
+import {
+  createStartupWorkerProviderReachability,
+  type StartupWorkerProviderReachability,
+} from './startupWorkerProviderReachability.js';
 import { StartupAutoContinuePending } from './startupAutoContinuePending.js';
 import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
@@ -2900,17 +2903,19 @@ export const startupAutoContinuePending = new StartupAutoContinuePending({
   log: (message, fields) => log.info(message, fields),
 });
 
-const isStartupWorkerProviderReachable = createStartupWorkerProviderReachability({
-  isPeerOnline: isDeviceLinkPeerOnline,
-  probe: async (agentDeviceId) => (await remoteBackgroundInvoke(agentDeviceId, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }])).ok,
-  now: () => Date.now(),
-  setTimer: (fn, delayMs) => {
-    const timer = setTimeout(fn, delayMs);
-    timer.unref?.();
-    return timer;
-  },
-  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-});
+function createStartupRunWorkerProviderReachability(): StartupWorkerProviderReachability {
+  return createStartupWorkerProviderReachability({
+    isPeerOnline: isDeviceLinkPeerOnline,
+    probe: async (agentDeviceId) => (await remoteBackgroundInvoke(agentDeviceId, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }])).ok,
+    now: () => Date.now(),
+    setTimer: (fn, delayMs) => {
+      const timer = setTimeout(fn, delayMs);
+      timer.unref?.();
+      return timer;
+    },
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  });
+}
 
 let startupAutoResumeReadyDeferred: {
   promise: Promise<StartupInterruptedAutoResumeSummary>;
@@ -2940,7 +2945,10 @@ function buildStartupContinueQueuedItem(
   return startupContinueQueuedItem(row, randomUUID());
 }
 
-async function isStartupContinuableOrcaWorker(sessionId: string): Promise<boolean> {
+async function isStartupContinuableOrcaWorker(
+  sessionId: string,
+  isProviderReachable: StartupWorkerProviderReachability,
+): Promise<boolean> {
   if (!startupOrcaWorkerContinuationHolder || agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) !== false) {
     return false;
   }
@@ -2948,11 +2956,14 @@ async function isStartupContinuableOrcaWorker(sessionId: string): Promise<boolea
   if (!link) return false;
   const worker = (await listWorkersByLead(link.leadSessionId)).find((candidate) => candidate.sessionId === sessionId);
   return !!worker && !worker.executionDevice && (
-    !worker.session.agentDeviceId || await isStartupWorkerProviderReachable(worker.session.agentDeviceId)
+    !worker.session.agentDeviceId || await isProviderReachable(worker.session.agentDeviceId)
   );
 }
 
-async function isStartupInterruptedCandidateEligible(sessionId: string): Promise<boolean> {
+async function isStartupInterruptedCandidateEligible(
+  sessionId: string,
+  isWorkerProviderReachable?: StartupWorkerProviderReachability,
+): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
   if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return false;
@@ -2971,7 +2982,11 @@ async function isStartupInterruptedCandidateEligible(sessionId: string): Promise
   if (parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
   if (isSessionSharedTaskActive(sessionId)) return false;
   if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
-  if (row.orcaRole === 'worker' && !(await isStartupContinuableOrcaWorker(sessionId))) return false;
+  if (row.orcaRole === 'worker' && !(
+    isWorkerProviderReachable && await isStartupContinuableOrcaWorker(sessionId, isWorkerProviderReachable)
+  )) {
+    return false;
+  }
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
     if (!isStartupResumableBotSession(companion)) return false;
@@ -3065,13 +3080,16 @@ async function resumeStartupScheduledContinuation(
   });
 }
 
-async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<boolean> {
+async function resumeStartupInterruptedSessionNow(
+  sessionId: string,
+  isWorkerProviderReachable: StartupWorkerProviderReachability,
+): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
   const scope = activeOwnerScopeKey();
   await coordinator.ensureQueueRestored(sessionId);
   if (scope !== activeOwnerScopeKey()) return false;
-  if (!(await isStartupInterruptedCandidateEligible(sessionId))) return false;
+  if (!(await isStartupInterruptedCandidateEligible(sessionId, isWorkerProviderReachable))) return false;
   const row = await getSessionRowSnapshot(sessionId);
   if (!row || row.status !== 'active' || !row.workingDir || scope !== activeOwnerScopeKey()) {
     return false;
@@ -3149,6 +3167,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     startupAutoResumeState = { scope, promise: fallback };
     return fallback;
   }
+  const isWorkerProviderReachable = createStartupRunWorkerProviderReachability();
   const runner = new StartupInterruptedAutoResumeRunner({
     isAutoResumeEnabled: () => isStartupInterruptedAutoResumeEnabled(),
     listCandidates: () =>
@@ -3161,13 +3180,15 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       if (scope !== activeOwnerScopeKey()) return false;
       await agentInputCoordinatorHolder?.ensureQueueRestored(sessionId);
       if (scope !== activeOwnerScopeKey()) return false;
-      return isStartupInterruptedCandidateEligible(sessionId);
+      return isStartupInterruptedCandidateEligible(sessionId, isWorkerProviderReachable);
     },
     isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
     isStillEligible: async (sessionId) =>
-      scope === activeOwnerScopeKey() && (await isStartupInterruptedCandidateEligible(sessionId)) && scope === activeOwnerScopeKey(),
-    resumeSessionNow: resumeStartupInterruptedSessionNow,
+      scope === activeOwnerScopeKey()
+      && (await isStartupInterruptedCandidateEligible(sessionId, isWorkerProviderReachable))
+      && scope === activeOwnerScopeKey(),
+    resumeSessionNow: (sessionId) => resumeStartupInterruptedSessionNow(sessionId, isWorkerProviderReachable),
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
     onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
     onDispatchSettled: (sessionId, continued) =>

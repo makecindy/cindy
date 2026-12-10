@@ -11,9 +11,11 @@ export interface StartupWorkerProviderReachabilityDeps {
   reuseMs?: number;
 }
 
+export type StartupWorkerProviderReachability = (agentDeviceId: string) => Promise<boolean>;
+
 export function createStartupWorkerProviderReachability(
   deps: StartupWorkerProviderReachabilityDeps,
-): (agentDeviceId: string) => Promise<boolean> {
+): StartupWorkerProviderReachability {
   const timeoutMs = deps.timeoutMs ?? STARTUP_WORKER_PROVIDER_PROBE_TIMEOUT_MS;
   const reuseMs = deps.reuseMs ?? STARTUP_WORKER_PROVIDER_PROBE_REUSE_MS;
   const recent = new Map<string, { startedAt: number; reachable: Promise<boolean> }>();
