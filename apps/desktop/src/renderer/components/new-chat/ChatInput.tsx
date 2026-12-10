@@ -1295,6 +1295,7 @@ export function ChatInput({
   const isRestoringRef = useRef(false);
   const editorStorageKeyRef = useRef<string | undefined>(storageKey);
   const storageKeyForDraftRef = useRef<string | undefined>(storageKey);
+  const imeCompositionTokenRef = useRef<{ token: object; localKey: string | undefined } | null>(null);
   const editorDataOwnerRef = useRef(getDataOwnerGeneration());
   const hasHydratedRef = useRef(false);
 
@@ -1972,11 +1973,22 @@ export function ChatInput({
           return false;
         },
         compositionstart: () => {
-          setComposerDraftImeComposing(true, storageKeyForDraftRef.current);
+          const previous = imeCompositionTokenRef.current;
+          const localKey = storageKeyForDraftRef.current;
+          if (previous && previous.localKey !== localKey) {
+            setComposerDraftImeComposing(false, previous.localKey, 'cancelled', undefined, previous.token);
+          }
+          const token = previous && previous.localKey === localKey ? previous.token : {};
+          imeCompositionTokenRef.current = { token, localKey };
+          setComposerDraftImeComposing(true, localKey, undefined, undefined, token);
           return false;
         },
         compositionend: (view) => {
-          setComposerDraftImeComposing(false);
+          const composition = imeCompositionTokenRef.current;
+          imeCompositionTokenRef.current = null;
+          if (composition) {
+            setComposerDraftImeComposing(false, storageKeyForDraftRef.current, 'confirmed', view.state.doc.toJSON(), composition.token);
+          }
           setTimeout(() => {
             if (view.isDestroyed || view.composing) return;
             promoteTrailingPlainListParagraph(view);
@@ -2577,9 +2589,6 @@ export function ChatInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
-  useEffect(() => () => {
-    setComposerDraftImeComposing(false);
-  }, []);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -2851,6 +2860,11 @@ export function ChatInput({
       }
     };
   }, [editor]);
+  useEffect(() => () => {
+    const composition = imeCompositionTokenRef.current;
+    imeCompositionTokenRef.current = null;
+    if (composition) setComposerDraftImeComposing(false, composition.localKey, 'cancelled', undefined, composition.token);
+  }, []);
 
   const voiceInput = useVoiceInput(editor, disabled, messages, voiceInputOptions);
   if (voiceInput.isBusy) {
