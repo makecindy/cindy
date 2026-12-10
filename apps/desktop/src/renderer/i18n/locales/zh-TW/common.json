@@ -10609,6 +10609,7 @@
         "browserActivated": "已選擇此瀏覽器擴充功能",
         "browserActivationFailed": "無法選擇此擴充功能，請確認擴充功能已啟用，並完成連線切換確認。",
         "automationHostSelect": "要將這台電腦設為「{{name}}」的自動化主機嗎？",
+        "automationHostSelectOther": "要將「{{device}}」設為「{{name}}」的自動化主機嗎？",
         "automationHostClear": "要取消這台電腦作為「{{name}}」的自動化主機嗎？",
         "browserSwitchTitle": "切換瀏覽器擴充功能連線？",
         "browserSwitchMessage": "將此瀏覽器連線交給「{{name}}」？",

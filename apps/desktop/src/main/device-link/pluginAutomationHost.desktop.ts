@@ -15,6 +15,11 @@ export interface AutomationHostChoice {
   deviceId?: string | null;
 }
 
+export interface AutomationHostSelectOptions {
+  targetDeviceId?: string;
+  clearAnyDevice?: boolean;
+}
+
 export function pluginAutomationAccount(key: string, current: () => boolean = () => true) {
   const owner = activeOwnerScopeKey();
   function assertCurrent() {
@@ -38,8 +43,15 @@ export function pluginAutomationAccount(key: string, current: () => boolean = ()
   return {
     deviceId: getDeviceId(),
     read: (signal?: AbortSignal) => request<AutomationHostChoice>(endpoint + '?key=' + encodeURIComponent(key), { signal }),
-    select: (revision: number, useThisDevice: boolean) => request<AutomationHostChoice>(endpoint, {
-      method: 'PUT', body: { key, revision, useThisDevice },
+    select: (revision: number, useThisDevice: boolean, options?: AutomationHostSelectOptions) => request<AutomationHostChoice>(endpoint, {
+      method: 'PUT',
+      body: {
+        key,
+        revision,
+        useThisDevice,
+        ...(options?.targetDeviceId !== undefined ? { targetDeviceId: options.targetDeviceId } : {}),
+        ...(options?.clearAnyDevice ? { clearAnyDevice: true } : {}),
+      },
     }),
     run: (action: 'acquire' | 'renew' | 'release', runId: string, signal?: AbortSignal) =>
       request<{ granted?: boolean; validForMs?: number }>(endpoint + '/run', {

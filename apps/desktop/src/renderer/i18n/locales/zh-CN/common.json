@@ -10609,6 +10609,7 @@
         "browserActivated": "已选择此浏览器扩展",
         "browserActivationFailed": "未能选择此扩展，请确认扩展已启用，并完成连接切换确认。",
         "automationHostSelect": "将这台电脑设为「{{name}}」的自动化主机？",
+        "automationHostSelectOther": "将「{{device}}」设为「{{name}}」的自动化主机？",
         "automationHostClear": "取消这台电脑作为「{{name}}」的自动化主机？",
         "browserSwitchTitle": "切换浏览器扩展连接？",
         "browserSwitchMessage": "将此浏览器连接交给「{{name}}」？",
