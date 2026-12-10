@@ -15,7 +15,7 @@ function resolveShareBaseUrl(explicit?: string | null): string | null {
 }
 
 function formatCardMarkdown(text: string, shareBaseUrl?: string | null): string {
-  return rewriteFeishuSessionLinks(stripInlineCode(text), resolveShareBaseUrl(shareBaseUrl));
+  return stripInlineCode(rewriteFeishuSessionLinks(text, resolveShareBaseUrl(shareBaseUrl)));
 }
 
 function stripInlineCode(text: string): string {

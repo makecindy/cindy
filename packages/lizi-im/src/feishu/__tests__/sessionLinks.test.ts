@@ -56,6 +56,17 @@ describe('feishu session link rewriting', () => {
       '```md',
       `[代码块内不改写](cindy://session/${SAMPLE_SESSION})`,
       '```',
+      '~~~md',
+      `[波浪号代码块不改写](cindy://session/${SAMPLE_SESSION})`,
+      '~~~',
+      '````md',
+      '```',
+      `[四反引号嵌套不改写](cindy://session/${SAMPLE_SESSION})`,
+      '```',
+      '````',
+      `围栏外继续改写：[外部](cindy://session/${SAMPLE_SESSION})`,
+      '~~~',
+      `[未闭合围栏不改写](cindy://session/${SAMPLE_SESSION})`,
     ].join('\n');
 
     const output = rewriteFeishuSessionLinks(input, CN_SHARE);
@@ -72,6 +83,10 @@ describe('feishu session link rewriting', () => {
     expect(output).toContain(`<a href='${CN_SHARE}/open#session/${SAMPLE_SESSION}?message=m%27x'>单引号</a>`);
     expect(output).toContain(`<a data-href="cindy://session/${SAMPLE_SESSION}">忽略</a>`);
     expect(output).toContain(`[代码块内不改写](cindy://session/${SAMPLE_SESSION})`);
+    expect(output).toContain(`[波浪号代码块不改写](cindy://session/${SAMPLE_SESSION})`);
+    expect(output).toContain(`[四反引号嵌套不改写](cindy://session/${SAMPLE_SESSION})`);
+    expect(output).toContain(`[外部](${CN_SHARE}/open#session/${SAMPLE_SESSION})`);
+    expect(output).toContain(`[未闭合围栏不改写](cindy://session/${SAMPLE_SESSION})`);
 
     const adversarial = `${'<a '.repeat(20_000)}${'['.repeat(20_000)}cindy://session/${SAMPLE_SESSION}`;
     const started = performance.now();
@@ -106,6 +121,22 @@ describe('feishu session link rewriting', () => {
     const unconfiguredScope = createFeishuScope({ host: null });
     const unchangedCard = runInScope(unconfiguredScope, () => buildMarkdownCardV2(link));
     expect(JSON.stringify(unchangedCard)).toContain(`cindy://session/${SAMPLE_SESSION}`);
+
+    const cardWithCodeExamples = buildMarkdownCardV2(
+      [
+        `示例：\`[行内示例](cindy://session/${SAMPLE_SESSION})\``,
+        `标签含代码：[\`任务\`](cindy://session/${SAMPLE_SESSION})`,
+        '~~~md',
+        `[波浪号示例](cindy://session/${SAMPLE_SESSION})`,
+        '~~~',
+      ].join('\n'),
+      undefined,
+      CN_SHARE,
+    );
+    const codeExamplesJson = JSON.stringify(cardWithCodeExamples);
+    expect(codeExamplesJson).toContain(`[行内示例](cindy://session/${SAMPLE_SESSION})`);
+    expect(codeExamplesJson).toContain(`[任务](${CN_SHARE}/open#session/${SAMPLE_SESSION})`);
+    expect(codeExamplesJson).toContain(`[波浪号示例](cindy://session/${SAMPLE_SESSION})`);
   });
 
   it('isolates startFeishuTurnCarrier from defaultScope and survives throwing shareBaseUrl getters', async () => {

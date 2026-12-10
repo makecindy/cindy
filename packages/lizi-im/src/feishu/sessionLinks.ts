@@ -234,6 +234,27 @@ function rewriteSegment(segment: string, base: string): string {
   return out;
 }
 
+function matchOpeningFence(line: string): { char: string; length: number } | null {
+  const trimmed = line.trimStart();
+  const ch = trimmed[0];
+  if (ch !== '`' && ch !== '~') return null;
+  let length = 0;
+  while (length < trimmed.length && trimmed[length] === ch) length += 1;
+  if (length < 3) return null;
+  const rest = trimmed.slice(length);
+  if (ch === '`' && rest.includes('`')) return null;
+  return { char: ch, length };
+}
+
+function isClosingFence(line: string, fence: { char: string; length: number }): boolean {
+  const trimmed = line.trimStart();
+  if (trimmed[0] !== fence.char) return false;
+  let length = 0;
+  while (length < trimmed.length && trimmed[length] === fence.char) length += 1;
+  if (length < fence.length) return false;
+  return trimmed.slice(length).trim() === '';
+}
+
 export function rewriteFeishuSessionLinks(
   text: string,
   shareBaseUrl?: string | null,
@@ -241,8 +262,30 @@ export function rewriteFeishuSessionLinks(
   if (!text || !QUICK_CHECK_RE.test(text)) return text;
   const base = normalizeShareOrigin(shareBaseUrl);
   if (!base) return text;
-  const segments = text.split(/(```[\s\S]*?```)/g);
-  return segments
-    .map((segment, index) => (index % 2 === 1 ? segment : rewriteSegment(segment, base)))
-    .join('');
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let plainLines: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  const flushPlain = () => {
+    if (plainLines.length === 0) return;
+    out.push(rewriteSegment(plainLines.join('\n'), base));
+    plainLines = [];
+  };
+  for (const line of lines) {
+    if (fence) {
+      out.push(line);
+      if (isClosingFence(line, fence)) fence = null;
+      continue;
+    }
+    const open = matchOpeningFence(line);
+    if (open) {
+      flushPlain();
+      out.push(line);
+      fence = open;
+      continue;
+    }
+    plainLines.push(line);
+  }
+  flushPlain();
+  return out.join('\n');
 }
