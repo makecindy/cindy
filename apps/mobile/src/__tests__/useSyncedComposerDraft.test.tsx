@@ -601,6 +601,83 @@ describe('useSyncedComposerDraft', () => {
     expect(hostDraft.text).toBe('C');
   });
 
+  it.each([
+    ['retained writer', 'peer update before failure'],
+    ['mounted request', 'peer update before failure'],
+    ['unmount request', 'peer update before failure'],
+    ['unmount request', 'peer deletion before failure'],
+    ['unmount request', 'peer deletion after failure'],
+    ['unmount request', 'local empty echo after failure'],
+  ] as const)('reconciles failed shared text with the remote version (%s, %s)', async (request, event) => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'failed-text-supersession';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let hostDraft: ReturnType<typeof draft> | null = draft('initial', 1);
+    const displayed = { writer: '', retained: '' };
+    let writer!: UseSyncedComposerDraftResult;
+    let retained!: UseSyncedComposerDraftResult;
+    let failWrite!: (error: Error) => void;
+    let recover = false;
+    const writes: Array<{ text: string; baseRevision?: number }> = [];
+    const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft?.revision ?? 3, draft: hostDraft };
+      const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
+      writes.push({ text, baseRevision });
+      if (writes.length === 1) return new Promise<unknown>((_resolve, reject) => { failWrite = reject; });
+      if (!recover) return null;
+      hostDraft = draft(text, (baseRevision ?? 0) + 1);
+      return { applied: true, revision: hostDraft.revision, draft: hostDraft };
+    };
+    function Composer({ role }: { role: keyof typeof displayed }) {
+      const hook = useSyncedComposerDraft({
+        deviceId, sessionKey, connected: true, localDeviceId: 'mobile', invoke: invoke as RemoteInvoke,
+        getCurrentText: () => displayed[role], getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { displayed[role] = text; }, onApplyRemoteAttachments: () => {},
+        onRemoteCleared: () => { displayed[role] = ''; },
+      });
+      if (role === 'writer') writer = hook;
+      else retained = hook;
+      return null;
+    }
+    const render = (showWriter: boolean) => act(() => root.render(<>
+      {showWriter && <Composer key="writer" role="writer" />}
+      <Composer key="retained" role="retained" />
+    </>));
+    render(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    act(() => { displayed.writer = 'A'; writer.syncText('A'); });
+    if (request !== 'unmount request') await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    if (request !== 'retained writer') render(false);
+    expect(writes).toEqual([{ text: 'A', baseRevision: 1 }]);
+
+    const updateBeforeFailure = event === 'peer update before failure' || event === 'peer deletion before failure';
+    const expectedRemoteText = event === 'peer update before failure' ? 'B' : '';
+    const localEcho = event === 'local empty echo after failure';
+    const publish = () => {
+      hostDraft = expectedRemoteText ? draft(expectedRemoteText, 3) : null;
+      act(() => emitPush(deviceId, {
+        sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt: 3000,
+        sourceDeviceId: localEcho ? 'mobile' : 'peer',
+        ...(hostDraft ? {} : { clearedAt: 3000 }),
+      }));
+    };
+    if (updateBeforeFailure) publish();
+    recover = updateBeforeFailure;
+    await act(async () => { failWrite(new Error('timeout')); });
+    if (!updateBeforeFailure) {
+      expect(writes).toHaveLength(2);
+      publish();
+      recover = true;
+      await act(async () => { await retained.flushPendingText(); });
+    }
+
+    expect(writes).toHaveLength(updateBeforeFailure ? 1 : localEcho ? 3 : 2);
+    expect(hostDraft?.text ?? '').toBe(localEcho ? 'A' : expectedRemoteText);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+    if (!localEcho) expect(displayed.retained).toBe(expectedRemoteText);
+    if (request === 'retained writer') expect(displayed.writer).toBe(expectedRemoteText);
+  });
+
   it('bounds automatic retries of a shared edit after repeated writer failures', async () => {
     const deviceId = 'mac-mini';
     const sessionKey = 'bounded-writer-failures';

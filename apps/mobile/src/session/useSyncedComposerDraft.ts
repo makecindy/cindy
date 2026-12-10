@@ -98,6 +98,7 @@ type LocalComposerScopeNotice =
       initiator?: object;
       revision?: number;
       forceTextFlush?: boolean;
+      replay?: BufferedDraftRecord;
     };
 
 const localComposerScopeListeners = new Set<(notice: LocalComposerScopeNotice) => void>();
@@ -131,7 +132,7 @@ interface LocalDraftScope {
   failedEdit?: PendingDraftText;
   failedEditAttempts?: number;
   failedEditBaseRevision?: number;
-  latestRemote?: ComposerDraftRecord;
+  latestRemote?: BufferedDraftRecord;
   outstanding: number;
   submittedText?: string;
 }
@@ -153,6 +154,20 @@ function isDraftTextReceiptBehindClear(receipt: ComposerDraftMutateResult, baseR
 
 function hasUnsettledLocalDraftClear(scope: LocalDraftScope): boolean {
   return Boolean(scope.pending || scope.outstanding);
+}
+
+function retireFailedDraftText(scope: LocalDraftScope, observed: BufferedDraftRecord, localDeviceId: string | undefined): boolean {
+  const { record, op } = observed;
+  const failed = scope.failedEdit;
+  if (!failed || failed !== scope.textEdit || hasUnsettledLocalDraftClear(scope) ||
+    (op !== 'hydrate' && op !== 'setText') || isLocalDraftEcho(localDeviceId, record.sourceDeviceId) ||
+    record.text === failed.text || record.revision <= (scope.failedEditBaseRevision ?? -1)) return false;
+  delete scope.textEdit;
+  delete scope.handoffEdit;
+  delete scope.failedEdit;
+  delete scope.failedEditAttempts;
+  delete scope.failedEditBaseRevision;
+  return true;
 }
 
 function localDraftScopeKey(deviceId: string, sessionKey: string): string {
@@ -441,6 +456,34 @@ export function useSyncedComposerDraft(
     for (const listener of localComposerScopeListeners) listener(notice);
   }, []);
 
+  const settleUncertainDraftText = useCallback((
+    targetDeviceId: string,
+    targetSessionKey: string,
+    scope: LocalDraftScope,
+    submitted: PendingDraftText,
+    baseRevision: number,
+  ) => {
+    if (scope.textEdit !== submitted) return { forceTextFlush: (scope.failedEditAttempts ?? 0) < 2 };
+    scope.failedEdit = submitted;
+    scope.failedEditAttempts = Math.min((scope.failedEditAttempts ?? 0) + 1, 2);
+    scope.failedEditBaseRevision = baseRevision;
+    const observed = scope.latestRemote;
+    const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
+    if (observed && observed.record.revision >= (current?.revision ?? 0) &&
+      retireFailedDraftText(scope, observed, optionsRef.current.localDeviceId)) {
+      const { record } = observed;
+      writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
+        ...current, deviceId: targetDeviceId, sessionKey: targetSessionKey,
+        text: record.text, attachments: record.attachments,
+        revision: record.revision, updatedAt: record.updatedAt, dirtyText: undefined,
+      }, { immediate: true });
+      return { revision: record.revision, replay: observed };
+    }
+    const forceTextFlush = scope.failedEditAttempts < 2;
+    if (forceTextFlush) scope.handoffEdit = submitted;
+    return { forceTextFlush };
+  }, []);
+
   const settleSharedTextReceipt = useCallback((
     targetDeviceId: string,
     targetSessionKey: string,
@@ -453,7 +496,8 @@ export function useSyncedComposerDraft(
     if (!scope || scope.submittedEdit !== submitted) return false;
     delete scope.submittedEdit;
     const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
-    const observedRevision = scope.latestRemote?.revision ?? 0;
+    const observed = scope.latestRemote?.record;
+    const observedRevision = observed?.revision ?? 0;
     const cachedClearRevision = current?.dirtyText && current.revision > observedRevision ? current.revision : 0;
     const unsettledClear = hasUnsettledLocalDraftClear(scope);
     if (res && scope.textEdit === submitted && (unsettledClear ||
@@ -473,8 +517,8 @@ export function useSyncedComposerDraft(
       !isEmptyDraftTextNoop(res, submitted.text));
     if (scope.textEdit !== submitted || !res || tombstone) {
       if (tombstone && res && scope.textEdit === submitted) {
-        const newerRemote = scope.latestRemote && scope.latestRemote.revision > res.revision
-          ? scope.latestRemote
+        const newerRemote = observed && observed.revision > res.revision
+          ? observed
           : current && current.revision > res.revision && current.text.trim().length > 0
             ? {
                 sessionKey: targetSessionKey,
@@ -526,25 +570,20 @@ export function useSyncedComposerDraft(
           ...(newerRemote ? { replay: { record: newerRemote, op: 'setText' as const } } : {}),
         });
       }
-      if (!res && scope.textEdit === submitted) {
-        scope.handoffEdit = submitted;
-        scope.failedEdit = submitted;
-        scope.failedEditAttempts = Math.min((scope.failedEditAttempts ?? 0) + 1, 2);
-        scope.failedEditBaseRevision = baseRevision;
-      }
+      const wake = !res ? settleUncertainDraftText(targetDeviceId, targetSessionKey, scope, submitted, baseRevision) : undefined;
       releaseIdleDraftScope(key, scope);
       notifyLocalComposerScope({
         type: 'text-write-finished',
         owner: authOwnerGeneration.getMobileAuthOwner(),
         deviceId: targetDeviceId,
         sessionKey: targetSessionKey,
-        ...(tombstone ? {} : { forceTextFlush: true }),
+        ...(wake ?? (tombstone ? {} : { forceTextFlush: true })),
       });
       return true;
     }
     delete scope.textEdit;
-    const newerRemote = scope.latestRemote && scope.latestRemote.revision > res.revision
-      ? scope.latestRemote
+    const newerRemote = observed && observed.revision > res.revision
+      ? observed
       : undefined;
     delete scope.latestRemote;
     const confirmed = res.draft?.text ?? (res.applied ? submitted.text : current?.text ?? submitted.text);
@@ -570,7 +609,7 @@ export function useSyncedComposerDraft(
       revision: Math.max(current?.revision ?? 0, newerRemote?.revision ?? 0, res.revision),
     });
     return true;
-  }, [noteClearedAt, notifyLocalComposerScope]);
+  }, [noteClearedAt, notifyLocalComposerScope, settleUncertainDraftText]);
 
   const submitSharedTextOnUnmount = useCallback((targetDeviceId: string, targetSessionKey: string) => {
     const scopeKey = localDraftScopeKey(targetDeviceId, targetSessionKey);
@@ -620,29 +659,18 @@ export function useSyncedComposerDraft(
     ) => {
       const sharedEntry = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
       const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
-      if (record.revision > (scope.latestRemote?.revision ?? 0)) scope.latestRemote = record;
       if (record.sessionKey !== targetSessionKey || record.revision < revisionRef.current
         || record.revision <= localClearRevisionRef.current) return;
+      scope.latestRemote = mergeBufferedDraftRecord(scope.latestRemote, { record, op });
       const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
       if (pending) {
         pending.latestBuffered = mergeBufferedDraftRecord(pending.latestBuffered, { record, op });
         return;
       }
       revisionRef.current = Math.max(revisionRef.current, record.revision);
-      const retiredFailedEdit = Boolean(
-        scope.failedEdit && (op === 'hydrate' || op === 'setText') &&
-        !isLocalDraftEcho(optionsRef.current.localDeviceId, record.sourceDeviceId) &&
-        record.text.trim().length > 0 && record.text !== scope.failedEdit.text &&
-        record.revision > (scope.failedEditBaseRevision ?? -1),
-      );
-      if (retiredFailedEdit && scope.failedEdit) {
-        if (pendingTextRef.current === scope.failedEdit) pendingTextRef.current = null;
-        if (scope.textEdit === scope.failedEdit) delete scope.textEdit;
-        delete scope.handoffEdit;
-        delete scope.failedEdit;
-        scope.failedEditAttempts = 0;
-        delete scope.failedEditBaseRevision;
-      }
+      const failedEdit = scope.failedEdit;
+      const retiredFailedEdit = retireFailedDraftText(scope, { record, op }, optionsRef.current.localDeviceId);
+      if (retiredFailedEdit && pendingTextRef.current === failedEdit) pendingTextRef.current = null;
       const localPending = getPendingText(targetDeviceId, targetSessionKey);
       const sharedEdit = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey))?.textEdit;
       const persist = applyOptions?.persist !== false && (retiredFailedEdit || !sharedEntry?.dirtyText || localPending !== null ||
@@ -910,6 +938,7 @@ export function useSyncedComposerDraft(
       let writeScope: LocalDraftScope | undefined;
       let completedRevision: number | undefined;
       let submittedPending: typeof pendingTextRef.current | null = null;
+      let baseRevision = 0;
       let retryAfterLocalClear = false;
       let writeOutcomeUncertain = false;
       textFlushRef.current = 'running';
@@ -945,7 +974,7 @@ export function useSyncedComposerDraft(
         writeScope = getOrCreateLocalDraftScope(scopeKey);
         writeScope.submittedText = text;
         writeScope.submittedEdit = submittedPending;
-        const baseRevision = revisionRef.current;
+        baseRevision = revisionRef.current;
         const res = await invokeMutate(targetDeviceId, {
           op: 'setText',
           sessionKey: targetSessionKey,
@@ -1068,19 +1097,17 @@ export function useSyncedComposerDraft(
         if (writeScope) {
           if (writeScope.submittedEdit === submittedPending) delete writeScope.submittedEdit;
           delete writeScope.submittedText;
-          if (writeOutcomeUncertain && submittedPending && writeScope.textEdit === submittedPending) {
-            writeScope.failedEdit = submittedPending;
-            writeScope.failedEditAttempts = Math.min((writeScope.failedEditAttempts ?? 0) + 1, 2);
-            writeScope.failedEditBaseRevision = revisionRef.current;
-            if (writeScope.failedEditAttempts < 2) writeScope.handoffEdit = submittedPending;
-          }
+          const ownerCurrent = authOwnerGeneration.isMobileAuthOwnerCurrent(owner);
+          const wake = ownerCurrent && writeOutcomeUncertain && submittedPending
+            ? settleUncertainDraftText(targetDeviceId, targetSessionKey, writeScope, submittedPending, baseRevision)
+            : undefined;
           releaseIdleDraftScope(scopeKey, writeScope);
-          if (authOwnerGeneration.isMobileAuthOwnerCurrent(owner)) {
+          if (ownerCurrent) {
             notifyLocalComposerScope({
               type: 'text-write-finished', owner, deviceId: targetDeviceId, sessionKey: targetSessionKey,
-              ...(scopeEpochRef.current === epoch ? { initiator: composerInstanceRef.current } : {}),
+              ...(scopeEpochRef.current === epoch && !wake?.replay ? { initiator: composerInstanceRef.current } : {}),
               ...(completedRevision !== undefined ? { revision: completedRevision } : {}),
-              ...(writeOutcomeUncertain && (writeScope.failedEditAttempts ?? 0) < 2 ? { forceTextFlush: true } : {}),
+              ...wake,
             });
           }
         }
@@ -1103,7 +1130,7 @@ export function useSyncedComposerDraft(
         }
       }
     },
-    [applyRecord, canConfirmDraftText, flushPendingClearOnHost, getPendingClearFlight, getPendingText, invokeMutate, noteClearedAt, notifyLocalComposerScope, persistLocalSnapshot, settleSharedTextReceipt],
+    [applyRecord, canConfirmDraftText, flushPendingClearOnHost, getPendingClearFlight, getPendingText, invokeMutate, noteClearedAt, notifyLocalComposerScope, persistLocalSnapshot, settleSharedTextReceipt, settleUncertainDraftText],
   );
 
   resumePendingTextRef.current = (targetDeviceId, targetSessionKey, epoch, forceFlush = false) => {
@@ -1264,6 +1291,10 @@ export function useSyncedComposerDraft(
         if (waitingForWriter) textFlushRef.current = 'idle';
         const scope = localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey));
         if (!scope?.textEdit && notice.revision !== undefined && !notice.forceTextFlush) {
+          if (notice.replay) {
+            applyRecord(deviceId, sessionKey, notice.replay.record, notice.replay.op, { persist: false });
+            return;
+          }
           const settled = readSyncedComposerDraftSync(deviceId, sessionKey);
           if (settled && !settled.dirtyText && !settled.pendingClear &&
             (settled.revision > previousRevision || deferredRemoteTextRef.current)) {
@@ -1518,6 +1549,7 @@ export function useSyncedComposerDraft(
               attachments: [],
               revision: event.revision,
               updatedAt: event.updatedAt,
+              sourceDeviceId: event.sourceDeviceId,
             },
             event.op,
           );
