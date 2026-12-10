@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "メイン会話のプラグイン",
+    "companionDelegationPayloadTitle": "委任タスクのプラグイン",
+    "companionDelegationPayloadDescription": "選択したプラグインが、この仲間が委任したタスクでモデルへのリクエストを読み取り、最適化できるようにします。",
     "companionPayloadDescription": "このコンピューターで対応するモデル接続を使うとき、この仲間のメイン会話のモデルリクエスト本文を、選択したプラグインが読み取り、書き換えることを許可します。",
     "save": "保存",
     "promptUnsupported": "この Pi の実行場所ではシステム指示の追加に対応していません。",

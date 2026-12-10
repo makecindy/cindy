@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugin percakapan utama",
+    "companionDelegationPayloadTitle": "Plugin untuk tugas yang didelegasikan",
+    "companionDelegationPayloadDescription": "Izinkan plugin terpilih membaca dan mengoptimalkan permintaan model pada tugas yang didelegasikan oleh rekan ini.",
     "companionPayloadDescription": "Saat menggunakan koneksi model yang didukung di komputer ini, izinkan plugin yang dipilih membaca dan mengubah isi permintaan model untuk percakapan utama rekan ini.",
     "save": "Simpan",
     "promptUnsupported": "Lokasi eksekusi Pi saat ini tidak mendukung fragmen system prompt.",
