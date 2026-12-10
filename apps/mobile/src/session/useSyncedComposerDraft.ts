@@ -126,6 +126,7 @@ interface PendingDraftText {
 interface LocalDraftScope {
   pending?: PendingClearFlight;
   textEdit?: PendingDraftText;
+  handoffEdit?: PendingDraftText;
   submittedEdit?: PendingDraftText;
   latestRemote?: ComposerDraftRecord;
   outstanding: number;
@@ -147,7 +148,7 @@ function getOrCreateLocalDraftScope(key: string): LocalDraftScope {
 }
 
 function releaseIdleDraftScope(key: string, scope: LocalDraftScope): void {
-  if (localDraftScopes.get(key) === scope && !scope.pending && !scope.textEdit && !scope.submittedEdit && !scope.outstanding && scope.submittedText === undefined) {
+  if (localDraftScopes.get(key) === scope && !scope.pending && !scope.textEdit && !scope.handoffEdit && !scope.submittedEdit && !scope.outstanding && scope.submittedText === undefined) {
     localDraftScopes.delete(key);
   }
 }
@@ -458,10 +459,15 @@ export function useSyncedComposerDraft(
   }, [notifyLocalComposerScope]);
 
   const submitSharedTextOnUnmount = useCallback((targetDeviceId: string, targetSessionKey: string) => {
-    const scope = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey));
+    const scopeKey = localDraftScopeKey(targetDeviceId, targetSessionKey);
+    const scope = localDraftScopes.get(scopeKey);
     const pending = getPendingText(targetDeviceId, targetSessionKey);
-    if (!scope || !pending || scope.pending || scope.submittedEdit || scope.submittedText !== undefined) return;
+    if (!scope || !pending || scope.pending) return;
     if (!optionsRef.current.connected || optionsRef.current.paused) return;
+    if (scope.submittedEdit || scope.submittedText !== undefined) {
+      scope.handoffEdit = pending;
+      return;
+    }
     scope.submittedEdit = pending;
     scope.submittedText = pending.text;
     const baseRevision = revisionRef.current;
@@ -755,10 +761,16 @@ export function useSyncedComposerDraft(
 
   const flushTextNow = useCallback(
     async (targetDeviceId: string, targetSessionKey: string, epoch: number) => {
+      const scopeKey = localDraftScopeKey(targetDeviceId, targetSessionKey);
+      const scopeAtStart = localDraftScopes.get(scopeKey);
+      if (scopeAtStart?.handoffEdit && scopeAtStart.textEdit === scopeAtStart.handoffEdit &&
+        pendingTextRef.current !== scopeAtStart.handoffEdit) {
+        pendingTextRef.current = scopeAtStart.handoffEdit;
+        delete scopeAtStart.handoffEdit;
+      }
       if (textFlushRef.current === 'running' || !getPendingText(targetDeviceId, targetSessionKey)) return;
       const owner = authOwnerGeneration.getMobileAuthOwner();
       const clearEpochAtStart = clearEpochRef.current;
-      const scopeKey = localDraftScopeKey(targetDeviceId, targetSessionKey);
       let writeScope: LocalDraftScope | undefined;
       let completedRevision: number | undefined;
       let submittedPending: typeof pendingTextRef.current | null = null;
@@ -923,7 +935,8 @@ export function useSyncedComposerDraft(
         }
         if (scopeEpochRef.current === epoch) {
           if (textFlushRef.current === 'running') textFlushRef.current = 'idle';
-          const nextPending = getPendingText(targetDeviceId, targetSessionKey);
+          const nextPending = getPendingText(targetDeviceId, targetSessionKey) ??
+            localDraftScopes.get(scopeKey)?.textEdit ?? null;
           if (
             nextPending &&
             (retryAfterLocalClear || clearEpochRef.current !== clearEpochAtStart ||
@@ -943,6 +956,11 @@ export function useSyncedComposerDraft(
   );
 
   resumePendingTextRef.current = (targetDeviceId, targetSessionKey, epoch, forceFlush = false) => {
+    const scope = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey));
+    if (scope?.handoffEdit && !scope.submittedEdit && scope.textEdit) {
+      pendingTextRef.current = scope.textEdit;
+      delete scope.handoffEdit;
+    }
     const nextPending = getPendingText(targetDeviceId, targetSessionKey);
     if (
       nextPending && !textTimerRef.current && optionsRef.current.connected &&
@@ -1087,7 +1105,8 @@ export function useSyncedComposerDraft(
         if (notice.revision !== undefined) revisionRef.current = Math.max(revisionRef.current, notice.revision);
         const waitingForWriter = textFlushRef.current === 'waiting-for-writer';
         if (waitingForWriter) textFlushRef.current = 'idle';
-        if ((waitingForWriter || notice.forceTextFlush) && textFlushRef.current !== 'running') {
+        const hasHandoff = Boolean(localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey))?.handoffEdit);
+        if ((waitingForWriter || notice.forceTextFlush || hasHandoff) && textFlushRef.current !== 'running') {
           resumePendingTextRef.current(deviceId, sessionKey, epoch, notice.forceTextFlush === true);
         }
         return;
