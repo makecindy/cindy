@@ -43,6 +43,17 @@ export function isCompanionModelUnavailableError(error: unknown): boolean {
   return structured !== null && MODEL_UNAVAILABLE_CODES.has(structured);
 }
 
+export function isOversizedMemoryRestoreError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'shard-too-large') return true;
+  if (code !== undefined && code !== 'INVALID_PARAMS') return false;
+  const prefix = '[INVALID_PARAMS] ';
+  const message = error.message.startsWith(prefix) ? error.message.slice(prefix.length) : error.message;
+  const tag = 'memory:shard-too-large';
+  return message === tag || message.startsWith(`${tag} `);
+}
+
 const TRANSPORT_CODES = /^(REQUEST_TIMEOUT|CHAT_ENDPOINT_UNAVAILABLE|ECONN\w*|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE)$/;
 export function isUnreachable(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
